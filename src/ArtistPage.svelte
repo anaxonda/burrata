@@ -2481,7 +2481,7 @@ import { compareTrackText } from "./lib/track-sort";
       {#if profile}{@render bioSection()}{/if}
       {#if profile || topProvider === "youtube-music"}
         <section class="top-tracks" aria-label="Artist top tracks" data-provider={topProvider}>
-        <h2 class="overview-heading">Top tracks{#if topOptions.length > 1}<span class="quiet-source"> · <select class="quiet-source-select" aria-label="Top tracks source" value={topChoice ?? "auto"} onchange={(event) => { const value = event.currentTarget.value; topChoice = value === "auto" ? null : value as TopProvider; }}><option value="auto">Automatic{topChoice ? "" : ` (${providerLabel(topProvider)})`}</option>{#each topOptions as provider (provider)}<option value={provider}>{providerLabel(provider)}</option>{/each}</select></span>{/if}</h2>
+        <h2 class="overview-heading">Top tracks{#if topOptions.length > 1}<span class="quiet-source">{" · "}<select class="quiet-source-select" aria-label="Top tracks source" value={topChoice ?? "auto"} onchange={(event) => { const value = event.currentTarget.value; topChoice = value === "auto" ? null : value as TopProvider; }}><option value="auto">Automatic{topChoice ? "" : ` (${providerLabel(topProvider)})`}</option>{#each topOptions as provider (provider)}<option value={provider}>{providerLabel(provider)}</option>{/each}</select></span>{/if}</h2>
         <div class="top-tracks-meta">
         {#if failedDefaultTopRef && defaultTopProvider}
           <button type="button" onclick={() => {

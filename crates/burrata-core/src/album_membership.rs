@@ -108,6 +108,33 @@ pub fn album_artists_agree(request: &Track, member: &Track) -> bool {
     credit_names_match(&names, &expected, &parts)
 }
 
+/// A version that only names the guests ("(feat. Pharrell Williams)") is no other version.
+fn version_key(version: Option<&str>) -> Option<String> {
+    let version = version?;
+    let parsed = crate::recording_identity::parse_title(&format!("Song {}", version.trim()));
+    let only_guests = parsed.featured_credit.is_some()
+        && parsed.version.is_none()
+        && key(&parsed.title) == key("Song");
+    (!only_guests).then(|| key(version))
+}
+
+fn guests(track: &Track) -> std::collections::HashSet<String> {
+    let version = track.version.as_deref().unwrap_or_default();
+    [track.title.clone(), format!("Song {version}")]
+        .iter()
+        .filter_map(|text| crate::recording_identity::parse_title(text).featured_credit)
+        .flat_map(|credit| joined_credit_parts(&credit.replace(" and ", " & ")))
+        .map(|name| key(&name))
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// Both name guests, and nobody is named by both.
+fn guests_differ(request: &Track, member: &Track) -> bool {
+    let (wanted, found) = (guests(request), guests(member));
+    !wanted.is_empty() && !found.is_empty() && wanted.is_disjoint(&found)
+}
+
 /// A matching display title alone never proves membership in a release.
 pub fn recording_member(request: &Track, tracks: &[Track]) -> bool {
     if request.title.trim().is_empty()
@@ -121,8 +148,9 @@ pub fn recording_member(request: &Track, tracks: &[Track]) -> bool {
             let title = crate::recording_identity::parse_title(&request.title);
             let actual = crate::recording_identity::parse_title(&member.title);
             key(&title.title) == key(&actual.title)
+                && !guests_differ(request, member)
                 && title.version.as_deref().map(key) == actual.version.as_deref().map(key)
-                && request.version.as_deref().map(key) == member.version.as_deref().map(key)
+                && version_key(request.version.as_deref()) == version_key(member.version.as_deref())
                 && request
                     .duration_seconds
                     .zip(member.duration_seconds)

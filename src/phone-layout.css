@@ -879,6 +879,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 :is(.app-shell, .party-guest).phone .phone-actions.phone-sheet select { width: auto; min-width: 0; margin: 0; max-width: 55%; }
 :is(.app-shell, .party-guest).phone .phone-actions.phone-sheet input[type="checkbox"]:not(.setting-switch) { width: 22px; height: 22px; margin: 0; }
 :is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .phone-sheet-title button { margin: 0; width: 44px; min-height: 44px; }
+/* A short screen has no room for a tall handle; the title row below it can be pulled as well. */
+@media (max-height: 480px) { :is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .sheet-handle { margin: 0; min-height: 0 !important; height: 16px; } }
 .app-shell.phone .album-detail .phone-list-tools { padding-inline: 4px; }
 .app-shell.phone :is(.library-browser) .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
 .app-shell.phone .library-browser .phone-list-count { flex: none; color: var(--muted); font-size: .9rem; }

@@ -11,6 +11,9 @@
     label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; children: Snippet;
   } = $props();
   let tall = $state(false);
+  /** On a short screen the sheet has one height only: the handle is just for pulling it down there. */
+  let screenHeight = $state(0);
+  const growable = $derived(expandable && screenHeight > 480);
   /** How far a finger has pulled the sheet down; it follows and closes past a point, like any phone sheet. */
   let pull = $state(0);
   let pulling = $state(false);
@@ -42,9 +45,9 @@
     const delta = event.clientY - dragFrom, area = event.currentTarget as HTMLElement;
     const height = area.closest("dialog")?.clientHeight ?? 0;
     dragCancel(event);
-    if (Math.abs(delta) < TAP_SLOP) { if (expandable && area.classList.contains("sheet-handle")) tall = !tall; }
-    else if (delta < 0) { if (expandable) tall = true; }
-    else if (expandable && tall && delta < height / 2) tall = false; // first back to half, a long pull closes at once
+    if (Math.abs(delta) < TAP_SLOP) { if (growable && area.classList.contains("sheet-handle")) tall = !tall; }
+    else if (delta < 0) { if (growable) tall = true; }
+    else if (growable && tall && delta < height / 2) tall = false; // first back to half, a long pull closes at once
     else if (delta >= CLOSE_AFTER) leave(delta);
   }
   // A sheet with the x and the default "Cancel" label needs no second close button; a custom label (e.g. "Done") stays.
@@ -52,9 +55,10 @@
   // The Back gesture closes the sheet first (one history entry per open sheet).
 </script>
 
+<svelte:window bind:innerHeight={screenHeight} />
 <dialog bind:this={sheet} class="phone-actions phone-sheet" aria-label={label} class:expandable class:tall class:pulling style:translate={pull ? `0 ${pull}px` : undefined} use:modalDialog={{ onCancel: onClose, noAutofocus: true }}
   onclick={event => { keepFromLabel(event.currentTarget, event); if (event.target === event.currentTarget) leave(); }}>
-  {#if expandable}<button type="button" class="sheet-handle" aria-label={tall ? "Show less" : "Show more"} aria-expanded={tall} onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragCancel} onkeydown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); tall = !tall; } }}></button>{/if}
+  {#if expandable}<button type="button" class="sheet-handle" aria-label={tall ? "Show less" : "Show more"} aria-expanded={tall} aria-hidden={!growable} tabindex={growable ? undefined : -1} onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragCancel} onkeydown={event => { if (growable && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); tall = !tall; } }}></button>{/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -- pulling is an extra; the buttons, Escape and Back close the sheet too -->
   <header class="phone-sheet-title" onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragCancel}>
     {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>←</button>{/if}
@@ -80,6 +84,8 @@
   .phone-sheet:not(.pulling) { transition: translate 160ms ease; }
   @media (prefers-reduced-motion: reduce) { .phone-sheet:not(.pulling) { transition: none !important; } }
   .phone-sheet-title { touch-action: none; }
+  /* The title is its own scroll box, so it does not take over the header's rule. */
+  .phone-sheet-title h2 { touch-action: none; }
   .phone-sheet-title h2.long { touch-action: pan-y; }
   .phone-sheet-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
   /* The whole title, on as many lines as it needs: list rows cut it off, and this is where a phone user reads it. */
@@ -103,7 +109,8 @@
       radial-gradient(farthest-side at 50% 0, var(--sheet-edge, rgba(0,0,0,.45)), transparent) 0 0 / 100% 9px no-repeat scroll,
       radial-gradient(farthest-side at 50% 100%, var(--sheet-edge, rgba(0,0,0,.45)), transparent) 0 100% / 100% 9px no-repeat scroll; }
     .phone-sheet[open] { padding-top: 8px; }
-    .sheet-handle { display: none; }
+    .sheet-handle { height: 16px; }
+    .sheet-handle::after { top: 3px; }
   }
   .phone-sheet-list :global(.sheet-group) { display: grid; padding: 4px 0; border-top: 1px solid var(--line); }
   .phone-sheet-list :global(.sheet-group:first-child) { border-top: 0; }

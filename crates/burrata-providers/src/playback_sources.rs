@@ -5687,7 +5687,9 @@ async fn resolve_inner_prepared(
                 || (matches!(
                     track.provider.as_str(),
                     "beatport" | "traxsource" | "local" | "radio_song"
-                ) && track.isrc.is_some())));
+                ) && track.isrc.is_some())))
+        // A title in another script blocks every upload before its artist is compared.
+        || crate::native_names::unknown(store, track);
     if !plausible {
         trace.event(
             "alias_lookup_skipped",
@@ -8505,7 +8507,12 @@ async fn resolve_serial(
         crate::artist_credit_aliases::cached_verified_playback_artist_aliases(store, track)
     };
     trace.event("alias_cache_lookup_end", &track.provider, json!({"durationMs":cache_started.elapsed().as_secs_f64()*1000.0,"aliases":verified_artist_aliases.tracks().len(),"verifiedCreditSets":verified_artist_aliases.has_verified_credit_sets()}));
-    let alternate_search_artists = verified_artist_aliases.search_artist_candidates();
+    let mut alternate_search_artists = verified_artist_aliases.search_artist_candidates();
+    if alternate_search_artists.is_empty() {
+        // A looked-up original name belongs in the first search of every later play.
+        let native = crate::native_names::cached(store, track).artists;
+        alternate_search_artists.extend(native.into_iter().take(1));
+    }
     let trace_with_search_titles = trace.with_occurrence_search_titles(
         store,
         track,
@@ -8753,11 +8760,25 @@ async fn resolve_serial(
                 .and_then(|mut queries| queries.remove(&provider))
                 .unwrap_or(false)
         {
-            if let Some(alternate) = alternate_search_artists.iter().find(|artist| {
-                crate::matching::normalize(artist) != crate::matching::normalize(&track.artist)
-            }) {
+            let alternate = alternate_search_artists
+                .iter()
+                .find(|artist| {
+                    crate::matching::normalize(artist) != crate::matching::normalize(&track.artist)
+                })
+                .cloned()
+                .or_else(|| {
+                    crate::native_names::cached(store, track)
+                        .artists
+                        .into_iter()
+                        .next()
+                })
+                // An original title is worth a search under the same artist name.
+                .or_else(|| {
+                    (!trace.verified_search_titles().is_empty()).then(|| track.artist.clone())
+                });
+            if let Some(alternate) = alternate {
                 let mut query_track = track.clone();
-                query_track.artist = alternate.clone();
+                query_track.artist = alternate;
                 trace.event(
                     "alias_search_start",
                     &provider,

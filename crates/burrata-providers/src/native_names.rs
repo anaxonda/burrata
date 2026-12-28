@@ -18,6 +18,9 @@ const LANGUAGES: [&str; 3] = ["ko", "ja", "zh-TW"];
 const TIME_LIMIT: Duration = Duration::from_secs(8);
 const FOUND_TTL: u64 = 30 * 24 * 60 * 60;
 const NOTHING_TTL: u64 = 7 * 24 * 60 * 60;
+const PARTIAL_TTL: u64 = 5 * 60;
+/// MusicBrainz refuses single requests while it is busy; the next one often works.
+const ARTIST_TRIES: usize = 3;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct NativeNames {
@@ -147,8 +150,23 @@ fn native_artist(requested: &str, search: &Value) -> Option<String> {
     (latin_only(name) == Some(false)).then(|| name.to_owned())
 }
 
-/// The original titles of `track`. Each page counts towards the shared request budget.
-async fn native_titles<F, Fut>(track: &Track, fetch: F) -> Result<Vec<String>, String>
+/// The song's only performer as its own page writes them.
+fn page_artist(track: &Track, entity: &Value) -> Option<String> {
+    let [artist] = entity["artists"].as_array()?.as_slice() else {
+        return None;
+    };
+    let seconds = entity["duration"].as_f64()? / 1000.0;
+    let name = artist["name"].as_str()?.trim();
+    ((seconds - track.duration_seconds?).abs() <= 1.0
+        && name.chars().count() <= 120
+        && !name.chars().any(char::is_control)
+        && latin_only(name) == Some(false))
+    .then(|| name.to_owned())
+}
+
+/// The original title and performer of `track` on its own pages. Each page counts towards the
+/// shared request budget. The flag tells whether every page answered.
+async fn page_names<F, Fut>(track: &Track, fetch: F) -> Result<(NativeNames, bool), String>
 where
     F: Fn(&'static str) -> Fut,
     Fut: std::future::Future<Output = Result<Value, String>>,
@@ -158,69 +176,122 @@ where
         async move { page?.await }
     }))
     .await;
-    let mut titles = Vec::new();
-    for page in pages {
-        if let Some(title) = native_title(track, &page?) {
-            if !titles.contains(&title) {
-                titles.push(title);
+    let mut names = NativeNames::default();
+    let answered = pages.iter().filter(|page| page.is_ok()).count();
+    if let (0, Some(Err(error))) = (answered, pages.first()) {
+        return Err(error.clone());
+    }
+    let complete = answered == pages.len();
+    for page in pages.into_iter().flatten() {
+        let title = wants_title(track).then(|| native_title(track, &page));
+        let artist = wants_artist(track).then(|| page_artist(track, &page));
+        for (list, name) in [(&mut names.titles, title), (&mut names.artists, artist)] {
+            if let Some(name) = name.flatten().filter(|name| !list.contains(name)) {
+                list.push(name);
             }
         }
     }
-    Ok(titles)
+    Ok((names, complete))
 }
 
-/// Look the original names up once, after the Latin ones found nothing playable.
+/// Only a busy server or a broken connection; not a refusal or a spent request budget.
+fn may_work_again(error: &str) -> bool {
+    error.starts_with("Artist discovery HTTP 5") || error == "Artist discovery transport failed"
+}
+
+/// Whether the original names of this song could help and were not looked up yet.
+pub(crate) fn unknown(store: &Store, track: &Track) -> bool {
+    track.provider == "spotify"
+        && track.duration_seconds.is_some()
+        && (wants_title(track) || wants_artist(track))
+        && matches!(
+            store.get_provider_cache(CACHE, &track.provider_id),
+            Ok(None)
+        )
+}
+
+/// What one source did not answer must not lose what the other one did; it is asked again soon.
+fn combine(
+    pages: Result<(NativeNames, bool), String>,
+    artists: Result<Vec<String>, String>,
+) -> Result<(NativeNames, u64), String> {
+    let complete = pages
+        .as_ref()
+        .is_ok_and(|(names, complete)| *complete && (artists.is_ok() || !names.artists.is_empty()));
+    let mut names = match (pages, &artists) {
+        (Err(error), Err(_)) => return Err(error),
+        (pages, _) => pages.unwrap_or_default().0,
+    };
+    for artist in artists.unwrap_or_default() {
+        if !names.artists.contains(&artist) {
+            names.artists.push(artist);
+        }
+    }
+    if !complete && names.is_empty() {
+        return Err("Original names are not available right now".into());
+    }
+    let ttl = match (complete, names.is_empty()) {
+        (false, _) => PARTIAL_TTL,
+        (true, true) => NOTHING_TTL,
+        (true, false) => FOUND_TTL,
+    };
+    Ok((names, ttl))
+}
+
 pub(crate) async fn discover(store: &Store, track: &Track) -> Result<(), String> {
-    if track.provider != "spotify"
-        || track.duration_seconds.is_none()
-        || !(wants_title(track) || wants_artist(track))
-        || store
-            .get_provider_cache(CACHE, &track.provider_id)?
-            .is_some()
-    {
+    if !unknown(store, track) {
         return Ok(());
     }
-    let titles = async {
-        if !wants_title(track) {
-            return Ok(Vec::new());
-        }
-        native_titles(track, |language| {
-            crate::remote_playlists::anonymous_spotify_embed_track(&track.provider_id, language)
-        })
-        .await
-    };
+    let pages = page_names(track, |language| {
+        crate::remote_playlists::anonymous_spotify_embed_track(&track.provider_id, language)
+    });
     let artists = async {
         if !wants_artist(track) {
             return Ok(Vec::new());
         }
         let name = track.artist.trim();
-        let search = crate::artist_alias_discovery::fetch(
-            "https://musicbrainz.org/ws/2/artist/",
-            &[
-                (
-                    "query",
-                    format!("artist:\"{name}\" OR alias:\"{name}\" OR sortname:\"{name}\""),
-                ),
-                ("fmt", "json".into()),
-                ("limit", "10".into()),
-            ],
-        )
-        .await?;
+        let mut tries = 1;
+        let search = loop {
+            let answer = crate::artist_alias_discovery::fetch(
+                "https://musicbrainz.org/ws/2/artist/",
+                &[
+                    (
+                        "query",
+                        format!("artist:\"{name}\" OR alias:\"{name}\" OR sortname:\"{name}\""),
+                    ),
+                    ("fmt", "json".into()),
+                    ("limit", "10".into()),
+                ],
+            )
+            .await;
+            match answer {
+                Ok(found) => break found,
+                Err(error) if tries == ARTIST_TRIES || !may_work_again(&error) => {
+                    return Err(error)
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(1200)).await,
+            }
+            tries += 1;
+        };
         Ok(native_artist(name, &search).into_iter().collect::<Vec<_>>())
     };
-    let (titles, artists) =
-        tokio::time::timeout(TIME_LIMIT, async { tokio::try_join!(titles, artists) })
-            .await
-            .map_err(|_| "Original names took too long".to_owned())??;
-    let ttl = if titles.is_empty() && artists.is_empty() {
-        NOTHING_TTL
-    } else {
-        FOUND_TTL
-    };
+    let (pages, artists) = tokio::join!(
+        async {
+            tokio::time::timeout(TIME_LIMIT, pages)
+                .await
+                .unwrap_or_else(|_| Err("Original titles took too long".into()))
+        },
+        async {
+            tokio::time::timeout(TIME_LIMIT, artists)
+                .await
+                .unwrap_or_else(|_| Err("Original artist names took too long".into()))
+        },
+    );
+    let (names, ttl) = combine(pages, artists)?;
     store.set_provider_cache(
         CACHE,
         &track.provider_id,
-        &json!({"titles":titles,"artists":artists,"artist":track.artist.trim()}),
+        &json!({"titles":names.titles,"artists":names.artists,"artist":track.artist.trim()}),
         ttl as _,
     )?;
     Ok(())
@@ -251,6 +322,121 @@ mod tests {
             artist: "Kim Chang-Wan".into(),
             duration_seconds: Some(228.893),
             ..Track::default()
+        }
+    }
+
+    #[test]
+    fn a_refused_song_asks_for_its_original_names_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("n.sqlite")).unwrap();
+        let latin = song();
+        assert!(unknown(&store, &latin));
+        let mut deezer = latin.clone();
+        deezer.provider = "deezer".into();
+        assert!(!unknown(&store, &deezer));
+        let mut no_length = latin.clone();
+        no_length.duration_seconds = None;
+        assert!(!unknown(&store, &no_length));
+        remember_for_test(&store, &latin, &[], &[]);
+        assert!(!unknown(&store, &latin));
+    }
+
+    #[test]
+    fn one_silent_source_keeps_the_other_ones_names() {
+        let names = |titles: &[&str], artists: &[&str]| NativeNames {
+            titles: titles.iter().map(|name| (*name).to_owned()).collect(),
+            artists: artists.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let busy = || Err("busy".to_owned());
+        let title = || names(&["그래 걷자"], &[]);
+        assert_eq!(
+            combine(Ok((title(), true)), busy()),
+            Ok((title(), PARTIAL_TTL))
+        );
+        assert_eq!(
+            combine(Ok((title(), true)), Ok(vec![])),
+            Ok((title(), FOUND_TTL))
+        );
+        let both = || names(&["고추잠자리"], &["조용필"]);
+        assert_eq!(combine(Ok((both(), true)), busy()), Ok((both(), FOUND_TTL)));
+        assert_eq!(
+            combine(Ok((both(), true)), Ok(vec!["조용필".into()])),
+            Ok((both(), FOUND_TTL))
+        );
+        assert_eq!(
+            combine(Ok((names(&[], &[]), true)), Ok(vec![])),
+            Ok((names(&[], &[]), NOTHING_TTL))
+        );
+        // One of the pages was silent: what the others said counts, for a short time.
+        assert_eq!(
+            combine(Ok((both(), false)), Ok(vec![])),
+            Ok((both(), PARTIAL_TTL))
+        );
+        assert!(combine(Ok((names(&[], &[]), false)), Ok(vec![])).is_err());
+        // Nothing is remembered while a source that may know the names is silent.
+        assert!(combine(Ok((names(&[], &[]), true)), busy()).is_err());
+        assert!(combine(Err("busy".into()), busy()).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_silent_page_does_not_lose_the_other_pages() {
+        let song = song();
+        let pages = |silent: usize| {
+            let asked = std::cell::Cell::new(0);
+            let song = &song;
+            async move {
+                page_names(song, |_| {
+                    asked.set(asked.get() + 1);
+                    let silent = asked.get() <= silent;
+                    async move {
+                        if silent {
+                            return Err("HTTP 503".to_owned());
+                        }
+                        Ok(json!({"title":"그래 걷자","duration":228893,
+                            "artists":[{"name":"김창완"}]}))
+                    }
+                })
+                .await
+            }
+        };
+        let run = |silent| crate::artist_alias_discovery::with_discovery_budget(pages(silent));
+        for (silent, complete) in [(0, true), (1, false), (2, false)] {
+            let (names, all) = run(silent).await.0.unwrap();
+            assert_eq!((names.titles.len(), names.artists.len()), (1, 1));
+            assert_eq!(all, complete);
+        }
+        assert!(run(3).await.0.is_err());
+    }
+
+    #[test]
+    fn only_a_busy_server_is_asked_again() {
+        assert!(may_work_again("Artist discovery HTTP 503"));
+        assert!(may_work_again("Artist discovery transport failed"));
+        for error in [
+            "Artist discovery rate limited",
+            "Artist discovery HTTP 404",
+            "Artist discovery request budget exhausted",
+        ] {
+            assert!(!may_work_again(error));
+        }
+    }
+
+    #[test]
+    fn a_page_names_the_only_performer_of_the_same_recording() {
+        let page = |artists: Value, duration: u64| json!({"artists":artists,"duration":duration});
+        let one = json!([{"name":"김창완"}]);
+        assert_eq!(
+            page_artist(&song(), &page(one.clone(), 228893)).as_deref(),
+            Some("김창완")
+        );
+        assert_eq!(page_artist(&song(), &page(one, 260000)), None);
+        for artists in [
+            json!([{"name":"Kim Chang-Wan"}]),
+            json!([{"name":"김창완"},{"name":"아이유"}]),
+            json!([]),
+            Value::Null,
+        ] {
+            assert_eq!(page_artist(&song(), &page(artists, 228893)), None);
         }
     }
 
@@ -296,13 +482,13 @@ mod tests {
         let fetched = std::cell::Cell::new(0);
         let song = song();
         let titles = || {
-            native_titles(&song, |_| {
+            page_names(&song, |_| {
                 fetched.set(fetched.get() + 1);
                 async { Ok(json!({"title":"그래 걷자","duration":228893})) }
             })
         };
         let (found, stats) = with_discovery_budget(titles()).await;
-        assert_eq!(found.unwrap(), ["그래 걷자"]);
+        assert_eq!(found.unwrap().0.titles, ["그래 걷자"]);
         assert_eq!((stats.requests, fetched.get()), (3, 3));
         fetched.set(0);
         let (found, stats) = with_discovery_budget(async {
@@ -312,7 +498,8 @@ mod tests {
             titles().await
         })
         .await;
-        assert!(found.is_err());
+        // The one page the budget still allowed counts, but not as a complete answer.
+        assert!(!found.unwrap().1);
         assert_eq!((stats.requests, fetched.get()), (24, 1));
     }
 

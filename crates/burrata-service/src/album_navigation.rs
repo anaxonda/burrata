@@ -630,6 +630,68 @@ fn fetched_edition(mut release: ArtistReleaseRef, tracks: &[Track]) -> Option<Ar
 mod tests {
     use super::*;
     #[test]
+    fn a_fallback_album_needs_the_same_title_and_artist() {
+        let album = |id: &str, title: &str, artist: &str| -> ArtistReleaseRef {
+            serde_json::from_value(serde_json::json!({
+                "release":{"provider":"youtube-music","id":id}, "title":title,
+                "sourceUrl":format!("https://music.youtube.com/browse/{id}"),
+                "credits":[{"name":artist,"role":"Artist","sourceUrl":""}], "tracks":[]
+            }))
+            .unwrap()
+        };
+        let found = same_title_and_artist(
+            vec![
+                album("a", "Random Access Memories", "Daft Punk"),
+                album("b", "Random Access Memories", "A Tribute Band"),
+                album(
+                    "c",
+                    "Random Access Memories (Drumless Edition)",
+                    "Daft Punk",
+                ),
+            ],
+            "Random Access Memories",
+            "Daft Punk",
+            &[],
+        );
+        let ids: Vec<_> = found.iter().map(|row| row.release.id.as_str()).collect();
+        assert_eq!(ids, ["a"]);
+    }
+
+    #[test]
+    fn a_guest_in_the_version_field_is_the_same_song_on_the_album() {
+        let song = |title: &str, version: Option<&str>, seconds: f64| Track {
+            title: title.into(),
+            version: version.map(str::to_owned),
+            artist: "Daft Punk".into(),
+            album_artist: Some("Daft Punk".into()),
+            duration_seconds: Some(seconds),
+            ..Track::default()
+        };
+        let title = "Get Lucky (feat. Pharrell Williams and Nile Rodgers)";
+        let guests = Some("(feat. Pharrell Williams and Nile Rodgers)");
+        let album = [
+            song("Instant Crush (feat. Julian Casablancas)", None, 338.0),
+            song(title, None, 370.0),
+        ];
+        assert!(on_the_same_album(&song(title, guests, 367.0), &album));
+        assert!(recording_member(&song(title, guests, 370.0), &album));
+        assert!(!recording_member(&song(title, guests, 367.0), &album));
+        assert!(!on_the_same_album(&song(title, guests, 248.0), &album));
+        assert!(!on_the_same_album(
+            &song(title, Some("Live"), 370.0),
+            &album
+        ));
+        let other = "Get Lucky (feat. Somebody Else)";
+        assert!(!on_the_same_album(&song(other, None, 370.0), &album));
+        let other = song("Get Lucky", Some("(feat. Somebody Else)"), 370.0);
+        assert!(!recording_member(&other, &album));
+        assert!(recording_member(&song("Get Lucky", None, 370.0), &album));
+        assert!(!on_the_same_album(
+            &song("Doin' It Right", None, 370.0),
+            &album
+        ));
+    }
+    #[test]
     fn one_verified_album_with_the_requested_title_opens_without_a_chooser() {
         let artist = ArtistRef {
             provider: "musicbrainz".into(),
@@ -1782,6 +1844,131 @@ pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumRe
         });
         return Ok(result);
     }
+    // MusicBrainz is often busy for longer than anyone waits. After a few seconds without an
+    // answer, or without a result, YouTube Music may name the album just as well.
+    let catalogs = resolve_from_catalogs(state, track, &membership_key);
+    tokio::pin!(catalogs);
+    let early = match tokio::time::timeout(std::time::Duration::from_secs(5), &mut catalogs).await {
+        Ok(Ok(result @ (AlbumResolution::Resolved { .. } | AlbumResolution::Ambiguous { .. }))) => {
+            return Ok(result)
+        }
+        other => other,
+    };
+    let music = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        resolve_from_youtube_music(&state.store, track),
+    );
+    tokio::pin!(music);
+    // Whoever knows the album first wins; the other lookup is dropped.
+    let without_music = match early {
+        Ok(result) => result,
+        Err(_) => tokio::select! {
+            result = &mut catalogs => match result {
+                Ok(
+                    found @ (AlbumResolution::Resolved { .. } | AlbumResolution::Ambiguous { .. }),
+                ) => return Ok(found),
+                other => other,
+            },
+            found = &mut music => match found {
+                Ok(Some(result)) => {
+                    return cache_resolution(&state.store, &membership_key, result);
+                }
+                _ => return catalogs.await,
+            },
+        },
+    };
+    match music.await {
+        Ok(Some(result)) => cache_resolution(&state.store, &membership_key, result),
+        _ => without_music,
+    }
+}
+
+/// The album of that title by that artist on YouTube Music, if its own tracks contain the song.
+async fn resolve_from_youtube_music(
+    store: &burrata_store::storage::Store,
+    track: &Track,
+) -> Option<AlbumResolution> {
+    use burrata_providers::youtube_music::catalog;
+    let album = track.album.as_deref()?.trim();
+    if album.is_empty() {
+        return None;
+    }
+    let artist = album_artist(track);
+    let parts = unstructured_credit_parts(track, &artist);
+    let lead = parts.first().unwrap_or(&artist);
+    let (found, _) = catalog::search_albums(store, &format!("{lead} {album}"), 1, 20)
+        .await
+        .ok()?;
+    let mut choices = Vec::new();
+    for release in same_title_and_artist(found, album, &artist, &parts) {
+        let Some(credit) = matching_release_credit(&release.credits, &artist, &parts)
+            .and_then(|credit| credit.artist.clone())
+        else {
+            continue;
+        };
+        let Ok(tracks) = catalog::release_tracks(store, &release).await else {
+            continue;
+        };
+        if on_the_same_album(track, &tracks) {
+            choices.push(AlbumChoice {
+                release,
+                artist: credit,
+                reason: "Matching recording in the album's own tracklist".into(),
+                evidence: AlbumMembershipEvidence::RecordingOccurrence,
+            });
+        }
+    }
+    match preferred_choice(&choices, album, false) {
+        Some(index) => Some(AlbumResolution::Resolved {
+            destination: choices.remove(index),
+        }),
+        None if !choices.is_empty() => Some(AlbumResolution::Ambiguous { choices }),
+        None => None,
+    }
+}
+
+/// Title and artist of the album agree already, so the song's own length may differ by a few
+/// seconds of silence between two services.
+fn on_the_same_album(track: &Track, tracks: &[Track]) -> bool {
+    recording_member(track, tracks)
+        || tracks
+            .iter()
+            .filter(|member| {
+                let same_length = Track {
+                    duration_seconds: member.duration_seconds,
+                    ..track.clone()
+                };
+                track
+                    .duration_seconds
+                    .zip(member.duration_seconds)
+                    .is_some_and(|(wanted, found)| (wanted - found).abs() <= 5.0)
+                    && recording_member(&same_length, std::slice::from_ref(member))
+            })
+            .count()
+            == 1
+}
+
+fn same_title_and_artist(
+    found: Vec<ArtistReleaseRef>,
+    album: &str,
+    artist: &str,
+    parts: &[String],
+) -> Vec<ArtistReleaseRef> {
+    found
+        .into_iter()
+        .filter(|release| {
+            key(&release.title) == key(album)
+                && release_credit_matches(&release.credits, artist, parts)
+        })
+        .take(3)
+        .collect()
+}
+
+async fn resolve_from_catalogs(
+    state: &crate::ServiceCtx,
+    track: &Track,
+    membership_key: &str,
+) -> Result<AlbumResolution, String> {
     let source_album_url = track.provenance["albumBrowseId"]
         .as_str()
         .filter(|id| {
@@ -1803,13 +1990,13 @@ pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumRe
             if let Some(result) =
                 resolve_credited_radio_edition(&state.artists, &credentials, track, album).await
             {
-                return cache_resolution(&state.store, &membership_key, result);
+                return cache_resolution(&state.store, membership_key, result);
             }
         }
         recording_searched = true;
         if let Some(result) = resolve_recording_albums(&state.artists, &credentials, track).await {
             if album.is_empty() || matches!(result, AlbumResolution::Resolved { .. }) {
-                return cache_resolution(&state.store, &membership_key, result);
+                return cache_resolution(&state.store, membership_key, result);
             }
             recording_fallback = Some(result);
         }
@@ -1834,7 +2021,7 @@ pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumRe
             resolve_single_credited_edition(&state.artists, &credentials, track, album, &artist)
                 .await
         {
-            return cache_resolution(&state.store, &membership_key, result);
+            return cache_resolution(&state.store, membership_key, result);
         }
     }
     let source_timeline = async {
@@ -1861,13 +2048,13 @@ pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumRe
         Ok(page) => page,
         Err(_) => {
             if let Some(result) = recording_fallback {
-                return cache_resolution(&state.store, &membership_key, result);
+                return cache_resolution(&state.store, membership_key, result);
             }
             if !recording_searched {
                 if let Some(result) =
                     resolve_recording_albums(&state.artists, &credentials, track).await
                 {
-                    return cache_resolution(&state.store, &membership_key, result);
+                    return cache_resolution(&state.store, membership_key, result);
                 }
             }
             return Ok(AlbumResolution::Unavailable {
@@ -2058,12 +2245,12 @@ pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumRe
     choices.dedup_by(|a, b| a.release.release == b.release.release);
     if choices.is_empty() {
         if let Some(result) = recording_fallback {
-            return cache_resolution(&state.store, &membership_key, result);
+            return cache_resolution(&state.store, membership_key, result);
         }
     }
     if choices.is_empty() && !recording_searched {
         if let Some(result) = resolve_recording_albums(&state.artists, &credentials, track).await {
-            return cache_resolution(&state.store, &membership_key, result);
+            return cache_resolution(&state.store, membership_key, result);
         }
     }
     let result = if let Some(index) = preferred_choice(
@@ -2082,7 +2269,7 @@ pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumRe
             source_album_url,
         }
     };
-    cache_resolution(&state.store, &membership_key, result)
+    cache_resolution(&state.store, membership_key, result)
 }
 
 fn cache_resolution(

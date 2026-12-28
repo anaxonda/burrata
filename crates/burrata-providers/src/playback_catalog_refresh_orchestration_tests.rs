@@ -699,7 +699,15 @@ else:
             f.helper_warmup.as_millis(),
             cancelled_at.elapsed().as_millis()
         );
-        assert!(f.transport.dropped.load(Ordering::SeqCst));
+        // The lookup runs in a task shared by all plays of the song; it ends right after.
+        let gone = async {
+            while !f.transport.dropped.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_millis(500), gone)
+            .await
+            .expect("cancelled lookup must be dropped");
         f.assert_exact_read();
         f.unchanged();
         f.assert_no_media_access();

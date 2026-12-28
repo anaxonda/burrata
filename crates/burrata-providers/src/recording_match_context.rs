@@ -54,6 +54,12 @@ fn candidate_name_pairs(candidate: &Candidate) -> (Vec<(String, String)>, Vec<St
                 artists.push(value.trim_end().trim_end_matches(" - Topic").to_owned());
             }
         }
+        // An opened upload lists its performers. Only a single one can stand for the credit.
+        if let Some([Value::String(only)]) = metadata["artists"].as_array().map(Vec::as_slice) {
+            if artists.is_empty() {
+                artists.push(only.trim_end().trim_end_matches(" - Topic").to_owned());
+            }
+        }
         for key in ["track", "catalogTitle", "title"] {
             if let Some(value) = metadata[key].as_str() {
                 titles.push(value.to_owned());
@@ -67,6 +73,17 @@ fn candidate_name_pairs(candidate: &Candidate) -> (Vec<(String, String)>, Vec<St
         }
     }
     (pairs, vec![candidate.title.clone()])
+}
+
+/// The name in "Name - Topic", "NameVEVO" and "Name Official".
+fn channel_artist(channel: &str) -> &str {
+    let name = channel.trim();
+    ["- Topic", "VEVO", "Official"]
+        .iter()
+        .find_map(|ending| name.strip_suffix(ending))
+        .map(str::trim_end)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(name)
 }
 
 /// Title and album agree and only the Latin accents of the title differ ("Bembé dè plena",
@@ -320,6 +337,7 @@ fn names_only_request(
     store: &Store,
     track: &Track,
     candidate: &Candidate,
+    stage: MatchStage,
     context: &mut AssessmentContext,
 ) -> Option<Track> {
     // Another performance with the same names hardly ever has the same length.
@@ -342,7 +360,14 @@ fn names_only_request(
     let native = crate::native_names::cached(store, track);
     let artists = [identity.0.as_slice(), &native.artists].concat();
     let titles = [identity.1.as_slice(), &native.titles].concat();
-    let (pairs, _) = candidate_name_pairs(candidate);
+    let (mut pairs, _) = candidate_name_pairs(candidate);
+    // A plain search row names its artist only as the channel. That is enough to open the upload;
+    // what is opened has to name the artist itself.
+    if stage == MatchStage::Search && pairs.is_empty() && candidate.provider == "youtube" {
+        if let Some(channel) = candidate.uploader.as_deref() {
+            pairs.push((channel_artist(channel).to_owned(), candidate.title.clone()));
+        }
+    }
     let (artist, title) = pairs
         .iter()
         .find(|(artist, title)| {
@@ -393,7 +418,7 @@ fn names_only_assessment(
     if contradicted {
         return None;
     }
-    let mut request = names_only_request(store, track, candidate, context)?;
+    let mut request = names_only_request(store, track, candidate, stage, context)?;
     if request.isrc.is_none() && track.provenance["manualFields"]["isrc"] != true {
         request.isrc = known_isrc.map(str::to_owned);
     }
@@ -1941,6 +1966,74 @@ mod tests {
             assert_eq!(found.action, accepted_at(stage), "{found:#?}");
             // Played, but never remembered as the verified source of this recording.
             assert_eq!(found.relationship, MatchRelationship::Probable);
+        }
+        // The upload as the extractor describes it: a list of performers, no single artist.
+        let real = |performers: Value, seconds: f64| Candidate {
+            uploader: Some("조용필Official".into()),
+            duration_seconds: Some(seconds),
+            source_metadata: Some(json!({
+                "provider":"youtube", "resolvedProviderId":"gGIxqajS4Zk",
+                "album":"30주년 기념 음반 Part 2 (30th Anniversary Greatest Hits Part 2)",
+                "artists":performers, "channel":"조용필Official",
+                "track":"고추잠자리 (Red Dragonfly)", "duration":seconds,
+                "sourceMetadataOrigin":"ytDlpFullInfo"
+            })),
+            ..upload.clone()
+        };
+        for (performers, seconds, accepted) in [
+            (json!(["조용필 (CHO YONG PIL)"]), 327.0, true),
+            (json!(["조용필 (CHO YONG PIL)"]), 286.0, false),
+            (json!(["서도 (sEODo)"]), 327.0, false),
+            (json!(["조용필 (CHO YONG PIL)", "아이유"]), 327.0, false),
+            (Value::Null, 327.0, false),
+        ] {
+            let found = run(
+                &song,
+                &real(performers.clone(), seconds),
+                MatchStage::Resolved,
+            );
+            assert_eq!(
+                found.action == MatchAction::Accept,
+                accepted,
+                "{performers} {found:#?}"
+            );
+        }
+        // A plain search row has only its channel's name: opened, but never accepted like that.
+        let known =
+            crate::test_support::open_store(&directory.path().join("known.sqlite")).unwrap();
+        crate::native_names::remember_for_test(&known, &song, &["고추잠자리"], &["조용필"]);
+        for (channel, opened) in [
+            ("조용필 (CHO YONG PIL)", true),
+            ("조용필Official", true),
+            ("조용필 - Topic", true),
+            ("서도 (sEODo)", false),
+            ("Official", false),
+        ] {
+            let row = Candidate {
+                uploader: Some(channel.into()),
+                source_metadata: None,
+                ..upload.clone()
+            };
+            let found = assess_for_playback(
+                &known,
+                &song,
+                &row,
+                MatchLevel::Balanced,
+                MatchStage::Search,
+            );
+            assert_eq!(
+                found.action != MatchAction::Reject,
+                opened,
+                "{channel} {found:#?}"
+            );
+            let found = assess_for_playback(
+                &known,
+                &song,
+                &row,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            );
+            assert_ne!(found.action, MatchAction::Accept, "{channel} {found:#?}");
         }
         let exact = assess_for_playback(
             &store,

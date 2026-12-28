@@ -49,7 +49,7 @@
     </div>
   {/if}
   {#if error}<p class="od-error" role="alert">{error}</p>{/if}
-  {#if measureNote}<small>{measureNote} Tapping works without a microphone.</small>{:else}<small>Measure exactly pauses music briefly and plays a short test sound while the microphone listens.</small>{/if}
+  {#if measureNote}<small>{measureNote}. Tapping works without a microphone.</small>{:else}<small>Measure exactly pauses music briefly and plays a short test sound while the microphone listens.</small>{/if}
 </div>
 
 <style>
