@@ -261,6 +261,10 @@ impl Handler for DaemonService {
                     object.insert("dryRun".into(), json!(true));
                 }
             }
+            // The queue belongs to the party while one runs: a device takes control of it as it is.
+            if spec.name == "speakers_take" && self.party.is_active() {
+                return handlers::take_speakers_as_they_are(&self.ctx, &arguments);
+            }
             if handlers::handles(&spec.name) {
                 use burrata_service::Effect;
                 // The guest mark is task-local and the file worker below is another task.
