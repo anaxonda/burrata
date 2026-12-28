@@ -307,9 +307,11 @@ impl Handler for DaemonService {
                 "get_automation_audit" => self.audit_log(&arguments),
                 "get_capabilities" => self.capabilities(&arguments),
                 "get_app_status" => self.app_status(&arguments),
-                "get_stream_beats" => self.stream.beats.command(
-                    arguments, call.principal, self.ctx.store.clone(),
-                ),
+                "get_stream_beats" => {
+                    let store = self.ctx.store.clone();
+                    self.stream.beats.guest_answer(&arguments, &store).await;
+                    self.stream.beats.command(arguments, call.principal, store)
+                }
                 name if crate::party::TOOLS.contains(&name) => {
                     self.party.tool(&self.ctx, name, &arguments).await
                 }

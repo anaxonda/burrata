@@ -2335,6 +2335,44 @@ mod decoder_process_tests {
     }
 }
 
+fn file_matches(path: &Path, hash: &str, active: &dyn Fn() -> bool) -> Option<()> {
+    let mut f = burrata_core::local_source::open(path).ok()?;
+    if f.metadata().ok()?.len() > MAX_ASSET_BYTES {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    let mut buf = [0; 65536];
+    while active() {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            return (format!("{:x}", digest.finalize()) == hash).then_some(());
+        }
+        digest.update(&buf[..n]);
+    }
+    None
+}
+
+/// The saved beats of a registered file that still holds those bytes. Never analyses.
+pub fn saved_registered_grid(
+    store: &burrata_store::storage::Store,
+    asset_id: &str,
+    file_hash: &str,
+) -> Option<BeatGridMeasurement> {
+    let asset = store.get_asset_by_id(asset_id).ok()??;
+    if asset.hash != file_hash || asset.track.playback_range.is_some() {
+        return None;
+    }
+    let grid = read_asset_cache(store, asset_id, file_hash)
+        .ok()?
+        .and_then(|r| r.beat_grid)?;
+    let path = Path::new(&asset.path);
+    if !burrata_core::local_source::is_saf(path) {
+        verified_asset_path(&asset.path).ok()?;
+    }
+    file_matches(path, file_hash, &|| true)?;
+    Some(grid)
+}
+
 /// Analyze the registered content without changing library metadata. The
 /// caller owns the worker, visibility lease and playback generation fence.
 /// The playing track can carry another ID than the file's recording (a Spotify
@@ -2362,22 +2400,7 @@ pub fn registered_grid(
     if !burrata_core::local_source::is_saf(path) {
         verified_asset_path(&asset.path).ok()?;
     }
-    let matches = || {
-        let mut f = burrata_core::local_source::open(path).ok()?;
-        if f.metadata().ok()?.len() > MAX_ASSET_BYTES {
-            return None;
-        }
-        let mut digest = Sha256::new();
-        let mut buf = [0; 65536];
-        while active() {
-            let n = f.read(&mut buf).ok()?;
-            if n == 0 {
-                return (format!("{:x}", digest.finalize()) == asset.hash).then_some(());
-            }
-            digest.update(&buf[..n]);
-        }
-        None
-    };
+    let matches = || file_matches(path, &asset.hash, active);
     matches()?;
     let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
     if let Some(grid) = read()?

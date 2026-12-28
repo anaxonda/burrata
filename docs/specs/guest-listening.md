@@ -122,10 +122,13 @@ check (`pageCapabilities().beats`); party guests never have it.
 * **Same authorisation as the stream**: a ticket is issued only from a signed, probed link the guest was allowed,
   and any change to that guest (switches, scope, pause, removal) ends the ticket. A change made during a song
   applies to its beats from the next song loaded.
-* **Nothing of the host's is read or written.** A guest's analysis is computed from the audio it is served (the
-  captured response for a stream, the served file for a shared file): no saved analysis, correction, tempo edit or
-  cache. A public-source play therefore answers the same whether or not the host has the song. Answers are not
-  cached between plays.
+* **Songs the host shares with this guest** (the check made for playing them, repeated before the store is read): the
+  host's saved beats of exactly that audio answer the first poll. Tapped beats and tempo edits stay host-only.
+* **Any other song: nothing of the host's is read.** The answer comes from an analysis of the audio the guest is served,
+  or from the guests' cache: results computed for guests only, in memory (512 songs, 7 days, gone at a restart), keyed
+  by source, encoding, duration and conversion, and only where the encoding is known. A public-source play therefore
+  answers the same, and as fast, whether or not the host has analysed the song. A cached answer can show that some
+  guest had the song's beats computed before; it never says who. Nothing a guest does is written to the host's store.
 * **Bounded**: one guest analysis at a time for all guests; at most 4 songs waiting (longest waiting first); 12 new
   songs per guest in 10 minutes; 60 polls a minute; 4 tickets per guest and 32 for all guests (never taken from the
   host's); captured audio up to 64 MiB, separate from the host's; songs of 8 s to 15 min; the longest model

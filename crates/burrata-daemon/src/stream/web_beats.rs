@@ -3,10 +3,13 @@
 //! source a plan already names, and only while a beat view waits for it.
 //!
 //! A listening guest with "Beats and visualizations" uses the same tickets and
-//! polls, but its analysis is always computed from the audio it is served: the
-//! guest path has no store, so nothing the host has saved (analysis, tapped
-//! beats, tempo edits, cache) can show in an answer or its timing. All guests
-//! together run one analysis at a time, which gives way to the host's.
+//! polls. For a song the host shares with that guest, the host's saved beats
+//! answer at once ([`Jobs::guest_answer`]). For any other song the store is never
+//! asked: the beats come from the audio the guest is served or from
+//! [`GuestCache`], which holds only what was computed for guests, so nothing the
+//! host has analysed can show in an answer or its timing. Tapped beats and tempo
+//! edits are never used. All guests together run one analysis at a time, which
+//! gives way to the host's.
 use super::{
     direct_for_format,
     input::{SpoolLimit, Spooled},
@@ -61,6 +64,61 @@ const GUEST_SONG_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// Whether the guest a ticket was issued to may still have its answer.
 pub(crate) type Guard = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Whether the host shares the ticket's song with the guest right now: the check
+/// made for playing it. Only tickets of shared songs carry one.
+pub(crate) type Shared =
+    Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
+
+/// Different views of one ticket that may look for an answer without analysis.
+const GUEST_LOOKUPS: usize = 4;
+const GUEST_CACHE: usize = 512;
+const GUEST_CACHE_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Beats computed for guests, by the exact audio served. In memory only: never
+/// the host's results, never stored, synced or backed up.
+#[derive(Default)]
+struct GuestCache(HashMap<String, (Instant, Instant, Grid)>);
+impl GuestCache {
+    fn get(&mut self, song: &Song, mode: Mode) -> Option<Grid> {
+        self.0
+            .retain(|_, (made, _, _)| made.elapsed() < GUEST_CACHE_AGE);
+        let (_, used, grid) = self.0.get_mut(&song.key)?;
+        if !serves_guest(grid, mode) {
+            return None;
+        }
+        *used = Instant::now();
+        Some(grid.clone())
+    }
+    fn put(&mut self, song: &Song, grid: &Grid) {
+        if !song.names_exact_audio()
+            || self
+                .0
+                .get(&song.key)
+                .is_some_and(|(_, _, old)| old.model_frames() > grid.model_frames())
+        {
+            return;
+        }
+        if self.0.len() >= GUEST_CACHE && !self.0.contains_key(&song.key) {
+            let oldest = self.0.iter().min_by_key(|(_, (_, used, _))| *used);
+            if let Some(key) = oldest.map(|(key, _)| key.clone()) {
+                self.0.remove(&key);
+            }
+        }
+        let now = Instant::now();
+        self.0.insert(song.key.clone(), (now, now, grid.clone()));
+    }
+}
+
+/// Guests never get the longest model context.
+fn guest_context(mode: Mode) -> Option<usize> {
+    let (limit, cap) = mode.model_context().zip(Mode::Balanced.model_context())?;
+    Some(limit.min(cap))
+}
+
+fn serves_guest(grid: &Grid, mode: Mode) -> bool {
+    guest_context(mode).is_none_or(|limit| beat_detection::sufficient(grid, limit))
+}
+
 /// Legacy owner sessions have a tier only. For devices with granular
 /// switches insist on the full preset (the separate delete switch is immaterial).
 pub(crate) fn allowed(d: &crate::tokens::Device) -> bool {
@@ -95,6 +153,17 @@ pub(crate) struct Song {
     remote: Option<Remote>,
 }
 impl Song {
+    /// Without a known variant the same ID can be served in another encoding.
+    fn names_exact_audio(&self) -> bool {
+        match &self.source {
+            Source::RegisteredAsset { .. } => true,
+            Source::Stream { provider, .. } => {
+                self.source.has_stable_audio_variant()
+                    || matches!(provider.as_str(), "jellyfin" | "subsonic")
+            }
+        }
+    }
+
     /// Whether the caller may analyse it is decided by whoever issues the ticket.
     pub(super) fn from_plan(plan: &Plan, format: Format) -> Option<Self> {
         let duration = plan.duration?;
@@ -153,6 +222,9 @@ struct Offer {
     checked: Option<Mode>,
     ready: Option<(Uuid, Mode, Option<Grid>)>,
     guest: Option<Guard>,
+    shared: Option<Shared>,
+    /// Guest views that already looked for an answer without analysis.
+    looked: Vec<(Uuid, Mode)>,
     /// Already charged to the guest's song quota.
     counted: bool,
 }
@@ -181,6 +253,7 @@ struct State {
     rates: Rates,
     guest_rates: Rates,
     guest_songs: Rates,
+    guest_cache: GuestCache,
     running: bool,
     guest_running: bool,
     /// One source is read at a time for the host's devices, and one for guests.
@@ -301,10 +374,93 @@ impl Jobs {
                 ready: None,
                 checked: None,
                 guest,
+                shared: None,
+                looked: vec![],
                 counted: false,
             },
         );
         Some(key)
+    }
+
+    /// Mark a guest's ticket as one for a song the host shares with that guest.
+    pub(crate) fn share(&self, key: Uuid, shared: Shared) {
+        if let Ok(mut s) = self.state.lock() {
+            if let Some(offer) = s.offers.get_mut(&key).filter(|o| o.guest.is_some()) {
+                offer.shared = Some(shared);
+            }
+        }
+    }
+
+    /// Before a guest's poll: put an answer that needs no analysis on its ticket,
+    /// from the guests' own cache or, for a song still shared with this guest,
+    /// from the host's saved beats.
+    pub(crate) async fn guest_answer(&self, arguments: &Value, store: &Arc<Store>) {
+        let Ok(Some(device)) = crate::party::CALLER
+            .try_with(|d| (d.is_guest() && !d.is_party_guest()).then(|| d.id.clone()))
+        else {
+            return;
+        };
+        let Ok(req) = serde_json::from_value::<Request>(arguments.clone()) else {
+            return;
+        };
+        self.find_guest_answer(&device, &req, store).await;
+    }
+
+    async fn find_guest_answer(&self, device: &str, req: &Request, store: &Arc<Store>) {
+        if req.mode == Mode::Off {
+            return;
+        }
+        let view = (req.client_id, req.mode);
+        let (song, shared, allowed) = {
+            let Ok(mut s) = self.state.lock() else { return };
+            let State {
+                offers,
+                guest_cache,
+                ..
+            } = &mut *s;
+            let Some(offer) = offers.get_mut(&req.key).filter(|o| {
+                o.device == device
+                    && o.created.elapsed() < super::SIGNED_TTL
+                    && !o.looked.contains(&view)
+                    && o.looked.len() < GUEST_LOOKUPS
+                    && !o
+                        .ready
+                        .as_ref()
+                        .is_some_and(|(client, mode, _)| (*client, *mode) == view)
+            }) else {
+                return;
+            };
+            let Some(allowed) = offer.guest.clone().filter(|allowed| allowed()) else {
+                return;
+            };
+            offer.looked.push(view);
+            if let Some(grid) = guest_cache.get(&offer.song, req.mode) {
+                offer.ready = Some((view.0, view.1, Some(grid)));
+                return;
+            }
+            let Some(shared) = offer.shared.clone() else {
+                return;
+            };
+            (offer.song.clone(), shared, allowed)
+        };
+        if !shared().await {
+            return;
+        }
+        let (store, mode) = (store.clone(), req.mode);
+        let found = tokio::task::spawn_blocking(move || {
+            saved(&store, &song).filter(|grid| serves_guest(grid, mode))
+        })
+        .await;
+        // The share can have ended while the store was read.
+        let Ok(Some(grid)) = found else { return };
+        if !allowed() {
+            return;
+        }
+        if let Ok(mut s) = self.state.lock() {
+            if let Some(offer) = s.offers.get_mut(&req.key) {
+                offer.ready = Some((view.0, view.1, Some(grid)));
+            }
+        }
     }
 
     // Share immutable response chunks. Never block the body on analysis,
@@ -821,6 +977,9 @@ impl Jobs {
                 if let Ok(mut s) = jobs.state.lock() {
                     s.guest_running = false;
                     if !stopped.get() {
+                        if let Some(grid) = &result {
+                            s.guest_cache.put(&song, grid);
+                        }
                         if let Some(o) = s.offers.get_mut(&req.key) {
                             o.ready = Some((req.client_id, req.mode, result));
                             o.audio = None;
@@ -864,9 +1023,8 @@ fn analyze_guest(song: &Song, input: Input, mode: Mode, active: &dyn Fn() -> boo
     }
     let source = matches!(input, Input::File(_));
     let pcm = decode(song, input, active)?;
-    // Guests never get the longest model context.
-    let mut grid = match mode.model_context().zip(Mode::Balanced.model_context()) {
-        Some((limit, cap)) => beat_detection::whole_grid(&pcm, limit.min(cap), active),
+    let mut grid = match guest_context(mode) {
+        Some(limit) => beat_detection::whole_grid(&pcm, limit, active),
         None => burrata_providers::media::beat_grid_while(&pcm, active),
     }?;
     // A converted file starts later by the encoder's priming, as for devices.
@@ -877,32 +1035,23 @@ fn analyze_guest(song: &Song, input: Input, mode: Mode, active: &dyn Fn() -> boo
     active().then_some(grid)
 }
 
-fn analyze(
-    store: &Store,
-    song: &Song,
-    input: Option<Input>,
-    mode: Mode,
-    active: &dyn Fn() -> bool,
-) -> Option<Grid> {
-    let model = mode.model_context();
+/// The host's best saved beats of exactly this audio, on the clock of what the
+/// browser gets. Computes nothing.
+fn saved(store: &Store, song: &Song) -> Option<Grid> {
+    let served = |mut grid: Grid| {
+        if song.aac {
+            shift(&mut grid, 1024. * 1000. / 48000.)
+        }
+        grid
+    };
     let identity = match &song.source {
         Source::RegisteredAsset {
-            asset_id: id,
+            asset_id,
             file_hash,
             ..
-        } => {
-            if &store.get_asset_by_id(id).ok()??.hash != file_hash {
-                return None;
-            }
-            let mut grid = stream_analysis::registered_grid(store, id, model, active)?;
-            if song.aac {
-                shift(&mut grid, 1024. * 1000. / 48000.)
-            }
-            return Some(grid);
-        }
+        } => return stream_analysis::saved_registered_grid(store, asset_id, file_hash).map(served),
         Source::Stream { .. } => song.source.cache_identity().ok()?,
     };
-    let _slot = beat_detection::song_slot(active)?;
     let read = |ns, key| store.read_analysis_cache_record(ns, key).ok().flatten();
     let native = read("stream-analysis-v2", &identity)
         .and_then(|v| serde_json::from_value::<WholeTrackAnalysis>(v).ok())
@@ -912,19 +1061,38 @@ fn analyze(
                 && (a.duration_seconds - song.duration).abs() < 0.1
         })
         .and_then(|a| a.beat_grid)
-        .map(|mut g| {
-            if song.aac {
-                shift(&mut g, 1024. * 1000. / 48000.)
-            }
-            g
-        });
-    let saved = read(CACHE, &song.key)
+        .map(served);
+    let web = read(CACHE, &song.key)
         .and_then(|v| serde_json::from_value::<Grid>(v).ok())
         .filter(|g| g.validate(song.duration).is_ok());
-    let best = native
-        .into_iter()
-        .chain(saved)
-        .max_by_key(Grid::model_frames);
+    native.into_iter().chain(web).max_by_key(Grid::model_frames)
+}
+
+fn analyze(
+    store: &Store,
+    song: &Song,
+    input: Option<Input>,
+    mode: Mode,
+    active: &dyn Fn() -> bool,
+) -> Option<Grid> {
+    let model = mode.model_context();
+    if let Source::RegisteredAsset {
+        asset_id: id,
+        file_hash,
+        ..
+    } = &song.source
+    {
+        if &store.get_asset_by_id(id).ok()??.hash != file_hash {
+            return None;
+        }
+        let mut grid = stream_analysis::registered_grid(store, id, model, active)?;
+        if song.aac {
+            shift(&mut grid, 1024. * 1000. / 48000.)
+        }
+        return Some(grid);
+    }
+    let _slot = beat_detection::song_slot(active)?;
+    let best = saved(store, song);
     if best
         .as_ref()
         .is_some_and(|g| model.is_none_or(|n| beat_detection::sufficient(g, n)))
@@ -1498,6 +1666,155 @@ mod tests {
             store.read_analysis_cache_record(CACHE, &song.key).unwrap(),
             Some(json!(planted))
         );
+    }
+
+    fn planted(version: u32) -> Grid {
+        Grid {
+            method: Some(Grid::MODEL.into()),
+            version,
+            first_beat_ms: 100.,
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            beat_count: 3,
+            sections: vec![],
+            beat_deltas_ms: vec![900, 900],
+        }
+    }
+
+    async fn guest_poll(jobs: &Arc<Jobs>, store: &Arc<Store>, key: Uuid, mode: Mode) -> Value {
+        let request = Request {
+            key,
+            client_id: key,
+            mode,
+        };
+        jobs.find_guest_answer("guest", &request, store).await;
+        ask(jobs, store, "guest", key, mode).unwrap()
+    }
+
+    #[tokio::test]
+    async fn saved_beats_answer_a_guest_only_while_the_song_is_shared() {
+        let (_dir, store) = test_store();
+        let on = Arc::new(AtomicBool::new(true));
+        for format in [Format::Auto, Format::Aac] {
+            let song = Song::from_plan(&fixture(), format).unwrap();
+            store
+                .write_analysis_cache_record(CACHE, &song.key, &json!(planted(3)), None)
+                .unwrap();
+            // Not shared, shared, and shared until the store is about to be read.
+            for (shared, found) in [(None, false), (Some(true), true), (Some(false), false)] {
+                let jobs = Arc::new(Jobs::default());
+                let guard = on.clone();
+                let key = jobs
+                    .offer(
+                        "guest".into(),
+                        song.clone(),
+                        Some(Arc::new(move || guard.load(SeqCst))),
+                    )
+                    .unwrap();
+                if let Some(shared) = shared {
+                    jobs.share(key, Arc::new(move || Box::pin(std::future::ready(shared))));
+                }
+                let answer = guest_poll(&jobs, &store, key, Mode::Accurate).await;
+                assert_eq!(answer["done"], found, "{shared:?}");
+                if found {
+                    assert_eq!(answer["beatGrid"], json!(planted(3)));
+                }
+                // The host's result never enters the guests' cache.
+                assert!(jobs.state.lock().unwrap().guest_cache.0.is_empty());
+            }
+        }
+        // The host's own ticket takes no share, and an ended ticket no answer.
+        let jobs = Arc::new(Jobs::default());
+        let song = Song::from_plan(&fixture(), Format::Auto).unwrap();
+        let own = jobs.offer("owner".into(), song.clone(), None).unwrap();
+        jobs.share(own, Arc::new(|| Box::pin(std::future::ready(true))));
+        assert!(jobs.state.lock().unwrap().offers[&own].shared.is_none());
+        let key = guest_offer(&jobs, "guest", None, &on);
+        jobs.share(key, Arc::new(|| Box::pin(std::future::ready(true))));
+        on.store(false, SeqCst);
+        let request = Request {
+            key,
+            client_id: key,
+            mode: Mode::Light,
+        };
+        jobs.find_guest_answer("guest", &request, &store).await;
+        assert!(jobs.state.lock().unwrap().offers[&key].ready.is_none());
+        assert_eq!(
+            ask(&jobs, &store, "guest", key, Mode::Light),
+            Err(StatusCode::NOT_FOUND)
+        );
+    }
+
+    #[tokio::test]
+    async fn guests_reuse_what_was_computed_for_guests_for_the_same_audio() {
+        let (dir, store) = test_store();
+        let Some(path) = clicks(dir.path()) else {
+            return;
+        };
+        let mut plan = fixture();
+        if let Some(Source::Stream {
+            audio_variant_sha256,
+            ..
+        }) = &mut plan.beats
+        {
+            *audio_variant_sha256 = Some("c".repeat(64));
+        }
+        let jobs = Arc::new(Jobs::default());
+        let offer = |plan: &Plan, format, file: Option<&PathBuf>| {
+            let mut song = Song::from_plan(plan, format).unwrap();
+            song.file = file.cloned();
+            jobs.offer("guest".into(), song, Some(Arc::new(|| true)))
+                .unwrap()
+        };
+        let first = offer(&plan, Format::Auto, Some(&path));
+        let answer = guest_poll(&jobs, &store, first, Mode::Light).await;
+        assert_eq!(answer["done"], false);
+        wait_idle(&jobs);
+        let computed = guest_poll(&jobs, &store, first, Mode::Light).await;
+        assert_eq!(computed["done"], true, "{computed}");
+        // No input at all: only the cache can answer, and at the first poll.
+        let again = offer(&plan, Format::Auto, None);
+        assert_eq!(
+            guest_poll(&jobs, &store, again, Mode::Light).await,
+            computed
+        );
+        // Another rendition or another encoding of the ID is other audio.
+        let aac = offer(&plan, Format::Aac, None);
+        assert_eq!(
+            guest_poll(&jobs, &store, aac, Mode::Light).await["done"],
+            false
+        );
+        let other = offer(&fixture(), Format::Auto, None);
+        assert_eq!(
+            guest_poll(&jobs, &store, other, Mode::Light).await["done"],
+            false
+        );
+        // The host's database has nothing of it.
+        assert!(store
+            .list_analysis_cache_records(CACHE, 10)
+            .unwrap()
+            .is_empty());
+
+        let mut cache = GuestCache::default();
+        let mut song = Song::from_plan(&plan, Format::Auto).unwrap();
+        for n in 0..GUEST_CACHE + 20 {
+            song.key = n.to_string();
+            cache.put(&song, &planted(2));
+        }
+        assert_eq!(cache.0.len(), GUEST_CACHE);
+        assert!(cache.get(&song, Mode::Light).is_some());
+        // A shorter analysis never replaces a longer one, and old ones go.
+        cache.put(&song, &planted(3));
+        cache.put(&song, &planted(2));
+        assert_eq!(cache.get(&song, Mode::Light), Some(planted(3)));
+        if let Some(old) = Instant::now().checked_sub(GUEST_CACHE_AGE) {
+            cache.0.get_mut(&song.key).unwrap().0 = old;
+            assert!(cache.get(&song, Mode::Light).is_none());
+        }
+        let unnamed = Song::from_plan(&fixture(), Format::Auto).unwrap();
+        cache.put(&unnamed, &planted(3));
+        assert!(!cache.0.contains_key(&unnamed.key));
     }
 
     /// The song's source behind a media server; `None` hands out nothing.

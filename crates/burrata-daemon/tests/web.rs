@@ -2049,6 +2049,33 @@ async fn guest_beats_follow_the_switch_and_the_shared_songs() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert_eq!(result["beatGrid"]["version"], 1, "{result}");
+    // What the host saved for the shared song answers the first poll.
+    let store = &w.daemon.service.ctx.store;
+    burrata_engine::stream_analysis::registered_grid(store, "asset-clicks", None, &|| true)
+        .unwrap();
+    let mut row = store
+        .list_analysis_records_for_assets(&["asset-clicks".into()])
+        .unwrap()
+        .remove(0);
+    let grid = json!({"method":"beat-this-small0","version":3,"firstBeatMs":120.0,
+        "beatsPerBar":4,"downbeatOffsetMs":null,"downbeatConfidence":0.0,"beatCount":3,
+        "sections":[],"beatDeltasMs":[700,700]});
+    row["payload"]["analysis"]["beatGrid"] = grid.clone();
+    store
+        .save_analysis_record(
+            "asset-clicks",
+            row["inputHash"].as_str().unwrap(),
+            row["version"].as_str().unwrap(),
+            "completed",
+            &row["payload"],
+        )
+        .unwrap();
+    let (_, signed) = sign().await;
+    let saved = request(&signed["info"]["beatKey"]);
+    let (_, body) = w.call(&guest, "get_stream_beats", saved).await;
+    let answer = &body["structuredContent"]["result"];
+    assert_eq!(answer["done"], true, "{body}");
+    assert_eq!(answer["beatGrid"], grid, "{body}");
     // Off again while the page is open: the old ticket is dead at once, and
     // stays dead when the switch returns.
     set(json!({"libraryAccess": library}));

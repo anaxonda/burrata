@@ -2524,7 +2524,11 @@ async fn sign_stream(
                     (beat_device(&state, &headers), info.beats)
                 {
                     let beats = &state.remote.service().stream.beats;
+                    let listener = guest.as_ref().map(|_| device.clone());
                     if let Some(key) = beats.offer(device, song, guest) {
+                        if let Some(listener) = listener.filter(|_| !public_only) {
+                            beats.share(key, shared_check(&state, listener, body.track_id.clone()));
+                        }
                         answer["info"]["beatKey"] = json!(key);
                     }
                 }
@@ -3911,6 +3915,29 @@ fn beat_device(
                 .is_some_and(|p| p.beats)
     });
     guard().then_some((device.id, Some(guard)))
+}
+
+/// The check made for playing a shared song, for the host's saved beats of it.
+fn shared_check(
+    state: &WebState,
+    guest: String,
+    track_id: String,
+) -> crate::stream::web_beats::Shared {
+    let devices = state.web.devices.clone();
+    let service = Arc::downgrade(state.remote.service());
+    Arc::new(move || {
+        let (devices, service) = (devices.clone(), service.clone());
+        let (guest, track_id) = (guest.clone(), track_id.clone());
+        Box::pin(async move {
+            let Some(service) = service.upgrade() else {
+                return false;
+            };
+            let Some(perms) = devices.listening_guest_permissions(&guest).flatten() else {
+                return false;
+            };
+            crate::stream::guest_has_shared_listing(&service.ctx, &perms, &track_id).await
+        })
+    })
 }
 
 #[cfg(test)]
