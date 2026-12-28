@@ -36,24 +36,45 @@ export class GuestPersonal {
     return COMMANDS.has(command);
   }
 
-  /**
-   * The records this guest may still be shown, each with its song. The others stay stored, unseen.
-   * A song the host cannot be asked about is not shown: the question fails instead.
-   */
-  private async shown<T extends { trackId: string; track?: Track }>(records: T[]): Promise<(T & { track: Track })[]> {
-    const ids = [...new Set(records.map((record) => record.trackId))];
+  private pending = new Map<string, ReturnType<GuestPersonal["readVisibility"]>>();
+
+  permissionsChanged(): void {
+    this.pending = new Map();
+  }
+
+  /** Share only outstanding reads, and only within this grant. */
+  visibility(trackIds: string[]) {
+    const ids = [...new Set(trackIds)].sort();
+    const key = JSON.stringify(ids);
+    const pending = this.pending;
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const request = this.readVisibility(ids, () => pending === this.pending).finally(() => pending.delete(key));
+    pending.set(key, request);
+    return request;
+  }
+
+  private async readVisibility(ids: string[], current: () => boolean) {
     const allowed = new Set<string>(), listings = new Map<string, Track>();
     for (let from = 0; from < ids.length; from += 500) {
       const answer = await this.visible(ids.slice(from, from + 500));
+      if (!current()) return null;
       answer.visible.forEach((id) => allowed.add(id));
       answer.tracks.forEach((track) => listings.set(track.id, track));
     }
+    return { allowed, listings };
+  }
+
+  private async shown<T extends { trackId: string; track?: Track }>(records: T[]): Promise<(T & { track: Track })[]> {
+    const result = await this.visibility(records.map(record => record.trackId));
+    if (!result) return [];
+    const { allowed, listings } = result;
     return records.flatMap((record) => {
       if (!allowed.has(record.trackId)) return [];
       const track = record.track ?? listings.get(record.trackId);
       if (!track) return [];
-      if (!record.track) this.store.fill(track);
-      return [{ ...record, track }];
+      // Sorting maps each track object back to one occurrence, even for a shared listing.
+      return [{ ...record, track: { ...track } }];
     });
   }
 

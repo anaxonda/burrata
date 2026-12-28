@@ -12,7 +12,6 @@ import { randomUuid } from "./uuid";
 import { WebPlaybackBackend, playsOpus, wantsAac } from "./web-playback";
 
 const DEVICE_KEY = "burrata.web.deviceId";
-const GUEST_SESSION_KEY = "burrata.guest.session.v1";
 const SAVE_DELAY_MS = 1500;
 const REVISION_KEY = "burrata.web.sessionRevision.v1";
 let lastRevision = 0;
@@ -71,6 +70,7 @@ export interface WebPlayer {
   safari?: boolean;
   /** The most recent session saved by another of the owner's devices. */
   otherSession(): Promise<SavedClientSession | null>;
+  refreshGuestQueue?(): Promise<void>;
   disconnect(): void;
   /** Take over that session and start playing. */
   continueHere(saved: SavedClientSession): Promise<void>;
@@ -99,7 +99,16 @@ export async function installWebPlayer(
   const deviceName = options.deviceName ?? browserDeviceName();
   // A guest's History and Liked Songs pages read this browser's own records. Party guests get no player here.
   const guestStore = options.guest ? new GuestStore(storage, options.hostId ?? "", undefined, options.onSaveError) : null;
-  if (guestStore) http.setGuestPersonal(new GuestPersonal(guestStore, (ids) => http.visibleRecords(ids)));
+  const personal = guestStore ? new GuestPersonal(guestStore, (ids) => http.visibleRecords(ids)) : null;
+  if (personal) http.setGuestPersonal(personal);
+  const sessionKey = options.guest && options.hostId ? `burrata.guest.session.v1.${encodeURIComponent(options.hostId)}` : null;
+  const saveGuest = (session: ClientSession) => {
+    if (!sessionKey) return;
+    try {
+      if (session.queue.length) storage.setItem(sessionKey, JSON.stringify(session));
+      else storage.removeItem(sessionKey);
+    } catch { /* storage unavailable */ }
+  };
   const safari = options.preferAac ?? wantsAac();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: { session: ClientSession; entryId: string } | null = null;
@@ -195,7 +204,7 @@ export async function installWebPlayer(
     latest = null;
     if (options.guest) {
       // Guests change nothing on the server: queue and position stay in this browser.
-      try { storage.setItem(GUEST_SESSION_KEY, JSON.stringify(session)); } catch { /* storage full */ }
+      saveGuest(session);
     } else {
       // Keep the same ID through position saves, even for repeated tracks.
       const now = Date.now();
@@ -252,7 +261,20 @@ export async function installWebPlayer(
     if (nativeOnly) {
       // The native engine is the only output: a browser session would be discarded, so don't fetch it.
     } else if (options.guest) {
-      saved = JSON.parse(storage.getItem(GUEST_SESSION_KEY) ?? "null");
+      saved = sessionKey && personal ? JSON.parse(storage.getItem(sessionKey) ?? "null") : null;
+      if (saved && personal && Array.isArray(saved.queue) && saved.queue.length) {
+        const result = await personal.visibility(saved.queue.map(track => track.id));
+        if (!result) saved = null;
+        else {
+          const current = saved.queue[saved.index];
+          const queue = saved.queue.filter(track => result.allowed.has(track.id));
+          if (queue.length !== saved.queue.length) {
+            const index = queue.indexOf(current);
+            saved = { ...saved, queue, index: Math.max(0, index), position: index < 0 ? 0 : saved.position };
+            saveGuest(saved);
+          }
+        }
+      }
     } else {
       saved = (await http.callTool<SavedClientSession | null>("session_get", { deviceId }))?.session ?? null;
       sawSessionRevision((saved as { revision?: unknown } | null)?.revision);
@@ -280,6 +302,21 @@ export async function installWebPlayer(
     output,
     deviceId,
     safari,
+    async refreshGuestQueue() {
+      if (!personal) return;
+      let unavailable = false;
+      const changed = await backend.refreshGuestQueue(async ids => {
+        try { return (await personal.visibility(ids))?.allowed ?? null; }
+        catch {
+          // Hide unverified entries but leave the saved queue for a later, successful restore.
+          unavailable = true;
+          return new Set<string>();
+        }
+      });
+      if (!changed || disconnected) return;
+      latest = null;
+      if (!unavailable) saveGuest(backend.exportSession());
+    },
     disconnect() {
       window.removeEventListener("pagehide", closeOffer);
       window.removeEventListener("pageshow", resume);

@@ -311,7 +311,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private awake = false;
   private lastSessionEmit = 0;
   private readonly listeners = new Map<PlaybackEventName, Set<(payload: unknown) => void>>();
-  private readonly signed = new Map<string, SignedStream & { expiresAt: number }>();
+  private signed = new Map<string, SignedStream & { expiresAt: number }>();
   private current: Slot;
   private standby: Slot;
   private disposed = false;
@@ -761,19 +761,48 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.publish();
   }
 
-  private async removeEntries(indices: number[]): Promise<void> {
+  /** Discard old grants immediately, including a preload still being signed. */
+  async refreshGuestQueue(visible: (ids: string[]) => Promise<Set<string> | null>): Promise<boolean> {
+    this.release(this.standby);
+    this.signed = new Map();
+    const cache = this.signed;
+    const ids = new Set(this.queue.map(track => track.id));
+    if (!ids.size) return false;
+    const allowed = await visible([...ids]);
+    if (!allowed || cache !== this.signed || this.disposed) return false;
+    const denied = (track: Track) => ids.has(track.id) && !allowed.has(track.id);
+    const drop = this.queue.flatMap((track, i) => denied(track) ? [i] : []);
+    if (!drop.length) {
+      if (!this.paused) this.planNext();
+      return false;
+    }
+    this.release(this.standby);
+    this.signed = new Map();
+    await this.removeEntries(drop, true);
+    return true;
+  }
+
+  private async removeEntries(indices: number[], refused = false): Promise<void> {
     const drop = new Set(indices.filter((i) => Number.isInteger(i) && i >= 0 && i < this.queue.length));
     if (!drop.size) return;
     const currentId = this.entryIds[this.index];
     const removedCurrent = drop.has(this.index);
     // The track that follows the removed run takes the current slot.
     let successor: string | null = null;
-    if (removedCurrent) {
+    if (removedCurrent && !refused) {
       for (let i = this.index + 1; i < this.entryIds.length; i++) if (!drop.has(i)) { successor = this.entryIds[i]; break; }
     }
+    // Keep the current occurrence just long enough to choose the next as for a refused stream.
+    if (removedCurrent && refused) drop.delete(this.index);
     this.queue = this.queue.filter((_, i) => !drop.has(i));
     this.entryIds = this.entryIds.filter((_, i) => !drop.has(i));
     this.queueRevision++;
+    if (removedCurrent && refused) {
+      this.index = this.entryIds.indexOf(currentId);
+      this.stopAudio();
+      this.lastPosition = 0;
+      return this.onFailure("The host has not allowed you to play this song.", true);
+    }
     if (removedCurrent) {
       const at = successor ? this.entryIds.indexOf(successor) : -1;
       if (at >= 0) {
@@ -934,7 +963,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private async urlsFor(track: Track, ended: AbortSignal): Promise<SignedStream & { expiresAt: number }> {
-    const cached = this.signed.get(track.id);
+    const cache = this.signed;
+    const cached = cache.get(track.id);
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
     const format = this.formatFor(track.id);
     // The link's life starts when the server signs it, which is before its probe: count from the request.
@@ -942,7 +972,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const fresh = await this.bounded(ended, SIGN_TIMEOUT_MS, (signal) =>
       this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}) }, signal));
     const entry = { ...fresh, expiresAt: asked + fresh.expiresInSeconds * 1000 };
-    if (fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
+    if (cache !== this.signed || fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
     this.signed.delete(track.id);
     this.signed.set(track.id, entry);
     // Bounded: drop expired entries, then the oldest beyond the cap (Map keeps insertion order).
@@ -1279,22 +1309,25 @@ export class WebPlaybackBackend implements PlaybackBackend {
     }
   }
 
-  private async onFailure(message: string): Promise<void> {
+  private async onFailure(message: string, removeCurrent = false): Promise<void> {
     // A paused player stays where it is; only one that is meant to play skips on.
     const playing = !this.paused;
     this.message = message;
     this.paused = true;
     this.status = "failed";
     this.consecutiveFailures++;
-    this.publish();
     // Like the native engine, skip a bad track unless everything is failing.
     const limit = Math.min(MAX_CONSECUTIVE_FAILURES, Math.max(1, this.queue.length));
-    if (playing && this.consecutiveFailures < limit && !this.disposed) {
-      const next = this.chooseNext();
-      if (next !== null && next !== this.index) {
-        await this.load(next, { position: 0, autoplay: true });
-      }
+    const next = playing && this.consecutiveFailures < limit && !this.disposed ? this.chooseNext() : null;
+    const nextId = next !== null && next !== this.index ? this.entryIds[next] : null;
+    if (removeCurrent) {
+      this.queue.splice(this.index, 1);
+      this.entryIds.splice(this.index, 1);
+      this.index = Math.min(this.index, this.queue.length - 1);
+      if (this.index < 0) this.status = "idle";
     }
+    this.publish();
+    if (nextId) await this.load(this.entryIds.indexOf(nextId), { position: 0, autoplay: true });
   }
 
   private onTimeUpdate(): void {

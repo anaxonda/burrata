@@ -50,54 +50,24 @@ describe("GuestStore", () => {
 
   const oldRecord = () => JSON.stringify({ version: 1, queue: [], history: [{ trackId: "local:old", playedAt: 1 }, { trackId: "local:old", playedAt: 2 }], likes: ["local:liked", "local:old"], notes: [] });
 
-  it("moves the shared record of older versions here without losing a play or a like", () => {
+  it("leaves unbound plays and likes untouched even on clear and unlike", () => {
     const storage = memory();
     storage.setItem("burrata.guest.v1", oldRecord());
-    let store = new GuestStore(storage, "h", () => 50);
-    expect(store.history().map((play) => [play.trackId, play.playedAt, play.track])).toEqual([["local:old", 2, undefined], ["local:old", 1, undefined]]);
-    expect(store.likes().map((like) => like.trackId)).toEqual(["local:liked", "local:old"]);
-    expect(storage.getItem("burrata.guest.v1")).toBeNull();
-    // The host's listing fills in what only had an id, and it is kept.
-    store.fill(song("local:old", { provider: "local" }));
-    store = new GuestStore(storage, "h");
-    expect(store.history().map((play) => play.track?.title)).toEqual(["Song local:old", "Song local:old"]);
-    expect(store.likes().map((like) => like.track?.title)).toEqual([undefined, "Song local:old"]);
-    store.clearHistory();
-    expect(new GuestStore(storage, "h").history()).toEqual([]);
-  });
-
-  it("moves the records kept per guest session, never released", () => {
-    const storage = memory();
-    const play = { trackId: "a", playedAt: 5, sessionId: "guest-000000000000005-x", track: song("a") };
-    storage.setItem("burrata.guest.v2.guest-one.play.guest-000000000000005-x", JSON.stringify(play));
-    storage.setItem("burrata.guest.v2.guest-one.like.youtube:a", JSON.stringify({ trackId: "youtube:a", likedAt: 5, track: song("youtube:a") }));
+    storage.setItem("burrata.guest.v2.one.play.p", JSON.stringify({ trackId: "a", playedAt: 5, sessionId: "p" }));
+    storage.setItem("burrata.guest.v2.one.like.a", JSON.stringify({ trackId: "a", likedAt: 5 }));
+    const before = new Map(storage.map);
     const store = new GuestStore(storage, "h");
-    expect(store.history()).toEqual([play]);
-    expect(store.isLiked("youtube:a")).toBe(true);
-    expect([...storage.map.keys()].every((key) => key.startsWith("burrata.guest.v3.h."))).toBe(true);
-  });
-
-  it("keeps the old record while the storage cannot take it, and clearing still removes it", () => {
-    const storage = memory();
-    storage.setItem("burrata.guest.v1", oldRecord());
-    const set = storage.setItem;
-    storage.setItem = (key, value) => { if (key !== "burrata.guest.v1") throw new DOMException("full", "QuotaExceededError"); set(key, value); };
-    let store = new GuestStore(storage, "h");
-    const left = JSON.parse(storage.getItem("burrata.guest.v1")!) as { history: unknown[]; likes: unknown[] };
-    expect([left.history.length, left.likes.length]).toEqual([2, 2]);
-    store.clearHistory();
-    store.setLiked(song("local:liked"), false);
-    store.setLiked(song("local:old"), false);
-    expect(storage.getItem("burrata.guest.v1")).toBeNull();
-    storage.setItem = set;
-    store = new GuestStore(storage, "h");
     expect([store.history(), store.likes()]).toEqual([[], []]);
+    store.clearHistory();
+    store.removePlay("p");
+    for (const id of ["a", "local:liked"]) store.setLiked(song(id), false);
+    expect(storage.map).toEqual(before);
   });
 
   it("counts 500 moved plays of any old id before a new one, and drops the oldest", () => {
     const storage = memory();
-    const history = Array.from({ length: HISTORY_LIMIT }, (_, i) => ({ trackId: "a", playedAt: i + 1, sessionId: `guest-${(HISTORY_LIMIT - i).toString(16).padStart(8, "f")}-uuid`, track: song("a") }));
-    storage.setItem("burrata.guest.v1", JSON.stringify({ version: 1, history, likes: [] }));
+    const history = Array.from({ length: HISTORY_LIMIT }, (_, i) => ({ trackId: "a", playedAt: i + 1, sessionId: `guest-${String(i + 1).padStart(15, "0")}-old-uuid`, track: song("a") }));
+    for (const item of history) storage.setItem(`burrata.guest.v3.h.play.${item.sessionId}`, JSON.stringify(item));
     const store = new GuestStore(storage, "h", () => 10_000);
     store.recordPlay(song("new"));
     const kept = store.history();
@@ -109,7 +79,10 @@ describe("GuestStore", () => {
 
   it("skips what it cannot read and keeps going", () => {
     const storage = memory();
-    storage.setItem("burrata.guest.v1", JSON.stringify({ version: 1, history: [null, { trackId: "a", playedAt: 1e20 }, { trackId: "b", playedAt: 2 }], likes: [null, 5, "b"] }));
+    for (const [sessionId, trackId, playedAt] of [["1", "a", 1e20], ["2", "b", 2]]) {
+      storage.setItem(`burrata.guest.v3.h.play.${sessionId}`, JSON.stringify({ trackId, playedAt, sessionId }));
+    }
+    storage.setItem("burrata.guest.v3.h.like.b", JSON.stringify({ trackId: "b", likedAt: 1 }));
     storage.setItem("burrata.guest.v3.h.play.guest-000000000000009-x", "{not json");
     storage.setItem("burrata.guest.v3.h.like.bad", JSON.stringify({ trackId: "bad", likedAt: 9, track: { title: 1 } }));
     const store = new GuestStore(storage, "h");
@@ -120,25 +93,31 @@ describe("GuestStore", () => {
     expect(store.likes().map((like) => like.trackId)).toEqual(["b", "bad"]);
   });
 
-  it("removes a guest session's leftovers when clearing or unliking", () => {
+  it.each(["oversized", "blocked", "retry", "quota"])("preserves all plays on a failed %s write", (mode) => {
     const storage = memory();
-    const set = storage.setItem;
-    storage.setItem("burrata.guest.v2.one.play.p", JSON.stringify({ trackId: "a", playedAt: 5, sessionId: "p" }));
-    storage.setItem("burrata.guest.v2.one.like.a", JSON.stringify({ trackId: "a", likedAt: 5 }));
-    // Nothing new fits: the move has to wait.
-    storage.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
     const store = new GuestStore(storage, "h");
-    expect(storage.map.size).toBe(2);
-    store.clearHistory();
-    store.setLiked(song("a"), false);
-    expect(storage.map.size).toBe(0);
-    storage.setItem = set;
+    for (const id of ["a", "b", "c"]) store.recordPlay(song(id));
+    const before = new Map(storage.map);
+    const set = storage.setItem;
+    storage.removeItem = vi.fn(storage.removeItem);
+    storage.setItem = (key, value) => {
+      if (key.includes(".like.")) {
+        const blocked = mode === "blocked" || (mode === "retry" && storage.length < 3);
+        throw new DOMException("failed", blocked ? "SecurityError" : "QuotaExceededError");
+      }
+      set(key, value);
+    };
+    expect(store.setLiked(song("d", { title: "d".repeat(mode === "oversized" ? 2000 : 1) }), true)).toBe(false);
+    expect(storage.removeItem).toHaveBeenCalledTimes(mode === "quota" ? 3 : mode === "retry" ? 1 : 0);
+    expect(storage.map).toEqual(before);
   });
 
   it("moves nothing without the host's id", () => {
     const storage = memory();
     storage.setItem("burrata.guest.v1", oldRecord());
-    new GuestStore(storage, "");
+    const store = new GuestStore(storage, "");
+    store.recordPlay(song("x"));
+    expect(store.setLiked(song("x"), true)).toBe(false);
     expect([...storage.map.entries()]).toEqual([["burrata.guest.v1", oldRecord()]]);
   });
 

@@ -271,10 +271,16 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     return () => window.removeEventListener("burrata:guest-playlists-changed", load);
   });
   // What a guest may see arrives after the page and can change while it is open: show the lists anew.
+  let guestPermissionRevision = 0;
   const guestGrant = $derived(webDevice.active?.guest && webDevice.me?.kind === "guest" ? JSON.stringify(webDevice.me.permissions) : "");
   $effect(() => {
     if (!guestGrant) return;
     untrack(() => {
+      localPageRequest++;
+      localPageLoading = false;
+      guestPermissionRevision++;
+      webDevice.active?.http.guestPermissionsChanged?.();
+      void webDevice.active?.player.refreshGuestQueue?.();
       const views = page.views ? pageViews.map(section => section.id) : [];
       if (view === "library" && !libraryBrowser.entity && views.length && !views.includes(libraryBrowser.tab as SectionId)) switchLibraryTab(views[0] as LibraryBrowserState["tab"]);
       else if (!page.library && libraryBrowser.entity) switchLibraryTab("tracks");
@@ -295,21 +301,17 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   $effect(() => {
     if (guestGrant && view === "library" && libraryBrowser.tab !== "playlists" && !page.library && page.views?.includes("playlists")) libraryBrowser = { ...initialLibraryBrowserState(), tab: "playlists" };
   });
-  // A guest's own likes, from this browser: at once, and again when another tab changed them.
+  // Refresh this browser's likes when another tab changes them.
   $effect(() => {
     if (!webDevice.active?.guest) return;
-    const load = () => untrack(() => void refreshFavorites().catch(() => {}));
-    load();
-    // Plays share the record, so an open Liked Songs list reads again only when the likes differ.
-    const likes = () => untrack(() => [...savedFavoriteIds ?? []].join("\n"));
     // Each read asks the host about every like, so a burst of changes reads once.
     let pending: ReturnType<typeof setTimeout> | undefined;
     const changed = (event: StorageEvent) => {
       if (!webDevice.active?.http?.isGuestLikeKey(event.key)) return;
       clearTimeout(pending);
       pending = setTimeout(() => {
-        const before = likes();
-        void refreshFavorites().then(() => { if (likes() !== before) untrack(() => { if (view === "favorites") void loadLocalPage(); }); }).catch(() => {});
+        void refreshFavorites().catch(() => {});
+        if (view === "favorites") { localPageRequest++; void loadLocalPage(); }
       }, 100);
     };
     window.addEventListener("storage", changed);
@@ -7267,7 +7269,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   /** A guest's Liked Songs is not a playlist on the host: play it from the browser's list. */
   async function playGuestLikes(shuffle: boolean) {
+    const revision = guestPermissionRevision;
     const list = await call<Track[]>("list_tracks", { view: "favorites" });
+    if (revision !== guestPermissionRevision) return;
     if (shuffle) for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!]; }
     if (list.length) void startPreview(list[0]!, false, false, list, 0);
   }
@@ -7367,13 +7371,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     pendingFavorites = remaining;
     if (changed) {
       // A guest's like changes nothing on the host: only its own Liked Songs page reads again.
-      if (webDevice.active?.guest) { if (view === "favorites") void loadLocalPage(); }
-      else {
+      if (webDevice.active?.guest) {
+        if (view === "favorites") { localPageRequest++; void loadLocalPage(); }
+      } else {
         window.dispatchEvent(new Event("library-changed"));
         requestLocalPrefixRefresh(undefined, true);
       }
     }
-    void refreshFavorites().catch(() => { /* Keep the last confirmed write. */ });
+    if (!webDevice.active?.guest) void refreshFavorites().catch(() => { /* Keep the last confirmed write. */ });
   }
   /** Batch Like: one write per recording, and only for recordings that are not liked right now, so a duplicate never un-likes. */
   async function likeTracks(picked: Track[]) {

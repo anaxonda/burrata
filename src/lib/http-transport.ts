@@ -185,6 +185,10 @@ export class HttpTransport implements Transport {
     this.guestPersonal = personal;
   }
 
+  guestPermissionsChanged(): void {
+    this.guestPersonal?.permissionsChanged();
+  }
+
   /** Whether another tab's `storage` event changed this guest's likes. */
   isGuestLikeKey(key: string | null): boolean {
     return Boolean(this.guestPersonal?.isLikeKey(key));
@@ -289,6 +293,7 @@ export class HttpTransport implements Transport {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({ trackIds }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();

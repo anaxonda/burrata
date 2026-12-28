@@ -93,7 +93,8 @@ describe("a web guest's own history and likes", () => {
   it("hides what the guest may no longer hear and keeps it for when it may again", async () => {
     let shared = ["a", "local:old"];
     const storage = memory();
-    storage.setItem("burrata.guest.v1", JSON.stringify({ version: 1, queue: [], history: [{ trackId: "local:old", playedAt: 1 }], likes: ["local:old", "local:gone"], notes: [] }));
+    storage.setItem("burrata.guest.v3.guest.play.guest-000000000000001-old", JSON.stringify({ trackId: "local:old", playedAt: 1, sessionId: "guest-000000000000001-old" }));
+    for (const trackId of ["local:old", "local:gone"]) storage.setItem(`burrata.guest.v3.guest.like.${trackId}`, JSON.stringify({ trackId, likedAt: 1 }));
     const listed = song("local:old", { provider: "local", title: "From the host" });
     const host: VisibleRecords = async (ids) => ({ visible: ids.filter((id) => shared.includes(id)), tracks: shared.includes("local:old") ? [listed] : [] });
     const { store, personal } = setup(storage, host);
@@ -126,6 +127,75 @@ describe("a web guest's own history and likes", () => {
     for (let i = 0; i < 501; i++) store.setLiked(song(`t${i}`), true);
     expect(await personal.run("list_favorite_track_ids", {})).toHaveLength(501);
     expect(asked).toEqual([500, 1]);
+  });
+
+  it("never sends an unbound legacy id to the first host after upgrade", async () => {
+    const storage = memory();
+    const legacy = JSON.stringify({ version: 1, history: [{ trackId: "a", playedAt: 1 }], likes: ["a"], queue: [], notes: [] });
+    storage.setItem("burrata.guest.v1", legacy);
+    const fetch = vi.fn(async () => Response.json({ visible: ["a"], tracks: [song("a")] }));
+    const http = new HttpTransport({ guest: true, fetch });
+    http.setGuestPersonal(new GuestPersonal(new GuestStore(storage, "B"), ids => http.visibleRecords(ids)));
+    expect(await http.call("search_playback_history")).toMatchObject({ items: [], total: 0 });
+    expect(await http.call("list_favorite_track_ids")).toEqual([]);
+    await http.call("clear_playback_history");
+    await http.call("set_favorite", { track: song("a"), value: false });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(storage.getItem("burrata.guest.v1")).toBe(legacy);
+  });
+
+  it("keeps each scoped id-only occurrence on its first sorted read", async () => {
+    const storage = memory();
+    for (const playedAt of [1, 2]) {
+      const sessionId = `old-${playedAt}`;
+      storage.setItem(`burrata.guest.v3.guest.play.${sessionId}`, JSON.stringify({ trackId: "a", playedAt, sessionId }));
+    }
+    const { personal } = setup(storage, async ids => ({ visible: ids, tracks: [song("a")] }));
+    const page = await history(personal, { sort: "oldest" });
+    expect(page.items.map(row => [row.sessionId, Date.parse(row.playedAt)])).toEqual([["old-1", 1], ["old-2", 2]]);
+  });
+
+  it("does not reuse an outstanding visibility answer across grants", async () => {
+    const { store } = setup();
+    store.setLiked(song("a"), true);
+    let finish!: (response: Response) => void;
+    const old = new Promise<Response>(resolve => { finish = resolve; });
+    const fetch = vi.fn(async () => Response.json({ visible: [], tracks: [] })).mockReturnValueOnce(old);
+    const http = new HttpTransport({ guest: true, fetch });
+    http.setGuestPersonal(new GuestPersonal(store, ids => http.visibleRecords(ids)));
+    const page = () => http.call("list_tracks_page", { view: "favorites" });
+    const first = page();
+    const play = http.call("list_tracks", { view: "favorites" });
+    http.guestPermissionsChanged();
+    expect(await page()).toEqual({ tracks: [], total: 0 });
+    finish(Response.json({ visible: ["a"], tracks: [] }));
+    expect(await first).toEqual({ tracks: [], total: 0 });
+    expect(await play).toEqual([]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one batch sequence per refresh and recovers after offline and busy responses", async () => {
+    const { store } = setup();
+    const sizes: number[] = [];
+    let status = 200;
+    const http = new HttpTransport({ guest: true, fetch: async (url, init) => {
+      expect(String(url)).toContain("/v1/web/records/visible");
+      expect(init?.signal).toBeTruthy();
+      const ids = JSON.parse(String(init?.body)).trackIds as string[];
+      sizes.push(ids.length);
+      if (!status) throw new TypeError("offline");
+      return Response.json({ visible: ids, tracks: [] }, { status });
+    } });
+    http.setGuestPersonal(new GuestPersonal(store, ids => http.visibleRecords(ids)));
+    for (let i = 0; i < 1501; i++) await http.call("set_favorite", { track: song(String(i)), value: true });
+    expect(sizes).toEqual([]);
+    const read = () => Promise.all([http.call("list_favorite_track_ids"), http.call("list_tracks_page", { view: "favorites" })]);
+    expect(await read()).toMatchObject([expect.any(Array), { total: 1501 }]);
+    expect(sizes).toEqual([500, 500, 500, 1]);
+    for (status of [0, 503]) await expect(read()).rejects.toThrow();
+    status = 200;
+    expect((await read())[0]).toHaveLength(1501);
+    expect(sizes).toEqual([500, 500, 500, 1, 500, 500, 500, 500, 500, 1]);
   });
 
   it("answers on a guest page without any request to the server, and only there", async () => {
