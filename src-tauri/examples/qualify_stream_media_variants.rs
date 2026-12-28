@@ -398,6 +398,7 @@ async fn analyze_remux(
         .identity_sha256()
         .ok_or("Resolved encoded variant lacks stable format identity")?;
     let resource = AnalysisResource::Stream {
+        playback_only: false,
         recording_id: track.id.clone(),
         provider: provider.clone(),
         source_identity_sha256,
@@ -513,6 +514,7 @@ async fn analyze_remux(
             .cache_record(record)
             .map_err(|_| "Could not save exact encoded-variant analysis")?;
         let resource = AnalysisResource::Stream {
+            playback_only: false,
             recording_id: track.id.clone(),
             provider: provider.clone(),
             source_identity_sha256: stream_source_identity_digest(provider, source_id)
@@ -777,6 +779,7 @@ async fn main() -> Result<(), String> {
         return Err("Primary and alternate resolver outputs had identical packetized bytes".into());
     }
     let primary_resource = AnalysisResource::Stream {
+        playback_only: false,
         recording_id: track.id.clone(),
         provider: provider.clone(),
         source_identity_sha256: digest.clone(),
@@ -787,6 +790,7 @@ async fn main() -> Result<(), String> {
         ),
     };
     let alternate_resource = AnalysisResource::Stream {
+        playback_only: false,
         recording_id: track.id.clone(),
         provider: provider.clone(),
         source_identity_sha256: digest,
