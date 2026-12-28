@@ -1302,6 +1302,7 @@ impl<'a> Progress<'a> {
             self.capture.set_beat_grid(false);
             self.capture.model_context = None;
         }
+        let levels = self.capture.beat_levels();
         // A view that closes stops the model. That pass does not count, so the
         // view gets its beats when it opens again.
         let closed = AtomicBool::new(false);
@@ -1330,6 +1331,9 @@ impl<'a> Progress<'a> {
         if let Some(grid) = grid {
             record.beat_grid = Some(grid);
             record.validate().ok()?;
+        }
+        if let Some(grid) = &mut record.beat_grid {
+            grid.levels = levels;
         }
         if let Some(local) = local {
             record.bpm = local.bpm.or(record.bpm);
@@ -1950,6 +1954,7 @@ mod tests {
             beat_count: 3,
             sections: vec![],
             beat_deltas_ms: vec![500, 500],
+            levels: None,
         };
         store.offer_beats(&exact(), 12., &synced).unwrap();
         let manager = ObservedAnalysis::new(store);
@@ -1971,8 +1976,10 @@ mod tests {
         for block in vec![0f32; 22050 * 12].chunks(22050) {
             progress.push(block, 22050, 1).unwrap();
         }
-        let record = progress.finish(22050, None).unwrap();
-        assert_eq!(record.beat_grid, Some(synced));
+        let mut grid = progress.finish(22050, None).unwrap().beat_grid.unwrap();
+        // Drawn from the audio here: they do not travel.
+        assert_eq!(grid.levels.take().unwrap().values.len(), 12 * 45);
+        assert_eq!(grid, synced);
     }
 
     #[test]
@@ -2005,6 +2012,7 @@ mod tests {
             beat_count: 3,
             sections: vec![],
             beat_deltas_ms: vec![7000, 50_000],
+            levels: None,
         };
         let other = AnalysisResource::RegisteredAsset {
             asset_id: "asset".into(),
@@ -2403,6 +2411,7 @@ mod tests {
             beat_count: 3,
             sections: vec![],
             beat_deltas_ms: vec![500, 500],
+            levels: None,
         }));
         assert!(covered());
         enable(false);

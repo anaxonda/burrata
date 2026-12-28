@@ -91,6 +91,27 @@ export function parseBeatGrid(provenance: unknown): BeatGrid | null {
   return c && finite(c.referenceMs) && finite(c.periodMs) && c.periodMs > 0 ? fitBeatCorrection(parsed, c)?.grid ?? parsed : parsed;
 }
 
+/** The song's level with its attacks emphasised, on the clock of its beats: LEVELS_PER_SECOND characters a second from `startMs`,
+ *  "#" is silence and "[" the maximum. Only songs analysed since it exists have it. */
+export interface BeatLevels { startMs: number; values: string }
+export const LEVELS_PER_SECOND = 45;
+const FIRST_LEVEL = 35, LEVEL_STEPS = 56;
+
+export function parseBeatLevels(provenance: unknown): BeatLevels | null {
+  const raw = (provenance as { bpmAnalysis?: { beatGrid?: { levels?: Partial<BeatLevels> } } } | null | undefined)?.bpmAnalysis?.beatGrid?.levels;
+  return raw && finite(raw.startMs) && typeof raw.values === "string" && raw.values ? { startMs: raw.startMs, values: raw.values } : null;
+}
+
+/** The level (0..1) of a bar that covers this time; null outside the song. Mostly its strongest hit, so none is lost between two bars;
+ *  the average keeps long bars of a busy song apart. */
+export function levelBetween(levels: BeatLevels, fromSec: number, toSec: number): number | null {
+  const at = (sec: number) => Math.floor((sec - levels.startMs / 1000) * LEVELS_PER_SECOND);
+  const from = Math.max(0, at(fromSec)), to = Math.min(levels.values.length - 1, at(toSec));
+  let best = 0, sum = 0;
+  for (let i = from; i <= to; i++) { const v = levels.values.charCodeAt(i) - FIRST_LEVEL; best = Math.max(best, v); sum += v; }
+  return to < from ? null : Math.min(1, (0.6 * best + 0.4 * sum / (to - from + 1)) / LEVEL_STEPS);
+}
+
 /** Cumulative beat count at the start of every section (beat 0 = first beat). */
 function cumulative(grid: BeatGrid): number[] {
   const s = grid.sections;

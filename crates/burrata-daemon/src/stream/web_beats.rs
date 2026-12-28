@@ -1111,6 +1111,7 @@ fn analyze(
     } else {
         burrata_providers::media::beat_grid_while(&pcm, active)
     }?;
+    grid.levels = burrata_engine::beat_levels::curve(&pcm);
     if !active() {
         return None;
     }
@@ -1130,6 +1131,7 @@ fn analyze(
         let _ = store.write_analysis_cache_record(CACHE, &song.key, &json!(grid), None);
         // For the owner's other devices, on the clock of the source.
         let mut own = grid.clone();
+        own.levels = None;
         if song.aac {
             shift(&mut own, -1024. * 1000. / 48000.);
         }
@@ -1141,6 +1143,9 @@ fn analyze(
 }
 
 fn shift(grid: &mut Grid, ms: f64) {
+    if let Some(levels) = grid.levels.as_mut() {
+        levels.start_ms += ms;
+    }
     grid.first_beat_ms += ms;
     if let Some(v) = grid.downbeat_offset_ms.as_mut() {
         *v += ms;
@@ -1297,6 +1302,7 @@ mod tests {
             beat_count: 3,
             sections: vec![],
             beat_deltas_ms: vec![500, 500],
+            levels: None,
         };
         let native = WholeTrackAnalysis {
             schema_version: SCHEMA_VERSION,
@@ -1634,6 +1640,7 @@ mod tests {
             beat_count: 3,
             sections: vec![],
             beat_deltas_ms: vec![900, 900],
+            levels: None,
         };
         // Served from a stream: the guest has only what it was sent.
         let mut song = Song::from_plan(&fixture(), Format::Auto).unwrap();
@@ -1688,6 +1695,7 @@ mod tests {
             beat_count: 3,
             sections: vec![],
             beat_deltas_ms: vec![900, 900],
+            levels: None,
         }
     }
 

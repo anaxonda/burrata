@@ -231,6 +231,7 @@ pub fn beat_grid_while(
                 bpm: (s.bpm * 100.0).round() / 100.0,
             })
             .collect(),
+        levels: None,
     })
 }
 

@@ -3,7 +3,7 @@
  * the strip then only translates the tiles (compositor), nothing is redrawn per frame.
  */
 import type { WaveformSnapshot } from "./waveform-data";
-import { gridBeatPosition, gridBeatTimeMs, gridDownbeatBeat, type BeatGrid } from "./beat-source";
+import { gridBeatPosition, gridBeatTimeMs, gridDownbeatBeat, levelBetween, type BeatGrid, type BeatLevels } from "./beat-source";
 
 export const TILE_SECONDS = 12;
 
@@ -13,6 +13,8 @@ export interface TileRequest {
   variant: "a" | "b" | "c";
   colors: StripColors;
   waveform: WaveformSnapshot | null; gain: number;
+  /** Fine levels of this song; drawn instead of `waveform`, whose bins are longer than a drum hit. */
+  levels?: BeatLevels | null;
   grid: BeatGrid | null; cum: number[];
   /** Soft outline for lines drawn straight over the artwork ("dark": under light ink, "light": under dark ink). */
   halo?: TileHalo;
@@ -146,15 +148,20 @@ function paintTile(ctx: CanvasRenderingContext2D, r: TileRequest, w: number, pad
       ctx.stroke();
     }
   }
-  const wf = r.waveform;
+  const wf = r.waveform, fine = r.levels;
+  // A narrow window needs thinner bars: a wide one would span two hits.
+  const thin = Boolean(fine) && r.pps < 60;
+  const pitch = r.variant === "b" ? 2.2 : r.variant === "c" ? 2 : thin ? 2.4 : 3.8;
   const amp = (px: number) => {
+    // The strongest hit under a bar, so none falls between two bars.
+    if (fine) return levelBetween(fine, r.startSec + (px - pitch / 2) / r.pps, r.startSec + (px + pitch / 2) / r.pps - 1e-6) ?? 0;
     const a = wf ? amplitudeAt(wf, r.startSec + px / r.pps) : null;
     return a == null ? 0 : Math.min(1, a * r.gain);
   };
   const grad = ctx.createLinearGradient(0, mid - usableH, 0, mid + usableH);
   if (r.variant === "c") {
     grad.addColorStop(0, withAlpha(r.colors.tint, 0.28)); grad.addColorStop(0.5, withAlpha(r.colors.accent, 0.95)); grad.addColorStop(1, withAlpha(r.colors.tint, 0.28));
-    const step = 2, pts: number[] = [];
+    const step = pitch, pts: number[] = [];
     const from = -Math.ceil(pad / step) * step;
     for (let x = from; x <= w + pad + step; x += step) pts.push(Math.max(0.6, amp(x) ** 0.85 * usableH));
     ctx.beginPath(); ctx.moveTo(from, mid);
@@ -165,7 +172,7 @@ function paintTile(ctx: CanvasRenderingContext2D, r: TileRequest, w: number, pad
     ctx.strokeStyle = withAlpha(r.colors.accent, 0.9); ctx.lineWidth = 1; ctx.lineJoin = "round"; ctx.stroke();
     return;
   }
-  const pitch = r.variant === "b" ? 2.2 : 3.8, width = r.variant === "b" ? 1.1 : 2.3;
+  const width = r.variant === "b" ? 1.1 : thin ? 1.4 : 2.3;
   grad.addColorStop(0, r.colors.tint); grad.addColorStop(0.5, r.colors.accent); grad.addColorStop(1, r.colors.tint);
   ctx.strokeStyle = grad; ctx.lineWidth = width; ctx.lineCap = "round";
   ctx.beginPath();

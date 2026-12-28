@@ -13,7 +13,7 @@
   import type { Track, LiveBpmEstimate } from "./lib/types";
   import type { WaveformSnapshot } from "./lib/waveform-data";
   import type { SeekBookmarkMarker } from "./lib/track-bookmarks";
-  import { beatSource, liveBeatFrom, PositionClock, resolveBeatModel } from "./lib/beat-source";
+  import { beatSource, liveBeatFrom, parseBeatLevels, PositionClock, resolveBeatModel } from "./lib/beat-source";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
   import { drawWhole, tileSignature, waveformGain, withAlpha } from "./lib/beat-strip-render";
   import { createRedrawGate, createTileStrip } from "./lib/seek-canvas";
@@ -92,7 +92,11 @@
     : { accent: palette.accent, tint: palette.tint, line: "rgba(255,255,255,.12)", barLine: withAlpha(palette.accent, 0.55) });
   /** Lines drawn straight over the artwork carry their soft outline in the bitmap. */
   const halo = $derived(over ? (darkInk ? "light" as const : "dark" as const) : undefined);
-  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gain, gridModel?.grid, halo]));
+  /** Two strings and numbers, so a poll with the same song changes nothing. */
+  const levels = $derived(gridModel ? parseBeatLevels(track.provenance) : null);
+  const levelValues = $derived(levels?.values ?? ""), levelStart = $derived(levels?.startMs ?? 0);
+  const levelKey = $derived.by(() => { let hash = levelValues.length; for (let i = 0; i < levelValues.length; i++) hash = Math.imul(hash ^ levelValues.charCodeAt(i), 16777619); return `${levelStart}:${hash}`; });
+  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gain, gridModel?.grid, halo, levelKey]));
   const wholeKey = $derived(JSON.stringify([width, height, dpr, colors, gain, duration, gridModel?.grid]));
 
   $effect(() => { const url = coverUrl; let current = true; void loadCoverPalette(url).then(p => { if (current) palette = p; }); return () => { current = false; }; });
@@ -127,7 +131,7 @@
   function ensureTiles(eff: number, now: number) {
     if (!trackEl) return;
     strip.ensure({ host: trackEl, centreSec: eff, windowSec, pps, height, key: tileKey, waveform: plainWaveform, nowMs: now,
-      request: () => ({ dpr, variant: "a", colors, gain, halo, grid: gridModel?.grid ?? null, cum: gridModel?.cum ?? [] }) });
+      request: () => ({ dpr, variant: "a", colors, gain, halo, levels, grid: gridModel?.grid ?? null, cum: gridModel?.cum ?? [] }) });
   }
   function ensureWhole() {
     if (!wholeBase || !wholeAccent || width <= 0 || height <= 0 || !(duration > 0)) return;

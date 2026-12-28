@@ -3,10 +3,14 @@
 //! only: neither synced nor in backups. The table is additive and holds copies.
 use super::beat_sync::{pack, unpack};
 use super::*;
-use burrata_core::analysis_model::{AnalysisResource, BeatGridMeasurement, BEAT_METHOD};
+use burrata_core::analysis_model::{
+    AnalysisResource, BeatGridMeasurement, BeatLevels, BEAT_METHOD,
+};
 
 /// About 12 KB each.
 const MAX_PRINTS: i64 = 1_500;
+/// About 11 KB each.
+const MAX_LEVELS: i64 = 5_000;
 /// Compared for one song.
 const VERSIONS: i64 = 3;
 
@@ -21,7 +25,10 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS beat_prints(
             seq INTEGER PRIMARY KEY AUTOINCREMENT,key TEXT NOT NULL UNIQUE,
             recording_id TEXT NOT NULL,method INTEGER NOT NULL,beats BLOB NOT NULL,print BLOB NOT NULL);
-         CREATE INDEX IF NOT EXISTS beat_prints_recording ON beat_prints(recording_id,seq);",
+         CREATE INDEX IF NOT EXISTS beat_prints_recording ON beat_prints(recording_id,seq);
+         CREATE TABLE IF NOT EXISTS beat_levels(
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,file_hash TEXT NOT NULL UNIQUE,
+            start_ms REAL NOT NULL,level TEXT NOT NULL);",
     )
     .map_err(err)
 }
@@ -34,6 +41,40 @@ fn names(resource: &AnalysisResource) -> Option<(String, &str)> {
 }
 
 impl Store {
+    /// The zoomed drawing of a file. Not in its analysis record: library lists read
+    /// those for every song they show.
+    pub fn save_beat_levels(&self, file_hash: &str, levels: &BeatLevels) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO beat_levels(file_hash,start_ms,level) VALUES(?1,?2,?3)",
+            params![file_hash, levels.start_ms, levels.values],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM beat_levels WHERE seq<=(SELECT seq FROM beat_levels ORDER BY seq DESC LIMIT 1 OFFSET ?1)",
+            [MAX_LEVELS],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    pub fn beat_levels(&self, file_hash: &str) -> Result<Option<BeatLevels>> {
+        self.lock_read_connection()?
+            .query_row(
+                "SELECT start_ms,level FROM beat_levels WHERE file_hash=?1",
+                [file_hash],
+                |r| {
+                    Ok(BeatLevels {
+                        start_ms: r.get(0)?,
+                        values: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(err)
+    }
+
     pub fn save_beat_print(
         &self,
         resource: &AnalysisResource,
@@ -98,6 +139,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn levels_belong_to_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&dir.path().join("levels.sqlite")).unwrap();
+        let levels = |values: &str| BeatLevels {
+            start_ms: 0.,
+            values: values.into(),
+        };
+        store.save_beat_levels("one", &levels("#[#")).unwrap();
+        store.save_beat_levels("one", &levels("#$[")).unwrap();
+        assert_eq!(store.beat_levels("one").unwrap(), Some(levels("#$[")));
+        assert_eq!(store.beat_levels("two").unwrap(), None);
+    }
+
+    #[test]
     fn prints_belong_to_a_recording_and_are_bounded() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_for_test(&dir.path().join("prints.sqlite")).unwrap();
@@ -116,6 +171,7 @@ mod tests {
             beat_count: 2,
             sections: vec![],
             beat_deltas_ms: vec![500],
+            levels: None,
         };
         for n in 0..5u8 {
             store

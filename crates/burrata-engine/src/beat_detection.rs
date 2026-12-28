@@ -279,6 +279,7 @@ fn select_grid(
         downbeat_confidence: 0.,
         sections: vec![],
         beat_deltas_ms: beats.windows(2).map(|w| w[1] - w[0]).collect(),
+        levels: None,
     })
 }
 
@@ -474,6 +475,7 @@ mod model_tests {
             downbeat_offset_ms: None,
             downbeat_confidence: 0.,
             sections: vec![],
+            levels: None,
         };
         let chosen = run(Some(slow));
         assert_eq!((chosen.first_beat_ms, chosen.beat_count), (300., 50));
@@ -494,6 +496,7 @@ mod model_tests {
             downbeat_offset_ms: None,
             downbeat_confidence: 0.,
             sections: vec![],
+            levels: None,
         };
         assert!(grid.validate(72.).is_ok());
         assert!(grid.validate(68.).is_err());

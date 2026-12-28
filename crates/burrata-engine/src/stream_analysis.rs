@@ -144,10 +144,12 @@ pub async fn analyze_registered_asset(
         beat_grid: cached.and_then(|r| r.beat_grid),
     };
     record.validate()?;
+    let mut stored = record.clone();
+    keep_levels(&store, &asset.hash, &mut stored);
     let payload = json!({
         "bpm":record.bpm.as_ref().map(|value| value.bpm),
         "key":record.key.as_ref().map(|value| value.key.clone()),
-        "analysis":record,
+        "analysis":stored,
     });
     store
         .save_analysis_record(
@@ -179,6 +181,18 @@ fn verified_asset_path(path: &str) -> Result<PathBuf, AnalysisError> {
     Ok(canonical)
 }
 
+/// The levels of a file's beats go to their own table.
+fn keep_levels(
+    store: &burrata_store::storage::Store,
+    file_hash: &str,
+    record: &mut WholeTrackAnalysis,
+) {
+    if let Some(levels) = record.beat_grid.as_mut().and_then(|g| g.levels.take()) {
+        // Only the drawing depends on them.
+        let _ = store.save_beat_levels(file_hash, &levels);
+    }
+}
+
 pub(crate) fn read_asset_cache(
     store: &burrata_store::storage::Store,
     asset_id: &str,
@@ -194,11 +208,14 @@ pub(crate) fn read_asset_cache(
         {
             continue;
         }
-        let Ok(record) =
+        let Ok(mut record) =
             serde_json::from_value::<WholeTrackAnalysis>(row["payload"]["analysis"].clone())
         else {
             continue;
         };
+        if let Some(grid) = &mut record.beat_grid {
+            grid.levels = store.beat_levels(file_hash).ok().flatten();
+        }
         if record.validate().is_err()
             || !matches!(
                 &record.resource,
@@ -763,6 +780,10 @@ impl WholeTrackCapture {
         self.beat_grid = enabled;
     }
 
+    pub(crate) fn beat_levels(&self) -> Option<burrata_core::analysis_model::BeatLevels> {
+        crate::beat_levels::curve(self.key_pcm.as_ref()?.output())
+    }
+
     /// What a whole-song beat model would run on.
     pub(crate) fn model_input(&self) -> Option<(usize, &[f32])> {
         Some((self.model_context?, self.key_pcm.as_ref()?.output()))
@@ -1281,6 +1302,7 @@ mod tests {
             downbeat_confidence: 0.,
             sections: vec![],
             beat_deltas_ms: vec![],
+            levels: None,
         });
         cache.insert(r.clone()).unwrap();
         cache.insert(result()).unwrap();
@@ -1383,7 +1405,13 @@ mod tests {
             let grid = |id| registered_grid(&store, id, None, &|| true);
             let found = grid(id).unwrap_or_else(|| panic!("{id} has no grid"));
             assert!((55..=62).contains(&found.beat_count), "{id}: {found:?}");
+            assert!(found.levels.is_some());
             assert_eq!(grid(id), Some(found), "the second play reads the cache");
+            let rows = store
+                .list_analysis_records_for_assets(&[id.to_owned()])
+                .unwrap();
+            // Library lists carry this payload.
+            assert!(rows[0]["payload"]["analysis"]["beatGrid"]["levels"].is_null());
 
             // Half a file is not the whole song.
             let cut = root.join(format!("cut.{id}"));
@@ -2429,15 +2457,14 @@ pub fn registered_grid(
     let matches = || file_matches(path, &asset.hash, active);
     matches()?;
     let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
-    if let Some(grid) = read()?
-        .and_then(|r| r.beat_grid)
-        .into_iter()
-        .chain(synced_file_grid(store, &asset))
-        .max_by_key(BeatGridMeasurement::model_frames)
-        .filter(|g| model_context.is_none_or(|n| crate::beat_detection::sufficient(g, n)))
-    {
+    let enough = |g: &BeatGridMeasurement| {
+        model_context.is_none_or(|n| crate::beat_detection::sufficient(g, n))
+    };
+    if let Some(grid) = read()?.and_then(|r| r.beat_grid).filter(enough) {
         return Some(grid);
     }
+    // Another device's beats come without levels: the file is read once for them.
+    let synced = synced_file_grid(store, &asset).filter(enough);
     let file = burrata_core::local_source::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mono =
@@ -2480,7 +2507,9 @@ pub fn registered_grid(
         recording_id: asset.recording_id.clone(),
         file_hash: asset.hash.clone(),
     };
-    let grid = if let Some(limit) = model_context {
+    let mut grid = if let Some(grid) = synced {
+        Some(grid)
+    } else if let Some(limit) = model_context {
         let versions = crate::beat_reuse::Versions::new(store, &resource, mono.output());
         versions.beats(mono.output(), limit, active).or_else(|| {
             let grid = crate::beat_detection::whole_grid(mono.output(), limit, active)?;
@@ -2490,6 +2519,7 @@ pub fn registered_grid(
     } else {
         burrata_providers::media::beat_grid_while(mono.output(), active)
     }?;
+    grid.levels = crate::beat_levels::curve(mono.output());
     drop(mono);
     matches()?;
     let mut record = read()?.unwrap_or_else(|| WholeTrackAnalysis {
@@ -2516,6 +2546,7 @@ pub fn registered_grid(
     if !active() {
         return None;
     }
+    keep_levels(store, &asset.hash, &mut record);
     store.save_analysis_record(asset_id,&asset.hash,ASSET_ANALYSIS_VERSION,"completed",&json!({
         "bpm":record.bpm.as_ref().map(|v|v.bpm),"key":record.key.as_ref().map(|v|&v.key),"analysis":record
     })).ok()?;

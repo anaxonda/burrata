@@ -405,6 +405,41 @@ pub struct BeatGridMeasurement {
     /// before per-beat storage; readers then fall back to `sections`. Follows tempo drift that constant or sectioned grids cannot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beat_deltas_ms: Vec<u32>,
+    /// What the zoomed view draws between the lines. Part of the grid, so it is on the
+    /// same clock and goes wherever the beats go, except to other devices (its size).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<BeatLevels>,
+}
+
+/// Loudness of a whole song with its attacks emphasised, 45 values a second, one
+/// character each (about 11 KB for four minutes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeatLevels {
+    /// Where the first value starts.
+    pub start_ms: f64,
+    /// `#` is silence, `[` the maximum: printable, and nothing JSON has to escape.
+    pub values: String,
+}
+
+impl BeatLevels {
+    pub const PER_SECOND: usize = 45;
+    const FIRST: u8 = b'#';
+    const MAX: u8 = 56;
+
+    /// `level` is 0 to 1.
+    pub fn encode(level: f32) -> char {
+        (Self::FIRST + (level.clamp(0., 1.) * f32::from(Self::MAX)).round() as u8) as char
+    }
+
+    fn is_valid(&self, duration_seconds: f64) -> bool {
+        (0.0..=1000.0).contains(&self.start_ms)
+            && self.values.len() as f64 <= (duration_seconds + 2.) * Self::PER_SECOND as f64
+            && self
+                .values
+                .bytes()
+                .all(|b| (Self::FIRST..=Self::FIRST + Self::MAX).contains(&b))
+    }
 }
 
 impl BeatGridMeasurement {
@@ -424,6 +459,13 @@ impl BeatGridMeasurement {
         }
     }
     pub fn validate(&self, duration_seconds: f64) -> Result<(), AnalysisError> {
+        if self
+            .levels
+            .as_ref()
+            .is_some_and(|l| !l.is_valid(duration_seconds))
+        {
+            return Err(AnalysisError::InvalidMeasurement);
+        }
         let ms_ok = |v: f64| v.is_finite() && v >= 0.0 && v <= duration_seconds * 1000.0 + 1000.0;
         if self.accurate() {
             // Empty is a completed analysis with no reliable pulse.

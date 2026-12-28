@@ -1,10 +1,10 @@
-import { fitBeatCorrection, MIN_GRID_CONFIDENCE, parseBeatGrid, type BeatCorrection } from "./beat-source";
+import { fitBeatCorrection, MIN_GRID_CONFIDENCE, parseBeatGrid, parseBeatLevels, type BeatCorrection } from "./beat-source";
 import type { Track } from "./types";
 
 /** Beat grid of a whole-track stream analysis (same compact shape as a library track's `bpmAnalysis.beatGrid`). */
 export interface StreamGridAnalysis {
   bpm?: { bpm: number; confidence: number } | null;
-  beatGrid?: { version?: number; method?: string; firstBeatMs: number; beatsPerBar?: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections?: { startMs: number; bpm: number }[]; beatDeltasMs?: number[] } | null;
+  beatGrid?: { version?: number; method?: string; firstBeatMs: number; beatsPerBar?: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections?: { startMs: number; bpm: number }[]; beatDeltasMs?: number[]; levels?: { startMs: number; values: string } } | null;
 }
 
 export type BeatGridOrigin = "library" | "stream" | null;
@@ -56,9 +56,11 @@ export function trackWithBeatCorrection(track: Track, correction: BeatCorrection
   const withAnalysis = (bpmAnalysis: Record<string, unknown>) => ({ ...track, provenance: { ...prov, bpmAnalysis } as Track["provenance"] });
   if (correctable(track, correction)) return { track: withAnalysis({ ...prov!.bpmAnalysis as Record<string, unknown>, beatCorrection: correction }), tapped: false };
   const { referenceMs, periodMs } = correction, bpm = Math.min(260, Math.max(40, 60000 / periodMs));
+  // What was heard stays drawn under the tapped lines.
+  const levels = parseBeatLevels(track.provenance);
   // Counted from the taps, so rounding the tempo cannot move them.
   return { track: withAnalysis({ source: "taps", status: "complete", bpm, confidence: 1, beatGrid: {
-    firstBeatMs: referenceMs, beatsPerBar: 4, downbeatOffsetMs: null, downbeatConfidence: 0, sections: [{ startMs: referenceMs, bpm }] } }), tapped: true };
+    firstBeatMs: referenceMs, beatsPerBar: 4, downbeatOffsetMs: null, downbeatConfidence: 0, sections: [{ startMs: referenceMs, bpm }], ...(levels ? { levels } : {}) } }), tapped: true };
 }
 
 export function streamGridForPlayback(...sources: (StreamGridAnalysis | null | undefined)[]) {

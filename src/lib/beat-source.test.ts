@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { beatEnvelope, beatSource, effectiveStrength, gridBeatPosition, gridBeatTimeMs, liveBeatFrom, parseBeatGrid, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./beat-source";
+import { beatEnvelope, beatSource, effectiveStrength, gridBeatPosition, gridBeatTimeMs, levelBetween, liveBeatFrom, parseBeatGrid, parseBeatLevels, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./beat-source";
 import { parseBeatLatency, parseGridPlacement, parseBeatVariant, pulseLimits, BEAT_LATENCY_LIMIT_MS } from "./np-appearance";
 
 const prov = (over: Record<string, unknown> = {}, bpm = 120) => ({ bpmAnalysis: { bpm, confidence: 0.9, beatGrid: { firstBeatMs: 500, beatsPerBar: 4, downbeatOffsetMs: 500, downbeatConfidence: 0.7, beatCount: 100, sections: [{ startMs: 500, bpm }], ...over } } });
@@ -205,4 +205,26 @@ it("does not replace an uncertain whole grid with a free-running live pulse", ()
   const live = { bpm: 120, confidence: 1, beatsPerBar: 4, lastBeatAtMs: 0 };
   expect(resolveBeatModel({ provenance, live })).toBeNull();
   expect(parseBeatGrid(provenance)).not.toBeNull();
+});
+
+describe("beat levels", () => {
+  const levels = (over: unknown) => parseBeatLevels(prov({ levels: over }));
+  it("reads levels and ignores songs without them or with bad data", () => {
+    expect(levels({ startMs: 21, values: "#[" })).toEqual({ startMs: 21, values: "#[" });
+    for (const bad of [undefined, null, {}, { startMs: 0, values: "" }, { startMs: "0", values: "#" }, { startMs: 0, values: 3 }]) expect(levels(bad)).toBeNull();
+    expect(parseBeatLevels(undefined)).toBeNull();
+  });
+  it("finds a hit on the clock of the beats, moved with an encoder's offset", () => {
+    const values = "#".repeat(45) + "[" + "#".repeat(44);
+    expect(levelBetween({ startMs: 0, values }, 1.001, 1.02)).toBe(1);
+    expect(levelBetween({ startMs: 0, values }, 0.9, 0.99)).toBe(0);
+    expect(levelBetween({ startMs: 100, values }, 1.001, 1.02)).toBe(0);
+    expect(levelBetween({ startMs: 100, values }, 1.101, 1.12)).toBe(1);
+  });
+  it("keeps a hit visible in a wide bar and is empty outside the song", () => {
+    const values = "#".repeat(45) + "[" + "#".repeat(44);
+    expect(levelBetween({ startMs: 0, values }, 0.95, 1.05)).toBeGreaterThan(0.6);
+    expect(levelBetween({ startMs: 0, values }, 2.5, 2.6)).toBeNull();
+    expect(levelBetween({ startMs: 0, values }, -1, -0.5)).toBeNull();
+  });
 });

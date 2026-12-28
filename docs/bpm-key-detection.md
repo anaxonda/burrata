@@ -74,8 +74,13 @@ Not done (next step, needs the DJ data-model work): per-audio-content grid store
 (never URL), per-beat arrays, phrase/section boundaries, energy curve, per-section key, cross-variant offset alignment,
 and manual overrides stored separately and synced as a new record type.
 
-## Shifted versions (2026-12-28)
+## Fine levels and shifted versions (2026-12-28)
 
+- **Fine levels** (`beat_levels.rs`, `beatGrid.levels {startMs, values}`): 45 values a second, one character each, attacks
+  emphasised against the 4 s around them. Computed from the PCM of the beat analysis, on the same clock. Only the zoomed
+  views draw them; the whole-song view keeps the coarse waveform. About 2.7 KB a minute. Streams keep them in the
+  analysis record, files in the `beat_levels` table (library lists read the records). Older analyses have none and
+  keep the coarse drawing until the song is analysed again.
 - **Shifted versions** (`beat_reuse.rs`, table `beat_prints`): an analysed song keeps its onset curve (100 Hz, 4 bit,
   about 3 KB a minute, latest 1,500 songs). Another version of the same recording ID takes the beats over if five
   passages agree on one shift (within 10 s) and speed (within 1.2 %), and every part of the song is there at that place

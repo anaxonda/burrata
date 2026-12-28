@@ -223,7 +223,7 @@ A hub says `"beats": true` in its ordinary answers; one without it is never sent
 - **Backup:** backups contain the corrections as before, not `beat_sync`. Restored corrections count as edits when
   they differ from what the device knew.
 - A hub with an older version does not pass beats on.
-- Not sent: results computed for guests and onset prints.
+- Not sent: results computed for guests, onset prints and the fine levels of the zoomed view.
 
 ## 6a. Per-device sync access
 

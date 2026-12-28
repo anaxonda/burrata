@@ -21,10 +21,10 @@ const PLACES: [f64; 5] = [0.02, 0.26, 0.5, 0.74, 0.98];
 const WINDOW: usize = 1000;
 const NEAR: usize = 30;
 const DETAIL: usize = 300;
-/// Measured on real songs as AAC 96, Opus 64 and MP3 128, 0.7 % faster and compressed:
-/// 0.60 and more in the long windows, 0.37 and more in the short ones. A passage of
-/// 3 s moved by 80 ms leaves at most 0.17 in a short window. Moves under about 2 s go
-/// unseen, and are over as quickly.
+/// Tuned on 7 real songs and checked on 18 as AAC 96, Opus 64, MP3 128, 0.7 % faster and
+/// compressed: no wrong beats, but about a fifth of the true versions are refused, mostly
+/// songs with a passage of few onsets. A passage of 3 s moved by 80 ms leaves at most
+/// 0.17 in a short window. Moves under about 2 s go unseen, and are over as quickly.
 const CLEAR: f64 = 0.55;
 const DETAIL_CLEAR: f64 = 0.35;
 /// The best place against any other, outside its own peak of two frames.
@@ -432,6 +432,7 @@ mod tests {
             beat_count: 200,
             sections: vec![],
             beat_deltas_ms: vec![500; 199],
+            levels: None,
         }
     }
 

@@ -120,7 +120,10 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
 /// The grid as deflated JSON, its beat gaps as variable-length second
 /// differences: about 330 bytes for a song of four minutes.
 pub(super) fn pack(duration: f64, grid: &BeatGridMeasurement) -> Result<Vec<u8>> {
-    let mut head = grid.clone();
+    let mut head = BeatGridMeasurement {
+        levels: None, // Thirty times the rest; the other device draws its own.
+        ..grid.clone()
+    };
     let gaps = std::mem::take(&mut head.beat_deltas_ms);
     let mut plain = serde_json::to_vec(&(duration, head)).map_err(err)?;
     plain.push(0);
@@ -659,6 +662,7 @@ mod tests {
             beat_deltas_ms: (1..n)
                 .map(|i| 500 + [0, 0, 20, 0, 0, 0, 20][(i * i % 7) as usize])
                 .collect(),
+            levels: None,
         }
     }
 

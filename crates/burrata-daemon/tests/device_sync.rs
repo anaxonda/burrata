@@ -220,6 +220,7 @@ async fn beats_and_their_corrections_follow_the_library() {
         beat_count: 3,
         sections: vec![],
         beat_deltas_ms: vec![500, 520],
+        levels: None,
     };
     let tap = Some(BeatCorrection {
         reference_ms: 900.,
@@ -307,6 +308,7 @@ async fn many_beats_wait_until_every_device_has_the_other_changes() {
         beat_count: 3,
         sections: vec![],
         beat_deltas_ms: vec![500, 520],
+        levels: None,
     };
     for n in 0..songs {
         desktop.store().offer_beats(&song(n), 200., &grid).unwrap();
