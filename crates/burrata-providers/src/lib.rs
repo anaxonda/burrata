@@ -56,6 +56,8 @@ pub mod monochrome;
 mod native_names;
 pub mod recording_match_context;
 pub mod remote_playlists;
+#[cfg(test)]
+mod script_pair_tests;
 pub mod slskd;
 pub mod soulseek_share;
 pub mod source_fallback;
