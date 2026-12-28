@@ -528,11 +528,23 @@ fn version_kinds(text: &str) -> BTreeSet<&'static str> {
 
 fn is_music_video(title: &str) -> bool {
     let words = plain_words(title);
-    policy_matching::title_looks_like_music_video(title)
+    // "Official HD Video", "Official Remastered Video"; a lyric video has the song's own sound.
+    let list = words.split_whitespace().collect::<Vec<_>>();
+    let official_video = list
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| **word == "official")
+        .any(|(at, _)| {
+            list[at + 1..]
+                .iter()
+                .take(3)
+                .take_while(|word| !matches!(**word, "lyric" | "lyrics" | "audio"))
+                .any(|word| *word == "video")
+        });
+    official_video
+        || policy_matching::title_looks_like_music_video(title)
         || [
             " music video ",
-            " official hd video ",
-            " official 4k video ",
             " clip officiel ",
             " video oficial ",
             " m v ",

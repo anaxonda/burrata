@@ -358,6 +358,25 @@ fn the_ai_cannot_overrule_length_version_artist_or_recording_code() {
 }
 
 #[test]
+fn official_videos_are_known_by_their_name() {
+    for title in [
+        "Paper Lantern (Official Video)",
+        "Paper Lantern (Official HD Video)",
+        "Paper Lantern | (Official Remastered 4K Video)",
+        "Paper Lantern [Official Music Video]",
+    ] {
+        assert!(is_music_video(title), "{title}");
+    }
+    for title in [
+        "Paper Lantern (Official Lyric Video)",
+        "Paper Lantern (Official Audio)",
+        "Official Paper Lantern",
+    ] {
+        assert!(!is_music_video(title), "{title}");
+    }
+}
+
+#[test]
 fn a_requested_version_must_be_there() {
     let (_directory, store) = store();
     let mut track = song();
