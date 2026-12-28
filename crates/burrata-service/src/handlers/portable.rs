@@ -239,7 +239,7 @@ pub(super) fn call<'a>(
                 let options: PlaylistExportOptions = parse_arg(&a, "options")?;
                 let history = ctx.history.clone();
                 if name == "preview_history_playlist_export" {
-                    let (preview, files) =
+                    let (preview, files, snapshot) =
                         blocking(move || playlist_sync::preview_history_export(&history, &options))
                             .await?;
                     let mut preview = encode(ctx, &preview)?;

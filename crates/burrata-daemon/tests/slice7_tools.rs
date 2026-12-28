@@ -244,6 +244,25 @@ async fn portable_export_renders_text_and_round_trips_through_import() {
         .await
         .unwrap();
     assert!(history["text"].is_string());
+    // The preview's mark goes with every file; any other mark is refused.
+    let counted = h
+        .full("preview_history_playlist_export", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(counted["fileCount"], 1);
+    let part = |snapshot: Value| json!({"file":1,"snapshot":snapshot});
+    let file = h
+        .full(
+            "render_history_playlist_export",
+            part(counted["snapshot"].clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(file["text"], history["text"]);
+    assert!(h
+        .full("render_history_playlist_export", part(json!("5-other")))
+        .await
+        .is_err());
     // Preview, then apply (dry run first); the playlist appears once.
     let before = h.store().list_collections().unwrap().len();
     let imported = h
