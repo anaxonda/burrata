@@ -12,6 +12,7 @@ use crate::{
     storage::Store,
 };
 use burrata_core::portable_playlist::is_placeholder_link;
+use burrata_store::storage::Replacement;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
@@ -120,6 +121,13 @@ struct SyncState {
     mirror_snapshot_refs: HashMap<String, Vec<SnapshotReference>>,
     #[serde(default)]
     protected_copies: HashMap<String, String>,
+    /// The revision of each personal copy when it was made, or last given a file edit of its original.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    personal_baselines: HashMap<String, String>,
+    /// The revision of each playlist when its own mirror file was last written or accepted. A file edit replaces a
+    /// playlist only while it still has the revision stored for that file.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    mirror_revisions: HashMap<String, String>,
     /// Full-backup source/mirror history is deliberately inert after restore.
     /// It contains only portable snapshots and basename relink hints; keeping it
     /// here prevents ordinary runtime state writes from discarding it.
@@ -377,6 +385,17 @@ fn reconcile_scan(
             state.sources.len(),
             state_started.elapsed().as_millis()
         );
+    }
+    if !state.personal_baselines.is_empty() || !state.mirror_revisions.is_empty() {
+        // A deleted playlist can be restored, so it keeps its revisions.
+        let kept = store
+            .list_collections()?
+            .into_iter()
+            .chain(store.list_deleted_collections()?)
+            .map(|collection| collection.id)
+            .collect::<HashSet<_>>();
+        state.personal_baselines.retain(|id, _| kept.contains(id));
+        state.mirror_revisions.retain(|id, _| kept.contains(id));
     }
     let migration_started = std::time::Instant::now();
     status.migrated_generated_imports = migrate_generated_imports(store, settings, &mut state)?;
@@ -3932,8 +3951,13 @@ pub fn existing_editable_collection(store: &Store, collection_id: &str) -> Resul
 /// Source imports are protected originals. Before a collection mutation, callers use this
 /// helper to get a personal collection to edit. Repeated edits keep returning the same copy.
 pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<String> {
+    Ok(editable_collection(store, collection_id)?.0)
+}
+
+/// As `ensure_editable_collection`, with the revision of the copy when this call made it.
+fn editable_collection(store: &Store, collection_id: &str) -> Result<(String, Option<String>)> {
     if let Some(existing) = existing_editable_collection(store, collection_id)? {
-        return Ok(existing);
+        return Ok((existing, None));
     }
     let mut state = read_state(store)?;
     let binding_path = state
@@ -3943,7 +3967,7 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
         .map(|(path, _)| path.clone());
     let is_browser = store.is_browser_source_collection(collection_id)?;
     if binding_path.is_none() && !is_browser {
-        return Ok(collection_id.to_owned());
+        return Ok((collection_id.to_owned(), None));
     }
     let existing_copy = binding_path
         .as_ref()
@@ -3960,7 +3984,7 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
             .iter()
             .any(|collection| collection.id == personal_id)
         {
-            return Ok(personal_id);
+            return Ok((personal_id, None));
         }
     }
     let original = store
@@ -3969,10 +3993,14 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
         .find(|collection| collection.id == collection_id)
         .ok_or("Collection not found")?;
     let tracks = current_collection_tracks(store, collection_id)?;
-    let copy = store.create_collection(&format!("{} (Personal copy)", original.name))?;
+    let copy = store.create_collection(&playlist_name(&original.name, " (Personal copy)"))?;
     store.copy_guest_playlist_entries(collection_id, &copy.id)?;
     store.replace_playlist_entries(&copy.id, &tracks)?;
     crate::playlist_hierarchy::copy_layout(store, collection_id, &copy.id)?;
+    let revision = store.playlist_revision(&copy.id)?;
+    state
+        .personal_baselines
+        .insert(copy.id.clone(), revision.clone());
     if let Some(path) = binding_path {
         if let Some(binding) = state.sources.get_mut(&path) {
             binding.personal_collection_id = Some(copy.id.clone());
@@ -3983,7 +4011,7 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
             .insert(collection_id.to_owned(), copy.id.clone());
     }
     persist_state(store, &state)?;
-    Ok(copy.id)
+    Ok((copy.id, Some(revision)))
 }
 
 fn read_playlist(path: &Path) -> Result<String> {
@@ -5310,6 +5338,7 @@ fn write_mirrors(
         .iter()
         .map(|collection| (collection.id.clone(), collection.name.clone()))
         .collect::<HashMap<_, _>>();
+    let mut publication_index = Publications::new(&dir, store.playlist_snapshot_retention());
     for collection in collections {
         std::thread::yield_now();
         let mirror_options = mirror_policy
@@ -5330,6 +5359,23 @@ fn write_mirrors(
             // Honor the destination's exclusion before reading or applying the origin file.
             continue;
         }
+        let prior_path = state.mirror_paths.get(&collection.id).map(PathBuf::from);
+        let Ok(publications) = publication_index.as_mut() else {
+            keep_file(
+                state,
+                warnings,
+                &collection.id,
+                prior_path.as_deref().unwrap_or(&dir),
+                CHANGED_WHILE_WRITING,
+            );
+            continue;
+        };
+        if let Some(path) = prior_path.as_deref() {
+            if publications.recover(state, &collection.id, path).is_err() {
+                keep_file(state, warnings, &collection.id, path, CHANGED_WHILE_WRITING);
+                continue;
+            }
+        }
         let stamp = mirror_stamp(store, state, &collection.id, settings)?;
         if mirror_is_clean(store, &collection.id, &stamp)? {
             continue;
@@ -5337,7 +5383,7 @@ fn write_mirrors(
         let mirror_render_options =
             effective_render_options(settings, state, &collection.id, &mirror_options)?;
         // Before the songs are read: an edit of the file may only replace what was read.
-        let entries_read = store.playlist_contents(&collection.id)?;
+        let read = store.playlist_revision(&collection.id)?;
         let browser_snapshots = mirror_browser_snapshots(store, &collection.id, &dir)?;
         let tracks =
             current_collection_tracks_from_snapshots(store, &collection.id, &browser_snapshots)?;
@@ -5347,8 +5393,21 @@ fn write_mirrors(
         fs::create_dir_all(&group_dir)
             .map_err(|e| format!("Cannot create playlist mirrors: {e}"))?;
         let expected_path = group_dir.join(format!("{}.m3u8", collection.id));
-        let prior_path = state.mirror_paths.get(&collection.id).map(PathBuf::from);
         let original_path = prior_path.as_deref().unwrap_or(&expected_path);
+        if prior_path.is_none()
+            && publications
+                .recover(state, &collection.id, original_path)
+                .is_err()
+        {
+            keep_file(
+                state,
+                warnings,
+                &collection.id,
+                original_path,
+                CHANGED_WHILE_WRITING,
+            );
+            continue;
+        }
         if prior_path.as_deref().is_some_and(|prior| !prior.exists()) {
             state.paused_mirrors.insert(collection.id.clone());
             state.preserve_mirrors.insert(collection.id.clone());
@@ -5372,13 +5431,14 @@ fn write_mirrors(
             continue;
         }
         let edit = apply_mirror_edit_with_options(
+            publications,
             store,
             state,
             &collection.id,
             original_path,
             &dir,
             &tracks,
-            &entries_read,
+            &read,
             warnings,
             &mirror_render_options,
         )?;
@@ -5423,6 +5483,12 @@ fn write_mirrors(
         }
         let target_render_options =
             effective_render_options(settings, state, &target_id, &target_mirror_options)?;
+        // Before the songs are read, like `read`.
+        let target_revision = if target_id == collection.id && !edit.original_collection_changed {
+            read
+        } else {
+            store.playlist_revision(&target_id)?
+        };
         let target_tracks = if target_id == collection.id {
             if edit.original_collection_changed {
                 current_collection_tracks(store, &collection.id)?
@@ -5498,6 +5564,20 @@ fn write_mirrors(
         if target_id == collection.id {
             known.extend(edit.accepted.clone());
         }
+        // Writing the file, or accepting what it holds, is an exchange with it. A file left as it was is none: what
+        // changed only in Burrata since then stays protected.
+        let rewritten = previous_target.as_deref() != Some(&target_body);
+        let exchanged = rewritten || (target_id == collection.id && edit.accepted.is_some());
+        // Before the last look at the file, so that as little as possible lies between it and the write.
+        if rewritten
+            && state
+                .mirror_revisions
+                .get(&target_id)
+                .is_some_and(|stored| *stored != target_revision)
+        {
+            state.mirror_revisions.remove(&target_id);
+            persist_state(store, state)?;
+        }
         let kept = [target_path.as_path(), original_path]
             .into_iter()
             .take(if target_id == collection.id { 2 } else { 1 })
@@ -5513,8 +5593,29 @@ fn write_mirrors(
                 archive_mirror(state, &dir, &target_group, &target_id, previous)?;
             }
         }
-        if previous_target.as_deref() != Some(&target_body) {
-            atomic_write(&target_path, target_body.as_bytes())?;
+        if rewritten
+            && publications
+                .publish(
+                    &target_id,
+                    &target_path,
+                    Some(target_body.as_bytes()),
+                    &known,
+                )
+                .is_err()
+        {
+            keep_file(
+                state,
+                warnings,
+                &target_id,
+                &target_path,
+                CHANGED_WHILE_WRITING,
+            );
+            continue;
+        }
+        if exchanged || !state.mirror_revisions.contains_key(&target_id) {
+            state
+                .mirror_revisions
+                .insert(target_id.clone(), target_revision);
         }
         if target_id == collection.id && original_path != target_path && original_path.exists() {
             archive_mirror(
@@ -5524,8 +5625,19 @@ fn write_mirrors(
                 &collection.id,
                 &fs::read_to_string(original_path).unwrap_or_default(),
             )?;
-            fs::remove_file(&original_path)
-                .map_err(|e| format!("Cannot retire prior playlist mirror: {e}"))?;
+            if publications
+                .publish(&target_id, original_path, None, &known)
+                .is_err()
+            {
+                keep_file(
+                    state,
+                    warnings,
+                    &target_id,
+                    original_path,
+                    CHANGED_WHILE_WRITING,
+                );
+                continue;
+            }
         }
         state
             .mirror_hashes
@@ -6044,27 +6156,21 @@ fn mirror_component(value: &str) -> String {
     result.chars().take(100).collect()
 }
 
-fn archive_mirror(
-    state: &mut SyncState,
-    root: &Path,
-    group: &str,
-    id: &str,
-    contents: &str,
-) -> Result<()> {
+fn snapshot_mirror(state: &mut SyncState, id: &str, contents: &str) -> Option<(String, String)> {
     let revision = digest(contents.as_bytes());
     if state
         .mirror_snapshot_refs
         .get(id)
         .is_some_and(|refs| refs.iter().any(|reference| reference.revision == revision))
     {
-        return Ok(());
+        return None;
     }
     let snapshots = state.mirror_snapshots.entry(id.to_owned()).or_default();
     if snapshots
         .iter()
         .any(|snapshot| snapshot.revision == revision)
     {
-        return Ok(());
+        return None;
     }
     let captured_at = chrono::Utc::now().to_rfc3339();
     snapshots.push(SourceSnapshot {
@@ -6072,6 +6178,19 @@ fn archive_mirror(
         captured_at: captured_at.clone(),
         contents: contents.to_owned(),
     });
+    Some((revision, captured_at))
+}
+
+fn archive_mirror(
+    state: &mut SyncState,
+    root: &Path,
+    group: &str,
+    id: &str,
+    contents: &str,
+) -> Result<()> {
+    let Some((revision, captured_at)) = snapshot_mirror(state, id, contents) else {
+        return Ok(());
+    };
     let dir = root.join("Archives").join(group).join(id);
     fs::create_dir_all(&dir).map_err(|e| format!("Cannot create playlist archive: {e}"))?;
     let stamp = captured_at
@@ -6139,36 +6258,75 @@ struct MirrorEditOutcome {
     accepted: Option<String>,
 }
 
-fn apply_mirror_edit(
+/// The longest playlist name the library takes.
+const MAX_PLAYLIST_NAME: usize = 120;
+
+/// `base`, cut so that it and `suffix` together are a name a playlist may have.
+fn playlist_name(base: &str, suffix: &str) -> String {
+    let room = MAX_PLAYLIST_NAME.saturating_sub(suffix.chars().count());
+    let base = base.trim().chars().take(room).collect::<String>();
+    format!("{}{suffix}", base.trim_end())
+}
+
+/// The edited file's version as a playlist of its own, for when it may not replace what Burrata holds.
+#[allow(clippy::too_many_arguments)]
+fn keep_mirror_edit_as_conflict(
     store: &Store,
     state: &mut SyncState,
-    collection_id: &str,
+    collection: &crate::models::Collection,
     path: &Path,
-    mirror_root: &Path,
-    current_tracks: &[Track],
+    contents: &str,
+    tracks: &[Track],
+    sections: Option<&ResolvedMirrorSections>,
     warnings: &mut Vec<String>,
 ) -> Result<MirrorEditOutcome> {
-    apply_mirror_edit_with_options(
-        store,
-        state,
-        collection_id,
-        path,
-        mirror_root,
-        current_tracks,
-        &store.playlist_contents(collection_id)?,
-        warnings,
-        &crate::playlist_mirror_options::PlaylistMirrorOptions::default(),
-    )
+    let title = playlist_title(contents).unwrap_or_else(|| collection.name.clone());
+    let conflict_name = playlist_name(
+        &title,
+        &format!(" (conflict {})", chrono::Utc::now().format("%Y%m%d-%H%M%S")),
+    );
+    let consumed = digest(contents.as_bytes());
+    if let Some(conflict) =
+        store.conflict_playlist(&collection.id, &consumed, &conflict_name, tracks)?
+    {
+        if !store.fill_mirror_conflict(
+            &collection.id,
+            &consumed,
+            &conflict,
+            tracks,
+            sections.map(|sections| {
+                (
+                    sections.sections.as_slice(),
+                    sections.entry_sections.as_slice(),
+                )
+            }),
+        )? {
+            return Ok(MirrorEditOutcome {
+                playlist_changed_meanwhile: true,
+                ..Default::default()
+            });
+        }
+    }
+    state.mirror_hashes.insert(collection.id.clone(), consumed);
+    state.preserve_mirrors.insert(collection.id.clone());
+    warnings.push(format!(
+        "{}: app and mirror both changed; preserved the mirror edit in {}",
+        path.display(),
+        conflict_name
+    ));
+    Ok(MirrorEditOutcome::default())
 }
 
 fn apply_mirror_edit_with_options(
+    publications: &mut Publications,
     store: &Store,
     state: &mut SyncState,
     collection_id: &str,
     path: &Path,
     mirror_root: &Path,
     current_tracks: &[Track],
-    entries_read: &[String],
+    // The playlist's revision from before its songs were read.
+    read: &str,
     warnings: &mut Vec<String>,
     mirror_options: &crate::playlist_mirror_options::PlaylistMirrorOptions,
 ) -> Result<MirrorEditOutcome> {
@@ -6294,84 +6452,127 @@ fn apply_mirror_edit_with_options(
     let baseline = state.mirror_hashes.get(collection_id);
     let app_changed = baseline.is_some_and(|hash| digest(generated.as_bytes()) != *hash);
     let mirror_changed = baseline.is_some_and(|hash| digest(contents.as_bytes()) != *hash);
-    if app_changed && mirror_changed {
-        if source_changed {
-            let personal_id = ensure_editable_collection(store, collection_id)?;
-            replace_mirror_entries(store, &personal_id, &tracks, portable_sections.as_ref())?;
-            state
-                .mirror_hashes
-                .insert(collection_id.to_owned(), digest(contents.as_bytes()));
-            warnings.push(format!(
-                "{}: source and mirror both changed; preserved the mirror edit in a personal copy",
-                path.display()
-            ));
+    if app_changed && mirror_changed && !source_changed {
+        return keep_mirror_edit_as_conflict(
+            store,
+            state,
+            &collection,
+            path,
+            &contents,
+            &tracks,
+            portable_sections.as_ref(),
+            warnings,
+        );
+    }
+    // The file's title, when the edit changed it.
+    let title = playlist_title(&contents)
+        .filter(|name| *name != collection.name)
+        .map(|name| playlist_name(&name, ""));
+    let (target_id, created) = editable_collection(store, collection_id)?;
+    // The playlist's own file, or the file of the protected original whose edits go to its personal copy.
+    let own_file = target_id == collection_id;
+    let current = if own_file {
+        read.to_owned()
+    } else {
+        remember_personal_copy(store, state, collection_id, &target_id)?;
+        store.playlist_revision(&target_id)?
+    };
+    // What proves that the playlist is as it was at the last exchange with this file.
+    let stored = match created {
+        Some(revision) => Some(revision),
+        None if own_file => state.mirror_revisions.get(collection_id).cloned(),
+        None => state.personal_baselines.get(&target_id).cloned(),
+    };
+    if stored.as_ref() != Some(&current) {
+        // A file equal to what would be written returned above; whatever else it holds is kept beside the playlist.
+        return keep_mirror_edit_as_conflict(
+            store,
+            state,
+            &collection,
+            path,
+            &contents,
+            &tracks,
+            portable_sections.as_ref(),
+            warnings,
+        );
+    }
+    // Dropped before the change: an interrupted pass leaves no revision rather than an outdated one.
+    if own_file {
+        state.mirror_revisions.remove(&target_id);
+    } else {
+        state.personal_baselines.remove(&target_id);
+    }
+    persist_state(store, state)?;
+    let replaced = store.replace_playlist_if_revision(
+        &target_id,
+        &tracks,
+        portable_sections.as_ref().map(|sections| {
+            (
+                sections.sections.as_slice(),
+                sections.entry_sections.as_slice(),
+            )
+        }),
+        title.as_deref(),
+        &current,
+    )?;
+    let revisions = if own_file {
+        &mut state.mirror_revisions
+    } else {
+        &mut state.personal_baselines
+    };
+    match replaced {
+        Replacement::Committed(committed) => {
+            revisions.insert(target_id.clone(), committed);
+        }
+        Replacement::Changed => {
             return Ok(MirrorEditOutcome {
-                personal_collection_id: Some(personal_id),
-                original_collection_changed: false,
-                accepted,
+                playlist_changed_meanwhile: true,
                 ..Default::default()
             });
         }
-        let conflict_name = format!(
-            "{} (conflict {})",
-            collection.name,
-            chrono::Utc::now().format("%Y%m%d-%H%M%S")
-        );
-        let conflict = store.create_collection(&conflict_name)?;
-        store.copy_guest_playlist_entries(collection_id, &conflict.id)?;
-        replace_mirror_entries(store, &conflict.id, &tracks, portable_sections.as_ref())?;
+        Replacement::WouldLoseAnnotations => {
+            // Nothing was changed, so the revision still holds.
+            revisions.insert(target_id.clone(), current);
+            return keep_mirror_edit_as_conflict(
+                store,
+                state,
+                &collection,
+                path,
+                &contents,
+                &tracks,
+                portable_sections.as_ref(),
+                warnings,
+            );
+        }
+    }
+    if app_changed && mirror_changed {
         state
             .mirror_hashes
             .insert(collection_id.to_owned(), digest(contents.as_bytes()));
-        state.preserve_mirrors.insert(collection_id.to_owned());
         warnings.push(format!(
-            "{}: app and mirror both changed; preserved the mirror edit in {}",
-            path.display(),
-            conflict_name
+            "{}: source and mirror both changed; preserved the mirror edit in a personal copy",
+            path.display()
         ));
-        return Ok(MirrorEditOutcome::default());
-    }
-    let target_id = ensure_editable_collection(store, collection_id)?;
-    if target_id == collection_id
-        && !replace_mirror_entries_if_unchanged(
-            store,
-            collection_id,
-            &tracks,
-            portable_sections.as_ref(),
-            entries_read,
-        )?
-    {
         return Ok(MirrorEditOutcome {
-            playlist_changed_meanwhile: true,
+            personal_collection_id: Some(target_id),
+            original_collection_changed: false,
+            accepted,
             ..Default::default()
         });
     }
-    if let Some(name) = playlist_title(&contents) {
-        if name != collection.name {
-            store.rename_collection(&target_id, &name)?;
-        }
-    }
     if target_id != collection_id {
-        if let Some(source) = state
-            .sources
-            .values_mut()
-            .find(|source| source.collection_id.as_deref() == Some(collection_id))
-        {
-            source.personal_collection_id = Some(target_id.clone());
-        } else if store.is_browser_source_collection(collection_id)? {
-            state
-                .protected_copies
-                .insert(collection_id.to_owned(), target_id.clone());
-        }
-    }
-    if target_id != collection_id {
-        replace_mirror_entries(store, &target_id, &tracks, portable_sections.as_ref())?;
         let known = accepted.iter().cloned().collect::<Vec<_>>();
         if let Some(reason) = foreign_file(path, &known, &generated) {
             keep_file(state, warnings, collection_id, path, &reason);
             return Ok(MirrorEditOutcome::default());
         }
-        atomic_write(path, generated.as_bytes())?;
+        if publications
+            .publish(collection_id, path, Some(generated.as_bytes()), &known)
+            .is_err()
+        {
+            keep_file(state, warnings, collection_id, path, CHANGED_WHILE_WRITING);
+            return Ok(MirrorEditOutcome::default());
+        }
         state
             .mirror_hashes
             .insert(collection_id.to_owned(), digest(generated.as_bytes()));
@@ -6389,6 +6590,26 @@ fn apply_mirror_edit_with_options(
             ..Default::default()
         })
     }
+}
+
+fn remember_personal_copy(
+    store: &Store,
+    state: &mut SyncState,
+    collection_id: &str,
+    personal_id: &str,
+) -> Result<()> {
+    if let Some(source) = state
+        .sources
+        .values_mut()
+        .find(|source| source.collection_id.as_deref() == Some(collection_id))
+    {
+        source.personal_collection_id = Some(personal_id.to_owned());
+    } else if store.is_browser_source_collection(collection_id)? {
+        state
+            .protected_copies
+            .insert(collection_id.to_owned(), personal_id.to_owned());
+    }
+    Ok(())
 }
 
 fn validate_mirror_section_tokens(input: &crate::portable_playlist::PlaylistInput) -> Result<()> {
@@ -6420,6 +6641,7 @@ struct ResolvedMirrorSections {
     entry_sections: Vec<Option<String>>,
 }
 
+#[cfg(test)]
 fn replace_mirror_entries_if_unchanged(
     store: &Store,
     collection_id: &str,
@@ -6440,6 +6662,7 @@ fn replace_mirror_entries_if_unchanged(
     }
 }
 
+#[cfg(test)]
 fn replace_mirror_entries(
     store: &Store,
     collection_id: &str,
@@ -8039,6 +8262,279 @@ fn playlist_title(text: &str) -> Option<String> {
             .map(str::to_owned)
     })
 }
+const CHANGED_WHILE_WRITING: &str = "it was changed while Burrata was writing it";
+/// Follows a mirror's file name while the file waits beside its successor. Not a playlist by its name.
+const DISPLACED: &str = ".displaced-";
+
+#[cfg(test)]
+thread_local! {
+    // A writer runs after verification, just before the exclusive open on a volume without links.
+    static BEFORE_COPY: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = Default::default();
+}
+
+fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    let hook = BEFORE_COPY.with(|slot| slot.borrow_mut().take());
+    #[cfg(test)]
+    let link = if hook.is_some() {
+        Err(std::io::ErrorKind::Unsupported.into())
+    } else {
+        fs::hard_link(from, to)
+    };
+    #[cfg(not(test))]
+    let link = fs::hard_link(from, to);
+    match link {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => {}
+    }
+    let mut input = fs::File::open(from)?;
+    #[cfg(test)]
+    if let Some(hook) = hook {
+        hook(to);
+    }
+    // Even on a short write, never unlink the destination: another writer may already own it.
+    let mut output = fs::File::create_new(to)?;
+    std::io::copy(&mut input, &mut output)?;
+    output.sync_all()
+}
+
+const HOLD_DAY: i64 = 86_400_000;
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    revision: String,
+    published_ms: i64,
+    external: bool,
+}
+
+fn record_hold(slot: &Path, revision: String, external: bool) -> std::io::Result<()> {
+    let receipt = Receipt {
+        revision,
+        published_ms: chrono::Utc::now().timestamp_millis(),
+        external,
+    };
+    let mut file = fs::File::create_new(slot.join("receipt"))?;
+    file.write_all(&serde_json::to_vec(&receipt).map_err(std::io::Error::other)?)?;
+    file.sync_all()
+}
+
+/// One index per pass. Only directories reserved by this publisher contain our temporary files.
+/// Neither the original inode nor its temporary successor has a playlist extension.
+struct Publications {
+    dir: PathBuf,
+    slots: HashMap<String, Vec<PathBuf>>,
+    legacy: HashMap<PathBuf, HashMap<String, Vec<PathBuf>>>,
+    evictable: HashMap<String, (PathBuf, String)>,
+    limit: usize,
+}
+
+impl Publications {
+    fn new(root: &Path, limit: usize) -> std::io::Result<Self> {
+        let dir = root.join(".burrata-holds");
+        if dir.is_symlink() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let mut slots = HashMap::<String, Vec<PathBuf>>::new();
+        match fs::read_dir(&dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    if let Some((id, token)) = name.to_string_lossy().rsplit_once('.') {
+                        if uuid::Uuid::parse_str(token).is_ok() && entry.file_type()?.is_dir() {
+                            slots.entry(id.to_owned()).or_default().push(entry.path());
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(Self {
+            dir,
+            slots,
+            legacy: HashMap::new(),
+            evictable: HashMap::new(),
+            limit,
+        })
+    }
+
+    fn reserve(&mut self, id: &str) -> std::io::Result<PathBuf> {
+        let slots = self.slots.entry(id.to_owned()).or_default();
+        // Never evict a young original to make room for another rewrite.
+        if slots.len() >= self.limit {
+            if let Some((slot, revision)) = self.evictable.remove(id) {
+                Self::retire(&slot, &revision)?;
+                slots.retain(|other| other != &slot);
+            }
+            if slots.len() >= self.limit {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+        }
+        self.new_slot(id)
+    }
+
+    fn new_slot(&mut self, id: &str) -> std::io::Result<PathBuf> {
+        fs::create_dir_all(&self.dir)?;
+        let slot = self.dir.join(format!("{id}.{}", uuid::Uuid::new_v4()));
+        if slot.parent() != Some(self.dir.as_path()) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        fs::create_dir(&slot)?;
+        self.slots
+            .entry(id.to_owned())
+            .or_default()
+            .push(slot.clone());
+        Ok(slot)
+    }
+
+    /// The only rename is into a fresh private directory. A missing successor retires a moved mirror.
+    fn publish(
+        &mut self,
+        id: &str,
+        path: &Path,
+        body: Option<&[u8]>,
+        known: &[String],
+    ) -> std::io::Result<()> {
+        let slot = self.reserve(id)?;
+        let held = slot.join("original");
+        let temp = slot.join("writing");
+        if let Some(bytes) = body {
+            let mut file = fs::File::create_new(&temp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        let revision = match fs::rename(path, &held) {
+            Ok(()) => {
+                let bytes = fs::read(&held)?;
+                let revision = digest(&bytes);
+                if Some(bytes.as_slice()) != body && !known.contains(&revision) {
+                    place(&held, path)?;
+                    return Err(std::io::ErrorKind::AlreadyExists.into());
+                }
+                Some(revision)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if body.is_some() {
+            place(&temp, path)?;
+            let _ = fs::remove_file(temp);
+        }
+        if let Some(revision) = revision {
+            record_hold(&slot, revision, false)?;
+        } else {
+            fs::remove_dir(slot)?;
+            self.slots.get_mut(id).unwrap().pop();
+        }
+        Ok(())
+    }
+
+    fn recover(&mut self, state: &mut SyncState, id: &str, path: &Path) -> std::io::Result<()> {
+        // Earlier versions left displaced files beside the mirror. Never guess ownership of unrelated .tmp files.
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            let index = self.legacy.entry(parent.to_owned()).or_insert_with(|| {
+                let mut index = HashMap::<String, Vec<PathBuf>>::new();
+                if let Ok(entries) = fs::read_dir(parent) {
+                    for entry in entries.flatten() {
+                        if let Some((name, token)) =
+                            entry.file_name().to_string_lossy().split_once(DISPLACED)
+                        {
+                            if uuid::Uuid::parse_str(token).is_ok()
+                                && entry.file_type().is_ok_and(|t| t.is_file())
+                            {
+                                index.entry(name.to_owned()).or_default().push(entry.path());
+                            }
+                        }
+                    }
+                }
+                index
+            });
+            for old in index
+                .remove(name.to_string_lossy().as_ref())
+                .unwrap_or_default()
+            {
+                // Moving an existing original adds no new version. Recover even at capacity.
+                let slot = self.new_slot(id)?;
+                fs::rename(old, slot.join("original"))?;
+            }
+        }
+        let Some(slots) = self.slots.get_mut(id) else {
+            return Ok(());
+        };
+        slots.sort_by_cached_key(|slot| {
+            std::cmp::Reverse(
+                fs::metadata(slot.join("original"))
+                    .and_then(|m| m.modified())
+                    .ok(),
+            )
+        });
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut expired = Vec::new();
+        for slot in slots.iter() {
+            let temp = slot.join("writing");
+            let held = slot.join("original");
+            let record = slot.join("receipt");
+            if !held.try_exists()? {
+                let _ = fs::remove_file(temp);
+                let _ = fs::remove_file(record);
+                fs::remove_dir(slot)?;
+                continue;
+            }
+            let receipt = fs::read(&record)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok());
+            if receipt.is_none() && !path.try_exists()? {
+                place(&held, path)?;
+            }
+            let _ = fs::remove_file(temp);
+            let bytes = fs::read(&held)?;
+            let revision = digest(&bytes);
+            if let Some(receipt) = receipt.filter(|r| r.revision == revision) {
+                if now.saturating_sub(receipt.published_ms) > HOLD_DAY {
+                    if receipt.external {
+                        expired.push((receipt.published_ms, slot.clone(), revision));
+                    } else {
+                        Self::retire(slot, &revision)?;
+                    }
+                }
+                continue;
+            }
+            // Keep the raw external version, even for malformed text. Also expose readable versions in history.
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                snapshot_mirror(state, id, text);
+            }
+            if record.try_exists()? {
+                fs::remove_file(record)?;
+            }
+            record_hold(slot, revision, true)?;
+        }
+        slots.retain(|slot| slot.exists());
+        expired.sort();
+        for (_, slot, revision) in expired {
+            if slots.len() <= self.limit {
+                // Keep the oldest external version until a publication actually needs its space.
+                self.evictable.insert(id.to_owned(), (slot, revision));
+                break;
+            }
+            Self::retire(&slot, &revision)?;
+            slots.retain(|other| other != &slot);
+        }
+        Ok(())
+    }
+
+    fn retire(slot: &Path, revision: &str) -> std::io::Result<()> {
+        let held = slot.join("original");
+        if digest(&fs::read(&held)?) != revision {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        fs::remove_file(held)?;
+        fs::remove_file(slot.join("receipt"))?;
+        fs::remove_dir(slot)
+    }
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| -> std::io::Result<()> {
@@ -12294,6 +12790,1054 @@ mod tests {
                 .len()
                 >= 2
         );
+    }
+
+    type Kept = (
+        Vec<String>,
+        Vec<String>,
+        Vec<(
+            usize,
+            Vec<f64>,
+            Option<crate::portable_playlist::PlaybackRange>,
+        )>,
+    );
+
+    /// A protected original (songs A, B) with its personal copy, as after the first edit in Burrata.
+    struct Guarded {
+        dir: tempfile::TempDir,
+        store: Store,
+        settings: Settings,
+        source: PathBuf,
+        mirror: PathBuf,
+        original: String,
+        copy: String,
+        tracks: HashMap<&'static str, Track>,
+    }
+
+    impl Guarded {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let music = dir.path().join("Music");
+            let playlists = dir.path().join("source-playlists");
+            fs::create_dir_all(&music).unwrap();
+            fs::create_dir_all(&playlists).unwrap();
+            let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+            let tracks = ["A", "B", "C", "D", "E", "F"]
+                .into_iter()
+                .map(|name| {
+                    let audio = music.join(format!("{name}.mp3"));
+                    (name, save_local(&store, &audio, name, "Artist", name))
+                })
+                .collect::<HashMap<_, _>>();
+            let source = playlists.join("Set.m3u8");
+            let settings = Settings {
+                music_directory: music.to_string_lossy().into_owned(),
+                playlist_directories: vec![playlists.to_string_lossy().into_owned()],
+                ..Settings::default()
+            };
+            fs::write(&source, Self::file(&tracks, &["A", "B"])).unwrap();
+            let original = import_discovered_playlist(&store, &settings, &source.to_string_lossy())
+                .unwrap()
+                .collection
+                .id;
+            sync_playlists(&store, &settings).unwrap();
+            let mirror = PathBuf::from(&read_state(&store).unwrap().mirror_paths[&original]);
+            let copy = ensure_editable_collection(&store, &original).unwrap();
+            assert_ne!(copy, original);
+            Guarded {
+                dir,
+                store,
+                settings,
+                source,
+                mirror,
+                original,
+                copy,
+                tracks,
+            }
+        }
+
+        fn file(tracks: &HashMap<&'static str, Track>, names: &[&str]) -> String {
+            names.iter().fold("#EXTM3U\n".to_owned(), |text, name| {
+                let path = tracks[name].local_path.as_ref().unwrap();
+                format!("{text}#EXTINF:180,Artist - {name}\n{path}\n")
+            })
+        }
+
+        fn set(&self, collection: &str, names: &[&str]) {
+            let tracks = names
+                .iter()
+                .map(|name| self.tracks[name].clone())
+                .collect::<Vec<_>>();
+            self.store
+                .replace_playlist_entries(collection, &tracks)
+                .unwrap();
+        }
+
+        fn songs(&self, collection: &str) -> String {
+            self.store
+                .list_tracks("collection", Some(collection))
+                .unwrap()
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect()
+        }
+
+        fn name(&self, collection: &str) -> String {
+            let collections = self.store.list_collections().unwrap();
+            collections
+                .into_iter()
+                .find(|item| item.id == collection)
+                .unwrap()
+                .name
+        }
+
+        /// Everything a replacement could take from a playlist.
+        fn kept(&self, collection: &str) -> Kept {
+            let notes = self.store.list_playlist_entry_notes(collection).unwrap();
+            let annotations = crate::playlist_hierarchy::load(&self.store)
+                .unwrap()
+                .playlists
+                .into_iter()
+                .filter(|playlist| playlist.collection_id == collection)
+                .flat_map(|playlist| playlist.occurrences)
+                .enumerate()
+                .filter(|(_, entry)| !entry.cue_points.is_empty() || entry.playback_range.is_some())
+                .map(|(index, entry)| (index, entry.cue_points, entry.playback_range))
+                .collect();
+            (
+                self.store.playlist_contents(collection).unwrap(),
+                notes.into_iter().map(|note| note.body).collect(),
+                annotations,
+            )
+        }
+
+        /// The fixture with a playlist imported from a browser as the original instead.
+        fn browser() -> Self {
+            let mut fixture = Guarded::new();
+            let chart = crate::models::Chart {
+                id: "snapshot-one".into(),
+                provider: "spotify".into(),
+                title: "Set".into(),
+                source_url: "https://open.spotify.com/playlist/fixture".into(),
+                fetched_at: "2026-10-24T12:00:00Z".into(),
+                tracks: vec![fixture.tracks["A"].clone(), fixture.tracks["B"].clone()],
+                stale: false,
+                warning: None,
+            };
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "schemaVersion": 1, "provider": "spotify", "kind": "playlist", "title": "Set",
+                "sourceUrl": chart.source_url, "capturedAt": chart.fetched_at, "complete": true,
+                "expectedTotal": 0, "warnings": [], "entries": [],
+            }))
+            .unwrap();
+            fixture.original = fixture
+                .store
+                .import_browser_chart(&chart, &snapshot)
+                .unwrap()
+                .collection_id;
+            fixture.sync();
+            fixture.mirror = fixture.mirror_of(&fixture.original);
+            fixture.copy = ensure_editable_collection(&fixture.store, &fixture.original).unwrap();
+            assert_ne!(fixture.copy, fixture.original);
+            fixture
+        }
+
+        fn mirror_of(&self, collection: &str) -> PathBuf {
+            PathBuf::from(&read_state(&self.store).unwrap().mirror_paths[collection])
+        }
+
+        /// As after an upgrade: nothing was stored yet about any exchange with a file.
+        fn forget_revisions(&self) {
+            let mut state = self.store.playlist_sync_state().unwrap().unwrap();
+            let fields = state.as_object_mut().unwrap();
+            fields.remove("personalBaselines");
+            fields.remove("mirrorRevisions");
+            self.store.save_playlist_sync_state(&state).unwrap();
+        }
+
+        /// Write something on one entry that only Burrata holds.
+        fn annotate(&self, collection: &str, index: usize, what: &str) {
+            let rows = self.store.list_playlist_occurrences(collection).unwrap();
+            if what == "entry note" {
+                let key = format!("{collection}/{}", rows[index].occurrence_id);
+                self.store
+                    .set_note("playlist_entry", &key, "", "keep me", None)
+                    .unwrap();
+                return;
+            }
+            let mut hierarchy = crate::playlist_hierarchy::load(&self.store).unwrap();
+            let position = hierarchy
+                .playlists
+                .iter()
+                .position(|playlist| playlist.collection_id == collection);
+            let position = position.unwrap_or_else(|| {
+                hierarchy
+                    .playlists
+                    .push(crate::playlist_hierarchy::PlaylistPlacement {
+                        collection_id: collection.to_owned(),
+                        ..Default::default()
+                    });
+                hierarchy.playlists.len() - 1
+            });
+            let placement = &mut hierarchy.playlists[position];
+            let section_id = placement.sections.first().map(|s| s.id.clone());
+            placement.occurrences = rows
+                .iter()
+                .enumerate()
+                .map(|(row_index, row)| {
+                    let mut entry = crate::playlist_hierarchy::OccurrenceMetadata {
+                        id: row.occurrence_id.clone(),
+                        section_id: section_id.clone(),
+                        ..Default::default()
+                    };
+                    if row_index == index {
+                        if what == "hierarchy note" {
+                            entry.note = Some("keep me".into());
+                        } else if what == "cue points" {
+                            entry.cue_points = vec![12.0];
+                        } else {
+                            entry.playback_range = Some(crate::portable_playlist::PlaybackRange {
+                                start_seconds: 1.0,
+                                end_seconds: 9.0,
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    entry
+                })
+                .collect();
+            crate::playlist_hierarchy::save(&self.store, &hierarchy).unwrap();
+        }
+
+        fn edit_mirror(&self, names: &[&str]) {
+            fs::write(&self.mirror, Self::file(&self.tracks, names)).unwrap();
+        }
+
+        fn restart(&mut self) {
+            self.store =
+                crate::storage_open::open_store(&self.dir.path().join("db.sqlite")).unwrap();
+        }
+
+        fn sync(&self) {
+            sync_playlists(&self.store, &self.settings).unwrap();
+        }
+
+        fn conflicts(&self) -> Vec<String> {
+            self.store
+                .list_collections()
+                .unwrap()
+                .into_iter()
+                .filter(|collection| collection.name.contains("(conflict "))
+                .map(|collection| collection.id)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn edited_original_mirror_does_not_overwrite_an_edited_personal_copy() {
+        for change in ["songs", "duplicate", "entry note", "section"] {
+            let mut fixture = Guarded::new();
+            let copy = fixture.copy.clone();
+            match change {
+                "songs" => fixture.set(&copy, &["A", "B", "C", "D"]),
+                "duplicate" => fixture.set(&copy, &["A", "B", "A"]),
+                "entry note" => {
+                    let entry = &fixture.store.list_playlist_occurrences(&copy).unwrap()[1];
+                    let key = format!("{copy}/{}", entry.occurrence_id);
+                    fixture
+                        .store
+                        .set_note("playlist_entry", &key, "", "keep me", None)
+                        .unwrap();
+                }
+                _ => fixture
+                    .store
+                    .replace_playlist_entries_with_portable_sections(
+                        &copy,
+                        &[fixture.tracks["A"].clone(), fixture.tracks["B"].clone()],
+                        &[crate::portable_playlist::NamedItem {
+                            id: "s1".into(),
+                            name: "Late".into(),
+                            ..Default::default()
+                        }],
+                        &[None, Some("s1".into())],
+                    )
+                    .unwrap(),
+            }
+            let before = fixture.kept(&copy);
+            fixture.restart();
+            fixture.edit_mirror(&["A", "E"]);
+            fixture.sync();
+            assert_eq!(fixture.kept(&copy), before, "{change}");
+            let conflicts = fixture.conflicts();
+            assert_eq!(conflicts.len(), 1, "{change}");
+            assert_eq!(fixture.songs(&conflicts[0]), "AE", "{change}");
+            assert_eq!(fixture.songs(&fixture.original), "AB", "{change}");
+            fixture.restart();
+            fixture.sync();
+            fixture.sync();
+            assert_eq!(fixture.kept(&copy), before, "{change}");
+            assert_eq!(fixture.conflicts(), conflicts, "{change}");
+        }
+    }
+
+    #[test]
+    fn edited_original_mirror_keeps_updating_an_untouched_personal_copy() {
+        let mut fixture = Guarded::new();
+        for names in [&["A", "E"][..], &["A", "B", "F", "F"][..]] {
+            fixture.restart();
+            fixture.edit_mirror(names);
+            fixture.sync();
+            fixture.sync();
+            assert_eq!(fixture.songs(&fixture.copy), names.concat());
+            assert_eq!(fixture.songs(&fixture.original), "AB");
+        }
+        assert!(fixture.conflicts().is_empty());
+    }
+
+    #[test]
+    fn source_and_mirror_edits_together_only_replace_an_untouched_personal_copy() {
+        for edited in [false, true] {
+            let mut fixture = Guarded::new();
+            // An earlier file edit is what the copy was last given.
+            fixture.edit_mirror(&["A", "E"]);
+            fixture.sync();
+            fixture.sync();
+            if edited {
+                fixture.set(&fixture.copy, &["A", "E", "C", "D"]);
+            }
+            // The source file changes, the original changes in the library and its mirror is edited.
+            let source = Guarded::file(&fixture.tracks, &["A", "B"]);
+            fs::write(&fixture.source, format!("{source}# changed\n")).unwrap();
+            fixture.set(&fixture.original, &["A", "B", "F"]);
+            fixture.restart();
+            fixture.edit_mirror(&["A", "C"]);
+            let status = sync_playlists(&fixture.store, &fixture.settings).unwrap();
+            let conflicts = fixture.conflicts();
+            assert_eq!(fixture.songs(&fixture.original), "ABF");
+            if edited {
+                assert_eq!(fixture.songs(&fixture.copy), "AECD");
+                assert_eq!(conflicts.len(), 1);
+                assert_eq!(fixture.songs(&conflicts[0]), "AC");
+            } else {
+                assert!(status.warnings.iter().any(|warning| {
+                    warning.contains("preserved the mirror edit in a personal copy")
+                }));
+                assert_eq!(fixture.songs(&fixture.copy), "AC");
+                assert!(conflicts.is_empty());
+            }
+            fixture.restart();
+            fixture.sync();
+            fixture.sync();
+            assert_eq!(fixture.conflicts(), conflicts);
+            assert_eq!(
+                fixture.songs(&fixture.copy),
+                if edited { "AECD" } else { "AC" }
+            );
+        }
+    }
+
+    #[test]
+    fn a_copy_changed_back_to_look_like_the_original_is_not_replaced() {
+        for (case, given) in [
+            ("removed addition", &["A", "B", "C"][..]),
+            ("removed duplicate", &["A", "B", "B"][..]),
+            ("restored order", &["B", "A"][..]),
+            ("restored name", &["A", "E"][..]),
+        ] {
+            for source_changes in [false, true] {
+                let case = format!("{case}, source changes: {source_changes}");
+                let mut fixture = Guarded::new();
+                let copy = fixture.copy.clone();
+                fixture.edit_mirror(given);
+                fixture.sync();
+                fixture.sync();
+                assert_eq!(fixture.songs(&copy), given.concat(), "{case}");
+
+                // The user changes the copy to what the original holds.
+                let mut original = &["A", "B"][..];
+                if source_changes {
+                    original = &["A", "B", "F"];
+                    fixture.set(&fixture.original, original);
+                    let source = Guarded::file(&fixture.tracks, &["A", "B"]);
+                    fs::write(&fixture.source, format!("{source}# changed\n")).unwrap();
+                }
+                fixture.set(&copy, original);
+                if case.starts_with("restored name") {
+                    let name = fixture.name(&fixture.original);
+                    fixture.store.rename_collection(&copy, &name).unwrap();
+                }
+                let before = (fixture.name(&copy), fixture.kept(&copy));
+                fixture.restart();
+                fixture.edit_mirror(&["A", "E"]);
+                fixture.sync();
+                assert_eq!((fixture.name(&copy), fixture.kept(&copy)), before, "{case}");
+                let conflicts = fixture.conflicts();
+                assert_eq!(conflicts.len(), 1, "{case}");
+                assert_eq!(fixture.songs(&conflicts[0]), "AE", "{case}");
+                fixture.sync();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!((fixture.name(&copy), fixture.kept(&copy)), before, "{case}");
+                assert_eq!(fixture.conflicts(), conflicts, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_personal_baseline_counts_as_a_changed_copy() {
+        let fixture = Guarded::new();
+        let mut state = read_state(&fixture.store).unwrap();
+        state
+            .personal_baselines
+            .insert(fixture.copy.clone(), "not a fingerprint".into());
+        state
+            .personal_baselines
+            .insert("no such playlist".into(), "stale".into());
+        persist_state(&fixture.store, &state).unwrap();
+        fixture.edit_mirror(&["A", "E"]);
+        fixture.sync();
+        assert_eq!(fixture.songs(&fixture.copy), "AB");
+        assert_eq!(fixture.conflicts().len(), 1);
+        // Only baselines of playlists that are gone for good are dropped.
+        let baselines = read_state(&fixture.store).unwrap().personal_baselines;
+        assert!(baselines.contains_key(&fixture.copy));
+        assert!(!baselines.contains_key("no such playlist"));
+        fixture.store.delete_collection(&fixture.copy).unwrap();
+        fixture.sync();
+        let baselines = read_state(&fixture.store).unwrap().personal_baselines;
+        assert!(baselines.contains_key(&fixture.copy));
+    }
+
+    #[test]
+    fn a_conflict_playlist_takes_the_new_title_of_the_file() {
+        let fixture = Guarded::new();
+        fixture.set(&fixture.copy, &["A", "B", "C"]);
+        let text = Guarded::file(&fixture.tracks, &["A", "E"]);
+        let text = text.replacen("#EXTM3U\n", "#EXTM3U\n#PLAYLIST:Evening\n", 1);
+        fs::write(&fixture.mirror, text).unwrap();
+        fixture.sync();
+        let conflicts = fixture.conflicts();
+        assert_eq!(conflicts.len(), 1);
+        assert!(fixture
+            .name(&conflicts[0])
+            .starts_with("Evening (conflict "));
+    }
+
+    #[test]
+    fn long_playlist_names_are_cut_for_copies_and_conflicts() {
+        let fixture = Guarded::new();
+        let long = "é".repeat(118);
+        fixture
+            .store
+            .rename_collection(&fixture.original, &long)
+            .unwrap();
+        fixture.set(&fixture.copy, &["A", "B", "C"]);
+        fixture.edit_mirror(&["A", "E"]);
+        fixture.sync();
+        let conflicts = fixture.conflicts();
+        assert_eq!(conflicts.len(), 1);
+        assert!(fixture.name(&conflicts[0]).chars().count() <= 120);
+
+        // Making the copy again cuts the name too.
+        fixture.store.delete_collection(&fixture.copy).unwrap();
+        let copy = ensure_editable_collection(&fixture.store, &fixture.original).unwrap();
+        let name = fixture.name(&copy);
+        assert!(name.ends_with(" (Personal copy)") && name.chars().count() == 120);
+    }
+
+    #[test]
+    fn an_edit_of_a_playlists_own_file_keeps_what_was_only_written_in_burrata() {
+        for of_copy in [false, true] {
+            // The last value: a pass runs between the change in Burrata and the file edit.
+            for (what, seen) in [
+                ("entry note", false),
+                ("entry note", true),
+                ("note on a duplicate", true),
+                ("cue points", false),
+                ("playback range", false),
+            ] {
+                let case = format!("{what}, copy: {of_copy}, seen: {seen}");
+                let mut fixture = Guarded::new();
+                let id = if of_copy {
+                    fixture.copy.clone()
+                } else {
+                    fixture.store.create_collection("Mine").unwrap().id
+                };
+                let duplicate = what == "note on a duplicate";
+                let (songs, edited): (&[&str], &[&str]) = if duplicate {
+                    (&["A", "B", "C", "B"], &["A", "B", "C"])
+                } else {
+                    (&["A", "B", "C"], &["A", "C"])
+                };
+                fixture.set(&id, songs);
+                fixture.sync();
+                fixture.sync();
+                let kind = if duplicate { "entry note" } else { what };
+                fixture.annotate(&id, if duplicate { 3 } else { 1 }, kind);
+                if seen {
+                    fixture.restart();
+                    fixture.sync();
+                }
+                let before = fixture.kept(&id);
+                fs::write(
+                    fixture.mirror_of(&id),
+                    Guarded::file(&fixture.tracks, edited),
+                )
+                .unwrap();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!(fixture.kept(&id), before, "{case}");
+                let conflicts = fixture.conflicts();
+                assert_eq!(conflicts.len(), 1, "{case}");
+                assert_eq!(fixture.songs(&conflicts[0]), edited.concat(), "{case}");
+                fixture.sync();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!(fixture.kept(&id), before, "{case}");
+                assert_eq!(fixture.conflicts(), conflicts, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_without_a_proven_exchange_is_never_replaced() {
+        for case in ["changed back", "nothing stored", "browser original"] {
+            let mut fixture = if case == "browser original" {
+                Guarded::browser()
+            } else {
+                Guarded::new()
+            };
+            let copy = fixture.copy.clone();
+            if case == "nothing stored" {
+                fixture.forget_revisions();
+            } else {
+                fixture.set(&copy, &["A", "B", "C"]);
+                fixture.set(&copy, &["A", "B"]);
+                let name = fixture.name(&fixture.original);
+                fixture.store.rename_collection(&copy, &name).unwrap();
+            }
+            let before = (fixture.name(&copy), fixture.kept(&copy));
+            fixture.restart();
+            let text = Guarded::file(&fixture.tracks, &["A", "E"]);
+            let text = text.replacen("#EXTM3U\n", "#EXTM3U\n#PLAYLIST:Evening\n", 1);
+            fs::write(&fixture.mirror, text).unwrap();
+            fixture.sync();
+            assert_eq!((fixture.name(&copy), fixture.kept(&copy)), before, "{case}");
+            let conflicts = fixture.conflicts();
+            assert_eq!(conflicts.len(), 1, "{case}");
+            assert_eq!(fixture.songs(&conflicts[0]), "AE", "{case}");
+            fixture.sync();
+            fixture.restart();
+            fixture.sync();
+            assert_eq!((fixture.name(&copy), fixture.kept(&copy)), before, "{case}");
+            assert_eq!(fixture.conflicts(), conflicts, "{case}");
+        }
+    }
+
+    #[test]
+    fn without_a_stored_revision_any_difference_in_the_file_is_a_conflict() {
+        for of_copy in [false, true] {
+            let mut fixture = Guarded::new();
+            let (id, file) = if of_copy {
+                let copy = fixture.copy.clone();
+                fixture.store.rename_collection(&copy, "My set").unwrap();
+                fixture.annotate(&copy, 0, "entry note");
+                (copy, fixture.mirror.clone())
+            } else {
+                let id = fixture.store.create_collection("Mine").unwrap().id;
+                fixture.set(&id, &["A", "B"]);
+                fixture.sync();
+                let file = fixture.mirror_of(&id);
+                (id, file)
+            };
+            fixture.sync();
+            fixture.forget_revisions();
+
+            // Only the title differs: it is kept beside the playlist, not dropped or taken over.
+            let text = fs::read_to_string(&file).unwrap();
+            let title = text
+                .lines()
+                .find(|line| line.starts_with("#PLAYLIST:"))
+                .unwrap()
+                .to_owned();
+            fs::write(&file, text.replacen(&title, "#PLAYLIST:Evening", 1)).unwrap();
+            let before = (fixture.name(&id), fixture.kept(&id));
+            fixture.restart();
+            fixture.sync();
+            assert_eq!((fixture.name(&id), fixture.kept(&id)), before);
+            let conflicts = fixture.conflicts();
+            assert_eq!(conflicts.len(), 1, "copy: {of_copy}");
+            assert!(fixture
+                .name(&conflicts[0])
+                .starts_with("Evening (conflict "));
+
+            fixture.sync();
+            fixture.restart();
+            fs::write(&file, Guarded::file(&fixture.tracks, &["A", "E"])).unwrap();
+            fixture.sync();
+            if of_copy {
+                // The original's file never gets authority over a copy it has no revision of.
+                assert_eq!((fixture.name(&id), fixture.kept(&id)), before);
+                assert_eq!(fixture.conflicts().len(), 2);
+            } else {
+                assert_eq!(fixture.songs(&id), "AE");
+                // An untouched file is enough to store what a later edit is compared with.
+                fixture.sync();
+                fixture.forget_revisions();
+                fixture.restart();
+                fixture.sync();
+                fs::write(&file, Guarded::file(&fixture.tracks, &["A", "F"])).unwrap();
+                fixture.sync();
+                assert_eq!(fixture.songs(&id), "AF");
+                assert_eq!(fixture.conflicts(), conflicts);
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_edit_never_deletes_what_the_file_did_not_show() {
+        for of_copy in [false, true] {
+            for (what, change) in [
+                ("entry note", "rename"),
+                ("entry note", "add"),
+                ("entry note", "first publication"),
+                ("note on a duplicate", "add"),
+                ("cue points", "add"),
+                ("playback range", "rename"),
+            ] {
+                let case = format!("{what}, {change}, copy: {of_copy}");
+                let mut fixture = Guarded::new();
+                let id = if of_copy {
+                    fixture.copy.clone()
+                } else {
+                    fixture.store.create_collection("Mine").unwrap().id
+                };
+                let duplicate = what == "note on a duplicate";
+                let mut songs = if duplicate {
+                    vec!["A", "B", "C", "B"]
+                } else {
+                    vec!["A", "B", "C"]
+                };
+                fixture.set(&id, &songs);
+                if change != "first publication" {
+                    fixture.sync();
+                }
+                let kind = if duplicate { "entry note" } else { what };
+                fixture.annotate(&id, if duplicate { 3 } else { 1 }, kind);
+                if change == "add" {
+                    songs.push("D");
+                    fixture.set(&id, &songs);
+                } else if change == "rename" {
+                    fixture.store.rename_collection(&id, "Renamed").unwrap();
+                }
+                fixture.sync();
+                fixture.sync();
+                let before = fixture.kept(&id);
+                // The other program removes one B.
+                let mut edited = songs.clone();
+                let removed = if duplicate { 3 } else { 1 };
+                edited.remove(removed);
+                fs::write(
+                    fixture.mirror_of(&id),
+                    Guarded::file(&fixture.tracks, &edited),
+                )
+                .unwrap();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!(fixture.kept(&id), before, "{case}");
+                let conflicts = fixture.conflicts();
+                assert_eq!(conflicts.len(), 1, "{case}");
+                assert_eq!(fixture.songs(&conflicts[0]), edited.concat(), "{case}");
+                fixture.sync();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!(fixture.kept(&id), before, "{case}");
+                assert_eq!(fixture.conflicts(), conflicts, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_edit_may_remove_a_song_without_annotations() {
+        let fixture = Guarded::new();
+        let id = fixture.store.create_collection("Mine").unwrap().id;
+        fixture.set(&id, &["A", "B", "C"]);
+        fixture.annotate(&id, 0, "entry note");
+        fixture.sync();
+        fixture.sync();
+        let file = fixture.mirror_of(&id);
+        fs::write(&file, Guarded::file(&fixture.tracks, &["A", "C"])).unwrap();
+        fixture.sync();
+        assert_eq!(fixture.songs(&id), "AC");
+        assert_eq!(fixture.kept(&id).1, ["keep me"]);
+        assert!(fixture.conflicts().is_empty());
+    }
+
+    #[test]
+    fn reducing_either_annotated_duplicate_preserves_both_occurrences() {
+        for annotated in [1, 3] {
+            for removed in [1, 3] {
+                for kind in [
+                    "entry note",
+                    "hierarchy note",
+                    "playback range",
+                    "cue points",
+                ] {
+                    let mut fixture = Guarded::new();
+                    let id = fixture.store.create_collection("Mine").unwrap().id;
+                    fixture.set(&id, &["A", "B", "C", "B"]);
+                    add_section(&fixture.store, &id);
+                    fixture.sync();
+                    fixture.annotate(&id, annotated, kind);
+                    fixture.store.rename_collection(&id, "Renamed").unwrap();
+                    fixture.sync();
+                    let before = fixture.kept(&id);
+                    let entries = |f: &Guarded| {
+                        let tracks = f.store.list_tracks("collection", Some(&id)).unwrap();
+                        crate::playlist_hierarchy::portable_entries(&f.store, &id, &tracks).unwrap()
+                    };
+                    let original = entries(&fixture);
+                    assert!(original[annotated].section_id.is_some());
+                    if kind == "playback range" {
+                        assert!(original[annotated].playback_range.is_some());
+                        assert!(original[4 - annotated].playback_range.is_none());
+                    }
+                    let path = fixture.mirror_of(&id);
+                    let text = fs::read_to_string(&path).unwrap();
+                    let mut lines = text.lines().collect::<Vec<_>>();
+                    let start = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, line)| line.starts_with("#BURRATA-TRACK:"))
+                        .nth(removed)
+                        .unwrap()
+                        .0;
+                    lines.drain(start..start + 4);
+                    fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+                    fixture.sync();
+                    fixture.restart();
+                    fixture.sync();
+                    assert_eq!(fixture.kept(&id), before);
+                    assert_eq!(entries(&fixture), original);
+                    let conflicts = fixture.conflicts();
+                    assert_eq!(conflicts.len(), 1);
+                    assert_eq!(
+                        fixture.songs(&conflicts[0]),
+                        if removed == 1 { "ACB" } else { "ABC" }
+                    );
+                }
+            }
+        }
+    }
+
+    fn before_copy(action: impl FnOnce(&Path) + 'static) {
+        BEFORE_COPY.with(|hook| *hook.borrow_mut() = Some(Box::new(action)));
+    }
+
+    #[test]
+    fn exclusive_copy_loses_to_an_external_save_in_all_three_paths() {
+        for mode in ["publish", "restore", "restart", "copy"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("list.m3u8");
+            fs::write(&path, b"old").unwrap();
+            let mut files = Publications::new(dir.path(), 2).unwrap();
+            before_copy(move |to| {
+                if mode != "copy" {
+                    fs::write(to, b"third").unwrap();
+                }
+            });
+            let result = if mode == "restart" {
+                let slot = files.reserve("list").unwrap();
+                fs::rename(&path, slot.join("original")).unwrap();
+                files = Publications::new(dir.path(), 2).unwrap();
+                files.recover(&mut SyncState::default(), "list", &path)
+            } else {
+                let known = if mode == "restore" {
+                    vec![]
+                } else {
+                    vec![digest(b"old")]
+                };
+                files.publish("list", &path, Some(b"new"), &known)
+            };
+            assert_eq!(result.is_ok(), mode == "copy");
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                if mode == "copy" {
+                    &b"new"[..]
+                } else {
+                    &b"third"[..]
+                }
+            );
+            assert_eq!(
+                fs::read(files.slots["list"][0].join("original")).unwrap(),
+                b"old"
+            );
+        }
+    }
+
+    #[test]
+    fn a_competing_save_pauses_only_its_mirror() {
+        let fixture = Guarded::new();
+        let id = fixture.store.create_collection("Mine").unwrap().id;
+        fixture.set(&id, &["A"]);
+        fixture.sync();
+        let path = fixture.mirror_of(&id);
+        fixture.set(&id, &["A", "C"]);
+        let expected = path.clone();
+        before_copy(move |to| {
+            assert_eq!(to, expected.as_path());
+            fs::write(to, b"third").unwrap();
+        });
+        let status = sync_playlists(&fixture.store, &fixture.settings).unwrap();
+        assert!(status
+            .warnings
+            .iter()
+            .any(|w| w.contains(CHANGED_WHILE_WRITING)));
+        assert_eq!(fs::read(&path).unwrap(), b"third");
+        assert_eq!(status.paused_mirrors, [id]);
+    }
+
+    fn age_hold(slot: &Path) {
+        let record = slot.join("receipt");
+        let mut receipt: Receipt = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        receipt.published_ms -= HOLD_DAY + 1;
+        fs::write(record, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn writes_through_the_old_descriptor_survive_restart_and_retirement() {
+        for delayed in [false, true] {
+            let mut fixture = Guarded::new();
+            let id = fixture.store.create_collection("Mine").unwrap().id;
+            fixture.set(&id, &["A"]);
+            fixture.sync();
+            let path = fixture.mirror_of(&id);
+            let root = mirrors_dir(&fixture.settings).unwrap();
+            let mut writer = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            let external = b"#EXTM3U\n# saved externally\n";
+            let save = move || {
+                writer.set_len(0).unwrap();
+                writer.write_all(external).unwrap();
+                writer.sync_all().unwrap();
+                drop(writer);
+            };
+            let mut save = Some(save);
+            if !delayed {
+                let during = save.take().unwrap();
+                before_copy(move |_| during());
+            }
+            fixture.set(&id, &["A", "B"]);
+            fixture.sync();
+            if let Some(after) = save {
+                after();
+            }
+            let files = Publications::new(&root, 20).unwrap();
+            let slot = &files.slots[&id][0];
+            let held = slot.join("original");
+            assert_eq!(fs::read(&held).unwrap(), external);
+            age_hold(slot);
+            fixture.restart();
+            fixture.sync();
+            assert_eq!(fs::read(&held).unwrap(), external);
+            assert!(list_mirror_snapshots(&fixture.store, &id)
+                .unwrap()
+                .iter()
+                .any(|s| s.contents.as_bytes() == external));
+            let mut settings = fixture.settings.clone();
+            settings.playlist_directories = vec![files.dir.to_string_lossy().into_owned()];
+            assert!(!playlist_files::list_local_playlists(&settings)
+                .unwrap()
+                .iter()
+                .any(|f| Path::new(&f.path).starts_with(&files.dir)));
+        }
+    }
+
+    #[test]
+    fn recovery_bounds_holds_and_cleans_only_owned_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("list.m3u8");
+        fs::write(&path, b"old").unwrap();
+        let mut files = Publications::new(root, 1).unwrap();
+        files
+            .publish("list", &path, Some(b"new"), &[digest(b"old")])
+            .unwrap();
+        let slot = files.slots["list"][0].clone();
+        let interrupted = files.reserve("other").unwrap();
+        fs::write(interrupted.join("writing"), b"unfinished").unwrap();
+        let unrelated = root.join("other.tmp");
+        fs::write(&unrelated, b"mine").unwrap();
+        fs::write(displaced(&root.join("raw.m3u8")), [0xff]).unwrap();
+        fs::write(root.join("raw.m3u8"), b"latest").unwrap();
+        let mut files = Publications::new(root, 1).unwrap();
+        let mut state = SyncState::default();
+        let late = displaced(&root.join("late.m3u8"));
+        files.recover(&mut state, "list", &path).unwrap();
+        fs::write(&late, b"after directory scan").unwrap();
+        for id in ["other", "raw", "late"] {
+            files
+                .recover(&mut state, id, &root.join(format!("{id}.m3u8")))
+                .unwrap();
+        }
+        assert!(
+            late.exists(),
+            "a second scan would have moved the late arrival"
+        );
+        assert!(!interrupted.exists());
+        assert!(unrelated.exists());
+        assert_eq!(
+            fs::read(files.slots["raw"][0].join("original")).unwrap(),
+            [0xff]
+        );
+        assert!(files
+            .publish("list", &path, Some(b"next"), &[digest(b"new")])
+            .is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        age_hold(&slot);
+        files.recover(&mut state, "list", &path).unwrap();
+        assert!(!slot.exists());
+        files
+            .publish("list", &path, Some(b"next"), &[digest(b"new")])
+            .unwrap();
+    }
+
+    #[test]
+    fn retry_keeps_an_emptied_conflict_and_records_one_replacement_for_an_edited_one() {
+        for stop in ["empty", "created", "copied", "filled"] {
+            let mut fixture = Guarded::new();
+            fixture.set(&fixture.copy, &["A", "B", "C"]);
+            let state = fixture.store.playlist_sync_state().unwrap().unwrap();
+            fixture.edit_mirror(&["A", "E"]);
+            let edited = fs::read(&fixture.mirror).unwrap();
+            fixture.sync();
+            let first = fixture.conflicts()[0].clone();
+            if stop == "empty" {
+                fixture.set(&first, &[]);
+            } else {
+                fixture.set(&first, &["D"]);
+                if stop != "filled" {
+                    let tracks = [fixture.tracks["A"].clone(), fixture.tracks["E"].clone()];
+                    let next = fixture
+                        .store
+                        .conflict_playlist(
+                            &fixture.original,
+                            &digest(&edited),
+                            "Set (conflict retry)",
+                            &tracks,
+                        )
+                        .unwrap()
+                        .unwrap();
+                    assert_ne!(first, next);
+                    if stop == "copied" {
+                        fixture
+                            .store
+                            .copy_guest_playlist_entries(&fixture.original, &next)
+                            .unwrap();
+                    }
+                }
+            }
+            for _ in 0..2 {
+                fixture.store.save_playlist_sync_state(&state).unwrap();
+                fs::write(&fixture.mirror, &edited).unwrap();
+                fixture.restart();
+                fixture.sync();
+                let ids = fixture.conflicts();
+                if stop == "empty" {
+                    assert_eq!(ids, [first.clone()]);
+                    assert_eq!(fixture.songs(&first), "");
+                } else {
+                    assert_eq!(ids.len(), 2);
+                    assert_eq!(fixture.songs(&first), "D");
+                    let next = ids.iter().find(|id| **id != first).unwrap();
+                    assert_eq!(fixture.songs(next), "AE");
+                }
+            }
+        }
+    }
+
+    /// Where a mirror file waits while its successor is put in place.
+    fn displaced(path: &Path) -> PathBuf {
+        let name = path.file_name().unwrap().to_string_lossy();
+        path.with_file_name(format!(
+            "{name}.displaced-00000000-0000-4000-8000-000000000001"
+        ))
+    }
+
+    #[test]
+    fn a_file_saved_by_another_program_is_not_replaced_by_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("list.m3u8");
+        fs::write(&path, "saved by another program").unwrap();
+        let known = [digest(b"what Burrata wrote")];
+        let mut publications = Publications::new(dir.path(), 20).unwrap();
+        assert!(publications
+            .publish("list", &path, Some(b"new"), &known)
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "saved by another program"
+        );
+        let known = [digest(b"saved by another program")];
+        publications
+            .publish("list", &path, Some(b"new"), &known)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(
+            fs::read(publications.slots["list"][1].join("original")).unwrap(),
+            b"saved by another program"
+        );
+        fs::remove_file(&path).unwrap();
+        publications
+            .publish("list", &path, Some(b"again"), &[])
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "again");
+    }
+
+    #[test]
+    fn a_publication_that_was_interrupted_is_taken_up_again() {
+        let mut fixture = Guarded::new();
+        let id = fixture.store.create_collection("Mine").unwrap().id;
+        fixture.set(&id, &["A", "B"]);
+        fixture.sync();
+        let file = fixture.mirror_of(&id);
+        let written = fs::read_to_string(&file).unwrap();
+
+        // Stopped after the old file was moved aside.
+        fs::rename(&file, displaced(&file)).unwrap();
+        fixture.restart();
+        fixture.sync();
+        assert_eq!(fs::read_to_string(&file).unwrap(), written);
+        assert!(!displaced(&file).exists());
+
+        // A version left beside the file is archived, not lost.
+        fs::write(displaced(&file), "#EXTM3U\n# left behind\n").unwrap();
+        fixture.set(&id, &["A", "B", "C"]);
+        fixture.restart();
+        fixture.sync();
+        assert!(!displaced(&file).exists());
+        assert!(list_mirror_snapshots(&fixture.store, &id)
+            .unwrap()
+            .iter()
+            .any(|snapshot| snapshot.contents.contains("# left behind")));
+    }
+
+    #[test]
+    fn an_interrupted_pass_does_not_make_the_conflict_playlist_twice() {
+        let mut fixture = Guarded::new();
+        fixture.set(&fixture.copy, &["A", "B", "C"]);
+        let state = fixture.store.playlist_sync_state().unwrap().unwrap();
+        fixture.edit_mirror(&["A", "E"]);
+        let edited = fs::read_to_string(&fixture.mirror).unwrap();
+        fixture.sync();
+        let conflicts = fixture.conflicts();
+        assert_eq!(conflicts.len(), 1);
+        // As if the pass had stopped right after making it.
+        fixture.store.save_playlist_sync_state(&state).unwrap();
+        fs::write(&fixture.mirror, edited).unwrap();
+        fixture.restart();
+        fixture.sync();
+        assert_eq!(fixture.conflicts(), conflicts);
+        assert_eq!(fixture.songs(&conflicts[0]), "AE");
     }
 
     #[test]

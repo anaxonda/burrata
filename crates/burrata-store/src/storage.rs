@@ -18,6 +18,11 @@ use std::{
 };
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
+#[path = "storage_playlist_revision.rs"]
+mod playlist_revision;
+use playlist_revision::ReplaceGuard;
+pub use playlist_revision::Replacement;
+
 #[path = "storage_artist_links.rs"]
 pub mod artist_links;
 #[path = "storage_beat_corrections.rs"]
@@ -7482,8 +7487,13 @@ impl Store {
         tracks: &[Track],
         reviewed_sources: &HashMap<usize, serde_json::Value>,
     ) -> Result<()> {
-        self.replace_playlist_entries_inner(collection_id, tracks, reviewed_sources, None)
-            .map(|_| ())
+        self.replace_playlist_entries_inner(
+            collection_id,
+            tracks,
+            reviewed_sources,
+            ReplaceGuard::default(),
+        )
+        .map(|_| ())
     }
     /// The songs and sections of a playlist, to compare with later.
     pub fn playlist_contents(&self, collection_id: &str) -> Result<Vec<String>> {
@@ -7497,15 +7507,20 @@ impl Store {
         tracks: &[Track],
         expected: &[String],
     ) -> Result<bool> {
-        self.replace_playlist_entries_inner(collection_id, tracks, &HashMap::new(), Some(expected))
+        let guard = ReplaceGuard {
+            contents: Some(expected),
+            ..Default::default()
+        };
+        self.replace_playlist_entries_inner(collection_id, tracks, &HashMap::new(), guard)
+            .map(|replaced| matches!(replaced, Replacement::Committed(_)))
     }
     fn replace_playlist_entries_inner(
         &self,
         collection_id: &str,
         tracks: &[Track],
         reviewed_sources: &HashMap<usize, serde_json::Value>,
-        expected: Option<&[String]>,
-    ) -> Result<bool> {
+        guard: ReplaceGuard<'_>,
+    ) -> Result<Replacement> {
         validate_reviewed_portable_sources(tracks, reviewed_sources)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -7519,8 +7534,8 @@ impl Store {
         if !exists {
             return Err("Collection not found".into());
         }
-        if expected.is_some_and(|ids| playlist_contents(&tx, collection_id).as_deref() != Ok(ids)) {
-            return Ok(false);
+        if !guard.holds(&tx, collection_id)? {
+            return Ok(Replacement::Changed);
         }
         for track in tracks {
             ensure_track(&tx, track)?;
@@ -7533,6 +7548,9 @@ impl Store {
             collection_id,
             tracks.iter().map(|track| track.id.as_str()),
         )?;
+        if guard.loses_annotations(&tx, collection_id, &occurrence_ids)? {
+            return Ok(Replacement::WouldLoseAnnotations);
+        }
         write_ordered_playlist_rows(
             &tx,
             collection_id,
@@ -7541,8 +7559,9 @@ impl Store {
                 .zip(&occurrence_ids)
                 .map(|(track, occurrence)| (track.id.as_str(), occurrence.as_str())),
         )?;
+        let committed = guard.finish(&tx, collection_id)?;
         tx.commit().map_err(err)?;
-        Ok(true)
+        Ok(Replacement::Committed(committed))
     }
     /// Replace ordered entries and apply reviewed portable section names/assignments in the
     /// same transaction. Portable IDs are sN tokens; they are never accepted as local UUIDs.
@@ -7572,6 +7591,21 @@ impl Store {
         assignments: &[Option<String>],
         expected: Option<&[String]>,
     ) -> Result<bool> {
+        let guard = ReplaceGuard {
+            contents: expected,
+            ..Default::default()
+        };
+        self.replace_playlist_sections_inner(collection_id, tracks, sections, assignments, guard)
+            .map(|replaced| matches!(replaced, Replacement::Committed(_)))
+    }
+    fn replace_playlist_sections_inner(
+        &self,
+        collection_id: &str,
+        tracks: &[Track],
+        sections: &[burrata_core::portable_playlist::NamedItem],
+        assignments: &[Option<String>],
+        guard: ReplaceGuard<'_>,
+    ) -> Result<Replacement> {
         const MAX_SECTIONS: usize = 256;
         if sections.len() > MAX_SECTIONS
             || assignments.len() != tracks.len()
@@ -7617,8 +7651,8 @@ impl Store {
         if !exists {
             return Err("Collection not found".into());
         }
-        if expected.is_some_and(|ids| playlist_contents(&tx, collection_id).as_deref() != Ok(ids)) {
-            return Ok(false);
+        if !guard.holds(&tx, collection_id)? {
+            return Ok(Replacement::Changed);
         }
         for track in tracks {
             ensure_track(&tx, track)?;
@@ -7630,6 +7664,9 @@ impl Store {
             collection_id,
             tracks.iter().map(|track| track.id.as_str()),
         )?;
+        if guard.loses_annotations(&tx, collection_id, &occurrence_ids)? {
+            return Ok(Replacement::WouldLoseAnnotations);
+        }
         write_ordered_playlist_rows(
             &tx,
             collection_id,
@@ -7693,8 +7730,9 @@ impl Store {
             "INSERT INTO settings(key,value) VALUES('playlistHierarchy.v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [encoded],
         ).map_err(err)?;
+        let committed = guard.finish(&tx, collection_id)?;
         tx.commit().map_err(err)?;
-        Ok(true)
+        Ok(Replacement::Committed(committed))
     }
     /// Remove selected recordings from one collection while preserving their catalog entries
     /// and memberships in every other collection.
