@@ -837,6 +837,18 @@ async fn gated_call(
                 "The host has not shared this with guests",
             ));
         }
+        // A Spotify song may have to be looked up. Each one asked for counts, cached or not, so
+        // the limit tells nothing about what was asked before.
+        for id in &ids {
+            if crate::guest_access::may_stream_spotify(perms, id, false)
+                && !crate::stream::guest_spotify_ask(&device.id)
+            {
+                return Err(CommandError::new(
+                    ErrorCode::RateLimited,
+                    "Guest request limit reached. Try again shortly.",
+                ));
+            }
+        }
         let mut rows = Vec::new();
         for id in ids {
             let track = crate::stream::authorize_guest_stream(
@@ -853,7 +865,7 @@ async fn gated_call(
             .ok_or_else(|| CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared"))?;
             rows.push(json!(track));
         }
-        let projected = guest_track_rows(rows);
+        let mut projected = guest_track_rows(rows);
         if state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
@@ -1211,12 +1223,6 @@ async fn gated_call(
     if guest_perms.is_some() && call.name == "download_on_server" {
         project_guest_download(&device.id, &mut result);
     }
-    if let (Some(_), Some(playlist)) = (
-        guest_perms.as_ref(),
-        crate::guest_access::shows_spotify_songs(&call.name, &call.arguments),
-    ) {
-        remember_spotify_songs(state, &result, playlist).await;
-    }
     if device.is_guest() {
         strip_host_track_state(&mut result);
         if !crate::guest_access::lists_public_rows(&call.name) {
@@ -1230,22 +1236,6 @@ async fn gated_call(
         }
     }
     Ok(result)
-}
-
-/// Every Spotify song in a reply to a guest, kept so that a guest can play it.
-async fn remember_spotify_songs(state: &RemoteState, result: &Value, from_playlist: bool) {
-    let tracks = crate::guest_access::spotify_songs(result);
-    if tracks.is_empty() {
-        return;
-    }
-    let store = state.service.ctx.store.clone();
-    let kept = tokio::task::spawn_blocking(move || {
-        store.remember_guest_spotify_tracks(&tracks, from_playlist)
-    })
-    .await;
-    if !matches!(kept, Ok(Ok(()))) {
-        eprintln!("burrata-daemon: the Spotify songs shown to a guest could not be kept");
-    }
 }
 
 const GUEST_DOWNLOAD_TRACKS: usize = 100;

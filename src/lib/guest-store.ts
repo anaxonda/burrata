@@ -119,7 +119,7 @@ export class GuestStore {
       const history = (Array.isArray(data.history) ? data.history : []).filter(isPlay) as (Omit<GuestHistoryItem, "sessionId"> & { sessionId?: string })[];
       // Likes were bare ids.
       const likes = (Array.isArray(data.likes) ? data.likes : []).flatMap((like) =>
-        typeof like === "string" ? [{ trackId: like }] : typeof like?.trackId === "string" ? [like as GuestLike] : []);
+        typeof like === "string" ? (isId(like) ? [{ trackId: like }] : []) : isId(like?.trackId) ? [like as GuestLike] : []);
       return { data, history, likes };
     } catch {
       return null;
@@ -252,7 +252,7 @@ export class GuestStore {
     return this.keys(kind).flatMap((key) => {
       try {
         const record = JSON.parse(this.storage.getItem(key) ?? "null") as T | null;
-        if (typeof record?.trackId !== "string") return [];
+        if (!record || !isId(record.trackId)) return [];
         if (kind === "play." && !(isPlay(record) && typeof (record as unknown as GuestHistoryItem).sessionId === "string")) return [];
         const track = record.track;
         if (track && !(track.id === record.trackId && typeof track.title === "string" && typeof track.artist === "string")) return [{ ...record, track: undefined }];
@@ -272,10 +272,13 @@ export class GuestStore {
   }
 }
 
+/** What the host takes in a question about remembered songs: 1 to 2000 UTF-8 bytes. */
+const isId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 2000 && new TextEncoder().encode(id).length <= 2000;
+
 /** A time a date can be made of. */
 const isPlay = (play: unknown): boolean => {
   const { trackId, playedAt } = (play ?? {}) as Partial<GuestHistoryItem>;
-  return typeof trackId === "string" && typeof playedAt === "number" && playedAt >= 0 && playedAt <= 8.64e15;
+  return isId(trackId) && typeof playedAt === "number" && playedAt >= 0 && playedAt <= 8.64e15;
 };
 
 /** The time comes first, so moved plays sort among the new ones. */

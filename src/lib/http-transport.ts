@@ -789,7 +789,7 @@ export class HttpTransport implements Transport {
 /** The browser session as the daemon reports it. */
 export interface WebSession {
   role: "owner" | "guest";
-  /** This session's own id (older servers do not send it). */
+  /** The host's own id, under which a guest's browser keeps its records (older servers do not send it). */
   hostId?: string;
   name: string;
   tier: string;

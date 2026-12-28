@@ -3265,6 +3265,14 @@ impl RemotePlaylistService {
         }
     }
 
+    /// [`Self::get_remote_track`] from the provider's answer alone: never the host's saved copy.
+    pub async fn get_public_spotify_track(&self, track_id: &str) -> Result<Track> {
+        let (track, _account_id) = self
+            .get_remote_track_with_account("spotify", track_id)
+            .await?;
+        Ok(track)
+    }
+
     /// Same exact lookup with the account identity that guarded the provider response.
     /// Crosswalk preparation uses it to bind the subsequent album pages to this read.
     async fn get_remote_track_with_account(

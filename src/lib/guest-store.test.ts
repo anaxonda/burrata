@@ -115,6 +115,9 @@ describe("GuestStore", () => {
     const store = new GuestStore(storage, "h");
     expect(store.history().map((play) => play.trackId)).toEqual(["b"]);
     expect(store.likes().map((like) => [like.trackId, like.track])).toEqual([["b", undefined], ["bad", undefined]]);
+    // Ids the host would refuse, and with them the whole question.
+    for (const [n, trackId] of ["", "x".repeat(2001), "é".repeat(1001)].entries()) storage.setItem(`burrata.guest.v3.h.like.${n}`, JSON.stringify({ trackId, likedAt: n }));
+    expect(store.likes().map((like) => like.trackId)).toEqual(["b", "bad"]);
   });
 
   it("removes a guest session's leftovers when clearing or unliking", () => {

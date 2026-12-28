@@ -848,8 +848,6 @@ impl TokenStore {
         saved
     }
 
-    /// A live listening guest can carry explicit switches or the legacy policy.
-    /// An absent, expired or different kind of device cannot fall back to the legacy policy.
     /// Made on first use and kept with the sessions.
     pub(crate) fn host_id(&self) -> Option<String> {
         let mut state = self.lock().ok()?;
@@ -862,6 +860,8 @@ impl TokenStore {
         state.file.host_id.clone()
     }
 
+    /// A live listening guest can carry explicit switches or the legacy policy.
+    /// An absent, expired or different kind of device cannot fall back to the legacy policy.
     pub(crate) fn listening_guest_permissions(&self, id: &str) -> Option<Option<GuestPermissions>> {
         let state = self.state.lock().ok()?;
         let record = state.file.tokens.iter().find(|record| record.id == id)?;

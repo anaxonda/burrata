@@ -1108,6 +1108,54 @@ const GUEST_ONLINE_SIGNS_PER_WINDOW: usize = 60;
 /// Directory lookups of stations a guest may cause per window.
 const GUEST_STATION_LOOKUPS_PER_WINDOW: usize = 20;
 const GUEST_ONLINE_WINDOW: Duration = Duration::from_secs(60);
+/// Spotify lookups one guest can cause per window. Above what asking and signing allow together,
+/// so it only ever stops repeated serving of songs no longer cached.
+const GUEST_SPOTIFY_LOOKUPS_PER_WINDOW: usize = 2 * GUEST_ONLINE_SIGNS_PER_WINDOW + 1;
+
+/// Count one Spotify song a guest asks the details of.
+pub(crate) fn guest_spotify_ask(device_id: &str) -> bool {
+    guest_online_turn(
+        &format!("spotify-ask:{device_id}"),
+        GUEST_ONLINE_SIGNS_PER_WINDOW,
+    )
+}
+
+/// The public details of a Spotify song, as `get_remote_track` finds them, kept for a while.
+async fn public_spotify_track(
+    ctx: &burrata_service::ServiceCtx,
+    device_id: &str,
+    id: &str,
+) -> Option<Track> {
+    let (store, key) = (ctx.store.clone(), id.to_owned());
+    let cached = tokio::task::spawn_blocking(move || store.guest_spotify_track(&key))
+        .await
+        .ok()?
+        .ok()?;
+    if cached.is_some() {
+        return cached;
+    }
+    if !guest_online_turn(
+        &format!("spotify-lookup:{device_id}"),
+        GUEST_SPOTIFY_LOOKUPS_PER_WINDOW,
+    ) {
+        return None;
+    }
+    let service = ctx.remote_playlists.clone()?;
+    let item = id.strip_prefix("spotify:")?;
+    let found = tokio::time::timeout(
+        Duration::from_secs(10),
+        service.get_public_spotify_track(item),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let store = ctx.store.clone();
+    tokio::task::spawn_blocking(move || store.cache_guest_spotify_track(&found))
+        .await
+        .ok()?
+        .ok()
+        .filter(|track| track.id == id)
+}
 
 /// Rate-limit how many public online tracks one guest can have the host resolve and proxy.
 fn guest_online_budget(device_id: &str, signing: bool) -> bool {
@@ -1125,7 +1173,7 @@ pub(crate) async fn count_saved_song(
     let Some(guest) = device.filter(|device| device.is_guest()) else {
         return true;
     };
-    if !crate::guest_access::is_online_stream_id(id) && !id.starts_with("spotify:") {
+    if !crate::guest_access::is_guest_online_song(id) {
         return true;
     }
     match devices.listening_guest_permissions(&guest.id) {
@@ -1262,7 +1310,7 @@ pub(crate) async fn authorize_guest_stream(
     let track = match explicit_guest_stream_track(ctx, &scope, id, download).await {
         Ok(track) => track,
         // Not a shared listing: a public online result still plays on the guest's own device.
-        // So does a Spotify song this kind of guest was shown, by matching it to public audio.
+        // So does a public Spotify song, by matching it to public audio.
         Err(())
             if crate::guest_access::may_stream_online(&perms, id, download)
                 || crate::guest_access::may_stream_spotify(&perms, id, download) =>
@@ -1272,15 +1320,14 @@ pub(crate) async fn authorize_guest_stream(
             }
             let store = ctx.store.clone();
             let key = id.to_owned();
-            let spotify = crate::guest_access::may_stream_spotify(&perms, id, download)
-                .then(|| perms.spotify >= crate::guest_access::SpotifyAccess::Playlists);
-            let track = tokio::task::spawn_blocking(move || match spotify {
-                Some(playlists) => store.guest_spotify_track(&key, playlists),
-                None => store.public_catalog_track(&key),
-            })
-            .await
-            .map_err(|_| ())?
-            .map_err(|_| ())?
+            let track = if crate::guest_access::may_stream_spotify(&perms, id, download) {
+                public_spotify_track(ctx, &device.id, id).await
+            } else {
+                tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
+                    .await
+                    .map_err(|_| ())?
+                    .map_err(|_| ())?
+            }
             .ok_or(())?;
             return (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
                 .then_some(StreamGrant {
@@ -1347,9 +1394,12 @@ pub(crate) async fn guest_record_visibility(
                 {
                     return (track.id == id).then_some((id, Some(track)));
                 }
+                // No listing for Spotify: a cached one would show what others have asked for.
+                if crate::guest_access::may_stream_spotify(&checked, &id, false) {
+                    return Some((id, None));
+                }
                 if crate::guest_access::may_stream_station(&checked, &id, false)
                     || crate::guest_access::may_stream_online(&checked, &id, false)
-                    || crate::guest_access::may_stream_spotify(&checked, &id, false)
                 {
                     let listing = store.public_catalog_track(&id).ok().flatten();
                     return Some((id, listing));
@@ -2599,7 +2649,7 @@ async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Bo
     // Remux public guest downloads into the existing bounded temporary file.
     let wants_tags = tags.unwrap_or_else(|| {
         caller.device.as_ref().is_some_and(|d| d.is_guest())
-            && crate::guest_access::is_online_stream_id(&id)
+            && crate::guest_access::is_guest_online_song(&id)
             && matches!(plan.origin, Origin::Http(_))
     });
     // A source that ignores `Range` cannot be passed through to Safari.
