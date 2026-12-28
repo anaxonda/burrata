@@ -16,6 +16,8 @@ fn special(c: char) -> Option<&'static str> {
         'þ' | 'Þ' => "th",
         'ħ' | 'Ħ' => "h",
         'ı' => "i",
+        // The same letter at the end of a word.
+        'ς' => "σ",
         _ => return None,
     })
 }
@@ -80,6 +82,18 @@ mod tests {
             ("Ελλάδα", "ελλαδα"),
         ] {
             assert_eq!(search_fold(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn agrees_with_the_frontend_on_the_shared_examples() {
+        let examples: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/search-fold.json")).unwrap();
+        for (list, same) in [("same", true), ("different", false)] {
+            for pair in examples[list].as_array().unwrap() {
+                let [left, right] = [0, 1].map(|at| search_fold(pair[at].as_str().unwrap()));
+                assert_eq!(left == right, same, "{pair}: {left} {right}");
+            }
         }
     }
 

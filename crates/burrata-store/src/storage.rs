@@ -5565,9 +5565,10 @@ impl Store {
             // catalog_listings_library_cover and COALESCE evaluates the fallback
             // only for listings the backfill has not reached.
             let fallback_json = listing_subquery_aliases(&track_json);
-            conditions.push(format!("instr(COALESCE(CASE WHEN l.sort_projection_revision={search_revision} AND instr(l.search_text,char(30))>0 THEN l.search_text END,(SELECT listing_search_text({fallback_json},CASE WHEN sr.manual_metadata='{{}}' THEN sl.metadata ELSE json_patch(sl.metadata,COALESCE(sr.manual_metadata,'{{}}')) END) FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)),?)>0"));
             let q = burrata_core::text_fold::search_fold(query.trim())
                 .replace(LISTING_SEARCH_SEPARATOR, "");
+            let stored_text = stored_search_text(&q);
+            conditions.push(format!("instr(COALESCE(CASE WHEN l.sort_projection_revision={search_revision} AND instr(l.search_text,char(30))>0 THEN {stored_text} END,(SELECT listing_search_text({fallback_json},CASE WHEN sr.manual_metadata='{{}}' THEN sl.metadata ELSE json_patch(sl.metadata,COALESCE(sr.manual_metadata,'{{}}')) END) FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)),?)>0"));
             values.push(q.into());
         }
         if view == "library" && current_matching_settings(&conn).hide_library_duplicates {
@@ -6517,7 +6518,7 @@ impl Store {
         let effective = "(SELECT CASE WHEN sr.manual_metadata='{}' THEN sl.metadata ELSE json_patch(sl.metadata,COALESCE(sr.manual_metadata,'{}')) END FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)";
         let stored_filter = terms
             .iter()
-            .map(|_| "instr(l.search_text,?)>0")
+            .map(|term| format!("instr({},?)>0", stored_search_text(term)))
             .collect::<Vec<_>>();
         let fallback_filter = terms
             .iter()
@@ -6549,7 +6550,7 @@ impl Store {
                 let rowid: i64 = row.get(0).map_err(err)?;
                 let stored: Option<String> = row.get(1).map_err(err)?;
                 let text = match stored {
-                    Some(text) => text,
+                    Some(text) => text.replace('ς', "σ"),
                     None => {
                         let raw: Option<String> = row.get(2).map_err(err)?;
                         let metadata = raw
@@ -12537,6 +12538,16 @@ fn listing_search_text_with_credits(
     text
 }
 
+/// The stored text of a listing as a term with a sigma has to see it: rows written by an older
+/// version keep the form a sigma has at the end of a word. Other terms read the column as it is.
+fn stored_search_text(term: &str) -> &'static str {
+    if term.contains('σ') {
+        "replace(l.search_text,'ς','σ')"
+    } else {
+        "l.search_text"
+    }
+}
+
 /// Lowercase remixer and artist-credit names (top-level `remixers`,
 /// `provenance.remixers`, `provenance.artistCredits`), one space apart.
 fn listing_search_credits(metadata: &serde_json::Value) -> String {
@@ -14953,6 +14964,46 @@ mod tests {
         drop(writer);
         worker.join().unwrap();
         assert_eq!(outcome.unwrap(), (3, 3));
+    }
+
+    #[test]
+    fn a_search_reads_both_forms_of_a_sigma_also_in_rows_stored_earlier() {
+        let (_dir, store) = seed_library_search_store(1);
+        store
+            .save_track(&Track {
+                id: "fixture:street".into(),
+                provider: "fixture".into(),
+                provider_id: "street".into(),
+                artist: "Κανείς".into(),
+                title: "Ο Μεγάλος Δρόμος".into(),
+                ..Track::default()
+            })
+            .unwrap();
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        for earlier in [false, true] {
+            if earlier {
+                let conn = store.lock_connection().unwrap();
+                let changed = conn.execute(
+                    "UPDATE catalog_listings SET search_text=replace(replace(search_text,'μεγαλοσ','μεγαλος'),'δρομοσ','δρομος') WHERE id='fixture:street'",
+                    [],
+                );
+                assert_eq!(changed.unwrap(), 1);
+                let stored: String = conn
+                    .query_row(
+                        "SELECT search_text FROM catalog_listings WHERE id='fixture:street'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(stored.contains("δρομος"), "{stored}");
+            }
+            for term in ["ΔΡΟΜΟΣ", "δρόμος", "μεγαλοσ", "δρομ"] {
+                let (rows, _) = store
+                    .search_library_tracks(&[term.to_owned()], 30, 0)
+                    .unwrap();
+                assert_eq!(rows.len(), 1, "{term} {earlier}");
+            }
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import examples from "../../crates/burrata-core/fixtures/search-fold.json";
 import { searchFold } from "./search-fold";
 import { filterTracks } from "./track-sort";
 
@@ -9,6 +10,10 @@ describe("searchFold", () => {
     expect(searchFold("Straße Æon Œuvre")).toBe("strasse aeon oeuvre");
     expect(searchFold("Łódź Đorđe Þór Møller")).toBe("lodz dorde thor moller");
     expect(searchFold("ｆｕｌｌ ﬁnal İstanbul")).toBe("full final istanbul");
+  });
+  it("agrees with burrata-core on the shared examples", () => {
+    for (const [left, right] of examples.same) expect(searchFold(left!), left).toBe(searchFold(right!));
+    for (const [left, right] of examples.different) expect(searchFold(left!), left).not.toBe(searchFold(right!));
   });
   it("keeps other scripts distinct", () => {
     expect(searchFold("Й Привет")).toBe("й привет");

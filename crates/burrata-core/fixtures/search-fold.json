@@ -1,0 +1,24 @@
+{
+  "same": [
+    ["Işık", "Isik"],
+    ["Łódź", "Lodz"],
+    ["Møller", "Moller"],
+    ["Đặng", "Dang"],
+    ["Straße", "STRASSE"],
+    ["ＢＴＳ", "BTS"],
+    ["Beyoncé", "Beyonce"],
+    ["Ελλάδα", "ΕΛΛΑΔΑ"],
+    ["ΟΔΟΣ", "οδός"],
+    ["Οδός", "οδοσ"],
+    ["İstanbul", "istanbul"],
+    ["ﬁnal Æon Œuvre Þór", "final aeon oeuvre thor"]
+  ],
+  "different": [
+    ["が", "か"],
+    ["й", "и"],
+    ["कला", "कल"],
+    ["IU", "Yu"],
+    ["A Way", "Away"],
+    ["東京", "京都"]
+  ]
+}
