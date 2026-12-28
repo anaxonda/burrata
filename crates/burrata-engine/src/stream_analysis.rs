@@ -2352,6 +2352,23 @@ fn file_matches(path: &Path, hash: &str, active: &dyn Fn() -> bool) -> Option<()
     None
 }
 
+/// Beats another device of the owner found in a file with these bytes.
+fn synced_file_grid(
+    store: &burrata_store::storage::Store,
+    asset: &burrata_core::models::LocalAsset,
+) -> Option<BeatGridMeasurement> {
+    let resource = AnalysisResource::RegisteredAsset {
+        asset_id: asset.id.clone(),
+        recording_id: asset.recording_id.clone(),
+        file_hash: asset.hash.clone(),
+    };
+    store.synced_beats(&resource, |found| {
+        asset
+            .duration_seconds
+            .is_none_or(|d| (d - found).abs() <= 1.)
+    })
+}
+
 /// The saved beats of a registered file that still holds those bytes. Never analyses.
 pub fn saved_registered_grid(
     store: &burrata_store::storage::Store,
@@ -2362,9 +2379,13 @@ pub fn saved_registered_grid(
     if asset.hash != file_hash || asset.track.playback_range.is_some() {
         return None;
     }
-    let grid = read_asset_cache(store, asset_id, file_hash)
+    let own = read_asset_cache(store, asset_id, file_hash)
         .ok()?
-        .and_then(|r| r.beat_grid)?;
+        .and_then(|r| r.beat_grid);
+    let grid = own
+        .into_iter()
+        .chain(synced_file_grid(store, &asset))
+        .max_by_key(BeatGridMeasurement::model_frames)?;
     let path = Path::new(&asset.path);
     if !burrata_core::local_source::is_saf(path) {
         verified_asset_path(&asset.path).ok()?;
@@ -2405,6 +2426,9 @@ pub fn registered_grid(
     let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
     if let Some(grid) = read()?
         .and_then(|r| r.beat_grid)
+        .into_iter()
+        .chain(synced_file_grid(store, &asset))
+        .max_by_key(BeatGridMeasurement::model_frames)
         .filter(|g| model_context.is_none_or(|n| crate::beat_detection::sufficient(g, n)))
     {
         return Some(grid);

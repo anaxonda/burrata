@@ -1145,6 +1145,9 @@ struct Progress<'a> {
     publish: f64,
     estimate: f64,
     grid: Option<BeatGridMeasurement>,
+    /// Beats of this source from another device: shown at once, and kept unless
+    /// the view asks for more.
+    synced: Option<BeatGridMeasurement>,
 }
 
 impl<'a> Progress<'a> {
@@ -1155,6 +1158,11 @@ impl<'a> Progress<'a> {
             job.duration,
             job.resource.clone(),
         );
+        let synced = job
+            .manager
+            .upgrade()
+            .filter(|m| m.beat_grid_enabled())
+            .and_then(|m| m.synced_grid(&resource, duration));
         drop(job);
         let rounded = duration.fract() == 0.0;
         let mut capture = if rounded {
@@ -1172,7 +1180,8 @@ impl<'a> Progress<'a> {
             frames: 0,
             publish: 1.,
             estimate: 8.,
-            grid: None,
+            grid: synced.clone(),
+            synced,
         })
     }
     fn push(&mut self, pcm: &[f32], rate: u32, channels: u16) -> Option<()> {
@@ -1255,6 +1264,10 @@ impl<'a> Progress<'a> {
         let grid = local
             .as_ref()
             .and_then(|r| r.beat_grid.clone())
+            .into_iter()
+            .chain(self.synced.take())
+            .filter(|g| g.validate(end).is_ok())
+            .max_by_key(BeatGridMeasurement::model_frames)
             .filter(|g| {
                 self.capture
                     .model_context
@@ -1286,8 +1299,11 @@ impl<'a> Progress<'a> {
         if !closed.load(Ordering::Relaxed) {
             owner.attempted(level.unwrap_or(0).max(usize::from(light)));
         }
+        if let Some(grid) = grid {
+            record.beat_grid = Some(grid);
+            record.validate().ok()?;
+        }
         if let Some(local) = local {
-            record.beat_grid = grid.or(record.beat_grid);
             record.bpm = local.bpm.or(record.bpm);
             record.key = local.key.or(record.key);
             record.validate().ok()?;
@@ -1873,6 +1889,45 @@ mod tests {
         passes.recv_timeout(Duration::from_secs(60)).unwrap();
         worker.join().unwrap();
         assert!(passes.try_recv().is_err());
+    }
+
+    #[test]
+    fn beats_from_another_device_are_shown_at_once_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
+        // Not what an analysis of this silence would say.
+        let synced = BeatGridMeasurement {
+            method: Some(BeatGridMeasurement::MODEL.into()),
+            version: 4,
+            first_beat_ms: 100.,
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            beat_count: 3,
+            sections: vec![],
+            beat_deltas_ms: vec![500, 500],
+        };
+        store.offer_beats(&resource(), 12., &synced).unwrap();
+        let manager = ObservedAnalysis::new(store);
+        let slots = Slots::default();
+        slots.register(
+            7,
+            "fixture",
+            resource(),
+            12.,
+            Arc::downgrade(&manager),
+            None,
+        );
+        let demand = Arc::new(Demand::default());
+        demand.set("beats-7-balanced-view", true, Instant::now());
+        let owner = parked_owner(demand, &slots);
+        let mut progress = Progress::new(&owner, true).unwrap();
+        assert_eq!(progress.grid, Some(synced.clone()));
+        for block in vec![0f32; 22050 * 12].chunks(22050) {
+            progress.push(block, 22050, 1).unwrap();
+        }
+        let record = progress.finish(22050, None).unwrap();
+        assert_eq!(record.beat_grid, Some(synced));
     }
 
     #[test]

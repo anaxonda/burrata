@@ -3558,7 +3558,7 @@ fn record_protected(conn: &Connection, me: &str, kind: &str, key: &str) -> Resul
         || meta_get(conn, &format!("approved:{key}"))?.is_some())
 }
 
-fn meta_get(conn: &Connection, key: &str) -> Result<Option<String>> {
+pub(super) fn meta_get(conn: &Connection, key: &str) -> Result<Option<String>> {
     conn.prepare_cached("SELECT value FROM sync_meta WHERE key=?1")
         .map_err(err)?
         .query_row([key], |r| r.get(0))
@@ -3615,7 +3615,7 @@ fn device_name_in(conn: &Connection, device: &str) -> Result<String> {
         .unwrap_or_else(|| "another device".into()))
 }
 
-fn sync_device_id_in(conn: &Connection) -> Result<String> {
+pub(super) fn sync_device_id_in(conn: &Connection) -> Result<String> {
     if let Some(id) = meta_get(conn, "device_id")? {
         return Ok(id);
     }

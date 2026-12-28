@@ -643,6 +643,17 @@ impl ObservedAnalysis {
         }
     }
 
+    /// Beats another device of the owner found in this source at this length.
+    pub(crate) fn synced_grid(
+        &self,
+        resource: &AnalysisResource,
+        duration: f64,
+    ) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
+        self.store.synced_beats(resource, |found| {
+            cache_duration_matches(resource, duration, found)
+        })
+    }
+
     pub(crate) fn registered_analysis(&self, hash: &str) -> Option<WholeTrackAnalysis> {
         let asset = self.store.find_asset_by_hash(hash).ok()??;
         if asset.track.playback_range.is_some() {
@@ -782,6 +793,14 @@ impl ObservedAnalysis {
                     })
                 })
                 .cloned()
+        });
+        let cached = cached.map(|mut record| {
+            let own = record.beat_grid.as_ref().and_then(|g| g.model_frames());
+            let synced = self.synced_grid(&resource, record.duration_seconds);
+            if let Some(grid) = synced.filter(|g| g.model_frames() > own) {
+                record.beat_grid = Some(grid);
+            }
+            record
         });
         tap.ahead.register(
             generation,

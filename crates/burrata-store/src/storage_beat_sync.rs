@@ -1,0 +1,912 @@
+//! Whole-song beats and tap corrections shared between the owner's devices.
+//!
+//! They travel inside the device-sync exchange but not as sync records: older
+//! versions ignore the extra field, and tens of thousands of results never enter
+//! the record log, its fingerprints or its snapshots. Both sides name a song by
+//! `AnalysisResource::shared_beat_key`, a correction by its audio key.
+//!
+//! * Analyses need no clock: the greater of (method, model context, bytes) wins,
+//!   whatever the order of arrival. A lost result is computed again, so removing
+//!   one is not an event.
+//! * A correction is the owner's edit: the later one wins, a removal leaves a
+//!   dated marker. It lives in its own table and always applies over an analysis.
+//!
+//! Triggers note what changed locally (delete and insert: the conflict rule of the
+//! writing statement would replace an `OR REPLACE` in them); [`Store::beat_sync_page`] turns notes into
+//! rows a bounded number at a time. Each row has a local sequence number and a
+//! peer keeps one position per device. All tables are additive.
+use super::device_sync::{meta_get, meta_set, sync_device_id_in};
+use super::*;
+use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
+use beat_corrections::BeatCorrection;
+use burrata_core::analysis_model::{
+    file_beat_key, AnalysisResource, BeatGridMeasurement, WholeTrackAnalysis,
+    ASSET_ANALYSIS_VERSION, BEAT_METHOD, MAX_TRACK_SECONDS,
+};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+
+const ANALYSIS: i64 = 0;
+const TAP: i64 = 1;
+/// Where a pending note points: a stream analysis, a correction, a file's analysis.
+const STREAM_NOTE: i64 = 0;
+const TAP_NOTE: i64 = 1;
+const ASSET_NOTE: i64 = 2;
+const STREAMS: &str = "stream-analysis-v2";
+
+/// Analyses kept for other devices (about 10 MB per 20,000).
+const MAX_RESULTS: i64 = 50_000;
+/// One page. A page of analyses is about 40 KB on the wire per 100 songs.
+const PAGE_ITEMS: usize = 400;
+const PAGE_BYTES: usize = 128 * 1024;
+/// Local analyses read for one page, and in one go: each can hold a 30 KB
+/// waveform, and the writer is not kept from others for long.
+const PAGE_NOTES: i64 = 200;
+const NOTES_AT_ONCE: i64 = 40;
+const MAX_ITEM_BYTES: usize = 32 * 1024;
+const MAX_UNPACKED_BYTES: u64 = 128 * 1024;
+const MAX_CLOCK_MS: i64 = 9_999_999_999_999;
+const LEVELS: i64 = 10_000;
+
+pub(super) fn initialize(conn: &Connection) -> Result<()> {
+    let first: bool = conn
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='beat_sync')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS beat_sync(
+            kind INTEGER NOT NULL,key TEXT NOT NULL,seq INTEGER NOT NULL,
+            rank INTEGER NOT NULL,origin TEXT NOT NULL DEFAULT '',payload BLOB NOT NULL,
+            via INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,key)) WITHOUT ROWID;
+         CREATE UNIQUE INDEX IF NOT EXISTS beat_sync_seq ON beat_sync(seq);
+         CREATE TABLE IF NOT EXISTS beat_sync_notes(
+            kind INTEGER NOT NULL,key TEXT NOT NULL,at INTEGER NOT NULL,
+            PRIMARY KEY(kind,key)) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS beat_note_stream_new AFTER INSERT ON analysis_cache_records
+         WHEN NEW.namespace='stream-analysis-v2' AND instr(NEW.payload,'\"beatGrid\"')>0 BEGIN
+            DELETE FROM beat_sync_notes WHERE kind=0 AND key=NEW.cache_key;
+            INSERT INTO beat_sync_notes VALUES(0,NEW.cache_key,0);
+         END;
+         CREATE TRIGGER IF NOT EXISTS beat_note_stream AFTER UPDATE OF payload ON analysis_cache_records
+         WHEN NEW.namespace='stream-analysis-v2' AND instr(NEW.payload,'\"beatGrid\"')>0 BEGIN
+            DELETE FROM beat_sync_notes WHERE kind=0 AND key=NEW.cache_key;
+            INSERT INTO beat_sync_notes VALUES(0,NEW.cache_key,0);
+         END;
+         CREATE TRIGGER IF NOT EXISTS beat_note_asset_new AFTER INSERT ON asset_analyses
+         WHEN instr(NEW.payload,'\"beatGrid\"')>0 BEGIN
+            DELETE FROM beat_sync_notes WHERE kind=2 AND key=NEW.asset_id;
+            INSERT INTO beat_sync_notes VALUES(2,NEW.asset_id,0);
+         END;
+         CREATE TRIGGER IF NOT EXISTS beat_note_asset AFTER UPDATE OF payload ON asset_analyses
+         WHEN instr(NEW.payload,'\"beatGrid\"')>0 BEGIN
+            DELETE FROM beat_sync_notes WHERE kind=2 AND key=NEW.asset_id;
+            INSERT INTO beat_sync_notes VALUES(2,NEW.asset_id,0);
+         END;
+         CREATE TRIGGER IF NOT EXISTS beat_note_tap_new AFTER INSERT ON beat_corrections BEGIN
+            DELETE FROM beat_sync_notes WHERE kind=1 AND key=NEW.source_key;
+            INSERT INTO beat_sync_notes VALUES(1,NEW.source_key,0);
+         END;
+         CREATE TRIGGER IF NOT EXISTS beat_note_tap AFTER UPDATE ON beat_corrections BEGIN
+            DELETE FROM beat_sync_notes WHERE kind=1 AND key=NEW.source_key;
+            INSERT INTO beat_sync_notes VALUES(1,NEW.source_key,0);
+         END;
+         CREATE TRIGGER IF NOT EXISTS beat_note_tap_gone AFTER DELETE ON beat_corrections BEGIN
+            DELETE FROM beat_sync_notes WHERE kind=1 AND key=OLD.source_key;
+            INSERT INTO beat_sync_notes VALUES(1,OLD.source_key,
+                CAST((julianday('now')-2440587.5)*86400000 AS INTEGER));
+         END;",
+    )
+    .map_err(err)?;
+    if first {
+        // Keys only: the payloads are read page by page during a sync.
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO beat_sync_notes
+                SELECT 0,cache_key,0 FROM analysis_cache_records WHERE namespace='stream-analysis-v2';
+             INSERT OR IGNORE INTO beat_sync_notes SELECT 2,asset_id,0 FROM asset_analyses;
+             INSERT OR IGNORE INTO beat_sync_notes SELECT 1,source_key,0 FROM beat_corrections;",
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+
+// --------------------------------------------------------------- one result
+
+/// The grid as deflated JSON, its beat gaps as variable-length second
+/// differences: about 330 bytes for a song of four minutes.
+fn pack(duration: f64, grid: &BeatGridMeasurement) -> Result<Vec<u8>> {
+    let mut head = grid.clone();
+    let gaps = std::mem::take(&mut head.beat_deltas_ms);
+    let mut plain = serde_json::to_vec(&(duration, head)).map_err(err)?;
+    plain.push(0);
+    let mut last = 0i64;
+    for gap in gaps {
+        let step = i64::from(gap) - last;
+        last = i64::from(gap);
+        let mut left = ((step << 1) ^ (step >> 63)) as u64;
+        while left > 127 {
+            plain.push(left as u8 | 128);
+            left >>= 7;
+        }
+        plain.push(left as u8);
+    }
+    let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    out.write_all(&plain).map_err(err)?;
+    out.finish().map_err(err)
+}
+
+fn unpack(payload: &[u8]) -> Option<(f64, BeatGridMeasurement)> {
+    let mut plain = Vec::new();
+    flate2::read::DeflateDecoder::new(payload)
+        .take(MAX_UNPACKED_BYTES + 1)
+        .read_to_end(&mut plain)
+        .ok()?;
+    if plain.len() as u64 > MAX_UNPACKED_BYTES {
+        return None;
+    }
+    let end = plain.iter().position(|byte| *byte == 0)?;
+    let (duration, mut grid): (f64, BeatGridMeasurement) =
+        serde_json::from_slice(&plain[..end]).ok()?;
+    let (mut last, mut value, mut shift) = (0i64, 0u64, 0);
+    for byte in &plain[end + 1..] {
+        if shift > 35 {
+            return None;
+        }
+        value |= u64::from(byte & 127) << shift;
+        shift += 7;
+        if byte & 128 == 0 {
+            last += (value >> 1) as i64 ^ -((value & 1) as i64);
+            grid.beat_deltas_ms.push(u32::try_from(last).ok()?);
+            (value, shift) = (0, 0);
+        }
+    }
+    let sane = shift == 0 && (8.0..=MAX_TRACK_SECONDS + 1.).contains(&duration);
+    (sane && grid.validate(duration).is_ok()).then_some((duration, grid))
+}
+
+fn level(grid: &BeatGridMeasurement) -> i64 {
+    i64::from(BEAT_METHOD) * LEVELS + grid.model_frames().unwrap_or(0) as i64
+}
+
+type Row = (i64, String, Vec<u8>);
+
+fn row(conn: &Connection, kind: i64, key: &str) -> Result<Option<Row>> {
+    conn.prepare_cached("SELECT rank,origin,payload FROM beat_sync WHERE kind=?1 AND key=?2")
+        .map_err(err)?
+        .query_row(params![kind, key], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()
+        .map_err(err)
+}
+
+fn put(conn: &Connection, kind: i64, key: &str, new: &Row, via: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO beat_sync(kind,key,seq,rank,origin,payload,via)
+         VALUES(?1,?2,(SELECT COALESCE(MAX(seq),0)+1 FROM beat_sync),?3,?4,?5,?6)",
+    )
+    .map_err(err)?
+    .execute(params![kind, key, new.0, new.1, new.2, via])
+    .map(drop)
+    .map_err(err)
+}
+
+/// A result of this device. One of the same level that is already here stays,
+/// so a second analysis of the same song is not news.
+fn put_own(conn: &Connection, key: &str, duration: f64, grid: &BeatGridMeasurement) -> Result<()> {
+    let rank = level(grid);
+    if grid.validate(duration).is_err()
+        || row(conn, ANALYSIS, key)?.is_some_and(|(old, _, _)| old >= rank)
+    {
+        return Ok(());
+    }
+    let payload = pack(duration, grid)?;
+    if payload.len() > MAX_ITEM_BYTES {
+        return Ok(());
+    }
+    put(conn, ANALYSIS, key, &(rank, String::new(), payload), 0)
+}
+
+// -------------------------------------------------------------- local notes
+
+fn timestamp_ms(text: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .map_or(0, |at| at.timestamp_millis())
+        .clamp(0, MAX_CLOCK_MS - 1)
+}
+
+fn read_tap(payload: &[u8]) -> Option<BeatCorrection> {
+    let (reference_ms, period_ms) = serde_json::from_slice(payload).ok()?;
+    Some(BeatCorrection {
+        reference_ms,
+        period_ms,
+    })
+}
+
+fn tap_note(conn: &Connection, me: &str, key: &str, noted: i64) -> Result<()> {
+    let local: Option<(f64, f64, String)> = conn
+        .query_row(
+            "SELECT reference_ms,period_ms,updated_at FROM beat_corrections WHERE source_key=?1",
+            [key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let known = row(conn, TAP, key)?;
+    let (payload, at) = match &local {
+        Some((reference, period, at)) => (
+            serde_json::to_vec(&(reference, period)).map_err(err)?,
+            timestamp_ms(at),
+        ),
+        // Removed before any other device could have heard of it.
+        None if known.is_none() => return Ok(()),
+        None => (Vec::new(), noted),
+    };
+    let at = match &known {
+        Some((_, _, old)) if *old == payload => return Ok(()),
+        // Made with the known one in view, whatever the clocks say.
+        Some((clock, _, _)) => at.max(clock + 1),
+        None => at,
+    };
+    put(conn, TAP, key, &(at, me.to_owned(), payload), 0)
+}
+
+fn stream_note(conn: &Connection, cache_key: &str) -> Result<()> {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM analysis_cache_records WHERE namespace=?1 AND cache_key=?2",
+            [STREAMS, cache_key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    let Some(record) = payload
+        .and_then(|text| serde_json::from_str::<WholeTrackAnalysis>(&text).ok())
+        .filter(|record| record.validate().is_ok())
+    else {
+        return Ok(());
+    };
+    match (record.resource.shared_beat_key(), &record.beat_grid) {
+        (Some(key), Some(grid)) => put_own(conn, &key, record.duration_seconds, grid),
+        _ => Ok(()),
+    }
+}
+
+fn asset_note(conn: &Connection, asset_id: &str) -> Result<()> {
+    let found: Option<(String, String)> = conn
+        .query_row(
+            "SELECT file_hash,payload FROM asset_analyses a
+             WHERE asset_id=?1 AND version=?2 AND status='completed'
+             AND file_hash=(SELECT hash FROM local_assets WHERE id=a.asset_id)",
+            [asset_id, ASSET_ANALYSIS_VERSION],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let Some((hash, payload)) = found else {
+        return Ok(());
+    };
+    let Some(record) = serde_json::from_str::<Value>(&payload)
+        .ok()
+        .and_then(|mut v| serde_json::from_value::<WholeTrackAnalysis>(v["analysis"].take()).ok())
+        .filter(|record| {
+            record.validate().is_ok()
+                && matches!(&record.resource, AnalysisResource::RegisteredAsset { file_hash, .. } if *file_hash == hash)
+        })
+    else {
+        return Ok(());
+    };
+    match (file_beat_key(&hash), &record.beat_grid) {
+        (Some(key), Some(grid)) => put_own(conn, &key, record.duration_seconds, grid),
+        _ => Ok(()),
+    }
+}
+
+/// Turn notes into rows: every correction, and up to `limit` analyses.
+/// Returns whether notes are left.
+fn collect(conn: &mut Connection, limit: i64) -> Result<bool> {
+    let mut notes: Vec<(i64, String, i64)> = Vec::new();
+    for (sql, limit) in [
+        ("SELECT kind,key,at FROM beat_sync_notes WHERE kind=1 LIMIT ?1", -1),
+        ("SELECT kind,key,at FROM beat_sync_notes WHERE kind<>1 LIMIT ?1", limit),
+    ] {
+        let mut stmt = conn.prepare_cached(sql).map_err(err)?;
+        let rows = stmt
+            .query_map([limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(err)?;
+        for note in rows {
+            notes.push(note.map_err(err)?);
+        }
+    }
+    if notes.is_empty() {
+        return Ok(false);
+    }
+    let me = sync_device_id_in(conn)?;
+    let tx = conn.transaction().map_err(err)?;
+    for (kind, key, at) in &notes {
+        match *kind {
+            TAP_NOTE => tap_note(&tx, &me, key, *at)?,
+            STREAM_NOTE => stream_note(&tx, key)?,
+            ASSET_NOTE => asset_note(&tx, key)?,
+            _ => {}
+        }
+        tx.prepare_cached("DELETE FROM beat_sync_notes WHERE kind=?1 AND key=?2")
+            .map_err(err)?
+            .execute(params![kind, key])
+            .map_err(err)?;
+    }
+    trim(&tx, MAX_RESULTS)?;
+    tx.commit().map_err(err)?;
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM beat_sync_notes)", [], |r| {
+        r.get(0)
+    })
+    .map_err(err)
+}
+
+/// Drop the analyses that changed longest ago. Corrections always stay.
+fn trim(conn: &Connection, keep: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM beat_sync WHERE kind=0 AND seq<=
+            (SELECT seq FROM beat_sync ORDER BY seq DESC LIMIT 1 OFFSET ?1)",
+        [keep],
+    )
+    .map(drop)
+    .map_err(err)
+}
+
+// ----------------------------------------------------------------- exchange
+
+/// This database's own numbering. A restored or new profile gets a new one.
+fn epoch(conn: &Connection) -> Result<String> {
+    if let Some(epoch) = meta_get(conn, "beats-epoch")? {
+        return Ok(epoch);
+    }
+    let epoch = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+    meta_set(conn, "beats-epoch", &epoch)?;
+    Ok(epoch)
+}
+
+fn peer_mark(peer: &str) -> i64 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(peer.as_bytes());
+    i64::from_le_bytes(digest[..8].try_into().expect("eight bytes")) | 1
+}
+
+/// With the method: a version that knows a newer one reads everything again,
+/// including what the one before it could not check.
+fn position_key(peer: &str) -> String {
+    format!("beats-have:{BEAT_METHOD}:{peer}")
+}
+
+fn valid_key(kind: i64, key: &str) -> bool {
+    match kind {
+        ANALYSIS => key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+        TAP => !key.is_empty() && key.len() <= 256,
+        _ => false,
+    }
+}
+
+impl Store {
+    /// The beats kept for the owner's devices of the audio `resource` names,
+    /// whichever device found them. `matches` checks the length they were found on.
+    pub fn synced_beats(
+        &self,
+        resource: &AnalysisResource,
+        matches: impl Fn(f64) -> bool,
+    ) -> Option<BeatGridMeasurement> {
+        let key = resource.shared_beat_key()?;
+        let found = row(&*self.lock_read_connection().ok()?, ANALYSIS, &key).ok()??;
+        if found.0 / LEVELS < i64::from(BEAT_METHOD) {
+            return None;
+        }
+        unpack(&found.2)
+            .filter(|(duration, _)| matches(*duration))
+            .map(|(_, grid)| grid)
+    }
+
+    /// Offer beats that are stored in no analysis record to the other devices.
+    pub fn offer_beats(
+        &self,
+        resource: &AnalysisResource,
+        duration: f64,
+        grid: &BeatGridMeasurement,
+    ) -> Result<()> {
+        match resource.shared_beat_key() {
+            Some(key) => put_own(&*self.lock_connection()?, &key, duration, grid),
+            None => Ok(()),
+        }
+    }
+
+    /// How far this device has read `peer`'s beats, for the next message to it.
+    pub fn beat_sync_position(&self, peer: &str) -> Result<String> {
+        Ok(self
+            .sync_meta(&position_key(peer))?
+            .unwrap_or_default())
+    }
+
+    /// The next beats for `peer`, which has read up to `have`.
+    pub fn beat_sync_page(&self, peer: &str, have: &str) -> Result<Value> {
+        let mut more = true;
+        for _ in 0..PAGE_NOTES / NOTES_AT_ONCE {
+            more = collect(&mut *self.lock_connection()?, NOTES_AT_ONCE)?;
+            if !more {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let conn = self.lock_connection()?;
+        let epoch = epoch(&conn)?;
+        let latest: i64 = conn
+            .query_row("SELECT COALESCE(MAX(seq),0) FROM beat_sync", [], |r| {
+                r.get(0)
+            })
+            .map_err(err)?;
+        let after = have
+            .split_once(':')
+            .filter(|(of, _)| *of == epoch)
+            .and_then(|(_, seq)| seq.parse::<i64>().ok())
+            .filter(|seq| (0..=latest).contains(seq))
+            .unwrap_or(0);
+        let (mut upto, mut bytes, mut items) = (after, 0, Vec::new());
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT seq,kind,key,rank,origin,payload FROM beat_sync
+                 WHERE seq>?1 AND via<>?2 ORDER BY seq",
+            )
+            .map_err(err)?;
+        let mut rows = stmt.query(params![after, peer_mark(peer)]).map_err(err)?;
+        let mut full = false;
+        while let Some(r) = rows.next().map_err(err)? {
+            let payload: Vec<u8> = r.get(5).map_err(err)?;
+            if items.len() >= PAGE_ITEMS
+                || (!items.is_empty() && bytes + payload.len() > PAGE_BYTES)
+            {
+                full = true;
+                break;
+            }
+            bytes += payload.len();
+            upto = r.get(0).map_err(err)?;
+            items.push(json!([
+                r.get::<_, i64>(1).map_err(err)?,
+                r.get::<_, String>(2).map_err(err)?,
+                r.get::<_, i64>(3).map_err(err)?,
+                r.get::<_, String>(4).map_err(err)?,
+                STANDARD_NO_PAD.encode(payload),
+            ]));
+        }
+        if !full {
+            upto = latest;
+        }
+        more |= full;
+        Ok(json!({"epoch": epoch, "upto": upto, "items": items, "more": more}))
+    }
+
+    /// Merge a page from `peer`. An item that does not check out is skipped.
+    /// Returns how many changed something here.
+    pub fn beat_sync_apply(&self, peer: &str, page: &Value) -> Result<usize> {
+        let (Some(epoch), Some(upto), Some(items)) = (
+            page["epoch"].as_str().filter(|e| {
+                (1..=32).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric())
+            }),
+            page["upto"].as_i64().filter(|n| *n >= 0),
+            page["items"]
+                .as_array()
+                .filter(|items| items.len() <= PAGE_ITEMS),
+        ) else {
+            return Ok(0);
+        };
+        let have = format!("{epoch}:{upto}");
+        if items.is_empty() && self.beat_sync_position(peer)? == have {
+            return Ok(0);
+        }
+        let mut conn = self.lock_connection()?;
+        // Corrections made or removed here since the last sync take part.
+        collect(&mut conn, 0)?;
+        let tx = conn.transaction().map_err(err)?;
+        let mut changed = 0;
+        for item in items {
+            let Some((kind, key, new)) = checked(item) else {
+                continue;
+            };
+            if row(&tx, kind, &key)?.is_some_and(|old| old >= new) {
+                continue;
+            }
+            put(&tx, kind, &key, &new, peer_mark(peer))?;
+            changed += 1;
+            if kind == TAP {
+                match read_tap(&new.2) {
+                    Some(tap) => tx.execute(
+                        "INSERT OR REPLACE INTO beat_corrections(source_key,reference_ms,period_ms,updated_at) VALUES(?1,?2,?3,?4)",
+                        params![
+                            key,
+                            tap.reference_ms,
+                            tap.period_ms,
+                            chrono::DateTime::from_timestamp_millis(new.0)
+                                .unwrap_or_default()
+                                .to_rfc3339()
+                        ],
+                    ),
+                    None => tx.execute("DELETE FROM beat_corrections WHERE source_key=?1", [&key]),
+                }
+                .map_err(err)?;
+            }
+        }
+        trim(&tx, MAX_RESULTS)?;
+        meta_set(&tx, &position_key(peer), &have)?;
+        tx.commit().map_err(err)?;
+        Ok(changed)
+    }
+}
+
+fn checked(item: &Value) -> Option<(i64, String, Row)> {
+    let (kind, key) = (item[0].as_i64()?, item[1].as_str()?);
+    let (rank, origin, packed) = (item[2].as_i64()?, item[3].as_str()?, item[4].as_str()?);
+    if !valid_key(kind, key) || origin.len() > 64 || packed.len() > MAX_ITEM_BYTES * 4 / 3 + 4 {
+        return None;
+    }
+    let payload = STANDARD_NO_PAD.decode(packed).ok()?;
+    let valid = match kind {
+        ANALYSIS => {
+            // A newer method may use a grid this version cannot check: it is not kept.
+            let (_, grid) = unpack(&payload)?;
+            origin.is_empty()
+                && rank % LEVELS == grid.model_frames().unwrap_or(0) as i64
+                && (1..=1_000).contains(&(rank / LEVELS))
+        }
+        _ => {
+            (0..MAX_CLOCK_MS).contains(&rank)
+                && !origin.is_empty()
+                && (payload.is_empty()
+                    || read_tap(&payload).is_some_and(|tap| tap.is_valid_for(key)))
+        }
+    };
+    valid.then(|| (kind, key.to_owned(), (rank, origin.to_owned(), payload)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burrata_core::analysis_model::{ANALYZER_VERSION, SCHEMA_VERSION};
+
+    fn open() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&dir.path().join("beats.sqlite")).unwrap();
+        (dir, store)
+    }
+
+    /// A grid of `n` beats with the small unevenness of a real one.
+    fn grid(version: u32, n: u32) -> BeatGridMeasurement {
+        BeatGridMeasurement {
+            method: Some(BeatGridMeasurement::MODEL.into()),
+            version,
+            first_beat_ms: 140.,
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            beat_count: n as usize,
+            sections: vec![],
+            beat_deltas_ms: (1..n)
+                .map(|i| 500 + [0, 0, 20, 0, 0, 0, 20][(i * i % 7) as usize])
+                .collect(),
+        }
+    }
+
+    /// `track` is the local listing: it differs between devices.
+    fn song(n: usize, track: &str, variant: Option<&str>) -> AnalysisResource {
+        AnalysisResource::Stream {
+            recording_id: track.into(),
+            provider: "youtube".into(),
+            source_identity_sha256: format!("{n:064x}"),
+            audio_variant_sha256: variant.map(|v| v.repeat(64)),
+            playback_only: false,
+        }
+    }
+
+    fn save(store: &Store, resource: &AnalysisResource, duration: f64, grid: BeatGridMeasurement) {
+        let record = WholeTrackAnalysis {
+            schema_version: SCHEMA_VERSION,
+            analyzer_version: ANALYZER_VERSION.into(),
+            resource: resource.clone(),
+            duration_seconds: duration,
+            scope: "wholeTrack".into(),
+            coverage: 1.,
+            measured_at: "2026-01-01T00:00:00Z".into(),
+            bpm: None,
+            key: None,
+            waveform: None,
+            beat_grid: Some(grid),
+        };
+        let key = resource.cache_identity().unwrap();
+        store
+            .write_analysis_cache_record(STREAMS, &key, &json!(record), None)
+            .unwrap();
+    }
+
+    /// One direction, page by page, as the exchange does. Returns (items, bytes).
+    fn pull(from: &Store, to: &Store) -> (usize, usize) {
+        let (sender, receiver) = (
+            from.sync_device_id().unwrap(),
+            to.sync_device_id().unwrap(),
+        );
+        let (mut items, mut bytes) = (0, 0);
+        loop {
+            let have = to.beat_sync_position(&sender).unwrap();
+            let page = from.beat_sync_page(&receiver, &have).unwrap();
+            items += page["items"].as_array().unwrap().len();
+            bytes += page.to_string().len();
+            assert!(page.to_string().len() < 256 * 1024);
+            to.beat_sync_apply(&sender, &page).unwrap();
+            if page["more"] != true {
+                return (items, bytes);
+            }
+        }
+    }
+
+    fn settle(a: &Store, b: &Store) {
+        for _ in 0..3 {
+            pull(a, b);
+            pull(b, a);
+        }
+        assert_eq!((pull(a, b).0, pull(b, a).0), (0, 0));
+    }
+
+    fn beats(store: &Store, resource: &AnalysisResource) -> Option<BeatGridMeasurement> {
+        store.synced_beats(resource, |_| true)
+    }
+
+    fn tap(reference_ms: f64) -> BeatCorrection {
+        BeatCorrection {
+            reference_ms,
+            period_ms: 468.75,
+        }
+    }
+
+    #[test]
+    fn packing_keeps_every_kind_of_grid_and_refuses_damage() {
+        let light = BeatGridMeasurement {
+            method: None,
+            version: 1,
+            downbeat_offset_ms: Some(640.5),
+            downbeat_confidence: 0.25,
+            sections: vec![burrata_core::analysis_model::BeatGridSection {
+                start_ms: 0.,
+                bpm: 120.,
+            }],
+            ..grid(2, 100)
+        };
+        let mut gap = grid(3, 40);
+        gap.beat_deltas_ms[20] = 70_000;
+        let empty = BeatGridMeasurement {
+            first_beat_ms: 0.,
+            ..grid(3, 0)
+        };
+        for grid in [light, gap, empty, grid(4, 480)] {
+            let packed = pack(300., &grid).unwrap();
+            assert_eq!(unpack(&packed), Some((300., grid)));
+            assert_eq!(unpack(&packed[..packed.len() / 2]), None);
+        }
+        assert_eq!(unpack(b"junk"), None);
+        let mut bomb =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        bomb.write_all(&vec![b' '; 4 * 1024 * 1024]).unwrap();
+        assert_eq!(unpack(&bomb.finish().unwrap()), None);
+    }
+
+    #[test]
+    fn analyses_travel_by_audio_and_the_better_method_wins_everywhere() {
+        let ((_a, a), (_b, b)) = (open(), open());
+        // The same audio is another listing on the other device.
+        save(&a, &song(1, "a-row", None), 250., grid(3, 480));
+        save(&b, &song(2, "b-row", Some("c")), 250., grid(2, 480));
+        settle(&a, &b);
+        assert_eq!(beats(&b, &song(1, "b-other", None)), Some(grid(3, 480)));
+        assert_eq!(beats(&a, &song(2, "x", Some("c"))), Some(grid(2, 480)));
+        // Another encoding, another song or another length is other audio.
+        assert_eq!(beats(&a, &song(2, "x", None)), None);
+        assert_eq!(beats(&a, &song(3, "x", None)), None);
+        assert_eq!(b.synced_beats(&song(1, "x", None), |d| d < 200.), None);
+
+        // A longer context replaces the result on both; a shorter one does not.
+        save(&a, &song(2, "x", Some("c")), 250., grid(4, 470));
+        save(&b, &song(1, "x", None), 250., grid(2, 400));
+        settle(&a, &b);
+        for store in [&a, &b] {
+            assert_eq!(beats(store, &song(1, "x", None)), Some(grid(3, 480)));
+            assert_eq!(beats(store, &song(2, "x", Some("c"))), Some(grid(4, 470)));
+        }
+
+        // Two results of one level: both devices end with the same one.
+        save(&a, &song(5, "x", None), 250., grid(3, 300));
+        save(&b, &song(5, "y", None), 250., grid(3, 310));
+        settle(&a, &b);
+        assert_eq!(beats(&a, &song(5, "x", None)), beats(&b, &song(5, "x", None)));
+
+        // A source that is not proven to be the song is not shared.
+        let mut unproven = song(6, "x", None);
+        if let AnalysisResource::Stream { playback_only, .. } = &mut unproven {
+            *playback_only = true;
+        }
+        save(&a, &unproven, 250., grid(3, 300));
+        assert_eq!(pull(&a, &b).0, 0);
+    }
+
+    #[test]
+    fn corrections_travel_with_their_removal_and_the_later_edit_wins() {
+        let ((_a, a), (_b, b), (_c, c)) = (open(), open(), open());
+        a.set_beat_correction("song", Some(tap(1.))).unwrap();
+        a.set_beat_correction("song", Some(tap(900.))).unwrap();
+        a.set_beat_correction("gone", Some(tap(1.))).unwrap();
+        a.set_beat_correction("gone", None).unwrap();
+        settle(&a, &b);
+        assert_eq!(b.beat_correction("song").unwrap(), Some(tap(900.)));
+        assert_eq!(b.beat_correction("gone").unwrap(), None);
+        // Through b, a third device gets it as well.
+        settle(&b, &c);
+        assert_eq!(c.beat_correction("song").unwrap(), Some(tap(900.)));
+
+        // Changed on both sides apart: the later one stays, on every device.
+        a.set_beat_correction("song", Some(tap(100.))).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        c.set_beat_correction("song", Some(tap(200.))).unwrap();
+        settle(&a, &b);
+        settle(&b, &c);
+        settle(&a, &b);
+        for store in [&a, &b, &c] {
+            assert_eq!(store.beat_correction("song").unwrap(), Some(tap(200.)));
+        }
+
+        // A removal reaches all, also one that still held the older edit.
+        b.set_beat_correction("song", None).unwrap();
+        settle(&b, &c);
+        settle(&a, &b);
+        for store in [&a, &b, &c] {
+            assert_eq!(store.beat_correction("song").unwrap(), None);
+        }
+        // Tapping again afterwards wins over the removal, even by a slow clock.
+        c.set_beat_correction("song", Some(tap(300.))).unwrap();
+        c.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE beat_corrections SET updated_at='2020-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        settle(&b, &c);
+        assert_eq!(b.beat_correction("song").unwrap(), Some(tap(300.)));
+    }
+
+    #[test]
+    fn bad_items_are_skipped_and_a_new_numbering_starts_over() {
+        let ((_a, a), (_b, b)) = (open(), open());
+        let good = STANDARD_NO_PAD.encode(pack(250., &grid(3, 480)).unwrap());
+        let level = LEVELS + 1000;
+        let key = song(1, "x", None).shared_beat_key().unwrap();
+        let page = json!({"epoch":"e1","upto":9,"items":[
+            [0, "../etc", level, "", good],
+            [0, key, level + 1, "", good],
+            [0, key, level, "", "AAAA"],
+            [0, key, level],
+            [1, "song", 5, "dev", STANDARD_NO_PAD.encode("[1.0,5.0]")],
+            [1, "song", i64::MAX, "dev", STANDARD_NO_PAD.encode("[1.0,500.0]")],
+            [7, "song", 5, "dev", ""],
+            "x",
+            [0, key, level, "", good],
+        ]});
+        assert_eq!(a.beat_sync_apply("peer", &page).unwrap(), 1);
+        assert_eq!(beats(&a, &song(1, "x", None)), Some(grid(3, 480)));
+        assert_eq!(a.beat_correction("song").unwrap(), None);
+        assert_eq!(a.beat_sync_position("peer").unwrap(), "e1:9");
+        // Not a page at all: nothing moves.
+        for junk in [json!(null), json!({"epoch":"e2","upto":-1,"items":[]})] {
+            assert_eq!(a.beat_sync_apply("peer", &junk).unwrap(), 0);
+        }
+        let flood = vec![json!([0, key, level, "", good]); PAGE_ITEMS + 1];
+        let flood = json!({"epoch":"e2","upto":1,"items":flood});
+        assert_eq!(a.beat_sync_apply("peer", &flood).unwrap(), 0);
+        assert_eq!(a.beat_sync_position("peer").unwrap(), "e1:9");
+
+        // A position in another numbering, or past the end, reads from the start.
+        save(&b, &song(2, "x", None), 250., grid(3, 100));
+        for have in ["", "other:1", "junk"] {
+            let page = b.beat_sync_page("a", have).unwrap();
+            assert_eq!(page["items"].as_array().unwrap().len(), 1, "{have}");
+        }
+        let page = b.beat_sync_page("a", "").unwrap();
+        let epoch = page["epoch"].as_str().unwrap();
+        for (have, n) in [(1, 0), (0, 1), (99, 1)] {
+            let page = b.beat_sync_page("a", &format!("{epoch}:{have}")).unwrap();
+            assert_eq!(page["items"].as_array().unwrap().len(), n, "{have}");
+        }
+    }
+
+    #[test]
+    fn earlier_results_are_found_and_an_older_version_can_use_the_database() {
+        let (dir, store) = open();
+        store.set_beat_correction("song", Some(tap(900.))).unwrap();
+        save(&store, &song(1, "x", None), 250., grid(3, 480));
+        // As the version before this one left it.
+        let drop_new = "DROP TRIGGER beat_note_stream_new; DROP TRIGGER beat_note_stream;
+             DROP TRIGGER beat_note_asset_new; DROP TRIGGER beat_note_asset;
+             DROP TRIGGER beat_note_tap_new; DROP TRIGGER beat_note_tap;
+             DROP TRIGGER beat_note_tap_gone; DROP TABLE beat_sync_notes; DROP TABLE beat_sync;";
+        store
+            .lock_connection()
+            .unwrap()
+            .execute_batch(drop_new)
+            .unwrap();
+        drop(store);
+        let path = dir.path().join("beats.sqlite");
+        let schema = |path| -> i64 {
+            Connection::open(path)
+                .unwrap()
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = schema(&path);
+        let store = Store::open_for_test(&path).unwrap();
+        assert_eq!(schema(&path), before);
+        let (_o, other) = open();
+        assert_eq!(pull(&store, &other).0, 2);
+        assert_eq!(beats(&other, &song(1, "y", None)), Some(grid(3, 480)));
+        drop(store);
+        // The version before it writes with plain SQL and knows no new table;
+        // what it did is picked up afterwards.
+        Connection::open(&path)
+            .unwrap()
+            .execute("DELETE FROM beat_corrections", [])
+            .unwrap();
+        let store = Store::open_for_test(&path).unwrap();
+        pull(&store, &other);
+        assert_eq!(other.beat_correction("song").unwrap(), None);
+    }
+
+    #[test]
+    fn the_oldest_analyses_go_first_and_corrections_stay() {
+        let (_a, a) = open();
+        a.set_beat_correction("song", Some(tap(900.))).unwrap();
+        collect(&mut *a.lock_connection().unwrap(), 0).unwrap();
+        for n in 0..10 {
+            a.offer_beats(&song(n, "x", None), 250., &grid(3, 100))
+                .unwrap();
+        }
+        trim(&*a.lock_connection().unwrap(), 4).unwrap();
+        assert!(beats(&a, &song(5, "x", None)).is_none());
+        assert!(beats(&a, &song(6, "x", None)).is_some());
+        assert_eq!(a.beat_sync_page("b", "").unwrap()["items"][0][1], "song");
+    }
+
+    /// Prints what a first sync costs. `cargo test -- --ignored --nocapture first_sync`.
+    #[test]
+    #[ignore = "measurement"]
+    fn first_sync_of_a_large_library() {
+        let ((_a, a), (b_dir, b)) = (open(), open());
+        let songs = 20_000;
+        for n in 0..songs {
+            let mut grid = grid(3, 400 + (n % 200) as u32);
+            for (i, gap) in grid.beat_deltas_ms.iter_mut().enumerate() {
+                *gap += 20 * ((i * 7919 + n * 104_729) % 11 / 9) as u32;
+            }
+            save(&a, &song(n, "x", None), 400., grid);
+        }
+        let start = std::time::Instant::now();
+        let (items, bytes) = pull(&a, &b);
+        println!(
+            "{items} songs, {} bytes each on the wire, {:?} in all",
+            bytes / items,
+            start.elapsed()
+        );
+        let start = std::time::Instant::now();
+        assert_eq!(pull(&a, &b).0, 0);
+        println!("nothing new: {:?}", start.elapsed());
+        b.lock_connection()
+            .unwrap()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let size = std::fs::metadata(b_dir.path().join("beats.sqlite")).unwrap();
+        println!("{} bytes per song in the receiver", size.len() / songs as u64);
+    }
+}

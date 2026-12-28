@@ -1,8 +1,8 @@
 //! Beat corrections made by tapping: one beat time inside the audio and the
 //! tapped period, so the correction stays right when the beat grid is analysed
 //! again. Keyed like bookmarks, by the audio they were tapped on. The table is
-//! additive (no `user_version` change), is not an analysis cache and is not part
-//! of device sync.
+//! additive (no `user_version` change) and is not an analysis cache. Device sync
+//! carries it next to the analysed beats (`storage_beat_sync.rs`).
 use super::*;
 
 #[derive(Debug, Clone, Copy, serde::Serialize, PartialEq)]

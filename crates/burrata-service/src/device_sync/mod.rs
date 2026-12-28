@@ -671,6 +671,43 @@ fn exchange_page(
     Ok((vv, ops))
 }
 
+/// The `beats` part of an exchange message (see `storage_beat_sync.rs`): how far this
+/// device has read the peer's, and the next page for the peer once its own position is
+/// known. A version without it ignores the field and never sends one. `withheld`: other
+/// records go first, the beats follow in a later round.
+fn beats_part(store: &Store, peer: &str, theirs: Option<&Value>, withheld: bool) -> Value {
+    let part = || -> Result<Value, String> {
+        let mut part = json!({"have": store.beat_sync_position(peer)?});
+        if withheld {
+            part["more"] = json!(theirs.is_some());
+        } else if let Some(have) = theirs.and_then(|t| t["have"].as_str()) {
+            let page = store.beat_sync_page(peer, have)?;
+            for field in ["epoch", "upto", "items", "more"] {
+                part[field] = page[field].clone();
+            }
+        }
+        Ok(part)
+    };
+    // Beats can be computed again: a failure here never fails the sync.
+    part().unwrap_or_else(|error| {
+        eprintln!("device sync: beats were left out: {error}");
+        Value::Null
+    })
+}
+
+fn apply_beats(store: &Store, peer: &str, theirs: Option<&Value>) {
+    if let Some(page) = theirs.filter(|page| page["items"].is_array()) {
+        if let Err(error) = store.beat_sync_apply(peer, page) {
+            eprintln!("device sync: beats were not applied: {error}");
+        }
+    }
+}
+
+/// Beats follow the library: both devices have to share it.
+fn shares_beats(categories: &[String]) -> bool {
+    categories.iter().any(|c| c == CATEGORY_LIBRARY)
+}
+
 fn peer_categories(
     link: &SyncPeer,
     vv: &BTreeMap<String, String>,
@@ -2202,14 +2239,19 @@ impl DeviceSyncService {
         let permissions = self.peer_permissions(&id)?;
         let send_categories = peer_categories(&link, &peer_vv, permissions);
         let peer = id.clone();
+        let their_beats = a.get("beats").filter(|b| b.is_object()).cloned();
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_select");
             let (out, more) = s.sync_ops_for_peer(&peer, &peer_vv, &send_categories, BATCH)?;
-            Ok::<_, String>((out, more, s.sync_vv_for(&peer)?))
+            let beats = (their_beats.is_some() && shares_beats(&send_categories)).then(|| {
+                apply_beats(s, &peer, their_beats.as_ref());
+                beats_part(s, &peer, their_beats.as_ref(), more || !out.is_empty())
+            });
+            Ok::<_, String>((out, more, s.sync_vv_for(&peer)?, beats))
         })
         .await?;
-        let (out, more, vv) = served.map_err(fail)?;
+        let (out, more, vv, beats) = served.map_err(fail)?;
         let vv = wire_vv(vv, permissions);
         self.note_progress(&id, ops_in, out.len());
         if began.elapsed() > Duration::from_secs(10) {
@@ -2218,7 +2260,11 @@ impl DeviceSyncService {
                 began.elapsed()
             );
         }
-        Ok(json!({"protocol":PROTOCOL,"vv": vv, "ops": out, "more": more}))
+        let mut reply = json!({"protocol":PROTOCOL,"vv": vv, "ops": out, "more": more});
+        if let Some(beats) = beats {
+            reply["beats"] = beats;
+        }
+        Ok(reply)
     }
 
     // -------------------------------------------------------- initiator side
@@ -3005,6 +3051,7 @@ impl DeviceSyncService {
         probe: Option<&'static str>,
     ) -> Result<(), CommandError> {
         let mut peer_vv = BTreeMap::new();
+        let mut their_beats: Option<Value> = None;
         let library_negotiated = link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         for round in 0..200 {
             let first = round == 0;
@@ -3012,11 +3059,12 @@ impl DeviceSyncService {
             let prepare_probe = sync_fixture_phase(sample, round, "collect_select");
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
-            let (ops, more_out, our_vv) = {
+            let (ops, more_out, our_vv, our_beats) = {
                 let gate = Arc::clone(&self.gate).lock_owned().await;
                 let peer = link.peer_id.clone();
                 let permissions = self.peer_permissions(&peer)?;
                 let pv = peer_vv.clone();
+                let theirs = their_beats.take();
                 let send = peer_categories(link, &pv, permissions);
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                     #[cfg(all(target_os = "android", debug_assertions))]
@@ -3035,15 +3083,27 @@ impl DeviceSyncService {
                     } else {
                         s.sync_ops_for_peer(&peer, &pv, &send, BATCH)?
                     };
-                    Ok::<_, String>((ops, more, s.sync_vv_for(&peer)?))
+                    // The first message only asks: the peer's permissions are not known yet.
+                    let beats = if first {
+                        library_negotiated.then(|| beats_part(s, &peer, None, false))
+                    } else {
+                        theirs
+                            .filter(|_| shares_beats(&send))
+                            .map(|t| beats_part(s, &peer, Some(&t), more || !ops.is_empty()))
+                    };
+                    Ok::<_, String>((ops, more, s.sync_vv_for(&peer)?, beats))
                 })
                 .await?;
-                let (ops, more, vv) = result.map_err(fail)?;
-                (ops, more, wire_vv(vv, permissions))
+                let (ops, more, vv, beats) = result.map_err(fail)?;
+                (ops, more, wire_vv(vv, permissions), beats)
             };
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
             let ops_sent = ops.len();
-            let message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first});
+            let mut message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first});
+            let mut more_beats = our_beats.as_ref().is_some_and(|b| b["more"] == true);
+            if let Some(beats) = our_beats.filter(Value::is_object) {
+                message["beats"] = beats;
+            }
             let called = Instant::now();
             let request_probe = sync_fixture_phase(sample, round, "request");
             let reply = client
@@ -3084,6 +3144,12 @@ impl DeviceSyncService {
             let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
             let permissions = self.peer_permissions(&peer_id)?;
             let categories = peer_categories(link, &vv, permissions);
+            their_beats = reply
+                .get("beats")
+                .filter(|b| b.is_object() && shares_beats(&categories))
+                .cloned();
+            more_beats |= their_beats.as_ref().is_some_and(|b| b["more"] == true);
+            let beats = their_beats.clone();
             let events = self.events.get().cloned();
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                 #[cfg(all(target_os = "android", debug_assertions))]
@@ -3098,6 +3164,7 @@ impl DeviceSyncService {
                 if outcome.playlist_organization_changed {
                     Self::notify_playlist_organization(events.as_deref());
                 }
+                apply_beats(s, &peer_id, beats.as_ref());
                 s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)?;
                 Ok::<_, String>(outcome.skewed > 0)
             })
@@ -3110,7 +3177,7 @@ impl DeviceSyncService {
                     "[sync-fixture] origin={origin} round={round} sent={ops_sent} received={ops_received}"
                 );
             }
-            if !more_out && reply["more"].as_bool() != Some(true) {
+            if !more_out && !more_beats && reply["more"].as_bool() != Some(true) {
                 break;
             }
         }

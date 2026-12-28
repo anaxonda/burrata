@@ -185,6 +185,97 @@ fn peer_state(node: &Node, name: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Beats and tap corrections travel both ways, also through a hub, only on links
+/// with the library, and a version without them is neither sent nor asked for any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn beats_and_their_corrections_follow_the_library() {
+    use burrata_core::analysis_model::{AnalysisResource, BeatGridMeasurement};
+    use burrata_store::storage::beat_corrections::BeatCorrection;
+    let (desktop, hub, phone, other) = (
+        node("Desktop", false).await,
+        node("Hub", true).await,
+        node("Phone", false).await,
+        node("Other", false).await,
+    );
+    let (_, token) = desktop.pair_to_with_token(&hub, Tier::Manage);
+    phone.pair_to(&hub, Tier::Manage);
+    other.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    join(&phone, &hub, all()).await;
+    join(&other, &hub, json!(["history", "settings"])).await;
+    let song = |listing: &str| AnalysisResource::Stream {
+        recording_id: listing.into(),
+        provider: "youtube".into(),
+        source_identity_sha256: "a".repeat(64),
+        audio_variant_sha256: None,
+        playback_only: false,
+    };
+    let grid = BeatGridMeasurement {
+        method: Some(BeatGridMeasurement::MODEL.into()),
+        version: 3,
+        first_beat_ms: 140.,
+        beats_per_bar: 4,
+        downbeat_offset_ms: None,
+        downbeat_confidence: 0.,
+        beat_count: 3,
+        sections: vec![],
+        beat_deltas_ms: vec![500, 520],
+    };
+    let tap = Some(BeatCorrection {
+        reference_ms: 900.,
+        period_ms: 468.75,
+    });
+    let found = |node: &Node| node.store().synced_beats(&song("elsewhere"), |d| d == 200.);
+    // The library goes first and the beats follow in the same sync.
+    let pid = desktop.store().create_collection("Mix").unwrap();
+    desktop
+        .store()
+        .append_playlist_entries(&pid, &[desktop.track("one")])
+        .unwrap();
+    desktop
+        .store()
+        .offer_beats(&song("desktop"), 200., &grid)
+        .unwrap();
+    phone.store().set_beat_correction("song", tap).unwrap();
+    desktop.sync().sync_now(None).await.unwrap();
+    assert_eq!(found(&hub), Some(grid.clone()));
+    assert_eq!(hub.playlist_ids(&pid), ["fixture:one"]);
+    sync_all(&[&phone, &desktop, &other]).await;
+    assert_eq!(found(&phone), Some(grid));
+    assert_eq!(desktop.store().beat_correction("song").unwrap(), tap);
+    assert_eq!(found(&other), None);
+    assert_eq!(other.store().beat_correction("song").unwrap(), None);
+    // A removal too.
+    desktop.store().set_beat_correction("song", None).unwrap();
+    sync_all(&[&desktop, &phone]).await;
+    for node in [&hub, &phone] {
+        assert_eq!(node.store().beat_correction("song").unwrap(), None);
+    }
+
+    // The message of the version before this one, and one that knows beats.
+    let client = remote_client(&hub, &token);
+    let id = desktop.sync().device_id().unwrap();
+    let mut message = json!({"op":"exchange_v4","protocol":4,"from":id,
+        "vv":{"@library-enabled":"~1"},"ops":[],"continue":true});
+    let old = client
+        .call_tool("device_sync_peer", message.clone())
+        .await
+        .unwrap();
+    assert!(old.get("beats").is_none(), "{old}");
+    message["beats"] = json!({"have": ""});
+    let new = client
+        .call_tool("device_sync_peer", message.clone())
+        .await
+        .unwrap();
+    assert!(new["beats"]["have"].is_string(), "{new}");
+    // Records still wait here: the beats say that they come later.
+    assert!(!new["ops"].as_array().unwrap().is_empty());
+    assert_eq!(new["beats"]["more"], true, "{new}");
+    message["vv"] = json!({"@library-enabled":"~0"});
+    let off = client.call_tool("device_sync_peer", message).await.unwrap();
+    assert!(off.get("beats").is_none(), "{off}");
+}
+
 const SOURCE_FINGERPRINT: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";
 
 fn confirm_source(node: &Node, track: &Track, proof: Value) {

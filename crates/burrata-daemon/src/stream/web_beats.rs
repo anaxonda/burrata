@@ -1065,7 +1065,14 @@ fn saved(store: &Store, song: &Song) -> Option<Grid> {
     let web = read(CACHE, &song.key)
         .and_then(|v| serde_json::from_value::<Grid>(v).ok())
         .filter(|g| g.validate(song.duration).is_ok());
-    native.into_iter().chain(web).max_by_key(Grid::model_frames)
+    // Found by another device of the owner.
+    let synced = store
+        .synced_beats(&song.source, |found| (found - song.duration).abs() < 0.1)
+        .map(served);
+    [native, web, synced]
+        .into_iter()
+        .flatten()
+        .max_by_key(Grid::model_frames)
 }
 
 fn analyze(
@@ -1127,6 +1134,14 @@ fn analyze(
     // A source that is not proven to be the song only shows its beat while it plays.
     if !song.source.is_playback_only() {
         let _ = store.write_analysis_cache_record(CACHE, &song.key, &json!(grid), None);
+        // For the owner's other devices, on the clock of the source.
+        let mut own = grid.clone();
+        if song.aac {
+            shift(&mut own, -1024. * 1000. / 48000.);
+        }
+        if song.names_exact_audio() && own.first_beat_ms >= 0. {
+            let _ = store.offer_beats(&song.source, song.duration, &own);
+        }
     }
     Some(grid)
 }

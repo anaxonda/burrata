@@ -197,6 +197,28 @@ The local user tools (manage scope, owner only) are `start_device_sync` (`dryRun
 Status: peers (hub flag, state, categories, last sync, pending changes, conflicts), "synced via",
 group id, known devices, Trash, incoming request with code, connection outcomes. No tokens or keys.
 
+### Beats and tap corrections
+
+Whole-song beats and tap corrections travel in an extra field of `exchange_v4`, not as sync records
+(`storage_beat_sync.rs`): `"beats": {"have", "epoch", "upto", "more", "items": [[kind, key, rank, origin, payload]]}`.
+A version without it ignores the field and never sends one, so it is never sent any items; the protocol number stays.
+
+- **When:** only on links where both devices share the library, and after all waiting records, one page per round.
+  A page holds at most 400 items or 128 KB. A failure is logged and never fails the sync.
+- **Key:** a hash of the file's content, or of provider, source ID and encoding. Never a local row ID. The length
+  the beats were found on is part of the payload and is checked before use. Sources that are not proven to be the
+  song (`playback_only`) are left out, and so is everything computed for guests.
+- **Analyses:** the greater (method, model context, bytes) wins; no clocks. Raise `BEAT_METHOD` with
+  `ANALYZER_VERSION`. Synced beats stay in `beat_sync` (at most 50,000) and are used where the device's own are
+  missing or from a shorter context.
+- **Corrections:** the later edit wins (time, then device ID), a removal leaves a dated marker. They always apply
+  over an analysis because they live in their own table.
+- **Position:** each device numbers its rows; a peer remembers `epoch:number`. A new or restored database has a new
+  epoch or a lower number and is read from the start, which changes nothing that is already there.
+- **Backup:** backups contain the corrections as before, not `beat_sync`. Restored corrections count as edits when
+  they differ from what the device knew.
+- A hub with an older version does not pass beats on.
+
 ## 6a. Per-device sync access
 
 Sync tools are manage scope, and manage tokens exist only with the global `remoteManage` opt-in.

@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const SCHEMA_VERSION: u32 = 1;
 pub const ANALYZER_VERSION: &str =
     "burrata-whole-track-analysis-v1-bpm-v4-keyfinder-2.2.8-percussion-v1-all-frames-beat-level-v1";
+/// Raise together with [`ANALYZER_VERSION`] when saved beat grids become obsolete:
+/// between devices, results of a newer method replace older ones.
+pub const BEAT_METHOD: u32 = 1;
 pub const BPM_PCM_RATE: u32 = 8_000;
 pub const KEY_PCM_RATE: u32 = 22_050;
 pub const MAX_TRACK_SECONDS: f64 = 900.0;
@@ -217,6 +220,30 @@ impl AnalysisResource {
         Ok(hex_sha256(&identity))
     }
 
+    /// Names the measured audio alike on every device: a file by its content, a
+    /// stream by its source and encoding (unknown for native playback, where the
+    /// duration has to agree as well). No local row ID is part of it.
+    pub fn shared_beat_key(&self) -> Option<String> {
+        self.cache_identity().ok()?;
+        let identity = match self {
+            Self::Stream {
+                playback_only: true,
+                ..
+            } => return None,
+            Self::RegisteredAsset { file_hash, .. } => file_beat_identity(file_hash),
+            Self::Stream {
+                provider,
+                source_identity_sha256,
+                audio_variant_sha256,
+                ..
+            } => format!(
+                "burrata-beats-v1\nstream\n{provider}\n{source_identity_sha256}\n{}",
+                audio_variant_sha256.as_deref().unwrap_or("-")
+            ),
+        };
+        Some(short_key(&identity))
+    }
+
     pub fn has_stable_audio_variant(&self) -> bool {
         matches!(
             self,
@@ -272,6 +299,21 @@ impl AnalysisResource {
         }
         self
     }
+}
+
+fn file_beat_identity(file_hash: &str) -> String {
+    format!("burrata-beats-v1\nfile\n{file_hash}")
+}
+
+fn short_key(identity: &str) -> String {
+    let mut key = hex_sha256(identity.to_ascii_lowercase().as_bytes());
+    key.truncate(32);
+    key
+}
+
+/// [`AnalysisResource::shared_beat_key`] of a file with these bytes.
+pub fn file_beat_key(file_hash: &str) -> Option<String> {
+    valid_sha256(file_hash).then(|| short_key(&file_beat_identity(file_hash)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
