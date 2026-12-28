@@ -720,7 +720,7 @@
             <p class="media-summary">No usable audio folder hints are available in this backup.</p>
           {/if}
         </section>{/if}
-        {#if !restoreMedia}<div class="media-summary">No audio files or lyrics sidecars will be copied.{#if chooseMediaRoot} You can link matching audio already on this device; files that are missing or changed remain unavailable.{/if}</div>{/if}
+        {#if !restoreMedia}<div class="media-summary">No audio files or lyrics sidecars will be copied.{#if chooseMediaRoot}{" "}You can link matching audio already on this device; files that are missing or changed remain unavailable.{/if}</div>{/if}
         {#if preview.summary?.warnings?.length}<ul class="warnings">{#each preview.summary.warnings as warning}<li>{warning}</li>{/each}</ul>{/if}
         {#if preview.warnings.length}<ul class="warnings">{#each preview.warnings as warning}<li>{warning}</li>{/each}</ul>{/if}
         <div class="actions"><button type="button" disabled={busy} onclick={() => { summaryRequest++; summaryBusy = false; preview = null; selectedComponents = []; mediaRoots = []; restoreMedia = false; }}>Cancel</button><button type="button" class="primary" disabled={busy || summaryBusy || (!selectedComponents.some(id => !id.startsWith("media:")) && !restoreMedia) || mode === "replace" && (!replaceAcknowledged || !["library", "history", "settings", "playback"].every(value => selectedComponents.includes(value)))} onclick={() => void restore()}>{busy ? "Restoring…" : mode === "replace" ? "Replace selected data" : "Merge selected data"}</button></div>

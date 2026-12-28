@@ -2791,7 +2791,7 @@ body .shared-track-list .more-menu a:focus-visible {
 .settings-label-help label { margin: 0; }
 .settings-option-help { display: flex; align-items: baseline; gap: 8px; }
 .settings-option-help > .settings-option { flex: 1; margin-top: 0; }
-.settings label > select, .settings label > input:not([type="checkbox"]),
+.settings label > select, .settings label > input:not([type="checkbox"], [type="radio"]),
 .settings-basic-card > select { width: 100%; max-width: 32rem; }
 .settings input[type="checkbox"] { accent-color: var(--accent); }
 
@@ -2806,7 +2806,7 @@ body .shared-track-list .more-menu a:focus-visible {
   background-size: 5px 5px;
   background-repeat: no-repeat;
 }
-.settings input[type="checkbox"] { width: 15px; height: 15px; }
+.settings input:is([type="checkbox"], [type="radio"]) { flex: none; width: 15px; height: 15px; }
 .recording-matching-card { display: grid; gap: 8px; }
 .recording-matching-card > small { display: block; color: var(--muted); font-size: 12px; }
 
