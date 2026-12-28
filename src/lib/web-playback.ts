@@ -98,7 +98,7 @@ interface Slot {
 /** The server refused the stream; the status says whether another song would fare better. */
 class StreamRefusal extends Error {
   constructor(readonly status: number, code?: string | null) {
-    super(status === 503 ? code === LOOKUP_TIMEOUT ? LOOKUP_SLOW_TEXT : HOST_BUSY_TEXT
+    super(status === 503 ? code === LOOKUP_TIMEOUT ? LOOKUP_SLOW_TEXT : code === STATIONS_BUSY ? STATIONS_BUSY_TEXT : HOST_BUSY_TEXT
       : status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`);
   }
 }
@@ -115,6 +115,8 @@ const BUSY_RETRIES = 4;
 /** The server is still looking for the song: asking again joins that lookup, and each ask waits half a minute. */
 const LOOKUP_TIMEOUT = "LOOKUP_TIMEOUT";
 const LOOKUP_RETRIES = 2;
+/** The server plays only a few stations for guests at once. */
+const STATIONS_BUSY = "STATIONS_BUSY";
 /** How long to wait for a server to say why a stream failed. */
 export const STATUS_TIMEOUT_MS = 10_000;
 /** How long a signature, or a HEAD, may take: the server itself gives resolving a source 45 seconds. */
@@ -133,8 +135,9 @@ export const BEAT_MAX_POLLS = 100;
 const MAX_CONSECUTIVE_FAILURES = 3;
 export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
 export const LOOKUP_SLOW_TEXT = "Finding this song is taking longer than usual. Try again in a moment.";
+export const STATIONS_BUSY_TEXT = "Too many guests are listening to radio right now. Try again in a moment.";
 /** The player stopped on a song that may well play the next time. */
-export const worthTryingAgain = (message: string | null | undefined) => message === HOST_BUSY_TEXT || message === LOOKUP_SLOW_TEXT;
+export const worthTryingAgain = (message: string | null | undefined) => message === HOST_BUSY_TEXT || message === LOOKUP_SLOW_TEXT || message === STATIONS_BUSY_TEXT;
 
 const clampVolume = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1);
 
@@ -1013,6 +1016,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const claim = this.claim(slot, planned);
     try {
       if (!(await this.prepare(claim, this.queue[index]))) return;
+      // A station is live: opened early it would only hold a conversion on the server.
+      if (isStationPlaybackTrack(this.queue[index])) { this.release(slot); return; }
       slot.audio.src = this.streamUrl(slot.baseUrl, 0, slot.format);
       slot.audio.load();
     } catch {
@@ -1070,6 +1075,11 @@ export class WebPlaybackBackend implements PlaybackBackend {
         await this.onFailure(failure instanceof Error ? failure.message : String(failure));
         return;
       }
+      if (this.paused && this.leaveStation()) {
+        this.publish();
+        this.planNext();
+        return;
+      }
       // Seeking may have moved the start while the track was resolving.
       const start = slot.startAt ?? 0;
       const restarts = slot.info?.transcoded === true;
@@ -1083,6 +1093,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.publish();
     if (!this.paused) await this.play(claim);
     if (this.owns(claim)) this.planNext();
+  }
+
+  /** A paused station is let go: its connection would hold a conversion on the server, and Play goes on live. */
+  private leaveStation(): boolean {
+    if (!isStationPlaybackTrack(this.queue[this.index])) return false;
+    this.lastPosition = 0;
+    this.release(this.current);
+    return true;
   }
 
   /** Load the current track again at `position` with a new link. */
@@ -1166,6 +1184,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       const blocked = failure instanceof DOMException && failure.name === "NotAllowedError";
       if (blocked) {
         this.paused = true;
+        this.leaveStation();
         this.message = "Press play to start (the browser blocked autoplay).";
         this.setStatus("paused");
         return;
@@ -1202,7 +1221,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       }
       // Safari's converted files are ranged (not `transcoded`) but can meet a busy server too.
       const converts = slot.info?.transcoded || this.deps.preferAac;
-      const status = converts && !(slot.audio.currentTime > 0) ? await this.streamStatus(src, claim.abort.signal) : 0;
+      const { status, code } = converts && !(slot.audio.currentTime > 0) ? await this.streamStatus(src, claim.abort.signal) : { status: 0, code: null };
       if (stale()) return;
       if (status === 403 && renewable) {
         this.renewedEntry = claim.entryId;
@@ -1225,7 +1244,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         await this.onFailure("The audio could not be played.");
         return;
       }
-      this.onHostBusy(slot);
+      this.onHostBusy(slot, new StreamRefusal(503, code).message);
     } finally {
       if (this.recovering === attempt) this.recovering = "";
     }
@@ -1242,16 +1261,17 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   /** The HTTP status of a stream, 0 when it cannot be reached; `ended` cancels the question. */
-  private async streamStatus(url: string, ended: AbortSignal): Promise<number | "timeout"> {
+  private async streamStatus(url: string, ended: AbortSignal): Promise<{ status: number | "timeout"; code: string | null }> {
     const abort = new AbortController();
     const cancel = () => abort.abort();
     let late = false;
     const timer = setTimeout(() => { late = true; cancel(); }, STATUS_TIMEOUT_MS);
     ended.addEventListener("abort", cancel);
     try {
-      return (await this.fetchImpl(url, { signal: abort.signal })).status;
+      const response = await this.fetchImpl(url, { signal: abort.signal });
+      return { status: response.status, code: response.headers.get("x-burrata-error") };
     } catch {
-      return late ? "timeout" : 0;
+      return { status: late ? "timeout" : 0, code: null };
     } finally {
       clearTimeout(timer);
       ended.removeEventListener("abort", cancel);
@@ -1403,6 +1423,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.paused = true;
     if (this.status === "playing" || this.status === "buffering" || this.status === "resolving") this.status = "paused";
     this.lastPosition = this.position();
+    // While it is still being signed nothing is connected: that load ends itself.
+    if (!this.preparing(this.current)) this.leaveStation();
     this.publish();
   }
 
@@ -1419,7 +1441,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
     }
     if (!slot.claim || !slot.audio.src || this.status === "failed") {
       // Restored, ended or failed: load the current track at the saved position.
-      await this.load(this.index, { position: this.status === "ended" ? 0 : this.lastPosition, autoplay: true });
+      // A paused station goes on: the same play, not a new one.
+      const renew = this.status === "paused" && isStationPlaybackTrack(this.queue[this.index]);
+      await this.load(this.index, { position: this.status === "ended" ? 0 : this.lastPosition, autoplay: true, renew });
       return;
     }
     this.paused = false;

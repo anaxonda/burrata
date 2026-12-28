@@ -1646,12 +1646,16 @@ async fn a_guest_hears_directory_stations_only_and_leaves_nothing_on_the_host() 
             .unwrap();
         daemon.devices.authenticate(&token).unwrap()
     };
-    let (listener, unsearching) = (guest("listener", true), guest("unsearching", false));
+    let (listener, unsearching) = (
+        guest("guest-listener", true),
+        guest("guest-unsearching", false),
+    );
     const STATION: &str = "radio:rb:960e57c5-0601-11e8-ae97-52543be04c81";
     let directory_entry = |url: &str| -> burrata_core::radio_types::RadioStation {
         serde_json::from_value(serde_json::json!({
             "id": STATION.trim_start_matches("radio:"),
             "name": "Host private name",
+            "provider": "radio_browser",
             "streamUrl": url,
             "sourceUrl": "",
         }))
@@ -1692,9 +1696,20 @@ async fn a_guest_hears_directory_stations_only_and_leaves_nothing_on_the_host() 
         assert!(authorize(&listener, id, false).await.is_err(), "{id}");
     }
 
-    // Whatever the directory answers, only public addresses are reached.
-    let policy = crate::net_policy::NetPolicy::default();
+    // Whatever the directory answers, only public addresses are reached, not even a host the
+    // owner trusts for its own music.
+    struct Nas;
+    #[async_trait::async_trait]
+    impl crate::net_policy::Resolve for Nas {
+        async fn resolve(&self, _: &str, port: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
+            Ok(vec![([192, 168, 1, 9], port).into()])
+        }
+    }
+    let policy = crate::net_policy::NetPolicy::new(Arc::new(Nas), vec!["nas.test".into()]);
+    let trusted = url::Url::parse("http://nas.test:8000/live").unwrap();
+    assert!(policy.vet(&trusted).await.is_ok());
     for (url, reached) in [
+        (trusted.as_str(), false),
         ("http://192.168.1.9:8000/live", false),
         ("http://127.0.0.1:18080/", false),
         ("http://[fd00::1]:8000/", false),
@@ -1703,7 +1718,7 @@ async fn a_guest_hears_directory_stations_only_and_leaves_nothing_on_the_host() 
         let plan = directory_station_plan(&policy, directory_entry(url), "ffmpeg".into());
         assert!(is_station(&plan) && plan.duration.is_none());
         // iPhone Safari gets plain AAC, as from the host's own stations.
-        assert_eq!(format_for_plan(Format::Safari, &plan), Format::Aac);
+        assert!(format_for_plan(Format::Safari, &plan) == Format::Aac);
         let Origin::Http(Remote::Web { url, policy, .. }) = plan.origin else {
             panic!("a station is streamed");
         };
@@ -1715,6 +1730,80 @@ async fn a_guest_hears_directory_stations_only_and_leaves_nothing_on_the_host() 
     assert_eq!(store.library_counts().unwrap(), counts);
     assert!(store.get_track(STATION).unwrap().is_none());
     daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_station_link_is_planned_from_the_directory_and_ends_with_search() {
+    const STATION: &str = "radio:rb:960e57c5-0601-11e8-ae97-52543be04c81";
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let asked = || service.stream.directory.lock().unwrap().1;
+    let plan = |id: &str, listener: &str| {
+        let (id, listener) = (id.to_owned(), listener.to_owned());
+        async move {
+            let track = Some(directory_station_track(&id));
+            let planned = plan_for(service, &id, false, track, true, true, &listener, false).await;
+            planned.map_err(|refusal| refusal.response().status().as_u16())
+        }
+    };
+    let entry = serde_json::json!({
+        "id": STATION.trim_start_matches("radio:"),
+        "name": "Fixture",
+        "streamUrl": "http://127.0.0.1:9/live",
+        "sourceUrl": "",
+    });
+    service.stream.directory.lock().unwrap().0.insert(
+        STATION.trim_start_matches("radio:").into(),
+        serde_json::from_value(entry).unwrap(),
+    );
+
+    // The address is the directory's, and a kept plan asks nobody.
+    for _ in 0..2 {
+        let (_, found) = plan(STATION, "planner").await.ok().unwrap();
+        assert!(is_station(&found));
+        let Origin::Http(Remote::Web { url, .. }) = found.origin else {
+            panic!("a station is streamed");
+        };
+        assert_eq!(url, "http://127.0.0.1:9/live");
+        assert_eq!(asked(), 1);
+    }
+
+    // A signed link works while the guest may search, and not a moment longer.
+    let signer = StreamSigner::new(vec![1; 32], guest.daemon.devices.clone());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let origin = guest.base.split("/v1/").next().unwrap();
+    let link = format!("{origin}{}", signer.sign(STATION, &guest.id, false, now));
+    let status = || async { reqwest::get(&link).await.unwrap().status().as_u16() };
+    assert_eq!(
+        status().await,
+        502,
+        "allowed, but the address is not public"
+    );
+    let mut permissions = may_save(true);
+    permissions.search_online = false;
+    guest
+        .daemon
+        .devices
+        .set_guest_permissions(&guest.id, permissions)
+        .unwrap();
+    assert_eq!(status().await, 403);
+
+    // An unknown station is asked for once, and one guest cannot ask for many.
+    let unknown = |n: usize| format!("radio:rb:00000000-0000-4000-8000-{n:012}");
+    let before = asked();
+    for _ in 0..3 {
+        assert!(plan(&unknown(0), "guesser").await.is_err());
+    }
+    assert_eq!(asked(), before + 1);
+    for n in 1..GUEST_STATION_LOOKUPS_PER_WINDOW + 5 {
+        assert!(plan(&unknown(n), "guesser").await.is_err());
+    }
+    assert_eq!(asked(), before + GUEST_STATION_LOOKUPS_PER_WINDOW);
+    assert_eq!(plan(&unknown(99), "guesser").await.err(), Some(503));
+    guest.daemon.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
