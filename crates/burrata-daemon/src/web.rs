@@ -2480,6 +2480,9 @@ async fn sign_stream(
         }
     };
     let guest = device.as_ref().is_some_and(|d| d.is_guest());
+    let owner = device
+        .as_ref()
+        .is_some_and(crate::stream::owner_diagnostics);
     let crate::stream::StreamGrant {
         track: entitled_track,
         public_only,
@@ -2511,6 +2514,11 @@ async fn sign_stream(
             public_only,
             guest,
             &format!("device:{device_id}"),
+            if owner {
+                crate::stream::Purpose::OwnerListens
+            } else {
+                crate::stream::Purpose::Other
+            },
         )
         .await
         {
@@ -2530,6 +2538,9 @@ async fn sign_stream(
                 }
                 if let Some(id) = info.analysis_source_id {
                     answer["info"]["analysisSourceId"] = json!(id);
+                }
+                if let Some(chosen) = info.unverified.filter(|_| owner) {
+                    answer["info"]["unverified"] = chosen;
                 }
             }
             // Report the refusal with the signature so the client does not repeat the

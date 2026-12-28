@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import isrcNormalization from "../../docs/fixtures/isrc-normalization.json";
 import type { ArtistProfile, ArtistRef, ArtistSearchPage } from "./artist-types";
 import type { Track } from "./types";
-import { artistCorroboratedByAlbum, artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./track-information";
+import { artistCorroboratedByAlbum, artistFromSong, artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./track-information";
 import type { RecordingCatalogInfo, RecordingInformationResult } from "./recording-information";
 
 const faithMb = { provider: "musicbrainz" as const, id: "ebcd0bad-75ef-4203-b7b3-7af38a9ef198" };
@@ -43,7 +43,7 @@ describe("track artist information loader", () => {
       isrc: expected,
       sourceUrl: "",
       provenance: { recognitionIdentifiers: { isrc: input } },
-    }), "Faith Evans");
+    }), "Faith Evans", expect.any(Array));
   });
   it("quotes and bounds artist recording search fields without allowing query injection", () => {
     expect(artistRecordingSearchQuery({...track(),title:'Song "title" \\ remix'},'Beck" OR artist:*')).toBe('recording:"Song \\"title\\" \\\\ remix" AND artist:"Beck\\" OR artist:*"');
@@ -58,7 +58,7 @@ describe("track artist information loader", () => {
     const lookupRecordingArtist = vi.fn(async (item: Track, name: string) => artistFromRecordingInformation(item,name,information));
     const loader = createTrackArtistInformationLoader({searchArtists:async()=>page([result(beck,"Beck"),result(homonym,"BECK")]),getArtistProfile:async artist=>profile(artist),lookupRecordingArtist});
     expect((await loader.load(radio))?.primaryArtist.artist).toEqual(beck);
-    expect(lookupRecordingArtist).toHaveBeenCalledWith(expect.objectContaining({id:radio.id,title:"Morning",artist:"Beck",sourceUrl:""}),"Beck");
+    expect(lookupRecordingArtist).toHaveBeenCalledWith(expect.objectContaining({id:radio.id,title:"Morning",artist:"Beck",sourceUrl:""}),"Beck",[beck,homonym]);
     expect(information.recording).toBeNull();
     expect(information.resolution).toBe("unresolved");
     expect((await loader.load({...radio,title:"Different song"}))).toBeNull();
@@ -73,7 +73,7 @@ describe("track artist information loader", () => {
     const loader = createTrackArtistInformationLoader({searchArtists:async()=>page([]),getArtistProfile:async artist=>profile(artist),lookupRecordingArtist});
     const station = {...track({artistCredits:[{name:"Station",artist:faithDiscogs}],radioMetadata:{title:"Song",artist:"Faith Evans",identifiers:{isrc:"us-bb4-05-81215"}}}),provider:"radio",isrc:"GBBAD0000000"};
     expect((await loader.load(station))?.primaryArtist.artist).toEqual(faithMb);
-    expect(lookupRecordingArtist).toHaveBeenCalledWith(expect.objectContaining({isrc:"USBB40581215",sourceUrl:"",provenance:{recognitionIdentifiers:{isrc:"us-bb4-05-81215"}}}),"Faith Evans");
+    expect(lookupRecordingArtist).toHaveBeenCalledWith(expect.objectContaining({isrc:"USBB40581215",sourceUrl:"",provenance:{recognitionIdentifiers:{isrc:"us-bb4-05-81215"}}}),"Faith Evans",expect.any(Array));
     expect(await loader.load({...station,title:"Different song"})).toBeNull();
     expect(await loader.load({...station,provenance:{}})).toBeNull();
     expect(lookupRecordingArtist).toHaveBeenCalledTimes(1);
@@ -186,7 +186,7 @@ describe("track artist information loader", () => {
 
 
   describe("radio song artist resolution", () => {
-    const ruby = {provider: "musicbrainz" as const, id: "026a38c8-1111-4111-8111-111111111111"};
+    const ruby = {provider: "musicbrainz" as const, id: "33333333-1111-4111-8111-111111111111"};
     const homonym = {provider: "musicbrainz" as const, id: "026a38c9-2222-4222-8222-222222222222"};
     const radio: Track = {...track(), id: "radio_song:ruby", provider: "radio_song", title: "6 Feet Under", artist: "Ruby Waters", album: "Fine Wine", provenance: {sourceKind: "radioSong"}};
 
@@ -213,5 +213,39 @@ describe("track artist information loader", () => {
       const negative = createTrackArtistInformationLoader({searchArtists: async () => both, getArtistProfile: async artist => profile(artist), corroborateArtist});
       expect(await negative.load({...radio, id: "radio_song:other", album: "Not Hers"})).toBeNull();
     });
+  });
+});
+
+describe("the artist of a song many artists share a name with", () => {
+  const right = {provider: "musicbrainz" as const, id: "11111111-1111-4111-8111-111111111111"};
+  const other = {provider: "musicbrainz" as const, id: "22222222-1111-4111-8111-111111111111"};
+  const radio: Track = {...track(), id: "radio_song:paper lantern", provider: "radio_song", title: "paper lantern", artist: "annelise", isrc: "FRX012600001", album: null,
+    provenance: {sourceKind: "radioSong", radioMetadata: {artist: "annelise", title: "paper lantern", identifiers: {isrc: "FRX012600001"}}}};
+  const recording = (id: string, creditedAs: string, title = "Paper Lantern") => ({id: `musicbrainz:${id}`, sourceId: "musicbrainz", kind: "track", title,
+    data: {id, title, "artist-credit": [{name: creditedAs, artist: {id: right.id, name: "annelise"}}]}});
+  const mbid = "33333333-1111-4111-8111-111111111111";
+
+  it("falls back to title and artist when the catalog does not know the ISRC, and accepts another printed form of the name", async () => {
+    const requests: {isrc?: string; query: string}[] = [];
+    const search = async (request: {isrc?: string; query: string}) => {
+      requests.push(request);
+      return {results: request.isrc ? [] : [recording(mbid, "Annelise Voorbeeld")]};
+    };
+    expect(await artistFromSong(radio, "annelise", [other, right], search)).toEqual(right);
+    expect(requests.map(request => request.isrc)).toEqual(["FRX012600001", undefined]);
+    expect(requests[1]!.query).toBe('recording:"paper lantern" AND artist:"annelise"');
+  });
+
+  it("takes nobody without the link between song and artist", async () => {
+    // The credited artist is not one of those called "annelise", or the song is another one.
+    expect(await artistFromSong(radio, "annelise", [other], async () => ({results: [recording(mbid, "Annelise Voorbeeld")]}))).toBeNull();
+    expect(await artistFromSong(radio, "annelise", [right], async () => ({results: [recording(mbid, "Annelise Voorbeeld", "Other song")]}))).toBeNull();
+    expect(await artistFromSong(radio, "annelise", [right], async () => ({results: []}))).toBeNull();
+  });
+
+  it("reports a busy catalog instead of an unknown artist", async () => {
+    const loader = createTrackArtistInformationLoader({searchArtists: async () => page([result(right, "annelise"), result(other, "Annelise")]),
+      getArtistProfile: async artist => profile(artist), lookupRecordingArtist: async () => { throw new Error("busy"); }});
+    await expect(loader.load(radio)).rejects.toThrow("busy");
   });
 });

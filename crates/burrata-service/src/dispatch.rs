@@ -49,6 +49,20 @@ impl Principal {
     }
 }
 
+tokio::task_local! {
+    static CALLER: Principal;
+}
+
+/// Whether this call may spend the owner's money on an outside service: not a guest's, and not
+/// one with a read-only credential, even though the command itself only reads.
+pub fn may_spend() -> bool {
+    !burrata_store::storage::is_guest_call()
+        && CALLER
+            .try_with(|principal| *principal == Principal::Full)
+            // Not a remote call at all: the app itself.
+            .unwrap_or(true)
+}
+
 /// What a handler is told about the call besides its arguments.
 #[derive(Debug, Clone)]
 pub struct CallCtx {
@@ -370,7 +384,8 @@ impl Registry {
         // `timeout_ms` is metadata for clients (MCP bridge): the handler is
         // never cancelled, so a call whose client gave up still completes and
         // cannot leave a half-applied download, import or database write.
-        let result = handler.call(spec, request.arguments, &ctx).await?;
+        let call = handler.call(spec, request.arguments, &ctx);
+        let result = CALLER.scope(request.principal, call).await?;
         if let Some(claim) = &mut claim {
             claim.result = Some(result.clone());
         }

@@ -5,6 +5,7 @@ import { pickAndroidBackupFile } from "./android-backup";
 import { saveTextFile } from "./save-text-file";
 import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
 import type { NativeCommand } from "./native-playback";
+import type { UnverifiedUpload } from "./web-playback";
 import type { PlaybackBackend } from "./playback-backend";
 import type { Collection, Track } from "./types";
 import type { Transport, TransportCapabilities, TransportEvent, TransportHandler } from "./transport";
@@ -251,7 +252,7 @@ export class HttpTransport implements Transport {
     trackId: string,
     options: { probe?: boolean; format?: string } = {},
     signal?: AbortSignal,
-  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
+  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
@@ -267,7 +268,7 @@ export class HttpTransport implements Transport {
       }
       throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
     }
-    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 

@@ -3545,6 +3545,7 @@ const CACHING_TOOLS: &[&str] = &[
     "catalog_search_identity_links",
     "catalog_search_release_links",
     "discover_music",
+    "get_artist_ai_text",
     "get_artist_profile",
     "get_artist_top_tracks",
     "get_artist_tracks",

@@ -864,10 +864,10 @@ struct Plan {
 }
 
 impl Plan {
-    /// Found through the song's album only: to listen to, not to keep.
-    fn is_unverified(&self) -> bool {
-        let unverified = burrata_providers::album_fallback::is_unverified;
-        self.candidate.as_deref().is_some_and(unverified)
+    /// Found through the song's album only.
+    fn from_album(&self) -> bool {
+        let from_album = burrata_providers::album_fallback::is_album_match;
+        self.candidate.as_deref().is_some_and(from_album)
     }
 
     /// The plan for the source's AAC version, where it has one and the song is whole.
@@ -897,6 +897,13 @@ impl Plan {
         }
     }
 
+    /// Fit to be heard, but nobody proved it to be the song: the AI's choice, for example.
+    fn playback_only(&self) -> bool {
+        self.candidate
+            .as_deref()
+            .is_some_and(burrata_providers::radio_song::is_playback_only)
+    }
+
     fn analysis_id(&self, guest: bool, transcoded: bool, mime: &str) -> Option<String> {
         if guest || self.range.is_some() {
             return None;
@@ -916,6 +923,8 @@ impl Plan {
         ))
     }
 }
+
+pub(crate) use burrata_providers::playback_purpose::Purpose;
 
 /// Why there is no plan, as the answer to send. Shared by all who waited for the same lookup.
 #[derive(Clone)]
@@ -970,6 +979,15 @@ fn stations_busy() -> PlanError {
         StatusCode::SERVICE_UNAVAILABLE,
         "STATIONS_BUSY",
         "Too many radio stations are playing for guests. Try again in a moment.",
+    )
+}
+
+/// There is something to listen to, but nothing that is known to be the song.
+fn not_verified() -> PlanError {
+    PlanError::new(
+        StatusCode::NOT_FOUND,
+        "SOURCE_UNAVAILABLE",
+        "No verified source of this track was found, so it cannot be downloaded",
     )
 }
 
@@ -1094,6 +1112,7 @@ async fn source_stamp(service: &Arc<DaemonService>, id: &str, public_only: bool)
             track
                 .as_ref()
                 .and_then(|t| burrata_providers::album_fallback::playing_from(store, t)),
+            store.ai_match_record(&id).ok()?["rejected"],
             sessions,
             track.map(|t| serde_json::json!([
                 t.provider,
@@ -1432,7 +1451,7 @@ async fn kept_plan(
     if !same {
         return None;
     }
-    if hit.plan.is_unverified() && !public_only {
+    if hit.plan.from_album() && !public_only {
         // A refusal counts at once. A better source found meanwhile counts from the next play on
         // ([`forget_outdated`]): the rest of this one comes from where it began.
         let (store, track) = (service.ctx.store.clone(), hit.track.clone());
@@ -1457,7 +1476,7 @@ async fn forget_outdated(service: &Arc<DaemonService>, key: &str, id: &str, publ
     let Some(kept) = service.stream.cached_plan(key) else {
         return;
     };
-    if kept.plan.is_unverified()
+    if kept.plan.from_album()
         && kept.stamp.is_some()
         && kept.stamp != source_stamp(service, id, public_only).await
     {
@@ -1474,7 +1493,7 @@ async fn plan_for(
     guest: bool,
     listener: &str,
     patient: bool,
-    download: bool,
+    purpose: Purpose,
 ) -> Result<(Track, Plan), PlanError> {
     if public_only && entitled_track.is_none() {
         return Err(unavailable());
@@ -1488,7 +1507,9 @@ async fn plan_for(
     );
     let entitled = entitled_track.as_ref();
     if let Some(hit) = kept_plan(service, &key, id, entitled, public_only).await {
-        if !download || !hit.1.is_unverified() {
+        // What only plays is looked up again for a download. A verified source found then takes
+        // its place, for listening too.
+        if purpose != Purpose::Download || !hit.1.playback_only() {
             return Ok(hit);
         }
     }
@@ -1534,7 +1555,8 @@ async fn plan_for(
     let shared = budget.is_some().then(|| {
         // Everything the result depends on, and who may be told what about a failure.
         let entitled = serde_json::to_string(&entitled_track).unwrap_or_default();
-        let parts = serde_json::json!([key, owner, guest, entitled, before, download]);
+        let parts =
+            serde_json::json!([key, owner, guest, entitled, before, format!("{purpose:?}")]);
         format!("{:x}", Sha256::digest(parts.to_string()))
     });
     let lookup = {
@@ -1548,7 +1570,7 @@ async fn plan_for(
                 public_only,
                 guest,
                 budget,
-                download,
+                purpose,
             ))
             .await?;
             let stamp = if planned.1.address().is_some() {
@@ -1608,8 +1630,7 @@ struct Lookup {
     listener: String,
     /// The request can stay open for as long as a lookup may take.
     patient: bool,
-    /// A copy to keep: only of a source the ordinary rules accept.
-    download: bool,
+    purpose: Purpose,
     /// A copy for Apple's apps: the song's own AAC version instead of its Opus one.
     aac: bool,
 }
@@ -1625,7 +1646,7 @@ impl Lookup {
             self.guest,
             &self.listener,
             self.patient,
-            self.download,
+            self.purpose,
         ))
         .await?;
         Ok((track, if self.aac { plan.as_aac() } else { plan }))
@@ -1700,9 +1721,11 @@ pub struct StreamProbe {
     pub transcoded: bool,
     pub duration: Option<f64>,
     pub mime_type: &'static str,
+    /// The upload that plays without being verified as the song, and who found it.
+    pub unverified: Option<serde_json::Value>,
 }
 
-pub async fn probe(
+pub(crate) async fn probe(
     service: &Arc<DaemonService>,
     id: &str,
     format: Option<&str>,
@@ -1711,6 +1734,7 @@ pub async fn probe(
     public_only: bool,
     guest: bool,
     listener: &str,
+    purpose: Purpose,
 ) -> Result<StreamProbe, Response<Body>> {
     let Some(format) = parse_format(format) else {
         return Err(error(
@@ -1730,7 +1754,7 @@ pub async fn probe(
         guest,
         listener,
         false,
-        false,
+        purpose,
     ))
     .await
     .map_err(PlanError::response)?;
@@ -1751,7 +1775,30 @@ pub async fn probe(
         transcoded,
         duration: plan.duration,
         mime_type,
+        unverified: plan.candidate.as_deref().and_then(unverified_facts),
     })
+}
+
+/// What a page needs to name an upload nobody verified, and to refuse it: the AI's choice or the
+/// album's. No address of the audio.
+fn unverified_facts(candidate: &burrata_core::models::Candidate) -> Option<serde_json::Value> {
+    use burrata_providers::{album_fallback, playback_sources::ai_match, radio_song};
+    let short = |text: &str| text.chars().take(300).collect::<String>();
+    let mut origin = serde_json::json!({ radio_song::PLAYBACK_ONLY_KEY: true });
+    if ai_match::is_ai_match(candidate) {
+        origin["aiMatched"] = serde_json::json!(true);
+    } else {
+        let source = album_fallback::album_source(candidate)?;
+        origin[album_fallback::METADATA] = source.clone();
+    }
+    Some(serde_json::json!({
+        "id": short(&candidate.id),
+        "provider": short(&candidate.provider),
+        "title": short(&candidate.title),
+        "uploader": candidate.uploader.as_deref().map(short),
+        "url": short(&candidate.url),
+        "sourceMetadata": origin,
+    }))
 }
 
 /// A cold public plan has no reference to the owner's resolver inputs.
@@ -1797,7 +1844,7 @@ async fn plan_uncached(
     public_only: bool,
     guest: bool,
     budget: Option<Duration>,
-    download: bool,
+    purpose: Purpose,
 ) -> Result<(Track, Plan), PlanError> {
     let ctx = &service.ctx;
     let store = ctx.store.clone();
@@ -1919,33 +1966,40 @@ async fn plan_uncached(
         );
     }
     let attempts = Arc::new(Mutex::new(Vec::new()));
-    let resolving = burrata_providers::playback_sources::resolve_for_stream(
-        resolver_store,
-        acquisition,
-        &track,
-        cancel,
-        (!public_only && DIRECT_YOUTUBE_STREAMS.load(std::sync::atomic::Ordering::Relaxed))
-            .then(|| format!("daemon-stream:{id}")),
-        attempts.clone(),
-        public_only,
-        // It ends by itself shortly before it is stopped, and then says why.
-        budget.map(|budget| budget.saturating_sub(Duration::from_secs(3))),
-    );
-    let resolving = async {
-        if download {
-            resolving.await
-        } else {
-            burrata_providers::album_fallback::for_playback(resolving).await
-        }
+    let purpose = match purpose {
+        Purpose::OwnerListens if guest || public_only => Purpose::Other,
+        purpose => purpose,
     };
-    let resolved = tokio::time::timeout(budget.unwrap_or(RESOLVE_TIMEOUT), resolving)
-        .await
-        .map_err(|_| FailureCategory::Timeout)
-        .and_then(|result| result.map_err(|reason| playback_failure::classify(&reason).category))
-        .map_err(|reason| {
-            let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
-            resolution_error(owner, reason, &attempts)
-        })?;
+    let resolved = tokio::time::timeout(
+        budget.unwrap_or(RESOLVE_TIMEOUT),
+        burrata_providers::playback_sources::resolve_for_stream(
+            resolver_store,
+            acquisition,
+            &track,
+            cancel,
+            (!public_only && DIRECT_YOUTUBE_STREAMS.load(std::sync::atomic::Ordering::Relaxed))
+                .then(|| format!("daemon-stream:{id}")),
+            attempts.clone(),
+            public_only,
+            purpose,
+            // It ends by itself shortly before it is stopped, and then says why.
+            budget.map(|budget| budget.saturating_sub(Duration::from_secs(3))),
+        ),
+    )
+    .await
+    .map_err(|_| FailureCategory::Timeout)
+    .and_then(|result| result.map_err(|reason| playback_failure::classify(&reason).category))
+    .map_err(|reason| {
+        let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
+        resolution_error(owner, reason, &attempts)
+    })?;
+    let playback_only = resolved
+        .candidate
+        .as_ref()
+        .is_some_and(burrata_providers::radio_song::is_playback_only);
+    if purpose == Purpose::Download && playback_only {
+        return Err(not_verified());
+    }
     if public_only
         && (!resolved.source.is_http()
             || resolved.origin
@@ -2447,7 +2501,11 @@ async fn serve_authorized(
         guest: caller.device.as_ref().is_some_and(Device::is_guest),
         listener: caller.key.clone(),
         patient: download && (query.preparing() || query.zip),
-        download,
+        purpose: match download {
+            true => Purpose::Download,
+            false if caller.owner_diagnostics => Purpose::OwnerListens,
+            false => Purpose::Other,
+        },
         aac: download && format.ranged(),
     };
     let (mut track, mut plan) = match lookup.plan(&service).await {
@@ -2560,6 +2618,10 @@ async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Bo
     } = request;
     if zip && is_station(&plan) {
         return conversion_failure(converted::Failure::Live);
+    }
+    // Checked where the file is made as well, whatever way the plan came.
+    if download && plan.playback_only() {
+        return not_verified().response();
     }
     // A guest's copy is not named or tagged with an address the host imported.
     let mut track = track;
@@ -3314,7 +3376,7 @@ pub(crate) async fn capture_slice(
         guest.is_some(),
         "detection",
         false,
-        false,
+        Purpose::Other,
     ))
     .await
     .map_err(|_| "No playable source is available for this recording".to_string())?;
@@ -3720,7 +3782,7 @@ pub(crate) fn lan_guest_authorizer(devices: Arc<crate::tokens::TokenStore>) -> A
     })
 }
 
-fn owner_diagnostics(device: &Device) -> bool {
+pub(crate) fn owner_diagnostics(device: &Device) -> bool {
     crate::web::role_of(device) == crate::web::Role::Owner
         && device.tier >= crate::tokens::Tier::Control
 }
@@ -3758,6 +3820,7 @@ mod tests {
                 bool,
                 bool,
                 Option<Duration>,
+                Purpose,
             ) -> F,
         ) -> usize {
             std::mem::size_of::<F>()

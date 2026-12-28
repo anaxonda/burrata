@@ -3921,6 +3921,7 @@ fn preserve_current_machine_state(
             staged.set_json_preference(key, &raw)?;
         }
     }
+    current.carry_ai_limits_into(staged)?;
     for key in ["releaseSetupComplete.v1", "radioRecognitionEnabled.v1"] {
         if let Some(raw) = current.get_json_preference(key)? {
             if let Some(value) = raw.as_bool() {
@@ -4955,6 +4956,8 @@ mod tests {
             artist: "Synthetic artist".into(),
             ..Default::default()
         };
+        assert!(current.spend_ai_request("song-matching", 1).unwrap());
+        current.remember_guest_songs(["spotify:guest"]).unwrap();
         current
             .save_library_tracks(std::slice::from_ref(&current_track))
             .unwrap();
@@ -5045,7 +5048,11 @@ mod tests {
         .unwrap();
         let staged =
             crate::storage_open::open_store(&stage_dir.path().join("burrata.sqlite")).unwrap();
+        // A backup holds neither; this device's own go on.
+        assert!(!staged.is_guest_song("spotify:guest").unwrap());
         preserve_current_machine_state(&current, &staged, &BackupHooks::default()).unwrap();
+        assert!(!staged.spend_ai_request("song-matching", 1).unwrap());
+        assert!(staged.is_guest_song("spotify:guest").unwrap());
 
         assert!(staged
             .get_library_track("local:archive-track")

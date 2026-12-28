@@ -519,6 +519,22 @@ describe("WebPlaybackBackend", () => {
     expect(JSON.stringify(backend.snapshot().quality)).not.toContain("fake-secret");
   });
 
+  it.each([{ aiMatched: true }, { albumSongSource: { kind: "playlist", id: "PLabcdefghijkl", title: "Whole album" } }])("marks an unverified upload, and asks for the source again after it was refused", async origin => {
+    const unverified = { id: "youtube:bbbbbbbbbbb", provider: "youtube", title: "Another upload", uploader: null, url: "https://www.youtube.com/watch?v=bbbbbbbbbbb", sourceMetadata: { ...origin, playbackOnly: true } };
+    let chosen: typeof unverified | undefined = unverified;
+    const signStream = vi.fn(async () => ({ url: "/stream", downloadUrl: "/download", expiresInSeconds: 3600,
+      info: { transcoded: false, duration: 90, mimeType: "audio/mpeg", ...(chosen ? { unverified: chosen } : {}) } }));
+    const backend = new WebPlaybackBackend({ signStream, createAudio: () => new FakeAudio() as unknown as HTMLAudioElement });
+    const play = () => backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    await play();
+    expect(backend.snapshot().candidate).toMatchObject({ id: unverified.id, sourceMetadata: unverified.sourceMetadata });
+    chosen = undefined;
+    backend.forgetSource("a");
+    await play();
+    expect(signStream).toHaveBeenCalledTimes(2);
+    expect(backend.snapshot().candidate).toBeNull();
+  });
+
   it("asks for AAC when the browser cannot play Opus in WebM", async () => {
     const { backend, audios } = setup({ preferAac: true });
     await backend.command({ action: "play", tracks: [track("a")], index: 0 });

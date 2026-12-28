@@ -71,32 +71,58 @@ export type BiographyArtistLink = { text: string; name: string; artist: ArtistRe
  * Link the first whole-word mention of each artist. Longer names go first, so a
  * surname never splits another artist's full name.
  */
-function wikipediaSegments(text: string, links: readonly BiographyArtistLink[]): BiographySegment[] {
-  const found: { start: number; end: number; link: BiographyArtistLink }[] = [];
+function linkedSegments(text: string, links: readonly { text: string; key: string; segment: Omit<BiographySegment, "text"> }[], keepWhole = false): BiographySegment[] {
+  const found: { start: number; end: number; link: Pick<(typeof links)[number], "text" | "segment"> }[] = [];
   const linked = new Set<string>();
   const wordCharacter = /[\p{L}\p{M}\p{N}]/u;
   for (const link of [...links].sort((a, b) => b.text.length - a.text.length)) {
-    const key = `${link.artist.provider}:${link.artist.id}`;
-    if (!link.text || linked.has(key)) continue;
+    if (!link.text || linked.has(link.key)) continue;
     for (let start = text.indexOf(link.text); start >= 0; start = text.indexOf(link.text, start + 1)) {
       const end = start + link.text.length;
       if (wordCharacter.test(Array.from(text.slice(Math.max(0, start - 2), start)).pop() ?? "")
         || wordCharacter.test(Array.from(text.slice(end, end + 2))[0] ?? "")
         || found.some(other => start < other.end && end > other.start)) continue;
-      found.push({ start, end, link });
-      linked.add(key);
-      break;
+      // `keepWhole`: later mentions stay plain, but no shorter name may link a part of them.
+      found.push({ start, end, link: linked.has(link.key) ? { text: link.text, segment: {} } : link });
+      linked.add(link.key);
+      if (!keepWhole) break;
     }
   }
   const result: BiographySegment[] = [];
   let position = 0;
   for (const { start, end, link } of found.sort((a, b) => a.start - b.start)) {
     push(result, text.slice(position, start));
-    result.push({ text: link.text, url: artistCatalogUrl(link.artist), artist: link.artist, name: link.name });
+    result.push({ text: link.text, ...link.segment });
     position = end;
   }
   push(result, text.slice(position));
   return result;
+}
+
+function wikipediaSegments(text: string, links: readonly BiographyArtistLink[]): BiographySegment[] {
+  return linkedSegments(text, links.map(link => ({ text: link.text, key: `${link.artist.provider}:${link.artist.id}`,
+    segment: { url: artistCatalogUrl(link.artist), artist: link.artist, name: link.name } })));
+}
+
+const MAX_AI_LINKS = 8;
+
+/**
+ * A text the AI wrote, with the artists it says it mentions as lookups by name. The names may be
+ * wrong, so none is looked up before a click and none has a web address of its own.
+ */
+export function aiTextSegments(text: string, names: readonly string[], self: readonly (string | null | undefined)[]): BiographySegment[] {
+  const key = (name: string) => name.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+  const own = new Set(self.map(name => key(name ?? "")));
+  const wanted = names.map(name => name.trim()).filter(name => name && !own.has(key(name)));
+  // The artist's own names take their place in the text, so that no shorter name links a part of them.
+  const reserved = self.flatMap(name => name?.trim() ? [name.trim()] : []);
+  const links = [...wanted.map(name => ({ text: name, key: key(name), segment: { artistName: name } })),
+    ...reserved.map(name => ({ text: name, key: `own:${key(name)}`, segment: {} }))];
+  let left = MAX_AI_LINKS;
+  return linkedSegments(text, links, true).reduce<BiographySegment[]>((all, segment) => {
+    push(all, segment.text, undefined, segment.artistName && left-- > 0 ? { artistName: segment.artistName } : undefined);
+    return all;
+  }, []);
 }
 
 /** The credit YouTube Music ends its Wikipedia copies with. It often shortens both addresses ("Jo_Staf..."), which leads nowhere. */

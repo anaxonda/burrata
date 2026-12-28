@@ -69,15 +69,18 @@ async fn only_playback_uses_an_album_match_and_nothing_records_it_as_verified() 
         .seed_empty_playback_search_for_test(&track, &settings)
         .await;
     assert!(resolve(deadline).await.is_err());
+    let download = Purpose::Download.scope(resolve(deadline));
+    assert!(download.await.is_err());
     assert_eq!(fixture.extractions.load(Ordering::SeqCst), 0);
     assert!(!deadline.remaining().is_zero());
 
-    let played = album_fallback::for_playback(resolve(deadline))
+    let played = Purpose::OwnerListens
+        .scope(resolve(deadline))
         .await
         .unwrap();
     let candidate = played.candidate.unwrap();
     assert_eq!(candidate.id, format!("youtube:{VIDEO}"));
-    assert!(album_fallback::is_unverified(&candidate));
+    assert!(album_fallback::is_album_match(&candidate));
     assert_eq!(fixture.extractions.load(Ordering::SeqCst), 1);
     assert!(crate::verified_source::replay_candidate(&store, &track).is_none());
     assert!(user_chosen_candidate(&store, &track).is_none());

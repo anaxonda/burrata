@@ -383,6 +383,11 @@ export interface ArtistLinkingSettings {
   distinctiveMinLetters?: number | null;
   autoUnlinkOnContradiction?: boolean | null;
 }
+/** When AI may be asked; whatever is chosen, it is asked when the rules have refused everything. */
+export type AiMatchingAsk = "asNeeded" | "afterSeconds" | "onlyWhenNothingMatches";
+/** "Ask AI when a song isn't found". `askAfterSeconds` counts with `afterSeconds` only. */
+export interface AiMatching { enabled: boolean; ask: AiMatchingAsk; askAfterSeconds: number; playAfterSeconds: number }
+
 export interface Settings {
   musicDirectory: string;
   autoPreview: boolean;
@@ -397,6 +402,8 @@ export interface Settings {
   matchingLevel?: "exact" | "balanced" | "flexible";
   flexibleMatching?: FlexibleMatching;
   flexibleMatchingNoticePending?: boolean;
+  /** Kept per device: neither synced nor backed up. */
+  aiMatching?: AiMatching;
   crossfadeEnabled?: boolean;
   softNextEnabled?: boolean;
   softTrackSelectionEnabled?: boolean;

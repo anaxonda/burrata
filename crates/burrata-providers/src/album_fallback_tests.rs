@@ -236,6 +236,8 @@ fn a_decision_is_no_cache_and_travels_in_a_backup() {
     decide(&store, &track, "abcdefg", "refuse").unwrap();
     // At once, whoever still holds the candidate.
     assert!(!still_used(&store, &track, &playing));
+    // Nor may the rules or the AI take that video for this song.
+    assert_eq!(refused_videos(&store, &track), ["youtube:abcdefg0000"]);
     store.prune_provider_cache(0).unwrap();
     assert!(known_album(&store, &track).is_none());
     assert_eq!(decided(&store, &track).refused, ["abcdefg"]);
@@ -274,7 +276,7 @@ fn a_refreshed_address_keeps_the_mark() {
         let source = marked(&store, &track, &known).unwrap();
         let mut again = fresh.clone();
         mark(Some(&mut again), &source);
-        assert!(is_unverified(&again) && crate::radio_song::is_playback_only(&again));
+        assert!(is_album_match(&again) && crate::radio_song::is_playback_only(&again));
         assert_eq!(
             again.source_metadata.as_ref().unwrap()["channel"],
             "Somebody"

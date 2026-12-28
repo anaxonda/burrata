@@ -38,7 +38,7 @@
   ].filter(Boolean).join(" · ");
 </script>
 
-<Dialog title="Choose a source" subtitle={found?.title ? `For songs of ${found.title} that Burrata found no source for` : "For songs that Burrata found no source for"} {onClose} outside>
+<Dialog title="Choose a source" subtitle={found?.title ? `Album: ${found.title}` : ""} class="album-source-dialog" {onClose} outside>
   {#if !found && !error}<p class="state" role="status">Looking on YouTube…</p>
   {:else if found && !found.sources.length}<p class="state" role="status">No playlist or video of this album was found.</p>
   {:else if found}<ul class="sources">

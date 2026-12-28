@@ -18,6 +18,9 @@ use tokio::sync::watch;
 use crate::playback_failure::SOULSEEK_DOWNLOAD_REQUIRED;
 
 use crate::musicbrainz_video_link;
+use crate::playback_purpose::Purpose;
+#[path = "ai_match.rs"]
+pub mod ai_match;
 #[path = "playback_match.rs"]
 mod policy_matching;
 pub use crate::spotify_role_diagnostics;
@@ -588,6 +591,10 @@ pub struct SourceTrace {
     /// and runtime agree, no conflict), in search order. Offered through
     /// "Play anyway" only when the candidate was never extracted.
     search_near_misses: std::sync::Arc<std::sync::Mutex<Vec<ResolvedRejection>>>,
+    /// Uploads this lookup's searches returned, in search order, for the AI fallback.
+    found_uploads: std::sync::Arc<std::sync::Mutex<Vec<Candidate>>>,
+    /// Told when the first search results hold nothing the rules could accept.
+    nothing_fits: Arc<ai_match::NothingFits>,
     /// Public Deezer recording used to locate a release.
     isrc_crosswalk: Option<Arc<crate::isrc_crosswalk::CrosswalkRecording>>,
     /// The lookup used release metadata and supplied no authoritative request ISRC.
@@ -746,12 +753,36 @@ impl SourceTrace {
             verified_search_titles: Vec::new(),
             resolved_rejections: Default::default(),
             search_near_misses: Default::default(),
+            found_uploads: Default::default(),
+            nothing_fits: Default::default(),
             isrc_crosswalk: None,
             release_recovery_nomination: false,
             release_recovery_recording_id: None,
             #[cfg(any(test, feature = "test-support"))]
             test_sink: None,
         }
+    }
+
+    fn remember_found_uploads(&self, found: &[Candidate]) {
+        const MAX_FOUND_UPLOADS: usize = 60;
+        let Ok(mut known) = self.found_uploads.lock() else {
+            return;
+        };
+        for candidate in found {
+            if known.len() < MAX_FOUND_UPLOADS
+                && matches!(candidate.provider.as_str(), "youtube" | "soundcloud")
+                && !known.iter().any(|row| row.id == candidate.id)
+            {
+                known.push(candidate.clone());
+            }
+        }
+    }
+
+    fn found_uploads(&self) -> Vec<Candidate> {
+        self.found_uploads
+            .lock()
+            .map(|rows| rows.clone())
+            .unwrap_or_default()
     }
 
     pub fn remember_resolved_rejection(
@@ -1670,6 +1701,7 @@ where
 /// Resolve audio without exposing any short-lived stream URL through the returned candidate.
 /// Same budget and selection policy as ordinary resolution. The caller keeps
 /// the bounded, classified attempts even if an outer timeout drops the future.
+/// `purpose`: who listens decides what may be tried when nothing verified is found.
 /// `patience`: a longer budget, for a lookup that outlives its request.
 pub async fn resolve_for_stream(
     store: &Store,
@@ -1679,6 +1711,7 @@ pub async fn resolve_for_stream(
     trace_label: Option<String>,
     attempts: Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
     bypass_local: bool,
+    purpose: Purpose,
     patience: Option<Duration>,
 ) -> Result<ResolvedSource, String> {
     let configured = store_settings_blocking(store)?.playback_startup_timeout();
@@ -1707,6 +1740,7 @@ pub async fn resolve_for_stream(
             ),
         ),
     );
+    let resolving = purpose.scope(resolving);
     if patience.is_some() {
         PATIENT.scope((), resolving).await
     } else {
@@ -1977,7 +2011,7 @@ pub async fn resolve_for_preload_until(
     let deadline = PlaybackDeadline::at(preparation.deadline());
     within_shared_deadline(
         deadline,
-        Box::pin(crate::album_fallback::for_playback(
+        Box::pin(Purpose::OwnerListens.scope(
             resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
                 store,
                 acquisition,
@@ -2042,28 +2076,29 @@ pub async fn resolve_excluding_with_failure_collectors(
     native_startup: Option<NativeStartupResolution>,
 ) -> Result<ResolvedSource, String> {
     let user_chose = selected.is_some();
-    let resolved = crate::album_fallback::for_playback(Box::pin(
-        resolve_with_trace_context_excluding_until_attempt_limit_collecting(
-            store,
-            acquisition,
-            track,
-            selected,
-            cancel,
-            native_operation_id,
-            native_seek_operation_id,
-            webview_generation,
-            failed,
-            deadline,
-            2,
-            None,
-            false,
-            Some(provider_attempts),
-            Some(failed_sources),
-            Some(startup_evidence),
-            native_startup,
-        ),
-    ))
-    .await?;
+    let resolved = Purpose::OwnerListens
+        .scope(Box::pin(
+            resolve_with_trace_context_excluding_until_attempt_limit_collecting(
+                store,
+                acquisition,
+                track,
+                selected,
+                cancel,
+                native_operation_id,
+                native_seek_operation_id,
+                webview_generation,
+                failed,
+                deadline,
+                2,
+                None,
+                false,
+                Some(provider_attempts),
+                Some(failed_sources),
+                Some(startup_evidence),
+                native_startup,
+            ),
+        ))
+        .await?;
     if !user_chose {
         refuse_lower_quality(&resolved, burrata_core::audio_quality::current_target())?;
     }
@@ -3227,17 +3262,18 @@ fn album_source_first(store: &Store, track: &Track) -> Option<Candidate> {
     .flatten()
 }
 
-/// The ordinary search for a song that plays from its album, for the next play. A source it
+/// The ordinary search, with the AI if it is on, for a song that plays from its album. A source it
 /// verifies is saved like any other; everything else is dropped.
 fn search_again(
     store: Arc<Store>,
     acquisition: AcquisitionManager,
     track: Track,
 ) -> futures_util::future::BoxFuture<'static, ()> {
+    let purpose = Purpose::current();
     Box::pin(async move {
         let (_keep, cancel) = watch::channel(false);
         let trace = SourceTrace::new(Some("preparation:album-recheck".into()), None, None);
-        let found = Box::pin(resolve_inner(
+        let search = Box::pin(ai_match::resolve(
             &store,
             &acquisition,
             &track,
@@ -3248,8 +3284,11 @@ fn search_again(
             PlaybackDeadline::after(Duration::from_secs(45)),
             2,
             false,
-        ))
-        .await;
+        ));
+        let found = match purpose {
+            Some(purpose) => purpose.scope(search).await,
+            None => search.await,
+        };
         trace.event(
             "album_fallback_recheck",
             &track.provider,
@@ -3258,7 +3297,8 @@ fn search_again(
     })
 }
 
-/// The ordinary rules, and for a song they refuse a playlist or video of its whole album.
+/// The ordinary rules with the AI's help, and for a song they refuse a playlist or video of its
+/// whole album.
 async fn resolve_with_album(
     store: &Store,
     acquisition: &AcquisitionManager,
@@ -3272,8 +3312,7 @@ async fn resolve_with_album(
     bypass_local: bool,
 ) -> Result<ResolvedSource, String> {
     use crate::album_fallback;
-    let eligible =
-        album_fallback::is_for_playback() && saved_source_eligible(track, &selected, bypass_local);
+    let eligible = Purpose::listening() && saved_source_eligible(track, &selected, bypass_local);
     let from_album = |candidate: Candidate| {
         let cancel = cancel.clone();
         async move {
@@ -3297,8 +3336,13 @@ async fn resolve_with_album(
             result
         }
     };
+    let left_out = if eligible {
+        ai_match::without_rejected(store, track, failed)
+    } else {
+        Vec::new()
+    };
     let untried = |candidate: &Candidate| {
-        !failed
+        !left_out
             .iter()
             .any(|known| known.provider == candidate.provider && known.id == candidate.id)
     };
@@ -3333,7 +3377,7 @@ async fn resolve_with_album(
             }
         }
     }
-    let result = Box::pin(resolve_inner(
+    let result = Box::pin(ai_match::resolve(
         store,
         acquisition,
         track,
@@ -8975,6 +9019,7 @@ async fn resolve_serial(
                     .await
                 {
                     Ok(found) => {
+                        trace.remember_found_uploads(&found);
                         let _ = trace.await_spotify_track_role_context(track).await;
                         for candidate in &found {
                             include_candidate_aliases(
@@ -9517,6 +9562,7 @@ async fn resolve_serial(
                 &provider,
                 json!({"ok":true,"found":found.len()}),
             );
+            trace.remember_found_uploads(&found);
             failures.had_results |= !found.is_empty();
             if found.is_empty() {
                 alias_pass
@@ -9951,6 +9997,7 @@ async fn resolve_serial(
                 "rows": ordered_rows,
             }),
         );
+        trace.nothing_fits.results_checked(attempt_count > 0);
         failures.had_results |= !candidate_entries.is_empty();
         let mut tried_rows = Vec::new();
         let mut stop_reason: Option<CandidateLoopStop> = None;
@@ -14648,8 +14695,12 @@ async fn recover_inner(
         )
         .await;
     }
-    let album_source = crate::album_fallback::marked(store, track, candidate);
+    let ai_choice = ai_match::is_remembered(store, track, candidate);
+    let album_source = (!ai_match::is_ai_match(candidate))
+        .then(|| crate::album_fallback::marked(store, track, candidate))
+        .flatten();
     let pinned = !strict_recording_verification
+        || ai_choice
         || crate::album_fallback::is_source_of(store, track, candidate)
         || source_resolution_is_pinned(track, false, &settings, true);
     // Recovery has a new request-scoped trace. Re-read contributor roles for
@@ -14736,6 +14787,7 @@ async fn recover_inner(
     if let Some(source) = &album_source {
         crate::album_fallback::mark(Some(&mut candidate), source);
     }
+    if ai_choice {}
     let audio = if direct_validated {
         audio
     } else {

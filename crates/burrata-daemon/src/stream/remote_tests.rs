@@ -1743,7 +1743,15 @@ async fn a_station_link_is_planned_from_the_directory_and_ends_with_search() {
         async move {
             let track = Some(directory_station_track(&id));
             let planned = plan_for(
-                service, &id, false, track, true, true, &listener, false, false,
+                service,
+                &id,
+                false,
+                track,
+                true,
+                true,
+                &listener,
+                false,
+                Purpose::Other,
             )
             .await;
             planned.map_err(|refusal| refusal.response().status().as_u16())
@@ -1935,6 +1943,7 @@ async fn guest_public_plan_is_independent_of_host_assets_and_choices() {
                 signed.public_only,
                 true,
                 "device:test",
+                Purpose::Other,
             )
             .await;
             if drm {
@@ -3156,7 +3165,17 @@ async fn a_long_kept_plan_ends_with_a_changed_setting_or_match() {
 async fn probed(guest: &Guest, listener: &str, song: &str) -> Result<(), (u16, String)> {
     let service = &guest.daemon.service;
     let track = service.ctx.store.public_catalog_track(song).unwrap();
-    let probe = probe(service, song, None, false, track, true, true, listener);
+    let probe = probe(
+        service,
+        song,
+        None,
+        false,
+        track,
+        true,
+        true,
+        listener,
+        Purpose::Other,
+    );
     let Err(refusal) = Box::pin(probe).await else {
         return Ok(());
     };
@@ -3251,26 +3270,32 @@ async fn a_download_never_uses_the_album_match_playback_kept() {
     let guest = Guest::new().await;
     let service = &guest.daemon.service;
     let mut album = online("https://media.example/album", Container::WebmOpus);
-    let marked = serde_json::json!({"albumSongSource": {"kind": "playlist", "id": "list"}});
+    let marked = serde_json::json!({"albumSongSource": {"kind": "playlist", "id": "list"}, "playbackOnly": true});
     album.candidate = Some(Arc::new(burrata_core::models::Candidate {
         source_metadata: Some(marked),
         ..Default::default()
     }));
     let track = &guest.track;
-    let plan = |download: bool| async move {
+    let plan = |purpose: Purpose| async move {
         let track = Some(track.clone());
         let planned = plan_for(
-            service, SONG, false, track, true, true, "me", false, download,
+            service, SONG, false, track, true, true, "me", false, purpose,
         );
         let (_, plan) = planned.await.ok().unwrap();
         plan.address().unwrap().to_owned()
     };
     guest.knows(&album);
     guest.finds(&online("https://media.example/own", Container::WebmOpus));
-    assert_eq!(plan(false).await, "https://media.example/album");
-    assert_eq!(plan(true).await, "https://media.example/own");
+    assert_eq!(
+        plan(Purpose::OwnerListens).await,
+        "https://media.example/album"
+    );
+    assert_eq!(plan(Purpose::Download).await, "https://media.example/own");
     // What the download found is good for playback too.
-    assert_eq!(plan(false).await, "https://media.example/own");
+    assert_eq!(
+        plan(Purpose::OwnerListens).await,
+        "https://media.example/own"
+    );
 }
 
 /// "Not the right song" counts for a plan playback kept, and a better source found during a play
@@ -3317,4 +3342,105 @@ async fn a_kept_album_match_ends_with_a_refusal_and_changes_only_between_plays()
     album_fallback::decide(store, &track, "test-list", "refuse").unwrap();
     assert!(!kept().await);
     guest.daemon.shutdown().await;
+}
+/// What the AI chose may be heard, but never becomes a file named and tagged as the song: not
+/// from the plan its playback left behind, and not from a new lookup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unverified_choice_is_heard_but_not_downloaded() {
+    use burrata_core::models::Candidate;
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let wrong = guest.dir.path().join("tones.wav");
+    let Some(_) = wav(guest.dir.path()) else {
+        return;
+    };
+    // Its own file is gone, so a new lookup finds nothing and asks no site.
+    let id = "local:gone";
+    let track = Track {
+        id: id.into(),
+        provider: "local".into(),
+        provider_id: "gone".into(),
+        title: "Blue Paper Boat".into(),
+        artist: "Han Seo-Bin".into(),
+        ..Track::default()
+    };
+    service
+        .ctx
+        .store
+        .cache_missing_tracks(std::slice::from_ref(&track))
+        .unwrap();
+    let track = service.ctx.store.get_track(id).unwrap().unwrap();
+    let (_, owner) = guest
+        .daemon
+        .devices
+        .create("phone", crate::tokens::Tier::Manage)
+        .unwrap();
+    let mut chosen = plan(song("http://127.0.0.1:1/"));
+    chosen.origin = Origin::File(wrong);
+    chosen.duration = Some(12.);
+    chosen.candidate = Some(Arc::new(Candidate {
+        id: "youtube:bbbbbbbbbbb".into(),
+        provider: "youtube".into(),
+        title: "Another song".into(),
+        source_metadata: Some(serde_json::json!({"aiMatched":true,"playbackOnly":true})),
+        ..Candidate::default()
+    }));
+    let mut verified = chosen.clone();
+    verified.candidate = Some(Arc::new(Candidate::default()));
+    let base = guest.base.replace(SONG, id);
+    let ask = |path: &str| {
+        reqwest::Client::new()
+            .get(format!("{base}{path}"))
+            .timeout(Duration::from_secs(60))
+            .bearer_auth(&owner)
+            .send()
+    };
+    let key = format!("false:{id}");
+    service.stream.remember_plan(&key, &track, &chosen, None);
+    assert_eq!(ask("").await.unwrap().status(), StatusCode::OK);
+    for query in ["?tags=1", "?tags=0", "?format=safari", "?prepare=1"] {
+        let answer = ask(&format!("/download{query}")).await.unwrap();
+        let status = answer.status();
+        let body = answer.bytes().await.unwrap();
+        // A preparation may start its answer before it knows.
+        let refused: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_ne!(refused["ok"], true, "{query}");
+        assert!(refused["error"].is_object(), "{query} {status}");
+    }
+    // It still plays, and a verified source downloads.
+    assert_eq!(ask("").await.unwrap().status(), StatusCode::OK);
+    service.stream.remember_plan(&key, &track, &verified, None);
+    let saved = ask("/download?tags=1").await.unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert!(saved.bytes().await.unwrap().len() > 1000);
+    guest.daemon.shutdown().await;
+}
+
+#[test]
+fn a_page_learns_which_upload_is_not_verified_and_who_found_it() {
+    use burrata_core::models::Candidate;
+    let mut candidate = Candidate {
+        id: "youtube:bbbbbbbbbbb".into(),
+        provider: "youtube".into(),
+        title: "x".repeat(1000),
+        ..Candidate::default()
+    };
+    assert_eq!(unverified_facts(&candidate), None);
+    candidate.source_metadata = Some(serde_json::json!({"aiMatched":true}));
+    let facts = unverified_facts(&candidate).unwrap();
+    assert_eq!(facts["id"], "youtube:bbbbbbbbbbb");
+    assert_eq!(facts["title"].as_str().unwrap().len(), 300);
+    let marks = &facts["sourceMetadata"];
+    assert_eq!(
+        marks,
+        &serde_json::json!({"aiMatched":true,"playbackOnly":true})
+    );
+    let source = serde_json::json!({"kind":"playlist","id":"PLabcdefghijkl","title":"Whole album"});
+    candidate.source_metadata =
+        Some(serde_json::json!({"albumSongSource":source,"playbackOnly":true,"channel":"x"}));
+    let marks = unverified_facts(&candidate).unwrap()["sourceMetadata"].clone();
+    assert_eq!(
+        marks,
+        serde_json::json!({"albumSongSource":source,"playbackOnly":true})
+    );
 }

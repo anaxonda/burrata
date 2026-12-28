@@ -309,6 +309,15 @@ impl ObservedAnalysis {
         {
             return Err("WebView stream identity is not eligible for whole-track analysis".into());
         }
+        // What only the AI chose is no evidence about the recording.
+        let playback_only = self
+            .store
+            .ai_match_record(recording_id)
+            .is_ok_and(|record| {
+                record["match"]["id"]
+                    .as_str()
+                    .is_some_and(|id| id == source_id || id == format!("{provider}:{source_id}"))
+            });
         let resource = AnalysisResource::Stream {
             recording_id: recording_id.to_owned(),
             provider: provider.to_owned(),
@@ -317,7 +326,7 @@ impl ObservedAnalysis {
             )
             .map_err(|error| error.to_string())?,
             audio_variant_sha256: None,
-            playback_only: false,
+            playback_only,
         }
         .with_stream_audio_variant(audio_variant);
         let capture = WholeTrackCapture::new(

@@ -962,3 +962,18 @@ it("names the album playlist a song plays from and can refuse it", async () => {
   click("Not the right song"); await settle();
   expect(onRefuseAlbumSource).toHaveBeenCalledWith("PLabcdefghijkl");
 });
+
+it("marks a source the AI chose and lets the listener reject it", async () => {
+  const song: Track = { ...radioTrack, id: "spotify:1", provider: "spotify", title: "Blue Paper Boat", artist: "Han Seo-Bin", provenance: {} };
+  const candidate = { id: "youtube:aaaaaaaaaaa", provider: "youtube", url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", title: "파란 종이배", formats: [], sourceMetadata: { aiMatched: true, playbackOnly: true } };
+  const onRejectAiMatch = vi.fn();
+  const target = render(song, { candidate, onRejectAiMatch });
+  await settle();
+  expect(target.querySelector('[data-testid="match-note"]')?.textContent).toContain("Matched by AI");
+  target.querySelector<HTMLButtonElement>('[data-testid="reject-match"]')!.click();
+  expect(onRejectAiMatch).toHaveBeenCalledOnce();
+  destroy!();
+  const verified = render(song, { candidate: { ...candidate, sourceMetadata: {} }, onRejectAiMatch });
+  await settle();
+  expect(verified.querySelector('[data-testid="match-note"]')).toBeNull();
+});

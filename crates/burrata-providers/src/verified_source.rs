@@ -40,6 +40,7 @@ pub fn qualifies(source: &ResolvedSource) -> bool {
         return false;
     };
     if metadata["userChosenSource"] == true
+        || metadata["aiMatched"] == true
         || metadata["savedVerifiedSource"] == true
         || metadata[crate::radio_song::PLAYBACK_ONLY_KEY] == true
     {

@@ -100,11 +100,15 @@ pub(super) fn call<'a>(
                 frontend(ctx)?.playback_snapshot_page(offset, limit)
             }
             "play_tracks_queued" => {
+                let ids = string_array(&a, "trackIds", 500)?;
+                // It starts later and outside this call, where nobody knows a guest asked for it.
+                if burrata_store::storage::is_guest_call() {
+                    ctx.store
+                        .remember_guest_songs(ids.iter().map(String::as_str))
+                        .map_err(CommandError::failed)?;
+                }
                 frontend(ctx)?
-                    .queued_play_tracks(
-                        queued_operation_id(&a)?,
-                        string_array(&a, "trackIds", 500)?,
-                    )
+                    .queued_play_tracks(queued_operation_id(&a)?, ids)
                     .await?
             }
             "get_playback_operation" => {

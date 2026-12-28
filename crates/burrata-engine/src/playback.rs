@@ -5798,6 +5798,16 @@ impl PlaybackService {
             .generation
             == g
     }
+    /// Songs a guest queues or plays here must not use the host's AI service.
+    fn note_guest_songs(&self, tracks: &[Track]) -> Result<(), String> {
+        if burrata_store::storage::is_guest_call() {
+            self.inner
+                .store
+                .remember_guest_songs(tracks.iter().map(|track| track.id.as_str()))?;
+        }
+        Ok(())
+    }
+
     pub async fn execute(&self, command: Value) -> Result<Value, String> {
         self.execute_checked(command, None, None, None).await
     }
@@ -6026,6 +6036,7 @@ impl PlaybackService {
                 if tracks.is_empty() {
                     return Err("The playback view is empty".into());
                 }
+                self.note_guest_songs(&tracks)?;
                 let mut tracks = tracks;
                 let album_context = command
                     .get("loudnessAlbumResource")
@@ -6162,6 +6173,7 @@ impl PlaybackService {
                 if !["append", "replace", "next"].contains(&mode) {
                     return Err("Unknown queue mode".into());
                 }
+                self.note_guest_songs(&tracks)?;
                 let user_queued = match command.get("origin").and_then(Value::as_str) {
                     None | Some("context") => false,
                     Some("userQueued") => mode != "replace",
@@ -7199,7 +7211,7 @@ impl PlaybackService {
                         // One refresh has failed. Spend the final recovery
                         // extraction on another verified source, excluding the
                         // failed ID, rather than repeating that ID indefinitely.
-                        burrata_providers::album_fallback::for_playback(burrata_providers::playback_sources::resolve_with_trace_context_excluding_until_attempt_limit(
+                        burrata_providers::playback_purpose::Purpose::OwnerListens.scope(burrata_providers::playback_sources::resolve_with_trace_context_excluding_until_attempt_limit(
                             &service.inner.store, &service.inner.acquisition, &track, None,
                             rx.clone(), operation_id, seek_operation_id, None,
                             &failed_candidates, deadline, 1,

@@ -54,7 +54,7 @@ const MAX_PAGES: usize = 4;
 const RECHECK_DELAY: Duration = Duration::from_secs(20);
 /// A song asked for by another catalog may be this much longer or shorter than the album's.
 const SAME_SONG_SECONDS: f64 = 4.0;
-const METADATA: &str = "albumSongSource";
+pub const METADATA: &str = "albumSongSource";
 /// Marks the range of a queued song that came from here, not from a chapter the user picked.
 const SECTION: &str = "album-section:";
 
@@ -319,26 +319,36 @@ fn candidate(source: &AlbumSource, song: &SongSource) -> Candidate {
 // ---------------------------------------------------------------------------------------------
 // Playback
 
-tokio::task_local! {
-    static PLAYING: ();
+/// The playlist or video of the album a candidate came from, when it came from here.
+pub fn album_source(candidate: &Candidate) -> Option<&Value> {
+    let source = &candidate.source_metadata.as_ref()?[METADATA];
+    source.is_object().then_some(source)
 }
 
-/// Marks a lookup as made to listen to the song. Without it nothing here takes part, so a
-/// download, a measurement or an analysis only ever gets what the ordinary rules accept.
-pub async fn for_playback<F: std::future::Future>(lookup: F) -> F::Output {
-    PLAYING.scope((), lookup).await
+/// Whether a candidate came from here: not verified, only to listen to.
+pub fn is_album_match(candidate: &Candidate) -> bool {
+    album_source(candidate).is_some()
 }
 
-pub(crate) fn is_for_playback() -> bool {
-    PLAYING.try_with(|_| ()).is_ok()
-}
-
-/// Whether a candidate came from here: not verified, and nothing to download.
-pub fn is_unverified(candidate: &Candidate) -> bool {
-    candidate
-        .source_metadata
-        .as_ref()
-        .is_some_and(|metadata| metadata[METADATA].is_object())
+/// The videos of this song in the sources the user refused for its album: nothing that searches
+/// by itself takes those for this song, whoever finds them.
+pub(crate) fn refused_videos(store: &Store, track: &Track) -> Vec<String> {
+    let refused = decided(store, track).refused;
+    if refused.is_empty() {
+        return Vec::new();
+    }
+    let Some(album) = known_album(store, track) else {
+        return Vec::new();
+    };
+    let place = place(&album, track);
+    album
+        .sources
+        .iter()
+        .filter(|source| refused.contains(&source.id))
+        .flat_map(|source| &source.songs)
+        .filter(|song| Some(song.song) == place)
+        .map(|song| format!("youtube:{}", song.video_id))
+        .collect()
 }
 
 fn refused_key(track: &Track) -> String {
@@ -465,7 +475,7 @@ pub(crate) fn mark(candidate: Option<&mut Candidate>, chosen: &Candidate) {
 /// `candidate` with its mark, when it came from here: a refreshed address replaces what is known
 /// about a candidate but proves nothing new about it.
 pub(crate) fn marked(store: &Store, track: &Track, playing: &Candidate) -> Option<Candidate> {
-    if is_unverified(playing) {
+    if is_album_match(playing) {
         return Some(playing.clone());
     }
     let (source, song) = chosen_source(store, track)?;
@@ -474,7 +484,7 @@ pub(crate) fn marked(store: &Store, track: &Track, playing: &Candidate) -> Optio
 
 /// Whether `candidate` may still play for this song: not after the user refused its source.
 pub fn still_used(store: &Store, track: &Track, candidate: &Candidate) -> bool {
-    !is_unverified(candidate) || is_source_of(store, track, candidate)
+    !is_album_match(candidate) || is_source_of(store, track, candidate)
 }
 
 /// Whether this is what the song plays from here, so that a refreshed address needs no proof that
