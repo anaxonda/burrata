@@ -47,6 +47,15 @@ it("beat status variants and hidden when both effects are off", async () => {
   expect(q(".dm-beatinfo").textContent).toMatch(/83 BPM.*approximate/);
 });
 
+it("offers to turn beat detection on wherever tapping needs it, and names a tapped beat", async () => {
+  const on = vi.fn();
+  setup({ onLatency: vi.fn(), outputDelay: { record: null, onTapBeat: vi.fn(), tapBeatNote: "Turn on beat detection first." }, beatInfo: { kind: "off" }, onEnableBeatDetection: on }); await tick();
+  byText("Turn on").click(); expect(on).toHaveBeenCalled();
+  cleanup?.(); document.body.innerHTML = "";
+  setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "subtle" }, beatInfo: { kind: "tapped" } }); await tick();
+  expect(q(".dm-beatinfo").textContent).toContain("Following the beat you tapped");
+});
+
 it("Visual delay slider spans -2 s to +2 s in 10 ms steps and applies live", async () => {
   const onLatency = vi.fn();
   setup({ latencyMs: 1800, onLatency }); await tick();

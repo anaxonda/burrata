@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fitBeatCorrection, gridBeatPosition, gridBeatTimeMs, parseBeatGrid, tempoFactor, type BeatGrid } from "./beat-source";
-import { decideCorrection, delayConfirmed, fitTaps, followLive, liveFix, liveGrid, rebaseLive, retimedBpm, TEMPO_MISMATCH_MESSAGE } from "./beat-correction";
+import { fitBeatCorrection, gridBeatPosition, gridBeatTimeMs, parseBeatGrid, resolveBeatModel, tempoFactor, type BeatGrid } from "./beat-source";
+import { decideCorrection, delayConfirmed, fitTaps, BEAT_SET_MESSAGE, followLive, liveFix, liveFixForSong, liveGrid, rebaseLive, retimedBpm, savingRefused, TEMPO_MISMATCH_MESSAGE } from "./beat-correction";
 import { TAP_ANTICIPATION_MS, TAP_UNEVEN_MESSAGE } from "./tap-delay";
 import { trackWithBeatCorrection } from "./stream-grid";
 import type { Track } from "./types";
@@ -123,16 +123,53 @@ describe("applying a correction to a grid", () => {
   });
   it("is applied by the one parse every beat view uses, and never written into saved metadata", () => {
     const track = { id: "a", bpm: 120, provenance: { bpmAnalysis: { bpm: 120, confidence: 0.9, beatGrid: { firstBeatMs: 130, beatsPerBar: 4, sections: [{ startMs: 130, bpm: 120 }] } } } } as unknown as Track;
-    const corrected = trackWithBeatCorrection(track, { referenceMs: 20_000, periodMs: 250 });
+    const { track: corrected, tapped } = trackWithBeatCorrection(track, { referenceMs: 20_000, periodMs: 250 });
+    expect(tapped).toBe(false);
     expect(parseBeatGrid(corrected.provenance)!.bpm).toBe(240);
     expect(errorAt(parseBeatGrid(corrected.provenance)!, 20_250)).toBeLessThan(0.001);
     expect(corrected.bpm).toBe(120);
     expect(parseBeatGrid(track.provenance)!.firstBeatMs).toBe(130);
-    expect(trackWithBeatCorrection(track, null)).toBe(track);
+    expect(trackWithBeatCorrection(track, null)).toEqual({ track, tapped: false });
+  });
+  const analysed = (bpm: number, confidence = 0.9) => ({ id: "a", provenance: { catalog: { id: 1 }, bpmAnalysis: { bpm, confidence, beatGrid: { firstBeatMs: 130, beatsPerBar: 4, sections: [{ startMs: 130, bpm }] } } } }) as unknown as Track;
+  it.each([
+    ["no analysis", { id: "a", provenance: {} } as unknown as Track], ["no provenance", { id: "a" } as unknown as Track],
+    ["an analysis too unsure to show", analysed(120, 0.4)], ["an analysis at another tempo", analysed(140)],
+  ])("follows the taps themselves with %s", (_name, track) => {
+    const c = tapsFor(200), result = trackWithBeatCorrection(track, c);
+    expect(result.tapped).toBe(true);
+    const model = resolveBeatModel({ provenance: result.track.provenance });
+    expect(model?.source).toBe("grid");
+    const shown = parseBeatGrid(result.track.provenance)!;
+    expect(Math.abs(shown.bpm - 120)).toBeLessThan(2.5);
+    for (const t of heard()) expect(errorAt(shown, t)).toBeLessThan(40);
+  });
+  it("moves on to analysed beats that agree with the taps", () => {
+    const { track, tapped } = trackWithBeatCorrection(analysed(120), tapsFor(200));
+    expect(tapped).toBe(false);
+    expect(parseBeatGrid(track.provenance)!.bpm).toBe(120);
+    for (const t of heard()) expect(errorAt(parseBeatGrid(track.provenance)!, t)).toBeLessThan(30);
+  });
+  it("accepts any steady taps where there is no analysis to compare with", () => {
+    const c = tapsFor(0), own = grid(430, 0);
+    expect(decideCorrection(null, null, c)).toEqual({ kind: "save", message: BEAT_SET_MESSAGE });
+    expect(decideCorrection(own, null, c)).toEqual({ kind: "save", message: BEAT_SET_MESSAGE });
+    expect(decideCorrection(grid(PERIOD, 0), null, c).kind).toBe("fits");
+  });
+  it("tells a device that may not save from a failure to save", () => {
+    expect(savingRefused(Object.assign(new Error("x"), { code: "TOKEN_SCOPE_DENIED" }))).toBe(true);
+    expect(savingRefused(Object.assign(new Error("x"), { code: "FAILED", status: 403 }))).toBe(true);
+    for (const other of [Object.assign(new Error("x"), { code: "UNREACHABLE", status: 0 }), new Error("disk full"), "text", null]) expect(savingRefused(other)).toBe(false);
   });
 });
 
 describe("live beats (radio), this session only", () => {
+  it("uses a song's taps on its live tempo: the beat near them, only the tempo far away, nothing when they contradict", () => {
+    const taps = tapsFor(200), far = 20_000 + 200 * PERIOD + 130;
+    expect(Math.abs(liveFixForSong({ bpm: 60, atMs: 25_130 }, taps)!.offsetMs)).toBeGreaterThan(90);
+    expect(liveFixForSong({ bpm: 60, atMs: far }, taps)).toEqual({ factor: 2, offsetMs: 0, beatMs: far });
+    expect(liveFixForSong({ bpm: 140, atMs: 25_130 }, taps)).toBeNull();
+  });
   it.each([
     ["shifted", PERIOD, 1], ["half tempo", PERIOD * 2, 2], ["double tempo", PERIOD / 2, 0.5],
   ] as const)("corrects a %s lock and keeps following it", (_name, period, factor) => {

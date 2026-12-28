@@ -49,7 +49,7 @@ it("asks before saving a result and shows weak-signal errors", async () => {
 it("disables measuring where the browser blocks the microphone", async () => {
   const target = render({ record, measureNote: "Measuring needs a secure connection — use the slider" });
   await tick();
-  expect(target.querySelector<HTMLButtonElement>(".od-actions button")!.disabled).toBe(true);
+  expect([...target.querySelectorAll<HTMLButtonElement>(".od-actions button")].find(b => b.textContent === "Measure exactly")!.disabled).toBe(true);
   expect(target.textContent).toContain("use the slider");
 });
 
@@ -58,11 +58,11 @@ it("offers tapping without a microphone, even where measuring is blocked", async
   const target = render({ record, measureNote: "Measuring needs a secure connection — use the slider", onTapBeat, onTapClicks });
   await tick();
   const buttons = [...target.querySelectorAll<HTMLButtonElement>(".od-actions button")];
-  const beat = buttons.find((b) => b.textContent === "Tap to the beat")!, clicks = buttons.find((b) => b.textContent === "Tap to clicks")!;
+  const beat = buttons.find((b) => b.textContent === "Tap to the beat")!, clicks = buttons.find((b) => b.textContent === "Fix a late speaker")!;
   beat.click(); clicks.click();
   expect(onTapBeat).toHaveBeenCalledOnce(); expect(onTapClicks).toHaveBeenCalledOnce();
   destroy?.(); document.body.innerHTML = "";
-  const none = render({ record, tapBeatNote: "This song has no confident beat grid; use Tap to clicks." });
+  const none = render({ record, tapBeatNote: "Start the song first." });
   await tick();
   expect([...none.querySelectorAll<HTMLButtonElement>(".od-actions button")].find((b) => b.textContent === "Tap to the beat")!.disabled).toBe(true);
 });
@@ -77,10 +77,13 @@ it("explains every action with an info button", async () => {
   const target = render({ record, onTapBeat: () => {} });
   await tick();
   const rows = [...target.querySelectorAll<HTMLElement>(".od-action")];
-  expect(rows.map((row) => row.querySelector("button")!.textContent)).toEqual(["Measure exactly", "Measure with the music", "Tap to the beat", "Tap to clicks", "Reset"]);
+  expect(rows.map((row) => row.querySelector("button")!.textContent)).toEqual(["Tap to the beat", "Measure exactly", "Measure with the music", "Fix a late speaker", "Reset"]);
   for (const row of rows) {
     expect(row.querySelector("summary")!.getAttribute("aria-label")).toBe(`About ${row.querySelector("button")!.textContent}`);
     expect(row.querySelector(".info-content")!.textContent!.length).toBeGreaterThan(40);
   }
-  expect(rows[2].textContent).toContain("does not change the speaker's delay");
+  expect(rows[0].textContent).toContain("Only this song's beat changes");
+  expect(rows[3].textContent).toContain("not for a song's beat");
+  // The song comes first and stands out.
+  expect([...target.querySelectorAll("button.primary")].map(b => b.textContent)).toEqual(["Tap to the beat"]);
 });

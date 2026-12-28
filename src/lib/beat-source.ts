@@ -206,6 +206,9 @@ export function fitBeatCorrection(grid: BeatGrid, c: BeatCorrection): { grid: Be
   };
 }
 
+/** Below this a stored grid drives no beat view. */
+export const MIN_GRID_CONFIDENCE = 0.6;
+
 /** Confidence ceiling for a tempo-only live estimate (BPM known, beat phase not): effects run at most Subtle. */
 export const TEMPO_ONLY_CONFIDENCE = 0.45;
 /** Phase concentration of real music's onset envelope is modest (a click track ~0.7+, typical songs 0.15-0.4, noise < 0.1), so it is rescaled
@@ -231,7 +234,7 @@ export function resolveBeatModel(input: { provenance?: unknown; live?: LiveBeat 
   const grid = parseBeatGrid(input.provenance);
   // Require a little more evidence for animation than for storing a grid.
   // A rejected grid still owns the track. Never fall back to live here.
-  if (grid && grid.confidence < 0.60) return null;
+  if (grid && grid.confidence < MIN_GRID_CONFIDENCE) return null;
   if (grid) return { source: "grid", grid, cum: cumulative(grid) };
   return input.live ? { source: "live", live: input.live } : null;
 }

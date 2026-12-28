@@ -12,7 +12,7 @@
     /** Why "Tap to the beat" is unavailable for this song (empty when available). */
     tapBeatNote?: string;
     onMeasure?: (method: "signal" | "music") => void;
-    /** Null hides "Tap to the beat" (guests have no beat effects to fix). */
+    /** Null hides "Tap to the beat" (no beat views here). */
     onTapBeat?: (() => void) | null;
     onTapClicks?: () => void;
     /** Present only when this song has a beat correction. */
@@ -25,6 +25,12 @@
 </script>
 
 <div class="od" data-output-delay>
+  {#if onTapBeat !== null}
+    <div class="od-actions"><span class="od-action"><button type="button" class="primary" disabled={busy || Boolean(tapBeatNote)} title={tapBeatNote || undefined} onclick={() => onTapBeat?.()}>Tap to the beat</button>
+      <InfoPopover label="About Tap to the beat">Beat missing or off? Tap along with the song that is playing. Only this song's beat changes.</InfoPopover></span>
+      {#if onRemoveBeat}<button type="button" disabled={busy} onclick={() => onRemoveBeat()}>Remove beat correction</button>{/if}</div>
+    {#if tapBeatNote}<small>{tapBeatNote}</small>{/if}
+  {/if}
   <p class="od-line" role="status">{record ? describeDelay(record) : "Looking for the output device…"}</p>
   {#if pending}
     <p class="od-confirm" role="alert">{pending.spreadMs != null ? "Tapped" : "Measured"} {formatSeconds(pending.delayMs)} ({pending.spreadMs != null ? `taps within ±${pending.spreadMs} ms` : `match strength ${(pending.confidence ?? 0).toFixed(0)}`}). System {record?.systemDelayMs == null ? "unknown" : formatSeconds(record.systemDelayMs)}, previous measurement {record?.measuredDelayMs == null ? "none" : formatSeconds(record.measuredDelayMs)}. Use it for this output?
@@ -33,20 +39,17 @@
   {:else}
     <div class="od-actions">
       <span class="od-action"><button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("signal")}>{busy ? "Listening…" : "Measure exactly"}</button>
-        <InfoPopover label="About Measure exactly">Finds out how late this speaker plays. The music pauses for a few seconds, the speaker plays a short test sound and the microphone listens for it. The most precise way. You see the result before it is used.</InfoPopover></span>
+        <InfoPopover label="About Measure exactly">The music pauses for a few seconds while the microphone listens to a short test sound from this speaker. The most precise way. You see the result before it is used.</InfoPopover></span>
       <span class="od-action"><button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("music")}>Measure with the music</button>
-        <InfoPopover label="About Measure with the music">The same measurement without a test sound: the microphone listens to the song that is playing. The music has to be loud enough to hear, and it is less precise in a noisy room.</InfoPopover></span>
-      {#if onTapBeat !== null}<span class="od-action"><button type="button" disabled={busy || Boolean(tapBeatNote)} title={tapBeatNote || undefined} onclick={() => onTapBeat?.()}>Tap to the beat</button>
-        <InfoPopover label="About Tap to the beat">For a song whose beat effects are off, or run twice or half as fast. Tap along with the song that is playing. This corrects the beat of this song only and does not change the speaker's delay. No microphone needed.</InfoPopover></span>{/if}
-      <span class="od-action"><button type="button" disabled={busy} onclick={() => onTapClicks?.()}>Tap to clicks</button>
-        <InfoPopover label="About Tap to clicks">Finds out how late this speaker plays, without a microphone. The speaker plays steady clicks; tap on every high one. You see the result before it is used.</InfoPopover></span>
+        <InfoPopover label="About Measure with the music">The microphone listens to the song that is playing instead of a test sound. Play it loud enough; a noisy room makes it less precise.</InfoPopover></span>
+      <span class="od-action"><button type="button" disabled={busy} onclick={() => onTapClicks?.()}>Fix a late speaker</button>
+        <InfoPopover label="About Fix a late speaker">For a speaker that plays late, not for a song's beat. The music pauses and you tap along with clicks. You see the result before it is used.</InfoPopover></span>
       <span class="od-action"><button type="button" disabled={!canReset || busy} onclick={() => onReset?.()}>Reset</button>
-        <InfoPopover label="About Reset">Removes the measured delay of this speaker and sets the fine adjustment back to 0. Burrata then uses the delay the system reports, if there is one. Beat corrections of songs stay.</InfoPopover></span>
+        <InfoPopover label="About Reset">Forgets the measured delay of this speaker and sets the fine adjustment to 0. Beats you tapped stay.</InfoPopover></span>
     </div>
   {/if}
-  {#if onRemoveBeat}<div class="od-actions"><button type="button" disabled={busy} onclick={() => onRemoveBeat()}>Remove beat correction</button></div>{/if}
   {#if error}<p class="od-error" role="alert">{error}</p>{/if}
-  {#if measureNote}<small>{measureNote} Tapping works without a microphone.</small>{:else}<small>Measure exactly pauses music briefly and plays a short test sound while the microphone listens.</small>{/if}{#if onTapBeat !== null && tapBeatNote}<small>{tapBeatNote}</small>{/if}
+  {#if measureNote}<small>{measureNote} Tapping works without a microphone.</small>{:else}<small>Measure exactly pauses music briefly and plays a short test sound while the microphone listens.</small>{/if}
 </div>
 
 <style>

@@ -503,8 +503,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, asksForPlayer, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
   import { plainToolError, toolErrorSummary } from "./lib/tool-errors";
   import { gridTempo, listTempo, loadPlayerTempos, rememberPlayerTempo } from "./lib/preferred-tempo";
-  import { liveBeatFrom, parseBeatGrid, PositionClock, type BeatCorrection, type BeatGrid } from "./lib/beat-source";
-  import { decideCorrection, delayConfirmed, fitTaps, followLive, liveFix, liveGrid, rebaseLive, retimedBpm, type LiveFix } from "./lib/beat-correction";
+  import { liveBeatFrom, MIN_GRID_CONFIDENCE, parseBeatGrid, PositionClock, type BeatCorrection, type BeatGrid } from "./lib/beat-source";
+  import { decideCorrection, delayConfirmed, fitTaps, followLive, liveFix, liveFixForSong, liveGrid, rebaseLive, retimedBpm, savingRefused, type LiveFix } from "./lib/beat-correction";
   import { preferAhead, streamGridForPlayback, trackWithBeatCorrection, trackWithStreamGrid, keepShownGrid, type ChosenGrid } from "./lib/stream-grid";
   import { LiveGridLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { installWakeTap } from "./lib/wake-tap";
@@ -1543,7 +1543,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await persistOutputDelay({ measuredDelayMs: pending.delayMs, method: pending.method });
   }
 
-  // Tap to the beat / Tap to clicks: no microphone; works on plain HTTP, phones and guests.
+  // Tap to the beat / Fix a late speaker (clicks): no microphone; works on plain HTTP, phones and guests.
   import { SampleClock, projected, scheduleCue } from "./lib/visual-time";
   const sampleClock = new SampleClock();
   let visualSample = $state.raw(sampleClock.receive(undefined, false));
@@ -1555,13 +1555,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const tapClock = new PositionClock();
   $effect(() => { tapClock.update(playerPosition, visualSample.at, !paused && !bufferingAudio, visualSample, lyricsClockIdentity); });
   // Tap to the beat fixes the beat (lib/beat-correction.ts) once the output delay is known, so a late speaker is never
-  // mistaken for a misplaced grid. Songs keep the correction in the library in use; radio, live streams and guests keep it
-  // for this listening session only.
+  // mistaken for a misplaced grid. Songs keep the correction in the library in use; radio, live streams, guests and devices
+  // that may not save there keep it for this listening session only. It needs no beats: until there are any, or where they
+  // contradict the taps, the taps are the beat (trackWithBeatCorrection).
   /** The audio that is playing, whose positions the beat times count from. */
   const beatAudioTrack = $derived.by(() => activeRecordingMatch?.assessment.relationship === "alternative" ? expandedPlayingTrack ?? playingTrack : playingTrack);
   const beatSongKey = $derived.by(() => playingTrack ? JSON.stringify([beatAudioTrack?.id, beatAudioTrack?.playbackRange?.startTime ?? null, currentRadioSong?.title ?? null]) : "");
   const beatSessionOnly = () => Boolean(liveRadioPlayback || playingRadioStation || capabilities().guest);
   let beatFix = $state.raw<{ key: string; correction: BeatCorrection } | null>(null);
+  /** Corrections this page keeps to itself, for when the song comes again. */
+  const sessionBeatFixes = new Map<string, BeatCorrection>();
   /** What a live correction belongs to. A station without song titles is one "song" to `beatSongKey`, so there it is the
    *  connection, the announced song and the tempo change heard in the audio. */
   let radioBeatEpoch = $state(0);
@@ -1575,7 +1578,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let npFixedLock = $state.raw<{ key: string; estimate: LiveBpmEstimate; atMs: number } | null>(null);
   $effect(() => {
     const key = beatSongKey;
-    if (!key || !beatDetectionOn || liveRadioPlayback || playingRadioStation || capabilities().guest) return;
+    if (!key || !beatDetectionOn || liveRadioPlayback || playingRadioStation) return;
+    const kept = sessionBeatFixes.get(key);
+    if (kept) { beatFix = { key, correction: kept }; return; }
+    if (capabilities().guest) return;
     untrack(() => call<{ correction: BeatCorrection | null } | undefined>("get_beat_correction", { track: beatAudioTrack }))
       .then(result => { if (key === beatSongKey) beatFix = result?.correction ? { key, correction: result.correction } : null; })
       .catch(() => {});
@@ -1591,21 +1597,26 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         else if (beatOnRadio) liveBeatFix = null;
       }
     }
+    // A song's taps also hold for a live tempo, which follows the music better than a steady beat does.
+    if (npLocked && liveBeatFix?.key !== beatLiveKey && !beatOnRadio && beatFix?.key === beatSongKey) {
+      const { bpm, modelGrid } = npLocked.estimate, fix = liveFixForSong({ bpm, atMs: npLocked.atMs }, beatFix.correction);
+      if (fix) liveBeatFix = { key: beatLiveKey, fix, bpm, model: Boolean(modelGrid) };
+    }
     if (!npLocked || liveBeatFix?.key !== beatLiveKey) { npFixedLock = null; return; }
     const next = followLive(liveBeatFix.fix, { bpm: npLocked.estimate.bpm, atMs: npLocked.atMs });
     liveBeatFix = { ...liveBeatFix, fix: next.fix, bpm: npLocked.estimate.bpm };
     npFixedLock = { key: liveBeatFix.key, estimate: { ...npLocked.estimate, bpm: next.lock.bpm }, atMs: next.lock.atMs };
   }
-  /** The beats the views follow now (`shown`) and the same without any correction (`raw`). */
-  function tapBeats(): { shown: BeatGrid; raw: BeatGrid; live: boolean } | null {
-    if (npBeatGrid.origin) {
-      const shown = parseBeatGrid(npBeatGrid.track?.provenance), raw = parseBeatGrid(npBeatGrid.raw?.provenance);
-      return shown && raw && shown.confidence >= 0.6 ? { shown, raw, live: false } : null;
+  /** The beats the views follow now (`shown`) and the analysis they come from (`raw`; null: only taps). */
+  function tapBeats(): { shown: BeatGrid; raw: BeatGrid | null; live: boolean } | null {
+    if (npBeatGrid.origin || npBeatGrid.tapped) {
+      const shown = parseBeatGrid(npBeatGrid.track?.provenance), raw = npBeatGrid.tapped ? null : parseBeatGrid(npBeatGrid.raw?.provenance);
+      return shown && shown.confidence >= MIN_GRID_CONFIDENCE ? { shown, raw, live: false } : null;
     }
     return npBeatLive && npLocked ? { shown: liveGrid({ bpm: npBeatLive.estimate.bpm, atMs: npBeatLive.atMs }), raw: liveGrid({ bpm: npLocked.estimate.bpm, atMs: npLocked.atMs }), live: true } : null;
   }
-  const tapBeatNote = $derived.by(() => !playingTrack ? "Play a song first." : paused ? "Start the song first." : !beatDetectionOn ? "Beat detection is off." : !tapBeats() ? "No beat found for this song yet; use Tap to clicks." : "");
-  const hasBeatCorrection = $derived.by(() => beatDetectionOn && (beatFix?.key === beatSongKey && Boolean(npBeatGrid.origin) || npFixedLock?.key === beatLiveKey));
+  const tapBeatNote = $derived.by(() => !playingTrack ? "Play a song first." : paused ? "Start the song first." : !beatDetectionOn ? "Turn on beat detection first." : beatOnRadio && !tapBeats() ? "No beat found on this station yet." : "");
+  const hasBeatCorrection = $derived.by(() => beatDetectionOn && (beatFix?.key === beatSongKey && (!beatOnRadio || Boolean(npBeatGrid.origin)) || npFixedLock?.key === beatLiveKey));
   /** The corrected tempo, only where the correction changed the beat level (twice, half …). */
   const correctedBpm = $derived.by(() => {
     const shown = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.track?.provenance)?.bpm : npFixedLock?.key === beatLiveKey ? npFixedLock.estimate.bpm : null;
@@ -1616,9 +1627,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let tapSession = $state<TapSession | null>(null);
   let tapTimes: number[] = [], tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "", tapRun = 0;
   let tapUndo = $state.raw<(() => Promise<void>) | null>(null);
-  function tapNow() { return tapSession?.mode === "beat" ? tapClock.at(performance.now()) * 1000 : performance.now(); }
-  /** No tap counts before the song can be heard and there is something to fix. */
-  const tapSongWaiting = $derived.by(() => paused || bufferingAudio || !tapBeats());
+  /** The time of a tap that happened at `at`, on the song's clock or the clicks'. The page may handle it a little later. */
+  function tapTime(at: number) {
+    const now = performance.now(), late = now - at, ago = late > 0 && late < 1000 ? late : 0;
+    return tapSession?.mode === "beat" ? tapClock.at(now) * 1000 - ago * visualSample.rate : now - ago;
+  }
+  /** No tap counts before the song can be heard, nor on radio before there is a beat to fix. */
+  const tapSongWaiting = $derived.by(() => paused || bufferingAudio || beatOnRadio && !tapBeats());
   function endTap(resume = true) {
     tapRun++;
     tapStopClicks?.(); tapStopClicks = null; tapSession = null;
@@ -1642,10 +1657,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (session.song !== tapOwner) { tapSongChanged(); return; }
     const beats = tapBeats(), key = beatSongKey;
     const fit = fitTaps(tapTimes, visualDelayMs);
-    const decision = fit.ok && beats ? decideCorrection(beats.shown, beats.raw, fit.correction) : null;
-    if (!fit.ok || !beats || !decision || decision.kind === "mismatch") {
+    // Only an analysis can overrule steady taps, not a song's live tempo.
+    const decision = !fit.ok || beatOnRadio && !beats ? null : decideCorrection(beats?.shown ?? null, beats?.live && !beatOnRadio ? null : beats?.raw ?? null, fit.correction);
+    if (!fit.ok || !decision || decision.kind === "mismatch") {
       tapTimes = [];
-      tapSession = { ...session, count: 0, error: !fit.ok ? fit.message : decision?.message ?? "No beat found for this song" };
+      tapSession = { ...session, count: 0, error: !fit.ok ? fit.message : decision?.message ?? "No beat found on this station yet" };
       return;
     }
     const track = beatAudioTrack;
@@ -1655,7 +1671,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     showTimingMenu = false;
     if (decision.kind === "fits") { setNotice(decision.message); return; }
     const correction = fit.correction;
-    if (beats.live) {
+    if (beatOnRadio && beats?.live) {
       const fix = liveFix({ bpm: npLocked!.estimate.bpm, atMs: npLocked!.atMs }, correction)!;
       const previous = liveBeatFix;
       liveBeatFix = { key: beatLiveKey, fix, bpm: npLocked!.estimate.bpm, model: Boolean(npLocked!.estimate.modelGrid) }; applyLiveBeatFix();
@@ -1667,20 +1683,25 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     setNotice(decision.message, "transient", "beatCorrection");
   }
-  /** Save (null: remove) a track's correction, or only hold it for this session. False when it could not be saved. */
+  /** Save (null: remove) a track's correction, or only hold it for this session, also where this device may not save.
+   *  False when saving failed. */
   async function storeBeatCorrection(track: Track | null, key: string, correction: BeatCorrection | null, sessionOnly: boolean) {
     try {
       if (!sessionOnly) await call("set_beat_correction", correction ? { track, ...correction } : { track, remove: true });
     } catch (error) {
-      tapFailed(`Could not save the beat correction: ${humanMessage(error instanceof Error ? error.message : String(error))}`);
-      return false;
+      if (!savingRefused(error)) {
+        tapFailed(`Could not save the beat correction: ${humanMessage(error instanceof Error ? error.message : String(error))}`);
+        return false;
+      }
+      sessionOnly = true;
     }
-    if (key === beatSongKey) beatFix = correction ? { key, correction } : null;
+    if (sessionOnly && correction) sessionBeatFixes.set(key, correction); else sessionBeatFixes.delete(key);
+    if (key === beatSongKey) { beatFix = correction ? { key, correction } : null; liveBeatFix = null; applyLiveBeatFix(); }
     return true;
   }
   async function removeBeatCorrection() {
     tapUndo = null;
-    if (npFixedLock?.key === beatLiveKey) { liveBeatFix = null; npFixedLock = null; }
+    if (beatOnRadio && npFixedLock?.key === beatLiveKey) { liveBeatFix = null; npFixedLock = null; }
     else if (!(await storeBeatCorrection(beatAudioTrack, beatSongKey, null, beatSessionOnly()))) return;
     setNotice("Beat correction removed");
   }
@@ -1693,10 +1714,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (tapSession?.mode !== "beat" || tapSession.song === tapOwner) return;
     untrack(tapSongChanged);
   });
-  function onTapPressed() {
+  function onTapPressed(at: number) {
     const session = tapSession;
     if (!session || session.waiting || session.mode === "beat" && tapSongWaiting) return;
-    const t = tapNow();
+    const t = tapTime(at);
     if (session.mode === "clicks" && t < tapFirstAt - 400) return;
     tapTimes.push(t);
     tapSession = { ...session, count: tapTimes.length, error: "" };
@@ -1704,8 +1725,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function startTapBeat() {
     if (tapBeatNote) return;
-    // Inside the click, so the browser lets the clicks sound later.
-    void webAudioContext()?.resume().catch(() => {});
+    // Inside the click: a running audio context tells the browser's own delay. Not for guests, whose correction is not saved:
+    // starting one can disturb the song on a phone.
+    if (!capabilities().guest) void webAudioContext()?.resume().catch(() => {});
     outputDelayError = ""; outputDelayPending = null;
     const song = tapOwner;
     if (!(await refreshOutputDelay(true)) || song !== tapOwner) return;
@@ -1739,11 +1761,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     setTimeout(() => { if (run === tapRun && tapSession?.mode === "clicks") tapSession = { ...tapSession, waiting: false }; }, Math.max(0, clicks.startMs - 400 - performance.now()));
     void clicks.done.then(() => setTimeout(() => { if (run === tapRun && tapSession?.mode === "clicks") void finishTap(); }, 3300));
   }
-  const outputDelayControlProps = $derived({
-    record: outputDelay, busy: outputDelayBusy, pending: outputDelayPending, error: outputDelayError, measureNote: outputDelayMeasureNote, tapBeatNote, onTapBeat: capabilities().guest ? null : () => void startTapBeat(), onTapClicks: () => void startTapClicks(),
+  const outputDelayControlProps = $derived.by(() => ({
+    record: outputDelay, busy: outputDelayBusy, pending: outputDelayPending, error: outputDelayError, measureNote: outputDelayMeasureNote, tapBeatNote, onTapBeat: beatsAllowed && !(capabilities().guest && beatOnRadio) ? () => void startTapBeat() : null, onTapClicks: () => void startTapClicks(),
     onMeasure: (method: "signal" | "music") => void measureOutputDelayNow(method), onAccept: () => void acceptOutputDelay(), onDiscard: () => { outputDelayPending = null; },
     onReset: () => { outputDelayError = ""; npBeatLatency = 0; void persistOutputDelay({ reset: true }); },
-  });
+  }));
   let liveBpmReceivedAt = 0;
   let npMovement = $state<BackgroundMovement>((() => { try { return parseBackgroundMovement(localStorage.getItem(backgroundMovementKey)); } catch { return "drift"; } })());
   $effect(() => { try { localStorage.setItem(backgroundMovementKey, npMovement); } catch {} });
@@ -1828,14 +1850,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       : trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, streamGridForPlayback(
       selectedModel ? { beatGrid: selectedModel } : null, analysis, currentPlaybackAnalysisEstimate?.resource.kind === "stream" ? currentPlaybackAnalysisEstimate : null, currentAhead));
   });
+  const liveBeatFixed = $derived.by(() => Boolean(npLocked && npFixedLock?.key === beatLiveKey));
   const npBeatGrid = $derived.by(() => {
     const found = foundBeatGrid;
-    if (!found) return { track: null as Track | null, raw: null as Track | null, origin: null as "library" | "stream" | null };
+    if (!found) return { track: null as Track | null, raw: null as Track | null, origin: null as "library" | "stream" | null, tapped: false };
     const chosen = liveRadioPlayback ? found : keepShownGrid(shownBeatGrid, beatAudioKey, found);
-    return { track: trackWithBeatCorrection(chosen.track, beatFix?.key === beatSongKey ? beatFix.correction : null), raw: chosen.track, origin: chosen.origin };
+    // Without an analysis a live tempo that fits the taps goes first (npBeatLive).
+    const taps = beatFix?.key === beatSongKey && (chosen.origin || !beatOnRadio && !liveBeatFixed) ? beatFix.correction : null;
+    return { ...trackWithBeatCorrection(chosen.track, taps), raw: chosen.track, origin: chosen.origin };
   });
-  const npBeatInfo = $derived.by((): { kind: "grid" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null => {
+  const npBeatInfo = $derived.by((): { kind: "grid" | "tapped" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null => {
     if (!playingTrack) return null;
+    if (npBeatGrid.tapped) return { kind: "tapped" };
     if (npBeatGrid.origin) return { kind: "grid", origin: npBeatGrid.origin };
     if (!beatDetectionOn) return { kind: "off" };
     const est = liveBpmEstimate && liveBpmEstimate.trackId === playingTrack.id ? liveBpmEstimate : null;
@@ -1844,7 +1870,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   /** A guest's only tempo: the one in the beats analysed from the audio it plays. */
   const guestTempo = $derived.by(() => {
-    const bpm = capabilities().guest && npBeatGrid.origin ? parseBeatGrid(npBeatGrid.track?.provenance)?.bpm : null;
+    const bpm = capabilities().guest && (npBeatGrid.origin || npBeatGrid.tapped) ? parseBeatGrid(npBeatGrid.track?.provenance)?.bpm : null;
     return bpm ? { bpm: { bpm } } : null;
   });
   // Lists show the same tempo as the player (lib/preferred-tempo.ts).
@@ -14371,7 +14397,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPortableHistory}<PortableHistory {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onClose={()=>showPortableHistory=false} />{/if}
     {/key}
   </main>
-  {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={song ? "Tap to the beat" : "Tap to clicks"} hint={song ? "Tap, or press Space, on every beat of the song." : "Music is paused. Count ONE, two, three, four with the clicks and tap, or press Space, only on the high ONE."} count={tapSession.count} wanted={song ? TAPS_WANTED : CLICK_ACCENTS} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
+  {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={song ? "Tap to the beat" : "Fix a late speaker"} hint={song ? isPhone() ? "Tap anywhere in time with the music." : "Tap anywhere, or press Space, in time with the music." : "The music is paused. Count ONE, two, three, four with the clicks and tap only on the high ONE."} count={tapSession.count} wanted={song ? TAPS_WANTED : CLICK_ACCENTS} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
     <PartyLayer onclose={closeKiosk} onJump={partyElsewhere ? undefined : partyJump} paused={partyElsewhere ? undefined : paused} standalone={partyElsewhere || !playingTrack} onOpenDisplay={playingTrack && !partyElsewhere ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
   {/if}

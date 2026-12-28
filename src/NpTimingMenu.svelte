@@ -14,7 +14,7 @@
     /** Visual delay in ms (positive = beat effects later), the same stored offset as Settings → Beat latency offset. */
     latencyMs?: number; onLatency?: (ms: number) => void;
     outputDelay?: ComponentProps<typeof OutputDelayControl> | null;
-    beatInfo?: { kind: "grid" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null; onEnableBeatDetection?: () => void;
+    beatInfo?: { kind: "grid" | "tapped" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null; onEnableBeatDetection?: () => void;
     partyScreen?: { label: string; onOpen: () => void };
     onChange: (patch: Partial<NpDisplayConfig>) => void; onMoreSettings?: () => void; onClose: () => void;
   } = $props();
@@ -31,9 +31,10 @@
             <input id="dm-visual-delay" type="range" min="-2000" max="2000" step="10" value={latencyMs} aria-label="Visual delay" oninput={(event) => onLatency?.(Number(event.currentTarget.value))} />
             <small>Added on top of the output delay for lyrics, Pulse, Ring and the beat grid: later (+) or earlier (−).{#if latencyMs !== 0} <button type="button" class="dm-link" onclick={() => onLatency?.(0)}>Reset</button>{/if}</small>
           </div>{/if}
-          {#if beatInfo && (config.pulse !== "off" || config.ring !== "off")}
+          {#if beatInfo && (config.pulse !== "off" || config.ring !== "off" || beatInfo.kind === "off" && outputDelay?.onTapBeat)}
             <p class="dm-beatinfo" role="status" data-kind={beatInfo.kind}>
               {#if beatInfo.kind === "grid"}{beatInfo.origin === "stream" ? "Analysed beat grid (from this stream)." : "Analysed beat grid."}
+              {:else if beatInfo.kind === "tapped"}Following the beat you tapped.
               {:else if beatInfo.kind === "live"}Following the live tempo{beatInfo.bpm ? ` (${Math.round(beatInfo.bpm)} BPM)` : ""}.
               {:else if beatInfo.kind === "tempo"}Live tempo{beatInfo.bpm ? ` ${Math.round(beatInfo.bpm)} BPM` : ""}: the beat position is approximate, so effects stay subtle.
               {:else if beatInfo.kind === "analyzing"}No beat info for this track yet. Analyzing…
