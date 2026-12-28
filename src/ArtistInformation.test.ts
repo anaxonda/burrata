@@ -85,6 +85,24 @@ it("asks for an AI text only when the sources know nothing, and labels it", asyn
   expect(await show(async () => null, {id:"radio:2"})).toContain("Artist information is not available for this recording.");
 });
 
+it("offers the switch where nothing is known, and asks once it is on", async () => {
+  let on = false;
+  callMock.mockReset();
+  callMock.mockImplementation(async (command: string) => command === "get_artist_ai_text" && on ? {text:"A singer from Lyon.",model:"test/info"} : {text:null,model:null});
+  const target = document.createElement("div"); document.body.append(target);
+  const onAiTextSetting = vi.fn();
+  const settle = async () => { for (let i = 0; i < 8; i++) await tick(); };
+  const props = proxy({track:{id:"radio:5",artist:"Annelise",title:"Paper Lantern",album:null},loadArtist:async()=>null,onArtist:()=>{},onAiTextSetting});
+  const instance = mount(ArtistInformation, {target, props});
+  await settle();
+  target.querySelector<HTMLButtonElement>('[data-testid="artist-ai-setting"]')!.click();
+  expect(onAiTextSetting).toHaveBeenCalledOnce();
+  on = true; props.onAiTextSetting = undefined; await settle();
+  expect(target.textContent).toContain("A singer from Lyon.");
+  expect(target.querySelector('[data-testid="artist-ai-setting"]')).toBeNull();
+  await unmount(instance); target.remove();
+});
+
 it("links artists in the AI text through the lookup by name, and shows older texts without names", async () => {
   callMock.mockReset();
   callMock.mockImplementation(async (command: string) => command === "get_artist_ai_text" ? {text:"She sang in Harbour Nine.",names:["Harbour Nine"],model:"test/info"} : undefined);

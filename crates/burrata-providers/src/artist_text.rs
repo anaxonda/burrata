@@ -181,7 +181,7 @@ pub async fn write(
     if let Some(found) = remembered(store, &key) {
         return Ok(found);
     }
-    if connections.settings()?.lyrics_translation.artist_texts == ArtistTexts::Off {
+    if connections.settings()?.lyrics_translation.artist_texts != ArtistTexts::On {
         return Ok(ArtistText::default());
     }
     let Ok(connection) = connections.ai_connection(AiTask::Information) else {
@@ -305,7 +305,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_text_is_written_once_and_guests_only_read_it() {
-        let (_directory, store, manager) = setup(Some("key"), ArtistTexts::Auto);
+        let (_directory, store, manager) = setup(Some("key"), ArtistTexts::On);
         let ai = FakeAi {
             answer: NOTE,
             sent: Mutex::default(),
@@ -357,10 +357,11 @@ mod tests {
         let mut nameless = song();
         nameless.title.clear();
         for (key, texts, track) in [
-            (None, ArtistTexts::Auto, song()),
             (None, ArtistTexts::On, song()),
             (Some("key"), ArtistTexts::Off, song()),
-            (Some("key"), ArtistTexts::Auto, nameless),
+            // A key from before this setting existed.
+            (Some("key"), ArtistTexts::default(), song()),
+            (Some("key"), ArtistTexts::On, nameless),
         ] {
             let (_directory, store, manager) = setup(key, texts);
             let ai = FakeAi {
@@ -375,7 +376,7 @@ mod tests {
 
     #[test]
     fn a_text_remembered_without_names_still_shows() {
-        let (_directory, store, _manager) = setup(None, ArtistTexts::Auto);
+        let (_directory, store, _manager) = setup(None, ArtistTexts::On);
         let saved = json!({"text":"A singer.","model":"old/model"});
         store
             .set_provider_cache(CACHE, &key(&song()).unwrap(), &saved, KNOWN_TTL)

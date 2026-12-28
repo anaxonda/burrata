@@ -6,7 +6,7 @@
   import { onMount, onDestroy } from "svelte";
   import { call, desktop } from "./lib/api";
   interface TaskModels { lyricsTranslation: string; wordExplanations: string; songMatching: string; information: string }
-  interface LyricsTranslationConfig { provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string; taskModels?: TaskModels; artistTexts?: "auto" | "on" | "off" }
+  interface LyricsTranslationConfig { provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string; taskModels?: TaskModels; artistTexts?: "on" | "off" }
   interface Config { slskd: { enabled: boolean; baseUrl: string; downloadsPath: string; downloadSubfolder: string }; discogsEnabled: boolean; lastfmEnabled: boolean; acoustidEnabled?: boolean; lyricsTranslation?: LyricsTranslationConfig }
   interface Credential { present: boolean; sessionOnly: boolean; error?: string | null }
   interface Status { settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
@@ -170,7 +170,7 @@
         {#if task.suggestions.length}<datalist id={`ai-models-${task.key}`}>{#each task.suggestions as model}<option value={model}></option>{/each}</datalist>{/if}
       {/each}
     </details>
-    <SettingRow id="ai-artist-texts" label="Write missing artist information with AI" hint={aiConnected ? "Only when no other source has any. Always labelled." : "Starts when the AI connection is set up."} infoLabel="About AI artist information" info="When Track info is open and no source describes the artist, the artist’s name and the song’s title, album, year, genre and label go to the AI service above. Its short text is marked as written by AI, can be wrong, is remembered on this device and used for nothing else. Guests never cause a request."><input type="checkbox" class="setting-switch" role="switch" aria-label="Write missing artist information with AI" checked={config.lyricsTranslation!.artistTexts === "on" || aiConnected && config.lyricsTranslation!.artistTexts !== "off"} onchange={(event) => { config.lyricsTranslation!.artistTexts = event.currentTarget.checked ? "on" : "off"; }} /></SettingRow>
+    <SettingRow id="ai-artist-texts" label="Write missing artist information with AI" hint={aiConnected ? "Only when no other source has any. Always labelled." : "Needs the AI connection above."} infoLabel="About AI artist information" info="Off until you switch it on. When Track info is open and no source describes the artist, the artist’s name and the song’s title, album, year, genre and label go to the AI service above. Its short text is marked as written by AI, can be wrong, is remembered on this device and used for nothing else. Guests never cause a request."><input type="checkbox" class="setting-switch" role="switch" aria-label="Write missing artist information with AI" checked={config.lyricsTranslation!.artistTexts === "on"} onchange={(event) => { config.lyricsTranslation!.artistTexts = event.currentTarget.checked ? "on" : "off"; }} /></SettingRow>
     <div id="lyrics-translation-connection" class="connection-subsection">
       <h3>Lyrics translation</h3>
       <SettingRow label="Translate lyrics"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.lyricsTranslation!.enabled} /></SettingRow>

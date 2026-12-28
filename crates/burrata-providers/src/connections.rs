@@ -340,14 +340,15 @@ pub struct TaskModels {
     pub information: String,
 }
 
-/// "Write missing artist information with AI". `Auto` is on as soon as an AI connection exists.
+/// "Write missing artist information with AI": only after the owner switched it on. A key entered
+/// for lyrics translation is no consent to send anything else.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ArtistTexts {
     #[default]
-    Auto,
-    On,
+    #[serde(alias = "auto")]
     Off,
+    On,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1416,7 +1417,12 @@ mod tests {
         ] {
             assert_eq!(settings.lyrics_translation.model_for(task), "main");
         }
-        assert_eq!(settings.lyrics_translation.artist_texts, ArtistTexts::Auto);
+        assert_eq!(settings.lyrics_translation.artist_texts, ArtistTexts::Off);
+        for (saved, wanted) in [("auto", ArtistTexts::Off), ("on", ArtistTexts::On)] {
+            let read: LyricsTranslationSettings =
+                serde_json::from_value(serde_json::json!({"artistTexts":saved})).unwrap();
+            assert_eq!(read.artist_texts, wanted);
+        }
         settings.lyrics_translation.task_models.song_matching = " matcher ".into();
         settings.lyrics_translation.task_models.lyrics_translation = "translator".into();
         let update = |settings: &ConnectionSettings| ConnectionUpdate {

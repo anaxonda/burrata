@@ -80,12 +80,12 @@ describe("ConnectionsSetup Soulseek shares", () => {
     const matching = target.querySelector<HTMLInputElement>('[aria-label="Model for song matching"]')!;
     expect(matching.placeholder).toBe("Same as main model");
     matching.value = "openai/gpt-6.2-sol"; matching.dispatchEvent(new Event("input", { bubbles: true }));
-    // On because a connection exists; switching it off is remembered.
+    // A connection alone sends nothing about artists: "auto" of an earlier build counts as off.
     const texts = target.querySelector<HTMLInputElement>("#ai-artist-texts input")!;
-    expect(texts.checked).toBe(true);
+    expect(texts.checked).toBe(false);
     texts.click(); await settle();
     target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
-    expect(saveUpdate.settings.lyricsTranslation).toMatchObject({ model: "main", artistTexts: "off",
+    expect(saveUpdate.settings.lyricsTranslation).toMatchObject({ model: "main", artistTexts: "on",
       taskModels: { lyricsTranslation: "", wordExplanations: "", songMatching: "openai/gpt-6.2-sol", information: "" } });
     expect(target.querySelector("#ai-task-models summary")!.textContent).toBe("Models for other tasks · 1 set");
   });

@@ -7,9 +7,11 @@
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import type { Track } from "./lib/types";
   import { youtubeFeaturedArtist } from "./lib/track-display";
-  let {track, loadArtist, onArtist, onArtistRef, onArtistName, compact = false}: {
+  let {track, loadArtist, onArtist, onArtistRef, onArtistName, onAiTextSetting, compact = false}: {
     track: Track; loadArtist: (track: Track) => Promise<ArtistProfile | null>;
-    onArtist: () => void; onArtistRef?: (artist: ArtistRef) => void; onArtistName?: (name: string) => void; compact?: boolean;
+    onArtist: () => void; onArtistRef?: (artist: ArtistRef) => void; onArtistName?: (name: string) => void;
+    /** Where an AI text can be switched on; only given while that is possible and off. */
+    onAiTextSetting?: () => void; compact?: boolean;
   } = $props();
   let profile = $state<ArtistProfile | null>(null);
   let loading = $state(false);
@@ -67,14 +69,16 @@
     return () => {cancelled = true;};
   });
   $effect(() => {
-    if (!nothingKnown || !visible || askedFor === identity) return;
+    // Switched on in the meantime: ask again.
+    const question = `${identity} ${!onAiTextSetting}`;
+    if (!nothingKnown || !visible || askedFor === question) return;
     const current = untrack(() => track);
     if (!current.artist?.trim() || !current.title?.trim()) return;
-    const asked = askedFor = identity;
+    const asked = askedFor = question, about = identity;
     // The backend asks at most once per song and only when the owner allows it.
     void Promise.resolve(call<{text: string | null; names?: string[] | null; model: string | null} | null>("get_artist_ai_text", {track: {title: current.title.slice(0, 512), artist: current.artist.slice(0, 512),
       album: current.album?.slice(0, 512) ?? null, releaseDate: current.releaseDate?.slice(0, 40) ?? null, genre: current.genre?.slice(0, 160) ?? null, label: current.label?.slice(0, 160) ?? null}}))
-      .then(found => {if (asked === identity && nothingKnown && found?.text) aiText = {...found, text: found.text};}).catch(() => {});
+      .then(found => {if (asked === askedFor && about === identity && nothingKnown && found?.text) aiText = {...found, text: found.text};}).catch(() => {});
   });
   function openLink(segment: BiographySegment) {
     const action = biographyLinkAction(segment, { artist: !!onArtistRef, artistName: !!onArtistName });
@@ -92,11 +96,12 @@
   {#if biography.length}<p class:clamped={!expanded}>{@render linked(biography)}</p><button class="subtle" onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Read more"}</button>{#if profile?.biographySource}<small class="attribution">{#if wikipediaSource}<button class="source" onclick={() => void call("open_external_url", { url: wikipediaSource })}>Wikipedia ↗︎</button> · <button class="source" onclick={() => void call("open_external_url", { url: "https://creativecommons.org/licenses/by-sa/4.0/" })}>CC BY-SA ↗︎</button>{:else}{profile.biographySource}{/if}</small>{/if}
   {:else if featuredArtist}<p>Featured artist from the video title.</p>
   {:else if aiText}<p>{@render linked(aiSegments)}</p><small class="ai-note" data-testid="artist-ai-note">Written by AI, may contain mistakes{aiText.model ? ` · ${aiText.model}` : ""}</small>
-  {:else}<p>{loading ? "Loading artist information…" : "Artist information is not available for this recording."}</p>{/if}
+  {:else}<p>{loading ? "Loading artist information…" : "Artist information is not available for this recording."}</p>{#if nothingKnown && onAiTextSetting}<button class="subtle ai-offer" data-testid="artist-ai-setting" onclick={onAiTextSetting}>Let AI write missing artist information…</button>{/if}{/if}
   <button class="browse" onclick={browse}>Browse artist</button>
 </section>
 <style>
   .compact.artist-information{margin-top:26px}
+  .ai-offer{display:block;text-align:left}
   .ai-note{display:block;color:var(--muted);font-size:12px;margin:6px 0 10px;overflow-wrap:anywhere}
   h2{font-size:24px;margin:0 0 22px}.portrait{width:95px;height:95px;border-radius:50%;overflow:hidden;margin-bottom:22px}.artist-name{display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;border:0;padding:0;background:transparent;color:var(--text);text-align:left;font-size:20px;font-weight:700;cursor:pointer}p{white-space:pre-wrap;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}.clamped{display:-webkit-box;-webkit-line-clamp:4;line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}.subtle{background:transparent;border:0;color:var(--muted);padding:0;font-size:13px;cursor:pointer}.biography-link{display:inline;border:0;padding:0;background:transparent;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}.source{border:0;background:transparent;color:inherit;padding:0;font:inherit;cursor:pointer;text-decoration:underline}.attribution{display:block;margin-top:12px;color:var(--muted)}.browse{margin-top:18px;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px}.compact h2{font-size:15px;margin-bottom:12px}.compact .artist-name{font-size:14px}.compact .portrait{width:64px;height:64px;margin-bottom:12px}.compact p{font-size:12px}.compact .browse{font-size:12px}button:hover{text-decoration:underline}button:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
 </style>
