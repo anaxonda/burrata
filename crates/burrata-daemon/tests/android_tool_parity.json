@@ -436,6 +436,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_artist_ai_text": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_artist_artwork": {
       "reason": "",
       "status": "supported"
@@ -1360,6 +1364,10 @@
       "reason": "",
       "status": "supported"
     },
+    "reject_ai_match": {
+      "reason": "",
+      "status": "supported"
+    },
     "relocate_assets": {
       "reason": "",
       "status": "supported"
@@ -1524,6 +1532,10 @@
       "reason": "",
       "status": "supported"
     },
+    "resolve_youtube_display_artist": {
+      "reason": "",
+      "status": "supported"
+    },
     "restore_backup": {
       "reason": "",
       "status": "supported"
@@ -1561,10 +1573,6 @@
       "status": "supported"
     },
     "retry_download_operation": {
-      "reason": "",
-      "status": "supported"
-    },
-    "resolve_youtube_display_artist": {
       "reason": "",
       "status": "supported"
     },

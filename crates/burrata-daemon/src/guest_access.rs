@@ -305,6 +305,7 @@ const CATALOG_PAGE_TOOLS: &[&str] = &[
     "get_artist_top_tracks",
     "get_artist_tracks",
     "get_artist_artwork",
+    "get_artist_ai_text",
     "get_artist_collaborations",
     "browse_remote_artist_tracks",
     "lookup_recording_artwork",

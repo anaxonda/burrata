@@ -527,3 +527,67 @@ describe("signing and HEAD that never answer", () => {
   });
 });
 
+describe("a song only the AI finds", () => {
+  const chosen = { id: "youtube:bbbbbbbbbbb", provider: "youtube", title: "Another upload", uploader: null, url: "https://www.youtube.com/watch?v=bbbbbbbbbbb" };
+  /** A server that names the source in its links and refuses a link once the song has another source. */
+  function server() {
+    const source: Record<string, "ai" | "rules" | "none"> = { a: "rules", b: "none", c: "rules", d: "none" };
+    const asked: string[] = [];
+    let serial = 0;
+    const status = (url: string) => {
+      const [, id, told] = /\/s\/(\w+)\?.*src=(\w+)/.exec(url)!;
+      return told === source[id] ? 200 : 409;
+    };
+    const signStream = async (id: string, options?: { preload?: boolean }): Promise<SignedStream> => {
+      if (source[id] === "none" && !options?.preload) { asked.push(id); source[id] = "ai"; }
+      const link = { url: `/s/${id}?n=${++serial}&src=${source[id]}`, downloadUrl: "/d", expiresInSeconds: 3600 };
+      return source[id] === "none" ? { ...link, probeError: { status: 404 } }
+        : { ...link, info: { transcoded: false, duration: 100, mimeType: "audio/mpeg", ...(source[id] === "ai" ? { aiMatch: chosen } : {}) } };
+    };
+    const fetch = async (url: RequestInfo | URL) => new Response(null, { status: status(String(url)) });
+    return { source, asked, status, ...setup({ deps: { signStream }, fetch: fetch as typeof globalThis.fetch }) };
+  }
+  const marked = (backend: WebPlaybackBackend) => backend.snapshot().candidate?.id ?? null;
+
+  it("asks the AI when the song plays, not while it is only next", async () => {
+    const { asked, backend } = server();
+    await backend.command({ action: "play", tracks: [track("a"), track("b"), track("c")], index: 0 });
+    await flush();
+    expect(asked).toEqual([]);
+    await backend.command({ action: "remove", index: 1 });
+    await flush();
+    expect(asked).toEqual([]);
+    await backend.command({ action: "play", tracks: [track("a"), track("d")], index: 0 });
+    await flush();
+    await backend.command({ action: "next" });
+    await flush();
+    expect(asked).toEqual(["d"]);
+    expect(marked(backend)).toBe(chosen.id);
+  });
+
+  it("names the source that is really sent after it was replaced", async () => {
+    const { source, status, backend, current } = server();
+    source.a = "ai";
+    const play = async () => {
+      await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+      await flush();
+      // What an element does with a refused link.
+      if (status(current().src) !== 200) { current().fire("error"); await flush(); await flush(); }
+    };
+    await play();
+    expect(marked(backend)).toBe(chosen.id);
+    source.a = "rules"; // a verified copy was saved meanwhile
+    await play();
+    expect(status(current().src)).toBe(200);
+    expect(marked(backend)).toBeNull();
+    // In the middle of the song, and the other way round.
+    current().metadata();
+    current().currentTime = 40;
+    source.a = "ai";
+    current().fire("error");
+    await flush(); await flush();
+    expect(marked(backend)).toBe(chosen.id);
+    expect(status(current().src)).toBe(200);
+    expect(backend.snapshot().status).not.toBe("failed");
+  });
+});

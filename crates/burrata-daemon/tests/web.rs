@@ -4,7 +4,14 @@ use burrata_daemon::{start, DaemonConfig, RunningDaemon};
 use reqwest::{header, Client, Method, RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 struct Web {
     _dir: tempfile::TempDir,
@@ -105,6 +112,20 @@ impl Web {
         let (status, cookie, _) = self.redeem(invitation["code"].as_str().unwrap()).await;
         assert_eq!(status, 200);
         cookie_pair(&cookie.unwrap())
+    }
+
+    // Owner invitations always mint at the server's owner tier.
+    fn reader_cookie(&self) -> String {
+        let (info, token) = self
+            .daemon
+            .devices
+            .create("reader", burrata_daemon::tokens::Tier::Read)
+            .unwrap();
+        self.daemon
+            .devices
+            .set_device_type(&info.id, burrata_daemon::device_access::DeviceType::Browser)
+            .unwrap();
+        format!("burrata_session={token}")
     }
 
     async fn call(&self, cookie: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
@@ -1931,6 +1952,126 @@ async fn https_negotiates_h2_compresses_json_and_never_audio() {
 
 fn http_body_util_empty() -> axum::body::Body {
     axum::body::Body::empty()
+}
+
+/// A stand-in for the AI service: its address, and how often it was asked.
+async fn ai_service(answer: Value) -> (String, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let body = json!({"choices": [{"message": {"content": answer.to_string()}}]});
+    let app = axum::Router::new().fallback(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        let body = body.clone();
+        async move { axum::Json(body) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (address, asked)
+}
+
+/// A new artist text is paid for by the owner: only a device that may control things asks for one.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owners_device_has_an_artist_text_written() {
+    use burrata_providers::connections::{ArtistTexts, ConnectionSettings, ConnectionUpdate};
+    let w = web(true, false).await;
+    let text = "Annelise is a singer.";
+    let (address, asked) = ai_service(json!({"known": true, "text": text, "names": []})).await;
+    let mut settings = ConnectionSettings::default();
+    settings.lyrics_translation.base_url = address;
+    settings.lyrics_translation.model = "test/model".into();
+    settings.lyrics_translation.task_models.information = "test/model".into();
+    settings.lyrics_translation.artist_texts = ArtistTexts::On;
+    w.daemon
+        .service
+        .ctx
+        .connections
+        .update(ConnectionUpdate {
+            settings,
+            lyrics_translation_api_key: Some("key".into()),
+            ..ConnectionUpdate::default()
+        })
+        .unwrap();
+    let reader = w.reader_cookie();
+    let guest = w.pair("guest", json!({})).await;
+    let devices = &w.daemon.devices;
+    let id = devices
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name.starts_with("guest-"))
+        .unwrap()
+        .id;
+    let online = serde_json::from_value(json!({"searchOnline": true})).unwrap();
+    devices.set_guest_permissions(&id, online).unwrap();
+    let owner = w.pair("owner", json!({})).await;
+    let song = json!({"track": {"title": "Paper Lantern", "artist": "Annelise"}});
+    let read = |cookie: String| {
+        let (w, song) = (&w, song.clone());
+        async move {
+            let (_, body) = w.call(&cookie, "get_artist_ai_text", song).await;
+            assert_eq!(body["isError"], false, "{body}");
+            body["structuredContent"]["result"]["text"].clone()
+        }
+    };
+    for cookie in [&reader, &guest] {
+        assert_eq!(read(cookie.clone()).await, Value::Null);
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(read(owner).await, text);
+    // Once it is written, everybody may read it.
+    for cookie in [&reader, &guest] {
+        assert_eq!(read(cookie.clone()).await, text);
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    w.daemon.shutdown().await;
+}
+
+/// "Not the right song" in the owner's browser, with changes from other devices left off.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owners_browser_may_refuse_the_ais_choice_without_remote_manage() {
+    let w = web(true, false).await;
+    let store = w.daemon.service.ctx.store.clone();
+    let upload = "youtube:bbbbbbbbbbb";
+    store
+        .remember_ai_match("spotify:1", upload, &json!({"id": upload}))
+        .unwrap();
+    let refuse = json!({"trackId": "spotify:1", "candidateId": upload});
+    let reader = w.reader_cookie();
+    let guest = w.pair("guest", json!({})).await;
+    for cookie in [&reader, &guest] {
+        let (_, body) = w.call(cookie, "reject_ai_match", refuse.clone()).await;
+        assert_eq!(error_code(&body), "TOKEN_SCOPE_DENIED", "{body}");
+    }
+    assert_eq!(
+        store.ai_match_record("spotify:1").unwrap()["match"]["id"],
+        upload
+    );
+    let owner = w.pair("owner", json!({})).await;
+    // A browser token presented as a bearer has no browser-session exception.
+    let denied: Value = w
+        .req(Method::POST, "/v1/call")
+        .bearer_auth(owner.strip_prefix("burrata_session=").unwrap())
+        .json(&json!({"name":"reject_ai_match","arguments":refuse}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(error_code(&denied), "TOKEN_SCOPE_DENIED", "{denied}");
+    let (_, body) = w.call(&owner, "reject_ai_match", refuse).await;
+    assert_eq!(body["isError"], false, "{body}");
+    let record = store.ai_match_record("spotify:1").unwrap();
+    assert!(record["match"].is_null(), "{record}");
+    assert_eq!(record["rejectedByUser"], json!([upload]));
+    // Nothing else of the kind opens up.
+    let other = json!({"trackId": "spotify:1"});
+    let (_, body) = w
+        .call(&owner, "clear_user_chosen_playback_source", other)
+        .await;
+    assert_eq!(body["isError"], true, "{body}");
+    w.daemon.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

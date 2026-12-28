@@ -154,6 +154,9 @@ impl Active {
             is_explicit(&row),
         )
         .map_err(Refusal::into_error)?;
+        ctx.store
+            .remember_guest_songs([id])
+            .map_err(CommandError::failed)?;
         let out = self.output.as_mut().ok_or_else(no_party)?;
         let entry = uuid::Uuid::new_v4().to_string();
         let track = compact_track(&json!(row));

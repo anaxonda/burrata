@@ -23,6 +23,8 @@ mod playlist_revision;
 use playlist_revision::ReplaceGuard;
 pub use playlist_revision::Replacement;
 
+#[path = "storage_ai_match.rs"]
+pub mod ai_match;
 #[path = "storage_artist_links.rs"]
 pub mod artist_links;
 #[path = "storage_beat_corrections.rs"]

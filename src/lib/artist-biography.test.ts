@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { biographyLinkAction, biographySegments, lastFmArtistName } from "./artist-biography";
+import { aiTextSegments, biographyLinkAction, biographySegments, lastFmArtistName } from "./artist-biography";
 
 describe("artist biographies", () => {
   it("normalizes Discogs paragraphs and links from the reported profile", () => {
@@ -126,5 +126,30 @@ describe("the Wikipedia credit in YouTube Music biographies", () => {
   it("leaves a biography that only mentions Wikipedia alone", () => {
     const raw = "From Wikipedia (https://en.wikipedia.org/wiki/X) he learned nothing.";
     expect(text(raw)).toBe(raw);
+  });
+});
+
+describe("artists named in a text written by AI", () => {
+  const links = (text: string, names: string[], self: string[] = ["Han Seo-Bin"]) => aiTextSegments(text, names, self).filter(segment => segment.artistName).map(segment => segment.artistName);
+  it("links the first whole mention only, longer names first, and keeps the text as it is", () => {
+    const text = "Han Seo-Bin led The Harbour Nine and Harbour. Harbour and The Harbour Nine toured.";
+    const segments = aiTextSegments(text, ["Harbour", "The Harbour Nine"], ["Han Seo-Bin"]);
+    expect(segments).toEqual([{ text: "Han Seo-Bin led " }, { text: "The Harbour Nine", artistName: "The Harbour Nine" }, { text: " and " },
+      { text: "Harbour", artistName: "Harbour" }, { text: ". Harbour and The Harbour Nine toured." }]);
+    // A part of a longer name is not a mention of its own.
+    expect(links("The Harbour Nine. The Harbour Nine again.", ["The Harbour Nine", "Harbour"])).toEqual(["The Harbour Nine"]);
+    expect(links("Harbourside is a place.", ["Harbour"])).toEqual([]);
+  });
+  it("links no missing name, not the artist, and no part of the artist's name", () => {
+    expect(links("Han Seo-Bin sings. Han Seo-Bin writes.", ["Somebody", "han seo-bin", "Han", ""])).toEqual([]);
+    expect(links("한서빈 played with Harbour Nine.", ["한서빈", "Harbour Nine"], ["Han Seo-Bin", "한서빈"])).toEqual(["Harbour Nine"]);
+  });
+  it("handles other scripts, at most eight links, and markup as plain text", () => {
+    expect(links("Она пела с группой «Синий Причал».", ["Синий Причал"])).toEqual(["Синий Причал"]);
+    expect(links("작은항구, 푸른등대 bandmates", ["작은항구", "푸른등대"])).toEqual(["작은항구", "푸른등대"]);
+    const many = Array.from({ length: 12 }, (_, i) => `Band${String.fromCharCode(65 + i)}`);
+    expect(links(many.join(", "), many)).toEqual(many.slice(0, 8));
+    expect(aiTextSegments("<b>Harbour</b> [x](y)", ["Harbour"], [])).toEqual([{ text: "<b>" }, { text: "Harbour", artistName: "Harbour" }, { text: "</b> [x](y)" }]);
+    expect(aiTextSegments("Old text.", [], [])).toEqual([{ text: "Old text." }]);
   });
 });

@@ -2289,7 +2289,18 @@ async fn a_station_link_is_planned_from_the_directory_and_ends_with_search() {
         let (id, listener) = (id.to_owned(), listener.to_owned());
         async move {
             let track = Some(directory_station_track(&id));
-            let planned = plan_for(service, &id, false, track, true, true, &listener, false).await;
+            let planned = plan_for(
+                service,
+                &id,
+                false,
+                track,
+                true,
+                true,
+                &listener,
+                false,
+                Purpose::Other,
+            )
+            .await;
             planned.map_err(|refusal| refusal.response().status().as_u16())
         }
     };
@@ -2479,6 +2490,7 @@ async fn guest_public_plan_is_independent_of_host_assets_and_choices() {
                 signed.public_only,
                 true,
                 "device:test",
+                Purpose::Other,
             )
             .await;
             if drm {
@@ -3700,7 +3712,17 @@ async fn a_long_kept_plan_ends_with_a_changed_setting_or_match() {
 async fn probed(guest: &Guest, listener: &str, song: &str) -> Result<(), (u16, String)> {
     let service = &guest.daemon.service;
     let track = service.ctx.store.public_catalog_track(song).unwrap();
-    let probe = probe(service, song, None, false, track, true, true, listener);
+    let probe = probe(
+        service,
+        song,
+        None,
+        false,
+        track,
+        true,
+        true,
+        listener,
+        Purpose::Other,
+    );
     let Err(refusal) = Box::pin(probe).await else {
         return Ok(());
     };
@@ -3786,4 +3808,219 @@ async fn a_lookup_nobody_wants_any_more_stops() {
         .await;
     assert_eq!(stream.lookups.running(), 0);
     guest.daemon.shutdown().await;
+}
+
+/// What the AI chose may be heard, but never becomes a file named and tagged as the song: not
+/// from the plan its playback left behind, and not from a new lookup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unverified_choice_is_heard_but_not_downloaded() {
+    use burrata_core::models::Candidate;
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let wrong = guest.dir.path().join("tones.wav");
+    let Some(_) = wav(guest.dir.path()) else {
+        return;
+    };
+    // Its own file is gone, so a new lookup finds nothing and asks no site.
+    let id = "local:gone";
+    let track = Track {
+        id: id.into(),
+        provider: "local".into(),
+        provider_id: "gone".into(),
+        title: "Blue Paper Boat".into(),
+        artist: "Han Seo-Bin".into(),
+        ..Track::default()
+    };
+    service
+        .ctx
+        .store
+        .cache_missing_tracks(std::slice::from_ref(&track))
+        .unwrap();
+    let track = service.ctx.store.get_track(id).unwrap().unwrap();
+    let (_, owner) = guest
+        .daemon
+        .devices
+        .create("phone", crate::tokens::Tier::Manage)
+        .unwrap();
+    let mut chosen = plan(song("http://127.0.0.1:1/"));
+    chosen.origin = Origin::File(wrong.clone());
+    chosen.duration = Some(12.);
+    chosen.candidate = Some(Arc::new(Candidate {
+        id: "youtube:bbbbbbbbbbb".into(),
+        provider: "youtube".into(),
+        title: "Another song".into(),
+        source_metadata: Some(serde_json::json!({"aiMatched":true,"playbackOnly":true})),
+        ..Candidate::default()
+    }));
+    let base = guest.base.replace(SONG, id);
+    let ask = |path: &str| {
+        reqwest::Client::new()
+            .get(format!("{base}{path}"))
+            .timeout(Duration::from_secs(60))
+            .bearer_auth(&owner)
+            .send()
+    };
+    let key = format!("false:{id}");
+    service.stream.remember_plan(&key, &track, &chosen, None);
+    assert_eq!(ask("").await.unwrap().status(), StatusCode::OK);
+    for query in ["?tags=1", "?tags=0", "?format=safari", "?prepare=1"] {
+        let answer = ask(&format!("/download{query}")).await.unwrap();
+        let status = answer.status();
+        let body = answer.bytes().await.unwrap();
+        // A preparation may start its answer before it knows.
+        let refused: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_ne!(refused["ok"], true, "{query}");
+        assert!(refused["error"].is_object(), "{query} {status}");
+    }
+    // It still plays. Once the song itself is there, the download finds that, although the
+    // choice is still remembered, and it takes the choice's place for listening too.
+    assert_eq!(ask("").await.unwrap().status(), StatusCode::OK);
+    let own = guest.dir.path().join("own.wav");
+    std::fs::write(&own, std::fs::read(&wrong).unwrap()).unwrap();
+    let own = own.to_string_lossy().into_owned();
+    let mut saved = track.clone();
+    saved.local_path = Some(own.clone());
+    saved.local_availability = "available".into();
+    let store = &service.ctx.store;
+    store.save_track(&saved).unwrap();
+    store
+        .save_asset(&burrata_core::models::LocalAsset {
+            id: "asset-gone".into(),
+            recording_id: id.into(),
+            path: own.clone(),
+            hash: "own".into(),
+            source_codec: "wav".into(),
+            final_codec: "wav".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: Some(12.),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: saved,
+        })
+        .unwrap();
+    let kept = service.stream.cached_plan(&key).unwrap();
+    assert!(kept.plan.playback_only());
+    let file = ask("/download?tags=0").await.unwrap();
+    assert_eq!(file.status(), StatusCode::OK);
+    assert!(file.bytes().await.unwrap().len() > 1000);
+    let kept = service.stream.cached_plan(&key).unwrap();
+    assert!(!kept.plan.playback_only());
+    assert!(matches!(&kept.plan.origin, Origin::File(path) if path == FsPath::new(&own)));
+    guest.daemon.shutdown().await;
+}
+
+/// The owner's page over HTTP: making the next song ready is not listening, and a link made for
+/// one source does not serve another under its name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() {
+    use burrata_core::models::Candidate;
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let Some(_) = wav(guest.dir.path()) else {
+        return;
+    };
+    // Its own file is gone, so a new lookup finds nothing and asks no site.
+    let id = "local:gone";
+    let track = Track {
+        id: id.into(),
+        provider: "local".into(),
+        provider_id: "gone".into(),
+        title: "Blue Paper Boat".into(),
+        artist: "Han Seo-Bin".into(),
+        ..Track::default()
+    };
+    service
+        .ctx
+        .store
+        .cache_missing_tracks(std::slice::from_ref(&track))
+        .unwrap();
+    let (_, owner) = guest
+        .daemon
+        .devices
+        .create("phone", crate::tokens::Tier::Control)
+        .unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", guest.daemon.addr);
+    let sign = |preload: bool| {
+        let request = client
+            .post(format!("{base}/v1/stream/sign"))
+            .header("cookie", format!("burrata_session={owner}"))
+            .header("origin", &base[..])
+            .header("x-burrata-request", "1")
+            .json(&serde_json::json!({"trackId":id,"probe":true,"preload":preload}));
+        async move {
+            let answer = request.send().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            answer.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+    let get = |url: String| {
+        let request = client.get(format!("{base}{url}"));
+        async move { request.send().await.unwrap() }
+    };
+    let link = |signed: &serde_json::Value| signed["url"].as_str().unwrap().to_owned();
+    let looked_up_for = || std::mem::take(&mut *service.stream.purposes.lock().unwrap());
+
+    let ready = sign(true).await;
+    assert_eq!(ready["probeError"]["status"], 404, "{ready}");
+    let ahead = get(link(&ready)).await;
+    assert_eq!(ahead.status(), StatusCode::NOT_FOUND);
+    assert_eq!(looked_up_for(), [Purpose::OwnerWithoutAsking; 2]);
+    // It is really played now. The link itself asks nothing: it can be passed on.
+    let played = get(link(&sign(false).await)).await;
+    assert_eq!(played.status(), StatusCode::NOT_FOUND);
+    let both = [Purpose::OwnerListens, Purpose::OwnerWithoutAsking];
+    assert_eq!(looked_up_for(), both);
+
+    let mut chosen = plan(song("http://127.0.0.1:1/"));
+    chosen.origin = Origin::File(guest.dir.path().join("tones.wav"));
+    chosen.duration = Some(12.);
+    chosen.candidate = Some(Arc::new(Candidate {
+        id: "youtube:bbbbbbbbbbb".into(),
+        provider: "youtube".into(),
+        source_metadata: Some(serde_json::json!({"aiMatched":true,"playbackOnly":true})),
+        ..Candidate::default()
+    }));
+    let mut verified = chosen.clone();
+    verified.candidate = Some(Arc::new(Candidate::default()));
+    let track = service.ctx.store.get_track(id).unwrap().unwrap();
+    let key = format!("false:{id}");
+    let found = |plan: &Plan| service.stream.remember_plan(&key, &track, plan, None);
+
+    found(&chosen);
+    let by_ai = sign(false).await;
+    assert_eq!(by_ai["info"]["aiMatch"]["id"], "youtube:bbbbbbbbbbb");
+    assert_eq!(get(link(&by_ai)).await.status(), StatusCode::OK);
+    // A verified source took its place, and then the other way round.
+    found(&verified);
+    let replaced = get(link(&by_ai)).await;
+    assert_eq!(replaced.status(), StatusCode::CONFLICT);
+    let by_rules = sign(false).await;
+    assert!(by_rules["info"].get("aiMatch").is_none(), "{by_rules}");
+    assert_eq!(get(link(&by_rules)).await.status(), StatusCode::OK);
+    found(&chosen);
+    let replaced = get(link(&by_rules)).await;
+    assert_eq!(replaced.status(), StatusCode::CONFLICT);
+    guest.daemon.shutdown().await;
+}
+
+#[test]
+fn a_page_learns_which_upload_the_ai_chose() {
+    use burrata_core::models::Candidate;
+    let mut candidate = Candidate {
+        id: "youtube:bbbbbbbbbbb".into(),
+        provider: "youtube".into(),
+        title: "x".repeat(1000),
+        ..Candidate::default()
+    };
+    assert_eq!(ai_match_facts(&candidate), None);
+    candidate.source_metadata = Some(serde_json::json!({"aiMatched":true}));
+    let facts = ai_match_facts(&candidate).unwrap();
+    assert_eq!(facts["id"], "youtube:bbbbbbbbbbb");
+    assert_eq!(facts["title"].as_str().unwrap().len(), 300);
 }

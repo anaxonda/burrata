@@ -9407,6 +9407,17 @@ fn final_catalog_identifier<'a>(words: &'a [&'a str]) -> Option<&'a str> {
     })
 }
 
+/// A source that may only be heard (the AI's choice, for example) never becomes a file.
+fn refuse_playback_only(candidate: &Candidate) -> Result<(), String> {
+    if crate::radio_song::is_playback_only(candidate) {
+        return Err(
+            "This source is not verified to be the song, so it cannot be downloaded. Choose another source"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 impl AcquisitionManager {
     pub fn new(
         host: Arc<dyn AcquisitionHost>,
@@ -9765,6 +9776,12 @@ impl AcquisitionManager {
         if let Ok(mut slot) = self.inner.remote_playlists.lock() {
             *slot = Some(service);
         }
+    }
+    pub(crate) fn connections(&self) -> &ConnectionManager {
+        &self.inner.connections
+    }
+    pub(crate) fn store(&self) -> Arc<Store> {
+        self.inner.store.clone()
     }
     /// The same manager for a guest's work: the signed-in services are absent, as on a host
     /// where nobody signed in. Task-local guest marks do not follow spawned work; this does.
@@ -12012,6 +12029,8 @@ impl AcquisitionManager {
         // lease moves to the worker and covers resolver, transfer, temp stage,
         // publication, tagging/artwork, Store commit, and journal ack.
         let library_write = self.inner.store.try_library_write()?;
+        // Before the candidate is rewritten below, which can take the mark away.
+        refuse_playback_only(&request.candidate)?;
         if !matches!(
             request.disposition,
             crate::models::ReplacementDisposition::Keep
@@ -12228,6 +12247,7 @@ impl AcquisitionManager {
         library_write: LibraryWritePermit,
         prior: Option<DownloadJob>,
     ) -> Result<DownloadJob, String> {
+        refuse_playback_only(&job.candidate)?;
         let (tx, rx) = idle_cancel();
         let host = Arc::new(AtomicBool::new(false));
         // Save and spawn under the same admission lock. No queued row on refusal.
@@ -14953,6 +14973,75 @@ mod tests {
             .start(job, Settings::default(), store.try_library_write().unwrap())
             .await
             .is_err());
+        assert!(store.list_jobs().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_source_that_may_only_be_heard_is_not_downloaded() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            crate::test_support::open_store(&directory.path().join("heard.sqlite")).unwrap(),
+        );
+        let connections = Arc::new(ConnectionManager::new(store.clone()));
+        let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let candidate = Candidate {
+            id: "youtube:bbbbbbbbbbb".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=bbbbbbbbbbb".into(),
+            source_metadata: Some(serde_json::json!({"aiMatched":true,"playbackOnly":true})),
+            ..Candidate::default()
+        };
+        let job: DownloadJob = serde_json::from_value(serde_json::json!({
+            "id":"heard","track":Track{id:"fixture:heard".into(),..Track::default()},
+            "candidate":candidate,"state":"queued","progress":0.0,"createdAt":"2026-12-28","outputProfile":"source"
+        }))
+        .unwrap();
+        let error = manager
+            .start(job, Settings::default(), store.try_library_write().unwrap())
+            .await
+            .unwrap_err();
+        assert!(error.contains("not verified"), "{error}");
+        assert!(store.list_jobs().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_marked_source_is_refused_before_its_mark_is_rewritten() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            crate::test_support::open_store(&directory.path().join("marked.sqlite")).unwrap(),
+        );
+        let connections = Arc::new(ConnectionManager::new(store.clone()));
+        let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        for (provider, url) in [
+            ("bandcamp", "https://artist.bandcamp.com/track/paper-boat"),
+            ("youtube", "https://www.youtube.com/watch?v=bbbbbbbbbbb"),
+        ] {
+            let error = manager
+                .enqueue(
+                    DownloadRequest {
+                        track: Track {
+                            id: "fixture:marked".into(),
+                            ..Track::default()
+                        },
+                        candidate: Candidate {
+                            id: format!("{provider}:marked"),
+                            provider: provider.into(),
+                            url: url.into(),
+                            source_metadata: Some(serde_json::json!({"playbackOnly":true})),
+                            ..Candidate::default()
+                        },
+                        format_id: None,
+                        output_profile: "source".into(),
+                        disposition: ReplacementDisposition::Keep,
+                        chapter_ids: None,
+                        playlist_context: None,
+                    },
+                    Settings::default(),
+                )
+                .await
+                .unwrap_err();
+            assert!(error.contains("not verified"), "{provider}: {error}");
+        }
         assert!(store.list_jobs().unwrap().is_empty());
     }
 

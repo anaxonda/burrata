@@ -312,6 +312,14 @@ fn unauthorized_list() -> (StatusCode, Json<Value>) {
     )
 }
 
+// Only the owner's browser session may refuse a playback choice without manage access.
+pub(crate) fn browser_rejection(local: bool, device: &Device, tool: &str) -> bool {
+    tool == "reject_ai_match"
+        && local
+        && device.device_type == crate::device_access::DeviceType::Browser
+        && crate::stream::owner_diagnostics(device)
+}
+
 fn listing(
     state: &RemoteState,
     headers: &HeaderMap,
@@ -326,7 +334,9 @@ fn listing(
         .list()
         .iter()
         .filter(|spec| {
-            state.service.lists(spec, embedded) && state.policy.visible_to(&device, spec)
+            state.service.lists(spec, embedded)
+                && (state.policy.visible_to(&device, spec)
+                    || browser_rejection(bearer(headers).is_none(), &device, &spec.name))
         })
         .map(|spec| {
             if detailed {
@@ -743,6 +753,7 @@ async fn gated_call(
                     }
                 }
             }
+            None if browser_rejection(local, device, &spec.name) => Verdict::Allow,
             None if embedded_local && state.policy.remote_manage => Verdict::Allow,
             None => match state.policy.check_device(device, spec) {
                 // An owner's own browser session (cookie) on a daemon that allows remote management takes the
@@ -1487,6 +1498,7 @@ fn narrow_capabilities(
                 .is_some_and(|spec| {
                     state.service.lists(spec, embedded)
                         && (state.policy.visible_to(device, spec)
+                            || browser_rejection(local, device, &spec.name)
                             || (state.policy.remote_manage
                                 && crate::remote::embedded_local_allows(
                                     device, loopback, &spec.name,

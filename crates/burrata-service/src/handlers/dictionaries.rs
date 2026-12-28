@@ -6,7 +6,7 @@ use crate::{
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::{
-    connections::{ConnectionManager, LyricsTranslationConnection},
+    connections::{AiTask, ConnectionManager, LyricsTranslationConnection},
     dictionaries::{language, Dictionaries},
     lyrics_translation::{self, AllowedModel},
     wiktionary,
@@ -217,7 +217,7 @@ pub(super) fn call<'a>(
 fn word_explanation_connection(
     manager: &ConnectionManager,
 ) -> Result<LyricsTranslationConnection, String> {
-    manager.media_context_connection()
+    manager.ai_connection(AiTask::WordExplanations)
 }
 
 /// The AI model that the person allowed for picked words, if any.
@@ -233,6 +233,74 @@ fn allowed_model(a: &Value) -> Result<Option<AllowedModel>, CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn word_and_phrase_models_are_independent_and_consent_follows_the_phrase_model() {
+        use burrata_providers::connections::MemoryCredentialStore;
+        use burrata_store::{hooks::NoopStoreHooks, storage::Store};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::open(&dir.path().join("library.sqlite"), Arc::new(NoopStoreHooks)).unwrap();
+        let manager = Arc::new(ConnectionManager::with_keyring(
+            Arc::new(store),
+            MemoryCredentialStore::new(),
+        ));
+        let save = |settings: Value| {
+            let manager = manager.clone();
+            async move {
+                super::super::connections::save_connections_value(
+                    &manager,
+                    &json!({
+                        "settings": {"lyricsTranslation": settings},
+                        "lyricsTranslationApiKey": "fixture"
+                    }),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let status = save(json!({
+            "enabled": true, "provider": "openaiCompatible", "targetLanguage": "en",
+            "baseUrl": "https://ai.test/v1", "model": "",
+            "taskModels": {"wordExplanations": "words", "lyricsTranslation": "first"}
+        }))
+        .await;
+        assert_eq!(status["wordExplanationAvailable"], true);
+        assert_eq!(status["phraseModelAvailable"], true);
+        assert_eq!(status["contextLookupAvailable"], false);
+        assert_eq!(
+            word_explanation_connection(&manager).unwrap().model,
+            "words"
+        );
+        let first = manager.lyrics_translation().unwrap().unwrap();
+        assert_eq!(first.model, "first");
+        let allowed = allowed_model(&json!({"allowModel": {
+            "use": "direct", "baseUrl": first.base_url, "model": first.model
+        }}))
+        .unwrap();
+        save(json!({"taskModels": {"lyricsTranslation": "second"}})).await;
+        let second = manager.lyrics_translation().unwrap().unwrap();
+        assert_eq!(second.model, "second");
+        assert_eq!(
+            word_explanation_connection(&manager).unwrap().model,
+            "words"
+        );
+        let result = lyrics_translation::translate_phrase(
+            second,
+            "bonjour",
+            "",
+            Some("fr"),
+            false,
+            allowed.as_ref(),
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err(),
+            "The AI connection was changed. Allow it again to use it"
+        );
+    }
 
     #[test]
     fn a_model_is_allowed_by_name_and_use_only() {

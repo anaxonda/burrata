@@ -18,6 +18,8 @@ use tokio::sync::watch;
 use crate::playback_failure::SOULSEEK_DOWNLOAD_REQUIRED;
 
 use crate::musicbrainz_video_link;
+#[path = "ai_match.rs"]
+pub mod ai_match;
 #[path = "playback_match.rs"]
 mod policy_matching;
 pub use crate::spotify_role_diagnostics;
@@ -435,6 +437,15 @@ pub enum PreloadResolution {
 }
 
 impl PreloadResolution {
+    /// The next song in the queue may be skipped or removed before its turn; one the listener
+    /// asked for plays now.
+    fn ai_use(self, still_next: ai_match::StillNext) -> ai_match::AiUse {
+        match self {
+            Self::Scheduled { .. } => ai_match::AiUse::Next(still_next),
+            Self::ManualNext { .. } | Self::ManualSelection { .. } => ai_match::AiUse::Ask,
+        }
+    }
+
     pub fn deadline(self) -> tokio::time::Instant {
         match self {
             Self::Scheduled { handoff } => handoff,
@@ -588,6 +599,10 @@ pub struct SourceTrace {
     /// and runtime agree, no conflict), in search order. Offered through
     /// "Play anyway" only when the candidate was never extracted.
     search_near_misses: std::sync::Arc<std::sync::Mutex<Vec<ResolvedRejection>>>,
+    /// Uploads this lookup's searches returned, in search order, for the AI fallback.
+    found_uploads: std::sync::Arc<std::sync::Mutex<Vec<Candidate>>>,
+    /// Told when the first search results hold nothing the rules could accept.
+    nothing_fits: Arc<ai_match::NothingFits>,
     /// Public Deezer recording used to locate a release.
     isrc_crosswalk: Option<Arc<crate::isrc_crosswalk::CrosswalkRecording>>,
     /// The lookup used release metadata and supplied no authoritative request ISRC.
@@ -746,12 +761,36 @@ impl SourceTrace {
             verified_search_titles: Vec::new(),
             resolved_rejections: Default::default(),
             search_near_misses: Default::default(),
+            found_uploads: Default::default(),
+            nothing_fits: Default::default(),
             isrc_crosswalk: None,
             release_recovery_nomination: false,
             release_recovery_recording_id: None,
             #[cfg(any(test, feature = "test-support"))]
             test_sink: None,
         }
+    }
+
+    fn remember_found_uploads(&self, found: &[Candidate]) {
+        const MAX_FOUND_UPLOADS: usize = 60;
+        let Ok(mut known) = self.found_uploads.lock() else {
+            return;
+        };
+        for candidate in found {
+            if known.len() < MAX_FOUND_UPLOADS
+                && matches!(candidate.provider.as_str(), "youtube" | "soundcloud")
+                && !known.iter().any(|row| row.id == candidate.id)
+            {
+                known.push(candidate.clone());
+            }
+        }
+    }
+
+    fn found_uploads(&self) -> Vec<Candidate> {
+        self.found_uploads
+            .lock()
+            .map(|rows| rows.clone())
+            .unwrap_or_default()
     }
 
     pub fn remember_resolved_rejection(
@@ -1670,6 +1709,7 @@ where
 /// Resolve audio without exposing any short-lived stream URL through the returned candidate.
 /// Same budget and selection policy as ordinary resolution. The caller keeps
 /// the bounded, classified attempts even if an outer timeout drops the future.
+/// `ai`: what the AI may do when nothing is found.
 /// `patience`: a longer budget, for a lookup that outlives its request.
 pub async fn resolve_for_stream(
     store: &Store,
@@ -1679,6 +1719,7 @@ pub async fn resolve_for_stream(
     trace_label: Option<String>,
     attempts: Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
     bypass_local: bool,
+    ai: ai_match::AiUse,
     patience: Option<Duration>,
 ) -> Result<ResolvedSource, String> {
     let configured = store_settings_blocking(store)?.playback_startup_timeout();
@@ -1707,6 +1748,7 @@ pub async fn resolve_for_stream(
             ),
         ),
     );
+    let resolving = ai_match::allowing(ai, resolving);
     if patience.is_some() {
         PATIENT.scope((), resolving).await
     } else {
@@ -1973,11 +2015,13 @@ pub async fn resolve_for_preload_until(
     cancel: watch::Receiver<bool>,
     native_operation_id: String,
     preparation: PreloadResolution,
+    still_next: ai_match::StillNext,
 ) -> Result<ResolvedSource, String> {
     let deadline = PlaybackDeadline::at(preparation.deadline());
     within_shared_deadline(
         deadline,
-        Box::pin(
+        Box::pin(ai_match::allowing(
+            preparation.ai_use(still_next),
             resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
                 store,
                 acquisition,
@@ -1994,7 +2038,7 @@ pub async fn resolve_for_preload_until(
                 false,
                 None,
             ),
-        ),
+        )),
     )
     .await
 }
@@ -2042,24 +2086,29 @@ pub async fn resolve_excluding_with_failure_collectors(
     native_startup: Option<NativeStartupResolution>,
 ) -> Result<ResolvedSource, String> {
     let user_chose = selected.is_some();
-    let resolved = resolve_with_trace_context_excluding_until_attempt_limit_collecting(
-        store,
-        acquisition,
-        track,
-        selected,
-        cancel,
-        native_operation_id,
-        native_seek_operation_id,
-        webview_generation,
-        failed,
-        deadline,
-        2,
-        None,
-        false,
-        Some(provider_attempts),
-        Some(failed_sources),
-        Some(startup_evidence),
-        native_startup,
+    let resolved = ai_match::allowing(
+        ai_match::AiUse::Ask,
+        Box::pin(
+            resolve_with_trace_context_excluding_until_attempt_limit_collecting(
+                store,
+                acquisition,
+                track,
+                selected,
+                cancel,
+                native_operation_id,
+                native_seek_operation_id,
+                webview_generation,
+                failed,
+                deadline,
+                2,
+                None,
+                false,
+                Some(provider_attempts),
+                Some(failed_sources),
+                Some(startup_evidence),
+                native_startup,
+            ),
+        ),
     )
     .await?;
     if !user_chose {
@@ -2237,7 +2286,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     let result = tokio::select! {
         biased;
         _ = wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
-        result = Box::pin(resolve_inner(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local)) => result,
+        result = Box::pin(ai_match::resolve(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local)) => result,
     };
     if let Some(evidence) = trace
         .startup_evidence
@@ -8797,6 +8846,7 @@ async fn resolve_serial(
                     .await
                 {
                     Ok(found) => {
+                        trace.remember_found_uploads(&found);
                         let _ = trace.await_spotify_track_role_context(track).await;
                         for candidate in &found {
                             include_candidate_aliases(
@@ -9339,6 +9389,7 @@ async fn resolve_serial(
                 &provider,
                 json!({"ok":true,"found":found.len()}),
             );
+            trace.remember_found_uploads(&found);
             failures.had_results |= !found.is_empty();
             if found.is_empty() {
                 alias_pass
@@ -9773,6 +9824,7 @@ async fn resolve_serial(
                 "rows": ordered_rows,
             }),
         );
+        trace.nothing_fits.results_checked(attempt_count > 0);
         failures.had_results |= !candidate_entries.is_empty();
         let mut tried_rows = Vec::new();
         let mut stop_reason: Option<CandidateLoopStop> = None;
@@ -14470,7 +14522,9 @@ async fn recover_inner(
         )
         .await;
     }
+    let ai_choice = ai_match::is_remembered(store, track, candidate);
     let pinned = !strict_recording_verification
+        || ai_choice
         || source_resolution_is_pinned(track, false, &settings, true);
     // Recovery has a new request-scoped trace. Re-read contributor roles for
     // automatic Spotify requests alongside extraction; prior matching evidence
@@ -14552,6 +14606,10 @@ async fn recover_inner(
     );
     if proof.is_none() {
         return Err("The refreshed audio source identity does not match this recording".into());
+    }
+    if ai_choice {
+        // Reading the upload again replaced what was known about it, but proved nothing.
+        ai_match::mark(&mut candidate);
     }
     let audio = if direct_validated {
         audio

@@ -26,6 +26,7 @@ pub(super) const NAMES: &[&str] = &[
     "get_remote_playlist",
     "choose_play_anyway_source",
     "clear_user_chosen_playback_source",
+    "reject_ai_match",
     "set_preferred_track_file",
     "import_remote_playlists",
     "refresh_remote_playlist",
@@ -500,6 +501,17 @@ pub(super) fn call<'a>(
                     .clear_user_chosen_playback_source(&track_id)
                     .map_err(CommandError::failed)?;
                 json!({"cleared":had,"trackId":track_id})
+            }
+            "reject_ai_match" => {
+                let track_id = str_arg(&a, "trackId", 300)?;
+                let candidate_id = str_arg(&a, "candidateId", 120)?;
+                burrata_providers::playback_sources::ai_match::reject(
+                    &ctx.store,
+                    &track_id,
+                    &candidate_id,
+                )
+                .map_err(CommandError::failed)?;
+                json!({"rejected":true,"trackId":track_id,"candidateId":candidate_id})
             }
             "set_preferred_track_file" => {
                 let track_id = str_arg(&a, "trackId", 300)?;

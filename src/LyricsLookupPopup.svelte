@@ -245,7 +245,7 @@
       {:else if !machineWords && ((!busy && !failure) || !lyricsLookup.allowsModel(ai))}{@render allowModel()}
       {:else if busy}<p class="quiet">Translating…</p>
       {:else if failure}<p role="alert">{failure}</p><button type="button" class="lookup-button" onclick={() => void look()}>Retry</button>
-        {#if explain && ai?.use === "fallback" && !lyricsLookup.allowsModel(ai)}{@render allowModel()}{/if}{/if}
+        {#if ai?.use === "fallback" && !lyricsLookup.allowsModel(ai)}{@render allowModel()}{/if}{/if}
     {:else}
       {#if inner && !isPhone()}<button type="button" class="lookup-link" onclick={back}>← Back</button>{/if}
       {#if foreign}{@render machine()}

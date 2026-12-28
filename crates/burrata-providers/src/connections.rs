@@ -320,6 +320,37 @@ pub enum LyricsTranslationProvider {
     Auto,
 }
 
+/// What an AI request is for. All tasks share one connection; each may have its own model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiTask {
+    LyricsTranslation,
+    WordExplanations,
+    SongMatching,
+    /// Artist and song information, including "Ask AI".
+    Information,
+}
+
+/// Models for single tasks. Empty means the main model.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TaskModels {
+    pub lyrics_translation: String,
+    pub word_explanations: String,
+    pub song_matching: String,
+    pub information: String,
+}
+
+/// "Write missing artist information with AI": only after the owner switched it on. A key entered
+/// for lyrics translation is no consent to send anything else.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ArtistTexts {
+    #[default]
+    #[serde(alias = "auto")]
+    Off,
+    On,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricsTranslationSettings {
@@ -334,6 +365,10 @@ pub struct LyricsTranslationSettings {
     /// What lyrics are translated into.
     #[serde(default)]
     pub target_language: String,
+    #[serde(default)]
+    pub task_models: TaskModels,
+    #[serde(default)]
+    pub artist_texts: ArtistTexts,
     /// What songs that are in that language already are translated into; none: the last one used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_language: Option<String>,
@@ -364,6 +399,8 @@ impl Default for LyricsTranslationSettings {
             target_language: "en".into(),
             second_language: None,
             last_language: None,
+            task_models: TaskModels::default(),
+            artist_texts: ArtistTexts::default(),
         }
     }
 }
@@ -441,6 +478,10 @@ pub struct ConnectionStatus {
     /// explicit metadata-only context request, independently of translation policy.
     #[serde(default)]
     pub context_lookup_available: bool,
+    #[serde(default)]
+    pub word_explanation_available: bool,
+    #[serde(default)]
+    pub phrase_model_available: bool,
 }
 
 /// Avoid storing credentials in Settings or SQLite. Session credentials are an
@@ -497,19 +538,23 @@ impl ConnectionManager {
 
     pub fn status(&self) -> Result<ConnectionStatus, String> {
         let settings = self.settings()?;
-        let context_configured = ai_context_settings_available(&settings.lyrics_translation);
+        let context_configured =
+            ai_context_settings_available(&settings.lyrics_translation, AiTask::Information);
+        let word_configured =
+            ai_context_settings_available(&settings.lyrics_translation, AiTask::WordExplanations);
         let translation_credential_visible = settings.lyrics_translation.enabled
             && settings.lyrics_translation.provider != LyricsTranslationProvider::GoogleFree;
-        let lyrics_credential = if context_configured || translation_credential_visible {
-            self.credential_status("lyrics_translation")
-                .unwrap_or_else(|error| CredentialStatus {
-                    present: false,
-                    session_only: false,
-                    error: Some(error),
-                })
-        } else {
-            CredentialStatus::default()
-        };
+        let lyrics_credential =
+            if context_configured || word_configured || translation_credential_visible {
+                self.credential_status("lyrics_translation")
+                    .unwrap_or_else(|error| CredentialStatus {
+                        present: false,
+                        session_only: false,
+                        error: Some(error),
+                    })
+            } else {
+                CredentialStatus::default()
+            };
         let context_lookup_available = context_configured && lyrics_credential.present;
         Ok(ConnectionStatus {
             slskd_credential: self.credential_status_if_enabled("slskd", settings.slskd.enabled),
@@ -519,11 +564,14 @@ impl ConnectionManager {
             acoustid_credential: self
                 .credential_status_if_enabled("acoustid", settings.acoustid_enabled),
             acoustid_builtin_key_available: builtin_acoustid_key().is_some(),
-            lyrics_translation_credential: if context_configured || translation_credential_visible {
-                lyrics_credential
-            } else {
-                CredentialStatus::default()
-            },
+            word_explanation_available: word_configured && lyrics_credential.present,
+            phrase_model_available: translation_credential_visible
+                && lyrics_credential.present
+                && ai_context_settings_available(
+                    &settings.lyrics_translation,
+                    AiTask::LyricsTranslation,
+                ),
+            lyrics_translation_credential: lyrics_credential,
             context_lookup_available,
             settings,
         })
@@ -792,11 +840,16 @@ impl ConnectionManager {
     /// AI context explicitly reuses the configured endpoint/model/key regardless of
     /// the lyrics translation enabled switch or its selected provider.
     pub fn media_context_connection(&self) -> Result<LyricsTranslationConnection, String> {
+        self.ai_connection(AiTask::Information)
+    }
+
+    /// The one AI connection with the model chosen for `task`.
+    pub fn ai_connection(&self, task: AiTask) -> Result<LyricsTranslationConnection, String> {
         let settings = self
             .settings()
             .map_err(|_| "[settings_unavailable] Could not read AI context settings")?
             .lyrics_translation;
-        if !ai_context_settings_available(&settings) {
+        if !ai_context_settings_available(&settings, task) {
             return Err(
                 "[not_configured] Set an HTTPS API endpoint and model in Connections for AI context lookup".into(),
             );
@@ -808,8 +861,8 @@ impl ConnectionManager {
             .ok_or("[not_configured] Add an API key in Connections for AI context lookup")?;
         Ok(LyricsTranslationConnection {
             provider: LyricsTranslationProvider::OpenaiCompatible,
+            model: settings.model_for(task).to_owned(),
             base_url: settings.base_url,
-            model: settings.model,
             target_language: settings.target_language,
             api_key,
         })
@@ -843,17 +896,17 @@ impl ConnectionManager {
         };
         Ok(Some(LyricsTranslationConnection {
             provider: settings.provider,
+            model: settings.model_for(AiTask::LyricsTranslation).to_owned(),
             base_url: settings.base_url,
-            model: settings.model,
             target_language: settings.target_language,
             api_key,
         }))
     }
 }
 
-fn ai_context_settings_available(settings: &LyricsTranslationSettings) -> bool {
+fn ai_context_settings_available(settings: &LyricsTranslationSettings, task: AiTask) -> bool {
     let base_url = settings.base_url.trim();
-    let model = settings.model.trim();
+    let model = settings.model_for(task);
     if base_url.is_empty()
         || base_url.len() > 512
         || model.is_empty()
@@ -898,6 +951,13 @@ impl LyricsTranslationConnection {
         }
         Ok(self)
     }
+
+    /// GPT-6 Luna on OpenRouter answers without reasoning; other models refuse that option.
+    pub(crate) fn skips_reasoning(&self) -> bool {
+        self.model == "openai/gpt-6-luna"
+            && url::Url::parse(&self.base_url)
+                .is_ok_and(|url| url.host_str() == Some("openrouter.ai"))
+    }
 }
 
 impl ConnectionSettings {
@@ -907,7 +967,33 @@ impl ConnectionSettings {
 }
 
 impl LyricsTranslationSettings {
+    /// The model `task` uses: its own, or the main one.
+    pub fn model_for(&self, task: AiTask) -> &str {
+        let own = match task {
+            AiTask::LyricsTranslation => &self.task_models.lyrics_translation,
+            AiTask::WordExplanations => &self.task_models.word_explanations,
+            AiTask::SongMatching => &self.task_models.song_matching,
+            AiTask::Information => &self.task_models.information,
+        };
+        match own.trim() {
+            "" => self.model.trim(),
+            own => own,
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
+        let models = &self.task_models;
+        if [
+            &models.lyrics_translation,
+            &models.word_explanations,
+            &models.song_matching,
+            &models.information,
+        ]
+        .iter()
+        .any(|model| model.trim().len() > 128 || model.chars().any(char::is_control))
+        {
+            return Err("A model name for one of the AI tasks is too long".into());
+        }
         let base_url = self.base_url.trim();
         let model = self.model.trim();
         let language = self.target_language.trim();
@@ -960,7 +1046,9 @@ impl LyricsTranslationSettings {
         }
         if self.enabled
             && self.provider == LyricsTranslationProvider::OpenaiCompatible
-            && (base_url.is_empty() || model.is_empty() || language.is_empty())
+            && (base_url.is_empty()
+                || self.model_for(AiTask::LyricsTranslation).is_empty()
+                || language.is_empty())
         {
             return Err(
                 "Set a translation API URL, model, and target language before enabling translation"
@@ -1347,6 +1435,57 @@ mod tests {
         assert!(!serde_json::to_string(&status)
             .unwrap()
             .contains("test-context-key"));
+    }
+
+    #[test]
+    fn each_ai_task_uses_its_own_model_or_the_main_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            crate::test_support::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
+        // Settings saved by an older version have no task models.
+        store
+            .set_json_preference(
+                SETTINGS_KEY,
+                &serde_json::json!({"lyricsTranslation":{"provider":"openaiCompatible","enabled":true,
+                    "baseUrl":"https://api.example.test/v1","model":"main","targetLanguage":"en"}}),
+            )
+            .unwrap();
+        let manager = ConnectionManager::with_keyring(store, Arc::new(MemoryKeyring::default()));
+        let mut settings = manager.settings().unwrap();
+        for task in [
+            AiTask::LyricsTranslation,
+            AiTask::WordExplanations,
+            AiTask::SongMatching,
+            AiTask::Information,
+        ] {
+            assert_eq!(settings.lyrics_translation.model_for(task), "main");
+        }
+        assert_eq!(settings.lyrics_translation.artist_texts, ArtistTexts::Off);
+        for (saved, wanted) in [("auto", ArtistTexts::Off), ("on", ArtistTexts::On)] {
+            let read: LyricsTranslationSettings =
+                serde_json::from_value(serde_json::json!({"artistTexts":saved})).unwrap();
+            assert_eq!(read.artist_texts, wanted);
+        }
+        settings.lyrics_translation.task_models.song_matching = " matcher ".into();
+        settings.lyrics_translation.task_models.lyrics_translation = "translator".into();
+        let update = |settings: &ConnectionSettings| ConnectionUpdate {
+            settings: settings.clone(),
+            lyrics_translation_api_key: Some("task-key".into()),
+            ..ConnectionUpdate::default()
+        };
+        let status = manager.update(update(&settings)).unwrap();
+        assert!(!serde_json::to_string(&status).unwrap().contains("task-key"));
+        let model = |task| manager.ai_connection(task).unwrap().model;
+        assert_eq!(model(AiTask::SongMatching), "matcher");
+        assert_eq!(model(AiTask::Information), "main");
+        assert_eq!(manager.media_context_connection().unwrap().model, "main");
+        assert_eq!(
+            manager.lyrics_translation().unwrap().unwrap().model,
+            "translator"
+        );
+        settings.lyrics_translation.task_models.information = "x".repeat(129);
+        assert!(manager.update(update(&settings)).is_err());
     }
 
     #[test]

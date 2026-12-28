@@ -2308,6 +2308,9 @@ impl Party {
             }
         }
         let adding = Adding(self);
+        ctx.store
+            .remember_guest_songs([track_id.as_str()])
+            .map_err(CommandError::failed)?;
         let receipt = frontend
             .queue_tracks(
                 vec![track_id.clone()],
@@ -3156,6 +3159,8 @@ mod tests {
             )
             .await
             .unwrap();
+        // Playing it on the host asks no AI service the host pays for.
+        assert!(ctx.store.is_guest_song(&row.id).unwrap());
         let devices = TokenStore::open(&dir.path().join("grants")).unwrap();
         let grant = |download| {
             crate::stream::authorize_stream(

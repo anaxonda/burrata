@@ -7,6 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 const call = vi.fn();
 vi.mock("./lib/api", async original => ({ ...await original<object>(), call: (...args: unknown[]) => call(...args) }));
 import { createClassComponent } from "svelte/legacy";
+import { translationModel } from "./lib/ai-tasks";
 import LyricsLookupPopup from "./LyricsLookupPopup.svelte";
 import LyricsPanel from "./LyricsPanel.svelte";
 import LyricsLookupSettings from "./LyricsLookupSettings.svelte";
@@ -273,6 +274,22 @@ describe("looking up words in lyrics", () => {
     expect(onSeek).toHaveBeenCalledWith(10);
   });
 
+  it("asks again when only the lyrics translation task model changes", async () => {
+    const settings = { model: DIRECT.model, taskModels: { lyricsTranslation: "  ", wordExplanations: "explain" } };
+    const connection = () => ({ ...DIRECT, model: translationModel(settings) });
+    lyricsLookup.allowModel(DIRECT, true);
+    const component = createClassComponent({ component: LyricsLookupSettings, target: document.body, props: { ai: connection() } });
+    destroy = () => component.$destroy();
+    const checked = () => document.querySelector<HTMLInputElement>("#lyrics-ai-setting")!.checked;
+    await settle();
+    expect(checked()).toBe(true);
+    settings.taskModels.lyricsTranslation = " new-translator ";
+    component.$set({ ai: connection() });
+    await settle();
+    expect(connection().model).toBe("new-translator");
+    expect(checked()).toBe(false);
+  });
+
   it("requires a new word translation decision after the connection changes", async () => {
     const replacement = { ...DIRECT, model: "dearer" };
     const reload = vi.fn(async () => { component.$set({ ai: replacement }); });
@@ -362,7 +379,7 @@ describe("looking up words in lyrics", () => {
   it("asks before a phrase may cost money when the free service fails", async () => {
     lyricsLookup.set(true);
     answers.translate_lyrics_phrase = ({ allowModel }: { allowModel?: object }) => { if (!allowModel) throw new Error("Google Translate is temporarily rate limited; try again later or retry with fallback"); return { text: "from the model", targetLanguage: "en", provider: "openRouter", model: "fixture" }; };
-    await show();
+    await show({ wordLookup: { manage: true, translate: true, explain: false, words: true, ai: FALLBACK } });
     await select(document.querySelector("[data-lyric-line]")!);
     expect(phrases()).toHaveLength(1); expect(phrases()[0]).not.toHaveProperty("allowModel");
     expect(popup()!.querySelector("[role=alert]")!.textContent).toBe("Google Translate isn't available right now. Try again later.");

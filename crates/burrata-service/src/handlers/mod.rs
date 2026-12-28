@@ -418,6 +418,7 @@ pub async fn run_off_workers(
     let (ctx, name) = (ctx.clone(), name.to_owned());
     // Task-locals do not follow a task onto another thread: carry over who is calling (this crate's own
     // caller, plus any a host registered with `register_task_context`).
+    let principal = crate::dispatch::CALLER.try_with(Clone::clone).ok();
     let caller = crate::device_sync::CALLER.try_with(Clone::clone).ok();
     // Preserve even an empty allowlist. Missing scope means unrestricted visibility.
     let visible = VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok();
@@ -431,6 +432,9 @@ pub async fn run_off_workers(
         .collect();
     tokio::task::spawn_blocking(move || {
         let mut work: BoxFuture<'_, Result<Value, CommandError>> = call(&ctx, &name, arguments);
+        if let Some(principal) = principal {
+            work = Box::pin(crate::dispatch::CALLER.scope(principal, work));
+        }
         if guest_catalog {
             work = Box::pin(GUEST_CATALOG.scope((), work));
         }

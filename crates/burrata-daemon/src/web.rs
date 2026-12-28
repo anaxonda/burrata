@@ -2487,6 +2487,9 @@ struct StreamSignBody {
     probe: bool,
     #[serde(default)]
     format: Option<String>,
+    /// The page makes its next song ready; it may never play it.
+    #[serde(default)]
+    preload: bool,
 }
 
 /// Mint 1-hour signed stream and download links for one track, bound to the
@@ -2567,6 +2570,9 @@ async fn sign_stream(
         }
     };
     let guest = device.as_ref().is_some_and(|d| d.is_guest());
+    let owner = device
+        .as_ref()
+        .is_some_and(crate::stream::owner_diagnostics);
     let crate::stream::StreamGrant {
         track: entitled_track,
         public_only,
@@ -2598,6 +2604,7 @@ async fn sign_stream(
             public_only,
             guest,
             &format!("device:{device_id}"),
+            crate::stream::Purpose::of_listener(owner, !body.preload),
         )
         .await
         {
@@ -2621,6 +2628,13 @@ async fn sign_stream(
                 }
                 if let Some(id) = info.analysis_source_id {
                     answer["info"]["analysisSourceId"] = json!(id);
+                }
+                if owner {
+                    if let Some(chosen) = info.ai_match {
+                        answer["info"]["aiMatch"] = chosen;
+                    }
+                    let url = answer["url"].as_str().unwrap_or_default();
+                    answer["url"] = json!(format!("{url}&src={}", info.source_tag));
                 }
             }
             // Report the refusal with the signature so the client does not repeat the
