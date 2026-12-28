@@ -143,6 +143,15 @@ pub enum AnalysisResource {
             alias = "audio_variant_sha256"
         )]
         audio_variant_sha256: Option<String>,
+        /// The audio was played by a match that proves nothing about the recording. Its measurements
+        /// serve this session only: never stored, never applied to the saved song.
+        #[serde(
+            default,
+            skip_serializing_if = "std::ops::Not::not",
+            rename = "playbackOnly",
+            alias = "playback_only"
+        )]
+        playback_only: bool,
     },
 }
 
@@ -170,6 +179,7 @@ impl AnalysisResource {
                 provider,
                 source_identity_sha256,
                 audio_variant_sha256,
+                ..
             } if recording_id.is_empty()
                 || !valid_token(provider, 64)
                 || !valid_sha256(source_identity_sha256)
@@ -189,12 +199,18 @@ impl AnalysisResource {
                 recording_id,
                 provider,
                 source_identity_sha256,
+                playback_only,
                 ..
             } => format!(
-                "burrata-stream-recording-analysis-v1\n{}\n{}\n{}",
+                "burrata-stream-recording-analysis-v1\n{}\n{}\n{}{}",
                 recording_id,
                 provider.to_ascii_lowercase(),
-                source_identity_sha256.to_ascii_lowercase()
+                source_identity_sha256.to_ascii_lowercase(),
+                if *playback_only {
+                    "\nplayback-only"
+                } else {
+                    ""
+                }
             )
             .into_bytes(),
         };
@@ -209,6 +225,41 @@ impl AnalysisResource {
                 ..
             }
         )
+    }
+
+    pub fn is_playback_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Stream {
+                playback_only: true,
+                ..
+            }
+        )
+    }
+
+    /// Whether a saved, verified mapping has to connect this source to `track` before its
+    /// measurements may be saved. Without one, only the recording's own upload counts, and
+    /// providers that never get a mapping.
+    pub fn needs_verified_mapping(&self, track: &Track) -> bool {
+        let Self::Stream {
+            provider,
+            source_identity_sha256,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let own = *provider == track.provider
+            && [
+                track.provider_id.clone(),
+                format!("{provider}:{}", track.provider_id),
+            ]
+            .iter()
+            .any(|id| {
+                stream_source_identity_digest(provider, id)
+                    .is_ok_and(|digest| digest == *source_identity_sha256)
+            });
+        !own && matches!(provider.as_str(), "youtube" | "soundcloud")
     }
 
     pub fn with_stream_audio_variant(mut self, variant: Option<&StreamAudioVariant>) -> Self {

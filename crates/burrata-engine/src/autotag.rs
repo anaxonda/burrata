@@ -3833,6 +3833,7 @@ mod tests {
                 isrc: burrata_providers::recording_match::Comparison::Unknown,
                 work: burrata_providers::recording_match::Comparison::Unknown,
             },
+            playback_only: false,
         };
         assert!(accepted_acquisition_catalog_match(&candidate, &assessment));
         assessment.relationship =

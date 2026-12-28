@@ -1225,6 +1225,7 @@ mod tests {
             provider: "youtube".into(),
             source_identity_sha256: "a".repeat(64),
             audio_variant_sha256: Some("c".repeat(64)),
+            playback_only: false,
         }
     }
 
@@ -1673,6 +1674,7 @@ mod tests {
             provider: "youtube".into(),
             source_identity_sha256: "b".repeat(64),
             audio_variant_sha256: Some("c".repeat(64)),
+            playback_only: false,
         };
         assert!(cache.get(&different).is_none());
         for index in 0..MAX_CACHE_RECORDS + 4 {
@@ -1682,6 +1684,7 @@ mod tests {
                 provider: "youtube".into(),
                 source_identity_sha256: format!("{:064x}", index + 1),
                 audio_variant_sha256: Some("c".repeat(64)),
+                playback_only: false,
             };
             row.measured_at = format!("2026-10-25T12:{:02}:00Z", index % 60);
             cache.insert(row).unwrap();
@@ -1737,6 +1740,7 @@ mod tests {
             provider: "youtube".into(),
             source_identity_sha256: "a".repeat(64),
             audio_variant_sha256: None,
+            playback_only: false,
         };
         let persisted = serde_json::json!({
             "schemaVersion": SCHEMA_VERSION,
@@ -1791,6 +1795,7 @@ mod tests {
             provider: "youtube".into(),
             source_identity_sha256: "b".repeat(64),
             audio_variant_sha256: None,
+            playback_only: false,
         };
         assert!(sessions.get(owner_generation, &other_source).is_none());
 
@@ -1869,6 +1874,7 @@ mod tests {
                 provider: "youtube".into(),
                 source_identity_sha256: format!("{index:064x}"),
                 audio_variant_sha256: None,
+                playback_only: false,
             };
             if index == 1 {
                 first_resource = Some(record.resource.clone());

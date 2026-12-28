@@ -25,6 +25,10 @@ fn persist_stream_analysis_record(
     store: &Store,
     record: &WholeTrackAnalysis,
 ) -> Result<(), String> {
+    // Useful while it plays, but not evidence about the recording.
+    if record.resource.is_playback_only() {
+        return Ok(());
+    }
     let key = record
         .resource
         .cache_identity()
@@ -146,6 +150,7 @@ pub fn resource_for(track: &Track, candidate: Option<&Candidate>) -> Option<Anal
         )
         .ok()?,
         audio_variant_sha256: None,
+        playback_only: burrata_providers::radio_song::is_playback_only(candidate),
     })
 }
 
@@ -312,6 +317,7 @@ impl ObservedAnalysis {
             )
             .map_err(|error| error.to_string())?,
             audio_variant_sha256: None,
+            playback_only: false,
         }
         .with_stream_audio_variant(audio_variant);
         let capture = WholeTrackCapture::new(
@@ -487,6 +493,7 @@ impl ObservedAnalysis {
             )
             .ok()?,
             audio_variant_sha256: None,
+            playback_only: false,
         }
         .with_stream_audio_variant(audio_variant);
         let identity = resource.cache_identity().ok()?;
@@ -967,6 +974,7 @@ mod tests {
             )
             .unwrap(),
             audio_variant_sha256: None,
+            playback_only: false,
         };
 
         observed.emit_stream_update(
@@ -1031,6 +1039,7 @@ mod tests {
                 )
                 .unwrap(),
                 audio_variant_sha256: None,
+                playback_only: false,
             },
             duration_seconds: 32.0,
             scope: "wholeTrack".into(),
@@ -1332,6 +1341,7 @@ mod tests {
             )
             .unwrap(),
             audio_variant_sha256: variant.identity_sha256(),
+            playback_only: false,
         };
         observed
             .cache_record(WholeTrackAnalysis {
@@ -1570,6 +1580,7 @@ mod tests {
                 )
                 .unwrap(),
                 audio_variant_sha256: None,
+                playback_only: false,
             };
             let (rss0, cpu0) = (status_kb("VmRSS:"), cpu_ms());
             let (tap_cpu, push_cpu, finish_cpu, lease_mb, rss_peak_kb, ok) = rt.block_on(async {

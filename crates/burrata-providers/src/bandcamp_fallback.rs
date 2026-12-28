@@ -757,7 +757,7 @@ pub fn shared_policy_assessment_with_options(
         crate::recording_match::MatchStage::Resolved,
         options,
     );
-    let assessment = crate::recording_match_context::cap_radio_lead(track, level, assessment);
+    let assessment = crate::recording_match_context::cap_playback_only(track, level, assessment);
     (assessment.action == crate::recording_match::MatchAction::Accept
         && assessment.relationship != crate::recording_match::MatchRelationship::Alternative)
         .then_some(assessment)

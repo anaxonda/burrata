@@ -893,6 +893,7 @@ mod tests {
             },
             proof_strength: ProofStrength::MetadataOnly,
             evidence: None,
+            playback_only: false,
         }
     }
 
