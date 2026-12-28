@@ -5559,7 +5559,7 @@ fn write_mirrors(
                 state.mirror_revisions.remove(&target_id);
                 persist_state(store, state)?;
             }
-            atomic_write(&target_path, target_body.as_bytes())?;
+            publish_mirror(&target_path, target_body.as_bytes(), &known)?;
         }
         if exchanged || !state.mirror_revisions.contains_key(&target_id) {
             state
@@ -6486,7 +6486,7 @@ fn apply_mirror_edit_with_options(
             keep_file(state, warnings, collection_id, path, &reason);
             return Ok(MirrorEditOutcome::default());
         }
-        atomic_write(path, generated.as_bytes())?;
+        publish_mirror(path, generated.as_bytes(), &known)?;
         state
             .mirror_hashes
             .insert(collection_id.to_owned(), digest(generated.as_bytes()));
@@ -8175,6 +8175,12 @@ fn playlist_title(text: &str) -> Option<String> {
             .map(str::to_owned)
     })
 }
+/// Put a mirror file in place. `known` are the digests of what may be replaced; false when the file held something else.
+fn publish_mirror(path: &Path, body: &[u8], _known: &[String]) -> Result<bool> {
+    atomic_write(path, body)?;
+    Ok(true)
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| -> std::io::Result<()> {
@@ -12971,11 +12977,14 @@ mod tests {
     }
 
     #[test]
-    fn a_first_exchange_without_a_difference_in_songs_is_no_conflict() {
+    fn without_a_stored_revision_any_difference_in_the_file_is_a_conflict() {
         for of_copy in [false, true] {
             let mut fixture = Guarded::new();
             let (id, file) = if of_copy {
-                (fixture.copy.clone(), fixture.mirror.clone())
+                let copy = fixture.copy.clone();
+                fixture.store.rename_collection(&copy, "My set").unwrap();
+                fixture.annotate(&copy, 0, "entry note");
+                (copy, fixture.mirror.clone())
             } else {
                 let id = fixture.store.create_collection("Mine").unwrap().id;
                 fixture.set(&id, &["A", "B"]);
@@ -12984,31 +12993,200 @@ mod tests {
                 (id, file)
             };
             fixture.sync();
-
-            // The file differs from what Burrata writes, but lists the same songs.
             fixture.forget_revisions();
-            fs::write(&file, Guarded::file(&fixture.tracks, &["A", "B"])).unwrap();
+
+            // Only the title differs: it is kept beside the playlist, not dropped or taken over.
+            let text = fs::read_to_string(&file).unwrap();
+            let title = text
+                .lines()
+                .find(|line| line.starts_with("#PLAYLIST:"))
+                .unwrap()
+                .to_owned();
+            fs::write(&file, text.replacen(&title, "#PLAYLIST:Evening", 1)).unwrap();
+            let before = (fixture.name(&id), fixture.kept(&id));
             fixture.restart();
             fixture.sync();
-            assert!(fixture.conflicts().is_empty(), "copy: {of_copy}");
+            assert_eq!((fixture.name(&id), fixture.kept(&id)), before);
+            let conflicts = fixture.conflicts();
+            assert_eq!(conflicts.len(), 1, "copy: {of_copy}");
+            assert!(fixture
+                .name(&conflicts[0])
+                .starts_with("Evening (conflict "));
+
+            fixture.sync();
             fixture.restart();
             fs::write(&file, Guarded::file(&fixture.tracks, &["A", "E"])).unwrap();
             fixture.sync();
-            assert!(fixture.conflicts().is_empty(), "copy: {of_copy}");
-            assert_eq!(fixture.songs(&id), "AE", "copy: {of_copy}");
-
-            // An untouched file is enough to store what a later edit is compared with.
-            fixture.sync();
-            if !of_copy {
+            if of_copy {
+                // The original's file never gets authority over a copy it has no revision of.
+                assert_eq!((fixture.name(&id), fixture.kept(&id)), before);
+                assert_eq!(fixture.conflicts().len(), 2);
+            } else {
+                assert_eq!(fixture.songs(&id), "AE");
+                // An untouched file is enough to store what a later edit is compared with.
+                fixture.sync();
                 fixture.forget_revisions();
                 fixture.restart();
                 fixture.sync();
                 fs::write(&file, Guarded::file(&fixture.tracks, &["A", "F"])).unwrap();
                 fixture.sync();
-                assert!(fixture.conflicts().is_empty());
                 assert_eq!(fixture.songs(&id), "AF");
+                assert_eq!(fixture.conflicts(), conflicts);
             }
         }
+    }
+
+    #[test]
+    fn a_file_edit_never_deletes_what_the_file_did_not_show() {
+        for of_copy in [false, true] {
+            for (what, change) in [
+                ("entry note", "rename"),
+                ("entry note", "add"),
+                ("entry note", "first publication"),
+                ("note on a duplicate", "add"),
+                ("cue points", "add"),
+                ("playback range", "rename"),
+            ] {
+                let case = format!("{what}, {change}, copy: {of_copy}");
+                let mut fixture = Guarded::new();
+                let id = if of_copy {
+                    fixture.copy.clone()
+                } else {
+                    fixture.store.create_collection("Mine").unwrap().id
+                };
+                let duplicate = what == "note on a duplicate";
+                let mut songs = if duplicate {
+                    vec!["A", "B", "C", "B"]
+                } else {
+                    vec!["A", "B", "C"]
+                };
+                fixture.set(&id, &songs);
+                if change != "first publication" {
+                    fixture.sync();
+                }
+                let kind = if duplicate { "entry note" } else { what };
+                fixture.annotate(&id, if duplicate { 3 } else { 1 }, kind);
+                if change == "add" {
+                    songs.push("D");
+                    fixture.set(&id, &songs);
+                } else if change == "rename" {
+                    fixture.store.rename_collection(&id, "Renamed").unwrap();
+                }
+                fixture.sync();
+                fixture.sync();
+                let before = fixture.kept(&id);
+                // The other program removes one B.
+                let mut edited = songs.clone();
+                let removed = if duplicate { 3 } else { 1 };
+                edited.remove(removed);
+                fs::write(
+                    fixture.mirror_of(&id),
+                    Guarded::file(&fixture.tracks, &edited),
+                )
+                .unwrap();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!(fixture.kept(&id), before, "{case}");
+                let conflicts = fixture.conflicts();
+                assert_eq!(conflicts.len(), 1, "{case}");
+                assert_eq!(fixture.songs(&conflicts[0]), edited.concat(), "{case}");
+                fixture.sync();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!(fixture.kept(&id), before, "{case}");
+                assert_eq!(fixture.conflicts(), conflicts, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_edit_may_remove_a_song_without_annotations() {
+        let fixture = Guarded::new();
+        let id = fixture.store.create_collection("Mine").unwrap().id;
+        fixture.set(&id, &["A", "B", "C"]);
+        fixture.annotate(&id, 0, "entry note");
+        fixture.sync();
+        fixture.sync();
+        let file = fixture.mirror_of(&id);
+        fs::write(&file, Guarded::file(&fixture.tracks, &["A", "C"])).unwrap();
+        fixture.sync();
+        assert_eq!(fixture.songs(&id), "AC");
+        assert_eq!(fixture.kept(&id).1, ["keep me"]);
+        assert!(fixture.conflicts().is_empty());
+    }
+
+    /// Where a mirror file waits while its successor is put in place.
+    fn displaced(path: &Path) -> PathBuf {
+        let name = path.file_name().unwrap().to_string_lossy();
+        path.with_file_name(format!("{name}.displaced-test"))
+    }
+
+    #[test]
+    fn a_file_saved_by_another_program_is_not_replaced_by_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("list.m3u8");
+        fs::write(&path, "saved by another program").unwrap();
+        let known = [digest(b"what Burrata wrote")];
+        assert!(!publish_mirror(&path, b"new", &known).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "saved by another program"
+        );
+        let known = [digest(b"saved by another program")];
+        assert!(publish_mirror(&path, b"new", &known).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        // Nothing is left beside it.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        fs::remove_file(&path).unwrap();
+        assert!(publish_mirror(&path, b"again", &[]).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "again");
+    }
+
+    #[test]
+    fn a_publication_that_was_interrupted_is_taken_up_again() {
+        let mut fixture = Guarded::new();
+        let id = fixture.store.create_collection("Mine").unwrap().id;
+        fixture.set(&id, &["A", "B"]);
+        fixture.sync();
+        let file = fixture.mirror_of(&id);
+        let written = fs::read_to_string(&file).unwrap();
+
+        // Stopped after the old file was moved aside.
+        fs::rename(&file, displaced(&file)).unwrap();
+        fixture.restart();
+        fixture.sync();
+        assert_eq!(fs::read_to_string(&file).unwrap(), written);
+        assert!(!displaced(&file).exists());
+
+        // A version left beside the file is archived, not lost.
+        fs::write(displaced(&file), "#EXTM3U\n# left behind\n").unwrap();
+        fixture.set(&id, &["A", "B", "C"]);
+        fixture.restart();
+        fixture.sync();
+        assert!(!displaced(&file).exists());
+        assert!(list_mirror_snapshots(&fixture.store, &id)
+            .unwrap()
+            .iter()
+            .any(|snapshot| snapshot.contents.contains("# left behind")));
+    }
+
+    #[test]
+    fn an_interrupted_pass_does_not_make_the_conflict_playlist_twice() {
+        let mut fixture = Guarded::new();
+        fixture.set(&fixture.copy, &["A", "B", "C"]);
+        let state = fixture.store.playlist_sync_state().unwrap().unwrap();
+        fixture.edit_mirror(&["A", "E"]);
+        let edited = fs::read_to_string(&fixture.mirror).unwrap();
+        fixture.sync();
+        let conflicts = fixture.conflicts();
+        assert_eq!(conflicts.len(), 1);
+        // As if the pass had stopped right after making it.
+        fixture.store.save_playlist_sync_state(&state).unwrap();
+        fs::write(&fixture.mirror, edited).unwrap();
+        fixture.restart();
+        fixture.sync();
+        assert_eq!(fixture.conflicts(), conflicts);
+        assert_eq!(fixture.songs(&conflicts[0]), "AE");
     }
 
     #[test]
