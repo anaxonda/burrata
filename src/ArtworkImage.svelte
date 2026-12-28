@@ -102,7 +102,7 @@
 </script>
 
 <span class="image-frame" class:contain-frame={fit === "contain"} class:logo-frame={logo && logoLayout !== null} class:label-frame={label} bind:this={frameEl} style:background={logo && logoLayout ? logoLayout.backdrop : undefined} aria-hidden="true">
-  {#if artworkLookup && !urls.some(Boolean)}
+  {#if artworkLookup && !source}
     {@const lookup = artworkLookup}
     {#key lookup.key}<span class="artwork-sentinel" use:observeArtwork={{ ...lookup, apply: url => loadedArtwork = { key: lookup.key, url } }}></span>{/key}
   {/if}

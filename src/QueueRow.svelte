@@ -3,6 +3,8 @@
   import { displayAlbum, trackDisplayVersion } from "./lib/track-display";
   import type { Snippet } from "svelte";
   import { playable } from "./lib/api";
+  import ArtworkImage from "./ArtworkImage.svelte";
+  import { queueArtworkLookup, trackArtworkSources } from "./lib/catalog-artwork";
   import type { PartyTrack } from "./lib/party";
   let { track, playback, phoneRow = false, addedBy = null, own = false, current = false, actions, testId, onSelect, selectLabel, selectTestId }: {
     track: PartyTrack | Track;
@@ -41,7 +43,7 @@
   <button class="track-select" class:current onkeydown={playback.onKey} onclick={playback.onClick}
     title={[track.title, track.artist].filter(Boolean).join(" · ")}
     aria-label={current ? `${playback.buffering ? "Buffering" : playback.paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title}>
-    {#if phoneRow}{#if track.artworkUrl}<img class="row-art" src={playable(track.artworkUrl)} alt="" width="48" height="48" loading="lazy" />{:else}<span class="art row-art" aria-hidden="true">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : "♫"}</span>{/if}{:else}<span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>{/if}
+    {#if phoneRow}{#if track.artworkUrl}<img class="row-art" src={playable(track.artworkUrl)} alt="" width="48" height="48" loading="lazy" />{:else}<span class="art row-art" aria-hidden="true"><ArtworkImage urls={trackArtworkSources(track as Track)} artworkLookup={queueArtworkLookup(track as Track)} /></span>{/if}{:else}<span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>{/if}
     {@render copy()}
     {@render actions?.()}
   </button>

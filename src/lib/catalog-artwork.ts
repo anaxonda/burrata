@@ -47,3 +47,14 @@ export function trackArtworkLookup(track: Track): ArtworkLookup | undefined {
     load: () => call<string | null>("get_lastfm_top_track_artwork", { track }),
   };
 }
+
+/** The queue's covers: a song without its own gets the one the player would find by artist and title. */
+export function queueArtworkLookup(track: Track): ArtworkLookup | undefined {
+  const own = trackArtworkLookup(track);
+  const artist = track.artist?.trim(), title = track.title?.trim();
+  if (own || !artist || !title) return own;
+  return {
+    key: `recording:${artist}\n${title}`,
+    load: () => call<string | null>("lookup_recording_artwork", { artist, title }),
+  };
+}

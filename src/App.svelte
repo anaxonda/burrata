@@ -12011,9 +12011,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     },
     corroborateArtist: desktop() ? (seed: ArtistCorroborationSeed, provider: ArtistProvider, signal: AbortSignal) =>
       artistNavigationReads.read<ArtistCorroboration>("catalog_artist_corroborate", { seed, provider }, signal) : undefined,
-    loadArtistOverrides: desktop() ? (artist: ArtistRef) =>
+    // The host's own link corrections are not a guest's to read; waiting for them would hide every linked source.
+    loadArtistOverrides: desktop() && !webDevice.active?.guest ? (artist: ArtistRef) =>
       call<import("./lib/artist-corroboration").ArtistOverrides>("get_artist_overrides", { artist }) : undefined,
-    setArtistOverride: desktop() ? (artist: ArtistRef, target: ArtistRef, decision: import("./lib/artist-corroboration").ArtistOverrideDecision) =>
+    setArtistOverride: desktop() && !webDevice.active?.guest ? (artist: ArtistRef, target: ArtistRef, decision: import("./lib/artist-corroboration").ArtistOverrideDecision) =>
       call<import("./lib/artist-corroboration").ArtistOverrides>("set_artist_override", { artist, target, decision }) : undefined,
     bandcampTrackOrigin: artistBandcampOrigin && artistBandcampOrigin.trackId === activeArtistTrack?.id ? artistBandcampOrigin : null,
     onRetrySpotifyArtist: activeArtistTrack?.id === spotifyArtistRetryTrackId ? () => {

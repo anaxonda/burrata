@@ -8,6 +8,7 @@ import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
 // @ts-expect-error Reuse the reactive Svelte prop proxy for queue updates.
 import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
 import type { Track } from "./lib/types";
+import { setTransport, transport } from "./lib/transport";
 
 const track: Track = { id: "queue-1", provider: "library", providerId: "queue-1", sourceUrl: "https://example.test/track", artist: "Queue Artist", title: "Queued Track", favorite: false, provenance: {} };
 const radioTrack: Track = { id: "radio-1", provider: "radio", providerId: "radio-1", sourceUrl: "https://example.test/live", artist: "Radio Artist", title: "Known On Air Song", favorite: false, provenance: {} };
@@ -731,4 +732,17 @@ it("keeps phone queue tools in the menu and toggles occurrences without playing 
   expect(target.querySelector(".queue-selection")).toBeNull();
   rows[1]!.click();
   expect(onPlay).toHaveBeenCalledWith(1);
+});
+
+it("looks up the cover of a phone queue song that carries none", async () => {
+  const cover = "https://cdn-images.dzcdn.net/images/cover/a/500x500.jpg";
+  const calls: unknown[] = [];
+  const previous = transport();
+  setTransport({ ...previous, capabilities: () => previous.capabilities(), assetUrl: (url: string) => url, listen: async () => () => {},
+    call: async (command: string, args: unknown) => { calls.push([command, args]); return cover; } } as never);
+  try {
+    const target = render({ phone: true, inline: true, tracks: [{ ...track, id: "mb", provider: "musicbrainz", providerId: "mb", title: "Antes de huir", artist: "Natalia Lafourcade", artworkUrl: null, provenance: {} }] });
+    await vi.waitFor(() => expect(target.querySelector<HTMLImageElement>(".row-art img")?.src).toBe(cover));
+    expect(calls).toEqual([["lookup_recording_artwork", { artist: "Natalia Lafourcade", title: "Antes de huir" }]]);
+  } finally { setTransport(previous); }
 });
