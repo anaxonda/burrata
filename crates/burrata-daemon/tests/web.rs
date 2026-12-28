@@ -1906,6 +1906,41 @@ fn http_body_util_empty() -> axum::body::Body {
     axum::body::Body::empty()
 }
 
+/// "Not the right song" in the owner's browser, with changes from other devices left off.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owners_browser_may_refuse_the_ais_choice_without_remote_manage() {
+    let w = web(true, false).await;
+    let store = w.daemon.service.ctx.store.clone();
+    let upload = "youtube:bbbbbbbbbbb";
+    store
+        .remember_ai_match("spotify:1", upload, &json!({"id": upload}))
+        .unwrap();
+    let refuse = json!({"trackId": "spotify:1", "candidateId": upload});
+    let reader = w.pair("owner", json!({"tier": "read"})).await;
+    let guest = w.pair("guest", json!({})).await;
+    for cookie in [&reader, &guest] {
+        let (_, body) = w.call(cookie, "reject_ai_match", refuse.clone()).await;
+        assert_eq!(error_code(&body), "TOKEN_SCOPE_DENIED", "{body}");
+    }
+    assert_eq!(
+        store.ai_match_record("spotify:1").unwrap()["match"]["id"],
+        upload
+    );
+    let owner = w.pair("owner", json!({})).await;
+    let (_, body) = w.call(&owner, "reject_ai_match", refuse).await;
+    assert_eq!(body["isError"], false, "{body}");
+    let record = store.ai_match_record("spotify:1").unwrap();
+    assert!(record["match"].is_null(), "{record}");
+    assert_eq!(record["rejectedByUser"], json!([upload]));
+    // Nothing else of the kind opens up.
+    let other = json!({"trackId": "spotify:1"});
+    let (_, body) = w
+        .call(&owner, "clear_user_chosen_playback_source", other)
+        .await;
+    assert_eq!(body["isError"], true, "{body}");
+    w.daemon.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn web_beats_use_signed_song_without_a_playback_device() {
     let Ok(clicks) = std::process::Command::new("ffmpeg")
