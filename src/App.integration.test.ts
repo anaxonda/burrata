@@ -8832,8 +8832,57 @@ describe("saved recording navigation", () => {
       unmountApp = () => { void unmount(instance); };
       await settle();
       const tabs = [...document.querySelectorAll(".library-view-tabs [role=tab]")].map(tab => tab.textContent?.trim());
-      expect(tabs).toEqual(["Tracks", "Artists", "Albums"]);
+      // Playlists holds the guest's own History and Liked Songs.
+      expect(tabs).toEqual(["Tracks", "Artists", "Albums", "Playlists"]);
     } finally {
+      mocks.http = undefined;
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
+  it("gives a web guest its own History, Liked Songs and heart without asking the host for either", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const { GuestStore } = await import("./lib/guest-store");
+    const { GuestPersonal } = await import("./lib/guest-personal");
+    const sent: string[] = [];
+    const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
+      sent.push((JSON.parse(String(init?.body ?? "{}")) as { name?: string }).name ?? "");
+      return Response.json({ structuredContent: { result: {} } });
+    } });
+    const store = new GuestStore(localStorage);
+    store.recordPlay({ ...savedTrack, id: "youtube:mine", title: "My own play" });
+    store.setLiked({ ...savedTrack, id: "youtube:liked", title: "My liked song" }, true);
+    http.setGuestPersonal(new GuestPersonal(store));
+    mocks.http = http;
+    const original = mocks.call.getMockImplementation()!;
+    const personal = new GuestPersonal(store);
+    mocks.call.mockImplementation(async (command, args) => personal.handles(command, args) ? http.call(command, args) : original(command, args));
+    webDevice.active = { player: {} as never, http, guest: true };
+    webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      const entry = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("aside button.playlist-card, nav button.playlist-card, .built-in-playlists button")].find(button => button.querySelector("strong")?.textContent === name)!;
+      entry("History").click();
+      await waitFor(() => expect(document.querySelector(".history-page")?.textContent).toContain("My own play"));
+      expect(document.querySelector(".history-page")?.textContent).not.toContain("Export history");
+      // The heart on a row of the guest's history keeps the song in this browser.
+      document.querySelector<HTMLButtonElement>('.history-page [aria-label="Add My own play to favorites"]')!.click();
+      await settle();
+      expect(store.isLiked("youtube:mine")).toBe(true);
+      entry("Liked Songs").click();
+      await waitFor(() => expect(document.querySelector(".track-area")?.textContent).toContain("My liked song"));
+      expect(document.querySelector(".track-area")?.textContent).toContain("My own play");
+      expect(document.querySelector('[aria-label="Play Liked Songs"]')).not.toBeNull();
+      document.querySelector<HTMLButtonElement>('.track-area [aria-label="Remove My liked song from favorites"]')!.click();
+      await waitFor(() => expect(document.querySelector(".track-area")?.textContent).not.toContain("My liked song"));
+      expect(store.isLiked("youtube:liked")).toBe(false);
+      expect(sent.filter(name => /history|favorite/.test(name))).toEqual([]);
+      expect(mocks.call).not.toHaveBeenCalledWith("record_playback", expect.anything());
+    } finally {
+      mocks.call.mockImplementation(original);
       mocks.http = undefined;
       webDevice.active = null;
       webDevice.me = null;

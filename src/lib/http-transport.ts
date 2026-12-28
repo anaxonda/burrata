@@ -15,6 +15,7 @@ export const CSRF_HEADER = "X-Burrata-Request";
 import { notSharedMessage } from "./not-shared";
 import { missingArtist, refusedLocally } from "./guest-gate";
 import type { GuestCollections } from "./guest-collections";
+import type { GuestPersonal } from "./guest-personal";
 import type { GuestSwitches } from "./my-permissions";
 
 const GUEST_CALL_SLOTS = 4;
@@ -175,6 +176,13 @@ export class HttpTransport implements Transport {
   /** Browser-kept playlists, shown as ordinary collections (guest only). */
   setGuestCollections(collections: GuestCollections | null): void {
     this.guestCollections = collections;
+  }
+
+  private guestPersonal: GuestPersonal | null = null;
+
+  /** A web guest's own listening history and likes, kept in this browser. Their commands never reach the server. */
+  setGuestPersonal(personal: GuestPersonal | null): void {
+    this.guestPersonal = personal;
   }
 
   /** What the host shares with this guest; reads it will certainly refuse are not sent. */
@@ -372,7 +380,7 @@ export class HttpTransport implements Transport {
   }
 
   supports(command: string): boolean {
-    return supportsOnWeb(command) || (this.embedded && EMBEDDED_ONLY_COMMANDS.has(command));
+    return supportsOnWeb(command) || Boolean(this.guest && this.guestPersonal?.handles(command)) || (this.embedded && EMBEDDED_ONLY_COMMANDS.has(command));
   }
 
   async call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -387,6 +395,7 @@ export class HttpTransport implements Transport {
       const own = await this.callAsEmbeddedOwner(command, args);
       if (own.handled) return own.value as T;
     }
+    if (this.guest && this.guestPersonal?.handles(command, args)) return this.guestPersonal.run(command, args) as T;
     if (this.guest && this.guestCollections) {
       if (command === "list_collections") {
         const host = await this.invoke<Collection[]>("list_collections", {}).catch(() => [] as Collection[]);
