@@ -237,6 +237,13 @@ async fn beats_and_their_corrections_follow_the_library() {
         .store()
         .offer_beats(&song("desktop"), 200., &grid)
         .unwrap();
+    // Another song, analysed on the phone.
+    let theirs = AnalysisResource::RegisteredAsset {
+        asset_id: "a".into(),
+        recording_id: "r".into(),
+        file_hash: "c".repeat(64),
+    };
+    phone.store().offer_beats(&theirs, 200., &grid).unwrap();
     phone.store().set_beat_correction("song", tap).unwrap();
     phone.store().share_beat_correction("song").unwrap();
     desktop.sync().sync_now(None).await.unwrap();
@@ -270,7 +277,11 @@ async fn beats_and_their_corrections_follow_the_library() {
     assert_eq!(old["beats"], true);
     assert!(old["ops"].is_array() && old["vv"].is_object());
     let page = call("beats", "~1").await.unwrap();
-    assert!(!page["beats"]["items"].as_array().unwrap().is_empty());
+    // Of the two songs and the removed correction the hub holds, only the phone's song:
+    // nothing goes back to the device it came from.
+    let items = page["beats"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{page}");
+    assert_eq!(items[0][1], json!(theirs.shared_beat_key().unwrap()));
     // Without the library on both sides there are no beats.
     let off = call("exchange_v4", "~0").await.unwrap();
     assert!(off.get("beats").is_none(), "{off}");
@@ -292,6 +303,10 @@ async fn many_beats_wait_until_every_device_has_the_other_changes() {
         desktop.pair_to(other, Tier::Manage);
         join(&desktop, other, all()).await;
     }
+    // Linking leaves a background sync behind. One that began before the edit below may
+    // rightly bring beats first, so only the sync started here is left to run.
+    let (sync, store) = (desktop.sync(), desktop.store());
+    desktop.daemon.shutdown().await;
     let songs = 1_500;
     let song = |n: usize| AnalysisResource::RegisteredAsset {
         asset_id: "a".into(),
@@ -311,11 +326,10 @@ async fn many_beats_wait_until_every_device_has_the_other_changes() {
         levels: None,
     };
     for n in 0..songs {
-        desktop.store().offer_beats(&song(n), 200., &grid).unwrap();
+        store.offer_beats(&song(n), 200., &grid).unwrap();
     }
-    let pid = desktop.store().create_collection("Mix").unwrap().id;
+    let pid = store.create_collection("Mix").unwrap().id;
     let has = |node: &Node, n| node.store().synced_beats(&song(n), |_| true).is_some();
-    let sync = desktop.sync();
     let running = tokio::spawn(async move { sync.sync_now(None).await.unwrap() });
     let edited = || {
         [&phone, &tablet].iter().all(|n| {
@@ -4393,6 +4407,35 @@ async fn sync_by_a_shared_name_never_resumes_a_stopped_link() {
     );
 }
 
+/// Stopping a link while it exchanges: whatever moment the stop comes at, the running
+/// exchange leaves no trace on the link after `stop` has returned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_exchange_does_not_touch_a_link_that_was_stopped() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    let id = desktop.store().sync_peers().unwrap()[0].peer_id.clone();
+    for ms in [0, 1, 2, 4, 7, 10, 15, 20, 30, 45, 70, 100] {
+        for node in [&desktop, &phone] {
+            node.store()
+                .create_collection(&format!("After {ms}"))
+                .unwrap();
+        }
+        let sync = desktop.sync();
+        let running = tokio::spawn(async move { sync.sync_now(None).await });
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        desktop.sync().stop(&id).await.unwrap();
+        let before = desktop.store().sync_peers().unwrap();
+        assert_eq!(before[0].state, "stopped");
+        assert!(before[0].last_error.is_some());
+        running.await.unwrap().unwrap();
+        assert_eq!(desktop.store().sync_peers().unwrap(), before, "{ms} ms");
+        // Naming it takes it up again.
+        desktop.sync().sync_now(Some(&id)).await.unwrap();
+        assert_eq!(peer_state(&desktop, "Phone"), "active");
+    }
+}
+
 /// A damaged pairing list is reported, not shown as nothing paired.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_pairing_list_shows_in_status_and_linked_devices() {
@@ -4727,4 +4770,56 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself() {
         .unwrap());
     phone.sync().sync_now(None).await.unwrap();
     assert_eq!(count(sub).await.1, 1);
+}
+
+/// Stopping a link in the middle of a long exchange that goes on by itself: nothing more
+/// arrives, the link stays as the stop left it, and naming it finishes the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_ends_an_exchange_that_goes_on_by_itself() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    phone.pair_to(&desktop, Tier::Manage);
+    join(&phone, &desktop, all()).await;
+    let id = phone.store().sync_peers().unwrap()[0].peer_id.clone();
+    phone.sync().stop(&id).await.unwrap();
+    let store = desktop.store();
+    let lists: Vec<String> = (0..30)
+        .map(|p| {
+            let pid = store.create_collection(&format!("List {p}")).unwrap().id;
+            let tracks: Vec<Track> = (0..120)
+                .map(|i| desktop.track(&format!("{p}-{i}")))
+                .collect();
+            store.replace_playlist_entries(&pid, &tracks).unwrap();
+            pid
+        })
+        .collect();
+    let arrived = || -> usize { lists.iter().map(|pid| phone.playlist_ids(pid).len()).sum() };
+    phone.sync().set_max_rounds(2);
+    let report = phone.sync().sync_now(Some(&id)).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], false, "{report}");
+    assert_eq!(peer_field(&phone, "Desktop", "incomplete"), true);
+    // The next exchanges run in the background, one page each.
+    let started = std::time::Instant::now();
+    while arrived() == 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    phone.sync().stop(&id).await.unwrap();
+    let state = || {
+        let store = phone.store();
+        (
+            store.sync_peers().unwrap(),
+            store.sync_meta(&format!("incomplete:{id}")).unwrap(),
+            store.sync_vv_for(&id).unwrap(),
+            arrived(),
+        )
+    };
+    let before = state();
+    assert!(before.3 < 3_600, "the stop came too late to test anything");
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert_eq!(state(), before);
+    assert_eq!(peer_field(&phone, "Desktop", "incomplete"), false);
+    phone.sync().set_max_rounds(200);
+    let report = phone.sync().sync_now(Some(&id)).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
+    assert_eq!(arrived(), 3_600);
 }
