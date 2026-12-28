@@ -834,6 +834,7 @@ async fn gated_call(
         }
         let mut projected = json!({"items":rows});
         project_scoped_guest_library_response("list_tracks_page", &mut projected);
+        strip_host_track_state(&mut projected);
         if state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
@@ -1376,6 +1377,11 @@ fn project_scoped_guest_library_response(tool: &str, result: &mut Value) {
         if tool == "list_collections" {
             public_playlist(row);
         } else if let Some(track) = row.as_object_mut() {
+            // Covers in the host's files and on its media server have a route of their own.
+            let cover = track
+                .get("artworkUrl")
+                .and_then(Value::as_str)
+                .and_then(burrata_core::public_url::catalog_art);
             track.retain(|key, _| {
                 matches!(
                     key.as_str(),
@@ -1397,6 +1403,9 @@ fn project_scoped_guest_library_response(tool: &str, result: &mut Value) {
             track.insert("sourceUrl".into(), json!(""));
             track.insert("favorite".into(), json!(false));
             track.insert("provenance".into(), json!({}));
+            if let Some(cover) = cover {
+                track.insert("artworkUrl".into(), json!(cover));
+            }
         }
     }
 }
@@ -1643,6 +1652,18 @@ mod tests {
             "id":"member","title":"Member","sourceUrl":"","favorite":false,"provenance":{}
         }],"total":1})
         );
+        let mut covers = serde_json::json!({"tracks":[
+            {"id":"a","artworkUrl":"https://yt3.googleusercontent.com/abc=w120"},
+            {"id":"b","artworkUrl":"https://music.host.example/cover/b"},
+            {"id":"c","artworkUrl":"file:///music/cover.jpg"}
+        ]});
+        super::project_scoped_guest_library_response("get_playlist", &mut covers);
+        assert_eq!(
+            covers["tracks"][0]["artworkUrl"],
+            "https://yt3.googleusercontent.com/abc=w120"
+        );
+        assert!(covers["tracks"][1].get("artworkUrl").is_none());
+        assert!(covers["tracks"][2].get("artworkUrl").is_none());
     }
     use super::*;
     use std::time::Duration;

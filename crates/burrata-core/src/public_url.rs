@@ -113,9 +113,71 @@ pub fn shareable_art(raw: &str) -> Option<String> {
     Some(url.into())
 }
 
+/// The public cover services of the catalogs songs are saved from.
+const COVER_HOSTS: &[&str] = &[
+    "coverartarchive.org",
+    "yt3.googleusercontent.com",
+    "lh3.googleusercontent.com",
+    "yt3.ggpht.com",
+    "ytimg.com",
+    "scdn.co",
+    "spotifycdn.com",
+    "bcbits.com",
+    "sndcdn.com",
+    "dzcdn.net",
+    "mzstatic.com",
+    "discogs.com",
+    "monochrome.st",
+    "traxsource.com",
+    "beatport.com",
+    "radioparadise.com",
+];
+
+/// The cover of a song the host saved: only from a known public cover service,
+/// so a guest never learns the address of a server of the host's own.
+pub fn catalog_art(raw: &str) -> Option<String> {
+    let shared = shareable_art(raw)?;
+    let url = url::Url::parse(&shared).ok()?;
+    let host = url.host_str()?;
+    COVER_HOSTS
+        .iter()
+        .any(|known| {
+            host.strip_suffix(known)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        })
+        .then_some(shared)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_song_shares_only_the_cover_of_a_public_service() {
+        for (raw, shared) in [
+            (
+                "https://yt3.googleusercontent.com/abc=w120-h120-l90-rj",
+                Some("https://yt3.googleusercontent.com/abc=w120-h120-l90-rj"),
+            ),
+            (
+                "https://i.ytimg.com/vi/abcdefghijk/hq720.jpg?sqp=x&rs=y",
+                Some("https://i.ytimg.com/vi/abcdefghijk/hq720.jpg"),
+            ),
+            (
+                "https://coverartarchive.org/release/1/front-250",
+                Some("https://coverartarchive.org/release/1/front-250"),
+            ),
+            ("https://music.example.com/Items/1/Images/Primary", None),
+            ("https://notscdn.co/a.jpg", None),
+            ("https://i.scdn.co.example.com/a.jpg", None),
+            ("https://i.scdn.co/a.jpg?key=hidden", None),
+            ("http://i.scdn.co/a.jpg", None),
+            ("https://me:pw@i.scdn.co/a.jpg", None),
+            ("file:///music/cover.jpg", None),
+        ] {
+            assert_eq!(catalog_art(raw).as_deref(), shared, "{raw}");
+        }
+    }
 
     #[test]
     fn an_address_is_shared_only_when_nothing_in_it_can_be_a_key() {
