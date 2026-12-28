@@ -698,6 +698,27 @@ describe("PlayingInfo cached asset artwork recovery", () => {
     await settle();
     expect(onArtworkError).toHaveBeenCalledTimes(1);
   });
+  it.each(["", "https://img.example.test/gone.jpg"])("shows the cover the player looked up when the song has none that loads (%j)", async (artworkUrl) => {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const fallbackArtworkUrl = "https://img.example.test/found.jpg";
+    const instance = mount(PlayingInfoArtworkTestHost, {
+      target,
+      props: { initialTrack: { ...radioTrack, artworkUrl }, onArtworkError: vi.fn(), fallbackArtworkUrl },
+    });
+    destroy = () => unmount(instance);
+    await settle();
+    const cover = () => target.querySelector<HTMLImageElement>(".track-hero > img");
+    if (artworkUrl) {
+      expect(cover()?.getAttribute("src")).toBe(artworkUrl);
+      cover()!.dispatchEvent(new Event("error"));
+      await settle();
+    }
+    expect(cover()?.getAttribute("src")).toBe(fallbackArtworkUrl);
+    cover()!.dispatchEvent(new Event("error"));
+    await settle();
+    expect(target.querySelector(".cover-placeholder")).not.toBeNull();
+  });
   it.each([
     ["disabled", "Disabled · enable"], ["unsupported", "no supported Web Audio PCM route"],
     ["paused", "Paused"], ["warming", "Listening for audio…"],

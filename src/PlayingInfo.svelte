@@ -55,6 +55,7 @@ import { playingSourceNote } from "./lib/playing-source";
     playlistOrigin = null,
     onOpenPlaylistOrigin,
     artworkDisplayUrl,
+    fallbackArtworkUrl = null,
     onArtworkError,
     onClose,
     onArtist,
@@ -121,6 +122,8 @@ import { playingSourceNote } from "./lib/playing-source";
     onOpenPlaylistOrigin?: (target: PlaylistOriginTarget) => void;
     musicVideoVersion?: string;
     artworkDisplayUrl?: string;
+    /** The cover the player looked up, for a song without a working one of its own. */
+    fallbackArtworkUrl?: string | null;
     onArtworkError?: (track: Track, failedUrl: string) => void;
     onClose: () => void;
     onArtist: () => void;
@@ -301,12 +304,13 @@ import { playingSourceNote } from "./lib/playing-source";
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", end, { once: true });
   }
-  let imageFailed = $state(false);
-  let imageUrl = $state("");
+  let failedCovers = $state<string[]>([]);
+  let failedFor = "";
   const originalCoverUrl = $derived(track.artworkUrl || candidate?.artworkUrl || "");
   const classical = $derived(classicalTrackDisplay(track));
   const displayVersion = $derived(trackDisplayVersion(track));
-  const coverUrl = $derived(artworkDisplayUrl || originalCoverUrl);
+  const ownCoverUrl = $derived(artworkDisplayUrl || originalCoverUrl);
+  const coverUrl = $derived([ownCoverUrl, fallbackArtworkUrl].find(url => url && !failedCovers.includes(url)) ?? "");
   function safeHttpUrl(value: unknown): string {
     if (typeof value !== "string") return "";
     try {
@@ -412,9 +416,9 @@ import { playingSourceNote } from "./lib/playing-source";
       : value;
   };
   $effect(() => {
-    if (imageUrl !== coverUrl) {
-      imageUrl = coverUrl;
-      imageFailed = false;
+    if (failedFor !== ownCoverUrl) {
+      failedFor = ownCoverUrl;
+      failedCovers = [];
     }
   });
 
@@ -447,11 +451,12 @@ import { playingSourceNote } from "./lib/playing-source";
       <button class="close icon-button" aria-label="Close playing track information" onclick={onClose}>✕</button>
     </header>
     <div class="track-hero">
-      {#if coverUrl && !imageFailed}
+      {#if coverUrl}
         {#key coverUrl}<img src={coverUrl} alt={"Artwork for " + track.title} onerror={(event) => {
           if (!event.currentTarget.isConnected) return;
-          imageFailed = true;
-          if (!artworkDisplayUrl && originalCoverUrl.startsWith("asset:")) onArtworkError?.(track, originalCoverUrl);
+          const failed = coverUrl;
+          failedCovers = [...failedCovers, failed];
+          if (!artworkDisplayUrl && failed === originalCoverUrl && failed.startsWith("asset:")) onArtworkError?.(track, originalCoverUrl);
         }} />{/key}
       {:else}
         <div class="cover-placeholder" role="img" aria-label="No artwork available"><ArtworkImage urls={[]} generated={track} /></div>
