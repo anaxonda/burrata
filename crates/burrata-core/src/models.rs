@@ -715,6 +715,21 @@ pub struct Settings {
     pub analyze_streams_ahead: bool,
     #[serde(default, deserialize_with = "deserialize_radio_delay")]
     pub radio_beat_delay_seconds: u8,
+    /// How often a playing station is checked while its song is unknown or due to end.
+    #[serde(
+        default = "default_radio_check_seconds",
+        deserialize_with = "deserialize_radio_check_seconds"
+    )]
+    pub radio_check_seconds: u8,
+    /// How long automatic song recognition stops after the service refused.
+    #[serde(
+        default = "default_recognition_pause_minutes",
+        deserialize_with = "deserialize_recognition_pause_minutes"
+    )]
+    pub recognition_pause_minutes: u8,
+    /// Follow synced lyrics on radio with the position from song recognition.
+    #[serde(default)]
+    pub radio_lyrics_timing: bool,
     /// Strict ("balanced") or Flexible. A stored "exact" from older
     /// versions loads as Strict; a profile without the key keeps Strict.
     #[serde(
@@ -898,6 +913,27 @@ fn deserialize_radio_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8,
     Ok(match serde_json::Value::deserialize(d)?.as_u64() {
         Some(n @ (5 | 10)) => n as u8,
         _ => 0,
+    })
+}
+
+fn default_radio_check_seconds() -> u8 {
+    30
+}
+fn deserialize_radio_check_seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)?.as_u64() {
+        Some(n @ (8 | 15 | 30)) => n as u8,
+        _ => default_radio_check_seconds(),
+    })
+}
+fn default_recognition_pause_minutes() -> u8 {
+    5
+}
+fn deserialize_recognition_pause_minutes<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<u8, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)?.as_u64() {
+        Some(n @ (1 | 5 | 15 | 30)) => n as u8,
+        _ => default_recognition_pause_minutes(),
     })
 }
 
@@ -1173,6 +1209,9 @@ impl Default for Settings {
             beat_detection_mode: Default::default(),
             analyze_streams_ahead: true,
             radio_beat_delay_seconds: 0,
+            radio_check_seconds: default_radio_check_seconds(),
+            recognition_pause_minutes: default_recognition_pause_minutes(),
+            radio_lyrics_timing: false,
             matching_level: new_profile_matching_level(),
             flexible_matching: Default::default(),
             flexible_matching_notice_pending: false,
@@ -1628,6 +1667,39 @@ mod live_bpm_settings_tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn radio_recognition_timings_keep_only_offered_values() {
+        let mut raw = serde_json::to_value(Settings::default()).unwrap();
+        for (check, pause, expected) in [
+            (8.into(), 1.into(), (8, 1)),
+            (15.into(), 30.into(), (15, 30)),
+            (0.into(), 0.into(), (30, 5)),
+            ("8".into(), serde_json::Value::Null, (30, 5)),
+            (300.into(), (-1).into(), (30, 5)),
+        ] {
+            raw["radioCheckSeconds"] = check;
+            raw["recognitionPauseMinutes"] = pause;
+            let read = Settings::from_persisted_value(raw.clone()).unwrap();
+            assert_eq!(
+                (read.radio_check_seconds, read.recognition_pause_minutes),
+                expected
+            );
+        }
+        for key in [
+            "radioCheckSeconds",
+            "recognitionPauseMinutes",
+            "radioLyricsTiming",
+        ] {
+            assert!(raw.as_object_mut().unwrap().remove(key).is_some());
+        }
+        let read = Settings::from_persisted_value(raw).unwrap();
+        assert_eq!(
+            (read.radio_check_seconds, read.recognition_pause_minutes),
+            (30, 5)
+        );
+        assert!(!read.radio_lyrics_timing);
     }
 
     #[test]
