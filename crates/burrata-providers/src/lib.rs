@@ -11,6 +11,7 @@ pub mod library_files;
 pub mod tools;
 pub mod trace_sink;
 pub mod traxsource_clock;
+pub mod wiktionary;
 pub mod youtube_extraction_estimate;
 
 pub use env::ProviderEnv;

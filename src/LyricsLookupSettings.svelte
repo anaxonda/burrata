@@ -25,9 +25,17 @@
   $effect(() => { if (lyricsLookup.on && manage) void refresh().catch(error => { failure = cleanErrorText(String(error)); }); });
 </script>
 
-<SettingRow label="Look up words in lyrics" hint="Click or tap a word in the lyrics to see what it means." infoLabel="About looking up words in lyrics" info="Shows the meaning, grammar and forms of a word from an offline dictionary, in English. Select several words to translate them with your lyrics translation connection. Each language is a separate download (1 to 39 MB) that is kept until you remove it; looking up a word sends nothing. To play from a line, click beside its words. The dictionaries are made from Wiktionary, CC BY-SA 4.0.">
+<SettingRow label="Look up words in lyrics" hint="See what a word in the lyrics means, or translate the words you select." infoLabel="About looking up words in lyrics" info="Words are looked up in Wiktionary online; a word it does not have goes to your lyrics translation connection, if you use one. Several words you select are translated with that connection. Only the words are sent, with their lines to an AI model, and never which song it is. A dictionary is an extra: it works offline, sends nothing, and adds all forms of a word. Each language is a separate download (1 to 39 MB) that is kept until you remove it. Dictionary texts are from Wiktionary, CC BY-SA 4.0.">
   <input type="checkbox" id="lyrics-lookup-setting" aria-label="Look up words in lyrics" checked={lyricsLookup.on} onchange={event => lyricsLookup.set(event.currentTarget.checked)} />
 </SettingRow>
+{#if lyricsLookup.on}
+  <SettingRow indent wrap={false} label="Click or tap in lyrics" hint={lyricsLookup.click === "jump" ? "Press and hold a word to look it up." : "Press and hold a word to jump to its line."}>
+    <select id="lyrics-click-setting" aria-label="Click or tap in lyrics" value={lyricsLookup.click} onchange={event => lyricsLookup.setClick(event.currentTarget.value === "word" ? "word" : "jump")}>
+      <option value="jump">Jump to that position</option>
+      <option value="word">Look up the word</option>
+    </select>
+  </SettingRow>
+{/if}
 {#if lyricsLookup.on && manage}
   {#each installed as item (item.language)}
     <SettingRow indent wrap={false} label={`${item.name} dictionary`} hint={megabytes(item.bytes)}>
@@ -35,7 +43,7 @@
     </SettingRow>
   {/each}
   {#if missing.length}
-    <SettingRow indent wrap={false} label="Add a dictionary" hint={progress === null ? "" : `Downloading… ${Math.round(progress * 100)}%`}>
+    <SettingRow indent wide wrap={false} label="Add a dictionary" hint={progress === null ? "" : `Downloading… ${Math.round(progress * 100)}%`}>
       <span class="add-dictionary">
         <select aria-label="Dictionary to download" bind:value={chosen} disabled={Boolean(busy)}>{#each missing as item (item.language)}<option value={item.language}>{item.name} ({megabytes(item.bytes)})</option>{/each}</select>
         <button type="button" disabled={!chosen || Boolean(busy)} onclick={() => void run(`+${chosen}`, () => { progress = 0; return downloadDictionary(chosen, part => { progress = part; }, ending.signal); })}>Download</button>

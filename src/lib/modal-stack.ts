@@ -8,6 +8,14 @@ export function openModal(node: HTMLDialogElement): void {
   opened = [...opened.filter(other => other !== node), node];
 }
 
+/** Opens on top like a modal dialog, but the page stays in reach: text that is selected there can still be extended. */
+export function openOverPage(node: HTMLDialogElement): void {
+  if (typeof node.showPopover !== "function") { openModal(node); return; }
+  node.popover = "manual";
+  node.showPopover();
+  node.setAttribute("open", "");
+}
+
 /**
  * The modal dialog on top, whether or not it holds the focus: a sheet opened without focusing a field leaves the focus on
  * <body>, and everything behind the dialog is out of reach all the same. Keys belong to it, not to the page.

@@ -12,7 +12,8 @@
   import LanguagePicker from "./LanguagePicker.svelte";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import LyricsLookupPopup, { type LookupRequest } from "./LyricsLookupPopup.svelte";
-  import { lyricsLookup } from "./lib/lyrics-lookup.svelte";
+  import { lyricsPress, type LyricsPressOptions } from "./lib/lyrics-press";
+  import { lyricsAction, lyricsLookup } from "./lib/lyrics-lookup.svelte";
   import { detectLanguages, languageScript, longerWords, pieces, scriptOf, type Script } from "./lib/lyrics-words";
   import { lyricsTranslationChoice } from "./lib/lyrics-translation-choice.svelte";
   import type { Track } from "./lib/types";
@@ -39,7 +40,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean}) => Promise<LyricsTranslationResult>;
-  let { sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings, wordLookup = null }: { sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void; /** Whether words can be looked up here, and what else this client may do with them. */ wordLookup?: { manage: boolean; translate: boolean } | null } = $props();
+  let { sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings, wordLookup = null }: { sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void; /** Whether words can be looked up here, and what else this client may do with them. */ wordLookup?: { manage: boolean; translate: boolean; explain?: boolean; /** Words may go to the translation service by themselves: it is free. */ words?: boolean } | null } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -222,8 +223,8 @@
   // Looking up words. The text then lies over the line's seek button: a word is looked up, the rest of the line still seeks.
   const lookupOn = $derived(Boolean(wordLookup && lyricsLookup.on));
   let lookup = $state<LookupRequest | null>(null);
-  /** Words that are selected, with a place for the Translate button. */
-  let phrase = $state<{ text: string; context: string; rect: DOMRect } | null>(null);
+  /** The selected words that were translated last, so that one selection is not asked twice. */
+  let phrase = "";
   let chosenLanguages = $state<Partial<Record<Script, string>>>({});
   const songLanguages = $derived.by((): Partial<Record<Script, string>> => {
     if (!lookupOn) return {};
@@ -233,33 +234,69 @@
   const languageOf = (word: string) => { const script = scriptOf(word) ?? "latin"; return chosenLanguages[script] ?? songLanguages[script] ?? null; };
   /** How lines are cut into words: by the language of most of the song. */
   const cutLanguage = $derived(songLanguages.cjk ?? songLanguages.hangul ?? Object.values(songLanguages)[0] ?? "");
+  const wordPress = $derived.by(() => lookupOn && !timingFromLine && lyricsAction(false, canSeekLyricLines) === "word");
   let wordCursor: HTMLElement | null = null;
-  $effect(() => { void lyrics; void lookupOn; untrack(() => { lookup = null; phrase = null; chosenLanguages = {}; wordCursor = null; }); });
-  function lookUp(node: HTMLElement) {
+  $effect(() => { void lyrics; void lookupOn; untrack(() => { lookup = null; phrase = ""; raised = false; chosenLanguages = {}; wordCursor = null; }); });
+  function lookUp(node: HTMLElement, page = false) {
     const line = node.closest<HTMLElement>("[data-lyric-line]");
     if (!line) return;
     const list = pieces(line.textContent ?? "", cutLanguage), at = list.findIndex(piece => piece.start === Number(node.dataset.word));
     if (!list[at]) return;
     const time = canSeekLyricLines ? lyrics?.lines?.[Number(line.closest<HTMLElement>("[data-lyric-index]")?.dataset.lyricIndex)]?.timeSeconds : null;
-    const { left, right, top, bottom } = node.getBoundingClientRect();
-    phrase = null;
-    lookup = { kind: "word", word: list[at].text, longer: longerWords(list, at), startsLine: !list.slice(0, at).some(piece => piece.word), rect: { left, right, top, bottom }, ...(typeof time === "number" ? { time } : {}) };
+    const text = line.textContent ?? "", place = sourcePlainLines.indexOf(text);
+    const beside = (lines: string[]) => lines.filter(one => one.trim()).map(one => one.slice(0, 1000));
+    const wanted = { kind: "word", word: list[at].text, line: text.slice(0, 1000), before: place < 0 ? [] : beside(sourcePlainLines.slice(0, place)).slice(-4), after: place < 0 ? [] : beside(sourcePlainLines.slice(place + 1)).slice(0, 4), lineTranslation: translationOf(line), longer: longerWords(list, at), startsLine: !list.slice(0, at).some(piece => piece.word), ...(typeof time === "number" ? { time } : {}) } as const;
+    void openBeside([line], node, rect => ({ ...wanted, rect, page }), page);
   }
-  function lyricsClicked(event: MouseEvent) {
-    if (!lookupOn || timingFromLine || event.button || !(event.target instanceof HTMLElement) || event.target.closest("button, a")) return;
-    // The end of selecting some words, not a press on one.
-    if (!(window.getSelection()?.isCollapsed ?? true)) return;
-    const word = event.target.closest<HTMLElement>("[data-word]");
-    if (word) lookUp(word);
-    else seekToLyricLine(lyrics?.lines?.[Number(event.target.closest<HTMLElement>("[data-lyric-index]")?.dataset.lyricIndex)]?.timeSeconds);
+  /** The translation of a line, if the song has one here already. */
+  function translationOf(line: HTMLElement): string | undefined {
+    const text = (line.textContent ?? "").trim(), ids = new Set(text && lyrics && translation ? translationSourceLines(lyrics)?.filter(one => one.text.trim() === text).map(one => one.id) : []);
+    const found = translation?.lines.find(one => ids.has(one.id))?.text ?? line.closest(".lyrics-line-row")?.querySelector(".translated-line")?.textContent;
+    return found?.trim() || undefined;
   }
-  /** Left and right choose a word, Enter looks it up; the other keys keep scrolling. */
+  /** Room for the handles under selected text. */
+  const HANDLES = 44;
+  /** Lines that go to the top of the screen, so that the sheet of a phone does not cover them. */
+  let raised = $state(false);
+  async function openBeside(lines: HTMLElement[], across: Element | Range, request: (rect: LookupRequest["rect"]) => LookupRequest, page: boolean) {
+    if (isPhone() && !(lookup && raised)) {
+      raised = true;
+      await tick();
+      const first = lines[0], up = () => first?.scrollIntoView?.({ block: "start", behavior: "instant" });
+      up();
+      // The bar above the lyrics stays in place and covers what scrolls under it.
+      const covered = (panel?.querySelector(".lyrics-heading")?.getBoundingClientRect().bottom ?? 0) + 8 - (first?.getBoundingClientRect().top ?? 0);
+      if (first && covered > 0) { first.style.scrollMarginTop = `${12 + covered}px`; up(); first.style.scrollMarginTop = ""; }
+    }
+    const { left, right } = across.getBoundingClientRect(), rows = lines.map(line => line.getBoundingClientRect());
+    lookup = request({ left, right, top: Math.min(...rows.map(row => row.top)), bottom: Math.max(...rows.map(row => row.bottom)) + (page ? HANDLES : 0) });
+  }
+  const wordOf = (target: HTMLElement) => target.closest<HTMLElement>("[data-word]");
+  const lineTime = (target: HTMLElement) => lyrics?.lines?.[Number(target.closest<HTMLElement>("[data-lyric-index]")?.dataset.lyricIndex)]?.timeSeconds;
+  function pressed(target: HTMLElement, other: boolean, page = false) {
+    const word = wordOf(target);
+    // Beside the words there is nothing to look up.
+    if (word && lyricsAction(other, canSeekLyricLines) === "word") lookUp(word, page);
+    else { if (page) window.getSelection()?.removeAllRanges(); seekToLyricLine(lineTime(target)); }
+  }
+  const press: LyricsPressOptions = {
+    enabled: () => lookupOn && !timingFromLine,
+    canHold: target => !target.closest("button:not(.lyrics-seek-line), a") && (wordOf(target) ? lyricsAction(true, canSeekLyricLines) === "word" || typeof lineTime(target) === "number" : false),
+    holding: (target, on, touch) => {
+      const word = wordOf(target)!, looksUp = lyricsAction(true, canSeekLyricLines) === "word";
+      (looksUp ? word : word.closest("[data-lyric-line]") ?? word).classList.toggle("held", on);
+      // The browser puts its handles on the word, to make it a phrase.
+      if (on && touch && looksUp) window.getSelection()?.selectAllChildren(word);
+    },
+    act: pressed,
+  };
+  /** Left and right choose a word, Enter does what a click does and Shift+Enter what holding does; the other keys keep scrolling. */
   function lyricsWordKeys(event: KeyboardEvent & { currentTarget: HTMLElement }) {
-    if (!lookupOn || event.target !== event.currentTarget || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (!lookupOn || event.target !== event.currentTarget || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey && event.key !== "Enter") return;
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (!step && !(event.key === "Enter" && wordCursor?.isConnected)) return;
     event.preventDefault(); event.stopPropagation();
-    if (!step) { lookUp(wordCursor!); return; }
+    if (!step) { pressed(wordCursor!, event.shiftKey); return; }
     const words = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-word]")];
     const from = wordCursor?.isConnected ? words.indexOf(wordCursor) : words.findIndex(word => word.closest(".active")) - Math.max(0, step);
     wordCursor?.classList.remove("word-cursor");
@@ -269,9 +306,8 @@
   }
   function leaveWords() { wordCursor?.classList.remove("word-cursor"); wordCursor = null; }
   function selectedPhrase() {
-    phrase = null;
     const selection = window.getSelection();
-    if (!wordLookup?.translate || lookup || !panel || !selection?.rangeCount || selection.isCollapsed) return;
+    if (!wordLookup?.translate || lookup && !lookup.page || !panel || !selection?.rangeCount || selection.isCollapsed) return;
     const range = selection.getRangeAt(0);
     const lines = [...panel.querySelectorAll<HTMLElement>("[data-lyric-line]")].filter(line => range.intersectsNode(line));
     const text = lines.map(line => {
@@ -281,25 +317,27 @@
       if (line.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
       return part.toString().trim();
     }).filter(Boolean).join("\n");
-    if (text.length > 500 || pieces(text, cutLanguage).filter(piece => piece.word).length < 2) return;
-    phrase = { text, context: lines.map(line => line.textContent ?? "").join("\n").slice(0, 2000), rect: range.getBoundingClientRect() };
+    if (text.length > 500 || text === phrase || pieces(text, cutLanguage).filter(piece => piece.word).length < 2) return;
+    phrase = text;
+    const context = lines.map(line => line.textContent ?? "").join("\n").slice(0, 2000);
+    void openBeside(lines, range, rect => ({ kind: "phrase", text, context, rect, page: true }), true);
   }
+  let selectionTimer: ReturnType<typeof setTimeout> | undefined, pointerDown = false;
+  /** Once nothing is pressed and the handles rest. */
+  function selectionChanged() { if (window.getSelection()?.isCollapsed ?? true) phrase = ""; clearTimeout(selectionTimer); selectionTimer = setTimeout(() => { if (!pointerDown) selectedPhrase(); }, 300); }
   $effect(() => {
     if (!lookupOn || !open || !wordLookup?.translate) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // The place is wrong once the text moves under it.
-    const moved = () => { if (phrase) { phrase = null; changed(); } };
-    const changed = () => { clearTimeout(timer); timer = setTimeout(selectedPhrase, 250); };
-    document.addEventListener("selectionchange", changed);
-    window.addEventListener("scroll", moved, true);
-    return () => { clearTimeout(timer); document.removeEventListener("selectionchange", changed); window.removeEventListener("scroll", moved, true); };
+    const down = () => { pointerDown = true; }, up = () => { pointerDown = false; selectionChanged(); };
+    document.addEventListener("selectionchange", selectionChanged);
+    window.addEventListener("pointerdown", down, true);
+    for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, up, true);
+    return () => {
+      clearTimeout(selectionTimer); pointerDown = false;
+      document.removeEventListener("selectionchange", selectionChanged);
+      window.removeEventListener("pointerdown", down, true);
+      for (const type of ["pointerup", "pointercancel"]) window.removeEventListener(type, up, true);
+    };
   });
-  function translateSelection() {
-    if (!phrase) return;
-    const { text, context, rect } = phrase;
-    lookup = { kind: "phrase", text, context, rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom } };
-    phrase = null;
-  }
   /** A line as words, each with the parts that a search marks. */
   function wordParts(key: string, text: string) {
     const parts = searchParts(key, text);
@@ -329,9 +367,11 @@
   const recordingScope = $derived([unidentifiedRadio, track.id, track.provider, track.providerId, track.sourceUrl, track.artist, track.assetId ?? "", track.localPath ?? "", track.title, track.version ?? "", track.album ?? ""].join("\0"));
   const scope = $derived(`${recordingScope}\0${track.durationSeconds ?? ""}\0${transcriptVideoId ?? ""}`);
   const timingMismatch = $derived(lyrics?.status === "synced" && lyrics?.match?.durationDeltaSeconds != null && Number.isFinite(lyrics.match.durationDeltaSeconds) && Math.abs(lyrics.match.durationDeltaSeconds) > 2);
+  /** A live broadcast has no place to jump to: with word lookup on, every press looks up. */
+  const radio = $derived(["radio", "radioparadise", "internet-radio"].includes(track.provider));
   const canSeekLyricLines = $derived.by(() => {
     const provenance=track.provenance && typeof track.provenance==="object" ? track.provenance as Record<string,unknown> : {};
-    return Boolean(onSeek && lyrics?.status==="synced" && !timingMismatch && !lyrics.selectionNotice
+    return Boolean(onSeek && lyrics?.status==="synced" && !(lookupOn && radio) && !timingMismatch && !lyrics.selectionNotice
       && (transcriptOpen || (!provenance.activeLyricsDetection && !provenance.approximateExcerpt)));
   });
   function seekToLyricLine(time:unknown) {
@@ -768,7 +808,7 @@
       {#if translationColumns && (translation || !pairAlternatingLines || !sourceTranslationEnabled)}
         {@render translationHeadings(translation?.targetLanguage ?? translationLanguage)}
         <!-- svelte-ignore a11y_no_static_element_interactions a11y_no_noninteractive_tabindex a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-        <div class="lyrics-scroll lyrics-plain-rows" aria-label="Original and translated lyrics" class:word-lookup={lookupOn && !timingFromLine} tabindex={lookupOn ? 0 : undefined} onclick={lyricsClicked} onkeydown={lyricsWordKeys} onblur={leaveWords}>
+        <div class="lyrics-scroll lyrics-plain-rows" aria-label="Original and translated lyrics" class:word-lookup={lookupOn && !timingFromLine} class:word-press={wordPress} class:raised tabindex={lookupOn ? 0 : undefined} use:lyricsPress={press} onkeydown={lyricsWordKeys} onblur={leaveWords}>
           {#each displaySourceLines(lyrics) as line, index (line.id)}
             {@const translatedLine = translation?.lines.find(item => item.id === line.id)}
             <div class="lyrics-line-row translated-row"><p>{@render lyricLine(`source-${index}`,line.text || " ")}</p><p class="translated-line" aria-label={translatedLine ? `Translated paragraph ${index + 1}` : undefined}>{@render searchableText(`translation-${index}`,translatedLine?.text || " ")}</p></div>
@@ -777,19 +817,19 @@
       {:else}
         {#if pairAlternatingLines}
           <!-- svelte-ignore a11y_no_static_element_interactions a11y_no_noninteractive_tabindex a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-          <div class="lyrics-scroll lyrics-plain-rows" aria-label="Paired source lyrics" class:word-lookup={lookupOn && !timingFromLine} tabindex={lookupOn ? 0 : undefined} onclick={lyricsClicked} onkeydown={lyricsWordKeys} onblur={leaveWords}>
+          <div class="lyrics-scroll lyrics-plain-rows" aria-label="Paired source lyrics" class:word-lookup={lookupOn && !timingFromLine} class:word-press={wordPress} class:raised tabindex={lookupOn ? 0 : undefined} use:lyricsPress={press} onkeydown={lyricsWordKeys} onblur={leaveWords}>
             {#each pairedSourceLines.filter((_, index) => index % 2 === 0) as line, index}
               <div class="lyrics-line-row" class:translated-row={showTranslation && sourceTranslationEnabled}><p>{@render lyricLine(`paired-source-${index}`,line || " ")}</p>{#if showTranslation && sourceTranslationEnabled}<p class="translated-line">{@render searchableText(`paired-translation-${index}`,pairedSourceLines[index * 2 + 1] || " ")}</p>{/if}</div>
             {/each}
           </div>
         {:else}
           <!-- svelte-ignore a11y_no_static_element_interactions a11y_no_noninteractive_tabindex a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-          <p class="lyrics-unsynced" class:word-lookup={lookupOn && !timingFromLine} tabindex={lookupOn ? 0 : undefined} onclick={lyricsClicked} onkeydown={lyricsWordKeys} onblur={leaveWords}>{#each sourcePlainLines as line,index}{@render lyricLine(`plain-${index}`,line)}{#if index<sourcePlainLines.length-1}<br />{/if}{/each}</p>{/if}
+          <p class="lyrics-unsynced" class:word-lookup={lookupOn && !timingFromLine} class:word-press={wordPress} class:raised tabindex={lookupOn ? 0 : undefined} use:lyricsPress={press} onkeydown={lyricsWordKeys} onblur={leaveWords}>{#each sourcePlainLines as line,index}{@render lyricLine(`plain-${index}`,line)}{#if index<sourcePlainLines.length-1}<br />{/if}{/each}</p>{/if}
       {/if}
     {:else if lyrics?.status === "synced"}
       {#if translationColumns}{@render translationHeadings(translation?.targetLanguage ?? "")}{/if}
       <!-- svelte-ignore a11y_no_static_element_interactions a11y_no_noninteractive_tabindex a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-      <div class="lyrics-scroll" bind:this={lyricScroll} aria-label="Synchronized lyrics" class:word-lookup={lookupOn && !timingFromLine} tabindex={lookupOn ? 0 : undefined} onclick={lyricsClicked} onkeydown={lyricsWordKeys} onblur={leaveWords}>
+      <div class="lyrics-scroll" bind:this={lyricScroll} aria-label="Synchronized lyrics" class:word-lookup={lookupOn && !timingFromLine} class:word-press={wordPress} class:raised tabindex={lookupOn ? 0 : undefined} use:lyricsPress={press} onkeydown={lyricsWordKeys} onblur={leaveWords}>
         {#each lyrics.lines ?? [] as line, index (line.id ?? line.timeSeconds + ":" + index)}
           {@const translatedLine = translation?.lines.find(item => item.id === line.id)}
           <div bind:this={lineNodes[index]} class:translated-row={translationColumns} class:setting-timing={timingFromLine} class="lyrics-line-row" data-lyric-index={index}>
@@ -804,11 +844,10 @@
     {/if}
   {/if}
 </article>
-{#if phrase}<button type="button" class="phrase-translate" data-dismiss-ignore style:left={`${Math.max(8,Math.min(phrase.rect.left,window.innerWidth-120))}px`} style:top={`${Math.min(phrase.rect.bottom+8,window.innerHeight-52-(isPhone()?0:bottomInset))}px`} onpointerdown={event=>event.preventDefault()} onclick={translateSelection}>Translate</button>{/if}
 {#if lookup}
   {@const wanted = lookup}
-  {@const word = wanted.kind === "word" ? wanted.word : ""}
-  <LyricsLookupPopup request={wanted} language={languageOf(word)} onLanguage={language=>{chosenLanguages={...chosenLanguages,[scriptOf(word)??"latin"]:language};}} manage={wordLookup?.manage} playerHeight={bottomInset} translationReady={!translationSetupMissing} {openTranslationSettings} onSeek={seekToLyricLine} onClose={()=>{lookup=null;}} />
+  {@const word = wanted.kind === "word" ? wanted.word : wanted.text}
+  <LyricsLookupPopup request={wanted} language={languageOf(word)} onLanguage={language=>{chosenLanguages={...chosenLanguages,[scriptOf(word)??"latin"]:language};}} manage={wordLookup?.manage} translate={wordLookup?.translate} explain={wordLookup?.explain} machineWords={wordLookup?.words} playerHeight={bottomInset} translationReady={!translationSetupMissing} {openTranslationSettings} onSeek={seekToLyricLine} onClose={()=>{lookup=null;raised=false;}} />
 {/if}
 
 <style>
@@ -841,6 +880,8 @@
   
   .lyrics-open{flex:none}.lyrics-scroll{max-height:min(42vh,420px);overflow:auto;overscroll-behavior:contain;scroll-behavior:smooth;padding:.25rem .45rem}
   .lyrics-scroll p{margin:0;padding:.5rem .3rem;color:var(--muted,#9ca69f);line-height:1.5;font-size:1rem}
+  .raised{padding-bottom:90dvh !important}
+  .raised [data-lyric-line]{scroll-margin-top:12px}
   .lyrics-scroll p.active{color:var(--text,#f0f4f1);font-weight:650}
   .lyrics-line-row.setting-timing,.lyrics-line-row:has(.lyrics-seek-line){position:relative;border-radius:6px}.lyrics-line-row.setting-timing:has(.lyrics-set-line:hover),.lyrics-line-row.setting-timing:has(.lyrics-set-line:focus-visible){background:#ffffff0a;outline:1px solid var(--accent,#b7e88b)}.lyrics-set-line,.lyrics-seek-line{position:absolute;inset:0;z-index:1;width:100%;height:100%;padding:0;border:0;background:transparent;cursor:crosshair}.lyrics-seek-line{cursor:pointer}.lyrics-seek-line:focus-visible{outline:2px solid var(--accent,#b7e88b);outline-offset:1px}.lyrics-timing-notice{display:flex;align-items:center;gap:.7rem;padding:.3rem .15rem;color:var(--muted,#b5beb8);font-size:.82rem}.lyrics-timing-notice button{padding:.2rem .4rem;font-size:inherit}
   .lyrics-translation-controls{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;padding:.65rem .15rem 0}.lyrics-line-row{min-width:0}.lyrics-line-row.translated-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;padding:0}.lyrics-line-row.translated-row p{margin:0;min-width:0;overflow-wrap:anywhere}.lyrics-plain-rows .translated-line{color:var(--text,#f0f4f1)}
@@ -849,9 +890,8 @@
   .lyrics-sync{display:grid;justify-items:start;gap:.35rem;padding:.7rem .15rem 0}.lyrics-sync small{max-width:42rem;color:var(--muted,#8f9c94);line-height:1.4}.lyrics-sync p{margin:0;color:var(--muted,#b5beb8);font-size:.85rem}
   .lyrics-timing{display:grid;gap:.6rem;padding:.65rem .15rem 0;color:var(--muted,#b5beb8);font-size:.8rem}.lyrics-timing-stepper{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.5rem}.lyrics-timing-stepper span{text-align:center;font-variant-numeric:tabular-nums}.lyrics-timing button{padding:.4rem .5rem}.lyrics-timing button:disabled{opacity:.5;cursor:default}.lyrics-timing .lyrics-reset{justify-self:end}
   /* Over the line's seek button, so that words can be pressed and selected. */
-  .word-lookup .lyrics-line-row p{position:relative;z-index:2;cursor:pointer}.word-lookup .lyric-word{cursor:help;border-radius:4px}.word-lookup .lyric-word:hover,.word-lookup .lyric-word:global(.word-cursor){background:color-mix(in srgb,var(--accent) 22%,transparent)}
-  @media (hover:none){.word-lookup .lyric-word:not(:global(.word-cursor)):hover{background:none}}
+  .word-lookup .lyrics-line-row p{position:relative;z-index:2;cursor:pointer}.word-lookup .lyric-word{border-radius:4px}.word-press .lyric-word{cursor:help}.word-press .lyric-word:hover,.word-lookup .lyric-word:global(.word-cursor),.word-lookup :global(.held){background:color-mix(in srgb,var(--accent) 22%,transparent)}
+  @media (hover:none){.word-press .lyric-word:not(:global(.word-cursor),:global(.held)):hover{background:none}}
   .word-lookup:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-  .phrase-translate{position:fixed;z-index:2001;min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:22px;background:var(--raised,var(--surface));color:var(--text);box-shadow:0 4px 16px #0005}
   .lyrics-error{color:var(--danger,#ff8c8c)}.lyrics-error button{margin-left:.4rem}
 </style>

@@ -2238,6 +2238,8 @@ mod tests {
             "download_dictionary",
             "remove_dictionary",
             "translate_lyrics_phrase",
+            "explain_lyrics_word",
+            "lookup_word_online",
             "translate_lyrics",
         ] {
             assert!(!ok(&junco(), name, word.clone()), "{name}");
@@ -2248,6 +2250,8 @@ mod tests {
             "download_dictionary",
             "remove_dictionary",
             "translate_lyrics_phrase",
+            "explain_lyrics_word",
+            "lookup_word_online",
         ] {
             assert!(!crate::party::PARTY_GUEST_TOOLS.contains(&name), "{name}");
         }

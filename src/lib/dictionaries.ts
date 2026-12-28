@@ -18,9 +18,18 @@ export type WordAnswer = { language: string; name: string; installed: boolean; b
 export const listDictionaries = async (): Promise<DictionaryListing[]> => (await call<{ dictionaries: DictionaryListing[] }>("list_dictionaries")).dictionaries;
 export const lookupWord = (language: string, word: string, longer: string[], startsLine: boolean): Promise<WordAnswer> =>
   call<WordAnswer>("lookup_dictionary_word", { language, word, ...(longer.length ? { longer } : {}), ...(startsLine ? { startsLine } : {}) });
+/** The same answer from English Wiktionary, asked by the host; without tables of forms. */
+export const lookupWordOnline = (language: string, word: string, longer: string[], startsLine: boolean): Promise<{ language: string; name: string; found: FoundWord | null }> =>
+  call("lookup_word_online", { language, word, ...(longer.length ? { longer } : {}), ...(startsLine ? { startsLine } : {}) });
 export const removeDictionary = (language: string): Promise<unknown> => call("remove_dictionary", { language });
-export const translatePhrase = (text: string, context: string): Promise<{ text: string; targetLanguage: string }> =>
-  call("translate_lyrics_phrase", { text, ...(context ? { context } : {}) });
+export type PhraseAnswer = { text: string; targetLanguage: string; provider: string; model?: string; meanings?: { kind: string; words: string[] }[] };
+/** `meanings` also asks what a single word can mean otherwise. */
+export const translatePhrase = (text: string, context: string, language: string | null, meanings = false): Promise<PhraseAnswer> =>
+  call("translate_lyrics_phrase", { text, ...(context ? { context } : {}), ...(language ? { language } : {}), ...(meanings ? { meanings } : {}) });
+export type WordExplanation = { meaning: string; base: string; grammar: string; idiom: string; model: string };
+/** Asks the configured AI model about a word; it gets these lines and nothing else about the song. */
+export const explainWord = (word: string, lines: { line: string; before: string[]; after: string[] }, language: string | null): Promise<WordExplanation> =>
+  call("explain_lyrics_word", { word, ...lines, ...(language ? { language } : {}) });
 
 const pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 /** Downloads a dictionary and tells how far it is (0 to 1). It goes on in the host when `signal` ends the waiting. */

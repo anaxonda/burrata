@@ -573,7 +573,7 @@ pub struct Found {
 }
 
 /// Typographic apostrophes, soft hyphens and split accents, as the files spell them.
-fn normalized(word: &str) -> String {
+pub(crate) fn normalized(word: &str) -> String {
     let word: String = word
         .trim()
         .chars()
@@ -588,7 +588,7 @@ fn normalized(word: &str) -> String {
         .into_owned()
 }
 
-fn lower(word: &str, code: &str) -> String {
+pub(crate) fn lower(word: &str, code: &str) -> String {
     if code == "tr" {
         return word.replace('I', "ı").replace('İ', "i").to_lowercase();
     }
@@ -655,7 +655,7 @@ fn is_nominal(kind: &str) -> bool {
     )
 }
 
-fn korean_nouns(word: &str) -> Vec<String> {
+pub(crate) fn korean_nouns(word: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = word;
     // "너에게만" has two.
@@ -673,7 +673,7 @@ fn korean_nouns(word: &str) -> Vec<String> {
     out
 }
 
-fn page_address(word: &str, language: &str) -> String {
+pub(crate) fn page_address(word: &str, language: &str) -> String {
     let mut url = url::Url::parse("https://en.wiktionary.org/wiki/").expect("a constant address");
     if let Ok(mut path) = url.path_segments_mut() {
         path.pop().push(&word.replace(' ', "_"));

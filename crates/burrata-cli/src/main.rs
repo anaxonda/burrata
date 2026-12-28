@@ -3788,6 +3788,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "poll_radio_station",
     "identify_radio_station",
     "lookup_dictionary_word",
+    "lookup_word_online",
 ];
 
 /// Read-scoped tools whose only cache writes are metadata/evidence caches (no library rows),

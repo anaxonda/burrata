@@ -1,0 +1,83 @@
+/**
+ * Presses in the lyrics while words can be looked up: a click or tap, or a press held in place. What each does is the
+ * caller's (`lyricsAction`). Selecting text is never a press: neither a drag that ends, nor the click that clears a selection.
+ */
+export const HOLD_MS = 450;
+const SLOP = { mouse: 4, touch: 10 };
+export type LyricsPressOptions = {
+  enabled: () => boolean;
+  /** Whether holding here does anything. */
+  canHold: (target: HTMLElement) => boolean;
+  /** The press is held long enough (true), or that is over (false). */
+  holding: (target: HTMLElement, on: boolean, touch: boolean) => void;
+  act: (target: HTMLElement, held: boolean, touch: boolean) => void;
+};
+const selecting = () => !(window.getSelection()?.isCollapsed ?? true);
+
+export function lyricsPress(node: HTMLElement, options: LyricsPressOptions) {
+  type Press = { id: number; x: number; y: number; target: HTMLElement; touch: boolean; moved: boolean; held: boolean; selected: boolean };
+  let press: Press | null = null, timer: ReturnType<typeof setTimeout> | undefined;
+  /** The click that ends this press does nothing. */
+  let spent = false;
+  /** This touch was held. */
+  let rested = false;
+  const hold = () => {
+    clearTimeout(timer);
+    if (!press || press.held || press.moved || !press.target.isConnected || !options.canHold(press.target)) return;
+    press.held = true; spent = true; rested = press.touch;
+    options.holding(press.target, true, press.touch);
+  };
+  const end = (event: PointerEvent, completed: boolean) => {
+    if (!press || event.pointerId !== press.id) return;
+    const last = press;
+    press = null; clearTimeout(timer);
+    if (last.held) options.holding(last.target, false, last.touch);
+    // A finger that rests on text gives the browser's own selection, which cancels the press instead of ending it.
+    if (last.held && !last.moved && (completed || last.touch)) options.act(last.target, true, last.touch);
+    else if (completed && last.selected && !last.moved) window.getSelection()?.removeAllRanges();
+  };
+  const down = (event: PointerEvent) => {
+    spent = rested = false;
+    if (press) { if (press.held) options.holding(press.target, false, press.touch); press = null; clearTimeout(timer); spent = true; return; }
+    if (!options.enabled() || event.button || !(event.target instanceof HTMLElement)) return;
+    const selected = selecting();
+    press = { id: event.pointerId, x: event.clientX, y: event.clientY, target: event.target, touch: event.pointerType !== "mouse", moved: false, held: false, selected };
+    spent = selected;
+    if (!selected) timer = setTimeout(hold, HOLD_MS);
+  };
+  const move = (event: PointerEvent) => {
+    if (press?.id !== event.pointerId || press.moved || Math.hypot(event.clientX - press.x, event.clientY - press.y) <= (press.touch ? SLOP.touch : SLOP.mouse)) return;
+    press.moved = true; clearTimeout(timer);
+  };
+  const up = (event: PointerEvent) => end(event, true), cancelled = (event: PointerEvent) => end(event, false);
+  const scrolled = () => { if (press && !press.held) { press.moved = true; clearTimeout(timer); } };
+  // The system may call a touch held sooner than we do; its own selection of the word is welcome.
+  const context = () => { if (press?.touch) hold(); };
+  // The mouse events a browser makes of a touch would clear the word that holding selected.
+  const lifted = (event: TouchEvent) => { if (rested) { rested = false; if (event.cancelable) event.preventDefault(); } };
+  const click = (event: MouseEvent) => {
+    if (!options.enabled() || !(event.target instanceof HTMLElement)) return;
+    // Not a press: a key on a button (detail 0).
+    if (event.detail && (spent || selecting())) { spent = false; event.preventDefault(); event.stopPropagation(); return; }
+    if (!event.button && !event.target.closest("button, a")) options.act(event.target, false, false);
+  };
+  node.addEventListener("pointerdown", down);
+  node.addEventListener("contextmenu", context);
+  node.addEventListener("click", click, true);
+  node.addEventListener("touchend", lifted, { passive: false });
+  window.addEventListener("pointermove", move, true);
+  window.addEventListener("pointerup", up, true);
+  window.addEventListener("pointercancel", cancelled, true);
+  window.addEventListener("scroll", scrolled, true);
+  return { destroy() {
+    clearTimeout(timer);
+    node.removeEventListener("pointerdown", down);
+    node.removeEventListener("contextmenu", context);
+    node.removeEventListener("click", click, true);
+    node.removeEventListener("touchend", lifted);
+    window.removeEventListener("pointermove", move, true);
+    window.removeEventListener("pointerup", up, true);
+    window.removeEventListener("pointercancel", cancelled, true);
+    window.removeEventListener("scroll", scrolled, true);
+  } };
+}

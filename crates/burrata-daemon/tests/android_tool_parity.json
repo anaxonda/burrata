@@ -2019,6 +2019,14 @@
     "translate_lyrics_phrase": {
       "reason": "",
       "status": "supported"
+    },
+    "lookup_word_online": {
+      "reason": "",
+      "status": "supported"
+    },
+    "explain_lyrics_word": {
+      "reason": "",
+      "status": "supported"
     }
   }
 }
