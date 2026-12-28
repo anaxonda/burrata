@@ -5676,18 +5676,7 @@ async fn resolve_inner_prepared(
         .map(|rows| !rows.is_empty())
         .unwrap_or(false)
         || (pass.empty_search.load(std::sync::atomic::Ordering::Relaxed)
-            && ((track.provider == "spotify"
-                && track.source_url
-                    == format!("https://open.spotify.com/track/{}", track.provider_id))
-                || (track.provider == "catalog"
-                    && matches!(
-                        track.provenance["catalogProvider"].as_str(),
-                        Some("musicbrainz" | "discogs")
-                    ))
-                || (matches!(
-                    track.provider.as_str(),
-                    "beatport" | "traxsource" | "local" | "radio_song"
-                ) && track.isrc.is_some())))
+            && empty_search_may_be_repeated(track))
         // A title in another script blocks every upload before its artist is compared.
         || crate::native_names::unknown(store, track);
     if !plausible {
@@ -5766,6 +5755,23 @@ async fn resolve_inner_prepared(
             error,
         )
     })
+}
+
+/// Whether other names can be found for a song that no search has found, or its own can be spelled
+/// in another way.
+fn empty_search_may_be_repeated(track: &Track) -> bool {
+    (track.provider == "spotify"
+        && track.source_url == format!("https://open.spotify.com/track/{}", track.provider_id))
+        || (track.provider == "catalog"
+            && matches!(
+                track.provenance["catalogProvider"].as_str(),
+                Some("musicbrainz" | "discogs")
+            ))
+        || (matches!(
+            track.provider.as_str(),
+            "beatport" | "traxsource" | "local" | "radio_song"
+        ) && track.isrc.is_some())
+        || respelled_request(track).is_some()
 }
 
 /// The track as a search query in Latin letters, and a second spelling of its artist. For words of
@@ -25236,6 +25242,14 @@ mod tests {
         let mut edited = song("Сергей", "Клетва");
         edited.provenance = json!({"manualFields":{"title":true}});
         assert!(respelled_request(&edited).is_none());
+        // A song known by its names only is searched again when nothing was found at all.
+        let imported = |mut track: Track| {
+            track.provider = "import".into();
+            empty_search_may_be_repeated(&track)
+        };
+        assert!(imported(song("Щурците", "Клетва")));
+        assert!(!imported(song("Cho Yong Pil", "Red Dragonfly")));
+        assert!(!imported(edited));
         // The names it asks for prove nothing about what comes back.
         let directory = tempfile::tempdir().unwrap();
         let store = crate::test_support::open_store(&directory.path().join("r.sqlite")).unwrap();
