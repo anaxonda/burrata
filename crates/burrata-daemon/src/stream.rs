@@ -891,6 +891,13 @@ impl Plan {
         }
     }
 
+    /// Fit to be heard, but nobody proved it to be the song: the AI's choice, for example.
+    fn playback_only(&self) -> bool {
+        self.candidate
+            .as_deref()
+            .is_some_and(burrata_providers::radio_song::is_playback_only)
+    }
+
     fn analysis_id(&self, guest: bool, transcoded: bool, mime: &str) -> Option<String> {
         if guest || self.range.is_some() {
             return None;
@@ -909,6 +916,17 @@ impl Plan {
             Sha256::digest(format!("web-v1/{id}/{form}").as_bytes())
         ))
     }
+}
+
+/// What a song is looked up for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// The owner listens: only then may the AI be asked when nothing is found.
+    OwnerListens,
+    /// A guest listens, or something works in the background.
+    Other,
+    /// A file to keep. It is only made from a source known to be the song.
+    Download,
 }
 
 /// Why there is no plan, as the answer to send. Shared by all who waited for the same lookup.
@@ -964,6 +982,15 @@ fn stations_busy() -> PlanError {
         StatusCode::SERVICE_UNAVAILABLE,
         "STATIONS_BUSY",
         "Too many radio stations are playing for guests. Try again in a moment.",
+    )
+}
+
+/// There is something to listen to, but nothing that is known to be the song.
+fn not_verified() -> PlanError {
+    PlanError::new(
+        StatusCode::NOT_FOUND,
+        "SOURCE_UNAVAILABLE",
+        "No verified source of this track was found, so it cannot be downloaded",
     )
 }
 
@@ -1435,6 +1462,7 @@ async fn plan_for(
     guest: bool,
     listener: &str,
     patient: bool,
+    purpose: Purpose,
 ) -> Result<(Track, Plan), PlanError> {
     if public_only && entitled_track.is_none() {
         return Err(unavailable());
@@ -1448,7 +1476,11 @@ async fn plan_for(
     );
     let entitled = entitled_track.as_ref();
     if let Some(hit) = kept_plan(service, &key, id, entitled, public_only).await {
-        return Ok(hit);
+        // What only plays is looked up again for a download. A verified source found then takes
+        // its place, for listening too.
+        if purpose != Purpose::Download || !hit.1.playback_only() {
+            return Ok(hit);
+        }
     }
     if let Some(station) = crate::guest_access::directory_station(id).filter(|_| public_only) {
         if service.stream.missing_stations().contains_key(station) {
@@ -1492,7 +1524,8 @@ async fn plan_for(
     let shared = budget.is_some().then(|| {
         // Everything the result depends on, and who may be told what about a failure.
         let entitled = serde_json::to_string(&entitled_track).unwrap_or_default();
-        let parts = serde_json::json!([key, owner, guest, entitled, before]);
+        let parts =
+            serde_json::json!([key, owner, guest, entitled, before, format!("{purpose:?}")]);
         format!("{:x}", Sha256::digest(parts.to_string()))
     });
     let lookup = {
@@ -1506,6 +1539,7 @@ async fn plan_for(
                 public_only,
                 guest,
                 budget,
+                purpose,
             ))
             .await?;
             let stamp = if planned.1.address().is_some() {
@@ -1565,6 +1599,7 @@ struct Lookup {
     listener: String,
     /// The request can stay open for as long as a lookup may take.
     patient: bool,
+    purpose: Purpose,
     /// A copy for Apple's apps: the song's own AAC version instead of its Opus one.
     aac: bool,
 }
@@ -1580,6 +1615,7 @@ impl Lookup {
             self.guest,
             &self.listener,
             self.patient,
+            self.purpose,
         ))
         .await?;
         Ok((track, if self.aac { plan.as_aac() } else { plan }))
@@ -1654,9 +1690,11 @@ pub struct StreamProbe {
     pub transcoded: bool,
     pub duration: Option<f64>,
     pub mime_type: &'static str,
+    /// The upload the AI chose for this song, when that is what plays.
+    pub ai_match: Option<serde_json::Value>,
 }
 
-pub async fn probe(
+pub(crate) async fn probe(
     service: &Arc<DaemonService>,
     id: &str,
     format: Option<&str>,
@@ -1665,6 +1703,7 @@ pub async fn probe(
     public_only: bool,
     guest: bool,
     listener: &str,
+    purpose: Purpose,
 ) -> Result<StreamProbe, Response<Body>> {
     let Some(format) = parse_format(format) else {
         return Err(error(
@@ -1682,6 +1721,7 @@ pub async fn probe(
         guest,
         listener,
         false,
+        purpose,
     ))
     .await
     .map_err(PlanError::response)?;
@@ -1702,6 +1742,22 @@ pub async fn probe(
         transcoded,
         duration: plan.duration,
         mime_type,
+        ai_match: plan.candidate.as_deref().and_then(ai_match_facts),
+    })
+}
+
+/// What a page needs to name the AI's choice and to refuse it. No address of the audio.
+fn ai_match_facts(candidate: &burrata_core::models::Candidate) -> Option<serde_json::Value> {
+    use burrata_providers::playback_sources::ai_match::is_ai_match;
+    let short = |text: &str| text.chars().take(300).collect::<String>();
+    is_ai_match(candidate).then(|| {
+        serde_json::json!({
+            "id": short(&candidate.id),
+            "provider": short(&candidate.provider),
+            "title": short(&candidate.title),
+            "uploader": candidate.uploader.as_deref().map(short),
+            "url": short(&candidate.url),
+        })
     })
 }
 
@@ -1748,6 +1804,7 @@ async fn plan_uncached(
     public_only: bool,
     guest: bool,
     budget: Option<Duration>,
+    purpose: Purpose,
 ) -> Result<(Track, Plan), PlanError> {
     let ctx = &service.ctx;
     let store = ctx.store.clone();
@@ -1869,7 +1926,7 @@ async fn plan_uncached(
         );
     }
     let attempts = Arc::new(Mutex::new(Vec::new()));
-    let owners_own = owner && !guest && !public_only;
+    let owners_own = purpose == Purpose::OwnerListens && !guest && !public_only;
     let resolved = tokio::time::timeout(
         budget.unwrap_or(RESOLVE_TIMEOUT),
         burrata_providers::playback_sources::resolve_for_stream(
@@ -1893,6 +1950,13 @@ async fn plan_uncached(
         let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
         resolution_error(owner, reason, &attempts)
     })?;
+    let playback_only = resolved
+        .candidate
+        .as_ref()
+        .is_some_and(burrata_providers::radio_song::is_playback_only);
+    if purpose == Purpose::Download && playback_only {
+        return Err(not_verified());
+    }
     if public_only
         && (!resolved.source.is_http()
             || resolved.origin
@@ -2389,6 +2453,11 @@ async fn serve_authorized(
         guest: caller.device.as_ref().is_some_and(Device::is_guest),
         listener: caller.key.clone(),
         patient: download && (query.preparing() || query.zip),
+        purpose: match download {
+            true => Purpose::Download,
+            false if caller.owner_diagnostics => Purpose::OwnerListens,
+            false => Purpose::Other,
+        },
         aac: download && format.ranged(),
     };
     let (mut track, mut plan) = match lookup.plan(&service).await {
@@ -2501,6 +2570,10 @@ async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Bo
     } = request;
     if zip && is_station(&plan) {
         return conversion_failure(converted::Failure::Live);
+    }
+    // Checked where the file is made as well, whatever way the plan came.
+    if download && plan.playback_only() {
+        return not_verified().response();
     }
     // A guest's copy is not named or tagged with an address the host imported.
     let mut track = track;
@@ -3255,6 +3328,7 @@ pub(crate) async fn capture_slice(
         guest.is_some(),
         "detection",
         false,
+        Purpose::Other,
     ))
     .await
     .map_err(|_| "No playable source is available for this recording".to_string())?;
@@ -3660,7 +3734,7 @@ pub(crate) fn lan_guest_authorizer(devices: Arc<crate::tokens::TokenStore>) -> A
     })
 }
 
-fn owner_diagnostics(device: &Device) -> bool {
+pub(crate) fn owner_diagnostics(device: &Device) -> bool {
     crate::web::role_of(device) == crate::web::Role::Owner
         && device.tier >= crate::tokens::Tier::Control
 }
@@ -3698,6 +3772,7 @@ mod tests {
                 bool,
                 bool,
                 Option<Duration>,
+                Purpose,
             ) -> F,
         ) -> usize {
             std::mem::size_of::<F>()
