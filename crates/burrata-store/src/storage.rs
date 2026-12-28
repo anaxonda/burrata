@@ -7070,6 +7070,31 @@ impl Store {
         Ok(rows)
     }
 
+    /// The lasting id of the playlist entry at each `(track, position)`, position counted
+    /// from 0. None where the list has no such entry (any more) or keeps no entry ids.
+    pub fn playlist_entry_ids(
+        &self,
+        collection_id: &str,
+        entries: &[(String, i64)],
+    ) -> Result<Vec<Option<String>>> {
+        let conn = self.lock_read_connection()?;
+        let mut statement = conn
+            .prepare_cached(
+                "SELECT occurrence_id FROM playlist_ordered_entries
+                 WHERE collection_id=?1 AND position=?2 AND listing_id=?3",
+            )
+            .map_err(err)?;
+        entries
+            .iter()
+            .map(|(track, position)| {
+                statement
+                    .query_row(params![collection_id, position, track], |row| row.get(0))
+                    .optional()
+                    .map_err(err)
+            })
+            .collect()
+    }
+
     /// Establish occurrence identities for an existing membership-only playlist.
     /// Its initial ordering exactly matches legacy membership order.
     pub fn ensure_playlist_occurrence_ids(&self, collection_id: &str) -> Result<()> {

@@ -287,7 +287,7 @@ pub(super) fn call<'a>(
                     .clone()
                     .ok_or_else(|| CommandError::failed("Playlist editing is unavailable"))?;
                 if let Some(entries) = a.get("entries") {
-                    // Specific entries: the ordinal-th copy of each track.
+                    // Specific entries: by their id, or the ordinal-th copy of each track.
                     let entries = entries
                         .as_array()
                         .filter(|rows| !rows.is_empty() && rows.len() <= 500)
@@ -300,13 +300,24 @@ pub(super) fn call<'a>(
                                 .get("trackId")
                                 .and_then(Value::as_str)
                                 .filter(|id| !id.is_empty() && id.len() <= 500);
-                            let ordinal = row.get("ordinal").and_then(Value::as_u64);
-                            match (track, ordinal) {
-                                (Some(track), Some(ordinal)) if ordinal < 100_000 => {
-                                    Ok((track.to_owned(), ordinal as usize))
+                            let ordinal = row
+                                .get("ordinal")
+                                .and_then(Value::as_u64)
+                                .filter(|ordinal| *ordinal < 100_000);
+                            let entry_id = row
+                                .get("entryId")
+                                .and_then(Value::as_str)
+                                .filter(|id| !id.is_empty() && id.len() <= 100);
+                            match track {
+                                Some(track) if entry_id.is_some() || ordinal.is_some() => {
+                                    Ok(crate::shared::EntryToRemove {
+                                        track_id: track.to_owned(),
+                                        entry_id: entry_id.map(str::to_owned),
+                                        ordinal: ordinal.map(|ordinal| ordinal as usize),
+                                    })
                                 }
                                 _ => Err(CommandError::invalid_argument(
-                                    "Each entry needs a trackId and an ordinal",
+                                    "Each entry needs a trackId and an entryId or an ordinal",
                                 )),
                             }
                         })

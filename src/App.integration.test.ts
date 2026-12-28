@@ -1021,7 +1021,7 @@ beforeEach(() => {
       }
       case "list_track_prefix": {
         const rows=localMockRows(args),limit=Number(args?.limit??0);
-        return {rows:rows.slice(0,limit).map((track,index)=>({listingId:track.id,playlistPosition:args?.view==="collections"?((track.provenance as Record<string,unknown>)?.playlistPosition as number ?? index+1):null})),total:rows.length,limit};
+        return {rows:rows.slice(0,limit).map((track,index)=>({listingId:track.id,playlistPosition:args?.view==="collections"?((track.provenance as Record<string,unknown>)?.playlistPosition as number ?? index+1):null,playlistEntryId:track.playlistEntryId})),total:rows.length,limit};
       }
       case "get_tracks": {
         const rows = automationTrackLookup ?? savedChartTracks;
@@ -4368,7 +4368,7 @@ describe("saved recording navigation", () => {
 
   it("shows another device's change in an open playlist and keeps the selection, but not under a drag", async () => {
     delayedBrowserImports = Promise.resolve([]);
-    const row = (id: string, title: string, playlistPosition: number) => ({ ...collectionTrack, id, title, provenance: { playlistPosition } });
+    const row = (id: string, title: string, playlistPosition: number) => ({ ...collectionTrack, id, title, provenance: { playlistPosition }, playlistEntryId: `entry-${title}` });
     const added = row("synced", "Synced Song", 1);
     mockCollectionRows = [row("one", "First Song", 1), row("two", "Second Song", 2)];
     automationTrackLookup = [...mockCollectionRows, added];
@@ -4404,7 +4404,7 @@ describe("saved recording navigation", () => {
 
   it("keeps the selection when a server connection reads an open playlist again", async () => {
     delayedBrowserImports = Promise.resolve([]);
-    const row = (id: string, title: string, playlistPosition: number) => ({ ...collectionTrack, id, title, provenance: { playlistPosition } });
+    const row = (id: string, title: string, playlistPosition: number) => ({ ...collectionTrack, id, title, provenance: { playlistPosition }, playlistEntryId: `entry-${title}` });
     mockCollectionRows = [row("one", "First Song", 1), row("two", "Second Song", 2)];
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
@@ -4427,6 +4427,53 @@ describe("saved recording navigation", () => {
     } finally { server.mockRestore(); }
   });
 
+  it("removes the selected copy of a song after another copy was added above it", async () => {
+    delayedBrowserImports = Promise.resolve([]);
+    const copy = (playlistEntryId: string, playlistPosition: number) => ({ ...collectionTrack, id: "one", title: "First Song", provenance: { playlistPosition }, playlistEntryId });
+    mockCollectionRows = [copy("a", 1), copy("b", 2)];
+    automationTrackLookup = [{ ...collectionTrack, id: "one", title: "First Song" }];
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    collectionCard().click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Select playlist tracks"]')!.click(); await settle();
+    document.querySelector<HTMLInputElement>('[aria-label^="Select occurrence 2:"]')!.click(); await settle();
+    mockCollectionRows = [copy("new", 1), copy("a", 2), copy("b", 3)];
+    eventHandlers.get("automation-library-changed")!({ event: "automation-library-changed", id: 1, payload: { source: "sync" } });
+    await settle(); await settle();
+    expect([...document.querySelectorAll<HTMLInputElement>(".desktop-track-list .select-track")].map(input => input.checked)).toEqual([false, false, true]);
+    mocks.call.mockClear();
+    const remove = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => !button.closest("li[data-track-index]") && /Remove from playlist/.test(`${button.textContent} ${button.ariaLabel ?? button.getAttribute("aria-label")}`));
+    if (!remove()) { document.querySelector<HTMLButtonElement>(".selection-bar .action-more")!.click(); await settle(); }
+    remove()!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".confirm-action")?.click(); await settle();
+    expect(mocks.call).toHaveBeenCalledWith("remove_playlist_entries", { playlistId: "collection-full", entries: [{ trackId: "one", entryId: "b" }] });
+  });
+
+  it("holds another device's change back when a drag starts while it is read", async () => {
+    delayedBrowserImports = Promise.resolve([]);
+    const row = (id: string, playlistPosition: number) => ({ ...collectionTrack, id, title: `Song ${id}`, provenance: { playlistPosition }, playlistEntryId: `entry-${id}` });
+    mockCollectionRows = [row("one", 1), row("two", 2)];
+    automationTrackLookup = [...mockCollectionRows, row("new", 1)];
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    collectionCard().click(); await settle();
+    const list = document.querySelector<HTMLElement>(".desktop-track-list")!;
+    const original = mocks.call.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    mocks.call.mockImplementation(async (command, args) => { if (command === "list_track_prefix") await held; return original(command, args); });
+    mockCollectionRows = [row("new", 1), row("one", 2), row("two", 3)];
+    eventHandlers.get("automation-library-changed")!({ event: "automation-library-changed", id: 1, payload: { source: "sync" } });
+    await settle();
+    const dragged = document.createElement("i"); dragged.className = "touch-dragging"; document.body.append(dragged);
+    release(); await settle(); await settle();
+    expect(list.textContent).not.toContain("Song new");
+    dragged.remove();
+    await vi.waitFor(() => expect(document.querySelector(".desktop-track-list")!.textContent).toContain("Song new"), { timeout: 3_000 });
+  });
+
   it("shows plays from another device in the open history without closing older pages", async () => {
     const play = (n: number) => ({ id: `h${n}`, track: { ...savedTrack, id: `played-${n}`, title: `Played ${n}` }, provider: "youtube", sessionId: `s${n}`, playedAt: new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString() });
     historyEntries = Array.from({ length: 250 }, (_, n) => play(n));
@@ -4444,6 +4491,22 @@ describe("saved recording navigation", () => {
     expect(document.querySelector(".history-page")?.textContent).toContain("Played 300");
     expect(document.querySelector(".history-count")?.textContent).toContain("251");
     expect(document.body.textContent).not.toContain("Show earlier plays");
+    // Plays that arrive while the list is being read are read after it.
+    const original = mocks.call.getMockImplementation()!;
+    let release!: () => void, held = false;
+    const first = new Promise<void>(resolve => { release = resolve; });
+    mocks.call.mockImplementation(async (command, args) => {
+      const answer = await original(command, args);
+      if (command === "search_playback_history" && !held) { held = true; await first; }
+      return answer;
+    });
+    const filter = document.querySelector<HTMLInputElement>('.history-page input[type="search"], .history-page input')!;
+    filter.value = "Played"; filter.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+    await vi.waitFor(() => expect(held).toBe(true));
+    historyEntries = [...historyEntries, play(301)];
+    eventHandlers.get("play-history-changed")!({ event: "play-history-changed", id: 3, payload: { source: "sync" } });
+    await settle(); release();
+    await vi.waitFor(() => expect(document.querySelector(".history-page")?.textContent).toContain("Played 301"));
   });
 
   it("hides playlist reorder controls under title sorting and filtering", async () => {

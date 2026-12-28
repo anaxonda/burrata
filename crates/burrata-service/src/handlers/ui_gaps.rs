@@ -599,7 +599,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 .map(|v| v as u32);
             let has_note = a.get("hasNote").and_then(Value::as_bool).unwrap_or(false);
             let (rows, total) = blocking(move || {
-                store.list_track_prefix_filtered(
+                let (rows, total) = store.list_track_prefix_filtered(
                     if view == "collections" {
                         "collection"
                     } else {
@@ -616,13 +616,21 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                     provider.as_deref(),
                     added.as_deref(),
                     has_note,
-                )
+                )?;
+                let places: Vec<_> = rows
+                    .iter()
+                    .map(|row| (row.listing_id.clone(), row.playlist_position))
+                    .collect();
+                let mut rows: Vec<Value> = rows.into_iter().map(|row| json!(row)).collect();
+                if let Some(id) = &collection {
+                    crate::shared::add_playlist_entry_ids(&store, id, &places, &mut rows)?;
+                }
+                Ok((rows, total))
             })
             .await?;
             let rows = rows
                 .into_iter()
-                .map(|t| {
-                    let mut row = json!(t);
+                .map(|mut row| {
                     strip_native_playback_fields(&mut row);
                     row
                 })

@@ -23,9 +23,27 @@ export async function keepPlace(scroller: HTMLElement | undefined, base: () => n
     .find(item => item.getBoundingClientRect().bottom > top + 1);
   const first = row ? base() + Number(row.dataset.trackIndex) : 0;
   if (!scroller || !row || first <= 0) { change(); return; }
-  const height = row.getBoundingClientRect().height, offset = getScrollTop(scroller), before = keys();
+  const { height, top: place } = row.getBoundingClientRect(), offset = getScrollTop(scroller), before = keys();
   change();
   await tick();
   const moved = movedRows(before, keys(), first);
   if (moved) setScrollTop(scroller, Math.max(0, offset + moved * height));
+  if (keys()[first + moved] !== before[first]) return;
+  void holdRow(scroller, () => scroller.querySelector(`li[data-track-index="${first + moved - base()}"]`), place);
+}
+
+/**
+ * Rows can differ in height, and change it once their file details are read. Keep the row where it was
+ * for a moment, unless someone scrolls meanwhile.
+ */
+async function holdRow(scroller: HTMLElement, row: () => Element | null, place: number): Promise<void> {
+  let at = getScrollTop(scroller);
+  for (const until = performance.now() + 1_000; performance.now() < until;) {
+    await new Promise(resolve => setTimeout(resolve, 16));
+    if (!scroller.isConnected || Math.abs(getScrollTop(scroller) - at) > 1) return;
+    const off = (row()?.getBoundingClientRect().top ?? place) - place;
+    if (Math.abs(off) < 1) continue;
+    setScrollTop(scroller, Math.max(0, at + off));
+    at = getScrollTop(scroller);
+  }
 }

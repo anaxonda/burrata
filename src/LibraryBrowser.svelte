@@ -343,7 +343,7 @@
   /** A quiet reading was overtaken by "load more" before its rows were shown. */
   let staleRows = false;
   /** `quiet` reads the loaded rows again and keeps them, and the scroll position, until the new ones are here. */
-  async function load(snapshot: LibraryBrowserState, append = false, key = queryKey, quiet = false) {
+  async function load(snapshot: LibraryBrowserState, append = false, key = queryKey, quiet = false, untilFree?: (isCurrent: () => boolean) => Promise<void>) {
     const request = ++generation;
     const isCurrent = () => request === generation && key === queryKey;
     if (!isCurrent()) return;
@@ -385,6 +385,7 @@
         for (const page of pages) take(page);
       }
       if (!isCurrent()) return;
+      if (quiet && untilFree) { await untilFree(isCurrent); if (!isCurrent()) return; }
       items = nextItems; tracks = nextTracks; total = nextTotal;
       if (!append) staleRows = false;
       await tick();
@@ -556,7 +557,8 @@
     const refresh = (event: Event) => {
       if (worksView || bookmarksView || notesView) return;
       // Another device's change: the page stays as it is until the new rows are here.
-      if ((event as CustomEvent<{ quiet?: boolean } | null>).detail?.quiet && (items.length || tracks.length)) { scopeRevision++; listedSavedCounts = {}; void load({ ...browserState }, false, queryKey, true); return; }
+      const sync = (event as CustomEvent<{ quiet?: boolean; untilFree?: (isCurrent: () => boolean) => Promise<void> } | null>).detail;
+      if (sync?.quiet && (items.length || tracks.length)) { scopeRevision++; listedSavedCounts = {}; void load({ ...browserState }, false, queryKey, true, sync.untilFree); return; }
       scopeRevision++; trackActionGeneration++; trackActionPending = ''; trackActionError = ''; resetListedAlbums(); void load({ ...browserState });
     };
     window.addEventListener('library-changed', refresh);
