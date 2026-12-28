@@ -166,8 +166,12 @@ export function composerArtistNameMatches(
     || (identityKey !== undefined && composerIdentity(candidate)?.key === identityKey);
 }
 
+/** Without accents on Latin and Greek letters and without Arabic and Hebrew vowel signs. Marks that make another letter ("が", "й", "ला") stay. */
 function foldCreditName(value: string): string {
-  return normalizeArtistLookup(value).normalize("NFD").replace(/\p{M}+/gu, "");
+  return normalizeArtistLookup(value).normalize("NFD")
+    .replace(/([\p{Script=Latin}\p{Script=Greek}])\p{M}+/gu, "$1")
+    .replace(/[\u064B-\u0652\u0670\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]/g, "")
+    .normalize("NFC");
 }
 
 /**
@@ -178,11 +182,18 @@ function foldCreditName(value: string): string {
  * instead of falling back to the track's primary artist.
  */
 export function trackCreditArtistRef(track: Track, name: string): ArtistRef | null {
-  const wanted = foldCreditName(name);
-  if (!wanted) return null;
+  // Another accent only counts when no credit has the name as it is written.
+  const exact = creditRefs(track, name, normalizeArtistLookup);
+  const refs = exact.size ? exact : creditRefs(track, name, foldCreditName);
+  return refs.size === 1 ? refs.values().next().value! : null;
+}
+
+function creditRefs(track: Track, name: string, fold: (value: string) => string): Map<string, ArtistRef> {
+  const wanted = fold(name);
+  if (!wanted) return new Map();
   const refs = new Map<string, ArtistRef>();
   for (const credit of completeSpotifyTrackCredits(track)) {
-    if (foldCreditName(credit.name) === wanted) refs.set(`spotify:${credit.id}`, { provider: "spotify", id: credit.id });
+    if (fold(credit.name) === wanted) refs.set(`spotify:${credit.id}`, { provider: "spotify", id: credit.id });
   }
   const provenance = track.provenance as { artistCredits?: unknown; catalog?: TrackCatalogProvenance } | undefined;
   const raw = [provenance?.artistCredits, provenance?.catalog?.artists].find(Array.isArray) as unknown[] | undefined;
@@ -190,12 +201,12 @@ export function trackCreditArtistRef(track: Track, name: string): ArtistRef | nu
     const credit = (row && typeof row === "object" ? row : {}) as { name?: unknown; artist?: unknown };
     const artist = (credit.artist && typeof credit.artist === "object" ? credit.artist : row) as { provider?: unknown; id?: unknown; name?: unknown };
     const creditName = typeof credit.name === "string" ? credit.name : typeof artist.name === "string" ? artist.name : "";
-    if (typeof artist.provider !== "string" || typeof artist.id !== "string" || !artist.id || foldCreditName(creditName) !== wanted) continue;
+    if (typeof artist.provider !== "string" || typeof artist.id !== "string" || !artist.id || fold(creditName) !== wanted) continue;
     if (artist.provider === "spotify" && !isSpotifyTrackId(artist.id)) continue;
     if (!["musicbrainz", "discogs", "monochrome", "spotify", "youtube-music", "bandcamp"].includes(artist.provider)) continue;
     refs.set(`${artist.provider}:${artist.id}`, { provider: artist.provider as ArtistRef["provider"], id: artist.id });
   }
-  return refs.size === 1 ? refs.values().next().value! : null;
+  return refs;
 }
 
 /** A name-only copy of a track for opening a performer without a known ref. */
