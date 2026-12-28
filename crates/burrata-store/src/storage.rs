@@ -7727,41 +7727,57 @@ impl Store {
         Self::merge_snapshot_in(&conn, primary_listing, other_listing, None)
     }
 
-    /// The song's own ISRC has to agree with every listing of the recording it would join.
+    /// The ISRC of `song` names another recording than the one `listing` belongs to. Every listing
+    /// of that recording counts: the one that was found may lack the code another one has.
+    pub fn recording_has_another_isrc(&self, song: &Track, listing: &str) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        self.recording_has_another_isrc_in(&conn, song, listing)
+    }
+
+    fn recording_has_another_isrc_in(
+        &self,
+        conn: &Connection,
+        song: &Track,
+        listing: &str,
+    ) -> Result<bool> {
+        if song.isrc.is_none() {
+            return Ok(false);
+        }
+        let mut statement = conn
+            .prepare(
+                "SELECT metadata FROM catalog_listings WHERE recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?1)",
+            )
+            .map_err(err)?;
+        let listings = statement
+            .query_map([listing], |row| row.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        for raw in listings {
+            let saved = hydrate(self.hooks.as_ref(), conn, decode(raw)?)?;
+            if burrata_core::recording_identity::another_isrc(song, &saved) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn refuse_another_isrc_in(
         &self,
         conn: &Connection,
         primary_listing: &str,
         other_listing: &str,
     ) -> Result<()> {
-        let read = |listing: &str| -> Result<Track> {
-            let raw: String = conn
-                .query_row(
-                    "SELECT metadata FROM catalog_listings WHERE id=?1",
-                    [listing],
-                    |row| row.get(0),
-                )
-                .map_err(err)?;
-            hydrate(self.hooks.as_ref(), conn, decode(raw)?)
-        };
-        let song = read(other_listing)?;
-        if song.isrc.is_none() {
-            return Ok(());
-        }
-        let mut statement = conn
-            .prepare(
-                "SELECT id FROM catalog_listings WHERE recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?1)",
+        let raw: String = conn
+            .query_row(
+                "SELECT metadata FROM catalog_listings WHERE id=?1",
+                [other_listing],
+                |row| row.get(0),
             )
             .map_err(err)?;
-        let listings = statement
-            .query_map([primary_listing], |row| row.get::<_, String>(0))
-            .map_err(err)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(err)?;
-        for listing in listings {
-            if burrata_core::recording_identity::another_isrc(&song, &read(&listing)?) {
-                return Err("The ISRC of this song names another recording".into());
-            }
+        let song = hydrate(self.hooks.as_ref(), conn, decode(raw)?)?;
+        if self.recording_has_another_isrc_in(conn, &song, primary_listing)? {
+            return Err("The ISRC of this song names another recording".into());
         }
         Ok(())
     }

@@ -826,8 +826,8 @@ impl CatalogAnswers {
     }
 
     /// [`Self::next`], kept in the catalog as the song's recording. A search row may lack the ISRC
-    /// that its saved listing has, so what is saved has to agree with the station as well. Rows
-    /// whose listing does not are taken out of `rows`: they may not lend their length either.
+    /// that its saved recording has, so every listing of that recording has to agree with the
+    /// station as well. Rows for which one does not are taken out of `rows`: they may not lend their length either.
     pub fn adopt(
         &mut self,
         store: &Store,
@@ -835,18 +835,15 @@ impl CatalogAnswers {
         rows: &mut Vec<Track>,
         provider: &str,
     ) -> Option<Resolution> {
-        let contradicted = |row: &Track| match store.get_track(&row.id) {
-            Ok(saved) => saved.is_some_and(|saved| another_isrc(radio, &saved)),
-            Err(_) => true,
+        let contradicted = |row: &Track| {
+            store
+                .recording_has_another_isrc(radio, &row.id)
+                .unwrap_or(true)
         };
-        if radio.isrc.is_some() {
-            rows.retain(|row| !contradicted(row));
-        }
+        rows.retain(|row| !contradicted(row));
         let linked = link_back(radio, self.next(radio, rows, provider)?);
         Some(match store.cache_track(&linked) {
-            Ok(saved) if another_isrc(radio, &saved) || contradicted(&saved) => {
-                Resolution::Unresolved(NO_MATCH.into())
-            }
+            Ok(saved) if contradicted(&saved) => Resolution::Unresolved(NO_MATCH.into()),
             Ok(saved) => Resolution::Resolved(Box::new(saved)),
             Err(error) => Resolution::Unresolved(error),
         })
@@ -1378,6 +1375,24 @@ mod tests {
             assert_eq!(answers.reason(), NO_MATCH);
             // Playback may not borrow its length either.
             assert!(rows.is_empty());
+        }
+        // The found listing has no code, but another listing of its recording has the wrong one.
+        let mut alias = found.clone();
+        (alias.id, alias.provider_id) = ("deezer:70".into(), "70".into());
+        let store = crate::test_support::open_store(&path).unwrap();
+        store.cache_track(&alias).unwrap();
+        store
+            .merge_recording_automatically(&listed.id, &alias.id)
+            .unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = crate::test_support::open_store(&path).unwrap();
+            assert_eq!(store.get_track(&alias.id).unwrap().unwrap().isrc, None);
+            let mut rows = vec![alias.clone()];
+            assert!(lead(&song, &rows, "deezer", &["The Band"]).is_some());
+            let mut answers = CatalogAnswers::default();
+            assert!(answers.adopt(&store, &song, &mut rows, "deezer").is_none());
+            assert!(rows.is_empty(), "no playback lead");
         }
         // A listing with the station's ISRC, and one without any, are adopted.
         let store = crate::test_support::open_store(&path).unwrap();
