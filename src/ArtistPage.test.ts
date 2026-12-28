@@ -1565,7 +1565,7 @@ describe("ArtistPage", () => {
     }
     await settle();
     expect(getArtistTracks).toHaveBeenCalledExactlyOnceWith(ref.artist, undefined, undefined);
-    expect(target.textContent).toContain("Fixture recordings · 0 of 0 loaded recordings");
+    expect(target.textContent).toContain("Fixture recordings · 0 tracks");
   });
 
   it("searches the catalog from an empty Tracks tab and keeps the title on later pages", async () => {
@@ -1583,7 +1583,7 @@ describe("ArtistPage", () => {
     const target = render({ initialArtistRef: ref.artist, initialSection: "tracks",
       getArtistProfile: async () => profile(ref), getArtistTracks });
     await settle();
-    expect(target.textContent).toContain("0 of 0 loaded recordings");
+    expect(target.textContent).toContain("0 tracks");
     const input = target.querySelector<HTMLInputElement>('[aria-label="Song title"]')!;
     input.value = "Song Title";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1591,14 +1591,17 @@ describe("ArtistPage", () => {
     await settle();
     expect(getArtistTracks).toHaveBeenLastCalledWith(ref.artist, undefined, "Song Title");
     expect(target.querySelector(".shared-track-list")?.textContent).toContain("Song Title");
+    expect(target.textContent).toContain("MusicBrainz recordings · 1 track · more load as you scroll");
     [...target.querySelectorAll("button")].find(button => button.textContent === "Load more tracks")!.click();
     await settle();
+    expect(target.textContent).toContain("MusicBrainz recordings · 2 tracks");
+    expect(target.textContent).not.toContain("more load as you scroll");
     expect(getArtistTracks).toHaveBeenLastCalledWith(ref.artist, "100", "Song Title");
     expect(target.querySelectorAll(".shared-track-list .track-title")).toHaveLength(2);
     [...target.querySelectorAll("button")].find(button => button.textContent === "Clear catalog search")!.click();
     await settle();
     expect(getArtistTracks).toHaveBeenLastCalledWith(ref.artist, undefined, undefined);
-    expect(target.textContent).toContain("0 of 0 loaded recordings");
+    expect(target.textContent).toContain("0 tracks");
   });
 
   it("offers an explicit name search when a selected artist has no catalog link", async () => {

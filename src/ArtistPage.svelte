@@ -230,6 +230,8 @@ import { compareTrackText } from "./lib/track-sort";
   const bandcampLabel = $derived(selectedArtist?.artist.provider === "bandcamp" && selectedArtist.artistType === "Label");
   type TopProvider = "youtube-music" | "spotify" | "lastfm";
   let topChoice = $state<TopProvider | null>(null);
+  /** Only loaded songs are known; a filter shows how many of those match. */
+  const sourceTrackCount = (shown: number, loaded: number) => shown === loaded ? `${loaded} ${loaded === 1 ? "track" : "tracks"}` : `${shown} of ${loaded} loaded tracks`;
   type TopPage = { items: Track[]; nextCursor: string | null; loading: boolean; error: string; automaticStarted: boolean };
   const topProviderOrder: TopProvider[] = ["youtube-music", "spotify", "lastfm"];
   let topPages = $state<Partial<Record<string, TopPage>>>({});
@@ -2735,7 +2737,7 @@ import { compareTrackText } from "./lib/track-sort";
           {#if catalogTrackQuery}<button class="secondary" type="button" disabled={busy} onclick={() => { catalogTrackInput = ""; void searchCatalogTracks(""); }}>Clear catalog search</button>{/if}
       </form>
       {#if catalogTrackQuery}<p class="muted" role="status">Catalog results for “{catalogTrackQuery}”</p>{/if}
-      <p class="muted">{tracks?.source ?? "Loading source recordings…"} · {visibleSourceTracks.length} of {(tracks?.items ?? []).length} loaded recordings</p>
+      <p class="muted">{tracks?.source ?? "Loading source recordings…"} · {sourceTrackCount(visibleSourceTracks.length, (tracks?.items ?? []).length)}{tracks?.nextCursor ? " · more load as you scroll" : ""}</p>
       <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" scrollContainer={pageElement} tracks={visibleSourceTracks} isCurrentRow={playingTrack ? (_, index) => visibleSourceOccurrences[index]?.sourceIndex === currentSourceIndex : undefined} selectionContext={`artist-source:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${tracks?.source ?? ""}:${catalogTrackQuery}`} selectionKeys={visibleSourceOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks?.items ?? []} selectionTrackKeys={(tracks?.items ?? []).map((_, index) => String(index))} listLabel="Artist recordings" meta={track => track.releaseDate ?? "Date unknown"} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {#if tracks && !visibleSourceTracks.length}<p class="muted">{tracks.items.length ? "No loaded tracks match these filters." : catalogTrackQuery ? "No catalog tracks match this title." : "No tracks have been returned by this source."}</p>{/if}
       {#if tracks?.nextCursor}<button class="secondary" use:autoPage={{key:`${tracks?.nextCursor}:${tracks?.items.length}`,enabled:!busy,onMore:moreTracks}} onclick={() => void moreTracks()} disabled={busy}>Load more tracks</button>{/if}
