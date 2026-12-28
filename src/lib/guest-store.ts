@@ -2,157 +2,148 @@ import type { Track } from "./types";
 import { randomUuid } from "./uuid";
 
 /**
- * Personal data for guest browser sessions (step U1).
+ * A web guest's listening history and likes, kept in this browser. The server keeps none of it.
  *
- * A guest may browse and play the shared library but changes nothing on the
- * server, so their queue, history, likes and notes live in this browser's
- * localStorage under `burrata.guest.*`. The data can be exported as JSON (to
- * claim it into an account later).
+ * Each guest identity has its own records (`burrata.guest.v2.<id>.…`), so the next guest in the same
+ * browser neither sees nor clears them. Every play and every like is its own key: two tabs never
+ * overwrite each other. The record of older versions (`burrata.guest.v1`) does not say whose it was,
+ * so it is left exactly as it is and shown to nobody.
  */
-export interface GuestQueueItem {
-  trackId: string;
-  addedAt: number;
-}
 export interface GuestHistoryItem {
   trackId: string;
   playedAt: number;
-  /** Absent in records written by 0.1.67 and older, which are not shown. */
-  sessionId?: string;
-  track?: Track;
+  sessionId: string;
+  track: Track;
 }
 export interface GuestLike {
   trackId: string;
   likedAt: number;
   track: Track;
 }
-export interface GuestNote {
-  /** Same target keys the server-side notes use (`track:<id>`, ...). */
-  targetKey: string;
-  body: string;
-  updatedAt: number;
-}
-export interface GuestData {
-  version: 1;
-  queue: GuestQueueItem[];
-  history: GuestHistoryItem[];
-  likes: GuestLike[];
-  notes: GuestNote[];
-}
 
-export const GUEST_DATA_KEY = "burrata.guest.v1";
-const KEY = GUEST_DATA_KEY;
+const PREFIX = "burrata.guest.v2.";
 export const HISTORY_LIMIT = 500;
-export const QUEUE_LIMIT = 1000;
 
-const empty = (): GuestData => ({ version: 1, queue: [], history: [], likes: [], notes: [] });
+/** Whether a `storage` event's key is some guest's history or likes. */
+export const isGuestDataKey = (key: string | null) => Boolean(key?.startsWith(PREFIX));
+
+export type GuestStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 
 export class GuestStore {
+  private readonly prefix: string;
+  /** Said once a page each. */
+  private told = new Set<string>();
+
   constructor(
-    private readonly storage: Pick<Storage, "getItem" | "setItem" | "removeItem">,
+    private readonly storage: GuestStorage,
+    /** Who the records belong to: the guest session's device id. */
+    identity: string,
     private readonly now: () => number = () => Date.now(),
-  ) {}
-
-  read(): GuestData {
-    try {
-      const parsed = JSON.parse(this.storage.getItem(KEY) ?? "null");
-      if (parsed && parsed.version === 1) {
-        return {
-          version: 1,
-          queue: Array.isArray(parsed.queue) ? parsed.queue : [],
-          history: Array.isArray(parsed.history) ? parsed.history : [],
-          likes: Array.isArray(parsed.likes) ? parsed.likes.filter((like: GuestLike | null) => like?.track?.id) : [],
-          notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-        };
-      }
-    } catch {
-      /* corrupt: start over */
-    }
-    return empty();
+    private readonly notify: (message: string) => void = () => {},
+  ) {
+    this.prefix = `${PREFIX}${encodeURIComponent(identity).replaceAll(".", "%2E")}.`;
   }
 
-  private write(data: GuestData): GuestData {
-    this.storage.setItem(KEY, JSON.stringify(data));
-    return data;
+  /** Newest first. */
+  history(): GuestHistoryItem[] {
+    return this.records<GuestHistoryItem>("play.").reverse();
   }
 
-  enqueue(trackId: string): GuestData {
-    const data = this.read();
-    data.queue = [...data.queue, { trackId, addedAt: this.now() }].slice(-QUEUE_LIMIT);
-    return this.write(data);
-  }
-
-  dequeue(index: number): GuestData {
-    const data = this.read();
-    data.queue = data.queue.filter((_, i) => i !== index);
-    return this.write(data);
-  }
-
-  clearQueue(): GuestData {
-    const data = this.read();
-    data.queue = [];
-    return this.write(data);
+  /** In the order they were liked. */
+  likes(): GuestLike[] {
+    return this.records<GuestLike>("like.").sort((a, b) => a.likedAt - b.likedAt);
   }
 
   /** Never throws: full or blocked storage must not disturb playback. */
   recordPlay(track: Track): void {
-    const data = this.read();
-    const item = { trackId: track.id, playedAt: this.now(), sessionId: `guest-${randomUuid()}`, track: storedTrack(track) };
-    // Old id-only records cannot be shown, so they make room.
-    data.history = [item, ...data.history.filter((entry) => entry.track)].slice(0, HISTORY_LIMIT);
-    if (this.tryWrite(data)) return;
-    data.history = data.history.slice(0, Math.ceil(data.history.length / 2));
-    this.tryWrite(data);
+    const playedAt = this.now();
+    // The time comes first, so the keys sort by it.
+    const sessionId = `guest-${String(playedAt).padStart(15, "0")}-${randomUuid()}`;
+    const item: GuestHistoryItem = { trackId: track.id, playedAt, sessionId, track: storedTrack(track) };
+    if (!this.put(`play.${sessionId}`, item)) return this.tell("This browser's storage is full or blocked, so your listening history is not being kept.");
+    const plays = this.keys("play.");
+    for (const key of plays.slice(0, Math.max(0, plays.length - HISTORY_LIMIT))) this.remove(key);
   }
 
   removePlay(sessionId: string): void {
-    const data = this.read();
-    data.history = data.history.filter((entry) => entry.sessionId !== sessionId);
-    this.tryWrite(data);
+    this.remove(`${this.prefix}play.${sessionId}`);
   }
 
   clearHistory(): void {
-    const data = this.read();
-    data.history = [];
-    this.tryWrite(data);
+    for (const key of this.keys("play.")) this.remove(key);
   }
 
-  /** Does not throw: a like that could not be kept is simply not there on the next read. */
-  setLiked(track: Track, liked: boolean): void {
-    const data = this.read();
-    const kept = data.likes.find((like) => like.trackId === track.id);
-    if (liked === Boolean(kept)) return;
-    data.likes = liked
-      ? [...data.likes, { trackId: track.id, likedAt: this.now(), track: storedTrack(track) }]
-      : data.likes.filter((like) => like.trackId !== track.id);
-    this.tryWrite(data);
+  /** False: the like could not be kept. */
+  setLiked(track: Track, liked: boolean): boolean {
+    const key = `like.${track.id}`;
+    if (!liked) { this.remove(this.prefix + key); return true; }
+    if (this.isLiked(track.id)) return true;
+    return this.put(key, { trackId: track.id, likedAt: this.now(), track: storedTrack(track) } satisfies GuestLike);
   }
 
   isLiked(trackId: string): boolean {
-    return this.read().likes.some((like) => like.trackId === trackId);
-  }
-
-  private tryWrite(data: GuestData): boolean {
     try {
-      this.write(data);
-      return true;
+      return this.storage.getItem(`${this.prefix}like.${trackId}`) !== null;
     } catch {
       return false;
     }
   }
 
-  setNote(targetKey: string, body: string): GuestData {
-    const data = this.read();
-    const rest = data.notes.filter((note) => note.targetKey !== targetKey);
-    data.notes = body.trim() ? [...rest, { targetKey, body, updatedAt: this.now() }] : rest;
-    return this.write(data);
+  /** Writes one record; a full storage gives up this guest's oldest plays, one at a time, until it fits. */
+  private put(name: string, value: unknown): boolean {
+    const key = this.prefix + name, text = JSON.stringify(value);
+    let removed = 0;
+    for (const oldest of [...this.keys("play."), undefined]) {
+      try {
+        this.storage.setItem(key, text);
+        if (removed) this.tell("This browser's storage is full, so your oldest listening history is being removed.");
+        return true;
+      } catch {
+        if (oldest === undefined) break;
+        this.remove(oldest);
+        removed++;
+      }
+    }
+    return false;
   }
 
-  exportJson(): string {
-    return JSON.stringify(this.read(), null, 2);
+  private tell(message: string): void {
+    if (this.told.has(message)) return;
+    this.told.add(message);
+    this.notify(message);
   }
 
-  clear(): void {
-    this.storage.removeItem(KEY);
+  /** This guest's keys of one kind, sorted. */
+  private keys(kind: "play." | "like."): string[] {
+    const prefix = this.prefix + kind, found: string[] = [];
+    try {
+      for (let i = 0; i < this.storage.length; i++) {
+        const key = this.storage.key(i);
+        if (key?.startsWith(prefix)) found.push(key);
+      }
+    } catch {
+      /* blocked storage holds nothing */
+    }
+    return found.sort();
+  }
+
+  private records<T extends { track?: Track }>(kind: "play." | "like."): T[] {
+    return this.keys(kind).flatMap((key) => {
+      try {
+        const record = JSON.parse(this.storage.getItem(key) ?? "null") as T | null;
+        return record?.track?.id ? [record] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  private remove(key: string): void {
+    try {
+      this.storage.removeItem(key);
+    } catch {
+      /* blocked storage */
+    }
   }
 }
 

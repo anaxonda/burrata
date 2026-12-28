@@ -81,6 +81,8 @@ export async function installWebPlayer(
   http: HttpTransport,
   options: {
     guest: boolean;
+    /** A guest's session device id: whose history and likes this browser keeps. */
+    guestId?: string;
     storage?: Storage;
     /** Audio elements other than `new Audio()` (the desktop's native engine). */
     createAudio?: () => HTMLAudioElement;
@@ -95,7 +97,7 @@ export async function installWebPlayer(
   const storage = options.storage ?? localStorage;
   const deviceId = browserDeviceId(storage);
   const deviceName = options.deviceName ?? browserDeviceName();
-  const guestStore = new GuestStore(storage);
+  const guestStore = new GuestStore(storage, options.guestId ?? "", undefined, options.onSaveError);
   // A guest's History and Liked Songs pages read this browser's own records. Party guests get no player here.
   if (options.guest) http.setGuestPersonal(new GuestPersonal(guestStore));
   const safari = options.preferAac ?? wantsAac();

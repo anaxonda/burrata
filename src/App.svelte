@@ -262,7 +262,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   $effect(() => { if (!webDevice.active?.guest) return; let saved: string | null = null; try { saved = localStorage.getItem("burrata.guest.theme"); } catch { /* storage unavailable */ } settings.theme = saved === "dark" || saved === "light" ? saved : "system"; });
   import { cleanErrorText, isSilentRefusal } from "./lib/not-shared";
   import { NO_ARTIST_ALBUM } from "./lib/guest-gate";
-  import { GUEST_DATA_KEY } from "./lib/guest-store";
+  import { isGuestDataKey } from "./lib/guest-store";
   // Browser-kept playlists appear beside shared ones in every picker.
   $effect(() => {
     if (!webDevice.active?.guest) return;
@@ -298,7 +298,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     // Plays share the record, so an open Liked Songs list reads again only when the likes differ.
     const likes = () => untrack(() => [...savedFavoriteIds ?? []].join("\n"));
     const changed = (event: StorageEvent) => {
-      if (event.key !== GUEST_DATA_KEY) return;
+      if (!isGuestDataKey(event.key)) return;
       const before = likes();
       void refreshFavorites().then(() => { if (likes() !== before) untrack(() => { if (view === "favorites") void loadLocalPage(); }); }).catch(() => {});
     };

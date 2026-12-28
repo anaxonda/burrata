@@ -28,8 +28,10 @@ export class GuestPersonal {
       case "search_playback_history": return this.history((args.options ?? {}) as Record<string, unknown>);
       case "remove_playback_history_entry": return void this.store.removePlay(text(args.sessionId));
       case "clear_playback_history": return void this.store.clearHistory();
-      case "list_favorite_track_ids": return this.store.read().likes.map((like) => like.trackId);
-      case "set_favorite": return void this.store.setLiked(args.track as Track, args.value === true);
+      case "list_favorite_track_ids": return this.store.likes().map((like) => like.trackId);
+      case "set_favorite":
+        if (!this.store.setLiked(args.track as Track, args.value === true)) throw new Error("This browser's storage is full or blocked, so the like was not saved.");
+        return;
       case "list_tracks": return this.liked();
       case "list_tracks_page": {
         const all = this.arranged(this.liked(), args, args.direction === "desc");
@@ -40,7 +42,7 @@ export class GuestPersonal {
   }
 
   private liked(): Track[] {
-    return this.store.read().likes.map((like) => ({ ...like.track, favorite: true }));
+    return this.store.likes().map((like) => ({ ...like.track, favorite: true }));
   }
 
   /** Text and length filters and the sorts, as the host applies them. "Play order" / "Original order" keep the given one. */
@@ -58,9 +60,8 @@ export class GuestPersonal {
   private history(options: Record<string, unknown>) {
     const provider = text(options.provider), station = text(options.stationId);
     const from = Date.parse(text(options.from)), to = Date.parse(text(options.to));
-    const rows = this.store.read().history.flatMap((entry) => {
+    const rows = this.store.history().flatMap((entry) => {
       const track = entry.track;
-      if (!track || !entry.sessionId) return [];
       const provenance = (track.provenance ?? {}) as Record<string, unknown>;
       const radio = track.provider === "radio" || typeof provenance.radioStationName === "string";
       if (provider === "radio" ? !radio : provider === "non-radio" ? radio : provider && track.provider !== provider) return [];

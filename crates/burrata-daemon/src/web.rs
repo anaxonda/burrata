@@ -1685,6 +1685,8 @@ async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response 
             "party": party,
             "displayName": display.flatten(),
             "name": device.name,
+            // Stays through a rename: a guest's browser keeps its own records under it.
+            "deviceId": device.id,
             "tier": device.tier.as_str(),
             "remoteManage": state.web.remote_manage,
             // The shell re-pairs an older session that predates the embedded role.

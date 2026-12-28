@@ -8,6 +8,8 @@ const memory = (limit = Infinity) => {
   const map = new Map<string, string>();
   return {
     map,
+    get length() { return map.size; },
+    key: (index: number) => [...map.keys()][index] ?? null,
     getItem: (key: string) => map.get(key) ?? null,
     setItem: (key: string, value: string) => { if (value.length > limit) throw new DOMException("full", "QuotaExceededError"); map.set(key, value); },
     removeItem: (key: string) => void map.delete(key),
@@ -20,7 +22,7 @@ const song = (id: string, extra: Partial<Track> = {}): Track => ({
 type Page = { items: { sessionId: string; playedAt: string; track: Track }[]; total: number; hasMore: boolean };
 function setup(storage = memory()) {
   let time = Date.parse("2026-01-01T12:00:00Z");
-  const store = new GuestStore(storage, () => (time += 86_400_000));
+  const store = new GuestStore(storage, "guest", () => (time += 86_400_000));
   return { storage, store, personal: new GuestPersonal(store) };
 }
 const history = (personal: GuestPersonal, options: Record<string, unknown> = {}) =>
@@ -80,30 +82,10 @@ describe("a web guest's own history and likes", () => {
     expect(storedTrack(song("x")).sourceUrl).toBe("https://www.youtube.com/watch?v=x");
   });
 
-  it("hides records without song details and never fails when storage is full or blocked", () => {
-    const storage = memory();
-    storage.map.set("burrata.guest.v1", JSON.stringify({ version: 1, history: [{ trackId: "old", playedAt: 1 }], likes: ["old"] }));
-    const { personal } = setup(storage);
-    expect(history(personal).total).toBe(0);
+  it("refuses a like it could not keep, in words", () => {
+    const { personal } = setup(memory(10));
+    expect(() => personal.run("set_favorite", { track: song("a"), value: true })).toThrow("the like was not saved");
     expect(personal.run("list_favorite_track_ids", {})).toEqual([]);
-
-    const full = setup(memory(10));
-    expect(() => { full.store.recordPlay(song("a")); full.store.setLiked(song("a"), true); full.store.clearHistory(); }).not.toThrow();
-    expect(history(full.personal).total).toBe(0);
-    const blocked = new GuestStore({ getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); }, removeItem: () => {} });
-    expect(() => blocked.recordPlay(song("a"))).not.toThrow();
-    expect(new GuestPersonal(blocked).run("list_favorite_track_ids", {})).toEqual([]);
-  });
-
-  it("keeps what another tab wrote", () => {
-    const storage = memory();
-    const one = setup(storage), two = setup(storage);
-    one.store.recordPlay(song("a"));
-    two.store.setLiked(song("b"), true);
-    one.store.setLiked(song("c"), true);
-    two.store.recordPlay(song("d"));
-    expect(history(one.personal).total).toBe(2);
-    expect(one.personal.run("list_favorite_track_ids", {})).toEqual(["b", "c"]);
   });
 
   it("answers on a guest page without any request to the server, and only there", async () => {

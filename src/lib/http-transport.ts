@@ -760,6 +760,8 @@ export class HttpTransport implements Transport {
 /** The browser session as the daemon reports it. */
 export interface WebSession {
   role: "owner" | "guest";
+  /** This session's own id (older servers do not send it). */
+  deviceId?: string;
   name: string;
   tier: string;
   remoteManage: boolean;

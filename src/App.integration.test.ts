@@ -517,6 +517,8 @@ beforeEach(() => {
     getItem: (key: string) => localStorageValues.get(key) ?? null,
     setItem: (key: string, value: string) => localStorageValues.set(key, value),
     removeItem: (key: string) => localStorageValues.delete(key),
+    get length() { return localStorageValues.size; },
+    key: (index: number) => [...localStorageValues.keys()][index] ?? null,
   });
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
   Object.defineProperty(HTMLDialogElement.prototype, "show", { configurable: true, value: function(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
@@ -8850,7 +8852,7 @@ describe("saved recording navigation", () => {
       sent.push((JSON.parse(String(init?.body ?? "{}")) as { name?: string }).name ?? "");
       return Response.json({ structuredContent: { result: {} } });
     } });
-    const store = new GuestStore(localStorage);
+    const store = new GuestStore(localStorage, "guest");
     store.recordPlay({ ...savedTrack, id: "youtube:mine", title: "My own play" });
     store.setLiked({ ...savedTrack, id: "youtube:liked", title: "My liked song" }, true);
     http.setGuestPersonal(new GuestPersonal(store));
@@ -8886,7 +8888,7 @@ describe("saved recording navigation", () => {
       expect(store.isLiked("youtube:liked")).toBe(false);
       // A like made in another tab reaches the open list, not only its count.
       store.setLiked({ ...savedTrack, id: "youtube:other", title: "Liked in another tab" }, true);
-      window.dispatchEvent(new StorageEvent("storage", { key: "burrata.guest.v1" }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "burrata.guest.v2.guest.like.youtube:other" }));
       await waitFor(() => expect(document.querySelector(".track-area")?.textContent).toContain("Liked in another tab"));
       expect(sent.filter(name => /history|favorite/.test(name))).toEqual([]);
       expect(mocks.call).not.toHaveBeenCalledWith("record_playback", expect.anything());

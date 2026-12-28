@@ -462,7 +462,8 @@ async fn guests_read_but_cannot_change_the_server() {
     assert_eq!(b1["role"], "guest");
     assert_eq!(b1["tier"], "read");
     let cookie = cookie_pair(&c1.unwrap());
-    assert_ne!(cookie, cookie_pair(&c2.unwrap()));
+    let c2 = c2.unwrap();
+    assert_ne!(cookie, cookie_pair(&c2));
 
     let session: Value = w
         .req(Method::GET, "/v1/web/session")
@@ -474,6 +475,18 @@ async fn guests_read_but_cannot_change_the_server() {
         .await
         .unwrap();
     assert_eq!(session["role"], "guest");
+    // Each guest has its own id: the browser keeps that guest's history and likes under it.
+    let other: Value = w
+        .req(Method::GET, "/v1/web/session")
+        .header(header::COOKIE, cookie_pair(&c2))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!session["deviceId"].as_str().unwrap().is_empty());
+    assert_ne!(session["deviceId"], other["deviceId"]);
 
     // Nothing is shared yet: the host's own counts are not a guest's to read.
     let (_, refused) = w.call(&cookie, "library_stats", json!({})).await;
