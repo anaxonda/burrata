@@ -923,9 +923,11 @@ impl SourceTrace {
         }
         let mut seen = std::collections::HashSet::new();
         let recording_titles = crate::lyrics_aliases::cached_playback_titles(store, track);
+        let native = crate::native_names::cached(store, track);
         trace.verified_search_titles = recording_titles
             .titles()
             .iter()
+            .chain(&native.titles)
             .chain(
                 occurrences
                     .iter()
@@ -5673,10 +5675,11 @@ async fn resolve_inner_prepared(
         track,
         trace.fresh_exact_alias_track(track).as_ref(),
     );
-    if alias_lookup.is_err() && context.tracks().is_empty() {
+    let native_names = !crate::native_names::cached(store, track).is_empty();
+    if alias_lookup.is_err() && context.tracks().is_empty() && !native_names {
         return result;
     }
-    if !context.has_verified_credit_sets() && context.tracks().is_empty() {
+    if !context.has_verified_credit_sets() && context.tracks().is_empty() && !native_names {
         let identity_error = if track.duration_seconds.is_none() {
             SOURCE_MISSING_DURATION
         } else {

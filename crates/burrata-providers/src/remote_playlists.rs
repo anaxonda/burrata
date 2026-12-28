@@ -472,7 +472,8 @@ impl PublicSpotifyDurationTransport for AnonymousSpotifyEmbedTransport {
     }
 }
 
-fn parse_anonymous_spotify_embed_duration(track_id: &str, html: &str) -> Result<f64> {
+/// The song an embed page describes, only when it is exactly the requested track.
+fn anonymous_spotify_embed_entity(track_id: &str, html: &str) -> Result<Value> {
     if !valid_spotify_id(track_id) || html.len() > PUBLIC_SPOTIFY_EMBED_BODY_LIMIT {
         return Err("PUBLIC_TRACK_INVALID: invalid track ID or response size".into());
     }
@@ -484,10 +485,11 @@ fn parse_anonymous_spotify_embed_duration(track_id: &str, html: &str) -> Result<
         .next()
         .ok_or("PUBLIC_TRACK_INVALID: embed state is missing")?;
     let state = script.text().collect::<String>();
-    let data: Value = serde_json::from_str(&state)
+    let mut data: Value = serde_json::from_str(&state)
         .map_err(|_| "PUBLIC_TRACK_INVALID: embed state is truncated")?;
     let entity = data
-        .pointer("/props/pageProps/state/data/entity")
+        .pointer_mut("/props/pageProps/state/data/entity")
+        .map(Value::take)
         .ok_or("PUBLIC_TRACK_INVALID: embed entity is missing or schema changed")?;
     let expected_uri = format!("spotify:track:{track_id}");
     if entity.get("type").and_then(Value::as_str) != Some("track")
@@ -496,6 +498,11 @@ fn parse_anonymous_spotify_embed_duration(track_id: &str, html: &str) -> Result<
     {
         return Err("PUBLIC_TRACK_MISMATCH: embed entity did not match requested track".into());
     }
+    Ok(entity)
+}
+
+fn parse_anonymous_spotify_embed_duration(track_id: &str, html: &str) -> Result<f64> {
+    let entity = anonymous_spotify_embed_entity(track_id, html)?;
     if let Some(duration_ms) = entity
         .get("duration")
         .and_then(Value::as_u64)
@@ -544,6 +551,18 @@ fn anonymous_spotify_embed_client() -> Result<reqwest::Client> {
 }
 
 async fn fetch_anonymous_spotify_embed_duration(track_id: &str) -> Result<f64> {
+    let body = fetch_anonymous_spotify_embed(track_id, None).await?;
+    parse_anonymous_spotify_embed_duration(track_id, &body)
+}
+
+/// The public embed's description of one track in the given language. Spotify gives the original
+/// title only in the song's own language.
+pub(crate) async fn anonymous_spotify_embed_track(track_id: &str, language: &str) -> Result<Value> {
+    let body = fetch_anonymous_spotify_embed(track_id, Some(language)).await?;
+    anonymous_spotify_embed_entity(track_id, &body)
+}
+
+async fn fetch_anonymous_spotify_embed(track_id: &str, language: Option<&str>) -> Result<String> {
     if !valid_spotify_id(track_id) {
         return Err("PUBLIC_TRACK_INVALID: invalid Spotify track ID".into());
     }
@@ -553,18 +572,18 @@ async fn fetch_anonymous_spotify_embed_duration(track_id: &str) -> Result<f64> {
         .as_ref()
         .map_err(|error| error.clone())?;
     let url = format!("https://open.spotify.com/embed/track/{track_id}");
+    let mut request = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+        .header(reqwest::header::USER_AGENT, "Burrata/SpotifyPublicMetadata");
+    if let Some(language) = language {
+        request = request.header(reqwest::header::ACCEPT_LANGUAGE, language);
+    }
     crate::diagnostic_metrics::record_http_send_attempt();
-    let mut response = tokio::time::timeout(
-        PUBLIC_SPOTIFY_EMBED_TIMEOUT,
-        client
-            .get(url)
-            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
-            .header(reqwest::header::USER_AGENT, "Burrata/SpotifyPublicMetadata")
-            .send(),
-    )
-    .await
-    .map_err(|_| "PUBLIC_FETCH_TIMEOUT: Spotify embed request timed out".to_owned())?
-    .map_err(|error| format!("PUBLIC_FETCH_FAILED: {error}"))?;
+    let mut response = tokio::time::timeout(PUBLIC_SPOTIFY_EMBED_TIMEOUT, request.send())
+        .await
+        .map_err(|_| "PUBLIC_FETCH_TIMEOUT: Spotify embed request timed out".to_owned())?
+        .map_err(|error| format!("PUBLIC_FETCH_FAILED: {error}"))?;
     let status = response.status();
     if status.as_u16() == 404 {
         return Err("TRACK_NOT_FOUND: Spotify public embed returned 404".into());
@@ -602,9 +621,8 @@ async fn fetch_anonymous_spotify_embed_duration(track_id: &str) -> Result<f64> {
     )
     .await
     .map_err(|_| "PUBLIC_FETCH_TIMEOUT: Spotify embed body timed out".to_owned())??;
-    let body = String::from_utf8(body_bytes)
-        .map_err(|_| "PUBLIC_TRACK_INVALID: embed response was not UTF-8".to_owned())?;
-    parse_anonymous_spotify_embed_duration(track_id, &body)
+    String::from_utf8(body_bytes)
+        .map_err(|_| "PUBLIC_TRACK_INVALID: embed response was not UTF-8".to_owned())
 }
 const STATE_KEY: &str = "remotePlaylists.v1";
 const MAX_IMPORT_IDS: usize = 500;

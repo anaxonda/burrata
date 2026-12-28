@@ -155,6 +155,8 @@ pub async fn lookup(
                 // A failed lexical lookup must not reset the 24-request cap
                 // when the existing hydration/recording route runs afterward.
                 let (result, stats): (Result<(), String>, _) = crate::artist_alias_discovery::with_discovery_budget(async {
+                let native_names = crate::native_names::discover(&store, &track);
+                let known_names = async {
                 if track.provider == "spotify" {
                     if crate::artist_alias_discovery::has_cached_request_scoped_discogs_lexical_alias(&store, &track) {
                         return Ok(());
@@ -222,6 +224,11 @@ pub async fn lookup(
                     }
                 }
                 Ok(())
+                };
+                let (native, known): (Result<(), String>, Result<(), String>) =
+                    tokio::join!(native_names, known_names);
+                worker_trace.event("native_names_end",&track.provider,json!({"ok":native.is_ok()}));
+                known
                 }).await;
                 worker_trace.event("alias_discovery_work",&track.provider,json!({"metadataRequests":stats.requests,"bytes":stats.bytes,"queueMs":stats.queue_ms,"httpMs":stats.http_ms,"lastStatus":stats.last_status,"ok":result.is_ok()}));
                 result

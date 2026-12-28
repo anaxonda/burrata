@@ -53,6 +53,7 @@ pub mod discogs_release_lexical_aliases;
 pub mod managed_slskd_settings;
 pub mod metadata;
 pub mod monochrome;
+mod native_names;
 pub mod recording_match_context;
 pub mod remote_playlists;
 pub mod slskd;
