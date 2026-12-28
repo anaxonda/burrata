@@ -10,6 +10,7 @@ import type { OutputDelayRecord } from "./output-delay";
 /** A grid this close to the taps already fits. */
 export const BEAT_FITS_MS = 40;
 export const BEAT_FITS_MESSAGE = "The beat already fits";
+export const BEAT_SET_MESSAGE = "Beat set to your taps";
 export const TEMPO_MISMATCH_MESSAGE = "Taps do not match this song’s tempo — try again";
 
 /** Is the delay of this output measured by something that could not have confused it with a misplaced grid? */
@@ -64,17 +65,26 @@ export function fitTaps(taps: number[], delayMs: number): TapFit {
   return { ok: true, correction: { referenceMs: Math.round(reference), periodMs: Math.round(period * 100) / 100 }, spreadMs: Math.round(spread) };
 }
 
+const REFUSED = new Set(["PERMISSION_DENIED", "TOKEN_SCOPE_DENIED", "REMOTE_FORBIDDEN", "NOT_ALLOWED_FOR_THIS_DEVICE"]);
+/** This device may not save corrections (it is not a failure to save): they stay in this browser. */
+export const savingRefused = (error: unknown) => {
+  const { code, status } = (error ?? {}) as { code?: unknown; status?: unknown };
+  return status === 403 || typeof code === "string" && REFUSED.has(code);
+};
+
 const TEMPO_WORDS = new Map([[2, "Now twice as fast"], [1 / 2, "Now half as fast"], [3, "Now three times as fast"], [1 / 3, "Now a third as fast"]]);
 
 export type BeatDecision = { kind: "save"; message: string } | { kind: "fits" | "mismatch"; message: string };
 
-/** `shown` is the grid the views use now (maybe already corrected), `raw` the analysis itself, which a new correction replaces the old one on. */
-export function decideCorrection(shown: BeatGrid, raw: BeatGrid, taps: BeatCorrection): BeatDecision {
+/** `shown` is the grid the views use now (maybe already corrected), `raw` the analysis itself, which a new correction replaces the old one on.
+ *  Without an analysis to go by (`raw` null) steady taps always count. */
+export function decideCorrection(shown: BeatGrid | null, raw: BeatGrid | null, taps: BeatCorrection): BeatDecision {
+  if (!shown) return { kind: "save", message: BEAT_SET_MESSAGE };
   const now = fitBeatCorrection(shown, taps);
   if (now && now.factor === 1 && Math.abs(now.shiftMs) <= BEAT_FITS_MS) return { kind: "fits", message: BEAT_FITS_MESSAGE };
-  if (!fitBeatCorrection(raw, taps)) return { kind: "mismatch", message: TEMPO_MISMATCH_MESSAGE };
+  if (raw && !fitBeatCorrection(raw, taps)) return { kind: "mismatch", message: TEMPO_MISMATCH_MESSAGE };
   const factor = tempoFactor(gridPeriodAt(shown, taps.referenceMs), taps.periodMs);
-  return { kind: "save", message: factor === 1 && now ? `Beat moved by ${(Math.abs(now.shiftMs) / 1000).toFixed(2)} s` : TEMPO_WORDS.get(factor ?? 0) ?? "Beat corrected" };
+  return { kind: "save", message: factor === 1 && now ? `Beat moved by ${(Math.abs(now.shiftMs) / 1000).toFixed(2)} s` : TEMPO_WORDS.get(factor ?? 0) ?? BEAT_SET_MESSAGE };
 }
 
 // ------------------------------------------------------------ live beats (radio): this listening session only
@@ -94,6 +104,14 @@ export function liveFix(lock: LiveLock, taps: BeatCorrection): LiveFix | null {
   if (!fit) return null;
   const unit = 60000 / lock.bpm / Math.max(1, fit.factor);
   return { factor: fit.factor, offsetMs: wrap(taps.referenceMs - lock.atMs, unit), beatMs: taps.referenceMs };
+}
+
+/** Taps further than this many beats from a live beat tell its tempo, no longer where it is: small errors in the tapped period add up. */
+const NEAR_BEATS = 30;
+/** Taps on a song whose only beats are a live tempo so far. Null: they contradict it. */
+export function liveFixForSong(lock: LiveLock, taps: BeatCorrection): LiveFix | null {
+  const fix = liveFix(lock, taps);
+  return fix && Math.abs(lock.atMs - taps.referenceMs) > NEAR_BEATS * taps.periodMs ? { ...fix, offsetMs: 0, beatMs: lock.atMs } : fix;
 }
 
 /** The corrected lock. At half tempo it stays on the same beats as before (`fix.beatMs` moves along). */

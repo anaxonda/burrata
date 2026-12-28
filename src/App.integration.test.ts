@@ -14129,15 +14129,20 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>('.player-overflow-item[data-action="timing"]')!.click(); await settle();
     }
     const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
-    const press = () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true }));
+    /** `late`: how long after the key went down the page handles it. */
+    const press = (late = 0) => {
+      const event = new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true });
+      Object.defineProperty(event, "timeStamp", { value: now - late });
+      window.dispatchEvent(event);
+    };
     const overlay = () => document.querySelector("[data-tap-delay]")?.textContent ?? "";
     const sent = (name: string) => mocks.call.mock.calls.filter(([command]) => command === name).map(([, args]) => args as Record<string, any>);
     /** Tap along with the song: beats every 500 ms sound 120 ms after the grid says, heard 200 ms late. */
-    async function tapSong(snapshot: NativePlaybackSnapshot) {
+    async function tapSong(snapshot: NativePlaybackSnapshot, { delay = 200, slip = () => 0, late = 0 }: { delay?: number; slip?: (tap: number) => number; late?: number } = {}) {
       for (let i = 0; i < 12; i++) {
-        emitNative({ ...snapshot, revision: ++revision, status: "playing", paused: false, position: (12_000 + i * 500 + 120 + 200 - 25) / 1000 });
+        emitNative({ ...snapshot, revision: ++revision, status: "playing", paused: false, position: (12_000 + i * 500 + 120 + delay - 25 + slip(i) + late) / 1000 });
         await tick();
-        press(); await tick();
+        press(late); await tick();
       }
       await settle(); await settle();
     }
@@ -14145,7 +14150,7 @@ describe("native playback frontend", () => {
     it("saves where the beat is for a song, offers Undo and Remove, and does not pause when the delay is known", async () => {
       const snapshot = await openTiming(gridTrack, 200);
       button("Tap to the beat")!.click(); await settle();
-      expect(overlay()).toContain("on every beat of the song");
+      expect(overlay()).toContain("in time with the music");
       expect(overlay()).not.toContain("Step");
       await tapSong(snapshot);
       const [saved] = sent("set_beat_correction");
@@ -14163,7 +14168,102 @@ describe("native playback frontend", () => {
       expect(button("Remove beat correction")).toBeUndefined();
     });
 
-    it("keeps a live-only beat correction for this session and saves nothing", async () => {
+    /** The guest page: a browser that may see beats but not save anything on the server. */
+    async function asGuest() {
+      const { webDevice } = await import("./lib/web-device.svelte");
+      const before = { active: webDevice.active, me: webDevice.me };
+      mocks.http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+      mocks.http.setPlayback({ usesDaemonPlayback: false } as never);
+      webDevice.active = { player: {} as never, http: mocks.http, guest: true };
+      webDevice.me = { kind: "guest", permissions: { library: { mode: "all" }, searchOnline: true, playback: "none", browserPlaylists: true, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: true, downloadOnServer: false, beats: true } } as never;
+      onTestFinished(() => { mocks.http = undefined; Object.assign(webDevice, before); });
+    }
+    const showRing = () => {
+      localStorage.setItem("burrata.np-beat-ring.v1", "subtle");
+      onTestFinished(() => localStorage.removeItem("burrata.np-beat-ring.v1"));
+    };
+    const beatInfo = () => document.querySelector(".dm-beatinfo")?.textContent?.trim();
+
+    it.each([["with beats", gridTrack], ["without beats", { ...savedTrack, durationSeconds: 240 }]])("lets a guest tap to a song %s and keeps it in this browser without an error", async (_name, track) => {
+      await asGuest();
+      const snapshot = await openTiming(track, null);
+      expect(button("Tap to the beat")!.disabled).toBe(false);
+      button("Tap to the beat")!.click(); await settle();
+      expect(overlay()).toContain("0 of 12");
+      await tapSong(snapshot, { delay: 0 });
+      expect(document.body.textContent).toContain(track === gridTrack ? "Beat moved by 0.12 s" : "Beat set to your taps");
+      expect(document.body.textContent).not.toContain("Could not save");
+      expect([...sent("set_beat_correction"), ...sent("get_beat_correction")]).toEqual([]);
+      await openSheet();
+      expect(button("Remove beat correction")).toBeDefined();
+      // Another song and back: this browser still knows it.
+      const next: Track = { ...savedTrack, id: "next-song", title: "Next song" };
+      emitNative({ ...snapshot, revision: ++revision, generation: 37, track: next, trackId: next.id, queue: [next], position: 0 }); await settle();
+      expect(button("Remove beat correction")).toBeUndefined();
+      emitNative({ ...snapshot, revision: ++revision, generation: 38 }); await settle();
+      expect(button("Remove beat correction")).toBeDefined();
+    });
+
+    it("keeps the taps in this browser, without an error, where the server refuses to save them", async () => {
+      const snapshot = await openTiming(gridTrack, 200);
+      const inner = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation(async (command, args) => {
+        if (command === "set_beat_correction") throw Object.assign(new Error("not shared"), { code: "TOKEN_SCOPE_DENIED", status: 403 });
+        return inner(command, args);
+      });
+      button("Tap to the beat")!.click(); await settle();
+      await tapSong(snapshot);
+      expect(document.body.textContent).toContain("Beat moved by 0.12 s");
+      expect(document.body.textContent).not.toContain("Could not save");
+      await openSheet();
+      expect(button("Remove beat correction")).toBeDefined();
+    });
+
+    it.each([["agree with", 120], ["contradict", 140]])("sets the beat of a song that has none yet, and keeps it when analysed beats %s the taps", async (_name, bpm) => {
+      showRing();
+      const beatGrid = { method: "beat-this-small0", version: 2, firstBeatMs: 0, beatsPerBar: 4, downbeatOffsetMs: null, downbeatConfidence: 0, beatCount: 400, sections: [{ startMs: 0, bpm }], beatDeltasMs: Array(399).fill(60000 / bpm) };
+      let answer: Record<string, unknown> = { bpm: null, key: null };
+      const song: Track = { ...savedTrack, durationSeconds: 240 };
+      const snapshot = await openTiming(song, 200, command => command === "get_live_playback_estimates" ? answer : undefined);
+      expect(beatInfo()).toContain("Analyzing");
+      button("Tap to the beat")!.click(); await settle();
+      await tapSong(snapshot);
+      expect(document.body.textContent).toContain("Beat set to your taps");
+      expect(sent("set_beat_correction")[0]).toMatchObject({ track: { id: song.id }, referenceMs: expect.any(Number), periodMs: 500 });
+      expect(sent("set_beat_correction")[0]!.referenceMs % 500).toBe(120);
+      expect(mocks.call).not.toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
+      await openSheet();
+      expect(beatInfo()).toBe("Following the beat you tapped.");
+      answer = { bpm: null, key: null, beatGrid, beatGridFor: "accurate" };
+      const polls = () => sent("get_live_playback_estimates").length, before = polls();
+      await waitFor(() => expect(polls()).toBeGreaterThan(before), { timeout: 8000 }); await settle();
+      if (bpm === 120) await waitFor(() => expect(beatInfo()).toContain("Analysed beat grid"));
+      else expect(beatInfo()).toBe("Following the beat you tapped.");
+      expect(button("Remove beat correction")).toBeDefined();
+      button("Remove beat correction")!.click(); await settle();
+      expect(beatInfo()).toContain("Analysed beat grid");
+    }, 20_000);
+
+    it("says that uneven taps were uneven and counts the next try from the start", async () => {
+      const snapshot = await openTiming({ ...savedTrack, durationSeconds: 240 }, 200);
+      button("Tap to the beat")!.click(); await settle();
+      await tapSong(snapshot, { slip: i => (i % 3) * 140 });
+      expect(overlay()).toContain("Taps were too uneven — try again");
+      expect(overlay()).toContain("0 of 12");
+      expect(sent("set_beat_correction")).toEqual([]);
+      await tapSong(snapshot);
+      expect(document.body.textContent).toContain("Beat set to your taps");
+      expect(sent("set_beat_correction")).toHaveLength(1);
+    });
+
+    it("counts a tap from when it was made, not from when a busy page got to it", async () => {
+      const snapshot = await openTiming(gridTrack, 200);
+      button("Tap to the beat")!.click(); await settle();
+      await tapSong(snapshot, { late: 180 });
+      expect(sent("set_beat_correction")[0]!.referenceMs % 500).toBe(120);
+    });
+
+    it("applies the taps to a song's live tempo at once and saves them for the song", async () => {
       localStorage.setItem("burrata.np-beat-pulse.v1", "subtle");
       onTestFinished(() => localStorage.removeItem("burrata.np-beat-pulse.v1"));
       const snapshot = await openTiming(savedTrack, 200, command => command === "get_live_playback_estimates"
@@ -14172,17 +14272,17 @@ describe("native playback frontend", () => {
       button("Tap to the beat")!.click(); await settle();
       await tapSong(snapshot);
       expect(document.body.textContent).toContain("Beat moved by");
-      expect(sent("set_beat_correction")).toEqual([]);
+      expect(sent("set_beat_correction")).toEqual([expect.objectContaining({ periodMs: 500 })]);
       await openSheet();
       button("Remove beat correction")!.click(); await settle();
-      expect(sent("set_beat_correction")).toEqual([]);
+      expect(sent("set_beat_correction")[1]).toMatchObject({ remove: true });
       expect(button("Remove beat correction")).toBeUndefined();
     });
 
     it("taps along with the playing song even when the delay of this output is not known: no clicks, no pause", async () => {
       const snapshot = await openTiming(gridTrack, null);
       button("Tap to the beat")!.click(); await settle();
-      expect(overlay()).toContain("on every beat of the song");
+      expect(overlay()).toContain("in time with the music");
       expect(mocks.call).not.toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
       await tapSong(snapshot);
       expect(document.body.textContent).toContain("Beat moved by");
@@ -14193,7 +14293,7 @@ describe("native playback frontend", () => {
       const snapshot = await openTiming(gridTrack, 200);
       button("Tap to the beat")!.click(); await settle();
       for (let i = 0; i < 4; i++) { now += 500; press(); await tick(); }
-      expect(overlay()).toContain("on every beat of the song");
+      expect(overlay()).toContain("in time with the music");
       const next: Track = { ...(hasGrid ? gridTrack : savedTrack), id: "next-song", title: "Next song" };
       emitNative({ ...snapshot, revision: ++revision, generation: 37, track: next, trackId: next.id, queue: [next], position: 0 });
       await settle();
@@ -14212,7 +14312,7 @@ describe("native playback frontend", () => {
       await openSheet();
       button("Tap to the beat")!.click(); await settle();
       for (let i = 0; i < 4; i++) { now += 500; press(); await tick(); }
-      expect(overlay()).toContain("on every beat of the song");
+      expect(overlay()).toContain("in time with the music");
       emitNative({ ...snapshot, revision: ++revision, ...change, ...("entryId" in change ? { currentIndex: 1 } : {}) }); await settle();
       expect(document.querySelector("[data-tap-delay]")).toBeNull();
       for (let i = 0; i < 12; i++) { now += 500; document.body.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true })); await tick(); }
@@ -14269,7 +14369,7 @@ describe("native playback frontend", () => {
     it("does not play clicks on a remote control of the server's speakers", async () => {
       await openTiming(gridTrack, null);
       mocks.webPhone = true;
-      button("Tap to clicks")!.click(); await settle();
+      button("Fix a late speaker")!.click(); await settle();
       expect(document.body.textContent).toContain("The clicks would play on this device");
       expect(document.querySelector("[data-tap-delay]")).toBeNull();
       expect(mocks.call).not.toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
@@ -14281,7 +14381,7 @@ describe("native playback frontend", () => {
       onTestFinished(() => { vi.unstubAllGlobals(); });
       const snapshot = await openTiming(gridTrack, null);
       emitNative({ ...snapshot, revision: ++revision, status, paused: status !== "playing" }); await settle();
-      button("Tap to clicks")!.click(); await settle();
+      button("Fix a late speaker")!.click(); await settle();
       expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
       expect(overlay()).toContain("only on the high ONE");
       await new Promise(resolve => setTimeout(resolve, 1200));
@@ -14366,7 +14466,7 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>('.player-overflow-item[data-action="timing"]')!.click(); await settle();
       await automate({ action: "play", trackIds: ["radio_song:A"] });
       expect(lookups()).toEqual(["radio_song:A"]);
-      [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Tap to clicks")!.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Fix a late speaker")!.click(); await settle();
       expect(sent("pause")).toHaveLength(1);
       await expectDropped();
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await settle();
