@@ -62,3 +62,20 @@ it("opens an exact YouTube Music album and credited artist for a typed track", (
   expect(directCatalogAlbumTarget({ ...selected, sourceUrl: track.sourceUrl })).toBeNull();
   expect(youtubeMusicArtist({ ...selected, id: "youtube:wrong-video" })).toBeNull();
 });
+
+it("a YouTube Music search row opens the album it names instead of looking one up", () => {
+  const channel = (n: string) => `UC${n.repeat(22)}`, credit = (name: string, n: string) => ({ name, provenance: "youtubeMusicStructuredCredits", providerId: channel(n) });
+  const row = {
+    id: "youtube:4D7u5KF7SP8", provider: "youtube", providerId: "4D7u5KF7SP8", title: "Get Lucky (feat. Pharrell Williams and Nile Rodgers)",
+    artist: "Daft Punk, Pharrell Williams", album: "Random Access Memories", durationSeconds: 370,
+    provenance: { albumBrowseId: "MPREb_K8qWMWVqXGi", artistCredits: [credit("Daft Punk", "a"), credit("Pharrell Williams", "b")] },
+  } as unknown as Track;
+  const target = directCatalogAlbumTarget(row);
+  expect(target?.artist).toEqual({ provider: "youtube-music", id: channel("a") });
+  expect(target?.release).toMatchObject({ title: "Random Access Memories", release: { provider: "youtube-music", id: "MPREb_K8qWMWVqXGi" } });
+  const withProvenance = (extra: object) => ({ ...row, provenance: { ...(row.provenance as object), ...extra } }) as Track;
+  expect(directCatalogAlbumTarget({ ...row, assetId: "downloaded" })).toBeNull();
+  expect(directCatalogAlbumTarget(withProvenance({ albumBrowseId: "../x" }))).toBeNull();
+  expect(directCatalogAlbumTarget(withProvenance({ manualFields: { album: true } }))).toBeNull();
+  expect(directCatalogAlbumTarget(withProvenance({ artistCredits: [{ name: "Uploader", providerId: channel("a") }] }))).toBeNull();
+});

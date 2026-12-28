@@ -372,8 +372,8 @@ impl SlskdClient {
             return Err("Search query must contain 1 to 500 characters".into());
         }
         let id = Uuid::new_v4().to_string();
-        let request = SearchRequest {
-            id: id.clone(),
+        let mut request = SearchRequest {
+            id,
             search_text: query.to_owned(),
             // The API documents seconds, but affected upstream versions interpret
             // this field as milliseconds. Convert to ms so normal searches persist.
@@ -393,6 +393,8 @@ impl SlskdClient {
                 if !self.wait_for_soulseek_session(SESSION_WAIT).await {
                     return Err(SOULSEEK_DISCONNECTED.into());
                 }
+                // slskd keeps the refused search under its id and rejects a second one with it.
+                request.id = Uuid::new_v4().to_string();
                 self.response(self.client.post(self.endpoint("searches")).json(&request))
                     .await?
             }
@@ -401,7 +403,7 @@ impl SlskdClient {
         // Search may return a full object or no body depending on slskd release;
         // our client-generated GUID remains the durable polling key.
         let _ = response.bytes().await;
-        Ok(id)
+        Ok(request.id)
     }
 
     pub async fn search_status(&self, id: &str) -> Result<SearchStatus, String> {
@@ -3793,17 +3795,22 @@ mod tests {
         use serde_json::json;
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
-            Arc,
+            Arc, Mutex,
         };
         use tokio::net::TcpListener;
 
         let posts = Arc::new(AtomicUsize::new(0));
+        let ids = Arc::new(Mutex::new(Vec::<String>::new()));
         let app = Router::new()
             .route(
                 "/api/v0/searches",
                 post({
                     let posts = posts.clone();
-                    move || {
+                    let ids = ids.clone();
+                    move |Json(body): Json<serde_json::Value>| {
+                        ids.lock()
+                            .unwrap()
+                            .push(body["id"].as_str().unwrap().to_owned());
                         let posts = posts.clone();
                         async move {
                             if posts.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -3823,8 +3830,14 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = SlskdClient::new(&format!("http://{address}"), "mock-api-key").unwrap();
-        assert!(client.start_search("Artist Title", 10).await.is_ok());
+        let id = client.start_search("Artist Title", 10).await.unwrap();
         assert_eq!(posts.load(Ordering::SeqCst), 2, "one refusal, one retry");
+        let ids = ids.lock().unwrap().clone();
+        assert_ne!(
+            ids[0], ids[1],
+            "slskd refuses a second search with the same id"
+        );
+        assert_eq!(id, ids[1]);
         server.abort();
     }
 

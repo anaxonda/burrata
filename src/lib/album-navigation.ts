@@ -104,9 +104,29 @@ export function youtubeMusicLeadArtist(track: Track): { name: string; artist: Ar
   return lead ? { name: lead.name, artist: lead.artist } : null;
 }
 
+/** The album a YouTube Music search row names itself, with the performers the row credits. */
+function youtubeMusicRowAlbum(track: Track): { release: ArtistReleaseRef; artist: ArtistRef } | null {
+  const provenance = record(track.provenance), id = provenance.albumBrowseId, title = track.album?.trim();
+  // A downloaded song opens its album in the library first.
+  if (track.assetId || track.localAvailability && track.localAvailability !== "none") return null;
+  if (track.provider !== "youtube" || track.id !== `youtube:${track.providerId}` || !title
+    || record(provenance.manualFields).album === true
+    || typeof id !== "string" || !/^MPREb_[\w-]{1,96}$/.test(id)) return null;
+  const credits = youtubeMusicCredits((Array.isArray(provenance.artistCredits) ? provenance.artistCredits : [])
+    .map(record).filter(credit => credit.provenance === "youtubeMusicStructuredCredits")
+    .map(credit => ({ name: credit.name, artist: { provider: "youtube-music", id: credit.providerId } })));
+  const artist = credits[0]?.artist;
+  return artist ? { artist, release: {
+    release: { provider: "youtube-music", id }, sourceUrl: `https://music.youtube.com/browse/${id}`,
+    title, tracks: [], credits, releaseDate: track.releaseDate, artworkUrls: track.artworkUrl ? [track.artworkUrl] : [],
+  } } : null;
+}
+
 /** Preserve exact catalog release identities instead of starting a new search. */
 export function directCatalogAlbumTarget(track: Track): { release: ArtistReleaseRef; artist: ArtistRef } | null {
   const provenance = record(track.provenance);
+  const row = youtubeMusicRowAlbum(track);
+  if (row) return row;
   if (exactYouTubeMusicTrack(track)) {
     const releaseId = provenance.releaseId;
     if (typeof releaseId !== "string" || !/^(?:MPREb_|OLAK5uy_)[\w-]{1,96}$/.test(releaseId)) return null;

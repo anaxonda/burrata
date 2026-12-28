@@ -255,6 +255,28 @@ pub fn pair_matches(
         })
 }
 
+/// [`pair_matches`] for a pair that may write its artist or title in two scripts: one spelling
+/// of each has to equal a known name and title.
+pub fn spelled_pair_matches(
+    artists: &[String],
+    titles: &[String],
+    candidate_artist: &str,
+    candidate_title: &str,
+) -> bool {
+    let title_spellings = spellings(candidate_title);
+    // "A / B" and "A - B" may name two performers; only a bracketed name is one in two scripts.
+    let artist_spellings = if candidate_artist.trim().ends_with([')', ']']) {
+        spellings(candidate_artist)
+    } else {
+        vec![candidate_artist.to_owned()]
+    };
+    artist_spellings.iter().any(|artist| {
+        title_spellings
+            .iter()
+            .any(|title| pair_matches(artists, titles, artist, title))
+    })
+}
+
 /// The (artist, title) halves of a single "Artist - Title" string when they equal a verified
 /// artist name and title in either order (YouTube / Soulseek names).
 pub fn combined_text_pair(
@@ -307,7 +329,7 @@ pub(crate) fn has_native_script(name: &str) -> bool {
 }
 
 /// All letters Latin, or all letters non-Latin; `None` for mixed text or text without letters.
-fn latin_only(name: &str) -> Option<bool> {
+pub(crate) fn latin_only(name: &str) -> Option<bool> {
     let mut letters = name.chars().filter(|c| c.is_alphabetic()).peekable();
     letters.peek()?;
     let mut latin = false;
@@ -330,7 +352,7 @@ const VERSION_WORDS: &str = "live remix remixed mix acoustic instrumental inst k
     concert session sessions studio piano orchestra orchestral duet solo male female arrange \
     arranged rearranged sped slowed reverb nightcore acapella cappella english japanese korean \
     chinese mandarin cantonese greek russian french spanish german italian arabic hebrew hindi \
-    thai ukrainian topic official vevo cv dj \
+    thai ukrainian topic official vevo cv dj vivo directo concierto \
     ζωντανά ζωντανα ζωντανή ζωντανό ηχογράφηση διασκευή εκδοχή ρεμίξ ακουστικό ορχηστρικό καραόκε \
     живой живая живое концерт концертная ремикс акустика акустическая караоке кавер ремастер демо \
     версия минус инструментал инструментальная наживо мінус версія \
@@ -340,6 +362,18 @@ const VERSION_WORDS: &str = "live remix remixed mix acoustic instrumental inst k
 /// The same for scripts written without spaces between words: matched anywhere in the text.
 const VERSION_STEMS: &[&str] = &[
     "라이브",
+    "콘서트",
+    "실황",
+    "리메이크",
+    "재녹음",
+    "ライヴ",
+    "コンサート",
+    "オフボーカル",
+    "オフヴォーカル",
+    "リメイク",
+    "再録",
+    "演唱会",
+    "演唱會",
     "리믹스",
     "어쿠스틱",
     "반주",
@@ -432,6 +466,10 @@ pub fn script_spellings(text: &str) -> Option<[String; 2]> {
         || !plain(right)
         || digits(left) != digits(right)
         || names_a_version(text)
+        || burrata_core::recording_identity::parse_recording_text(text)
+            .annotations
+            .iter()
+            .any(|a| a.kind == burrata_core::recording_identity::AnnotationKind::SemanticVersion)
         || first(left)
         || first(right)
         || latin_only(left)? == latin_only(right)?
