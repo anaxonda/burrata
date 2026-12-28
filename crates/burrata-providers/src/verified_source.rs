@@ -39,7 +39,10 @@ pub fn qualifies(source: &ResolvedSource) -> bool {
     let Some(metadata) = candidate.source_metadata.as_ref() else {
         return false;
     };
-    if metadata["userChosenSource"] == true || metadata["savedVerifiedSource"] == true {
+    if metadata["userChosenSource"] == true
+        || metadata["savedVerifiedSource"] == true
+        || metadata[crate::radio_song::LEAD_KEY] == true
+    {
         return false;
     }
     use crate::recording_match::{MatchAction, MatchAssessment, MatchRelationship};
@@ -320,6 +323,14 @@ mod tests {
             "dimensions":{"title":"agree","artists":"agree","guests":"unknown",
                 "version":"unknown","runtime":"agree","isrc":"unknown","work":"unknown"},
             "proofStrength":"metadataOnly"}}})
+    }
+
+    #[test]
+    fn a_source_found_through_a_radio_lead_is_not_saved() {
+        let mut found = candidate("AAAAAAAAAAA", accepted());
+        assert!(qualifies(&source(found.clone())));
+        crate::radio_song::mark_unverified(&mut found);
+        assert!(!qualifies(&source(found)));
     }
 
     fn source(candidate: Candidate) -> ResolvedSource {

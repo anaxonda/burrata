@@ -1237,6 +1237,102 @@ mod tests {
     }
 
     #[test]
+    fn a_radio_lead_plays_the_right_upload_but_is_never_proven() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("lead.sqlite")).unwrap();
+        let song = |artist: &str, title: &str, album: Option<&str>, seconds: f64| Track {
+            id: "radio_song:x".into(),
+            provider: "radio_song".into(),
+            provider_id: "x".into(),
+            artist: artist.into(),
+            title: title.into(),
+            album: album.map(str::to_owned),
+            duration_seconds: Some(seconds),
+            provenance: json!({"playbackRadioLead":{"provider":"musicbrainz","id":"a"}}),
+            ..Track::default()
+        };
+        let upload = |artists: &[&str], title: &str, album: &str, seconds: f64| Candidate {
+            provider: "youtube".into(),
+            id: "youtube:P69mdNV_VK4".into(),
+            title: title.into(),
+            uploader: Some(format!("{} - Topic", artists[0])),
+            duration_seconds: Some(seconds),
+            source_metadata: Some(json!({
+                "provider":"youtube", "artist":artists.join(", "), "artists":artists,
+                "track":title, "album":album, "duration":seconds,
+                "resolvedProviderId":"P69mdNV_VK4", "sourceMetadataOrigin":"ytDlpFullInfo"
+            })),
+            ..Candidate::default()
+        };
+        let act = "Biréli Lagrène Gipsy Project";
+        let album = "Gipsy Project & Friends";
+        let guest = "Vas volant (feat. Adri Goor)";
+        for (song, upload) in [
+            (
+                song("Mogwai", "Underground (feat. Iggy Pop)", None, 305.552),
+                upload(&["Mogwai", "Iggy Pop"], "Underground", "Underground", 306.0),
+            ),
+            (
+                song("David Bowie", "Fashion (2017 Remaster)", None, 290.0),
+                upload(
+                    &["David Bowie"],
+                    "Fashion",
+                    "Scary Monsters (And Super Creeps)",
+                    291.0,
+                ),
+            ),
+            (
+                song(act, "Les Yeux Noirs", Some(album), 174.0),
+                upload(&[act], "Les yeux noirs", album, 175.0),
+            ),
+            (
+                song(
+                    "Marina Herlop",
+                    "Vas Volant (feat. Adri GOOR)",
+                    None,
+                    218.706,
+                ),
+                upload(&["Marina Herlop"], guest, "Vas volant", 219.0),
+            ),
+        ] {
+            let run = |level| assess(&store, &song, &upload, level, MatchStage::Resolved);
+            let found = run(MatchLevel::Balanced);
+            assert_eq!(
+                found.action,
+                MatchAction::Accept,
+                "{}: {found:#?}",
+                song.title
+            );
+            assert_eq!(found.relationship, MatchRelationship::Probable);
+            assert_ne!(run(MatchLevel::Exact).action, MatchAction::Accept);
+        }
+        let song = song("Mogwai", "Underground (feat. Iggy Pop)", None, 305.552);
+        let both = ["Mogwai", "Iggy Pop"];
+        for (artists, title, seconds) in [
+            (&both[..], "Underground (Live)", 306.0),
+            (&both[..], "Underground (Karaoke Version)", 306.0),
+            (&both[..], "Underground (Someone Remix)", 306.0),
+            (&both[..], "Underground", 350.0),
+            (&["Tribute Band"][..], "Underground", 306.0),
+            (&["Mogwai", "Other Guest"][..], "Underground", 306.0),
+        ] {
+            let upload = upload(artists, title, "Underground", seconds);
+            let found = assess(
+                &store,
+                &song,
+                &upload,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            );
+            assert_ne!(
+                found.action,
+                MatchAction::Accept,
+                "{artists:?} {title} {seconds}"
+            );
+        }
+    }
+
+    #[test]
     fn an_upload_named_in_two_scripts_is_the_request_in_either_spelling() {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::test_support::open_store(&directory.path().join("two.sqlite")).unwrap();
@@ -2594,7 +2690,7 @@ pub fn assess_with_aliases_and_context(
     runtime_variants: &[crate::artist_alias_discovery::VerifiedReleaseRuntimeVariant],
     context: &mut AssessmentContext,
 ) -> MatchAssessment {
-    assess_with_aliases_and_context_impl(
+    let assessment = assess_with_aliases_and_context_impl(
         store,
         track,
         candidate,
@@ -2606,7 +2702,25 @@ pub fn assess_with_aliases_and_context(
         runtime_variants,
         context,
         true,
-    )
+    );
+    cap_radio_lead(track, level, assessment)
+}
+
+/// A radio song played with a catalog lead's length is never proven to be that recording.
+pub(crate) fn cap_radio_lead(
+    track: &Track,
+    level: MatchLevel,
+    mut found: MatchAssessment,
+) -> MatchAssessment {
+    if crate::radio_song::is_playback_lead(track) {
+        if found.relationship == recording_match::MatchRelationship::Exact {
+            found.relationship = recording_match::MatchRelationship::Probable;
+        }
+        if level == MatchLevel::Exact && found.action == MatchAction::Accept {
+            found.action = MatchAction::Inspect;
+        }
+    }
+    found
 }
 
 fn assess_with_aliases_and_context_impl(
@@ -3339,6 +3453,7 @@ pub fn assess_with_artist_credit_set_variant_and_options(
     let scoped = recording_match::assess_with_scoped_artist_credit_set_variant_and_options(
         track, candidate, level, stage, variant, options,
     );
+    let scoped = cap_radio_lead(track, level, scoped);
     if priority(&scoped) <= priority(&base) || base.action == MatchAction::Reject {
         scoped
     } else {

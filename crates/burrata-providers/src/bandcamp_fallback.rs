@@ -34,6 +34,8 @@ pub fn ensure_recording_still_current(
     had_stored_track: bool,
 ) -> Result<(), String> {
     match store.get_track(&track.id)? {
+        // A radio lead never equals the saved song: it carries the catalog's length.
+        Some(_) if crate::radio_song::is_playback_lead(track) => Ok(()),
         Some(saved) if fingerprint(&saved) != fingerprint(track) => {
             Err("Saved recording changed during Bandcamp verification".into())
         }
@@ -755,6 +757,7 @@ pub fn shared_policy_assessment_with_options(
         crate::recording_match::MatchStage::Resolved,
         options,
     );
+    let assessment = crate::recording_match_context::cap_radio_lead(track, level, assessment);
     (assessment.action == crate::recording_match::MatchAction::Accept
         && assessment.relationship != crate::recording_match::MatchRelationship::Alternative)
         .then_some(assessment)
@@ -1093,7 +1096,7 @@ pub async fn resolve_with_linked_album_lookup(
             continue;
         };
         ensure_recording_still_current(store, track, had_stored_track)?;
-        if !reference_verification {
+        if !reference_verification && !crate::radio_song::is_playback_lead(track) {
             if let Some(details) = audio
                 .source_metadata
                 .as_ref()
@@ -1141,7 +1144,9 @@ pub async fn resolve_with_linked_album_lookup(
             return Err("Bandcamp fallback exceeded the playback deadline".into());
         }
         // Identity evidence survives ordinary cache refreshes; never retain signed URLs.
-        store.set_provider_cache(CACHE, &key, &proof, 315_576_000)?;
+        if !crate::radio_song::is_playback_lead(track) {
+            store.set_provider_cache(CACHE, &key, &proof, 315_576_000)?;
+        }
         trace.record_resolved_assessment("bandcamp", &assessment);
         return Ok(ResolvedSource {
             origin: ResolvedSourceOrigin::Existing,

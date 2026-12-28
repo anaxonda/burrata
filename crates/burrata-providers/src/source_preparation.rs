@@ -102,6 +102,57 @@ async fn wait_for_quiet_and_register(stop: watch::Sender<bool>) -> Option<u64> {
         }
     }
 }
+const CACHE: &str = "playback.background-preparation.v2";
+/// Consecutive identity refusals per song; outlives the refusal so the next one waits longer.
+const REFUSALS: &str = "playback.background-preparation.refusals.v1";
+const DAY_SECONDS: u64 = 86_400;
+
+/// New matching rules give a refused song a new key, so it is tried again at once.
+fn cache_key(level: crate::recording_match::MatchLevel, identity: &str) -> String {
+    format!(
+        "matching-v{}-{}:{level:?}:{identity}",
+        crate::recording_match::EVALUATOR_VERSION,
+        crate::radio_song::LEAD_RULES_VERSION,
+    )
+}
+
+/// The same uploads are refused again an hour later; an outage may be over by then.
+fn is_identity_refusal(error: &str) -> bool {
+    use crate::playback_failure::{classify, FailureCategory, UNCONFIRMED_YOUTUBE};
+    // "YouTube recording unconfirmed. … SoundCloud audio is DRM protected." is a refusal too.
+    error.starts_with(UNCONFIRMED_YOUTUBE)
+        || classify(error).category == FailureCategory::RecordingIdentityMismatch
+}
+
+fn refusal_ttl(refusals: u64) -> u64 {
+    match refusals {
+        0 | 1 => DAY_SECONDS,
+        2 => 3 * DAY_SECONDS,
+        _ => 7 * DAY_SECONDS,
+    }
+}
+
+/// How long the outcome holds back the next background attempt. Playing the song never asks this.
+fn remember_outcome(store: &Store, key: &str, ready: bool, refused: bool, elapsed_ms: u64) {
+    let ttl = if ready {
+        7 * DAY_SECONDS
+    } else if refused {
+        let refusals = store
+            .get_provider_cache(REFUSALS, key)
+            .ok()
+            .flatten()
+            .and_then(|count| count.as_u64())
+            .unwrap_or(0)
+            .saturating_add(1);
+        let _ = store.set_provider_cache(REFUSALS, key, &json!(refusals), 30 * DAY_SECONDS);
+        refusal_ttl(refusals)
+    } else {
+        3600
+    };
+    let payload = json!({"ready":ready,"elapsedMs":elapsed_ms});
+    let _ = store.set_provider_cache(CACHE, key, &payload, ttl);
+}
+
 fn eligible(track: &Track) -> bool {
     track.provider == "radio_song"
         && track.local_path.is_none()
@@ -198,8 +249,7 @@ pub fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>) {
                     }
                     return;
                 };
-                let key = format!("matching-v1:{:?}:{key}", settings.matching_level);
-                const CACHE: &str = "playback.background-preparation.v2";
+                let key = cache_key(settings.matching_level, &key);
                 if store
                     .get_provider_cache(CACHE, &key)
                     .ok()
@@ -235,6 +285,7 @@ pub fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>) {
                     .map(|c| c.provider.clone())
                     .unwrap_or_else(|| "catalog".into());
                 let mut ready = matches!(result, Ok(Ok(_)));
+                let refused = matches!(&result, Ok(Err(error)) if is_identity_refusal(error));
                 if !ready
                     && !*cancel.borrow()
                     && crate::bandcamp_fallback::eligible(&saved, &settings, false, 2)
@@ -269,12 +320,8 @@ pub fn schedule(acquisition: Arc<AcquisitionManager>, tracks: Vec<Track>) {
                         .and_then(|t| crate::remote_playlists::alias_hydration_key(&t).ok())
                         == Some(key.rsplit(':').next().unwrap_or_default().to_owned());
                     if unchanged {
-                        let _ = store.set_provider_cache(
-                            CACHE,
-                            &key,
-                            &json!({"ready":ready,"elapsedMs":started.elapsed().as_millis()}),
-                            if ready { 7 * 86400 } else { 3600 },
-                        );
+                        let elapsed_ms = started.elapsed().as_millis() as u64;
+                        remember_outcome(&store, &key, ready, refused, elapsed_ms);
                         if ready {
                             acquisition.notify_source_ready(&saved, &provider);
                         }
@@ -350,9 +397,9 @@ pub fn pending_count(store: &Store) -> Result<usize, String> {
         let Ok(identity) = crate::remote_playlists::alias_hydration_key(&track) else {
             continue;
         };
-        let key = format!("matching-v1:{:?}:{identity}", settings.matching_level);
+        let key = cache_key(settings.matching_level, &identity);
         let cached = store
-            .get_provider_cache("playback.background-preparation.v2", &key)
+            .get_provider_cache(CACHE, &key)
             .map_err(|error| error.to_string())?;
         if cached.is_none() {
             pending += 1;
@@ -379,6 +426,37 @@ mod tests {
         track.title = "Matthew".into();
         track.provider = "spotify".into();
         assert!(!eligible(&track));
+    }
+
+    #[test]
+    fn identity_refusals_back_off_and_outages_do_not() {
+        use crate::playback_sources::{SOURCE_IDENTITY_REJECTED, SOURCE_MISSING_DURATION};
+        for refused in [
+            SOURCE_MISSING_DURATION,
+            SOURCE_IDENTITY_REJECTED,
+            "YouTube recording unconfirmed. Missing complete performer credits. SoundCloud audio is DRM protected.",
+        ] {
+            assert!(is_identity_refusal(refused), "{refused}");
+        }
+        for outage in [
+            "Monochrome audio returned HTTP 401 Unauthorized",
+            "Monochrome search returned HTTP 502 Bad Gateway",
+            "Audio source extraction timed out",
+        ] {
+            assert!(!is_identity_refusal(outage), "{outage}");
+        }
+        let days = [1, 2, 3, 4].map(|n| refusal_ttl(n) / DAY_SECONDS);
+        assert_eq!(days, [1, 3, 7, 7]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("db.sqlite")).unwrap();
+        let refusals = || store.get_provider_cache(REFUSALS, "k").unwrap();
+        remember_outcome(&store, "k", false, false, 1);
+        assert_eq!(refusals(), None);
+        remember_outcome(&store, "k", false, true, 1);
+        remember_outcome(&store, "k", false, true, 1);
+        assert_eq!(refusals(), Some(json!(2)));
+        assert!(store.get_provider_cache(CACHE, "k").unwrap().is_some());
     }
 
     #[test]

@@ -1884,6 +1884,7 @@ pub fn accept_with_audio_fingerprint(
 pub fn official_release_proof(track: &Track, rejection: &super::ResolvedRejection) -> bool {
     if !crate::acoustid_verification::metadata_only_blockers(&rejection.assessment)
         || track.playback_range.is_some()
+        || crate::radio_song::is_playback_lead(track)
     {
         return false;
     }
@@ -1993,6 +1994,10 @@ fn finish_accepted_verification(
     if !metadata.is_object() {
         *metadata = json!({});
     }
+    let radio_lead = crate::radio_song::is_playback_lead(track);
+    if radio_lead {
+        metadata[crate::radio_song::LEAD_KEY] = json!(true);
+    }
     let artist = metadata["artist"].as_str().map(str::to_owned).or_else(|| {
         metadata["artistNames"]
             .as_array()
@@ -2007,7 +2012,10 @@ fn finish_accepted_verification(
     });
     metadata["matching"] = json!({"evaluatorVersion":VERSION,"level":level,"assessment":a,"resolvedRecording":{"title":resolved.title,"artist":artist,"version":crate::recording_identity::parse_title(&resolved.title).version,"sourceId":resolved.id}});
     // Persist observations without stream URLs, credentials or raw provider responses.
-    if let Some((store, identity)) = evidence_store.zip(recording_identity_fingerprint(track)) {
+    if let Some((store, identity)) = evidence_store
+        .filter(|_| !radio_lead)
+        .zip(recording_identity_fingerprint(track))
+    {
         let record = crate::storage::MatchingEvidenceRecord {
             schema_version: 1,
             evaluator_version: VERSION.into(),
@@ -6139,6 +6147,9 @@ mod retained_locator_tests {
     fn official_release_slot_and_runtime_accept_without_a_fingerprint() {
         let (request, rejection) = official_release_fixture();
         assert!(official_release_proof(&request, &rejection));
+        let mut lead = request.clone();
+        lead.provenance = json!({"playbackRadioLead":{"provider":"deezer","id":"1"}});
+        assert!(!official_release_proof(&lead, &rejection));
         let mut candidate = rejection.resolved.clone();
         let proof = accept_with_official_release(
             &request,
