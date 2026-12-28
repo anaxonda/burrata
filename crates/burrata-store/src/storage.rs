@@ -3168,6 +3168,39 @@ impl Store {
         self.write_retained_provider_cache(VERIFIED_SOURCE_NAMESPACE, key, payload)
     }
 
+    /// The user's own source for a saved track: a remembered "Play anyway", else its pinned page.
+    pub fn user_source_choice(
+        &self,
+        track: &Track,
+    ) -> Result<Option<burrata_core::playback_selection::UserSourceChoice>> {
+        let conn = self.lock_connection()?;
+        Self::user_source_choice_in(&conn, track)
+    }
+
+    fn user_source_choice_in(
+        conn: &Connection,
+        track: &Track,
+    ) -> Result<Option<burrata_core::playback_selection::UserSourceChoice>> {
+        use burrata_core::playback_selection::UserSourceChoice;
+        let saved: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM provider_cache WHERE namespace=?1 AND key=?2 AND expires_at>?3",
+                params![
+                    USER_CHOSEN_SOURCE_NAMESPACE,
+                    track.id,
+                    chrono::Utc::now().to_rfc3339()
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let saved: Option<serde_json::Value> = saved.map(decode).transpose()?;
+        Ok(saved
+            .as_ref()
+            .and_then(UserSourceChoice::from_saved)
+            .or_else(|| UserSourceChoice::from_track(track)))
+    }
+
     pub fn clear_user_chosen_playback_source(&self, track_id: &str) -> Result<()> {
         self.lock_connection()?
             .execute(
@@ -7690,7 +7723,47 @@ impl Store {
         other_listing: &str,
     ) -> Result<serde_json::Value> {
         let conn = self.lock_connection()?;
+        self.refuse_another_isrc_in(&conn, primary_listing, other_listing)?;
         Self::merge_snapshot_in(&conn, primary_listing, other_listing, None)
+    }
+
+    /// The song's own ISRC has to agree with every listing of the recording it would join.
+    fn refuse_another_isrc_in(
+        &self,
+        conn: &Connection,
+        primary_listing: &str,
+        other_listing: &str,
+    ) -> Result<()> {
+        let read = |listing: &str| -> Result<Track> {
+            let raw: String = conn
+                .query_row(
+                    "SELECT metadata FROM catalog_listings WHERE id=?1",
+                    [listing],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            hydrate(self.hooks.as_ref(), conn, decode(raw)?)
+        };
+        let song = read(other_listing)?;
+        if song.isrc.is_none() {
+            return Ok(());
+        }
+        let mut statement = conn
+            .prepare(
+                "SELECT id FROM catalog_listings WHERE recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?1)",
+            )
+            .map_err(err)?;
+        let listings = statement
+            .query_map([primary_listing], |row| row.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        for listing in listings {
+            if burrata_core::recording_identity::another_isrc(&song, &read(&listing)?) {
+                return Err("The ISRC of this song names another recording".into());
+            }
+        }
+        Ok(())
     }
 
     // Automatic radio reconciliation cannot move files. An explicit retag
@@ -7870,6 +7943,7 @@ impl Store {
                 "This song was edited or merged by hand; it is not merged automatically".into(),
             );
         }
+        self.refuse_another_isrc_in(&tx, primary_id, other_id)?;
         Self::merge_recordings_in(&tx, primary_id, std::slice::from_ref(&other_id.to_owned()))?;
         tx.commit().map_err(err)
     }
@@ -9038,6 +9112,7 @@ impl Store {
         expected_track_identity: &str,
         source_provider: &str,
         expected_mapping_fingerprint: Option<&str>,
+        expected_choice_fingerprint: Option<&str>,
         analysis: &burrata_core::analysis_model::WholeTrackAnalysis,
         selection: &burrata_core::analysis_model::ApplyAnalysisSelection,
     ) -> Result<Track> {
@@ -9054,6 +9129,9 @@ impl Store {
                 ..
             } if recording_id == track_id && provider == source_provider => {}
             _ => return Err("Analysis no longer matches a verified stream recording".into()),
+        }
+        if analysis.resource.is_playback_only() {
+            return Err("This source is not proven to be the saved recording".into());
         }
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -9086,6 +9164,17 @@ impl Store {
         )?;
         if current_mapping_fingerprint.as_deref() != expected_mapping_fingerprint {
             return Err("Verified playback source mapping changed after analysis".into());
+        }
+        // Two missing mappings are equal but prove nothing. Only the user's own, unchanged choice
+        // of this very source stands in for a mapping.
+        if current_mapping_fingerprint.is_none()
+            && analysis.resource.needs_verified_mapping(&current)
+        {
+            let chosen = Self::user_source_choice_in(&tx, &current)?
+                .and_then(|choice| choice.fingerprint(&analysis.resource));
+            if chosen.is_none() || chosen.as_deref() != expected_choice_fingerprint {
+                return Err("This source is not proven to be the saved recording".into());
+            }
         }
         let updated = burrata_core::analysis_model::apply_analysis(&current, analysis, selection)
             .map_err(|error| error.to_string())?;
@@ -26276,6 +26365,7 @@ mod local_alternative_notice_tests {
             },
             proof_strength: ProofStrength::MetadataOnly,
             evidence: None,
+            playback_only: false,
         };
         store.save_asset(&asset).unwrap();
         assert!(store

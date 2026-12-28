@@ -102,6 +102,11 @@ use tokio_util::io::ReaderStream;
 pub const MAX_TRANSCODES: usize = 2;
 /// Converters at once for guests, apart from the host's and one each.
 pub const GUEST_TRANSCODES: usize = 2;
+/// Stations guests listen to at once, one each. They never end, so they take no song's converter.
+const GUEST_STATIONS: usize = 3;
+/// How long a station the directory does not know is not asked for again.
+const MISSING_STATION_TTL: Duration = Duration::from_secs(60);
+const MISSING_STATIONS_MAX: usize = 256;
 /// Stream and download requests per caller per [`WINDOW`].
 pub const REQUESTS_PER_WINDOW: u32 = 240;
 pub const WINDOW: Duration = Duration::from_secs(60);
@@ -130,13 +135,7 @@ impl StreamLimits {
     /// A converter for `guest`, or for the host when `None`. A download waits its turn; a
     /// live pipe answers at once (the player retries).
     async fn converter(&self, guest: Option<&str>, wait: bool) -> Option<Slot> {
-        let each = guest.map(|id| {
-            let mut each = self.guest_each.lock().unwrap_or_else(|e| e.into_inner());
-            each.retain(|key, slot| key == id || Arc::strong_count(slot) > 1);
-            each.entry(id.to_owned())
-                .or_insert_with(|| Arc::new(Semaphore::new(1)))
-                .clone()
-        });
+        let each = guest.map(|id| self.one_each(id));
         let take = async {
             let (pool, one) = match each {
                 Some(each) => (
@@ -156,6 +155,56 @@ impl StreamLimits {
             Duration::ZERO
         };
         tokio::time::timeout(limit, take).await.ok().flatten()
+    }
+
+    fn one_each(&self, id: &str) -> Arc<Semaphore> {
+        let mut each = self.guest_each.lock().unwrap_or_else(|e| e.into_inner());
+        each.retain(|key, slot| key == id || Arc::strong_count(slot) > 1);
+        each.entry(id.to_owned())
+            .or_insert_with(|| Arc::new(Semaphore::new(1)))
+            .clone()
+    }
+
+    /// The converter for a station `guest` listens to, apart from those for songs.
+    fn station_converter(&self, guest: &str) -> Option<Slot> {
+        let each = self.one_each(&format!("station {guest}"));
+        Some(Slot {
+            _each: Some(each.try_acquire_owned().ok()?),
+            _slot: self.guest_stations.clone().try_acquire_owned().ok()?,
+        })
+    }
+
+    fn missing_stations(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+        let mut missing = self
+            .missing_stations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        missing.retain(|_, at| at.elapsed() < MISSING_STATION_TTL);
+        missing
+    }
+
+    /// The public directory's entry of a station.
+    async fn directory_station(
+        &self,
+        station_id: &str,
+    ) -> Result<burrata_core::radio_types::RadioStation, PlanError> {
+        #[cfg(not(test))]
+        let found = burrata_providers::radio::directory_station(station_id).await;
+        #[cfg(test)]
+        let found = {
+            let mut directory = self.directory.lock().unwrap();
+            directory.1 += 1;
+            Ok::<_, String>(directory.0.get(station_id).cloned())
+        };
+        let found = found.map_err(|_| unavailable())?;
+        if found.is_none() {
+            let mut missing = self.missing_stations();
+            if missing.len() >= MISSING_STATIONS_MAX {
+                missing.clear();
+            }
+            missing.insert(station_id.to_owned(), Instant::now());
+        }
+        found.ok_or_else(unavailable)
     }
 }
 
@@ -180,9 +229,10 @@ pub struct StreamLimits {
     pub(crate) beats: Arc<web_beats::Jobs>,
     transcodes: Arc<Semaphore>,
     guest_transcodes: Arc<Semaphore>,
+    guest_stations: Arc<Semaphore>,
     /// The one converter for songs of zip files, so that none of them takes a player's.
     zip_transcodes: Arc<Semaphore>,
-    /// One converter per guest.
+    /// One converter per guest, and one for a station.
     guest_each: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// Guests' converted files together: half of the disk budget.
     guest_output: Arc<Semaphore>,
@@ -211,6 +261,14 @@ pub struct StreamLimits {
     /// How long a fixture's lookup takes, and how many were begun and finished.
     #[cfg(test)]
     slow: Mutex<(Duration, usize, usize)>,
+    /// Stations the directory did not know a moment ago.
+    missing_stations: Mutex<HashMap<String, Instant>>,
+    /// The public directory of a test, and how often it was asked.
+    #[cfg(test)]
+    directory: Mutex<(
+        HashMap<String, burrata_core::radio_types::RadioStation>,
+        usize,
+    )>,
 }
 
 impl StreamLimits {
@@ -230,6 +288,7 @@ impl StreamLimits {
         Self {
             transcodes: Arc::new(Semaphore::new(transcodes)),
             guest_transcodes: Arc::new(Semaphore::new(GUEST_TRANSCODES)),
+            guest_stations: Arc::new(Semaphore::new(GUEST_STATIONS)),
             zip_transcodes: Arc::new(Semaphore::new(1)),
             guest_each: Mutex::default(),
             guest_output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 2 / 1024) as usize)),
@@ -250,6 +309,9 @@ impl StreamLimits {
             lookups: Default::default(),
             #[cfg(test)]
             slow: Default::default(),
+            missing_stations: Default::default(),
+            #[cfg(test)]
+            directory: Default::default(),
         }
     }
 
@@ -896,6 +958,15 @@ fn busy() -> PlanError {
     )
 }
 
+/// Every converter for guests' stations is taken. The player retries, then names the reason.
+fn stations_busy() -> PlanError {
+    PlanError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "STATIONS_BUSY",
+        "Too many radio stations are playing for guests. Try again in a moment.",
+    )
+}
+
 /// The lookup ran out of time, which says nothing about the song.
 fn too_slow(diagnostics: Option<serde_json::Value>) -> PlanError {
     PlanError {
@@ -1034,6 +1105,8 @@ async fn source_stamp(service: &Arc<DaemonService>, id: &str, public_only: bool)
 
 /// New online sign requests a guest may make per window; serving a signed link is not counted.
 const GUEST_ONLINE_SIGNS_PER_WINDOW: usize = 60;
+/// Directory lookups of stations a guest may cause per window.
+const GUEST_STATION_LOOKUPS_PER_WINDOW: usize = 20;
 const GUEST_ONLINE_WINDOW: Duration = Duration::from_secs(60);
 
 /// Rate-limit how many public online tracks one guest can have the host resolve and proxy.
@@ -1376,6 +1449,15 @@ async fn plan_for(
     if let Some(hit) = kept_plan(service, &key, id, entitled, public_only).await {
         return Ok(hit);
     }
+    if let Some(station) = crate::guest_access::directory_station(id).filter(|_| public_only) {
+        if service.stream.missing_stations().contains_key(station) {
+            return Err(unavailable());
+        }
+        let turn = format!("station {listener}");
+        if !guest_online_turn(&turn, GUEST_STATION_LOOKUPS_PER_WINDOW) {
+            return Err(busy());
+        }
+    }
     // Both listeners (including embedded hosts with an externally managed
     // runtime) use these two workers only for cold stream planning. The
     // 32 MiB stack is the known-good debug size from the download reproducer.
@@ -1709,9 +1791,7 @@ async fn plan_uncached(
     };
     if let Some(station_id) = crate::guest_access::directory_station(id).filter(|_| public_only) {
         // The address comes from the directory's own answer, never from the guest.
-        let station = burrata_providers::radio::directory_station(station_id)
-            .await
-            .map_err(|_| unavailable())?;
+        let station = service.stream.directory_station(station_id).await?;
         let settings = ctx.store.playback_settings().map_err(|_| unavailable())?;
         let ffmpeg = burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg");
         let plan = directory_station_plan(&service.stream.policy, station, ffmpeg);
@@ -3393,16 +3473,25 @@ async fn transcode(
             .body(Body::empty())
             .expect("head");
     }
+    let station = guest.filter(|_| is_station(&plan));
     let pool = match guest {
         Some(_) => &limits.guest_transcodes,
         None => &limits.transcodes,
     };
-    if pool.available_permits() == 0 {
+    if station.is_none() && pool.available_permits() == 0 {
         limits.converted.drop_abandoned();
     }
     // The player retries a busy answer; a converted file waits its turn instead.
-    let Some(permit) = limits.converter(guest, false).await else {
-        return conversion_failure(converted::Failure::Busy);
+    let permit = if let Some(guest) = station {
+        let Some(permit) = limits.station_converter(guest) else {
+            return stations_busy().response();
+        };
+        permit
+    } else {
+        let Some(permit) = limits.converter(guest, false).await else {
+            return conversion_failure(converted::Failure::Busy);
+        };
+        permit
     };
     let deadline = tokio::time::Instant::now() + limits.first_byte_timeout;
     let args = ffmpeg_args(&plan, target, meta.start, &[], false, "pipe:1", None, true);
@@ -3940,5 +4029,22 @@ mod guest_slot_tests {
         let other = limits.converter(None, false).await;
         assert!(host.is_some() && other.is_some());
         assert!(limits.converter(None, false).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn guests_radio_leaves_the_converters_for_songs_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = StreamLimits::new(dir.path());
+        let mut stations = Vec::new();
+        for guest in 0..GUEST_STATIONS {
+            stations.push(limits.station_converter(&guest.to_string()).unwrap());
+            assert!(limits.station_converter(&guest.to_string()).is_none());
+        }
+        assert!(limits.station_converter("one more").is_none());
+        let first = limits.converter(Some("0"), false).await;
+        let second = limits.converter(Some("one more"), false).await;
+        assert!(first.is_some() && second.is_some());
+        stations.pop();
+        assert!(limits.station_converter("one more").is_some());
     }
 }

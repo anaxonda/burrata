@@ -551,13 +551,15 @@ pub fn is_directory_station_id(station_id: &str) -> bool {
 }
 
 /// One station as the public directory lists it now. Nothing saved on this host is read or
-/// written, so the caller learns nothing about the host's own stations.
-pub async fn directory_station(station_id: &str) -> Result<RadioStation, String> {
+/// written, so the caller learns nothing about the host's own stations. `None`: the directory
+/// answered and has no such station.
+pub async fn directory_station(station_id: &str) -> Result<Option<RadioStation>, String> {
     if !is_directory_station_id(station_id) {
-        return Err("Radio station was not found".into());
+        return Ok(None);
     }
     let client = radio_http_client(Duration::from_secs(6))?;
     let mut last_error = "Radio Browser servers are unavailable".to_owned();
+    let mut answered = false;
     for server in RADIO_BROWSER_SERVERS {
         let request = client
             .get(format!("{server}/json/stations/byuuid"))
@@ -575,13 +577,16 @@ pub async fn directory_station(station_id: &str) -> Result<RadioStation, String>
         match entries {
             Ok(entries) => {
                 if let Some(station) = directory_entry(entries, station_id) {
-                    return Ok(station);
+                    return Ok(Some(station));
                 }
                 // A mirror can be briefly behind the others: ask the next one.
-                last_error = "Radio station was not found".into();
+                answered = true;
             }
             Err(error) => last_error = error,
         }
+    }
+    if answered {
+        return Ok(None);
     }
     Err(last_error)
 }

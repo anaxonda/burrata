@@ -246,7 +246,7 @@ where
         .await
 }
 
-fn charge_request_budget() -> Result<(), String> {
+pub(crate) fn charge_request_budget() -> Result<(), String> {
     let allowed = STATS
         .try_with(|stats| {
             let mut stats = stats.borrow_mut();

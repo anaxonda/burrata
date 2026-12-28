@@ -1328,6 +1328,7 @@ mod tests {
             provider: "youtube".into(),
             source_identity_sha256: stream_source_identity_digest("youtube", "fixture").unwrap(),
             audio_variant_sha256: None,
+            playback_only: false,
         }
     }
 

@@ -374,6 +374,7 @@ async fn a_long_pause_keeps_the_look_ahead() {
             provider: "jellyfin".into(),
             source_identity_sha256: stream_source_identity_digest("jellyfin", &id).unwrap(),
             audio_variant_sha256: None,
+            playback_only: false,
         },
         12.,
         Weak::new(),
@@ -450,6 +451,7 @@ exec sleep 20
         provider: "youtube".into(),
         source_identity_sha256: stream_source_identity_digest("youtube", "fixture").unwrap(),
         audio_variant_sha256: None,
+        playback_only: false,
     };
     slots.register(7, "fixture", resource.clone(), 32., Weak::new(), None);
     let views = Arc::new(Demand::default());
@@ -553,6 +555,7 @@ async fn server_lookahead_uses_one_request_and_rejects_failed_or_incomplete_medi
                 provider: "jellyfin".into(),
                 source_identity_sha256: stream_source_identity_digest("jellyfin", &id).unwrap(),
                 audio_variant_sha256: None,
+                playback_only: false,
             },
             12.,
             Weak::new(),
@@ -662,6 +665,7 @@ async fn a_finite_hls_song_is_read_once_and_a_lost_segment_is_not_a_result() {
                 provider: "soundcloud".into(),
                 source_identity_sha256: stream_source_identity_digest("soundcloud", "1").unwrap(),
                 audio_variant_sha256: None,
+                playback_only: false,
             },
             12.004,
             Weak::new(),

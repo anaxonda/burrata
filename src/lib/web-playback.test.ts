@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativePlaybackSnapshot, Track } from "./types";
 import { onPlaybackTakeover } from "./playback-claim";
-import { BEAT_MAX_POLLS, BUSY_RETRY_MS, HOST_BUSY_TEXT, LOOKUP_SLOW_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, type WebPlaybackDeps } from "./web-playback";
+import { BEAT_MAX_POLLS, BUSY_RETRY_MS, HOST_BUSY_TEXT, LOOKUP_SLOW_TEXT, STATIONS_BUSY_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, worthTryingAgain, type WebPlaybackDeps } from "./web-playback";
 
 class FakeAudio {
   src = "";
@@ -26,7 +26,7 @@ class FakeAudio {
 const track = (id: string, extra: Partial<Track> = {}): Track =>
   ({ id, provider: "local", providerId: id, sourceUrl: id, title: `Title ${id}`, artist: "Artist", favorite: false, provenance: null, durationSeconds: 100, ...extra }) as Track;
 
-function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; transcoded?: boolean; mediaSession?: unknown; onPlayed?: WebPlaybackDeps["onPlayed"]; preferAac?: boolean; nativeOpus?: boolean; mimeType?: string; getStatus?: number } = {}) {
+function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; transcoded?: boolean; mediaSession?: unknown; onPlayed?: WebPlaybackDeps["onPlayed"]; preferAac?: boolean; nativeOpus?: boolean; mimeType?: string; getStatus?: number; getError?: string } = {}) {
   const audios: FakeAudio[] = [];
   const fetchCalls: string[] = [];
   const signStream = vi.fn(async (id: string) => ({ url: `/v1/stream/${id}?dev=d&exp=1&sig=s`, downloadUrl: `/v1/stream/${id}/download?dev=d`, expiresInSeconds: 3600 }));
@@ -35,7 +35,7 @@ function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; tr
     createAudio: () => { const audio = new FakeAudio(); audios.push(audio); return audio as unknown as HTMLAudioElement; },
     fetch: (async (url: string, init?: RequestInit) => {
       fetchCalls.push(`${init?.method} ${url}`);
-      return new Response(null, { status: init?.method ? 200 : options.getStatus ?? 200, headers: { "accept-ranges": options.transcoded ? "none" : "bytes", "x-burrata-duration": "100", "content-type": options.mimeType ?? "audio/flac" } });
+      return new Response(null, { status: init?.method ? 200 : options.getStatus ?? 200, headers: { "accept-ranges": options.transcoded ? "none" : "bytes", "x-burrata-duration": "100", "content-type": options.mimeType ?? "audio/flac", ...(options.getError ? { "x-burrata-error": options.getError } : {}) } });
     }) as unknown as typeof fetch,
     mediaSession: (options.mediaSession ?? null) as MediaSession | null,
     onPlayed: options.onPlayed,
@@ -73,7 +73,7 @@ describe("WebPlaybackBackend", () => {
         playing.paused = true; playing.fire("ended");
         await vi.advanceTimersByTimeAsync(0);
       };
-      return { backend, silence, pauses, plays, play, end, keys };
+      return { backend, silence, songs, pauses, plays, play, end, keys };
     };
     afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -123,6 +123,33 @@ describe("WebPlaybackBackend", () => {
         expect(silence.paused).toBe(true);
         backend.dispose();
       } finally { vi.unstubAllGlobals(); }
+    });
+
+    it("lets a paused station go and plays it live again from the lock screen", async () => {
+      vi.stubGlobal("document", { hidden: true });
+      const { backend, silence, songs, keys } = await start();
+      const connected = () => songs.filter(audio => audio.src).length;
+      await backend.command({ action: "play", tracks: [track("radio:rb:x", { provider: "radio", provenance: { sourceKind: "radio" } })], index: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connected()).toBe(1);
+      keys.pause();
+      expect(connected()).toBe(0);
+      expect(backend.snapshot()).toMatchObject({ status: "paused", paused: true, trackId: "radio:rb:x" });
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(silence.paused).toBe(false);
+      keys.play();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connected()).toBe(1);
+      expect(backend.snapshot()).toMatchObject({ status: "playing", paused: false });
+      expect(silence.paused).toBe(false);
+      // After ten minutes it may sleep; Play in the app still works.
+      keys.pause();
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      expect(silence.paused).toBe(true);
+      await backend.command({ action: "resume" });
+      expect(connected()).toBe(1);
+      expect(silence.paused).toBe(false);
+      backend.dispose();
     });
 
     it("takes the lock screen's Pause for Play only after a pause of the user", async () => {
@@ -321,6 +348,71 @@ describe("WebPlaybackBackend", () => {
     await backend.command({ action: "play", tracks: [track("a")], index: 0 });
     await settle();
     expect(backend.snapshot().queueSource).toBeNull();
+  });
+
+  describe("a station", () => {
+    const station = track("radio:rb:x", { provider: "radio", providerId: "rb:x", durationSeconds: null, provenance: { sourceKind: "radio" } } as Partial<Track>);
+
+    it("is connected only while it plays, and counts as one play", async () => {
+      const onPlayed = vi.fn();
+      const { backend, audios, signStream } = setup({ onPlayed, transcoded: true });
+      await backend.command({ action: "play", tracks: [station], index: 0 });
+      const element = audios.find(audio => audio.src)!;
+      element.currentTime = 6; element.fire("timeupdate");
+      expect(onPlayed).toHaveBeenCalledTimes(1);
+      await backend.command({ action: "pause" });
+      expect(audios.every(audio => !audio.src && audio.paused)).toBe(true);
+      expect(backend.snapshot()).toMatchObject({ status: "paused", paused: true, currentIndex: 0 });
+      element.currentTime = 0;
+      await backend.command({ action: "resume" });
+      expect(audios.filter(audio => audio.src && !audio.paused)).toHaveLength(1);
+      expect(backend.snapshot()).toMatchObject({ status: "playing", paused: false });
+      element.currentTime = 6; element.fire("timeupdate");
+      expect(onPlayed).toHaveBeenCalledTimes(1);
+      expect(signStream).toHaveBeenCalledTimes(1);
+      backend.dispose();
+    });
+
+    it("paused while it is signed never connects until Play", async () => {
+      const { backend, audios, signStream } = setup();
+      let answer!: () => void;
+      signStream.mockImplementationOnce((id) => new Promise(resolve => { answer = () => resolve({ url: `/v1/stream/${id}`, downloadUrl: "", expiresInSeconds: 3600 }); }));
+      const playing = backend.command({ action: "play", tracks: [station], index: 0 });
+      await settle();
+      await backend.command({ action: "pause" });
+      answer();
+      await playing;
+      expect(audios.every(audio => !audio.src)).toBe(true);
+      expect(backend.snapshot()).toMatchObject({ status: "paused", paused: true });
+      await backend.command({ action: "resume" });
+      expect(audios.filter(audio => audio.src && !audio.paused)).toHaveLength(1);
+      backend.dispose();
+    });
+
+    it("next in the queue is not opened before its turn", async () => {
+      const { backend, audios } = setup();
+      await backend.command({ action: "play", tracks: [track("a"), station], index: 0 });
+      await settle();
+      expect(audios.filter(audio => audio.src)).toHaveLength(1);
+      await backend.command({ action: "next" });
+      expect(backend.snapshot()).toMatchObject({ trackId: "radio:rb:x", status: "playing" });
+      backend.dispose();
+    });
+
+    it("says so when too many guests listen to radio", async () => {
+      vi.useFakeTimers();
+      try {
+        const { backend, audios } = setup({ transcoded: true, getStatus: 503, getError: "STATIONS_BUSY" });
+        await backend.command({ action: "play", tracks: [station], index: 0 });
+        const current = audios.find(audio => audio.src)!;
+        current.play = async function (this: FakeAudio) { this.fire("error"); throw new DOMException("no", "NotSupportedError"); };
+        current.fire("error");
+        await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS * 10);
+        expect(backend.snapshot()).toMatchObject({ status: "failed", playerMessage: STATIONS_BUSY_TEXT });
+        expect(worthTryingAgain(STATIONS_BUSY_TEXT)).toBe(true);
+        backend.dispose();
+      } finally { vi.useRealTimers(); }
+    });
   });
 
   it("follows station songs without changing the queue and ignores late metadata after leaving", async () => {

@@ -164,6 +164,10 @@ pub struct MatchAssessment {
     pub proof_strength: ProofStrength,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<ComparedEvidence>,
+    /// Good enough to play now, but no evidence of the recording: never stored, and never used to
+    /// accept a download or to fill in metadata.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub playback_only: bool,
 }
 
 fn norm(s: &str) -> String {
@@ -5882,6 +5886,7 @@ fn assess_prepared_inner(
             dimensions: facts.dimensions.clone(),
             proof_strength: ProofStrength::MetadataOnly,
             evidence: Some(compare_prepared(input)),
+            playback_only: false,
         };
     }
     let MatchDimensions {
@@ -6790,6 +6795,7 @@ fn assess_prepared_inner(
         dimensions: evidence.dimensions.clone(),
         proof_strength: facts.proof_strength,
         evidence: Some(evidence),
+        playback_only: false,
     }
 }
 

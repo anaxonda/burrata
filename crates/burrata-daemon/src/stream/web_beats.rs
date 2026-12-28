@@ -956,7 +956,10 @@ fn analyze(
     {
         return best;
     }
-    let _ = store.write_analysis_cache_record(CACHE, &song.key, &json!(grid), None);
+    // A source that is not proven to be the song only shows its beat while it plays.
+    if !song.source.is_playback_only() {
+        let _ = store.write_analysis_cache_record(CACHE, &song.key, &json!(grid), None);
+    }
     Some(grid)
 }
 
@@ -1081,6 +1084,7 @@ mod tests {
                 provider: "youtube".into(),
                 source_identity_sha256: "a".repeat(64),
                 audio_variant_sha256: None,
+                playback_only: false,
             }),
             analysis_source_id: None,
             origin: Origin::File("fixture.flac".into()),
@@ -1408,6 +1412,31 @@ mod tests {
             .status()
             .ok()?;
         status.success().then_some(path)
+    }
+
+    #[test]
+    fn a_source_matched_by_names_only_shows_its_beat_but_stores_nothing() {
+        let (dir, store) = test_store();
+        let Some(path) = clicks(dir.path()) else {
+            return;
+        };
+        for only in [true, false] {
+            let mut plan = fixture();
+            if let Some(Source::Stream { playback_only, .. }) = &mut plan.beats {
+                *playback_only = only;
+            }
+            let song = Song::from_plan(&plan, Format::Auto).unwrap();
+            let grid = analyze(
+                &store,
+                &song,
+                Some(Input::File(&path)),
+                Mode::Light,
+                &|| true,
+            );
+            assert!(grid.is_some());
+            let stored = store.read_analysis_cache_record(CACHE, &song.key).unwrap();
+            assert_eq!(stored.is_none(), only);
+        }
     }
 
     #[tokio::test]

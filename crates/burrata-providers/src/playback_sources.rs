@@ -2501,6 +2501,36 @@ pub fn choose_play_anyway_source(
     Ok(offer)
 }
 
+/// Whether `candidate` is exactly the source the user chose for `track`.
+pub fn is_user_chosen_source(
+    track: &Track,
+    choice: &burrata_core::playback_selection::UserSourceChoice,
+    candidate: &Candidate,
+) -> bool {
+    let page = |url: &str| linked_candidate_from_url(track, url, false);
+    let Some(chosen) = page(&choice.url).filter(|chosen| chosen.provider == candidate.provider)
+    else {
+        return false;
+    };
+    if crate::radio_song::is_playback_only(candidate) {
+        return false;
+    }
+    match chosen.provider.as_str() {
+        "youtube" => {
+            chosen.id == candidate.id && choice.source_id.as_ref().is_none_or(|id| *id == chosen.id)
+        }
+        // The page names no id; the resolver read it from that page.
+        "soundcloud" => {
+            candidate
+                .id
+                .strip_prefix("soundcloud:")
+                .is_some_and(valid_soundcloud_provider_id)
+                && page(&candidate.url).is_some_and(|found| found.url == chosen.url)
+        }
+        _ => false,
+    }
+}
+
 /// The persisted user-chosen source for a request, as an explicit candidate.
 fn user_chosen_candidate(store: &Store, track: &Track) -> Option<Candidate> {
     let value = store
@@ -10841,6 +10871,7 @@ fn verify_exact_direct_bandcamp_identity(
     *candidate = checked;
     Some(VerifiedRecordingProof {
         kind: RecordingProofKind::VerifiedExtractor,
+        playback_only: false,
     })
 }
 fn plausible_artist_alias_block(track: &Track, candidate: &Candidate) -> bool {
@@ -11659,6 +11690,8 @@ impl RecordingProofKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VerifiedRecordingProof {
     kind: RecordingProofKind,
+    /// The names or a radio lead were enough to play this once; it is never saved.
+    playback_only: bool,
 }
 
 /// Fresh YouTube source facts. ExplicitSource authority is operation-local
@@ -11695,6 +11728,9 @@ impl VerifiedRecordingProof {
         candidate: &Candidate,
         audio: &acquisition::PreviewAudio,
     ) -> Option<serde_json::Value> {
+        if self.playback_only {
+            return None;
+        }
         let kind = match self.kind {
             RecordingProofKind::Recording => "recording",
             RecordingProofKind::VerifiedExtractor => "verified_extractor",
@@ -12667,6 +12703,7 @@ fn verify_resolved_identity(
     if !required {
         return Some(VerifiedRecordingProof {
             kind: RecordingProofKind::ExplicitSource,
+            playback_only: false,
         });
     }
     let verified_integer_duration = candidate.provider == "youtube"
@@ -12716,7 +12753,10 @@ fn verify_resolved_identity(
             metadata.insert("catalogArtist".into(), json!(track.artist));
         }
     }
-    Some(VerifiedRecordingProof { kind })
+    Some(VerifiedRecordingProof {
+        kind,
+        playback_only: false,
+    })
 }
 
 /// Reuse the exact retained matching scope for recognition input bindings.
@@ -17528,6 +17568,7 @@ mod tests {
         };
         let proof = Some(VerifiedRecordingProof {
             kind: RecordingProofKind::ExplicitSource,
+            playback_only: false,
         });
         let trace = SourceTrace::new(Some("native-playlist-link".into()), None, None);
         assert!(trace.try_spend_extraction_for("youtube"));
@@ -17655,6 +17696,7 @@ mod tests {
         };
         let proof = Some(VerifiedRecordingProof {
             kind: RecordingProofKind::ExplicitSource,
+            playback_only: false,
         });
         let trace = SourceTrace::new(Some("native-original-playlist-link".into()), None, None);
         assert!(trace.try_spend_extraction_for("youtube"));
@@ -22212,6 +22254,7 @@ mod tests {
                 isrc: Comparison::Unknown,
                 work: Comparison::Unknown,
             },
+            playback_only: false,
         };
         let mut settings = Settings::default();
         settings.matching_level = crate::recording_match::MatchLevel::Flexible;
@@ -25099,6 +25142,234 @@ mod tests {
         ));
     }
 
+    /// Songs that play because an upload's names fit, and one that plays through a radio lead.
+    #[test]
+    fn a_song_played_by_its_names_only_leaves_nothing_behind() {
+        let song = |artist: &str, title: &str, album: &str, seconds: f64| Track {
+            id: "spotify:5WQ0WJJihKicN8eax9mtkX".into(),
+            provider: "spotify".into(),
+            provider_id: "5WQ0WJJihKicN8eax9mtkX".into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: Some(album.into()),
+            duration_seconds: Some(seconds),
+            ..Track::default()
+        };
+        let mozart = "Mozart: Piano Concerto No. 23 K. 488; Piano Sonata K. 333";
+        let scala = |city: &str| {
+            [
+                "Wolfgang Amadeus Mozart".to_owned(),
+                "Vladimir Horowitz".into(),
+                format!("Orchestra del Teatro alla Scala{city}"),
+                "Carlo Maria Giulini".into(),
+            ]
+        };
+        let requested = scala(", Milano");
+        let mut concerto = song(
+            &requested.join(", "),
+            "Piano Concerto No. 23 in A Major, K. 488: II. Adagio",
+            mozart,
+            333.493,
+        );
+        concerto.provenance = json!({"artistCredits":requested
+            .iter()
+            .map(|name| json!({"name":name}))
+            .collect::<Vec<_>>()});
+        let mut radio = song("Mogwai", "Underground (feat. Iggy Pop)", "", 305.552);
+        radio.id = "radio_song:x".into();
+        radio.provider = "radio_song".into();
+        radio.provider_id = "x".into();
+        radio.album = None;
+        radio.provenance = json!({"playbackRadioLead":{"provider":"musicbrainz","id":"a"}});
+        let one = |name: &str| vec![name.to_owned()];
+        let essay = "An Essay with a Guitar";
+        let daffodil = "양현경 - 수선화";
+        for (track, native, artists, title, album, seconds) in [
+            (
+                song("Cho Yong Pil", "Red Dragonfly", "Greatest Hits", 327.026),
+                None,
+                one("조용필 (CHO YONG PIL)"),
+                "고추잠자리 (Red Dragonfly)",
+                "Greatest Hits",
+                328.0,
+            ),
+            (
+                song("Yang Hyun Kyung", "불 좀 켜주세요", daffodil, 251.115),
+                Some((vec![], vec!["양현경"])),
+                one("양현경"),
+                "불 좀 켜주세요",
+                daffodil,
+                252.0,
+            ),
+            (
+                song("Kim Chang-Wan", "Let's Walk On", essay, 228.893),
+                Some((vec!["그래 걷자"], vec!["김창완"])),
+                one("김창완"),
+                "그래 걷자",
+                "기타가 있는 수필",
+                229.0,
+            ),
+            (
+                song("Plena Libre", "Bembé dè plena", "Plena Libre", 296.8),
+                None,
+                one("Plena Libre"),
+                "Bembe De Plena",
+                "Plena Libre",
+                299.0,
+            ),
+            (
+                concerto,
+                None,
+                scala(" di Milano").to_vec(),
+                "Mozart: Piano Concerto No. 23 in A Major, K. 488: II. Adagio",
+                mozart,
+                334.0,
+            ),
+            (
+                radio,
+                None,
+                vec!["Mogwai".into(), "Iggy Pop".into()],
+                "Underground",
+                "Underground",
+                306.0,
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("names.sqlite");
+            let store = crate::test_support::open_store(&path).unwrap();
+            store.save_track(&track).unwrap();
+            if let Some((titles, artists)) = native {
+                crate::native_names::remember_for_test(&store, &track, &titles, &artists);
+            }
+            let id = "vemFmTyo-tE";
+            let audio = acquisition::PreviewAudio {
+                url: "https://r1---fixture.googlevideo.com/videoplayback?sig=fixture".into(),
+                mime_type: "audio/mp4".into(),
+                codec: Some("mp4a.40.2".into()),
+                bitrate_kbps: None,
+                duration_seconds: Some(seconds),
+                source_metadata: Some(json!({
+                    "provider":"youtube", "resolvedProviderId":id,
+                    "sourceMetadataOrigin":"ytDlpFullInfo",
+                    "channel":format!("{} - Topic", artists[0]),
+                    "channelId":"UC-cnCe5zradDZlcI8YZboBg", "channelIsVerified":true,
+                    "artist":artists.join(", "), "artists":artists,
+                    "track":title, "album":album, "duration":seconds
+                })),
+                resolved_title: Some(title.into()),
+                resolved_provider_id: Some(id.into()),
+                chapters: Some(vec![]),
+                selected_format_id: Some("140".into()),
+                selected_format_has_video: false,
+                expected_content_length: None,
+                provider_session: None,
+                headers: vec![],
+            };
+            let mut candidate = Candidate {
+                id: format!("youtube:{id}"),
+                provider: "youtube".into(),
+                url: format!("https://www.youtube.com/watch?v={id}"),
+                title: title.into(),
+                duration_seconds: Some(seconds),
+                ..Candidate::default()
+            };
+            let settings = Settings {
+                matching_level: crate::recording_match::MatchLevel::Balanced,
+                ..Settings::default()
+            };
+            let level = settings.matching_level;
+            let proof = policy_matching::verify_with_discogs_credit_variant_and_options(
+                &track,
+                &[],
+                &[],
+                None,
+                &mut candidate,
+                &audio,
+                true,
+                level,
+                &store,
+                None,
+                settings.flexible_matching,
+            );
+            let proof = proof.unwrap_or_else(|| panic!("{} plays", track.title));
+            assert!(proof.playback_only, "{}", track.title);
+            assert_eq!(proof.persisted(&candidate, &audio), None);
+            let metadata = candidate.source_metadata.as_ref().unwrap();
+            assert_eq!(metadata["playbackOnly"], true);
+            assert_eq!(metadata["matching"]["assessment"]["playbackOnly"], true);
+            assert_eq!(
+                metadata["matching"]["assessment"]["relationship"],
+                "probable"
+            );
+            let fingerprint = policy_matching::request_fingerprint_with_options(
+                &track,
+                level,
+                settings.flexible_matching,
+            )
+            .unwrap();
+            for settings in [Some(&settings), None] {
+                remember_verified_source(
+                    &store,
+                    &track,
+                    &candidate,
+                    &audio,
+                    Some(&proof),
+                    Some(&fingerprint),
+                    settings,
+                );
+            }
+            // No direct reuse of the source either, even with its own metadata.
+            assert!(!policy_matching::cached_direct_allowed(
+                &store,
+                &track,
+                &candidate,
+                level,
+                settings.flexible_matching,
+            ));
+            // A download asks the ordinary policy, which still refuses the names.
+            if !crate::radio_song::is_playback_lead(&track) {
+                let download = crate::download_verification::assess_with_saved_matching_settings(
+                    &store, &track, &candidate,
+                )
+                .unwrap();
+                assert_ne!(
+                    download.action,
+                    crate::recording_match::MatchAction::Accept,
+                    "{}: {download:#?}",
+                    track.title
+                );
+            }
+            drop(store);
+            let reopened = crate::test_support::open_store(&path).unwrap();
+            assert!(reopened
+                .verified_playback_source(&track.id, &fingerprint, "youtube")
+                .unwrap()
+                .is_none());
+            assert!(policy_matching::locator_with_options(
+                &reopened,
+                &track,
+                &fingerprint,
+                "youtube",
+                level,
+                settings.flexible_matching,
+            )
+            .is_none());
+            let identity = recording_identity_fingerprint(&track).unwrap();
+            assert!(reopened
+                .get_matching_evidence(
+                    &track.id,
+                    &identity,
+                    "youtube",
+                    id,
+                    crate::recording_match::EVALUATOR_VERSION,
+                    level,
+                )
+                .unwrap()
+                .is_none());
+            assert!(crate::verified_source::replay_candidate(&reopened, &track).is_none());
+        }
+    }
+
     #[test]
     fn v2_youtube_recording_anchors_fail_closed_and_v1_catalog_remains_a_locator() {
         let valid = json!({"version":2,"kind":"youtube_music_catalog",
@@ -25137,6 +25408,7 @@ mod tests {
         let (_, candidate, audio) = matthew_catalog_verification_fixture();
         let catalog_proof = VerifiedRecordingProof {
             kind: RecordingProofKind::YoutubeMusicCatalog,
+            playback_only: false,
         };
         assert!(catalog_proof.persisted(&candidate, &audio).is_some());
         for changed in [
@@ -25191,7 +25463,10 @@ mod tests {
             RecordingProofKind::VerifiedExtractor,
             RecordingProofKind::TopicCreditSuperset,
         ] {
-            let proof = VerifiedRecordingProof { kind };
+            let proof = VerifiedRecordingProof {
+                kind,
+                playback_only: false,
+            };
             let persisted = proof.persisted(&candidate, &audio).unwrap();
             assert_eq!(persisted["version"], 2);
             assert_eq!(
@@ -25224,9 +25499,12 @@ mod tests {
             RecordingProofKind::VerifiedExtractor,
         ] {
             assert_eq!(
-                VerifiedRecordingProof { kind }
-                    .persisted(&candidate, &audio_without_badge)
-                    .unwrap()["version"],
+                VerifiedRecordingProof {
+                    kind,
+                    playback_only: false
+                }
+                .persisted(&candidate, &audio_without_badge)
+                .unwrap()["version"],
                 2
             );
         }
@@ -25241,6 +25519,7 @@ mod tests {
             };
             let persisted = VerifiedRecordingProof {
                 kind: RecordingProofKind::Recording,
+                playback_only: false,
             }
             .persisted(&candidate, &changed)
             .unwrap();
@@ -25249,6 +25528,7 @@ mod tests {
         }
         assert!(VerifiedRecordingProof {
             kind: RecordingProofKind::ExplicitSource,
+            playback_only: false,
         }
         .persisted(&candidate, &audio)
         .is_none());
@@ -27737,6 +28017,7 @@ mod play_anyway_tests {
             dimensions,
             proof_strength: ProofStrength::MetadataOnly,
             evidence: None,
+            playback_only: false,
         }
     }
 

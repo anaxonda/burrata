@@ -85,6 +85,7 @@ fn explicit_preview_anchors(
         audio,
         Some(VerifiedRecordingProof {
             kind: RecordingProofKind::ExplicitSource,
+            playback_only: false,
         }),
         true,
         true,
@@ -106,7 +107,7 @@ fn explicit_preview_fresh_authority_preserves_assets_edits_and_is_not_persistabl
     assert_eq!(anchors.kind, RecordingProofKind::ExplicitSource);
     assert_eq!(serde_json::to_value(&track).unwrap(), before);
     assert_eq!(serde_json::to_value(&candidate).unwrap(), source);
-    assert!(VerifiedRecordingProof { kind: anchors.kind }
+    assert!(VerifiedRecordingProof { kind: anchors.kind, playback_only: false }
         .persisted(&candidate, &audio)
         .is_none());
     assert!(direct_youtube_explicit_id(&track, &candidate, 2).is_none());
@@ -117,6 +118,7 @@ fn explicit_preview_authority_rejects_nonselected_wrong_proof_and_constraints() 
     let (_dir, _store, _acquisition, track, candidate, audio, trace) = explicit_preview_fixture();
     let proof = Some(VerifiedRecordingProof {
         kind: RecordingProofKind::ExplicitSource,
+        playback_only: false,
     });
     for (selected, pinned, limit) in [(false, true, 2), (true, false, 2), (true, true, 1)] {
         assert!(fresh_explicit_youtube_transport_anchors(
@@ -139,7 +141,8 @@ fn explicit_preview_authority_rejects_nonselected_wrong_proof_and_constraints() 
         &candidate,
         &audio,
         Some(VerifiedRecordingProof {
-            kind: RecordingProofKind::Recording
+            kind: RecordingProofKind::Recording,
+                playback_only: false,
         }),
         true,
         true,
@@ -216,6 +219,7 @@ fn explicit_preview_requires_live_primary_session_remaining_deadline_and_second_
     let (_dir, _store, acquisition, track, candidate, audio, trace) = explicit_preview_fixture();
     let proof = Some(VerifiedRecordingProof {
         kind: RecordingProofKind::ExplicitSource,
+        playback_only: false,
     });
     assert!(fresh_explicit_youtube_transport_anchors(
         &track,
@@ -476,7 +480,8 @@ fn explicit_preview_disabled_production_policy_rejects_without_global_env_mutati
         &candidate,
         &audio,
         Some(VerifiedRecordingProof {
-            kind: RecordingProofKind::ExplicitSource
+            kind: RecordingProofKind::ExplicitSource,
+                playback_only: false,
         }),
         true,
         true,

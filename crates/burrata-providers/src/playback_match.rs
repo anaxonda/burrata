@@ -132,15 +132,16 @@ fn assessment(
     level: MatchLevel,
     stage: MatchStage,
 ) -> MatchAssessment {
-    crate::recording_match_context::assess_with_aliases(
+    assessment_with_options(
         store,
         track,
-        candidate,
-        level,
-        stage,
         aliases,
         isrc_aliases,
         known_isrc,
+        candidate,
+        level,
+        stage,
+        Default::default(),
     )
 }
 pub fn evaluate(
@@ -238,7 +239,8 @@ fn assess_scoped_comparison(
     options: crate::recording_match::FlexibleMatchingOptions,
 ) -> MatchAssessment {
     let mut context =
-        crate::recording_match_context::AssessmentContext::with_flexible_options(options);
+        crate::recording_match_context::AssessmentContext::with_flexible_options(options)
+            .for_playback();
     if let Some(performers) = comparison.primary_credit_override {
         context = context.with_primary_credit_override(performers);
     }
@@ -1491,6 +1493,7 @@ pub fn verify_with_discogs_credit_variant(
         *candidate = resolved;
         return Some(VerifiedRecordingProof {
             kind: RecordingProofKind::ExplicitSource,
+            playback_only: false,
         });
     }
     if !crate::youtube_recording_metadata::catalog_context_matches_request(
@@ -1526,52 +1529,16 @@ pub fn verify_with_discogs_credit_variant(
     if a.action != MatchAction::Accept {
         return None;
     }
-    let metadata = resolved.source_metadata.get_or_insert_with(|| json!({}));
-    if !metadata.is_object() {
-        *metadata = json!({});
-    }
-    let artist = metadata["artist"].as_str().map(str::to_owned).or_else(|| {
-        metadata["artistNames"]
-            .as_array()
-            .or_else(|| metadata["artists"].as_array())
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-    });
-    metadata["matching"] = json!({"evaluatorVersion":VERSION,"level":level,"assessment":a,"resolvedRecording":{"title":resolved.title,"artist":artist,"version":crate::recording_identity::parse_title(&resolved.title).version,"sourceId":resolved.id}});
-    // Persist observations without stream URLs, credentials or raw provider responses.
-    if let Some(identity) = recording_identity_fingerprint(track) {
-        let record = crate::storage::MatchingEvidenceRecord {
-            schema_version: 1,
-            evaluator_version: VERSION.into(),
-            requested_track_id: track.id.clone(),
-            requested_fingerprint: identity,
-            source_provider: resolved.provider.clone(),
-            source_id: expected_id.into(),
-            policy: level,
-            relationship: a.relationship,
-            evidence: json!({"matching":metadata["matching"],"title":resolved.title,"artist":metadata["artist"],"artists":metadata["artists"],"artistNames":metadata["artistNames"],"artistCount":metadata["artistCount"],"version":metadata["version"],"track":metadata["track"],"duration":resolved.duration_seconds,"isrc":metadata["isrc"],"identityMetadata":bounded_identity_metadata(metadata)}),
-        };
-        let _ = store.save_matching_evidence(&record);
-    }
-    *candidate = resolved;
-    Some(VerifiedRecordingProof {
-        kind: if a
-            .evidence
-            .as_ref()
-            .is_some_and(|evidence| evidence.topic_credit_superset)
-        {
-            RecordingProofKind::TopicCreditSuperset
-        } else if extractor {
-            RecordingProofKind::VerifiedExtractor
-        } else {
-            RecordingProofKind::Recording
-        },
-    })
+    Some(finish_accepted_verification(
+        track,
+        candidate,
+        resolved,
+        &a,
+        level,
+        Some(store),
+        extractor,
+        &expected_id,
+    ))
 }
 
 pub fn verify_with_discogs_credit_variant_and_options(
@@ -1691,6 +1658,7 @@ pub fn verify_with_discogs_credit_variant_and_options_traced(
         *candidate = resolved;
         return Some(VerifiedRecordingProof {
             kind: RecordingProofKind::ExplicitSource,
+            playback_only: false,
         });
     }
     // A truncated flat title is only a lead: the fresh full info must carry the
@@ -1884,6 +1852,7 @@ pub fn accept_with_audio_fingerprint(
 pub fn official_release_proof(track: &Track, rejection: &super::ResolvedRejection) -> bool {
     if !crate::acoustid_verification::metadata_only_blockers(&rejection.assessment)
         || track.playback_range.is_some()
+        || rejection.assessment.playback_only
         || crate::radio_song::is_playback_lead(track)
     {
         return false;
@@ -1990,13 +1959,13 @@ fn finish_accepted_verification(
     extractor: bool,
     expected_id: &str,
 ) -> VerifiedRecordingProof {
+    let playback_only = a.playback_only || crate::radio_song::is_playback_lead(track);
+    if playback_only {
+        crate::radio_song::mark_unverified(&mut resolved);
+    }
     let metadata = resolved.source_metadata.get_or_insert_with(|| json!({}));
     if !metadata.is_object() {
         *metadata = json!({});
-    }
-    let radio_lead = crate::radio_song::is_playback_lead(track);
-    if radio_lead {
-        metadata[crate::radio_song::LEAD_KEY] = json!(true);
     }
     let artist = metadata["artist"].as_str().map(str::to_owned).or_else(|| {
         metadata["artistNames"]
@@ -2013,7 +1982,7 @@ fn finish_accepted_verification(
     metadata["matching"] = json!({"evaluatorVersion":VERSION,"level":level,"assessment":a,"resolvedRecording":{"title":resolved.title,"artist":artist,"version":crate::recording_identity::parse_title(&resolved.title).version,"sourceId":resolved.id}});
     // Persist observations without stream URLs, credentials or raw provider responses.
     if let Some((store, identity)) = evidence_store
-        .filter(|_| !radio_lead)
+        .filter(|_| !playback_only)
         .zip(recording_identity_fingerprint(track))
     {
         let record = crate::storage::MatchingEvidenceRecord {
@@ -2042,6 +2011,7 @@ fn finish_accepted_verification(
         } else {
             RecordingProofKind::Recording
         },
+        playback_only,
     }
 }
 
@@ -2363,7 +2333,10 @@ pub fn cached_direct_allowed(
         MatchStage::Resolved,
         options,
     );
-    (a.action == MatchAction::Accept && a.relationship != MatchRelationship::Alternative)
+    // A source found by name only is never remembered, so no saved mapping may rest on it.
+    (a.action == MatchAction::Accept
+        && a.relationship != MatchRelationship::Alternative
+        && !a.playback_only)
         || (m["assessment"]["proofStrength"] == "audioFingerprint"
             && cached_exact_fingerprint_allows_direct(store, track, candidate, &a))
 }
@@ -2433,6 +2406,7 @@ mod tests {
             },
             proof_strength: ProofStrength::MetadataOnly,
             evidence: None,
+            playback_only: false,
         };
         let save = |observed_id| {
             store.set_retained_acoustid_verification(
@@ -3139,6 +3113,7 @@ mod tests {
             dimensions,
             proof_strength: ProofStrength::MetadataOnly,
             evidence: None,
+            playback_only: false,
         };
         let dimensions = || MatchDimensions {
             title: Comparison::Agree,
@@ -3181,6 +3156,7 @@ mod tests {
             dimensions: fallback_dimensions,
             proof_strength: ProofStrength::MetadataOnly,
             evidence: Some(compared_evidence(evidence_dimensions)),
+            playback_only: false,
         };
         let positive = assessment(
             dimensions(),
@@ -5574,6 +5550,7 @@ mod retained_locator_tests {
             },
             proof_strength: ProofStrength::MetadataOnly,
             evidence: None,
+            playback_only: false,
         }
     }
 
@@ -6133,6 +6110,7 @@ mod retained_locator_tests {
             },
             proof_strength: ProofStrength::MetadataOnly,
             evidence: None,
+            playback_only: false,
         };
         (
             request,

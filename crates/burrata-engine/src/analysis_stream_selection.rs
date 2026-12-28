@@ -52,6 +52,9 @@ pub struct SelectedStreamAnalysisResult {
     canonical_identity: Option<String>,
     #[serde(skip)]
     verified_mapping_fingerprint: Option<Option<String>>,
+    /// The user's own choice of this source, when no mapping proves it.
+    #[serde(skip)]
+    user_choice_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -430,6 +433,7 @@ impl SelectedStreamAnalysisJobs {
                     elapsed_ms: None,
                     canonical_identity: None,
                     verified_mapping_fingerprint: None,
+                    user_choice_fingerprint: None,
                 })
                 .collect(),
         };
@@ -592,6 +596,9 @@ impl SelectedStreamAnalysisJobs {
         ) {
             return Err("Analysis no longer matches a verified stream recording".into());
         }
+        if analysis.resource.is_playback_only() {
+            return Err(UNPROVEN_SOURCE.into());
+        }
         let current = store
             .get_library_track(track_id)
             .map_err(|_| "Could not verify the saved recording")?
@@ -632,6 +639,7 @@ impl SelectedStreamAnalysisJobs {
                 expected_identity,
                 provider,
                 expected_mapping_fingerprint.as_deref(),
+                row.user_choice_fingerprint.as_deref(),
                 analysis,
                 selection,
             )
@@ -696,6 +704,7 @@ async fn analyze_one(
         elapsed_ms: None,
         canonical_identity: None,
         verified_mapping_fingerprint: None,
+        user_choice_fingerprint: None,
     };
     let track = match media_track {
         Some(track) if include_waveform && track.id == track_id => track.clone(),
@@ -782,14 +791,19 @@ async fn analyze_one(
         result.error = Some("Resolved audio format changed; no analysis was cached".into());
         return result;
     }
-    let Some(resource) = crate::observed_analysis::resource_for_variant(
+    let Some(resource) = analysis_resource(
         &track,
-        Some(candidate),
+        candidate,
+        selected_candidate,
         resolved_variant.as_ref(),
     ) else {
         result.error = Some("Resolved provider does not support stable stream analysis".into());
         return result;
     };
+    if resource.is_playback_only() && !include_waveform {
+        result.error = Some(UNPROVEN_SOURCE.into());
+        return result;
+    }
     result.provider = Some(candidate.provider.clone());
     result.source_id = Some(candidate.id.clone());
     result.canonical_identity = match canonical_analysis_identity(&track, &resource) {
@@ -819,6 +833,16 @@ async fn analyze_one(
                 return result;
             }
         };
+        if result.verified_mapping_fingerprint == Some(None)
+            && resource.needs_verified_mapping(&track)
+        {
+            result.user_choice_fingerprint =
+                user_choice_fingerprint(store, &track, candidate, &resource);
+            if result.user_choice_fingerprint.is_none() {
+                result.error = Some(UNPROVEN_SOURCE.into());
+                return result;
+            }
+        }
     }
     if resolved.station.is_some() || resolved.source.cenc.is_some() {
         result.error =
@@ -914,6 +938,37 @@ async fn analyze_one(
         Err(StreamDecodeError::Failed(message)) => result.error = Some(message),
     }
     result
+}
+
+const UNPROVEN_SOURCE: &str =
+    "This song is played from a source that is not proven to be the saved recording";
+
+/// The user's saved choice when it is exactly the source that was resolved.
+fn user_choice_fingerprint(
+    store: &Store,
+    track: &Track,
+    candidate: &Candidate,
+    resource: &AnalysisResource,
+) -> Option<String> {
+    let choice = store.user_source_choice(track).ok()??;
+    playback_sources::is_user_chosen_source(track, &choice, candidate)
+        .then(|| choice.fingerprint(resource))?
+}
+
+/// The resource to measure. An active source is resolved again by its own id, which says nothing
+/// about how it was matched, so `selected` keeps its restriction.
+fn analysis_resource(
+    track: &Track,
+    resolved: &Candidate,
+    selected: Option<&Candidate>,
+    variant: Option<&crate::stream_analysis::StreamAudioVariant>,
+) -> Option<AnalysisResource> {
+    let mut resource =
+        crate::observed_analysis::resource_for_variant(track, Some(resolved), variant)?;
+    if let AnalysisResource::Stream { playback_only, .. } = &mut resource {
+        *playback_only |= selected.is_some_and(burrata_providers::radio_song::is_playback_only);
+    }
+    Some(resource)
 }
 
 fn active_youtube_resolver_track(track: &Track, candidate: &Candidate) -> Option<Track> {
@@ -1311,6 +1366,7 @@ mod tests {
                 provider: "youtube".into(),
                 source_identity_sha256: "a".repeat(64),
                 audio_variant_sha256: None,
+                playback_only: false,
             },
             duration_seconds: 180.0,
             scope: "wholeTrack".into(),
@@ -1355,6 +1411,7 @@ mod tests {
             provider: "youtube".into(),
             source_identity_sha256: "b".repeat(64),
             audio_variant_sha256: None,
+            playback_only: false,
         };
         assert_ne!(
             canonical_analysis_identity(&original, &other_performance).unwrap(),
@@ -1646,6 +1703,7 @@ mod tests {
                 provider: "youtube".into(),
                 source_identity_sha256: "c".repeat(64),
                 audio_variant_sha256: None,
+                playback_only: false,
             };
             let capture = match duration_precision {
                 StreamDurationPrecision::Exact => {
@@ -1986,11 +2044,286 @@ mod tests {
             elapsed_ms: None,
             canonical_identity: Some("private-hash".into()),
             verified_mapping_fingerprint: Some(None),
+            user_choice_fingerprint: None,
         };
         let encoded = serde_json::to_string(&row).unwrap();
         assert!(!encoded.contains("https://"));
         assert!(!encoded.contains("Authorization"));
         assert!(!encoded.contains("private-hash"));
+    }
+
+    fn saved_mapping(store: &Store, track: &Track) -> String {
+        let fingerprint = playback_sources::recording_identity_fingerprint(track).unwrap();
+        let url = "https://www.youtube.com/watch?v=abcdefghijk";
+        store
+            .save_verified_playback_source(&track.id, &fingerprint, "youtube", "abcdefghijk", url)
+            .unwrap();
+        store
+            .verified_playback_source_mapping_fingerprint(&track.id, &fingerprint, "youtube")
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_song_played_by_its_names_only_never_gets_a_saved_bpm_or_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.sqlite");
+        let store = Arc::new(crate::open_test_store(&path).unwrap());
+        let song = Track {
+            id: "spotify:0123456789012345678901".into(),
+            provider: "spotify".into(),
+            provider_id: "0123456789012345678901".into(),
+            title: "Red Dragonfly".into(),
+            artist: "Cho Yong Pil".into(),
+            duration_seconds: Some(180.0),
+            ..Track::default()
+        };
+        store.save_track(&song).unwrap();
+        let before = store.get_library_track(&song.id).unwrap().unwrap();
+        let saved = serde_json::to_value(&before).unwrap();
+        let proven = Candidate {
+            id: "youtube:abcdefghijk".into(),
+            provider: "youtube".into(),
+            ..Candidate::default()
+        };
+        let mut by_name = proven.clone();
+        burrata_providers::radio_song::mark_unverified(&mut by_name);
+        let resource = |resolved: &Candidate, selected: Option<&Candidate>| {
+            analysis_resource(&song, resolved, selected, None).unwrap()
+        };
+        // The restriction survives a handoff that resolves the active source by its id.
+        let marked = resource(&by_name, None);
+        assert!(marked.is_playback_only());
+        assert_eq!(resource(&proven, Some(&by_name)), marked);
+        let plain = resource(&proven, None);
+        assert!(!plain.is_playback_only());
+        assert_ne!(
+            marked.cache_identity().unwrap(),
+            plain.cache_identity().unwrap()
+        );
+
+        let selection = ApplyAnalysisSelection {
+            fields: [AnalysisMetric::Bpm, AnalysisMetric::Key]
+                .into_iter()
+                .collect(),
+            policies: Default::default(),
+        };
+        // `plain` is what a lost restriction would look like: no mapping before, none now.
+        for resource in [marked.clone(), plain.clone()] {
+            let mut record = analysis();
+            record.resource = resource.clone();
+            let identity = canonical_analysis_identity(&before, &resource).unwrap();
+            let refused = store.apply_stream_analyzed_track(
+                &song.id, &identity, "youtube", None, None, &record, &selection,
+            );
+            assert!(refused.unwrap_err().to_string().contains("not proven"));
+            let jobs = SelectedStreamAnalysisJobs::new();
+            let row = SelectedStreamAnalysisResult {
+                track_id: song.id.clone(),
+                recording_id: song.id.clone(),
+                status: "completed".into(),
+                provider: Some("youtube".into()),
+                source_id: Some(proven.id.clone()),
+                analysis: Some(record),
+                error: None,
+                cache_hit: false,
+                elapsed_ms: None,
+                canonical_identity: Some(identity),
+                verified_mapping_fingerprint: Some(None),
+                user_choice_fingerprint: None,
+            };
+            jobs.jobs.lock().unwrap().insert(
+                "job".into(),
+                JobEntry {
+                    snapshot: SelectedStreamAnalysisJob {
+                        job_id: "job".into(),
+                        state: "completed".into(),
+                        total: 1,
+                        completed: 1,
+                        results: vec![row],
+                    },
+                    cancel: watch::channel(false).0,
+                    fields: selection.fields.clone(),
+                    allow_metadata_apply: true,
+                },
+            );
+            let refused = jobs.apply(&store, "job", &song.id, &selection).await;
+            assert!(refused.unwrap_err().contains("not proven"));
+        }
+
+        // The measurement serves this session, and nothing of it is stored.
+        let observed = ObservedAnalysis::new(store.clone());
+        let mut record = analysis();
+        record.resource = marked.clone();
+        observed.cache_record(record.clone()).unwrap();
+        assert_eq!(observed.cached(&song, Some(&by_name)), Some(record.clone()));
+        assert_eq!(observed.cached(&song, Some(&proven)), None);
+        drop((observed, store));
+        let store = Arc::new(crate::open_test_store(&path).unwrap());
+        let reopened = store.get_library_track(&song.id).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&reopened).unwrap(), saved);
+        let restarted = ObservedAnalysis::new(store.clone());
+        assert_eq!(restarted.cached(&song, Some(&by_name)), None);
+
+        // The recording's own upload needs no mapping, and a mapped source still applies.
+        let own = Track {
+            provider: "youtube".into(),
+            provider_id: "abcdefghijk".into(),
+            ..song.clone()
+        };
+        assert!(!plain.needs_verified_mapping(&own));
+        assert!(plain.needs_verified_mapping(&song));
+        record.resource = plain.clone();
+        let identity = canonical_analysis_identity(&before, &plain).unwrap();
+        let mapping = saved_mapping(&store, &before);
+        let applied = store
+            .apply_stream_analyzed_track(
+                &song.id,
+                &identity,
+                "youtube",
+                Some(&mapping),
+                None,
+                &record,
+                &selection,
+            )
+            .unwrap();
+        assert_eq!(applied.bpm, Some(124.0));
+    }
+
+    #[test]
+    fn a_source_the_user_chose_may_fill_in_bpm_and_key_until_the_choice_changes() {
+        use serde_json::json;
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("library.sqlite")).unwrap();
+        let selection = ApplyAnalysisSelection {
+            fields: [AnalysisMetric::Bpm, AnalysisMetric::Key]
+                .into_iter()
+                .collect(),
+            policies: Default::default(),
+        };
+        let saved = |id: &str, page: &str, provenance: serde_json::Value| {
+            let track = Track {
+                id: format!("spotify:{id}"),
+                provider: "spotify".into(),
+                provider_id: id.into(),
+                title: format!("Song {id}"),
+                artist: "Fixture Artist".into(),
+                source_url: page.into(),
+                provenance,
+                ..Track::default()
+            };
+            store.save_track(&track).unwrap();
+            store.get_library_track(&track.id).unwrap().unwrap()
+        };
+        let source = |provider: &str, id: &str, url: &str| Candidate {
+            id: format!("{provider}:{id}"),
+            provider: provider.into(),
+            url: url.into(),
+            ..Candidate::default()
+        };
+        let choose = |track: &Track, id: &str| {
+            let choice = json!({"schemaVersion":1,"userChosen":true,"verified":false,
+                "provider":"youtube","candidateId":format!("youtube:{id}"),
+                "url":format!("https://www.youtube.com/watch?v={id}")});
+            store
+                .set_user_chosen_playback_source(&track.id, &choice)
+                .unwrap();
+        };
+        let chosen = |track: &Track, candidate: &Candidate| {
+            let resource = analysis_resource(track, candidate, None, None).unwrap();
+            user_choice_fingerprint(&store, track, candidate, &resource)
+        };
+        let apply = |track: &Track, candidate: &Candidate, choice: Option<&str>| {
+            let mut record = analysis();
+            record.resource = analysis_resource(track, candidate, None, None).unwrap();
+            let current = store.get_library_track(&track.id).unwrap().unwrap();
+            let identity = canonical_analysis_identity(&current, &record.resource).unwrap();
+            store
+                .apply_stream_analyzed_track(
+                    &track.id,
+                    &identity,
+                    &candidate.provider,
+                    None,
+                    choice,
+                    &record,
+                    &selection,
+                )
+                .map(|track| track.bpm)
+                .map_err(|error| error.to_string())
+        };
+        let refused = |result: Result<Option<f64>, String>| {
+            assert!(result.unwrap_err().contains("not proven"));
+        };
+        let watch = |id: &str| format!("https://www.youtube.com/watch?v={id}");
+
+        // YouTube "Play anyway".
+        let song = saved("one", "", json!({}));
+        let video = source("youtube", "abcdefghijk", &watch("abcdefghijk"));
+        let other = source("youtube", "lmnopqrstuv", &watch("lmnopqrstuv"));
+        assert_eq!(chosen(&song, &video), None, "an automatic match");
+        refused(apply(&song, &video, None));
+        choose(&song, "abcdefghijk");
+        let choice = chosen(&song, &video).unwrap();
+        assert_eq!(chosen(&song, &other), None, "another upload was played");
+        refused(apply(&song, &other, Some(&choice)));
+        refused(apply(&song, &video, None));
+        let mut by_name = video.clone();
+        burrata_providers::radio_song::mark_unverified(&mut by_name);
+        assert_eq!(chosen(&song, &by_name), None);
+        refused(apply(&song, &by_name, Some(&choice)));
+        choose(&song, "lmnopqrstuv");
+        refused(apply(&song, &video, Some(&choice)));
+        store.clear_user_chosen_playback_source(&song.id).unwrap();
+        refused(apply(&song, &video, Some(&choice)));
+        assert_eq!(chosen(&song, &video), None);
+        let unchanged = store.get_library_track(&song.id).unwrap().unwrap();
+        assert_eq!((unchanged.bpm, unchanged.key), (None, None));
+        choose(&song, "abcdefghijk");
+        assert_eq!(apply(&song, &video, Some(&choice)), Ok(Some(124.0)));
+
+        // A pinned SoundCloud page. Its id is only known from the resolved page.
+        let page = "https://soundcloud.com/fixture-artist/fixture-song";
+        let linked = saved("two", page, json!({}));
+        let upload = source("soundcloud", "123456", page);
+        assert_eq!(chosen(&linked, &upload), None, "a link is not a choice");
+        refused(apply(&linked, &upload, None));
+        for (id, pin) in [
+            ("three", json!({"explicitSourceLock":true})),
+            ("four", json!({"userSelectedSource":true})),
+            (
+                "five",
+                json!({"playbackMode":"source","manualFields":{"playbackMode":true}}),
+            ),
+        ] {
+            let song = saved(id, page, pin);
+            let choice = chosen(&song, &upload).unwrap();
+            let elsewhere = source("soundcloud", "654321", &format!("{page}-live"));
+            assert_eq!(chosen(&song, &elsewhere), None);
+            refused(apply(&song, &elsewhere, Some(&choice)));
+            assert_eq!(chosen(&song, &video), None, "another provider");
+            let mut by_name = upload.clone();
+            burrata_providers::radio_song::mark_unverified(&mut by_name);
+            assert_eq!(chosen(&song, &by_name), None);
+            refused(apply(&song, &by_name, Some(&choice)));
+            // Pinned to another page, and not pinned any more.
+            let mut edited = song.clone();
+            edited.source_url = format!("{page}-live");
+            store.save_track(&edited).unwrap();
+            refused(apply(&song, &upload, Some(&choice)));
+            edited.source_url = page.into();
+            if id != "five" {
+                // A mode set by hand outlives a plain save.
+                edited.provenance = json!({});
+                store.save_track(&edited).unwrap();
+                refused(apply(&song, &upload, Some(&choice)));
+            }
+            store.save_track(&song).unwrap();
+            assert_eq!(
+                apply(&song, &upload, Some(&choice)),
+                Ok(Some(124.0)),
+                "{id}"
+            );
+        }
     }
 
     #[test]
@@ -2001,6 +2334,7 @@ mod tests {
         store.save_track(&current).unwrap();
         let record = analysis();
         let identity = canonical_analysis_identity(&current, &record.resource).unwrap();
+        let mapping = saved_mapping(&store, &current);
         let fill_missing = ApplyAnalysisSelection {
             fields: [AnalysisMetric::Bpm, AnalysisMetric::Key]
                 .into_iter()
@@ -2012,6 +2346,7 @@ mod tests {
                 &current.id,
                 &identity,
                 "youtube",
+                Some(&mapping),
                 None,
                 &record,
                 &fill_missing,
@@ -2036,6 +2371,7 @@ mod tests {
                 &current.id,
                 &identity,
                 "youtube",
+                Some(&mapping),
                 None,
                 &record,
                 &replace_bpm,
@@ -2053,6 +2389,7 @@ mod tests {
                 &current.id,
                 &identity,
                 "youtube",
+                Some(&mapping),
                 None,
                 &record,
                 &replace_bpm,
@@ -2140,6 +2477,7 @@ mod tests {
                 &identity,
                 "youtube",
                 Some(&reviewed_mapping),
+                None,
                 &record,
                 &selection,
             )
