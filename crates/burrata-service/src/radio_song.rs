@@ -679,6 +679,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_later_re_recording_never_takes_the_place_of_a_saved_original() {
+        let song = saved_radio("Thick As Thieves", "Natalie Merchant");
+        let (_dir, store) = store_with(&[&song]);
+        store.set_favorite(&song, true).unwrap();
+        let list = store.create_collection("A").unwrap();
+        store.add_to_collection(&list.id, &[song.clone()]).unwrap();
+        let mut original = recording("old", &song.title, &song.artist, "Ophelia", 250.0);
+        original.version = Some("original 1985 recording".into());
+        let later = recording("new", &song.title, &song.artist, "Second Thoughts", 251.0);
+        let rows = [original, later];
+        for row in &rows {
+            store.cache_track(row).unwrap();
+        }
+        let lock = tokio::sync::Mutex::new(());
+        let resolver = |track: Track| {
+            let found = pick_from(&track, &rows, "musicbrainz");
+            async move {
+                match found {
+                    Ok(row) => Resolution::Resolved(Box::new(link_back(&track, row))),
+                    Err(reason) => Resolution::Unresolved(reason),
+                }
+            }
+        };
+        for dry_run in [true, false] {
+            let result = migrate_with(&store, &lock, dry_run, &resolver).await;
+            assert_eq!(result["migrated"], json!([]));
+            assert_eq!(result["wouldMigrate"], json!([]));
+            assert_eq!(result["needsSource"][0]["reason"], SEVERAL_MATCHES);
+        }
+        for (view, collection) in [("favorites", None), ("collection", Some(list.id.as_str()))] {
+            let tracks = store.list_tracks(view, collection).unwrap();
+            let ids: Vec<&str> = tracks.iter().map(|track| track.id.as_str()).collect();
+            assert_eq!(ids, [song.id.as_str()], "{view}");
+        }
+        assert_eq!(saved_unresolved(&store).len(), 1);
+    }
+
+    #[tokio::test]
     async fn an_undo_before_the_first_merge_ends_the_run_too() {
         let song = saved_radio("Thick As Thieves", "Natalie Merchant");
         let (_dir, store) = store_with(&[&song]);

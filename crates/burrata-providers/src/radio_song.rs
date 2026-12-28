@@ -66,32 +66,25 @@ pub fn pick_from(radio: &Track, rows: &[Track], provider: &str) -> Result<Track,
     let wanted_album = radio
         .album
         .as_deref()
-        .map(normalize)
-        .filter(|a| !a.is_empty());
-    let mut matches: Vec<&Track> = rows
+        .is_some_and(|album| !normalize(album).is_empty());
+    let (mut matches, other_versions): (Vec<&Track>, Vec<&Track>) = rows
         .iter()
         .filter(|row| {
             row.provider == provider
                 && row.provenance["catalog"]["verified"] == true
                 && normalize(&row.title) == wanted_title
-                && version_is_explained(radio, row)
                 && credit_names(row).contains(&wanted_artist)
                 && match (radio.duration_seconds, row.duration_seconds) {
                     (Some(a), Some(b)) => (a - b).abs() <= 3.0,
                     _ => true,
                 }
         })
-        .collect();
-    if let Some(isrc) = radio.isrc.as_deref() {
+        .partition(|row| version_is_explained(radio, row));
+    if radio.isrc.is_some() {
         let exact: Vec<&Track> = matches
             .iter()
             .copied()
-            .filter(|row| {
-                row.isrc.as_deref() == Some(isrc)
-                    || row.provenance["catalog"]["isrcs"]
-                        .as_array()
-                        .is_some_and(|l| l.iter().any(|v| v == isrc))
-            })
+            .filter(|row| StationEvidence::of(radio, row).isrc)
             .collect();
         if !exact.is_empty() {
             matches = exact;
@@ -107,11 +100,11 @@ pub fn pick_from(radio: &Track, rows: &[Track], provider: &str) -> Result<Track,
         }
     }
     if distinct.len() > 1 {
-        if let Some(album) = &wanted_album {
+        if wanted_album {
             let same: Vec<&Track> = distinct
                 .iter()
                 .copied()
-                .filter(|row| row.album.as_deref().map(normalize).as_ref() == Some(album))
+                .filter(|row| StationEvidence::of(radio, row).album)
                 .collect();
             if same.len() == 1 {
                 distinct = same;
@@ -119,10 +112,96 @@ pub fn pick_from(radio: &Track, rows: &[Track], provider: &str) -> Result<Track,
         }
     }
     match distinct.as_slice() {
+        [one] if !outranks_other_versions(radio, one, &other_versions) => {
+            Err(SEVERAL_MATCHES.into())
+        }
         [one] => Ok((*one).clone()),
-        [] => Err(NO_MATCH.into()),
+        [] if !other_versions
+            .iter()
+            .any(|row| StationEvidence::of(radio, row).any()) =>
+        {
+            Err(NO_MATCH.into())
+        }
         _ => Err(SEVERAL_MATCHES.into()),
     }
+}
+
+/// All release titles of a MusicBrainz row during one lookup: its album is only the first of them.
+const RELEASES: &str = "radioReleaseTitles";
+
+/// A search result's track with the titles of every release it is on.
+fn with_releases(result: &crate::discovery::DiscoveryResult) -> Option<Track> {
+    let mut row = result.track.clone()?;
+    let titles: Vec<&str> = result.data["releases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|release| release["title"].as_str())
+        .collect();
+    if !titles.is_empty() && row.provenance.is_object() {
+        row.provenance[RELEASES] = json!(titles);
+    }
+    Some(row)
+}
+
+/// What the station said beyond artist and title that a catalog row agrees with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StationEvidence {
+    isrc: bool,
+    album: bool,
+}
+
+impl StationEvidence {
+    fn of(radio: &Track, row: &Track) -> Self {
+        let wanted = radio.album.as_deref().map(normalize).unwrap_or_default();
+        let releases = row.provenance[RELEASES].as_array().into_iter().flatten();
+        let mut albums = releases
+            .filter_map(Value::as_str)
+            .chain(row.album.as_deref());
+        Self {
+            isrc: radio.isrc.as_deref().is_some_and(|isrc| {
+                row.isrc.as_deref() == Some(isrc)
+                    || row.provenance["catalog"]["isrcs"]
+                        .as_array()
+                        .is_some_and(|codes| codes.iter().any(|code| code == isrc))
+            }),
+            album: !wanted.is_empty() && albums.any(|album| normalize(album) == wanted),
+        }
+    }
+
+    fn any(self) -> bool {
+        self.isrc || self.album
+    }
+}
+
+/// The station named an album or an ISRC, so a recording can be checked against it.
+fn station_has_evidence(radio: &Track) -> bool {
+    radio.isrc.is_some()
+        || radio
+            .album
+            .as_deref()
+            .is_some_and(|album| !normalize(album).is_empty())
+}
+
+/// Other recordings of the same song were left out because of their version note. A saved song is
+/// merged into `row`, so it has to agree with what the station said, and none of the others may
+/// agree better. Without such evidence every note has to name another performance ("live, 2002"):
+/// "original 1985 recording" may well be the song itself.
+fn outranks_other_versions(radio: &Track, row: &Track, others: &[&Track]) -> bool {
+    let own = StationEvidence::of(radio, row);
+    if !others.is_empty() && station_has_evidence(radio) && !own.any() {
+        return false;
+    }
+    others.iter().all(|other| {
+        let theirs = StationEvidence::of(radio, other);
+        let another_performance = other.version.as_deref().is_some_and(|note| {
+            let kind = recording_identity::version_categories(note);
+            kind.performance || kind.mix || kind.cover
+        });
+        let better = own.isrc && !theirs.isrc || own.album && !theirs.album;
+        let worse = theirs.isrc && !own.isrc || theirs.album && !own.album;
+        !worse && (better || another_performance)
+    })
 }
 
 /// The catalog recording with a link back to the radio observation.
@@ -132,6 +211,9 @@ pub fn link_back(radio: &Track, mut catalog: Track) -> Track {
     }
     if !catalog.provenance.is_object() {
         catalog.provenance = json!({});
+    }
+    if let Some(provenance) = catalog.provenance.as_object_mut() {
+        provenance.remove(RELEASES);
     }
     catalog.provenance["radioObservation"] = json!({
         "trackId": radio.id,
@@ -147,19 +229,23 @@ pub fn link_back(radio: &Track, mut catalog: Track) -> Track {
 /// playback request: never saved, and it caps every match at Probable.
 pub const LEAD_KEY: &str = "playbackRadioLead";
 /// Raise when the lead rules change, so songs refused under the old rules are prepared again.
-pub const LEAD_RULES_VERSION: u32 = 1;
+pub const LEAD_RULES_VERSION: u32 = 2;
 
 pub fn is_playback_lead(track: &Track) -> bool {
     track.provenance[LEAD_KEY].is_object()
 }
 
-/// Keeps a source found through a lead from being saved as the song's verified source.
+/// Marks a source that may be played but was never proven to be the song: found through a radio
+/// lead or by names alone.
+pub const PLAYBACK_ONLY_KEY: &str = "playbackOnly";
+
+/// Keeps such a source from being saved as the song's verified source.
 pub fn mark_unverified(candidate: &mut Candidate) {
     let metadata = candidate.source_metadata.get_or_insert_with(|| json!({}));
     if !metadata.is_object() {
         *metadata = json!({});
     }
-    metadata[LEAD_KEY] = json!(true);
+    metadata[PLAYBACK_ONLY_KEY] = json!(true);
 }
 
 /// "2017 Remastered Version" and "2017 Remaster" are one label; years stay distinct.
@@ -324,11 +410,13 @@ fn row_names(row: &Track) -> Vec<String> {
 }
 
 /// The requested artist as the row spells it, when the row credits exactly the requested performers.
-/// A longer act name ("X Gipsy Project" for "X") needs the station's own album as proof.
+/// `act` is a longer name of the station's artist that [`named_after_artist`] confirmed; it also
+/// needs the station's own album.
 fn matching_artist(
     radio: &Track,
     row: &Track,
     names: &[String],
+    act: Option<&str>,
     require_guests: bool,
 ) -> Option<String> {
     let mut names = names.to_vec();
@@ -337,10 +425,9 @@ fn matching_artist(
             names.push(guest);
         }
     }
-    let wanted = search_fold(&radio.artist);
     let main = credited(&radio.artist, &names, search_fold).or_else(|| {
-        let first = search_fold(names.first()?);
-        (!wanted.is_empty() && same_album(radio, row) && first.starts_with(&format!("{wanted} ")))
+        let act = search_fold(act?);
+        (!act.is_empty() && same_album(radio, row) && search_fold(names.first()?) == act)
             .then(|| BTreeSet::from([0]))
     })?;
     if !main.contains(&0) {
@@ -362,10 +449,104 @@ fn matching_artist(
     Some(spelled.join(", "))
 }
 
+/// The one longer act name ("X Gipsy Project" for "X") among the rows of the station's album.
+/// It may be a tribute band, so it counts only after [`named_after_artist`].
+fn longer_act_name(radio: &Track, rows: &[Track]) -> Option<String> {
+    let wanted = format!("{} ", search_fold(&radio.artist));
+    let title = TitleFacts::read(&radio.title, radio.version.as_deref())?.base;
+    let mut acts = rows
+        .iter()
+        .filter(|row| {
+            same_album(radio, row)
+                && TitleFacts::read(&row.title, row.version.as_deref())
+                    .is_some_and(|facts| facts.base == title)
+        })
+        .filter_map(|row| row_names(row).into_iter().next())
+        .filter(|name| wanted.len() > 1 && search_fold(name).starts_with(&wanted));
+    let act = acts.next()?;
+    acts.all(|other| search_fold(&other) == search_fold(&act))
+        .then_some(act)
+}
+
+/// The id of the only MusicBrainz artist called exactly `act`.
+fn act_id(act: &str, search: &Value) -> Option<String> {
+    let hits = search["artists"].as_array()?;
+    if search["count"].as_u64()? > hits.len() as u64 {
+        return None;
+    }
+    let mut owners = hits.iter().filter(|hit| {
+        hit["name"]
+            .as_str()
+            .is_some_and(|name| search_fold(name) == search_fold(act))
+    });
+    let id = owners.next()?["id"].as_str()?;
+    (owners.next().is_none() && uuid::Uuid::parse_str(id).is_ok()).then(|| id.to_owned())
+}
+
+/// MusicBrainz lists the station's artist as the member the act is named after. A tribute act
+/// shares the name but has no such member.
+fn eponymous_member(artist: &str, id: &str, page: &Value) -> bool {
+    page["id"].as_str() == Some(id)
+        && page["relations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|relation| {
+                relation["type"] == "member of band"
+                    && relation["direction"] == "backward"
+                    && relation["attributes"]
+                        .as_array()
+                        .is_some_and(|marks| marks.iter().any(|mark| mark == "eponymous"))
+                    && relation["artist"]["name"]
+                        .as_str()
+                        .is_some_and(|name| search_fold(name) == search_fold(artist))
+            })
+}
+
+const ACTS: &str = "radio-song.named-after-artist.v1";
+
+/// Whether `act` is really the artist's own group, by its MusicBrainz membership.
+async fn named_after_artist(store: &Store, artist: &str, act: &str, limit: Duration) -> bool {
+    let key = format!("{}\n{}", search_fold(artist), search_fold(act));
+    if let Some(known) = store.get_provider_cache(ACTS, &key).ok().flatten() {
+        return known == json!(true);
+    }
+    let looked_up = tokio::time::timeout(limit, async {
+        use crate::artist_alias_discovery::fetch;
+        const ARTISTS: &str = "https://musicbrainz.org/ws/2/artist/";
+        let query = [
+            (
+                "query",
+                format!("artist:\"{}\"", act.replace(['"', '\\'], " ")),
+            ),
+            ("fmt", "json".into()),
+            ("limit", "25".into()),
+        ];
+        let Some(id) = act_id(act, &fetch(ARTISTS, &query).await?) else {
+            return Ok::<_, String>(false);
+        };
+        let query = [("inc", "artist-rels".into()), ("fmt", "json".into())];
+        let page = fetch(&format!("{ARTISTS}{id}"), &query).await?;
+        Ok(eponymous_member(artist, &id, &page))
+    })
+    .await;
+    // An outage is no answer and is asked again next time.
+    let Ok(Ok(confirmed)) = looked_up else {
+        return false;
+    };
+    let _ = store.set_provider_cache(ACTS, &key, &json!(confirmed), 30 * 24 * 60 * 60);
+    confirmed
+}
+
 /// The one catalog row that can lend a saved radio song its length for a single playback. Looser than
 /// [`pick_from`] in spelling only; the result is never adopted as the song's identity. Deezer's
 /// search rows do not list guests, so the caller must confirm those with [`lead_request`].
-fn pick_playback_lead<'a>(radio: &Track, rows: &'a [Track], provider: &str) -> Option<&'a Track> {
+fn pick_playback_lead<'a>(
+    radio: &Track,
+    rows: &'a [Track],
+    provider: &str,
+    act: Option<&str>,
+) -> Option<&'a Track> {
     let manual = &radio.provenance["manualFields"];
     if radio.provider != "radio_song"
         || radio.duration_seconds.is_some()
@@ -397,7 +578,7 @@ fn pick_playback_lead<'a>(radio: &Track, rows: &'a [Track], provider: &str) -> O
                 .duration_seconds
                 .is_some_and(|d| d.is_finite() && d > 30.0 && d <= 86_400.0)
             && (!station_album || same_album(radio, row))
-            && matching_artist(radio, row, &row_names(row), provider != "deezer").is_some()
+            && matching_artist(radio, row, &row_names(row), act, provider != "deezer").is_some()
             && !found.iter().any(|seen| seen.provider_id == row.provider_id)
         {
             found.push(row);
@@ -416,8 +597,8 @@ fn pick_playback_lead<'a>(radio: &Track, rows: &'a [Track], provider: &str) -> O
 
 /// The radio song as this one playback asks for it: the row's length and, where the station spelled
 /// them differently, its artist and title. The row's ISRC and identity are deliberately not copied.
-fn lead_request(radio: &Track, row: &Track, names: &[String]) -> Option<Track> {
-    let artist = matching_artist(radio, row, names, true)?;
+fn lead_request(radio: &Track, row: &Track, names: &[String], act: Option<&str>) -> Option<Track> {
+    let artist = matching_artist(radio, row, names, act, true)?;
     let wanted = TitleFacts::read(&radio.title, radio.version.as_deref())?;
     let found = TitleFacts::read(&row.title, row.version.as_deref())?;
     let mut request = radio.clone();
@@ -511,7 +692,19 @@ pub(crate) async fn resolve_for_playback(
         Resolution::Unresolved(_) => {}
     }
     for (provider, rows) in &pages {
-        let Some(row) = pick_playback_lead(radio, rows, provider) else {
+        let mut act = None;
+        let mut found = pick_playback_lead(radio, rows, provider, None);
+        if found.is_none() {
+            // Ask about the longer name only when it would complete a lead.
+            act = longer_act_name(radio, rows)
+                .filter(|act| pick_playback_lead(radio, rows, provider, Some(act)).is_some());
+            if let Some(name) = act.as_deref() {
+                if named_after_artist(store, &radio.artist, name, source_timeout).await {
+                    found = pick_playback_lead(radio, rows, provider, Some(name));
+                }
+            }
+        }
+        let Some(row) = found else {
             continue;
         };
         let names = if *provider == "deezer" {
@@ -522,11 +715,28 @@ pub(crate) async fn resolve_for_playback(
         } else {
             Some(row_names(row))
         };
-        if let Some(request) = names.and_then(|names| lead_request(radio, row, &names)) {
+        if let Some(request) =
+            names.and_then(|names| lead_request(radio, row, &names, act.as_deref()))
+        {
             return Some(request);
         }
     }
     None
+}
+
+/// [`pick_from`] for the next catalog. When the one before found several recordings, this one's
+/// answer has to agree with the album or ISRC the station gave.
+fn pick_after(
+    radio: &Track,
+    rows: &[Track],
+    provider: &str,
+    ambiguous: bool,
+) -> Result<Track, String> {
+    let found = pick_from(radio, rows, provider)?;
+    if ambiguous && station_has_evidence(radio) && !StationEvidence::of(radio, &found).any() {
+        return Err(SEVERAL_MATCHES.into());
+    }
+    Ok(found)
 }
 
 /// Strict lookup. The rows each catalog returned are left in `seen`.
@@ -580,13 +790,13 @@ async fn look_up(
         };
         let rows: Vec<Track> = pages
             .iter()
-            .flat_map(|p| p.results.iter().filter_map(|r| r.track.clone()))
+            .flat_map(|p| p.results.iter().filter_map(with_releases))
             .collect();
         if rows.is_empty() && pages.iter().any(|p| !p.warnings.is_empty()) {
             unreachable = true;
             continue;
         }
-        match pick_from(radio, &rows, source) {
+        match pick_after(radio, &rows, source, last == SEVERAL_MATCHES) {
             Ok(catalog) => {
                 let linked = link_back(radio, catalog);
                 return match store.cache_track(&linked) {
@@ -594,7 +804,9 @@ async fn look_up(
                     Err(error) => Resolution::Unresolved(error),
                 };
             }
-            Err(reason) => last = reason,
+            // A catalog without the song does not settle which of several recordings it is.
+            Err(reason) if last != SEVERAL_MATCHES => last = reason,
+            Err(_) => {}
         }
         seen.push((source, rows));
     }
@@ -652,13 +864,23 @@ mod tests {
     }
 
     fn lead(radio: &Track, rows: &[Track], provider: &str, deezer: &[&str]) -> Option<Track> {
-        let row = pick_playback_lead(radio, rows, provider)?;
+        lead_for_act(radio, rows, provider, deezer, None)
+    }
+
+    fn lead_for_act(
+        radio: &Track,
+        rows: &[Track],
+        provider: &str,
+        deezer: &[&str],
+        act: Option<&str>,
+    ) -> Option<Track> {
+        let row = pick_playback_lead(radio, rows, provider, act)?;
         let names = if provider == "deezer" {
             deezer.iter().map(|name| (*name).to_owned()).collect()
         } else {
             row_names(row)
         };
-        lead_request(radio, row, &names)
+        lead_request(radio, row, &names, act)
     }
 
     fn disambiguated(mut row: Track, version: &str) -> Track {
@@ -739,7 +961,7 @@ mod tests {
             218.0,
             "DEG932603634",
         );
-        assert!(pick_playback_lead(&song, &[row, other], "deezer").is_none());
+        assert!(pick_playback_lead(&song, &[row, other], "deezer", None).is_none());
     }
 
     #[test]
@@ -792,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_act_name_needs_the_stations_album() {
+    fn a_longer_act_name_needs_its_eponymous_member_and_the_stations_album() {
         let album = "Gipsy Project & Friends";
         let act = "Biréli Lagrène Gipsy Project";
         let rows = [
@@ -807,12 +1029,19 @@ mod tests {
             ),
         ];
         let song = radio("Bireli Lagrene", "Les Yeux Noirs", Some(album));
-        let request = lead(&song, &rows, "deezer", &[act]).unwrap();
+        // The name alone gives no lead; MusicBrainz's membership does.
+        assert!(lead(&song, &rows, "deezer", &[act]).is_none());
+        assert_eq!(longer_act_name(&song, &rows).as_deref(), Some(act));
+        let request = lead_for_act(&song, &rows, "deezer", &[act], Some(act)).unwrap();
         assert_eq!(request.artist, act);
         assert_eq!(request.duration_seconds, Some(174.0));
         for other in [None, Some("Another Album")] {
             let song = radio("Bireli Lagrene", "Les Yeux Noirs", other);
-            assert!(lead(&song, &rows, "deezer", &[act]).is_none(), "{other:?}");
+            assert_eq!(longer_act_name(&song, &rows), None);
+            for act in [None, Some(act)] {
+                let found = lead_for_act(&song, &rows, "deezer", &["x"], act);
+                assert!(found.is_none(), "{other:?}");
+            }
         }
         for artist in [
             "Django Reinhardt",
@@ -820,11 +1049,116 @@ mod tests {
             "Bireli Lagrenette",
         ] {
             let row = deezer("3", artist, "Les yeux noirs", album, 174.0, "FR14F0200590");
+            let rows = [row];
+            assert_eq!(longer_act_name(&song, &rows), None);
             assert!(
-                lead(&song, &[row], "deezer", &[artist]).is_none(),
+                lead_for_act(&song, &rows, "deezer", &[artist], Some(act)).is_none(),
                 "{artist}"
             );
         }
+        // As MusicBrainz answers for this act.
+        let id = "10446d8f-638f-4f53-920d-35b6eb7569b0";
+        let hit = json!({"id":id,"name":act});
+        let found =
+            |hits: Vec<Value>, count: usize| act_id(act, &json!({"count":count,"artists":hits}));
+        assert_eq!(found(vec![hit.clone()], 1).as_deref(), Some(id));
+        assert_eq!(found(vec![hit.clone()], 30), None);
+        assert_eq!(found(vec![hit.clone(), hit], 2), None);
+        let page = |name: &str, kind: &str, marks: Value| {
+            json!({"id":id,"relations":[{"type":kind,"direction":"backward",
+                "attributes":marks,"artist":{"name":name}}]})
+        };
+        let own = json!(["eponymous", "guitar", "original"]);
+        let member = "member of band";
+        let is_own = |page: &Value| eponymous_member("Bireli Lagrene", id, page);
+        assert!(is_own(&page("Biréli Lagrène", member, own.clone())));
+        assert!(!is_own(&page("Diego Imbert", member, own.clone())));
+        assert!(!is_own(&page("Biréli Lagrène", member, json!(["guitar"]))));
+        assert!(!is_own(&page("Biréli Lagrène", "tribute", own)));
+        assert!(!is_own(&json!({"id":id,"relations":[]})));
+    }
+
+    #[test]
+    fn a_tribute_or_karaoke_act_gives_no_lead_in_either_catalog() {
+        let album = "Greatest Hits";
+        let song = radio("Queen", "Somebody to Love", Some(album));
+        for act in [
+            "Queen Tribute Band",
+            "Queen Karaoke",
+            "Queen Latifah",
+            "Queen Tribute Band feat. Someone",
+        ] {
+            let rows = [musicbrainz("q", &[act], "Somebody to Love", album, 296.0)];
+            assert!(lead(&song, &rows, "musicbrainz", &[]).is_none(), "{act}");
+            assert!(pick(&song, &rows).is_err(), "{act}");
+            let row = deezer("9", act, "Somebody to Love", album, 296.0, "GBUM71029604");
+            let rows = [row];
+            assert!(lead(&song, &rows, "deezer", &[act]).is_none(), "{act}");
+            assert!(pick_from(&song, &rows, "deezer").is_err(), "{act}");
+        }
+        // MusicBrainz knows the band, and nobody called Queen is a member of it.
+        let id = "10446d8f-638f-4f53-920d-35b6eb7569b0";
+        let page = json!({"id":id,"relations":[
+            {"type":"member of band","direction":"backward","attributes":["lead vocals"],
+                "artist":{"name":"Someone"}},
+            {"type":"tribute","direction":"forward","attributes":[],"artist":{"name":"Queen"}}]});
+        assert!(!eponymous_member("Queen", id, &page));
+    }
+
+    #[test]
+    fn a_left_out_version_with_better_evidence_keeps_the_song_ambiguous() {
+        let song = radio("The Band", "The Song", Some("First Album"));
+        let row = |id: &str, album: &str| musicbrainz(id, &["The Band"], "The Song", album, 200.0);
+        let original = disambiguated(row("old", "First Album"), "original 1985 recording");
+        let later = row("new", "Second Album");
+        let several = Err(SEVERAL_MATCHES.to_owned());
+        let pick_id = |song: &Track, rows: &[Track]| pick(song, rows).map(|t| t.provider_id);
+        assert_eq!(pick_id(&song, &[original.clone(), later.clone()]), several);
+        // Without an album the note does not say which of the two was played either.
+        let bare = radio("The Band", "The Song", None);
+        assert_eq!(pick_id(&bare, &[original.clone(), later.clone()]), several);
+        // The survivor has to be on the station's album, also when the note names a performance.
+        let live = disambiguated(row("live", "Live Album"), "live, 1990-05-01");
+        assert_eq!(pick_id(&song, &[live.clone(), later.clone()]), several);
+        let on_album = row("album", "First Album");
+        let rows = [live.clone(), on_album.clone()];
+        assert_eq!(pick_id(&song, &rows), Ok("album".into()));
+        assert_eq!(pick_id(&bare, &rows), Ok("album".into()));
+        let rows = [original.clone(), on_album.clone()];
+        assert_eq!(pick_id(&song, &rows), several, "both are on the album");
+        // The album may be any release of the recording, not only the one shown.
+        let mut reissued = later.clone();
+        reissued.provenance[RELEASES] = json!(["Second Album", "First Album"]);
+        assert_eq!(
+            pick_id(&song, &[live.clone(), reissued.clone()]),
+            Ok("new".into())
+        );
+        let linked = link_back(&song, reissued.clone());
+        assert!(linked.provenance.get(RELEASES).is_none());
+        reissued.version = original.version.clone();
+        assert_eq!(pick_id(&song, &[reissued, later.clone()]), several);
+        // Alone it is no match, but the next catalog still has to agree with the album.
+        assert_eq!(pick_id(&song, &[original]), several);
+        assert_eq!(pick_id(&bare, &[live.clone()]), Err(NO_MATCH.into()));
+        // An identifier only the left-out row has.
+        let mut coded = song.clone();
+        coded.isrc = Some("GBAAA8500001".into());
+        let mut exact = live;
+        exact.isrc = coded.isrc.clone();
+        assert_eq!(pick_id(&coded, &[exact, on_album]), several);
+        // The next catalog may not settle it with a recording from another album.
+        let second = |album| {
+            [deezer(
+                "5",
+                "The Band",
+                "The Song",
+                album,
+                200.0,
+                "GBAAA0500001",
+            )]
+        };
+        assert!(pick_after(&song, &second("Second Album"), "deezer", true).is_err());
+        assert!(pick_after(&song, &second("First Album"), "deezer", true).is_ok());
     }
 
     #[test]
@@ -878,7 +1212,10 @@ mod tests {
         let mut timed = song;
         timed.duration_seconds = Some(305.0);
         for song in [edited, timed] {
-            assert!(pick_playback_lead(&song, std::slice::from_ref(&row), "musicbrainz").is_none());
+            assert!(
+                pick_playback_lead(&song, std::slice::from_ref(&row), "musicbrainz", None)
+                    .is_none()
+            );
         }
     }
 

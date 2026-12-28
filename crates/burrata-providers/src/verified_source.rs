@@ -41,7 +41,7 @@ pub fn qualifies(source: &ResolvedSource) -> bool {
     };
     if metadata["userChosenSource"] == true
         || metadata["savedVerifiedSource"] == true
-        || metadata[crate::radio_song::LEAD_KEY] == true
+        || metadata[crate::radio_song::PLAYBACK_ONLY_KEY] == true
     {
         return false;
     }
