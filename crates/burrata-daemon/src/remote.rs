@@ -997,6 +997,9 @@ mod tests {
         "count_assets",
         "get_app_status",
         "get_my_permissions",
+        // Reads what is remembered and never has a text written: see
+        // `only_an_owners_device_has_an_artist_text_written`.
+        "get_artist_ai_text",
         "get_artist_artwork",
         "get_artist_collaborations",
         "get_artist_discography",
