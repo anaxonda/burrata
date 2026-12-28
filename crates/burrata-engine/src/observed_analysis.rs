@@ -643,6 +643,10 @@ impl ObservedAnalysis {
         }
     }
 
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
     /// Beats another device of the owner found in this source at this length.
     pub(crate) fn synced_grid(
         &self,

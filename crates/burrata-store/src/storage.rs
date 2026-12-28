@@ -22,6 +22,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 pub mod artist_links;
 #[path = "storage_beat_corrections.rs"]
 pub mod beat_corrections;
+#[path = "storage_beat_prints.rs"]
+pub mod beat_prints;
 #[path = "storage_beat_sync.rs"]
 pub mod beat_sync;
 #[path = "storage_bookmarks.rs"]
@@ -1871,6 +1873,7 @@ impl Store {
         notes::initialize(&conn)?;
         device_sync::initialize(&conn)?;
         beat_sync::initialize(&conn)?;
+        beat_prints::initialize(&conn)?;
         download_operations::initialize(&conn)?;
         enrichment::initialize(&conn)?;
         mark(crate::startup_phases::Phase::Migrations);

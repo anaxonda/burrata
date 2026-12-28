@@ -118,7 +118,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
 
 /// The grid as deflated JSON, its beat gaps as variable-length second
 /// differences: about 330 bytes for a song of four minutes.
-fn pack(duration: f64, grid: &BeatGridMeasurement) -> Result<Vec<u8>> {
+pub(super) fn pack(duration: f64, grid: &BeatGridMeasurement) -> Result<Vec<u8>> {
     let mut head = grid.clone();
     let gaps = std::mem::take(&mut head.beat_deltas_ms);
     let mut plain = serde_json::to_vec(&(duration, head)).map_err(err)?;
@@ -139,7 +139,7 @@ fn pack(duration: f64, grid: &BeatGridMeasurement) -> Result<Vec<u8>> {
     out.finish().map_err(err)
 }
 
-fn unpack(payload: &[u8]) -> Option<(f64, BeatGridMeasurement)> {
+pub(super) fn unpack(payload: &[u8]) -> Option<(f64, BeatGridMeasurement)> {
     let mut plain = Vec::new();
     flate2::read::DeflateDecoder::new(payload)
         .take(MAX_UNPACKED_BYTES + 1)
@@ -311,8 +311,14 @@ fn asset_note(conn: &Connection, asset_id: &str) -> Result<()> {
 fn collect(conn: &mut Connection, limit: i64) -> Result<bool> {
     let mut notes: Vec<(i64, String, i64)> = Vec::new();
     for (sql, limit) in [
-        ("SELECT kind,key,at FROM beat_sync_notes WHERE kind=1 LIMIT ?1", -1),
-        ("SELECT kind,key,at FROM beat_sync_notes WHERE kind<>1 LIMIT ?1", limit),
+        (
+            "SELECT kind,key,at FROM beat_sync_notes WHERE kind=1 LIMIT ?1",
+            -1,
+        ),
+        (
+            "SELECT kind,key,at FROM beat_sync_notes WHERE kind<>1 LIMIT ?1",
+            limit,
+        ),
     ] {
         let mut stmt = conn.prepare_cached(sql).map_err(err)?;
         let rows = stmt
@@ -423,9 +429,7 @@ impl Store {
 
     /// How far this device has read `peer`'s beats, for the next message to it.
     pub fn beat_sync_position(&self, peer: &str) -> Result<String> {
-        Ok(self
-            .sync_meta(&position_key(peer))?
-            .unwrap_or_default())
+        Ok(self.sync_meta(&position_key(peer))?.unwrap_or_default())
     }
 
     /// The next beats for `peer`, which has read up to `have`.
@@ -628,10 +632,7 @@ mod tests {
 
     /// One direction, page by page, as the exchange does. Returns (items, bytes).
     fn pull(from: &Store, to: &Store) -> (usize, usize) {
-        let (sender, receiver) = (
-            from.sync_device_id().unwrap(),
-            to.sync_device_id().unwrap(),
-        );
+        let (sender, receiver) = (from.sync_device_id().unwrap(), to.sync_device_id().unwrap());
         let (mut items, mut bytes) = (0, 0);
         loop {
             let have = to.beat_sync_position(&sender).unwrap();
@@ -690,8 +691,7 @@ mod tests {
             assert_eq!(unpack(&packed[..packed.len() / 2]), None);
         }
         assert_eq!(unpack(b"junk"), None);
-        let mut bomb =
-            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        let mut bomb = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         bomb.write_all(&vec![b' '; 4 * 1024 * 1024]).unwrap();
         assert_eq!(unpack(&bomb.finish().unwrap()), None);
     }
@@ -723,7 +723,10 @@ mod tests {
         save(&a, &song(5, "x", None), 250., grid(3, 300));
         save(&b, &song(5, "y", None), 250., grid(3, 310));
         settle(&a, &b);
-        assert_eq!(beats(&a, &song(5, "x", None)), beats(&b, &song(5, "x", None)));
+        assert_eq!(
+            beats(&a, &song(5, "x", None)),
+            beats(&b, &song(5, "x", None))
+        );
 
         // A source that is not proven to be the song is not shared.
         let mut unproven = song(6, "x", None);
@@ -907,6 +910,9 @@ mod tests {
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
             .unwrap();
         let size = std::fs::metadata(b_dir.path().join("beats.sqlite")).unwrap();
-        println!("{} bytes per song in the receiver", size.len() / songs as u64);
+        println!(
+            "{} bytes per song in the receiver",
+            size.len() / songs as u64
+        );
     }
 }

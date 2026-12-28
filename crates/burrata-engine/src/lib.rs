@@ -16,6 +16,7 @@ pub mod backup_manager;
 pub mod backup_staging;
 pub mod backup_state;
 pub mod beat_detection;
+mod beat_reuse;
 pub mod decoder_worker;
 pub mod factory_reset;
 pub mod failure_log;

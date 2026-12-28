@@ -763,6 +763,15 @@ impl WholeTrackCapture {
         self.beat_grid = enabled;
     }
 
+    /// What a whole-song beat model would run on.
+    pub(crate) fn model_input(&self) -> Option<(usize, &AnalysisResource, &[f32])> {
+        Some((
+            self.model_context?,
+            &self.resource,
+            self.key_pcm.as_ref()?.output(),
+        ))
+    }
+
     pub(crate) fn preview_grid(&self, active: &dyn Fn() -> bool) -> Option<BeatGridMeasurement> {
         if !self.beat_grid {
             return None;
@@ -2470,8 +2479,18 @@ pub fn registered_grid(
     {
         return None;
     }
+    let resource = AnalysisResource::RegisteredAsset {
+        asset_id: asset_id.into(),
+        recording_id: asset.recording_id.clone(),
+        file_hash: asset.hash.clone(),
+    };
     let grid = if let Some(limit) = model_context {
-        crate::beat_detection::whole_grid(mono.output(), limit, active)
+        let versions = crate::beat_reuse::Versions::new(store, &resource, mono.output());
+        versions.beats(mono.output(), limit, active).or_else(|| {
+            let grid = crate::beat_detection::whole_grid(mono.output(), limit, active)?;
+            versions.keep(duration, &grid);
+            Some(grid)
+        })
     } else {
         burrata_providers::media::beat_grid_while(mono.output(), active)
     }?;
@@ -2480,11 +2499,7 @@ pub fn registered_grid(
     let mut record = read()?.unwrap_or_else(|| WholeTrackAnalysis {
         schema_version: SCHEMA_VERSION,
         analyzer_version: ANALYZER_VERSION.into(),
-        resource: AnalysisResource::RegisteredAsset {
-            asset_id: asset_id.into(),
-            recording_id: asset.recording_id.clone(),
-            file_hash: asset.hash.clone(),
-        },
+        resource,
         duration_seconds: duration,
         scope: "wholeTrack".into(),
         coverage: 1.,

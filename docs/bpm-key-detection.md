@@ -74,6 +74,14 @@ Not done (next step, needs the DJ data-model work): per-audio-content grid store
 (never URL), per-beat arrays, phrase/section boundaries, energy curve, per-section key, cross-variant offset alignment,
 and manual overrides stored separately and synced as a new record type.
 
+## Shifted versions (2026-12-28)
+
+- **Shifted versions** (`beat_reuse.rs`, table `beat_prints`): an analysed song keeps its onset curve (100 Hz, 4 bit,
+  about 3 KB a minute, latest 1,500 songs). Another version of the same recording ID takes the beats over if five
+  passages agree on one shift (within 10 s) and speed (within 1.2 %), and every part of the song is there at that place
+  within 20 ms: overlapping windows of 10 s and of 3 s. Anything uncertain is analysed normally. Moves shorter than
+  about 2 s are not seen. `ANALYZER_VERSION` changes invalidate the prints through `BEAT_METHOD`.
+
 ## Beat source for the UI (contract)
 
 ```

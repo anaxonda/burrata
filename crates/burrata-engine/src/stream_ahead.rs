@@ -1,7 +1,8 @@
 //! Optional analysis over the playback file prefix or one finite FFmpeg stream.
 //! Never read or seek StreamDownload here: that could change playback's HTTP requests.
 use crate::{
-    native_output::build_native_decoder, observed_analysis::ObservedAnalysis, stream_analysis::*,
+    beat_reuse::Versions, native_output::build_native_decoder, observed_analysis::ObservedAnalysis,
+    stream_analysis::*,
 };
 use rodio::Source;
 use std::{
@@ -1273,6 +1274,19 @@ impl<'a> Progress<'a> {
                     .model_context
                     .is_none_or(|n| crate::beat_detection::sufficient(g, n))
             });
+        // Another version of the recording that is only shifted saves the model run.
+        let manager = owner.job.upgrade().and_then(|job| job.manager.upgrade());
+        let resource = self.capture.model_input().map(|(_, r, _)| r.clone());
+        let mut versions = None;
+        let grid = grid.or_else(|| {
+            let (limit, _, pcm) = self.capture.model_input()?;
+            let new = Versions::new(manager.as_ref()?.store(), resource.as_ref()?, pcm);
+            let moved = new
+                .beats(pcm, limit, &|| owner.wait_final())
+                .filter(|g| g.validate(end).is_ok());
+            versions = moved.is_none().then_some(new);
+            moved
+        });
         if grid.is_some() {
             self.capture.set_beat_grid(false);
             self.capture.model_context = None;
@@ -1298,6 +1312,9 @@ impl<'a> Progress<'a> {
             .ok()?;
         if !closed.load(Ordering::Relaxed) {
             owner.attempted(level.unwrap_or(0).max(usize::from(light)));
+        }
+        if let (Some(versions), Some(grid)) = (versions, &record.beat_grid) {
+            versions.keep(record.duration_seconds, grid);
         }
         if let Some(grid) = grid {
             record.beat_grid = Some(grid);
@@ -1928,6 +1945,69 @@ mod tests {
         }
         let record = progress.finish(22050, None).unwrap();
         assert_eq!(record.beat_grid, Some(synced));
+    }
+
+    #[test]
+    fn beats_of_a_shifted_version_are_moved_without_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 23) as f32 - 1.
+        };
+        // 70 s of hits of random strength; the new version has 2 s of silence first.
+        let mut known = vec![0f32; 22050 * 70];
+        for hit in known.chunks_mut(22050 / 8) {
+            let level = noise().max(0.);
+            for (i, x) in hit.iter_mut().enumerate() {
+                *x = 0.5 * level * noise() * (-(i as f32) / 500.).exp();
+            }
+        }
+        let mut pcm = vec![0f32; 22050 * 2];
+        pcm.extend(&known);
+        // Recognisable beats that no analysis would give.
+        let grid = BeatGridMeasurement {
+            method: Some(BeatGridMeasurement::MODEL.into()),
+            version: 3,
+            first_beat_ms: 1000.,
+            beats_per_bar: 4,
+            downbeat_offset_ms: None,
+            downbeat_confidence: 0.,
+            beat_count: 3,
+            sections: vec![],
+            beat_deltas_ms: vec![7000, 50_000],
+        };
+        let other = AnalysisResource::RegisteredAsset {
+            asset_id: "asset".into(),
+            recording_id: "fixture".into(),
+            file_hash: "a".repeat(64),
+        };
+        Versions::new(&store, &other, &known).keep(70., &grid);
+        let manager = ObservedAnalysis::new(store.clone());
+        let slots = Slots::default();
+        slots.register(
+            7,
+            "fixture",
+            resource(),
+            72.,
+            Arc::downgrade(&manager),
+            None,
+        );
+        let demand = Arc::new(Demand::default());
+        demand.set("beats-7-balanced-view", true, Instant::now());
+        let owner = parked_owner(demand, &slots);
+        let mut progress = Progress::new(&owner, true).unwrap();
+        progress.estimate = 100.;
+        for block in pcm.chunks(22050) {
+            progress.push(block, 22050, 1).unwrap();
+        }
+        let moved = progress.finish(22050, None).unwrap().beat_grid.unwrap();
+        assert!((moved.first_beat_ms - 3000.).abs() <= 5., "{moved:?}");
+        assert_eq!(moved.beat_deltas_ms, [7000, 50_000]);
+        // Moved beats are not a source for further versions.
+        assert_eq!(store.beat_prints(&resource()).unwrap().len(), 1);
+        assert!(store.beat_prints(&other).unwrap().is_empty());
     }
 
     #[test]
