@@ -344,7 +344,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
       throw error;
     });
   }
-  import { artistCorroboratedByAlbum, artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./lib/track-information";
+  import { artistCorroboratedByAlbum, artistFromSong, createTrackArtistInformationLoader } from "./lib/track-information";
   import { createRecordingInformationLoader, type RecordingReleaseInfo } from "./lib/recording-information";
   import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
   import TransportIcon from "./TransportIcon.svelte";
@@ -2597,15 +2597,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }));
       return artistCorroboratedByAlbum(track.album, releasesByArtist);
     },
-    lookupRecordingArtist: async (track, name) => {
-      // This bounded lookup is cached by trackArtistInformation. A plain
-      // artist/title string searches MusicBrainz's default recording field.
-      const lookup = createRecordingInformationLoader({searchSource: request => call("search_source", {
-        ...request, query: artistRecordingSearchQuery(track, name), cursor: null,
-      })});
-      const result = await lookup.load(track);
-      return artistFromRecordingInformation(track, name, result);
-    },
+    lookupRecordingArtist: (track, name, sameName) => artistFromSong(track, name, sameName, request => call("search_source", {...request, cursor: null})),
   });
   async function loadNowPlayingArtist(track: Track): Promise<ArtistProfile | null> {
     if (track.provider === "radio" && !(track.provenance as {radioMetadata?:unknown}|null)?.radioMetadata) return null;

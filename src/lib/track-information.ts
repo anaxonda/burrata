@@ -2,7 +2,7 @@ import type { ArtistProfile, ArtistProvider, ArtistRef, ArtistSearchPage } from 
 import type { Track } from "./types";
 import { artistIsOnlyChannel } from "./channel-artist";
 import type { RecordingInformationResult } from "./recording-information";
-import { normalizeRecordingIsrc } from "./recording-information";
+import { createRecordingInformationLoader, isrcFromTrack, normalizeRecordingIsrc, type RecordingSearchPage, type RecordingSearchRequest } from "./recording-information";
 
 export interface TrackArtistCredit {
   name: string;
@@ -22,7 +22,8 @@ export interface TrackArtistInformationLoaderOptions {
   getArtistProfile: (artist: ArtistRef) => Promise<ArtistProfile>;
   /** Optional read-only recording lookup for tracks without a direct artist ref. */
   lookupSpotifyArtist?: (id: string) => Promise<ArtistRef | null>;
-  lookupRecordingArtist?: (track: Track, artistName: string) => Promise<ArtistRef | null>;
+  /** `sameName`: the catalog artists that have exactly this name. */
+  lookupRecordingArtist?: (track: Track, artistName: string, sameName: ArtistRef[]) => Promise<ArtistRef | null>;
   /** Choose among same-name catalog artists by the song's album/release; null when none or several agree. */
   corroborateArtist?: (track: Track, candidates: ArtistRef[]) => Promise<ArtistRef | null>;
   positiveCacheMs?: number;
@@ -83,26 +84,46 @@ export function artistRecordingSearchQuery(track: Track, name: string): string {
  * Several recordings (edits, live versions, releases) may credit the same artist.
  * Name-only homonyms remain unresolved unless matching song candidates agree.
  */
-export function artistFromRecordingInformation(track: Track, name: string, result: RecordingInformationResult): ArtistRef | null {
+export function artistFromRecordingInformation(track: Track, name: string, result: RecordingInformationResult, sameName: ArtistRef[] = []): ArtistRef | null {
   const wantedName = normalizedName(name);
   if (!wantedName) return null;
+  // A recording may print another form of the name ("Annelise Voorbeeld"); its artist is then
+  // known by being one of the catalog artists called exactly as requested.
+  const isWanted = (credit: { name: string; artist: ArtistRef }) => normalizedName(credit.name) === wantedName
+    || sameName.some(ref => ref.provider === credit.artist.provider && ref.id === credit.artist.id);
   if (result.recording?.recordingArtist) {
     const credit = result.recording.recordingArtist;
-    return normalizedName(credit.name) === wantedName && isArtistRef(credit.artist) ? credit.artist : null;
+    return isWanted(credit) && isArtistRef(credit.artist) ? credit.artist : null;
   }
   const wantedTitle = normalizedName(track.title);
   if (!wantedTitle) return null;
   const matches = result.candidates.map(candidate => candidate.recording).filter(recording =>
-    normalizedName(recording.title) === wantedTitle && normalizedName(recording.artist ?? "") === wantedName,
+    normalizedName(recording.title) === wantedTitle && (normalizedName(recording.artist ?? "") === wantedName
+      || recording.recordingArtist !== null && normalizedName(recording.artist ?? "") === normalizedName(recording.recordingArtist.name) && isWanted(recording.recordingArtist)),
   );
   if (!matches.length) return null;
   const artists = new Map<string, ArtistRef>();
   for (const recording of matches) {
     const credit = recording.recordingArtist;
-    if (!credit || normalizedName(credit.name) !== wantedName || !isArtistRef(credit.artist)) return null;
+    if (!credit || !isWanted(credit) || !isArtistRef(credit.artist)) return null;
     artists.set(`${credit.artist.provider}:${credit.artist.id}`, credit.artist);
   }
   return artists.size === 1 ? [...artists.values()][0]! : null;
+}
+
+/** The artist of the song's own recording: by its ISRC, and when the catalog does not know that
+ * code, by the exact title and artist. */
+export async function artistFromSong(track: Track, name: string, sameName: ArtistRef[],
+  searchSource: (request: RecordingSearchRequest) => Promise<RecordingSearchPage>): Promise<ArtistRef | null> {
+  const query = artistRecordingSearchQuery(track, name);
+  const find = async (item: Track) => {
+    const lookup = createRecordingInformationLoader({searchSource: request => searchSource({...request, query})});
+    return artistFromRecordingInformation(item, name, await lookup.load(item), sameName);
+  };
+  const found = await find(track);
+  if (found || !isrcFromTrack(track)) return found;
+  const {recognitionIdentifiers: _, recordingContext: __, remoteCatalog: ___, catalog: ____, ...provenance} = record(track.provenance);
+  return find({...track, isrc: null, provenance});
 }
 
 function provenanceCredits(track: Track): TrackArtistCredit[] {
@@ -200,11 +221,15 @@ export function createTrackArtistInformationLoader(options: TrackArtistInformati
       // One quick retry: a busy catalog must not turn into a permanent name-only page.
       const page = await options.searchArtists(primary.name).catch(() => options.searchArtists(primary.name));
       artist = chooseExactArtist(page, primary.name);
-      if (!artist && options.lookupRecordingArtist) artist = await options.lookupRecordingArtist(track, primary.name).catch(() => null);
+      let unanswered: unknown = null;
+      const unlessBusy = (failure: unknown) => { unanswered = failure ?? new Error("Catalog lookup failed"); return null; };
+      if (!artist && options.lookupRecordingArtist) artist = await options.lookupRecordingArtist(track, primary.name, exactArtistCandidates(page, primary.name)).catch(unlessBusy);
       if (!artist && options.corroborateArtist) {
         const candidates = exactArtistCandidates(page, primary.name).filter(ref => ref.provider === "musicbrainz").slice(0, 4);
-        if (candidates.length > 1) artist = await options.corroborateArtist(track, candidates).catch(() => null);
+        if (candidates.length > 1) artist = await options.corroborateArtist(track, candidates).catch(unlessBusy);
       }
+      // A busy catalog is not the same as an unknown artist.
+      if (!artist && unanswered) throw unanswered;
     }
     if (!artist || !isArtistRef(artist)) return null;
     const profile = await options.getArtistProfile(artist);
