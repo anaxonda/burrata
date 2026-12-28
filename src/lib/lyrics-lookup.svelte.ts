@@ -22,3 +22,9 @@ export const lyricsLookup = {
  */
 export const lyricsAction = (other: boolean, canJump: boolean): LyricsAction =>
   !canJump ? "word" : (click === "jump") !== other ? "jump" : "word";
+
+/**
+ * Whether a word that a dictionary knows also goes to the translation service by itself, when the song is translated into
+ * another language than the English of the dictionaries. Switched off, the service is a link beside the meanings, as for English.
+ */
+export const TRANSLATES_KNOWN_WORDS = true;

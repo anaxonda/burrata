@@ -10,7 +10,8 @@ export type LyricsPressOptions = {
   canHold: (target: HTMLElement) => boolean;
   /** The press is held long enough (true), or that is over (false). */
   holding: (target: HTMLElement, on: boolean, touch: boolean) => void;
-  act: (target: HTMLElement, held: boolean, touch: boolean) => void;
+  /** `cancelled`: the finger was held long enough, but the browser took the touch over, as for its own selection or to scroll. */
+  act: (target: HTMLElement, held: boolean, touch: boolean, cancelled?: boolean) => void;
 };
 const selecting = () => !(window.getSelection()?.isCollapsed ?? true);
 
@@ -33,7 +34,7 @@ export function lyricsPress(node: HTMLElement, options: LyricsPressOptions) {
     press = null; clearTimeout(timer);
     if (last.held) options.holding(last.target, false, last.touch);
     // A finger that rests on text gives the browser's own selection, which cancels the press instead of ending it.
-    if (last.held && !last.moved && (completed || last.touch)) options.act(last.target, true, last.touch);
+    if (last.held && !last.moved && (completed || last.touch)) options.act(last.target, true, last.touch, !completed);
     else if (completed && last.selected && !last.moved) window.getSelection()?.removeAllRanges();
   };
   const down = (event: PointerEvent) => {
@@ -50,7 +51,7 @@ export function lyricsPress(node: HTMLElement, options: LyricsPressOptions) {
     press.moved = true; clearTimeout(timer);
   };
   const up = (event: PointerEvent) => end(event, true), cancelled = (event: PointerEvent) => end(event, false);
-  const scrolled = () => { if (press && !press.held) { press.moved = true; clearTimeout(timer); } };
+  const scrolled = () => { if (press) { press.moved = true; clearTimeout(timer); } };
   // The system may call a touch held sooner than we do; its own selection of the word is welcome.
   const context = () => { if (press?.touch) hold(); };
   // The mouse events a browser makes of a touch would clear the word that holding selected.

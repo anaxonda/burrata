@@ -15,7 +15,7 @@
   import { isPhone } from "./lib/phone.svelte";
   import { downloadDictionary, explainWord, listDictionaries, lookupWord, lookupWordOnline, megabytes, translatePhrase, type DictionaryListing, type FormGroup, type FormTable, type FoundWord, type PhraseAnswer, type WordAnswer, type WordExplanation } from "./lib/dictionaries";
   import MenuIcon from "./MenuIcon.svelte";
-  import { lyricsLookup } from "./lib/lyrics-lookup.svelte";
+  import { lyricsLookup, TRANSLATES_KNOWN_WORDS } from "./lib/lyrics-lookup.svelte";
   import { pieces } from "./lib/lyrics-words";
   import { sameLanguage } from "./lib/translation-target";
   import { personRows, wordSenses, type WordSense } from "./lib/word-forms";
@@ -65,6 +65,10 @@
   /** The dictionaries explain in English only. */
   const foreign = $derived(Boolean(target && !sameLanguage(target, "en") && !native));
   const into = $derived(target && target !== main ? target : undefined);
+  /** The only condition for sending a word that a dictionary may know as well. */
+  const translatesFirst = $derived(TRANSLATES_KNOWN_WORDS && foreign && machineWords && translate && translationReady);
+  /** There is no dictionary for this language, here or online. */
+  const wordless = $derived(Boolean(language && known.length && !known.some(item => item.language === language)));
   /** Whether the choice of languages is open. */
   let choosing = $state(false);
   /** As the translation of the whole song says it. */
@@ -79,7 +83,7 @@
   });
   const text = (error: unknown) => cleanErrorText(error instanceof Error ? error.message : String(error));
 
-  void listDictionaries().then(list => { known = list; }, () => { /* the lookup says what is wrong */ });
+  const listing = listDictionaries().then(list => { known = list; return list; }, () => null /* the lookup says what is wrong */);
   async function look() {
     const mine = ++epoch;
     waiting?.abort(); progress = null; failure = ""; undone = ""; answer = null; page = null; opened = []; allSenses = false; translated = null; asking = false; refused = ""; choosing = false; explaining = false; told = null; untold = "";
@@ -87,13 +91,16 @@
       if (request.kind === "phrase") {
         if (!translationReady || !target || !(machineWords || lyricsLookup.phraseModel)) return;
         busy = true;
-        const result = await translatePhrase(request.text, request.context, language, into);
+        const result = await translatePhrase({ text: request.text, context: request.context, language, into, model: lyricsLookup.phraseModel });
         if (mine === epoch) translated = result;
       } else {
         busy = true;
-        if (foreign && online && machineWords) void translateWord();
+        if (translatesFirst) void translateWord();
         const longer = inner ? [] : request.longer, startsLine = !inner && request.startsLine;
-        if (language) {
+        // Captions may be in a language that nothing here can look up: then only the translation service helps.
+        const list = language ? await listing : null;
+        if (mine !== epoch) return;
+        if (language && !(list?.length && !list.some(item => item.language === language))) {
           const result = await lookupWord(language, word, longer, startsLine);
           if (mine !== epoch) return;
           answer = result;
@@ -119,7 +126,7 @@
     if (request.kind !== "word" || asking) return;
     const mine = epoch;
     asking = true; refused = "";
-    try { const result = await translatePhrase(word, inner ? "" : request.line, language, into, true); if (mine === epoch) translated = result; }
+    try { const result = await translatePhrase({ text: word, context: inner ? "" : request.line, language, into, meanings: true, model: !machineWords }); if (mine === epoch) translated = result; }
     catch (error) { if (mine === epoch) refused = text(error); }
     finally { if (mine === epoch) asking = false; }
   }
@@ -198,9 +205,14 @@
         <button type="button" class="lookup-button" onclick={() => void translateWord()}>Retry</button>
       {/if}
 {/snippet}
+{#snippet allowModel()}
+  <p>{machineWords ? "Your AI model can translate them instead. When the free service fails, the words you select, with their lines, then go to it." : "Words you select, with their lines, go to your AI model."} This is asked once.</p>
+  <button type="button" class="lookup-button" onclick={() => { lyricsLookup.setPhraseModel(true); void look(); }}>Translate with AI</button>
+{/snippet}
 {#snippet songChoice()}
   {#if known.length}<label class="song-language"><span>{inner ? "Word is in" : "Lyrics are in"}</span><select aria-label={inner ? "Language of the word" : "Language of the lyrics"} value={language ?? ""} onchange={event => { const code = event.currentTarget.value; if (code && inner) trail = [...trail.slice(0, -1), { ...inner, language: code }]; else if (code) onLanguage(code); }}>
     {#if !language}<option value="">Choose…</option>{/if}
+    {#if language && wordless}<option value={language}>{nameOf(language)}</option>{/if}
     {#each known as item (item.language)}<option value={item.language}>{item.name}</option>{/each}
   </select></label>{/if}
 {/snippet}
@@ -224,11 +236,10 @@
       {:else if !target}{@render targetChoice(false)}
       {:else if translated}<p class="translation">{translated.text}</p>
         <p class="credit">{language ? `${nameOf(language)} to ${nameOf(translated.targetLanguage)}` : `To ${nameOf(translated.targetLanguage)}`} · Machine translation by {service(translated)}</p>
-      {:else if !machineWords && !lyricsLookup.phraseModel}
-        <p>Words you select, with their lines, go to your AI model. This is asked once.</p>
-        <button type="button" class="lookup-button" onclick={() => { lyricsLookup.setPhraseModel(true); void look(); }}>Translate with AI</button>
+      {:else if !machineWords && !lyricsLookup.phraseModel}{@render allowModel()}
       {:else if busy}<p class="quiet">Translating…</p>
-      {:else if failure}<p role="alert">{failure}</p><button type="button" class="lookup-button" onclick={() => void look()}>Retry</button>{/if}
+      {:else if failure}<p role="alert">{failure}</p><button type="button" class="lookup-button" onclick={() => void look()}>Retry</button>
+        {#if explain && machineWords && !lyricsLookup.phraseModel}{@render allowModel()}{/if}{/if}
     {:else}
       {#if inner && !isPhone()}<button type="button" class="lookup-link" onclick={back}>← Back</button>{/if}
       {#if foreign}{@render machine()}
@@ -270,7 +281,8 @@
       {:else if busy && !asking}<p class="quiet">Looking up…</p>
       {:else if !busy && !language}<p class="quiet">Choose the language of the lyrics to see the entry of this word.</p>{@render songChoice()}
       {:else if !busy && !translated && !refused}
-        {#if translate || answer?.installed}<p>There is no entry for this word.</p>
+        {#if wordless}<p>There is no dictionary for {nameOf(language!)}.</p>
+        {:else if translate || answer?.installed}<p>There is no entry for this word.</p>
         {:else}<p>The host has no {languageLabel} dictionary.</p>{/if}
       {/if}
       {#if !foreign}{@render machine()}{/if}
@@ -364,6 +376,9 @@
   .lookup-language { flex: none; width: auto; min-width: 0; margin: 0; padding: 2px 0; background: transparent; border: 0; box-shadow: none; color: var(--context-menu-muted, var(--muted)); font-size: 13px; font-weight: 400; white-space: nowrap; }
   :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet :is(.phone-sheet-title, .phrase-languages) button.lookup-language) { width: auto; font-size: 13px; }
   :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .lookup .song-language select) { width: auto; margin: 0; }
+  /* As close as the text under the title of a single word; the button keeps its size for a finger. */
+  .phrase-languages { margin: -20px 0 -16px; }
+  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .lookup .phrase-languages button.lookup-language) { min-height: 44px; margin: 0; }
   .lookup .song-language { display: flex; flex-direction: row; justify-content: flex-start; margin: 0; align-items: center; gap: 10px; font-size: 13px; }
   .song-language select { width: auto; margin: 0; }
   .lookup-button { justify-self: start; }

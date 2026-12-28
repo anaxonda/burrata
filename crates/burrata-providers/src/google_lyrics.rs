@@ -181,12 +181,14 @@ pub fn parse_transliteration(value: &Value, source: &str) -> Result<String, Stri
     Ok(output)
 }
 
-/// Google's name for a language of a song; "auto" when it is not known, or not told apart by us.
+/// Google's name for a language of a song; "auto" when it is not known, not told apart by us, or
+/// none of ours: a client may name any language, and Google finds it out by itself.
 pub fn language(code: Option<&str>) -> &str {
     match code {
         Some("he") => "iw",
         None | Some("zh" | "grc") => "auto",
-        Some(code) => code,
+        Some(code) if crate::dictionaries::language(code).is_some() => code,
+        Some(_) => "auto",
     }
 }
 
@@ -291,6 +293,13 @@ pub async fn meanings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_language_without_a_dictionary_is_left_to_google() {
+        assert_eq!(
+            [Some("fr"), Some("he"), Some("zh"), Some("th"), None].map(language),
+            ["fr", "iw", "auto", "auto", "auto"]
+        );
+    }
     #[test]
     fn website_rpc_checks_the_echoed_document_and_reassembles_segments() {
         let raw = json!([

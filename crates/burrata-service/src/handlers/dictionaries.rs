@@ -6,7 +6,7 @@ use crate::{
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::{
-    connections::{ConnectionManager, LyricsTranslationConnection, LyricsTranslationProvider},
+    connections::{ConnectionManager, LyricsTranslationConnection},
     dictionaries::{language, Dictionaries},
     lyrics_translation, wiktionary,
 };
@@ -39,15 +39,19 @@ fn language_arg(a: &Value) -> Result<&'static (&'static str, &'static str, u64),
         .ok_or_else(|| CommandError::invalid_argument("There is no dictionary for this language"))
 }
 
-/// The language a client found for a whole song, to tell a translation service.
-pub(super) fn song_language(a: &Value, key: &str) -> Result<Option<&'static str>, CommandError> {
-    optional_str_arg(a, key, 8)?
-        .map(|code| {
-            language(&code)
-                .map(|&(code, _, _)| code)
-                .ok_or_else(|| CommandError::invalid_argument(format!("{key} is not known")))
-        })
-        .transpose()
+/// The language a client found for a whole song, to tell a translation service. There need not
+/// be a dictionary for it.
+pub(super) fn song_language(a: &Value, key: &str) -> Result<Option<String>, CommandError> {
+    let Some(code) = optional_str_arg(a, key, 35)? else {
+        return Ok(None);
+    };
+    let main = code.split('-').next().unwrap_or_default();
+    if !(2..=3).contains(&main.len()) || !main.bytes().all(|c| c.is_ascii_alphabetic()) {
+        return Err(CommandError::invalid_argument(format!(
+            "{key} must be a language code such as fr"
+        )));
+    }
+    Ok(Some(main.to_ascii_lowercase()))
 }
 
 /// The language to translate into, when it is not the one in the settings.
@@ -144,20 +148,26 @@ pub(super) fn call<'a>(
                 let context = optional_str_arg(&a, "context", 2000)?.unwrap_or_default();
                 let language = song_language(&a, "language")?;
                 let meanings = a.get("meanings").and_then(Value::as_bool).unwrap_or(false);
+                // Words are also translated without a press of a button; that must not cost anything.
+                let allow_model = a
+                    .get("allowModel")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let manager = ctx.connections.clone();
-                let mut connection = on_disk(move || manager.lyrics_translation())
+                let connection = on_disk(move || manager.lyrics_translation())
                     .await?
                     .ok_or_else(|| {
                         CommandError::failed("Lyrics translation is disabled in Connections")
                     })?
                     .into_language(target_language(&a)?.as_deref())
                     .map_err(CommandError::invalid_argument)?;
-                // A word is also asked for without a press of a button; that must not cost anything.
-                if meanings && connection.provider == LyricsTranslationProvider::Auto {
-                    connection.provider = LyricsTranslationProvider::GoogleFree;
-                }
                 let done = lyrics_translation::translate_phrase(
-                    connection, &text, &context, language, meanings,
+                    connection,
+                    &text,
+                    &context,
+                    language.as_deref(),
+                    meanings,
+                    allow_model,
                 )
                 .await
                 .map_err(|e| CommandError::failed(super::library_files::safe_message(&e)))?;
@@ -194,7 +204,7 @@ pub(super) fn call<'a>(
                     &line,
                     &before,
                     &after,
-                    language,
+                    language.as_deref(),
                 )
                 .await
                 .map_err(|e| CommandError::failed(super::library_files::safe_message(&e)))?;
@@ -210,4 +220,21 @@ fn word_explanation_connection(
     manager: &ConnectionManager,
 ) -> Result<LyricsTranslationConnection, String> {
     manager.media_context_connection()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_may_be_in_a_language_without_a_dictionary() {
+        let told = |code: &str| song_language(&json!({"language": code}), "language");
+        assert_eq!(told("th").unwrap().as_deref(), Some("th"));
+        assert_eq!(told("pt-BR").unwrap().as_deref(), Some("pt"));
+        assert_eq!(told("").unwrap(), None);
+        for wrong in ["x", "Thai language", "t1", "th\nand more"] {
+            assert!(told(wrong).is_err(), "{wrong}");
+        }
+        assert!(language_arg(&json!({"language": "th"})).is_err());
+    }
 }

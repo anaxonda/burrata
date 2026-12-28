@@ -247,7 +247,7 @@ pub(super) fn call<'a>(
                             connection,
                             source_hash,
                             lines,
-                            language,
+                            language.as_deref(),
                         )
                         .await
                     }
@@ -258,7 +258,7 @@ pub(super) fn call<'a>(
                             lines,
                             start,
                             end,
-                            language,
+                            language.as_deref(),
                         )
                         .await
                     }

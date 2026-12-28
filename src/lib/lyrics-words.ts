@@ -28,6 +28,10 @@ export function pieces(line: string, language = ""): Piece[] {
   return out;
 }
 
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+/** Whether `pieces` finds single words in this text: some languages write no spaces, and an old browser cannot cut those. */
+export const cutsWords = (text: string, language = ""): boolean => segmenter(language) !== null || !UNSPACED.test(text);
+
 const JOINERS = /^[-‐‑'’]$/;
 const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 /** The word with what is written together with it, longest first: arc-en-ciel for ciel, goin' for goin, 食べた for 食べ. */
@@ -66,14 +70,16 @@ export function longerWords(list: Piece[], at: number): string[] {
 }
 
 /** Letters that belong together: a song may mix two, such as Korean and English. */
-export type Script = "latin" | "cyrillic" | "greek" | "hebrew" | "arabic" | "devanagari" | "hangul" | "cjk";
+export type Script = "latin" | "cyrillic" | "greek" | "hebrew" | "arabic" | "devanagari" | "hangul" | "cjk" | "other";
 const SCRIPTS: [Script, RegExp][] = [
   ["hangul", /\p{Script=Hangul}/u], ["cjk", NO_SPACES], ["latin", /\p{Script=Latin}/u], ["cyrillic", /\p{Script=Cyrillic}/u], ["greek", /\p{Script=Greek}/u],
   ["hebrew", /\p{Script=Hebrew}/u], ["arabic", /\p{Script=Arabic}/u], ["devanagari", /\p{Script=Devanagari}/u],
 ];
 export const scriptOf = (word: string): Script | null => SCRIPTS.find(([, letters]) => letters.test(word))?.[0] ?? null;
-/** The languages there are dictionaries for, by their letters. */
-const LANGUAGE_SCRIPT: Record<string, Script> = { ko: "hangul", ja: "cjk", zh: "cjk", ru: "cyrillic", uk: "cyrillic", el: "greek", grc: "greek", he: "hebrew", ar: "arabic", fa: "arabic", hi: "devanagari" };
+/** By their letters; all others are written in Latin ones. Captions may be in any language. */
+const LANGUAGE_SCRIPT: Record<string, Script> = { ko: "hangul", ja: "cjk", zh: "cjk", ru: "cyrillic", uk: "cyrillic", el: "greek", grc: "greek", he: "hebrew", ar: "arabic", fa: "arabic", hi: "devanagari",
+  bg: "cyrillic", sr: "cyrillic", mk: "cyrillic", be: "cyrillic", kk: "cyrillic", ky: "cyrillic", mn: "cyrillic", tg: "cyrillic", yi: "hebrew", iw: "hebrew", ur: "arabic", ps: "arabic", sd: "arabic", ug: "arabic", mr: "devanagari", ne: "devanagari", sa: "devanagari",
+  ...Object.fromEntries("th lo km my ka hy am ti ta te ml kn bn as gu pa or si bo dz dv".split(" ").map(code => [code, "other"])) };
 export const languageScript = (language: string): Script => LANGUAGE_SCRIPT[language] ?? "latin";
 
 /** Small words that songs are full of and that few other languages have. */

@@ -66,7 +66,7 @@ pub struct LyricsTranslationResponse {
 /// What helps to translate some lines, but is not itself translated.
 #[derive(Default, Serialize)]
 struct Around<'a> {
-    /// Code of the song's language, one of `dictionaries::LANGUAGES`; `None` leaves it to the service.
+    /// Code of the song's language; `None` leaves it to the service.
     language: Option<&'a str>,
     /// The lines next to a batch. Only an AI model gets them.
     before: Vec<&'a str>,
@@ -394,6 +394,14 @@ fn free_cooldown() -> &'static Mutex<Option<Instant>> {
     static COOLDOWN: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
     COOLDOWN.get_or_init(|| Mutex::new(None))
 }
+/// Google failed a moment ago.
+fn cooling_down() -> bool {
+    free_cooldown()
+        .lock()
+        .ok()
+        .and_then(|value| *value)
+        .is_some_and(|until| Instant::now() < until)
+}
 
 pub async fn translate_current_document(
     connection: LyricsTranslationConnection,
@@ -454,13 +462,15 @@ pub async fn translate_current_chunk(
 
 /// Translates words picked from a song. An AI model is also given `context`, the lines
 /// they are from; Google is sent the words alone. `meanings` also asks what a single word
-/// can mean otherwise, by kind of word.
+/// can mean otherwise, by kind of word. Only with `allow_model` may an AI model, which can
+/// cost money, be asked; otherwise it is the free service or nothing.
 pub async fn translate_phrase(
     connection: LyricsTranslationConnection,
     phrase: &str,
     context: &str,
     language: Option<&str>,
     meanings: bool,
+    allow_model: bool,
 ) -> Result<LyricsTranslationResponse, String> {
     let lines: Vec<_> = phrase
         .lines()
@@ -486,7 +496,36 @@ pub async fn translate_phrase(
         meanings,
         ..Around::default()
     };
-    translate_validated_document(connection, source_hash, lines, around).await
+    if allow_model {
+        return translate_validated_document(connection, source_hash, lines, around).await;
+    }
+    let free = free_only(connection)?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        translate_validated_document(free, source_hash, lines, around),
+    )
+    .await
+    .map_err(|_| "Google Translate took too long; try again later")?
+}
+
+/// The connection without its AI model.
+fn free_only(
+    mut connection: LyricsTranslationConnection,
+) -> Result<LyricsTranslationConnection, String> {
+    match connection.provider {
+        LyricsTranslationProvider::GoogleFree => {}
+        LyricsTranslationProvider::Auto if cooling_down() => {
+            return Err("Google Translate is temporarily unavailable; try again in a minute".into())
+        }
+        LyricsTranslationProvider::Auto => {
+            connection.provider = LyricsTranslationProvider::GoogleFree;
+        }
+        LyricsTranslationProvider::OpenaiCompatible => {
+            return Err("Allow the AI model for these words first".into())
+        }
+    }
+    connection.api_key.clear();
+    Ok(connection)
 }
 
 async fn translate_validated_document(
@@ -519,12 +558,7 @@ async fn translate_validated_document(
             let key_available = !connection.api_key.is_empty()
                 && !connection.base_url.trim().is_empty()
                 && !connection.model.trim().is_empty();
-            let cooling = key_available
-                && free_cooldown()
-                    .lock()
-                    .ok()
-                    .and_then(|value| *value)
-                    .is_some_and(|until| Instant::now() < until);
+            let cooling = key_available && cooling_down();
             let free = async {
                 if cooling {
                     Err("Free translation is cooling down".into())
@@ -625,6 +659,8 @@ fn openai_body(
     let mut user = json!({"sourceHash":source_hash,"lines":source});
     if let Some((_, name, _)) = around.language.and_then(crate::dictionaries::language) {
         system.push_str(&format!(" The song is in {name}."));
+    } else if let Some(code) = around.language {
+        system.push_str(&format!(" The language code of the song is {code}."));
     }
     if !around.before.is_empty() || !around.after.is_empty() {
         system.push_str(" `contextBefore` and `contextAfter` are the neighbouring lines of the song. Use them only to understand the lines in `lines`: never translate or return them.");
@@ -844,11 +880,24 @@ fn parse_google_translation(value: &Value, source_lines: &[&str]) -> Result<Vec<
     Ok(lines)
 }
 
+// What Google answers in a test: an error, or never anything.
+#[cfg(test)]
+tokio::task_local! {
+    static GOOGLE_FAILS: Option<&'static str>;
+}
+
 async fn translate_google(
     language: &str,
     lines: &[lyrics::LyricsLine],
     around: &Around<'_>,
 ) -> Result<Translated, String> {
+    #[cfg(test)]
+    if let Ok(failure) = GOOGLE_FAILS.try_with(|failure| *failure) {
+        return match failure {
+            Some(failure) => Err(failure.into()),
+            None => std::future::pending().await,
+        };
+    }
     // Public keyless JSON interface. It needs neither an account nor an API
     // credential. A rate limit ends this attempt; no mobile-page scraping,
     // account cookies, or endpoint rotation is used.
@@ -1061,7 +1110,7 @@ mod tests {
         };
         for (text, meanings) in [(" \n ", false), ("two words", true), ("two\nlines", true)] {
             assert!(
-                translate_phrase(connection.clone(), text, "a line", None, meanings)
+                translate_phrase(connection.clone(), text, "a line", None, meanings, false)
                     .await
                     .is_err()
             );
@@ -1187,6 +1236,7 @@ mod tests {
                 "Quiero volver",
                 Some("es"),
                 meanings,
+                true,
             )
         };
         let done = ask(true).await.unwrap();
@@ -1233,6 +1283,45 @@ mod tests {
             *asked,
             json!({"word": "volver", "line": "Quiero volver", "contextBefore": ["Ayer"], "contextAfter": []})
         );
+    }
+
+    #[tokio::test]
+    async fn a_phrase_never_reaches_a_model_before_that_is_allowed() {
+        let (_, lines) = song(&["dos palabras"]);
+        let (mut connection, server) = model(vec![answer(&lines)]);
+        let ask = |connection: &LyricsTranslationConnection, allowed| {
+            translate_phrase(
+                connection.clone(),
+                "dos palabras",
+                "Quiero dos palabras",
+                Some("es"),
+                false,
+                allowed,
+            )
+        };
+        // Only a model is set up: refused without a request.
+        assert!(ask(&connection, false).await.is_err());
+        connection.provider = LyricsTranslationProvider::Auto;
+        let limited = GOOGLE_FAILS.scope(Some("Google is rate limited"), ask(&connection, false));
+        assert_eq!(limited.await.unwrap_err(), "Google is rate limited");
+        tokio::time::pause();
+        let hanging = GOOGLE_FAILS.scope(None, ask(&connection, false));
+        assert!(hanging.await.unwrap_err().contains("too long"));
+        tokio::time::resume();
+        *free_cooldown().lock().unwrap() = Some(Instant::now() + Duration::from_secs(60));
+        let cooling = GOOGLE_FAILS.scope(Some("asked"), ask(&connection, false));
+        assert!(cooling.await.unwrap_err().contains("in a minute"));
+        *free_cooldown().lock().unwrap() = None;
+        assert!(!server.is_finished());
+
+        let allowed = GOOGLE_FAILS.scope(Some("Google is rate limited"), ask(&connection, true));
+        let done = allowed.await.unwrap();
+        *free_cooldown().lock().unwrap() = None;
+        assert_eq!(
+            (done.lines[0].text.as_str(), done.fallback_used),
+            ("<dos palabras>", true)
+        );
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 
     /// Prints old (each batch by itself) and new (language told, lines around) side by side.

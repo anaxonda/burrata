@@ -32,7 +32,7 @@ beforeEach(() => {
   // Most tests press words to look them up; what a press does is tested by itself.
   lyricsLookup.setClick("word");
   answers = {
-    list_dictionaries: () => ({ dictionaries: [{ language: "fr", name: "French", bytes: 6_198_933, installed }, { language: "es", name: "Spanish", bytes: 10_616_231, installed: false }] }),
+    list_dictionaries: () => ({ dictionaries: [{ language: "fr", name: "French", bytes: 6_198_933, installed }, { language: "es", name: "Spanish", bytes: 10_616_231, installed: false }, { language: "en", name: "English", bytes: 38_732_230, installed: false }] }),
     lookup_dictionary_word: ({ language }: { language: string }) => ({ language, name: "French", installed, bytes: 6_198_933, found: installed ? found : null }),
     download_dictionary: () => { installed = true; return { started: true }; },
     remove_dictionary: () => { installed = false; return { removed: true }; },
@@ -279,7 +279,109 @@ describe("looking up words in lyrics", () => {
     expect(popup()!.textContent).toContain("I love you");
     // Once agreed, the next phrase is translated at once.
     expect(localStorage.getItem("burrata.lyrics-phrase-model.v1")).toBe("1");
+    expect(phrases()).toEqual([expect.objectContaining({ allowModel: true })]);
     lyricsLookup.setPhraseModel(false);
+  });
+
+  it("asks before a phrase may cost money when the free service fails", async () => {
+    lyricsLookup.set(true);
+    answers.translate_lyrics_phrase = ({ allowModel }: { allowModel?: boolean }) => { if (!allowModel) throw new Error("Google Translate is temporarily rate limited"); return { text: "from the model", targetLanguage: "en", provider: "openRouter", model: "fixture" }; };
+    await show();
+    await select(document.querySelector("[data-lyric-line]")!);
+    expect(phrases()).toHaveLength(1); expect(phrases()[0]).not.toHaveProperty("allowModel");
+    expect(popup()!.querySelector("[role=alert]")!.textContent).toContain("rate limited");
+    await click(button(/^Retry$/));
+    expect(phrases()[1]).not.toHaveProperty("allowModel");
+    await click(button(/^Translate with AI$/));
+    expect(phrases()).toHaveLength(3); expect(phrases()[2]).toHaveProperty("allowModel", true);
+    expect(popup()!.textContent).toContain("from the model");
+    lyricsLookup.setPhraseModel(false);
+    // Without an AI service there is nothing to allow.
+    destroy!(); document.body.innerHTML = "";
+    await show({ wordLookup: { manage: true, translate: true, explain: false, words: true } });
+    await select(document.querySelector("[data-lyric-line]")!);
+    expect(button(/^Retry$/)).toBeDefined(); expect(button(/^Translate with AI$/)).toBeUndefined();
+  });
+
+  it("looks up a single word that is selected by dragging", async () => {
+    lyricsLookup.set(true); lyricsLookup.setClick("jump");
+    const { onSeek } = await show();
+    pointer(word("sais"), "down"); pointer(word("sais"), "move", { clientX: 30 });
+    window.getSelection()!.selectAllChildren(word("sais"));
+    document.dispatchEvent(new Event("selectionchange"));
+    pointer(word("sais"), "up", { clientX: 30 }); await click(word("sais")); await rest(350); await settle();
+    expect(lookups()).toEqual([{ language: "fr", word: "sais" }]);
+    expect(popup()!.getAttribute("aria-label")).toBe("Dictionary");
+    document.dispatchEvent(new Event("selectionchange")); await rest(350); await settle();
+    expect(lookups()).toHaveLength(1); expect(onSeek).not.toHaveBeenCalled(); expect(phrases()).toEqual([]);
+  });
+
+  it("tells a refrain by its place, not by its text", async () => {
+    lyricsLookup.set(true);
+    const lines = ["Je suis là pour toi", "Oh ma vie", "Tu es dans la nuit", "Oh ma vie", "Et le vent est froid"].map((text, index) => ({ id: `r${index}`, timeSeconds: 10 + index, text }));
+    const translateLyrics = vi.fn(async (sourceHash: string) => ({ sourceHash, targetLanguage: "en", provider: "googleFree", fallbackUsed: false, lines: lines.map((line, index) => ({ id: line.id, text: `translated ${index}` })) }));
+    for (const status of ["synced", "unsynced"]) {
+      call.mockClear();
+      await show({ translateLyrics }, { status, lines: lines.map(line => ({ ...line, timeSeconds: status === "synced" ? line.timeSeconds : null })) });
+      const second = () => [...document.querySelectorAll<HTMLElement>("[data-word]")].filter(node => node.textContent === "vie")[1]!;
+      await click(second()); await click(button(/^Explain with AI$/));
+      expect(call).toHaveBeenCalledWith("explain_lyrics_word", expect.objectContaining({ line: "Oh ma vie", before: ["Je suis là pour toi", "Oh ma vie", "Tu es dans la nuit"], after: ["Et le vent est froid"] }));
+      await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
+      window.dispatchEvent(new Event("burrata:toggle-lyrics-translation")); await settle();
+      await click(second());
+      expect(popup()!.querySelector(".this-line")!.textContent).toContain("translated 3");
+      destroy!(); destroy = undefined; document.body.innerHTML = ""; lyricsTranslationChoice.set(false);
+    }
+  });
+
+  it("translates captions in a language without a dictionary, also in a browser that cannot cut its words", async () => {
+    lyricsLookup.set(true);
+    const text = "ฉันรักเธอมาก", captions = { language: "th", automatic: false, lines: [{ id: "c1", timeSeconds: 1, text }] };
+    answers.get_current_youtube_transcript = () => captions;
+    const playing = { ...track, providerId: "_l1DbqVacBc", sourceUrl: "https://www.youtube.com/watch?v=_l1DbqVacBc" };
+    const open = async () => { await show({ transcriptTrack: playing }); await click(button(/^Show YouTube transcript$/)); };
+    await open();
+    await select(document.querySelector("[data-lyric-line]")!);
+    expect(phrases()).toEqual([expect.objectContaining({ text, language: "th" })]);
+    await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
+    window.getSelection()!.removeAllRanges();
+    await click(document.querySelector<HTMLElement>("[data-word]")!);
+    // Nothing here can look it up: only the translation service is asked.
+    expect(lookups()).toEqual([]); expect(asked()).not.toContain("lookup_word_online");
+    expect(phrases()[1]).toMatchObject({ language: "th", meanings: true });
+    expect(popup()!.querySelector(".lookup-language")!.textContent).toContain("Thai → English");
+    destroy!(); destroy = undefined; document.body.innerHTML = ""; call.mockClear();
+    const Segmenter = Object.getOwnPropertyDescriptor(Intl, "Segmenter")!;
+    Object.defineProperty(Intl, "Segmenter", { configurable: true, value: undefined });
+    try {
+      // Another language, because the way to cut one is kept.
+      captions.language = "lo"; captions.lines[0]!.text = "ຂ້ອຍຮັກເຈົ້າ";
+      await open();
+      expect(document.querySelectorAll("[data-word]")).toHaveLength(1);
+      const letters = document.createTreeWalker(document.querySelector("[data-word]")!, NodeFilter.SHOW_TEXT).nextNode()!, range = document.createRange();
+      range.setStart(letters, 0); range.setEnd(letters, 7);
+      window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange")); await rest(350); await settle();
+      expect(phrases()).toEqual([expect.objectContaining({ text: "ຂ້ອຍຮັກ", language: "lo" })]);
+    } finally { Object.defineProperty(Intl, "Segmenter", Segmenter); }
+  });
+
+  it("never jumps when a held touch is taken over or the lyrics scroll, whatever holding does", async () => {
+    lyricsLookup.set(true);
+    const touch = { pointerType: "touch" };
+    for (const click of ["jump", "word"] as const) for (const scrolls of [false, true]) {
+      lyricsLookup.setClick(click);
+      const { target, onSeek } = await show();
+      pointer(word("sais"), "down", touch); await rest(500);
+      expect(document.querySelector(".held")).not.toBeNull();
+      if (scrolls) target.querySelector(".lyrics-scroll")!.dispatchEvent(new Event("scroll"));
+      pointer(word("sais"), "cancel", touch); await settle();
+      expect(onSeek, `${click} ${scrolls}`).not.toHaveBeenCalled();
+      expect(document.querySelector(".held")).toBeNull();
+      // Holding for a lookup is what the browser's own selection takes over.
+      expect(popup() !== null, `${click} ${scrolls}`).toBe(click === "jump" && !scrolls);
+      destroy!(); destroy = undefined; document.body.innerHTML = ""; window.getSelection()!.removeAllRanges();
+    }
   });
 
   it("offers Google's opinion as a link beside Wiktionary when a word has meanings", async () => {
@@ -294,6 +396,8 @@ describe("looking up words in lyrics", () => {
     expect(button(/^Google Translate$/)).toBeUndefined();
   });
 
+  const phrases = () => call.mock.calls.filter(([name]) => name === "translate_lyrics_phrase").map(([, args]) => args);
+  const select = async (node: Node) => { window.getSelection()!.selectAllChildren(node); document.dispatchEvent(new Event("selectionchange")); await rest(350); await settle(); };
   const ENGLISH = { status: "synced", lines: ["I was walking in the rain and you were there", "All that we have is the road and the light", "Do not tell me what you want"].map((text, index) => ({ id: `e${index}`, timeSeconds: 10 + index * 10, text })) };
   const choose = (name: string) => click([...popup()!.querySelectorAll<HTMLElement>("[role=option]")].find(node => node.textContent!.includes(name))!);
 
