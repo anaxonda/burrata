@@ -1331,6 +1331,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (!track) return;
     this.needsAac.add(track.id);
     this.signed.delete(track.id);
+    // The same play goes on: it is not recorded twice.
+    if (this.recordedGeneration === this.generation) this.recordedGeneration++;
     await this.load(this.index, { position, autoplay });
   }
 

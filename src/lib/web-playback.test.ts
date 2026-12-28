@@ -726,6 +726,21 @@ describe("WebPlaybackBackend", () => {
     expect(backend.snapshot().trackId).toBe("b");
   });
 
+  it("counts one play once when Safari goes on with AAC after it was counted", async () => {
+    const onPlayed = vi.fn();
+    const { backend, audios } = setup({ preferAac: true, nativeOpus: true, mimeType: "audio/webm", onPlayed });
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    audios[0].currentTime = 31;
+    audios[0].fire("timeupdate");
+    expect(onPlayed).toHaveBeenCalledTimes(1);
+    audios[0].fire("error");
+    await settle();
+    audios[0].currentTime = 12;
+    audios[0].fire("timeupdate");
+    expect(backend.snapshot()).toMatchObject({ trackId: "a", status: "playing" });
+    expect(onPlayed).toHaveBeenCalledTimes(1);
+  });
+
   it("an Opus song that played to its end moves on as before", async () => {
     const { backend, audios } = setup({ preferAac: true, nativeOpus: true, mimeType: "audio/webm" });
     await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
