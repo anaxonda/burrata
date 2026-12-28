@@ -7407,7 +7407,7 @@ async fn merge_recordings(
 fn import_tracks(state: State<'_, AppState>, text: String, kind: String) -> Result<Vec<Track>> {
     state
         .store
-        .keep_earlier_import_ids(imports::parse(&text, &kind)?)?
+        .name_imported_songs(imports::parse(&text, &kind)?)?
         .into_iter()
         .map(|t| state.store.save_track(&t))
         .collect()

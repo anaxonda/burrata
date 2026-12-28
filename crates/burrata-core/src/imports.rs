@@ -1,7 +1,7 @@
 //! User imports preserve uncertainty: text names do not prove catalog identity.
 use crate::models::Track;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub fn parse(text: &str, kind: &str) -> Result<Vec<Track>, String> {
     if text.len() > 2 * 1024 * 1024 {
@@ -72,26 +72,65 @@ fn names_hash(names: [String; 3]) -> String {
     format!("{:x}", Sha256::digest(names.join("\n").as_bytes()))
 }
 
-/// The provider id of a song known by its names only. Width and compatibility forms and letters
-/// composed in two ways ("ＡＢＣ", "é" as two characters) are the same name.
-pub fn import_id(artist: &str, title: &str, version: &str) -> String {
-    let nfkc = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc();
-    names_hash([artist, title, version].map(|name| nfkc.normalize(name).to_lowercase()))
+fn known_duration(track: &Track) -> Option<f64> {
+    track
+        .duration_seconds
+        .filter(|value| value.is_finite() && *value > 0.0)
 }
 
-/// The provider id an older version of Burrata gave the same imported song, if it was another one.
-pub fn earlier_import_id(track: &Track) -> Option<String> {
-    if track.provider != "import" {
-        return None;
+fn recording_code(track: &Track) -> Option<String> {
+    crate::recording_identity::normalize_isrc(track.isrc.as_deref()?)
+}
+
+/// Two songs of one name that cannot be the same recording: the codes decide, and without two of
+/// them the lengths.
+pub fn other_recording(left: &Track, right: &Track) -> bool {
+    if let (Some(left), Some(right)) = (recording_code(left), recording_code(right)) {
+        return left != right;
     }
-    let version = track.version.as_deref().unwrap_or_default();
-    [version, version.trim()].into_iter().find_map(|version| {
-        let names = [track.artist.as_str(), track.title.as_str(), version];
-        let earlier = names_hash(names.map(str::to_lowercase));
-        (import_id(names[0], names[1], names[2]) == track.provider_id
-            && earlier != track.provider_id)
-            .then_some(earlier)
-    })
+    known_duration(left)
+        .zip(known_duration(right))
+        .is_some_and(|(left, right)| (left - right).abs() > 5.0_f64.max(left.max(right) * 0.02))
+}
+
+/// The same recording by its code, and nothing against it.
+pub fn same_recording(left: &Track, right: &Track) -> bool {
+    recording_code(left).is_some_and(|code| recording_code(right) == Some(code))
+        && known_duration(left)
+            .zip(known_duration(right))
+            .is_some_and(|(left, right)| (left - right).abs() <= 2.0)
+}
+
+/// The provider id of an imported song that needs one of its own, because another recording has
+/// the id made of the names. Playlist files make the same one. `attempt` counts further ones.
+pub fn own_import_id(track: &Track, names_id: &str, attempt: usize) -> String {
+    let mut says = match recording_code(track) {
+        Some(code) => format!("isrc:{code}"),
+        None => {
+            let seconds =
+                known_duration(track).map_or(String::new(), |value| format!("{value:.0}"));
+            format!("\nduration:{seconds}")
+        }
+    };
+    if attempt > 0 {
+        says.push_str(&format!("\n{attempt}"));
+    }
+    format!(
+        "{:x}",
+        Sha256::digest(format!("import:{names_id}\n{says}").as_bytes())
+    )
+}
+
+/// The provider id of the same names without width and composition differences ("ＡＢＣ", "é" as
+/// two characters), when it is another one. Only a place to look: equal names prove nothing.
+pub fn plain_names_id(track: &Track) -> Option<String> {
+    let nfkc = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc();
+    let version = track.version.as_deref().unwrap_or_default().trim();
+    let id = names_hash(
+        [track.artist.as_str(), track.title.as_str(), version]
+            .map(|name| nfkc.normalize(name).to_lowercase()),
+    );
+    (track.provider == "import" && id != track.provider_id).then_some(id)
 }
 
 fn make_track(artist: &str, title: &str, version: Option<String>) -> Result<Track, String> {
@@ -112,7 +151,13 @@ fn make_track_with_missing_artist(
             "Artist is required".into()
         });
     }
-    let id = import_id(artist, title, version.as_deref().unwrap_or("").trim());
+    let identity = format!(
+        "{}\n{}\n{}",
+        artist.to_lowercase(),
+        title.to_lowercase(),
+        version.as_deref().unwrap_or("").trim().to_lowercase()
+    );
+    let id = format!("{:x}", Sha256::digest(identity.as_bytes()));
     Ok(Track {
         id: format!("import:{id}"),
         provider: "import".into(),
@@ -221,8 +266,10 @@ fn csv_tracks(text: &str) -> Result<Vec<Track>, String> {
     let key = column(&["key"]);
     let duration = column(&["duration", "duration_seconds"]);
     let url = column(&["url", "source_url", "sourceurl"]);
-    let mut result = Vec::new();
-    let mut ids = HashSet::new();
+    let mut result = Vec::<Track>::new();
+    // The rows kept under each id. Rows of one name can be different recordings; those are given
+    // their own ids where they are compared with the library.
+    let mut ids = HashMap::<String, Vec<usize>>::new();
     for (n, row) in reader.records().enumerate() {
         let row = row.map_err(|e| format!("CSV row {}: {e}", n + 2))?;
         let value = |idx: Option<usize>| {
@@ -333,8 +380,13 @@ fn csv_tracks(text: &str) -> Result<Vec<Track>, String> {
                 t.source_url = v;
             }
         }
-        if ids.insert(t.id.clone()) {
-            result.push(t)
+        let kept = ids.entry(t.id.clone()).or_default();
+        let repeated = kept
+            .iter()
+            .any(|index| t.provider != "import" || !other_recording(&result[*index], &t));
+        if !repeated {
+            kept.push(result.len());
+            result.push(t);
         }
         if result.len() > 10000 {
             return Err("Import is limited to 10,000 tracks".into());
@@ -387,26 +439,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn width_and_composition_do_not_make_another_song() {
-        let one = |text: &str| parse(text, "tracklist").unwrap().remove(0);
-        let plain = one("ABC - Café");
-        for other in ["ＡＢＣ - Café", "abc - Cafe\u{301}"] {
-            let other = one(other);
-            assert_eq!(other.id, plain.id);
-            let earlier = earlier_import_id(&other).unwrap();
-            assert_ne!(earlier, plain.provider_id);
-        }
-        // Names without such forms have the id they always had.
-        let id = names_hash(["abc", "café", ""].map(str::to_owned));
-        assert_eq!(plain.provider_id, id);
-        assert_eq!(earlier_import_id(&plain), None);
-        assert_ne!(one("ABC - が").id, one("ABC - か").id);
-        // An id that does not come from the names has no earlier one.
-        let mut own = one("ＡＢＣ - Café");
-        own.provider_id = "own".into();
-        assert_eq!(earlier_import_id(&own), None);
+    fn csv_rows_of_one_name_are_dropped_only_as_the_same_recording() {
+        let read = |rows: &str| {
+            parse(&format!("artist,title,isrc,duration\n{rows}"), "csv")
+                .unwrap()
+                .into_iter()
+                .map(|track| (track.title, track.isrc.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        let pair = |title: &str, isrc: &str| (title.to_owned(), isrc.to_owned());
+        let (one, two) = ("USABC2400001", "USABC2400002");
+        assert_eq!(
+            read(&format!("Example,2,{one},180\nExample,②,{two},245\n")),
+            [pair("2", one), pair("②", two)]
+        );
+        assert_eq!(
+            read(&format!("Example,②,{two},245\nExample,2,{one},180\n")),
+            [pair("②", two), pair("2", one)]
+        );
+        assert_eq!(
+            read(&format!("Example,2,{one},180\nExample,2,{two},180\n")),
+            [pair("2", one), pair("2", two)]
+        );
+        assert_eq!(read("Example,2,,180\nExample,2,,245\n").len(), 2);
+        // The same row twice, and one that says less.
+        assert_eq!(
+            read(&format!(
+                "Example,2,{one},180\nexample,2,{one},181\nExample,2,,\n"
+            )),
+            [pair("2", one)]
+        );
+        // The id made of the names is the one every version so far has written.
+        let track = parse("ＡＢＣ - Ｓｏｎｇ", "tracklist").unwrap().remove(0);
+        let id = format!("{:x}", Sha256::digest("ａｂｃ\nｓｏｎｇ\n".as_bytes()));
+        assert_eq!(track.provider_id, id);
     }
-
     #[test]
     fn csv_splits_a_balanced_nested_main_version_without_inventing_duration() {
         let rows = parse(

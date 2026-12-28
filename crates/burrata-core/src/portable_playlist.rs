@@ -244,11 +244,13 @@ impl PortableTrack {
 
     pub fn to_track(&self) -> Track {
         let artist = format_artist_credit(&self.artists);
-        let digest = crate::imports::import_id(
-            &artist,
-            &self.title,
-            self.version.as_deref().unwrap_or_default(),
+        let identity = format!(
+            "{}\n{}\n{}",
+            artist.to_lowercase(),
+            self.title.to_lowercase(),
+            self.version.as_deref().unwrap_or_default().to_lowercase()
         );
+        let digest = sha256_hex(identity.as_bytes());
         Track {
             id: format!("import:{digest}"),
             provider: "import".into(),
@@ -1678,6 +1680,11 @@ fn unknown_fields(object: &Map<String, Value>, known: &[&str]) -> BTreeMap<Strin
         .filter(|(key, _)| !known.contains(&key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(test)]

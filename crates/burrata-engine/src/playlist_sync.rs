@@ -7354,10 +7354,6 @@ impl NewNames {
         };
         // One id for each identifier, so that the same recording is found again by any of them.
         let mut ids = vec![plain.clone()];
-        // An older version wrote the same names as another id.
-        let earlier = burrata_core::imports::earlier_import_id(&new.track)
-            .map(|id| format!("{}:{id}", new.track.provider));
-        ids.extend(earlier.clone());
         ids.extend(keys.iter().map(|key| own(key)));
         ids.push(own(&all));
         let mut stored = HashMap::new();
@@ -7373,8 +7369,7 @@ impl NewNames {
             }
             let mut fitting = Vec::new();
             for id in &ids[from..] {
-                let is_earlier = earlier.as_ref() == Some(id);
-                let kept_apart = (*id == plain || is_earlier) && current.contains_key(id);
+                let kept_apart = *id == plain && current.contains_key(id);
                 let fits = if let Some((first, evidence)) = self.taken.get(id) {
                     if told {
                         evidence.is_song_of(&new)
@@ -7398,7 +7393,7 @@ impl NewNames {
                             })
                     }
                 } else {
-                    if free.is_none() && !kept_apart && !is_earlier {
+                    if free.is_none() && !kept_apart {
                         free = Some(id.clone());
                     }
                     false
@@ -10336,19 +10331,47 @@ mod tests {
     }
 
     #[test]
-    fn a_song_imported_by_an_older_version_is_not_imported_again() {
+    fn songs_told_apart_by_an_older_version_keep_their_ids() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
-        let read = || {
-            let song = crate::imports::parse("ＡＢＣ - Song", "tracklist").unwrap();
-            name_read_songs(&store, song.into_iter().map(ReadSong::New).collect()).unwrap()
+        let path = dir.path().join("db.sqlite");
+        let song = |isrc: &str, seconds: f64| {
+            let track = Track {
+                title: "Ｓｏｎｇ".into(),
+                artist: "ＡＢＣ".into(),
+                isrc: Some(isrc.into()),
+                duration_seconds: Some(seconds),
+                ..Track::default()
+            };
+            crate::portable_playlist::PortableTrack::from_track(&track).to_track()
         };
-        let new = read().remove(0);
-        let mut saved = new.clone();
-        saved.provider_id = burrata_core::imports::earlier_import_id(&new).unwrap();
-        saved.id = format!("import:{}", saved.provider_id);
-        store.save_track(&saved).unwrap();
-        assert_eq!(read()[0].id, saved.id);
+        let read = || [song("USABC2400001", 180.0), song("USABC2400002", 245.0)];
+        // The ids as every version so far has written them.
+        let plain = format!("import:{}", digest("ａｂｃ\nｓｏｎｇ\n".as_bytes()));
+        let own = digest(format!("{plain}\nisrc:USABC2400002").as_bytes());
+        let ids = [plain, format!("import:{own}")];
+        let named = |store: &Store, songs: Vec<Track>| {
+            let songs = songs.into_iter().map(ReadSong::New).collect();
+            let named = name_read_songs(store, songs).unwrap();
+            named.into_iter().map(|track| track.id).collect::<Vec<_>>()
+        };
+        {
+            let store = crate::storage_open::open_store(&path).unwrap();
+            assert_eq!(named(&store, read().to_vec()), ids);
+            for (mut track, id) in read().into_iter().zip(&ids) {
+                track.id = id.clone();
+                track.provider_id = id["import:".len()..].to_owned();
+                store.save_track(&track).unwrap();
+            }
+        }
+        let store = crate::storage_open::open_store(&path).unwrap();
+        let [first, second] = read();
+        assert_eq!(named(&store, vec![first.clone(), second.clone()]), ids);
+        assert_eq!(
+            named(&store, vec![second.clone(), first.clone()]),
+            [ids[1].clone(), ids[0].clone()]
+        );
+        assert_eq!(named(&store, vec![second]), [ids[1].clone()]);
+        assert_eq!(named(&store, vec![first]), [ids[0].clone()]);
     }
 
     #[test]

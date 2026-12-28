@@ -6037,32 +6037,91 @@ impl Store {
         Ok(())
     }
 
-    /// Songs read from an imported list, with the id an older version gave them where the library
-    /// has them under that one. A song that is saved under its present id keeps it.
-    pub fn keep_earlier_import_ids(&self, mut tracks: Vec<Track>) -> Result<Vec<Track>> {
-        let earlier = tracks
+    /// Songs read from an imported list, with the ids they are saved under. Their names alone
+    /// make the first id; another recording there keeps it, and the song gets one of its own.
+    pub fn name_imported_songs(&self, tracks: Vec<Track>) -> Result<Vec<Track>> {
+        use burrata_core::imports::{
+            other_recording, own_import_id, plain_names_id, same_recording,
+        };
+        let candidates = tracks
             .iter()
-            .map(burrata_core::imports::earlier_import_id)
-            .collect::<Vec<_>>();
-        let ids = tracks
-            .iter()
-            .zip(&earlier)
-            .filter_map(|(track, id)| Some([track.id.clone(), format!("import:{}", id.as_ref()?)]))
+            .filter(|track| track.provider == "import")
+            .flat_map(|track| {
+                let own = own_import_id(track, &track.provider_id, 0);
+                [
+                    Some(track.provider_id.clone()),
+                    Some(own),
+                    plain_names_id(track),
+                ]
+            })
             .flatten()
+            .map(|id| format!("import:{id}"))
             .collect::<Vec<_>>();
-        let saved = self
-            .get_tracks(&ids)?
+        // What each id stands for: the library's song, or the first one of this list.
+        let mut taken = self
+            .get_tracks(&candidates)?
             .into_iter()
-            .map(|track| track.id)
-            .collect::<std::collections::HashSet<_>>();
-        for (track, id) in tracks.iter_mut().zip(earlier) {
-            let Some(id) = id else { continue };
-            if !saved.contains(&track.id) && saved.contains(&format!("import:{id}")) {
-                track.id = format!("import:{id}");
-                track.provider_id = id;
+            .map(|track| (track.id.clone(), track))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut named = Vec::with_capacity(tracks.len());
+        for mut track in tracks {
+            if track.provider != "import" {
+                named.push(track);
+                continue;
             }
+            let names_id = track.provider_id.clone();
+            let plain = plain_names_id(&track);
+            let own = own_import_id(&track, &names_id, 0);
+            // Known by its code first, then by its names where nothing speaks against it.
+            let same = [Some(&names_id), Some(&own), plain.as_ref()]
+                .into_iter()
+                .flatten()
+                .find(|id| {
+                    taken
+                        .get(&format!("import:{id}"))
+                        .is_some_and(|saved| same_recording(saved, &track))
+                })
+                .cloned();
+            let id = match same {
+                Some(id) => id,
+                None => {
+                    let mut id = names_id.clone();
+                    let mut attempt = 0;
+                    loop {
+                        let key = format!("import:{id}");
+                        // The first two ids were looked up with the others.
+                        if attempt > 1 && !taken.contains_key(&key) {
+                            if let Some(saved) = self.get_tracks(&[key.clone()])?.pop() {
+                                taken.insert(key.clone(), saved);
+                            }
+                        }
+                        match taken.get(&key) {
+                            Some(saved) if other_recording(saved, &track) => {
+                                id = own_import_id(&track, &names_id, attempt);
+                                attempt += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    id
+                }
+            };
+            if Some(&id) == plain.as_ref() {
+                // The library's song keeps its names.
+                if let Some(saved) = taken.get(&format!("import:{id}")) {
+                    track.title = saved.title.clone();
+                    track.artist = saved.artist.clone();
+                    track.version = saved.version.clone();
+                }
+            }
+            track.id = format!("import:{id}");
+            track.provider_id = id;
+            taken
+                .entry(track.id.clone())
+                .or_insert_with(|| track.clone());
+            named.push(track);
         }
-        Ok(tracks)
+        Ok(named)
     }
 
     pub fn get_tracks(&self, ids: &[String]) -> Result<Vec<Track>> {
@@ -15035,25 +15094,96 @@ mod tests {
     }
 
     #[test]
-    fn an_import_keeps_the_id_an_older_version_gave_it() {
+    fn imported_songs_of_one_name_stay_two_recordings() {
+        let row = |title: &str, isrc: &str, seconds: u32| {
+            let text = format!("artist,title,isrc,duration\nExample,{title},{isrc},{seconds}\n");
+            burrata_core::imports::parse(&text, "csv").unwrap()
+        };
+        let one = || row("2", "USABC2400001", 180);
+        for title in ["②", "2"] {
+            let two = || row(title, "USABC2400002", 245);
+            for reversed in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("library.sqlite");
+                let sessions = if reversed {
+                    [two(), one()]
+                } else {
+                    [one(), two()]
+                };
+                let mut ids = Vec::new();
+                let mut first = None;
+                let mut playlist = String::new();
+                for rows in sessions {
+                    // Each session opens the library anew. The first saves the ids as they are
+                    // read, as an older version did.
+                    let store = Store::open_for_test(&path).unwrap();
+                    let songs = store.name_imported_songs(rows.clone()).unwrap();
+                    if first.is_none() {
+                        assert_eq!(songs[0].id, rows[0].id);
+                        playlist = store.create_collection("Imported").unwrap().id;
+                    }
+                    let mut members = store.list_tracks("collection", Some(&playlist)).unwrap();
+                    for song in songs {
+                        ids.push(song.id.clone());
+                        members.push(store.save_track(&song).unwrap());
+                    }
+                    store.replace_playlist_entries(&playlist, &members).unwrap();
+                    if first.is_none() {
+                        first = store.get_tracks(&ids).unwrap().pop();
+                    }
+                }
+                assert_ne!(ids[0], ids[1], "{title} {reversed}");
+                let store = Store::open_for_test(&path).unwrap();
+                let saved = store.get_tracks(&ids).unwrap();
+                let evidence = |track: &Track| (track.isrc.clone(), track.duration_seconds);
+                let known = saved.iter().map(evidence).collect::<Vec<_>>();
+                assert_eq!(known.len(), 2);
+                assert!(known.contains(&(Some("USABC2400001".into()), Some(180.0))));
+                assert!(known.contains(&(Some("USABC2400002".into()), Some(245.0))));
+                let first = first.unwrap();
+                let kept = saved.iter().find(|track| track.id == first.id).unwrap();
+                assert_eq!(
+                    (&kept.title, evidence(kept)),
+                    (&first.title, evidence(&first))
+                );
+                let members = store.list_tracks("collection", Some(&playlist)).unwrap();
+                let mut members = members
+                    .into_iter()
+                    .map(|track| track.id)
+                    .collect::<Vec<_>>();
+                members.sort();
+                let mut expected = ids.clone();
+                expected.sort();
+                assert_eq!(members, expected);
+                // Read again, in both orders: the same songs.
+                for again in [[one(), two()].concat(), [two(), one()].concat()] {
+                    for song in store.name_imported_songs(again).unwrap() {
+                        let saved = saved.iter().find(|track| track.id == song.id).unwrap();
+                        assert_eq!(evidence(saved), evidence(&song));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn names_in_another_width_are_one_song_only_by_the_recording_code() {
         let (_dir, store) = seed_library_search_store(1);
-        let read =
-            || burrata_core::imports::parse("ＡＢＣ - Song\nＤＥＦ - Song", "tracklist").unwrap();
-        let [first, second] = &read()[..] else {
-            panic!("two songs")
+        let row = |artist: &str, isrc: &str, seconds: u32| {
+            let text = format!("artist,title,isrc,duration\n{artist},Song,{isrc},{seconds}\n");
+            burrata_core::imports::parse(&text, "csv").unwrap()
         };
-        let mut saved = first.clone();
-        saved.provider_id = burrata_core::imports::earlier_import_id(first).unwrap();
-        saved.id = format!("import:{}", saved.provider_id);
+        let saved = row("ABC", "USABC2400001", 180).remove(0);
         store.save_track(&saved).unwrap();
-        let ids = |store: &Store| {
-            let tracks = store.keep_earlier_import_ids(read()).unwrap();
-            tracks.into_iter().map(|track| track.id).collect::<Vec<_>>()
-        };
-        assert_eq!(ids(&store), [saved.id.clone(), second.id.clone()]);
-        // Saved under the present id as well: that one is meant.
-        store.save_track(first).unwrap();
-        assert_eq!(ids(&store), [first.id.clone(), second.id.clone()]);
+        let named = |rows: Vec<Track>| store.name_imported_songs(rows).unwrap().remove(0);
+        let same = named(row("ＡＢＣ", "USABC2400001", 181));
+        assert_eq!((same.id, same.artist), (saved.id.clone(), "ABC".into()));
+        for (isrc, seconds) in [("", 180), ("USABC2400002", 180), ("USABC2400001", 200)] {
+            let other = row("ＡＢＣ", isrc, seconds);
+            let id = other[0].id.clone();
+            let other = named(other);
+            assert_eq!((other.id, other.artist), (id, "ＡＢＣ".into()));
+        }
     }
 
     #[test]

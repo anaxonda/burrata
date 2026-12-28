@@ -799,7 +799,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let kind = str_arg(&a, "kind", 32)?;
             let store = ctx.store.clone();
             let tracks = blocking(move || {
-                store.keep_earlier_import_ids(burrata_core::imports::parse(&text, &kind)?)
+                store.name_imported_songs(burrata_core::imports::parse(&text, &kind)?)
             })
             .await?;
             let mut value = serde_json::to_value(tracks).map_err(failed)?;
