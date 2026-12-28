@@ -4,7 +4,7 @@
   import { saveTextFile } from "./lib/save-text-file";
   import { untrack } from "svelte";
   type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
-  type Preview = { entryCount: number; identityPlaceholders: number; searchLinks: number; excludedPrivateFields: string[] };
+  type Preview = { entryCount: number; identityPlaceholders: number; searchLinks: number; excludedPrivateFields: string[]; /** A long history needs several files. */ fileCount?: number };
   let { call, includeYtdlpSearchDefault = false, onClose = () => {} }: { call: Call; includeYtdlpSearchDefault?: boolean; onClose?: () => void } = $props();
   let includeHistoryDates = $state(false);
   let includeYtdlpSearch = $state(untrack(() => includeYtdlpSearchDefault));
@@ -13,12 +13,14 @@
   let message = $state("");
   const options = () => ({ purpose: "history", includeYtdlpSearch, includeNotes: false, includeTags: false, includeRatings: false, includeHistoryDates });
 
+  const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
+
   async function loadPreview(): Promise<Preview | null> {
     busy = true; message = "";
     try {
       preview = await call<Preview>("preview_history_playlist_export", { options: options() });
       return preview;
-    } catch (error) { message = String(error); return null; }
+    } catch (error) { message = reason(error); return null; }
     finally { busy = false; }
   }
 
@@ -26,10 +28,14 @@
     busy = true; message = "";
     try {
       preview = await call<Preview>("preview_history_playlist_export", { options: options() });
-      const text = await call<string>("render_history_playlist_export", { options: options() });
-      const saved = await saveTextFile("Listening History.m3u8", text, "audio/x-mpegurl;charset=utf-8");
-      message = saved === null ? "" : "Listening history saved as a playlist file.";
-    } catch (error) { message = String(error); }
+      const files = preview.fileCount ?? 1;
+      for (let file = 1; file <= files; file++) {
+        const text = await call<string>("render_history_playlist_export", { options: options(), ...files > 1 ? { file } : {} });
+        const saved = await saveTextFile(`Listening History${files > 1 ? ` ${file} of ${files}` : ""}.m3u8`, text, "audio/x-mpegurl;charset=utf-8");
+        if (saved === null) { message = file > 1 ? `Only ${file - 1} of ${files} files were saved. The older plays are missing.` : ""; return; }
+      }
+      message = files > 1 ? `Listening history saved as ${files} playlist files.` : "Listening history saved as a playlist file.";
+    } catch (error) { message = reason(error); }
     finally { busy = false; }
   }
 
@@ -37,10 +43,11 @@
     busy = true; message = "";
     try {
       preview = await call<Preview>("preview_history_playlist_export", { options: options() });
+      if ((preview.fileCount ?? 1) > 1) { message = "This history is too long to copy. Save it as playlist files instead."; return; }
       const text = await call<string>("render_history_playlist_export", { options: options() });
       await copyToClipboard(text);
       message = "Playlist text copied to clipboard.";
-    } catch (error) { message = String(error); }
+    } catch (error) { message = reason(error); }
     finally { busy = false; }
   }
 </script>
@@ -49,7 +56,7 @@
     <p>Save the ordered track list from your listening history. Music files aren’t included.</p>
     <p>Repeat plays are kept. {#if includeHistoryDates}Listening dates are included in this file.{:else}Listening dates are left out by default.{/if}</p>
     <div class="actions"><button class="primary" disabled={busy} onclick={() => void createFile()}>Save playlist file</button></div>
-    {#if preview}<section class="preview" aria-label="Export preview"><strong>{preview.entryCount} tracks</strong>{#if preview.identityPlaceholders}<span>{preview.identityPlaceholders} {preview.identityPlaceholders === 1 ? "track needs" : "tracks need"} a playable link. Burrata can match them when imported.</span>{/if}</section>{/if}
+    {#if preview}<section class="preview" aria-label="Export preview"><strong>{preview.entryCount} tracks{(preview.fileCount ?? 1) > 1 ? ` in ${preview.fileCount} files` : ""}</strong>{#if preview.identityPlaceholders}<span>{preview.identityPlaceholders} {preview.identityPlaceholders === 1 ? "track needs" : "tracks need"} a playable link. Burrata can match them when imported.</span>{/if}</section>{/if}
     <details class="advanced"><summary>Advanced export options</summary>
       <p>Add optional search links, include listening dates, or copy the playlist text.</p>
       <label class="check-row"><input type="checkbox" aria-label="Include search links for this export" bind:checked={includeYtdlpSearch} onchange={() => (preview = null)} /><span>Add optional search links</span></label>

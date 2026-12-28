@@ -80,6 +80,33 @@ describe("PortableHistory", () => {
     expect(target.textContent).toContain("1 track needs a playable link.");
   });
 
+  it("saves a long history as several files and says when some are missing", async () => {
+    vi.stubGlobal("URL", { ...URL, createObjectURL: vi.fn(() => "blob:test"), revokeObjectURL: vi.fn() });
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "preview_history_playlist_export") return { entryCount: 5940, identityPlaceholders: 0, searchLinks: 0, excludedPrivateFields: [], fileCount: 2 };
+      return `#EXTM3U ${args?.file}\n`;
+    });
+    const target = render(call);
+    await settle();
+    await button(target, "Save playlist file").click(); await settle(); await settle();
+    expect(names).toEqual(["Listening History 1 of 2.m3u8", "Listening History 2 of 2.m3u8"]);
+    expect(call.mock.calls.filter(([command]) => command === "render_history_playlist_export").map(([, args]) => args?.file)).toEqual([1, 2]);
+    expect(target.textContent).toContain("5940 tracks in 2 files");
+    expect(target.textContent).toContain("Listening history saved as 2 playlist files.");
+    openAdvanced(target); await settle();
+    await button(target, "Copy playlist file contents").click(); await settle();
+    expect(target.textContent).toContain("too long to copy");
+  });
+
+  it("shows a failure as plain text", async () => {
+    const target = render(vi.fn(async () => { throw Object.assign(new Error("The disk is full"), { name: "WebCallError" }); }));
+    await settle();
+    await button(target, "Save playlist file").click(); await settle();
+    expect(target.querySelector("[role=status]")?.textContent).toBe("The disk is full");
+  });
+
   it("copies history text only from Advanced and uses the saved search-link default", async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });

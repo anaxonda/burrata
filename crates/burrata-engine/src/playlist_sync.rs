@@ -1653,20 +1653,107 @@ pub fn export_portable_playlist_path_with_fallback(
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// The preview of the whole history and the number of files it needs.
 pub fn preview_history_export(
     history: &crate::playback_history::PlaybackHistory,
     options: &crate::portable_playlist::PlaylistExportOptions,
-) -> Result<crate::portable_playlist::PlaylistExportPreview> {
-    let input = history_playlist_input(history, None)?;
-    crate::portable_playlist::preview_export(&input, options)
+) -> Result<(crate::portable_playlist::PlaylistExportPreview, usize)> {
+    preview_history_files(history_playlist_input(history, None)?, options)
 }
 
+fn preview_history_files(
+    input: crate::portable_playlist::PlaylistInput,
+    options: &crate::portable_playlist::PlaylistExportOptions,
+) -> Result<(crate::portable_playlist::PlaylistExportPreview, usize)> {
+    let files = history_export_files(input, options)?;
+    let mut total: Option<crate::portable_playlist::PlaylistExportPreview> = None;
+    for (file, _) in &files {
+        let part = crate::portable_playlist::preview_export(file, options)?;
+        total = Some(match total {
+            None => part,
+            Some(mut sum) => {
+                sum.entry_count += part.entry_count;
+                sum.local_entries += part.local_entries;
+                sum.identity_placeholders += part.identity_placeholders;
+                sum.search_links += part.search_links;
+                sum.requires_burrata |= part.requires_burrata;
+                sum
+            }
+        });
+    }
+    Ok((total.unwrap_or_default(), files.len()))
+}
+
+/// The text of one file, counted from 1 (newest plays first). Without `file` the history must fit in one.
 pub fn render_history_export(
     history: &crate::playback_history::PlaybackHistory,
     options: &crate::portable_playlist::PlaylistExportOptions,
+    file: Option<usize>,
 ) -> Result<String> {
-    let input = history_playlist_input(history, None)?;
-    render_portable_m3u(&input, options)
+    let mut files = history_export_files(history_playlist_input(history, None)?, options)?;
+    let count = files.len();
+    match file {
+        None if count > 1 => Err(format!(
+            "The listening history needs {count} files. Ask for one of them with file 1 to {count}"
+        )),
+        None => Ok(files.swap_remove(0).1),
+        Some(file) if (1..=count).contains(&file) => Ok(files.swap_remove(file - 1).1),
+        Some(_) => Err(format!("The listening history has {count} files")),
+    }
+}
+
+/// A long history as several playlist files that Burrata can import again, each with its text.
+/// They are filled from the oldest play on, so that a new play changes the first file only.
+fn history_export_files(
+    input: crate::portable_playlist::PlaylistInput,
+    options: &crate::portable_playlist::PlaylistExportOptions,
+) -> Result<Vec<(crate::portable_playlist::PlaylistInput, String)>> {
+    let too_large = |entries: usize, error: &String| {
+        entries > MAX_ENTRIES
+            || error
+                .to_string()
+                .contains(crate::portable_playlist::TOO_LARGE)
+    };
+    match render_portable_m3u(&input, options) {
+        Ok(text) => return Ok(vec![(input, text)]),
+        Err(error) if !too_large(input.entries.len(), &error) => return Err(error),
+        Err(_) => {}
+    }
+    let mut rest = input.entries.clone();
+    let mut files = Vec::new();
+    while !rest.is_empty() {
+        let mut size = MAX_ENTRIES;
+        loop {
+            let from = rest.len().saturating_sub(size);
+            let mut part = crate::portable_playlist::PlaylistInput {
+                entries: rest[from..].to_vec(),
+                ..input.clone()
+            };
+            // Room for the final number in the name.
+            part.name = format!("{} 999 of 999", input.name);
+            match render_portable_m3u(&part, options) {
+                Ok(_) => {
+                    rest.truncate(from);
+                    files.push(part);
+                    break;
+                }
+                Err(error) if size > 1 && too_large(part.entries.len(), &error) => size /= 2,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    files.reverse();
+    let count = files.len();
+    files
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut part)| {
+            part.id = format!("{}-{}", input.id, index + 1);
+            part.name = format!("{} {} of {count}", input.name, index + 1);
+            let text = render_portable_m3u(&part, options)?;
+            Ok((part, text))
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -8068,6 +8155,72 @@ mod tests {
         let cache = store.playlist_incremental.lock().unwrap();
         assert!(cache.pass.is_none());
         assert!(cache.mirrors.is_empty());
+    }
+
+    #[test]
+    fn a_long_history_is_exported_as_several_importable_files() {
+        let options = crate::portable_playlist::PlaylistExportOptions {
+            purpose: crate::portable_playlist::PlaylistPurpose::History,
+            ..Default::default()
+        };
+        let plays = |count: usize| crate::portable_playlist::PlaylistInput {
+            id: "history".into(),
+            name: "Listening History".into(),
+            // Newest first, as the history lists them.
+            entries: (0..count)
+                .rev()
+                .map(|play| crate::portable_playlist::PortableEntry {
+                    id: format!("h-{play}"),
+                    track: crate::portable_playlist::PortableTrack {
+                        title: format!("Song {play} {}", "x".repeat(300)),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let titles = |count: usize| {
+            let files = history_export_files(plays(count), &options).unwrap();
+            files
+                .iter()
+                .map(|(_, text)| {
+                    assert!(text.len() as u64 <= MAX_BYTES);
+                    let parsed = crate::portable_playlist::parse(text).unwrap();
+                    let numbers = parsed.entries.iter().map(|entry| {
+                        entry
+                            .track
+                            .title
+                            .split(' ')
+                            .nth(1)
+                            .unwrap()
+                            .parse::<usize>()
+                            .unwrap()
+                    });
+                    (parsed.name.clone(), numbers.collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(3), [("Listening History".to_owned(), vec![2, 1, 0])]);
+        let files = titles(6_000);
+        assert!(files.len() > 1);
+        assert_eq!(
+            files[0].0,
+            format!("Listening History 1 of {}", files.len())
+        );
+        let all = files
+            .iter()
+            .flat_map(|(_, plays)| plays.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(all, (0..6_000).rev().collect::<Vec<_>>());
+        // A play during the export only touches the newest file.
+        let later = titles(6_001);
+        assert_eq!(later.len(), files.len());
+        assert!(later[1..].iter().zip(&files[1..]).all(|(a, b)| a.1 == b.1));
+        // More plays than one file may list.
+        let (preview, count) = preview_history_files(plays(10_001), &options).unwrap();
+        assert_eq!(preview.entry_count, 10_001);
+        assert!(count > 1);
     }
 
     #[test]

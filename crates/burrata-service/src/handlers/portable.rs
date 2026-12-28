@@ -239,18 +239,20 @@ pub(super) fn call<'a>(
                 let options: PlaylistExportOptions = parse_arg(&a, "options")?;
                 let history = ctx.history.clone();
                 if name == "preview_history_playlist_export" {
-                    encode(
-                        ctx,
-                        &blocking(move || {
-                            playlist_sync::preview_history_export(&history, &options)
-                        })
-                        .await?,
-                    )
-                } else {
-                    let text =
-                        blocking(move || playlist_sync::render_history_export(&history, &options))
+                    let (preview, files) =
+                        blocking(move || playlist_sync::preview_history_export(&history, &options))
                             .await?;
-                    Ok(json!({"fileName":"history.m3u8","text":text}))
+                    let mut preview = encode(ctx, &preview)?;
+                    preview["fileCount"] = json!(files);
+                    Ok(preview)
+                } else {
+                    let file = a["file"].as_u64().map(|file| file as usize);
+                    let text = blocking(move || {
+                        playlist_sync::render_history_export(&history, &options, file)
+                    })
+                    .await?;
+                    let name = file.map_or("history.m3u8".into(), |n| format!("history-{n}.m3u8"));
+                    Ok(json!({"fileName":name,"text":text}))
                 }
             }
             "preview_portable_playlist_import" => {
