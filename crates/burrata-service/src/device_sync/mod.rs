@@ -294,14 +294,45 @@ fn incomplete_key(peer: &str) -> String {
 /// Tells open pages that a sync changed something. The first change is told at once; while
 /// more keep coming the gap doubles, so a first sync of many pages causes few reloads.
 struct ShownChanges {
+    library: Arc<ShownPage>,
+    history: Arc<ShownPage>,
+}
+
+impl ShownChanges {
+    fn new(events: Arc<dyn burrata_core::event_sink::EventSink>) -> Self {
+        let page = |name| {
+            Arc::new(ShownPage {
+                name,
+                events: events.clone(),
+                state: Mutex::default(),
+            })
+        };
+        Self {
+            library: page("automation-library-changed"),
+            history: page("play-history-changed"),
+        }
+    }
+
+    fn note(&self, change: ShownChange) {
+        if change.library {
+            self.library.note();
+        }
+        if change.history {
+            self.history.note();
+        }
+    }
+}
+
+// A long playlist import must not delay the first history notification.
+struct ShownPage {
+    name: &'static str,
     events: Arc<dyn burrata_core::event_sink::EventSink>,
     state: Mutex<ShownState>,
 }
 
 #[derive(Default)]
 struct ShownState {
-    waiting: ShownChange,
-    /// A task is sleeping that will tell what waits.
+    /// A notification is pending for this page.
     scheduled: bool,
     last: Option<Instant>,
     gap: Duration,
@@ -310,17 +341,12 @@ struct ShownState {
 const SHOWN_GAP: Duration = Duration::from_secs(1);
 const SHOWN_GAP_MAX: Duration = Duration::from_secs(16);
 
-impl ShownChanges {
-    fn note(self: &Arc<Self>, change: ShownChange) {
-        if !change.any() {
-            return;
-        }
+impl ShownPage {
+    fn note(self: &Arc<Self>) {
         let wait = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
-            state.waiting.library |= change.library;
-            state.waiting.history |= change.history;
             if state.scheduled {
                 return;
             }
@@ -331,7 +357,7 @@ impl ShownChanges {
                 state.gap = Duration::ZERO;
             }
             let wait = since.map_or(Duration::ZERO, |since| state.gap.saturating_sub(since));
-            state.scheduled = !wait.is_zero();
+            state.scheduled = true;
             wait
         };
         let runtime = tokio::runtime::Handle::try_current();
@@ -348,28 +374,20 @@ impl ShownChanges {
     }
 
     fn tell(&self) {
-        let change = {
+        {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             state.scheduled = false;
             state.last = Some(Instant::now());
             state.gap = (state.gap * 2).clamp(SHOWN_GAP, SHOWN_GAP_MAX);
-            std::mem::take(&mut state.waiting)
-        };
-        // No names or ids: guests with a shared library receive the first event too.
-        for (changed, name) in [
-            (change.library, "automation-library-changed"),
-            (change.history, "play-history-changed"),
-        ] {
-            if changed {
-                let _ = burrata_core::event_sink::try_emit(
-                    self.events.as_ref(),
-                    name,
-                    json!({"at": chrono::Utc::now().to_rfc3339(), "source": "sync"}),
-                );
-            }
         }
+        // No names or ids: guests with a shared library receive library events too.
+        let _ = burrata_core::event_sink::try_emit(
+            self.events.as_ref(),
+            self.name,
+            json!({"at": chrono::Utc::now().to_rfc3339(), "source": "sync"}),
+        );
     }
 }
 
@@ -1018,10 +1036,7 @@ impl DeviceSyncService {
     }
 
     pub fn set_event_sink(&self, events: Arc<dyn burrata_core::event_sink::EventSink>) {
-        let _ = self.shown.set(Arc::new(ShownChanges {
-            events,
-            state: Mutex::default(),
-        }));
+        let _ = self.shown.set(Arc::new(ShownChanges::new(events)));
     }
 
     /// Let this device vouch new members into the group (headless servers).
@@ -4608,6 +4623,24 @@ mod tailnet_tests {
 #[cfg(test)]
 mod exchange_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pending_library_reload_does_not_delay_the_first_play() {
+        let bus = crate::events::EventBus::new(None);
+        let shown = ShownChanges::new(bus.clone());
+        let library = ShownChange {
+            library: true,
+            history: false,
+        };
+        shown.note(library);
+        shown.note(library);
+        assert_eq!(bus.last_seq(), 1);
+        shown.note(ShownChange {
+            library: false,
+            history: true,
+        });
+        assert_eq!(bus.last_seq(), 2);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn stalled_candidate_probes_keep_status_bounded_and_ordered() {

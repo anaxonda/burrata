@@ -4170,14 +4170,17 @@ async fn another_device_at_the_found_address_is_never_used() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_that_finds_nothing_keeps_the_address_and_backs_off() {
     let (desktop, _phone, dir, stale) = moved().await;
+    // Pairing can leave an automatic exchange queued. A manual search
+    // bypasses its backoff, so count only the search started below.
+    let sync = desktop.sync();
+    desktop.daemon.shutdown().await;
+    let directory = StoredPeerDirectory::new(desktop.dir.path(), desktop.keyring.clone());
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     silent.set_nonblocking(true).unwrap();
-    desktop
-        .sync()
-        .set_discovery_targets(vec![silent.local_addr().unwrap()]);
-    let report = desktop.sync().sync_now(None).await.unwrap();
+    sync.set_discovery_targets(vec![silent.local_addr().unwrap()]);
+    let report = sync.sync_now(None).await.unwrap();
     assert_eq!(report["peers"][0]["ok"], false, "{report}");
-    assert_eq!(saved_address(&desktop, &dir), stale);
+    assert_eq!(directory.connection(&dir).unwrap().address, stale);
     let mut buffer = [0u8; 128];
     let mut probes = 0;
     while silent.recv(&mut buffer).is_ok() {
@@ -4792,7 +4795,17 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
         .history
         .record_enriched(&store, "play-1", "fixture", &desktop.track("late"), None)
         .unwrap());
-    phone.sync().sync_now(None).await.unwrap();
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
+    assert!(phone
+        .daemon
+        .service
+        .ctx
+        .history
+        .sync_export()
+        .unwrap()
+        .iter()
+        .any(|(id, _)| id == "play-1"));
     assert_eq!(count(sub).await.1, 1);
 }
 
@@ -4999,11 +5012,16 @@ async fn more_than_two_hundred_pages_go_on_in_the_next_exchange() {
         let (phone, desktop) = (node("Phone", false).await, node("Desktop", false).await);
         let (dir, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
         join(&phone, &desktop, all()).await;
+        // Only the named resume can start consuming the 210 pages. Once it
+        // reaches the limit, the normal background loop must finish them.
+        let id = phone.store().sync_peers().unwrap()[0].peer_id.clone();
+        phone.sync().stop(&id).await.unwrap();
         let relay = relay(&desktop, &token).await;
         dial_through(&phone, &dir, &relay.address);
         relay.more.store(210, Ordering::SeqCst);
-        let report = within(150, phone.sync().sync_now(None)).await.unwrap();
+        let report = within(150, phone.sync().sync_now(Some(&id))).await.unwrap();
         assert_eq!(report["peers"][0]["ok"], true, "{report}");
+        assert_eq!(report["peers"][0]["resumed"], true, "{report}");
         assert_eq!(report["peers"][0]["complete"], false, "{report}");
         let started = std::time::Instant::now();
         while relay.more.load(Ordering::SeqCst) > 0
