@@ -123,7 +123,17 @@ async fn current_document(
     {
         return selected.document;
     }
-    lyrics::get_current_track_lyrics_with_catalog(snapshot, visible, &ctx.store, &ctx.artists).await
+    let found = lyrics::get_current_track_lyrics_with_catalog(
+        snapshot,
+        visible.clone(),
+        &ctx.store,
+        &ctx.artists,
+    )
+    .await;
+    // The same last source as `get_lyrics`, so the shown lyrics are recognised here.
+    lyrics_discovery::last_source(snapshot, visible, &found)
+        .await
+        .unwrap_or(found)
 }
 
 pub(super) fn call<'a>(

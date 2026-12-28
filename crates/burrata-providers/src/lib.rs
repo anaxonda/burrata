@@ -68,6 +68,7 @@ pub mod lyrics_aliases;
 pub mod lyrics_autoplay_metadata;
 pub mod lyrics_discovery;
 pub mod lyrics_translation;
+pub(crate) mod lyrics_youtube;
 pub mod media;
 pub mod media_context_lookup;
 pub mod radio;

@@ -620,6 +620,18 @@ pub async fn for_download(store: &Store, track: &crate::models::Track) -> Option
     .ok()?;
     matches!(document.status.as_str(), "synced" | "unsynced").then_some(document)
 }
+/// YouTube Music, for a full song no other source has lyrics for.
+pub async fn last_source(
+    snapshot: &Value,
+    visible: Option<LyricsRequestInput>,
+    found: &LyricsResponse,
+) -> Option<LyricsResponse> {
+    if !lyrics::missing(found) {
+        return None;
+    }
+    let (_, request, _) = context(snapshot, visible)?;
+    crate::lyrics_youtube::find(&request).await
+}
 pub async fn current(
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
@@ -666,9 +678,24 @@ pub async fn current(
         .iter()
         .find(|candidate| candidate.automatic_match || candidate.plain_text_match)
     {
-        if let Ok(selected) = choose(snapshot, visible, &page.scope_id, &candidate.id) {
+        if let Ok(selected) = choose(snapshot, visible.clone(), &page.scope_id, &candidate.id) {
             return selected;
         }
+    }
+    if let Some(found) = last_source(snapshot, visible, &primary).await {
+        return Document {
+            selection_notice: (found.status == "unsynced"
+                && found
+                    .matched
+                    .as_ref()
+                    .is_some_and(|matched| matched.duration_delta_seconds > 2.))
+            .then(|| {
+                "Lyrics matched by song and performer. Timing is disabled for this version.".into()
+            }),
+            document: found,
+            scope_id: page.scope_id,
+            candidates: page.candidates,
+        };
     }
     Document {
         document: primary,

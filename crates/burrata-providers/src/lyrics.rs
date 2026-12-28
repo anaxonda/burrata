@@ -349,8 +349,27 @@ pub fn valid_request(request: &LyricsRequest) -> bool {
         && (1.0..=3600.0).contains(&request.duration_seconds)
 }
 
-/// LRCLIB alone, without the host's remembered choices, files or recognition cache.
+/// The public sources alone, without the host's remembered choices, files or recognition cache:
+/// LRCLIB, and YouTube Music for a song LRCLIB does not have.
 pub async fn public_lyrics(request: &LyricsRequest) -> LyricsResponse {
+    let primary = lrclib_lyrics(request).await;
+    if !missing(&primary) {
+        return primary;
+    }
+    crate::lyrics_youtube::find(request)
+        .await
+        .unwrap_or(primary)
+}
+
+/// No source asked so far had lyrics for the song.
+pub fn missing(found: &LyricsResponse) -> bool {
+    matches!(
+        found.status.as_str(),
+        "notFound" | "unmatched" | "unavailable" | "providerUnavailable"
+    )
+}
+
+async fn lrclib_lyrics(request: &LyricsRequest) -> LyricsResponse {
     public_lyrics_at(
         request,
         Url::parse(ENDPOINT).expect("static LRCLIB endpoint"),
@@ -393,7 +412,7 @@ pub async fn get_current_track_lyrics(request: LyricsRequest) -> LyricsResponse 
         }
     }
 
-    let primary = public_lyrics(&request).await;
+    let primary = lrclib_lyrics(&request).await;
     let result = shazam_fallback(&request, primary);
     if !matches!(
         result.status.as_str(),
@@ -1322,7 +1341,7 @@ async fn read_bounded_body_limit(
     }
 }
 
-fn artist_credit_components(value: &str) -> Vec<String> {
+pub(crate) fn artist_credit_components(value: &str) -> Vec<String> {
     let lower = value.to_lowercase();
     let mut normalized = lower;
     for sep in [
@@ -1351,7 +1370,7 @@ fn artist_credit_components(value: &str) -> Vec<String> {
         .collect()
 }
 
-fn complete_artist_credit_matches(request_artist: &str, record_artist: &str) -> bool {
+pub(crate) fn complete_artist_credit_matches(request_artist: &str, record_artist: &str) -> bool {
     if normalized(request_artist) == normalized(record_artist) {
         return true;
     }
@@ -1376,7 +1395,7 @@ fn artist_matches(request_artist: &str, record_artist: &str) -> bool {
 /// Titles are equal when any spelling of one equals any spelling of the other (a name carrying
 /// two scripts, such as "고추잠자리 (Red Dragonfly)", has two). In "Artist - Title" text the half
 /// that names the requested artist is not a title.
-fn title_matches(request: &LyricsRequest, record_title: &str) -> bool {
+pub(crate) fn title_matches(request: &LyricsRequest, record_title: &str) -> bool {
     let artists = spellings(&request.artist_name);
     let titles = |text: &str| {
         spellings(text)
@@ -1397,7 +1416,7 @@ fn title_matches(request: &LyricsRequest, record_title: &str) -> bool {
         .any(|wanted| returned.contains(wanted))
 }
 
-fn any_spelling(request: &str, record: &str, same: fn(&str, &str) -> bool) -> bool {
+pub(crate) fn any_spelling(request: &str, record: &str, same: fn(&str, &str) -> bool) -> bool {
     let returned = spellings(record);
     spellings(request)
         .iter()
@@ -1468,7 +1487,7 @@ pub fn untimed_record(request: &LyricsRequest, mut record: ApiRecord) -> LyricsR
     result
 }
 
-fn record_score(request: &LyricsRequest, record: &ApiRecord) -> f64 {
+pub(crate) fn record_score(request: &LyricsRequest, record: &ApiRecord) -> f64 {
     let album_penalty = request
         .album_name
         .as_deref()

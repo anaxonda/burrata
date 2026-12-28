@@ -351,8 +351,8 @@ describe("LyricsPanel", () => {
   it("distinguishes missing playback metadata, invalid metadata, and provider outages", async () => {
     for (const [status, expected] of [
       ["noCurrentTrack", "No current full-track metadata"],
-      ["invalidRequest", "LRCLIB needs a valid title, artist, and duration"],
-      ["providerUnavailable", "Lyrics are temporarily unavailable from LRCLIB"],
+      ["invalidRequest", "Lyrics can only be looked up with a title, artist and length"],
+      ["providerUnavailable", "Lyrics are temporarily unavailable"],
     ] as const) {
       destroy?.(); destroy = undefined; document.body.innerHTML = "";
       const { target } = render({ status, provider: "lrclib" });
@@ -360,6 +360,22 @@ describe("LyricsPanel", () => {
       expect(target.textContent).toContain(expected);
       expect(target.querySelector(".lyrics-scroll")).toBeNull();
     }
+  });
+
+  it("says what is missing when a server refuses a song without an artist", async () => {
+    const refused = vi.fn(async () => { throw new Error("The host has not shared this with guests"); });
+    for (const [artist, expected] of [["", "This track is missing one of them"], ["Synthetic Artist", "The host has not shared this with guests"]] as const) {
+      destroy?.(); destroy = undefined; document.body.innerHTML = "";
+      const { target } = render({ status: "notFound", provider: "lrclib" }, 0, { loadLyrics: refused }, { ...track, artist });
+      await settle(); target.querySelector<HTMLButtonElement>(".lyrics-open")!.click(); await settle();
+      expect(target.textContent).toContain(expected);
+    }
+  });
+
+  it("names YouTube Music as the source of its lyrics", async () => {
+    const { target } = render({ status: "unsynced", provider: "youtubeMusic", plainLyrics: "One", match: { trackName: "Synthetic Song", artistName: "Synthetic Artist", albumName: null, durationSeconds: 200, durationDeltaSeconds: 0 }, lines: [{ id: "a", timeSeconds: null, text: "One" }] } as never);
+    await settle(); target.querySelector<HTMLButtonElement>(".lyrics-open")!.click(); await settle();
+    expect(target.querySelector(".lyrics-source")?.textContent).toContain("YouTube Music");
   });
 
   it("pairs bilingual source lines and the icon hides and restores the second column", async () => {
@@ -634,7 +650,7 @@ describe("LyricsPanel", () => {
     const { target, call } = render({ status: "providerUnavailable", provider: "lrclib" }, 0, {}, reportedTrack);
     await settle(); target.querySelector<HTMLButtonElement>(".lyrics-open")!.click(); await settle();
     expect(call).toHaveBeenCalledTimes(1);
-    expect(target.textContent).toContain("Lyrics are temporarily unavailable from LRCLIB");
+    expect(target.textContent).toContain("Lyrics are temporarily unavailable");
     expect(target.textContent).not.toContain("Check your internet connection");
     expect(target.querySelector<HTMLButtonElement>('[role="status"] button')?.textContent).toBe("Retry");
   });

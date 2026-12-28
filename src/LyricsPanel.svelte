@@ -21,7 +21,7 @@
   export type CurrentTrackLyrics = {
     scopeId?: string; candidates?: LyricCandidate[]; selectionNotice?: string;
     status: "synced" | "unsynced" | "instrumental" | "notFound" | "unmatched" | "unavailable" | "noCurrentTrack" | "invalidRequest" | "providerUnavailable";
-    provider: "lrclib" | "shazam" | "localLrc" | "embeddedLyrics" | "youtubeTranscript";
+    provider: "lrclib" | "youtubeMusic" | "shazam" | "localLrc" | "embeddedLyrics" | "youtubeTranscript";
     sourceHash?: string;
     sourceOffsetSeconds?: number;
     match?: { trackName: string; artistName: string; albumName?: string | null; durationSeconds?: number | null; durationDeltaSeconds?: number | null };
@@ -383,7 +383,9 @@
       } else songLyrics = result;
       pairAlternatingLines = lyrics?.status === "unsynced" && sourceHasAlternatingLanguages(lyrics); sourceTranslationEnabled = ["en","english"].includes(translationLanguage.toLowerCase()); showTranslation = pairAlternatingLines && sourceTranslationEnabled;
     } catch (error) {
-      if (epoch === requestEpoch) failure = error instanceof Error ? error.message : String(error);
+      // A server refuses a guest's lookup without an artist as "not shared".
+      if (epoch === requestEpoch && !track.artist?.trim()) songLyrics = { status: "invalidRequest", provider: "lrclib" };
+      else if (epoch === requestEpoch) failure = error instanceof Error ? error.message : String(error);
     } finally {
       if (epoch === requestEpoch) loading = false;
     }
@@ -576,7 +578,7 @@
     {#if transcriptVideoId}<button type="button" class="dropdown-option" disabled={transcriptBusy} onclick={() => { if (optionsMenu) optionsMenu.open = false; void toggleYoutubeTranscript(); }}>{transcriptOpen ? "Show song lyrics" : "Show YouTube transcript"}</button>{/if}
     {#if !transcriptOpen}
     {#if findLyrics && !unidentifiedRadio}<button class="lyrics-other-results dropdown-option" type="button" aria-expanded={candidatesOpen} onclick={() => {if(optionsMenu)optionsMenu.open=false; void showCandidates();}}>Other lyric results</button>{/if}
-    {#if lyrics?.match?.artistName}<small class="lyrics-source">Lyrics credit: {lyrics.match.artistName}{#if lyrics.match.albumName}{" · "}{lyrics.match.albumName}{/if} · {lyrics.provider === "lrclib" ? "LRCLIB" : lyrics.provider}</small>{/if}
+    {#if lyrics?.match?.artistName}<small class="lyrics-source">Lyrics credit: {lyrics.match.artistName}{#if lyrics.match.albumName}{" · "}{lyrics.match.albumName}{/if} · {lyrics.provider === "lrclib" ? "LRCLIB" : lyrics.provider === "youtubeMusic" ? "YouTube Music" : lyrics.provider}</small>{/if}
     {#if lyrics?.selectionNotice}<p class="lyrics-status" role="status">{lyrics.selectionNotice}</p>{/if}
     {#if candidatesOpen}<small class="lyrics-external-source">Other transcriptions: <a href={`https://www.google.com/search?q=${encodeURIComponent(`site:lyricstranslate.com ${track.title} lyrics`)}`} target="_blank" rel="noreferrer">Search LyricsTranslate ↗︎</a>. Performances and repetitions may differ.</small>{/if}
         {#if lyrics?.status === "unsynced" && !translation}<button class="lyrics-pair-lines dropdown-option" type="button" aria-pressed={pairAlternatingLines} onclick={() => {pairAlternatingLines = !pairAlternatingLines; sourceTranslationEnabled = ["en","english"].includes(translationLanguage.toLowerCase()); showTranslation = pairAlternatingLines && sourceTranslationEnabled;}}>Source has alternating bilingual lines</button>{/if}
@@ -655,8 +657,8 @@
     {:else if lyrics?.status === "instrumental"}<p class="lyrics-status" role="status">This recording is marked instrumental.</p>
     {:else if lyrics?.status === "notFound"}<p class="lyrics-status" role="status">No lyrics were found for this track.</p>
     {:else if lyrics?.status === "noCurrentTrack"}<p class="lyrics-status" role="status">{#if ["radio","radioparadise","internet-radio"].includes(track.provider)}Waiting for the current radio song to be identified.{:else}No current full-track metadata is available for lyrics. Start playback of a track with a title, artist, and duration; excerpts are not matched as full songs.{/if}</p>
-    {:else if lyrics?.status === "invalidRequest"}<p class="lyrics-status" role="status">LRCLIB needs a valid title, artist, and duration. Check the current track metadata, then retry.</p>
-    {:else if lyrics?.status === "providerUnavailable"}<p class="lyrics-status" role="status">Lyrics are temporarily unavailable from LRCLIB. <button type="button" onclick={retry}>Retry</button></p>
+    {:else if lyrics?.status === "invalidRequest"}<p class="lyrics-status" role="status">Lyrics can only be looked up with a title, artist and length. This track is missing one of them.</p>
+    {:else if lyrics?.status === "providerUnavailable"}<p class="lyrics-status" role="status">Lyrics are temporarily unavailable. <button type="button" onclick={retry}>Retry</button></p>
     {:else if lyrics?.status === "unavailable"}<p class="lyrics-status" role="status">Lyrics are currently unavailable.</p>
     {:else if lyrics?.status === "unsynced"}
       {#if translationColumns && (translation || !pairAlternatingLines || !sourceTranslationEnabled)}

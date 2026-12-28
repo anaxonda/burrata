@@ -16,6 +16,8 @@ const PLAYBACK_BROWSE_ENDPOINT: &str = "https://music.youtube.com/youtubei/v1/br
 const PLAYBACK_SEARCH_TIMEOUT: Duration = Duration::from_secs(8);
 const PLAYBACK_SEARCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PLAYBACK_SEARCH_BYTES: usize = 1024 * 1024;
+/// Timed lyrics repeat their layout on every line: about 6 KB each.
+const MAX_LYRICS_PAGE_BYTES: usize = 6 * 1024 * 1024;
 const MAX_PLAYBACK_SEARCH_QUERY_BYTES: usize = 512;
 const EXACT_RELEASE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const EXACT_RELEASE_CACHE_CAPACITY: usize = 24;
@@ -469,7 +471,64 @@ async fn playback_search_json(
 
 async fn playback_metadata_json(
     endpoint: &str,
+    payload: Value,
+    cancel: watch::Receiver<bool>,
+    deadline: crate::playback_util::PlaybackDeadline,
+) -> Result<Value, String> {
+    client_metadata_json(
+        endpoint,
+        payload,
+        ("WEB_REMIX", "1.20250101.01.00"),
+        MAX_PLAYBACK_SEARCH_BYTES,
+        cancel,
+        deadline,
+    )
+    .await
+}
+
+/// The tab next to a playing song that holds its lyrics, if it has any.
+pub(crate) async fn lyrics_tab(
+    video_id: &str,
+    cancel: watch::Receiver<bool>,
+    deadline: crate::playback_util::PlaybackDeadline,
+) -> Result<Option<String>, String> {
+    let body = playback_metadata_json(
+        PLAYBACK_NEXT_ENDPOINT,
+        json!({"videoId": video_id, "isAudioOnly": true}),
+        cancel,
+        deadline,
+    )
+    .await?;
+    Ok(crate::lyrics_youtube::tab_id(&body))
+}
+
+/// The lyrics page itself. Only the mobile client is given line times.
+pub(crate) async fn lyrics_page(
+    tab: &str,
+    timed: bool,
+    cancel: watch::Receiver<bool>,
+    deadline: crate::playback_util::PlaybackDeadline,
+) -> Result<Value, String> {
+    client_metadata_json(
+        PLAYBACK_BROWSE_ENDPOINT,
+        json!({"browseId": tab}),
+        if timed {
+            ("ANDROID_MUSIC", "7.21.50")
+        } else {
+            ("WEB_REMIX", "1.20250101.01.00")
+        },
+        MAX_LYRICS_PAGE_BYTES,
+        cancel,
+        deadline,
+    )
+    .await
+}
+
+async fn client_metadata_json(
+    endpoint: &str,
     mut payload: Value,
+    (client_name, client_version): (&str, &str),
+    max_bytes: usize,
     cancel: watch::Receiver<bool>,
     deadline: crate::playback_util::PlaybackDeadline,
 ) -> Result<Value, String> {
@@ -495,8 +554,8 @@ async fn playback_metadata_json(
         .map_err(|_| "Could not initialize YouTube Music playback search".to_owned())?;
     payload["context"] = json!({
         "client": {
-            "clientName": "WEB_REMIX",
-            "clientVersion": "1.20250101.01.00",
+            "clientName": client_name,
+            "clientVersion": client_version,
             "hl": "en",
             "gl": "US"
         }
@@ -542,7 +601,7 @@ async fn playback_metadata_json(
     }
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_PLAYBACK_SEARCH_BYTES as u64)
+        .is_some_and(|length| length > max_bytes as u64)
     {
         return Err("YouTube Music playback search response exceeded its size limit".into());
     }
@@ -562,7 +621,7 @@ async fn playback_metadata_json(
             }
         };
         let Some(chunk) = chunk else { break };
-        if body.len().saturating_add(chunk.len()) > MAX_PLAYBACK_SEARCH_BYTES {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
             return Err("YouTube Music playback search response exceeded its size limit".into());
         }
         body.extend_from_slice(&chunk);
