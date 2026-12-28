@@ -471,21 +471,6 @@ export class WebPlaybackBackend implements PlaybackBackend {
       this.publish();
       return;
     }
-    if (!play) {
-      // Restore paused without preparing audio: resolving a provider here would block startup (and
-      // could skip through the queue). The resume path loads the unloaded slot on demand.
-      this.stopAudio();
-      const entryId = this.entryIds[this.index];
-      this.played.add(entryId);
-      this.seekSerial = 0;
-      this.naturalQueueEnd = false;
-      this.message = "";
-      this.lastPosition = Math.max(0, session.position ?? 0);
-      this.status = "paused";
-      this.paused = true;
-      this.publish();
-      return;
-    }
     await this.load(this.index, { position: Math.max(0, session.position ?? 0), autoplay: play });
   }
 
@@ -770,11 +755,11 @@ export class WebPlaybackBackend implements PlaybackBackend {
     }
     if (userQueued) for (const id of ids) this.userQueued.add(id);
     this.queueRevision++;
-    this.planNext();
     if (this.index < 0) {
       void this.load(0, { position: 0, autoplay: false });
       return;
     }
+    this.planNext();
     this.publish();
   }
 
@@ -1029,7 +1014,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   /** Resolve the claimed slot: signed URL, then a HEAD for range support and duration. False when the claim ended. */
-  private async prepare(claim: Claim, track: Track, preload = false): Promise<boolean> {
+  private async prepare(claim: Claim, track: Track, preload: boolean): Promise<boolean> {
     const { slot } = claim;
     slot.format = this.formatFor(track.id);
     let urls = await this.urlsFor(track, claim.abort.signal, preload);
@@ -1096,6 +1081,13 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.paused = !options.autoplay;
     // Loading is only shown (and paused by the play button) when it will lead to sound.
     this.status = this.paused ? "paused" : "resolving";
+    // A fresh lookup can spend an AI request. Let resume load paused selections on demand.
+    if (this.paused && !options.renew) {
+      this.release(this.current);
+      this.release(this.standby);
+      this.publish();
+      return;
+    }
     let claim: Claim;
     if (this.standby.entryId === entryId && this.standby.claim && this.standby.audio.src && !this.linkExpired(this.standby) && position <= 0) {
       // The preloaded element becomes current: no gap.
@@ -1110,7 +1102,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       if (this.standby.entryId === entryId) this.release(this.standby);
       this.publish();
       try {
-        if (!(await this.prepare(claim, track))) return;
+        if (!(await this.prepare(claim, track, !options.autoplay))) return;
       } catch (failure) {
         if (!this.owns(claim)) return;
         if ((failure as { status?: number } | null)?.status === 503) {

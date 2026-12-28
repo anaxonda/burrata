@@ -302,6 +302,16 @@ describe("finding 8: links that ran out", () => {
     expect(signStream.mock.calls.filter(([id]) => id === "b")).toHaveLength(2);
   });
 
+  it("renews an expired link with preload permission when seeking while paused", async () => {
+    const { backend, signStream } = setup();
+    await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    await backend.command({ action: "pause" });
+    await vi.advanceTimersByTimeAsync(HOUR);
+    await backend.command({ action: "seek", position: 40 });
+    expect(signStream).toHaveBeenLastCalledWith("a", { probe: true, preload: true }, expect.any(AbortSignal));
+    expect(backend.snapshot()).toMatchObject({ status: "paused", position: 40 });
+  });
+
   it("resuming after a long pause keeps the position; a short pause keeps the element", async () => {
     const { backend, audios, signStream, current } = setup();
     await backend.command({ action: "play", tracks: [track("a")], index: 0 });
@@ -548,6 +558,29 @@ describe("a song only the AI finds", () => {
     return { source, asked, status, ...setup({ deps: { signStream }, fetch: fetch as typeof globalThis.fetch }) };
   }
   const marked = (backend: WebPlaybackBackend) => backend.snapshot().candidate?.id ?? null;
+
+  it.each(["append", "next"] as const)("waits for Play after %s into an empty queue", async (mode) => {
+    const { asked, backend } = server();
+    await backend.command({ action: "queue", mode, tracks: [track("b")] });
+    await flush();
+    expect(asked).toEqual([]);
+    expect(backend.snapshot()).toMatchObject({ trackId: "b", status: "paused", paused: true });
+    await backend.command({ action: "resume" });
+    await flush();
+    expect(asked).toEqual(["b"]);
+    expect(marked(backend)).toBe(chosen.id);
+    expect(backend.snapshot().status).toBe("playing");
+  });
+
+  it("waits for Play when restoring an unmatched song at a saved position", async () => {
+    const { asked, backend } = server();
+    await backend.command({ action: "restore", tracks: [track("b")], index: 0, position: 5, volume: 1, shuffle: false, repeat: "off" });
+    expect(asked).toEqual([]);
+    expect(backend.snapshot()).toMatchObject({ status: "paused", position: 5 });
+    await backend.command({ action: "resume" });
+    expect(asked).toEqual(["b"]);
+    expect(backend.snapshot()).toMatchObject({ status: "playing", position: 5 });
+  });
 
   it("asks the AI when the song plays, not while it is only next", async () => {
     const { asked, backend } = server();
