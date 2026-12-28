@@ -36,7 +36,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean}) => Promise<LyricsTranslationResult>;
-  let { radio, onRadioLyricsShown, sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings }: { /** The recognized radio song; undefined: nothing times lyrics on this radio song. */ radio?: RadioLyrics | null; /** Said again and again while radio lyrics are on screen and could be timed. */ onRadioLyricsShown?: () => void; sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void } = $props();
+  let { onStation, radio, onRadioLyricsShown, sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings }: { /** A live station plays. Its recognized song looks like any other track. */ onStation?: boolean; /** The recognized radio song; undefined: nothing times lyrics on this radio song. */ radio?: RadioLyrics | null; /** Said again and again while radio lyrics are on screen and could be timed. */ onRadioLyricsShown?: () => void; sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -227,7 +227,7 @@
     const target=translationLanguage.trim().toLowerCase(), cached=translation;
     if (cached && cached.targetLanguage.trim().toLowerCase()!==target) {translationAbort?.abort(); translationEpoch++;translation=null;translating=false;translationMessage="Translation language changed. Retry translation.";}
   });
-  const onRadio = $derived(["radio", "radioparadise", "internet-radio"].includes(track.provider));
+  const onRadio = $derived(onStation || ["radio", "radioparadise", "internet-radio"].includes(track.provider));
   const unidentifiedRadio = $derived(onRadio && (track.provenance as {radioMetadata?: unknown} | null)?.radioMetadata === null);
   const recordingScope = $derived([unidentifiedRadio, track.id, track.provider, track.providerId, track.sourceUrl, track.artist, track.assetId ?? "", track.localPath ?? "", track.title, track.version ?? "", track.album ?? ""].join("\0"));
   const scope = $derived(`${recordingScope}\0${track.durationSeconds ?? ""}\0${transcriptVideoId ?? ""}`);
@@ -413,14 +413,16 @@
     if (!key || !open || !onRadio || loading || !songLyrics) return;
     untrack(() => {
       if (radioLoadedFor === key) return;
-      if (songLyrics?.status === "synced") { radioLoadedFor = key; return; }
+      // Loaded after the recording was known. With another key it is another version, with other times.
+      const timed = songLyrics?.status === "synced";
+      if (timed && !radioLoadedFor) { radioLoadedFor = key; return; }
       const epoch = requestEpoch, expected = scope;
       void loadLyrics().then(result => {
         if (epoch !== requestEpoch || expected !== scope || destroyed) return;
         const lines = result?.status === "synced" ? (result.lines ?? []).filter(line => typeof line?.timeSeconds === "number" && line.timeSeconds >= 0 && line.text?.trim()).sort((a, b) => a.timeSeconds! - b.timeSeconds!) : [];
-        if (lines.length) {
+        if (lines.length || timed) {
           translationAbort?.abort(); translationEpoch++; translation = null; translating = false;
-          songLyrics = { ...result, lines }; pairAlternatingLines = false;
+          songLyrics = lines.length ? { ...result, lines } : result; pairAlternatingLines = false;
         }
         radioLoadedFor = key;
       }, () => { if (epoch === requestEpoch) radioLoadedFor = key; });
@@ -706,7 +708,7 @@
     {:else if timingMismatch || lyrics?.status === "unmatched"}<p class="lyrics-status" role="status">A lyrics result did not match this recording's title, performers, or duration. It is not displayed.</p>
     {:else if lyrics?.status === "instrumental"}<p class="lyrics-status" role="status">This recording is marked instrumental.</p>
     {:else if lyrics?.status === "notFound"}<p class="lyrics-status" role="status">No lyrics were found for this track.</p>
-    {:else if lyrics?.status === "noCurrentTrack"}<p class="lyrics-status" role="status">{#if ["radio","radioparadise","internet-radio"].includes(track.provider)}Waiting for the current radio song to be identified.{:else}No current full-track metadata is available for lyrics. Start playback of a track with a title, artist, and duration; excerpts are not matched as full songs.{/if}</p>
+    {:else if lyrics?.status === "noCurrentTrack"}<p class="lyrics-status" role="status">{#if onRadio}Waiting for the current radio song to be identified.{:else}No current full-track metadata is available for lyrics. Start playback of a track with a title, artist, and duration; excerpts are not matched as full songs.{/if}</p>
     {:else if lyrics?.status === "invalidRequest"}<p class="lyrics-status" role="status">{track.artist?.trim() ? "Lyrics can only be looked up with a title, artist and length. This track is missing one of them." : NO_ARTIST_LYRICS}</p>
     {:else if lyrics?.status === "providerUnavailable"}<p class="lyrics-status" role="status">Lyrics are temporarily unavailable. <button type="button" onclick={retry}>Retry</button></p>
     {:else if lyrics?.status === "unavailable"}<p class="lyrics-status" role="status">Lyrics are currently unavailable.</p>

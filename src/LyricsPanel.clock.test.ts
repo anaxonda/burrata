@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import Harness from "./LyricsPanelScopeHarness.svelte";
+import { radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
 
 const track = { id: "clock-song", provider: "youtube", providerId: "clock", sourceUrl: "https://youtube.test/watch?v=clock", title: "Clock", artist: "Synthetic", durationSeconds: 180, favorite: false, provenance: {} };
 const lines = [{ id: "a", timeSeconds: 8, text: "First" }, { id: "b", timeSeconds: 10, text: "Second" }];
@@ -127,6 +128,53 @@ describe("lyrics on radio", () => {
     expect(view.active()).toBeUndefined();
     expect(view.target.textContent).toContain("Second");
     expect(loadLyrics).toHaveBeenCalledTimes(2);
+  });
+
+  it("times the song the desktop shows, which is no radio track by its provider", async () => {
+    const id = `radio_song:${"a".repeat(64)}`;
+    const shown = radioSongTrackFromSnapshot({ id, title: "Clock", artist: "Synthetic", stationName: "Station",
+      metadata: { stationId: "station", title: "Clock", artist: "Synthetic" } } as never)!;
+    expect(shown.provider).toBe("radio_song");
+    const loadLyrics = vi.fn().mockResolvedValueOnce(plain).mockResolvedValue(synced), onRadioLyricsShown = vi.fn(), onSeek = vi.fn();
+    const view = await render({ initialTrack: shown, onStation: true, loadLyrics, initialPosition: 499, initialPlaying: true, initialRadio: { ...recording, clock }, onRadioLyricsShown, onSeek });
+    await view.show(); await settle();
+    expect(onRadioLyricsShown).toHaveBeenCalled();
+    expect(loadLyrics).toHaveBeenCalledTimes(2);
+    // Stream second 500 is song second 7: the line of second 8 comes about a second later.
+    view.instance.seek(500); await settle();
+    await advance(970);
+    expect(view.active()).toBeUndefined();
+    view.instance.seek(500.97); await settle();
+    await advance(20);
+    expect(view.active()).toBe("First");
+    expect(view.target.querySelector(".lyrics-seek-line")).toBeNull();
+    // A saved radio song played by itself is an ordinary track.
+    destroy?.(); document.body.innerHTML = "";
+    const alone = await render({ initialTrack: { ...shown, durationSeconds: 180 }, initialPosition: 9, onSeek });
+    await alone.show();
+    expect(alone.active()).toBe("First");
+    expect(alone.target.querySelector(".lyrics-seek-line")).not.toBeNull();
+  });
+
+  it("takes the lyrics of the other version when the station plays that one", async () => {
+    const other = { ...synced, lines: [{ id: "o", timeSeconds: 8, text: "Long version" }] };
+    const loadLyrics = vi.fn().mockResolvedValueOnce(plain).mockResolvedValueOnce(synced).mockResolvedValueOnce(other).mockResolvedValue(plain);
+    const view = await render({ initialTrack: station, onStation: true, loadLyrics, initialPosition: 499, initialPlaying: true, initialRadio: { ...recording, clock } });
+    await view.show(); await settle();
+    expect(view.target.textContent).toContain("Second");
+    view.instance.replaceRadio({ ...recording, durationSeconds: 420, clock }); await settle();
+    expect(view.target.textContent).toContain("Long version");
+    // No synced lyrics fit this one: the old times must not stay.
+    view.instance.replaceRadio({ ...recording, durationSeconds: 300, clock }); await settle();
+    expect(view.target.textContent).not.toContain("Long version");
+    expect(view.target.textContent).toContain("First");
+  });
+
+  it("is told by the app that a station plays, in every lyrics view", () => {
+    const app = readFileSync("src/App.svelte", "utf8");
+    expect(app).toContain("const stationPlaying = $derived(isStationPlaybackTrack(playingTrack));");
+    for (const view of ["<NowPlayingView ", "<LyricsPanel "]) expect(app.split(view)[1]!.split("loadLyrics")[0]).toContain("onStation={stationPlaying}");
+    expect(readFileSync("src/NowPlayingView.svelte", "utf8")).toMatch(/<LyricsPanel [^>]*\{onStation\}/);
   });
 
   it("keeps plain text without fitting synced lyrics and then asks for nothing more", async () => {
