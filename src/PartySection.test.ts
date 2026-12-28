@@ -17,6 +17,7 @@ vi.mock("./lib/api", () => ({
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 vi.mock("./ShareQrView.svelte", () => ({ default: () => {} }));
 import PartySection from "./PartySection.svelte";
+import ConfirmHost from "./ConfirmHost.svelte";
 import { answerConfirm, confirmState } from "./lib/confirm.svelte";
 
 let destroy: (() => void) | undefined;
@@ -110,7 +111,7 @@ describe("PartySection shared playlists", () => {
 
 describe("PartySection confirmations", () => {
   it.each([
-    ["party_end", "End “Lena's party”?", undefined],
+    ["party_end", "End “Lena's party”?", { arguments: { savePlaylist: true } }],
     ["party_block_guest", "Block Ann?", { arguments: { guestId: "g1", removeQueued: true } }],
   ])("asks before %s and does nothing on Cancel", async (tool, title, args) => {
     const target = document.createElement("div");
@@ -131,6 +132,26 @@ describe("PartySection confirmations", () => {
     answerConfirm(true); await wait();
     expect(sent()).toHaveLength(1);
     if (args) expect(sent()[0]![1]).toEqual(args);
+  });
+});
+
+describe("Ending a party", () => {
+  it("does not save the songs when the box is cleared", async () => {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const section = mount(PartySection, { target, props: { running: true, intervalMs: 60_000 } });
+    const host = mount(ConfirmHost, { target });
+    destroy = () => { unmount(section); unmount(host); };
+    const wait = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); };
+    await wait();
+    target.querySelector<HTMLButtonElement>("[data-testid=party-end]")!.click(); await wait();
+    const box = document.querySelector<HTMLInputElement>(".confirm-check input")!;
+    expect(box.checked).toBe(true);
+    expect(box.closest("label")!.textContent).toContain("Save the songs as a playlist");
+    box.click(); await wait();
+    expect(box.checked).toBe(false);
+    [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find((b) => b.textContent === "End party")!.click(); await wait();
+    expect(h.calls).toContainEqual(["party_end", { arguments: { savePlaylist: false } }]);
   });
 });
 
