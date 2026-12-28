@@ -99,15 +99,19 @@ const COMMON_SETS = Object.entries(COMMON).map(([language, words]) => [language,
 /** Letters that say more than the words of a short text. */
 const LETTERS: Record<string, RegExp> = { pt: /[ãõ]/g, es: /[ñ¿¡]/g, de: /ß/g, pl: /[ąęłńśźż]/g, cs: /[ěřů]/g, ro: /[ășțşţ]/g, hu: /[őű]/g, tr: /[ğış]/g, da: /[æø]/g, ca: /l·l/g, fr: /[œêù]/g };
 
-function latinLanguage(text: string): string | null {
+function latinScores(text: string) {
   const words = text.toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{M}]+(?:'[\p{L}\p{M}]+)*/gu) ?? [];
   if (!words.length) return null;
   const score = (language: string, common: ReadonlySet<string>) =>
     words.filter(word => common.has(word)).length + Math.min(words.length * 0.2, (text.match(LETTERS[language] ?? /$^/g) ?? []).length * 0.5);
   const [best, second] = COMMON_SETS.map(([language, common]) => ({ language, score: score(language, common) })).sort((a, b) => b.score - a.score);
-  // A language that is not known here shares a few of these words with others.
   const different = new Set(words.filter(word => COMMON_SETS.find(([language]) => language === best!.language)![1].has(word))).size;
-  return different > 1 && best!.score / words.length >= 0.12 && best!.score > second!.score ? best!.language : null;
+  return { language: best!.language, share: best!.score / words.length, different, lead: best!.score / Math.max(second!.score, 0.5) };
+}
+function latinLanguage(text: string): string | null {
+  const best = latinScores(text);
+  // A language that is not known here shares a few of these words with others.
+  return best && best.different > 1 && best.share >= 0.12 && best.lead > 1 ? best.language : null;
 }
 
 /** What language each kind of letters in a song is in. Called once for the whole song. */
@@ -125,4 +129,38 @@ export function detectLanguages(text: string): Partial<Record<Script, string>> {
   const latin = latinLanguage(text);
   if (latin) out.latin = latin;
   return out;
+}
+
+/** Written without accents by themselves. Any other language without a single one may be another in Latin letters: romanised lyrics. */
+const PLAIN = new Set(["en", "nl", "it"]);
+const sureLatin = (text: string) => {
+  const best = latinScores(text);
+  return best && best.different > 3 && best.share >= 0.2 && best.lead >= 1.4 && (PLAIN.has(best.language) || /[^\p{ASCII}\p{P}\p{S}\s]/u.test(text)) ? best.language : null;
+};
+const RUN = 4;
+/**
+ * The one language of a song, to tell a translation service; null when it is not certain or when the song mixes
+ * languages, and the service finds out by itself.
+ */
+export function songLanguage(lines: readonly string[]): string | null {
+  const texts = [...new Set(lines.map(line => line.trim()).filter(Boolean))], text = texts.join("\n");
+  const letters = SCRIPTS.map(([script, one]) => [script, (text.match(new RegExp(one.source, "gu")) ?? []).length] as const).filter(([, count]) => count);
+  const all = letters.reduce((sum, [, count]) => sum + count, 0);
+  const [script, most] = letters.sort((a, b) => b[1] - a[1])[0] ?? [];
+  // A word or two of English is in many songs.
+  if (!script || all < 20 || most! / all < 0.9) return null;
+  if (script !== "latin") {
+    const found = detectLanguages(text)[script] ?? null;
+    // Letters that these languages share with others that are not told apart here.
+    if (script === "cyrillic") return /[ўјљњћђџѓќәғқңөұүһ]/iu.test(text) || (found === "uk" && /[ыэъ]/iu.test(text)) ? null : found;
+    if (script === "arabic") return /[ٹڈڑےںھێۆڵڕەۇۈ]/u.test(text) ? null : found;
+    return script === "devanagari" || found === "zh" ? null : found;
+  }
+  const language = sureLatin(text);
+  if (!language) return null;
+  for (let at = 0; at + RUN <= texts.length; at++) {
+    const other = sureLatin(texts.slice(at, at + RUN).join("\n"));
+    if (other && other !== language) return null;
+  }
+  return language;
 }

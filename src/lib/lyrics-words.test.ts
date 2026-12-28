@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectLanguages, languageScript, longerWords, pieces, scriptOf } from "./lyrics-words";
+import { detectLanguages, languageScript, longerWords, pieces, scriptOf, songLanguage } from "./lyrics-words";
 import { personRows } from "./word-forms";
 
 const words = (line: string, language: string) => pieces(line, language).filter(piece => piece.word).map(piece => piece.text);
@@ -69,4 +69,30 @@ it("names the persons of a tense and leaves out those without a form", () => {
   const group = { name: "present", met: false, any: [], singular: [["suis"], [], ["est"]], plural: [["sommes"], [], []] };
   expect(personRows("fr", group)).toEqual([{ person: "je", forms: ["suis"] }, { person: "il/elle", forms: ["est"] }, { person: "nous", forms: ["sommes"] }]);
   expect(personRows("hi", group)[2]!.person).toBe("1 plural");
+});
+
+describe("the one language of a song", () => {
+  const FR = ["Je t'aime et tu le sais", "Dans la nuit je pense à toi", "Il n'est pas là, il est parti", "Et moi je suis tout seul", "C'est la vie que nous avons", "Pour toi je ne dors plus"];
+  const EN = ["I walk the road that leads to you", "And all the time it's on my mind", "Don't you know that I am here", "Just what you need when you are blue"];
+  it("is told for a song in one language", () => {
+    expect(songLanguage(FR)).toBe("fr");
+    expect(songLanguage(EN)).toBe("en");
+    expect(songLanguage(["Θέλω να σε δω απόψε", "Μην μου λες πως φεύγεις"])).toBe("el");
+    expect(songLanguage(["きみのなまえをよぶ", "あいしてるとつたえたい"])).toBe("ja");
+    // One English word does not make it a mix.
+    expect(songLanguage([...FR, "Baby"])).toBe("fr");
+  });
+  it("is left open for a mix of languages", () => {
+    expect(songLanguage([...FR, ...EN])).toBeNull();
+    expect(songLanguage(["사랑해 너를 정말로", "Baby I love you tonight", "나의 마음을 받아줘"])).toBeNull();
+  });
+  it("is left open for romanised lyrics and languages that are not told apart", () => {
+    expect(songLanguage(["Kalimanko, Denko mari, hubava,", "do sega si mi bila, Denko mari, kalimana,", "ot sega nasetne, Denko mari, parvo libe.", "Izgori me, Denko mari, popari me,", "ta me stori, Denko mari, suho darvo"])).toBeNull();
+    expect(songLanguage(["Kimi no na wa nan desu ka", "Boku wa koko ni iru yo", "Sora wo miagete, hitori de naita", "Itsuka mata aeru hi made"])).toBeNull();
+    expect(songLanguage(["Main ghar ja raha hoon", "Baarish mein bheeg gaya mera chhata", "Tum kahan ho, chai thandi hai", "Kal phir milenge station par"])).toBeNull();
+    expect(songLanguage(["Река тече през полето", "Къде си ти, момиче мило"])).toBeNull();
+    expect(songLanguage(["今天早上我把雨伞忘在火车上了"])).toBeNull();
+    expect(songLanguage(["La la la", "Oh oh"])).toBeNull();
+    expect(songLanguage([])).toBeNull();
+  });
 });

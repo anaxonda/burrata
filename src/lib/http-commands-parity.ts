@@ -401,6 +401,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
     lineStart: a.lineStart,
     lineEnd: a.lineEnd,
     useFallback: a.useFallback,
+    sourceLanguage: a.sourceLanguage,
   })),
 });
 

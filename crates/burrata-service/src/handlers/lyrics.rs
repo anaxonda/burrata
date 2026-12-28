@@ -197,6 +197,7 @@ pub(super) fn call<'a>(
                     .get("useFallback")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let language = super::dictionaries::song_language(&a, "sourceLanguage")?;
                 let (snapshot, visible) = lyric_scope(ctx, &a)?;
                 let current = current_document(ctx, &snapshot, visible).await;
                 if !matches!(current.status.as_str(), "synced" | "unsynced") {
@@ -244,6 +245,7 @@ pub(super) fn call<'a>(
                             connection,
                             source_hash,
                             lines,
+                            language,
                         )
                         .await
                     }
@@ -254,6 +256,7 @@ pub(super) fn call<'a>(
                             lines,
                             start,
                             end,
+                            language,
                         )
                         .await
                     }
