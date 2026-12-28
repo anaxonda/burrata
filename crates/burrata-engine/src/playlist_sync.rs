@@ -3244,9 +3244,11 @@ fn portable_identity_matches(
     }
     if title_differs || artist_differs {
         // A recording code can be wrong, so nothing else may speak against it, and with no name
-        // left in common something else must agree: a catalog's own id, or the album.
+        // left in common something else must agree: a catalog's own id, or one of the performers.
+        // Unrelated albums share a name such as "Greatest Hits".
+        let local = crate::portable_playlist::PortableTrack::from_track(local);
         let own = recording_keys(portable);
-        let saved = recording_keys(&crate::portable_playlist::PortableTrack::from_track(local));
+        let saved = recording_keys(&local);
         let catalog = |keys: &[(&'static str, String)]| {
             keys.iter()
                 .filter(|(kind, _)| *kind != "isrc")
@@ -3260,10 +3262,15 @@ fn portable_identity_matches(
             saved.iter().any(|key| of_kind(&key))
                 && !own.iter().filter(of_kind).any(|key| saved.contains(key))
         });
-        let album = |album: Option<&str>| album.map(normalized).filter(|name| !name.is_empty());
-        let same_album = album(portable.album.as_deref())
-            .is_some_and(|name| album(local.album.as_deref()) == Some(name));
-        if conflict || title_differs && artist_differs && !shared && !same_album {
+        let same_performer = portable.artists.iter().any(|credit| {
+            let name = normalized(&credit.name);
+            !name.is_empty()
+                && local
+                    .artists
+                    .iter()
+                    .any(|other| normalized(&other.name) == name)
+        });
+        if conflict || title_differs && artist_differs && !shared && !same_performer {
             return false;
         }
     }
@@ -10436,11 +10443,13 @@ mod tests {
             "30th Anniversary",
             two
         )));
-        let mut no_page = with(both(), "30th anniversary", one);
+        // The name of the album says nothing, but a performer both name does.
+        let mut no_page = with(both(), "30th Anniversary", one);
         no_page.source_url.clear();
-        assert!(same_as(no_page.clone()));
-        no_page.album = Some("Another Album".into());
-        assert!(!same_as(no_page));
+        assert!(!same_as(no_page.clone()));
+        no_page.provenance = serde_json::json!({"artistCredits":[{"name":"조용필"},
+            {"name":"Cho Yong Pil"}]});
+        assert!(same_as(no_page));
         for other in [
             local("고추잠자리", "Cho Yong Pil", None, 327.0),
             local("고추잠자리", "Cho Yong Pil", Some("KRB819900150"), 327.0),
