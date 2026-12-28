@@ -393,7 +393,7 @@
   .pl-top { z-index: 1; pointer-events: none; flex-wrap: nowrap; justify-content: space-between; min-height: 44px; }
   .pl-top > * { pointer-events: none; }
   .pl-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: none; }
-  .pl-controls { display: flex; align-items: center; gap: .5rem; flex: 0 0 auto; opacity: 0; transition: opacity .25s ease; }
+  .pl-controls { display: flex; align-items: center; gap: .5rem; flex: 0 0 auto; margin-inline-start: auto; /* a phone hides the name */ opacity: 0; transition: opacity .25s ease; }
   .pl-top.shown .pl-controls, .pl-top:focus-within .pl-controls { opacity: 1; }
   .pl-top.shown .pl-controls > *, .pl-top:focus-within .pl-controls > * { pointer-events: auto; }
   .pl-more { position: relative; }
@@ -413,7 +413,7 @@
   .pl-next.sheet.open .pl-next-list { max-height: 42vh; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); margin: 0; padding: 4px 8px calc(8px + var(--sai-bottom)); }
   .pl[data-layout="stacked"] .pl-next h3, .pl[data-layout="phone"] .pl-next h3 { display: block; }
   /* --- Join: a corner chip on narrow screens, expanding on tap; always below the header row --- */
-  .pl-join.chip { top: calc(max(1.6vmin, var(--sai-top)) + 52px); right: max(2.4vw, var(--sai-right)); transform: none; display: grid; justify-items: end; gap: .5rem; width: auto; max-width: 80vw; padding: 0; }
+  .pl-join.chip { top: calc(max(1.6vmin, var(--sai-top)) + 52px); right: max(2.4vw, var(--sai-right)); transform: none; display: grid; justify-items: end; gap: .5rem; width: auto; max-width: 80vw; padding: 0; color: inherit; /* not the ink of the app's own .chip */ }
   .pl-chip { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28); background: rgba(10,10,16,.6); color: #fff; font: inherit; font-size: 12.5px; text-shadow: none; backdrop-filter: blur(6px); cursor: pointer; }
   .pl-join.chip.open { grid-template-columns: auto; padding: 10px; border-radius: 14px; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); text-align: left; justify-items: stretch; }
   .pl-join.chip.open .pl-qr { width: clamp(6rem, 30vw, 9rem); justify-self: center; }

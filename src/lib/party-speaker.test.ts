@@ -49,6 +49,31 @@ describe("browser speaker", () => {
     expect(audio.muted).toBe(true);
     player.destroy();
   });
+  it("adds a song even while a poll is on its way, and hands the refusal to the caller", async () => {
+    const { player, send, state } = setup();
+    let answer = (_: PartyRoles) => {};
+    send.mockImplementationOnce(() => new Promise<PartyRoles>((done) => { answer = done; }));
+    const poll = player.poll();
+    await player.add("mine");
+    expect(send).toHaveBeenLastCalledWith({ action: "add", partyId: "p", revision: 4, trackId: "mine" });
+    answer(state);
+    await poll;
+    send.mockResolvedValueOnce(state).mockRejectedValueOnce(Object.assign(new Error("changed"), { code: "BUSY" }));
+    await player.add("mine");
+    send.mockResolvedValueOnce(state).mockRejectedValueOnce(Object.assign(new Error("no"), { code: "NOT_FOUND" }));
+    await expect(player.add("private")).rejects.toThrow("no");
+    player.destroy();
+  });
+  it("tells a lost connection from a party this browser is no longer in", async () => {
+    const failed = vi.fn(), send = vi.fn();
+    const player = new PartySpeaker(send, vi.fn(), vi.fn(), failed);
+    send.mockRejectedValueOnce(Object.assign(new Error(), { code: "UNREACHABLE" }));
+    await player.poll();
+    send.mockRejectedValueOnce(Object.assign(new Error(), { code: "NOT_FOUND" }));
+    await player.poll();
+    expect(failed.mock.calls).toEqual([[false], [true]]);
+    player.destroy();
+  });
   it("ignores a late play promise after leaving", async () => {
     const { player, audio, send } = setup();
     audio.play.mockImplementationOnce(async () => player.destroy());

@@ -95,11 +95,14 @@
   });
 
   /** The shared search runs one source at a time through the one read-only search tool the party tier allows. */
-  function searchSource(request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number }): Promise<SearchPage> {
-    return partyTool<SearchPage>("search_source", {
+  async function searchSource(request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number }): Promise<SearchPage> {
+    const page = await partyTool<SearchPage>("search_source", {
       query: request.query, sourceIds: request.sourceIds, kinds: request.kinds, limit: request.limit,
       ...(request.cursor ? { cursor: request.cursor } : {}),
     });
+    if (request.sourceIds[0] !== "library" || !page?.results) return page;
+    // A library song carries no cover address; the server has the cover by track id.
+    return { ...page, results: page.results.map((row) => row.track && !row.artworkUrl ? { ...row, artworkUrl: partyArtworkSources(row.track)[0] ?? null } : row) };
   }
   /** The host's library is a source only while the host shares it (the server enforces this too). */
   const sources = $derived<Source[]>([

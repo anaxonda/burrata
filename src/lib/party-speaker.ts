@@ -25,7 +25,8 @@ export class PartySpeaker {
     private send: Command,
     private sign: (id: string) => Promise<{ url: string }>,
     private changed: (state: PartyRoles) => void,
-    private failed: () => void,
+    /** `gone`: not in the party any more (it ended, or this browser was removed). */
+    private failed: (gone?: boolean) => void,
     private create = () => new Audio(),
   ) {}
 
@@ -67,7 +68,19 @@ export class PartySpeaker {
     }
   }
 
-  async poll(tap = false, trackId?: string) {
+  /** Separate from `poll`: a tap while a poll is on its way still counts, and the caller shows why it was refused. */
+  async add(trackId: string, retry = true): Promise<void> {
+    const { partyId, revision } = await this.send({ action: "state" });
+    try {
+      await this.send({ action: "add", partyId, revision, trackId });
+    } catch (failure) {
+      // The party moved on between the two calls.
+      if (!retry || (failure as { code?: string } | null)?.code !== "BUSY") throw failure;
+      await this.add(trackId, false);
+    }
+  }
+
+  async poll(tap = false) {
     if (this.busy || this.stopped) return;
     this.busy = true;
     let state: PartyRoles | undefined;
@@ -83,7 +96,6 @@ export class PartySpeaker {
       }
       state = await this.send({ action: "state" });
       if (this.stopped) return;
-      if (trackId) { await command("add", { trackId }); return; }
       const item = state.playback?.nowPlaying;
       this.changed(state);
       if (!item) { this.stop(); return; }
@@ -143,13 +155,13 @@ export class PartySpeaker {
       clearTimeout(this.deadline);
       this.deadline = setTimeout(() => this.stop(), 10000);
       if (!state.output.target) await command("report", { position: audio.currentTime });
-    } catch {
+    } catch (failure) {
       if (!this.entry) this.stop();
       if (state?.output.prepare && !state.isSpeaker) {
         this.stop();
         await command("cancel").catch(() => {});
       }
-      if (!this.stopped) this.failed();
+      if (!this.stopped) this.failed(!state && (failure as { code?: string } | null)?.code === "NOT_FOUND");
     } finally {
       this.busy = false;
     }

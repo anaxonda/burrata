@@ -165,6 +165,7 @@
   import LazyView from "./LazyView.svelte";
   import PartySpeaker from "./PartySpeaker.svelte";
   let startedGuestParty = $state(false);
+  let partyBarHeight = $state(0);
   import GuestStartParty from "./GuestStartParty.svelte";
   import {
     applyBackupFrontendPreferences,
@@ -296,6 +297,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   // "Start a party": the host must allow this guest and be able to run one.
   const guestCanStartParty = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
     && webDevice.me.partyAvailable === true && webDevice.me.permissions?.canStartParty === true);
+  const guestPartyBar = $derived((startedGuestParty || webDevice.me?.partyMember) && guestCanStartParty);
   const guestSearchesLibrary = $derived(!webDevice.me?.permissions?.libraryAccess && webDevice.allowed.library === "all");
   import { miniProgressTransform, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
@@ -319,7 +321,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PartyLayer from "./PartyLayer.svelte";
   import { confirmBlockGuest } from "./lib/party-confirm";
   import { partyTool, errorText, type PartyHostState } from "./lib/party";
-  import { isKioskHash } from "./lib/party";
+  import { isKioskHash, partyClientId } from "./lib/party";
   import FlexibleMatchingSettings from "./FlexibleMatchingSettings.svelte";
   import CrossfadeSettings from "./CrossfadeSettings.svelte";
   import AlternativeSourceNotice from "./AlternativeSourceNotice.svelte";
@@ -13028,14 +13030,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else}<p>{backupHydrationReady ? "Restoring saved playback…" : "Starting Burrata…"}</p>{/if}
   </div>
 {/if}
-{#if (startedGuestParty || webDevice.me?.partyMember) && guestCanStartParty}
-  <div class="banner"><PartySpeaker starter trackId={playingTrack?.id} beforePlay={() => { if (nativeSnapshot?.status === "playing") togglePlayback(); }} /></div>
-{/if}
 {#snippet startPartyEntry(buttonClass: string)}
   {#if webDevice.active?.guest}
     {@const guestTransport = webDevice.active.http}
     {#key guestTransport}
-      <GuestStartParty allowed={guestCanStartParty} {buttonClass} start={async () => { const result = await guestTransport.callTool<{ active: boolean }>("party_start", {}); startedGuestParty = result.active; return result; }} notify={(text, failed) => { if (failed) error = text; else setNotice(text); }} />
+      <GuestStartParty allowed={guestCanStartParty} {buttonClass} start={async () => { const result = await guestTransport.callTool<{ active: boolean }>("party_start", { client: partyClientId() }); startedGuestParty = result.active; return result; }} notify={(text, failed) => { pinPage = null; if (failed) error = text; else setNotice(text); }} />
     {/key}
   {/if}
 {/snippet}
@@ -13150,7 +13149,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("settings", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={runningDownloads} />
-  <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} tabindex="-1" inert={showFullNowPlaying}>
+  <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} style:--party-bar-height={guestPartyBar ? `${partyBarHeight}px` : null} tabindex="-1" inert={showFullNowPlaying}>
     {#snippet mobileListBack()}
       <button type="button" class="icon-button mobile-list-navigation mobile-list-back" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
       {#if chromePrefs.forward}<button type="button" class="icon-button mobile-list-navigation mobile-list-forward" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>{/if}
@@ -13172,6 +13171,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {#if workspaceTabs.length > 1 && (!phone || chromePrefs.tabs)}
       <WorkspaceTabs tabs={displayedWorkspaceTabs} activeId={activeWorkspaceTab} busy={restoringRoute}
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
+    {/if}
+    <!-- Outside the tabs and Now Playing: the party's sound must not stop when the page changes. -->
+    {#if guestPartyBar}
+      <div class="party-bar" bind:offsetHeight={partyBarHeight}><PartySpeaker starter trackId={playingTrack?.id} beforePlay={() => { if (nativeSnapshot?.status === "playing") togglePlayback(); }} /></div>
     {/if}
     {#key activeWorkspaceTab}
     {#snippet listSearch()}
@@ -14976,6 +14979,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
 
 <style>
+  .party-bar { flex: none; display: flow-root; }
   .now-playing-load-state {
     position: fixed;
     inset: 0;
