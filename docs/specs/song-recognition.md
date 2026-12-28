@@ -27,8 +27,38 @@ Engine hosts (desktop, daemon speakers, Android in-process engine) keep recogniz
 - The browser/Android client sends `position` whenever its transport plays in the page (`webPlayback`).
 - Detection never plays audio on the host's speakers.
 
+## Radio: when the engine listens
+
+`radio_checks.rs` is the one plan for a playing station; song detection and timed lyrics share each answer.
+
+- Settings: `radioCheckSeconds` (8, 15 or 30; default 30) is the interval while the song is unknown or due to end. `recognitionPauseMinutes` (1, 5, 15 or 30; default 5) is the pause after a refusal. They are read before every look, so a change needs no restart of the station.
+- 30 s with an unknown song keeps the growing 3/6/12 s samples. Everything else uses one sample of 3 s, 6 s after a miss. Automatic checks are never closer than 8 s.
+- A match with a known length: one confirmation halfway (not when the station names its songs), then a check 4 s after the expected end. The length comes only from the catalog entry the match names (ISRC at Deezer, then the Apple song id), never from a search by name.
+- The station's own report is asked for in a task of its own and released when its sound is heard; it never holds up a recognition. Only the very first one is waited for, 8 s at most.
+- Without a length: every 60 s (30 s with the faster choices), or 90 s when the station names its songs. A station with its own running countdown is not fingerprinted for detection.
+- After five misses the faster choices slow down to 30 s, until the station's title changes or a song matches. A changed title triggers a check 4 s later with the faster choices.
+- A plain match never replaces the station's own remix or version.
+
+Three answers are kept apart: **no match** (a normal answer; counts as a miss), **refusal** (HTTP 429) and **technical failure** (no network, no recognizer, timeout; tried again after 30 s). Only a refusal starts the process-wide pause for automatic checks: the chosen minutes, or longer if `Retry-After` says so, at most 30 minutes. A person may still identify a song during the pause.
+
+`burrata-recognize` reports a refusal with exit code 75 and `{"error":"rateLimited","retryAfter":…}` on standard output. For the plain `songrec` program its standard error is searched for the status; the text is not logged.
+
+## Radio lyrics in time
+
+Setting `radioLyricsTiming` (off by default); needs radio recognition.
+
+- `radio_song_clock.rs` keeps the song position on the engine's clock of played samples: anchor + elapsed × speed. The radio delay is already in that clock; the client subtracts the output delay.
+- Speed is 1 until two recognitions at least 25 s apart give one between 0.995 and 1.022 (stations were measured between 1.000 and 1.018). A second stretch with the same speed confirms it; then the longest consistent baseline is used. The per-match time skew is not used: it is too noisy.
+- Corrections glide over 5 s. A place more than 0.7 s off (or, before the speed is known, outside the speed range) is a doubt: the lyrics go on as before and the engine asks again after 9 s, but not during a refusal pause. If the second answer fits the old place, the doubt was a wrong chorus; if it fits the new one, the station jumped and the lyrics follow; if it fits neither, the timing stops until two answers fit together.
+- Another song clears position, length and expected end first, also when its match has no position. Past the recording's end no line is current.
+- While timed lyrics are on a screen, the client repeats `get_live_playback_estimates {lyrics: true}`; the engine then listens after 27 s, 54 s and every 40 s. Without that call for 30 s it stops.
+- The playback snapshot carries `radioLyrics`: artist, title, length and `clock` (null while the position is unknown). It is absent when the song on screen is not the recognized one. The clock ends at a pause, a gap, a reconnect and a change of station or song.
+- Synced lyrics must fit the recognized recording's length by the rule of every other song. Otherwise the plain text stays. There is no seeking by line on radio.
+- A browser that plays the station itself has no such clock: see below.
+
 ## Not yet done
 
 - The desktop still uses the PCM tap for detection and for radio. Concrete reasons it cannot be removed yet: the desktop app has no `SourceSliceHost` (the resolver and stream policy live in the daemon crate), and web-view playback (sources played inside an app window with no refetchable URL) has no stream to re-read. Moving the slice reader into a shared crate and giving the desktop context a host removes the first; the second remains tap/capture only.
 - Radio uses `identify_radio_station`, which fetches a station excerpt itself; it should call the same excerpt function.
 - A phone without a bundled `songrec` cannot recognize standalone (see docs/one-path.md); remote mode uses the server's SongRec.
+- Timed radio lyrics in a browser that decodes the station itself: it would need the samples the listener hears with their times (the page has no tap on a cross-origin stream), or a host that listens to the same connection.

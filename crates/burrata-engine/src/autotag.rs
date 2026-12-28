@@ -1718,6 +1718,7 @@ impl AutoTagger {
             return Ok(None);
         }
         let settings = self.store.settings().map_err(|e| e.to_string())?;
+        burrata_providers::recognition_pause::set_pause_minutes(settings.recognition_pause_minutes);
         let asset = self
             .store
             .get_asset_by_path(path)

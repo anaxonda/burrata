@@ -189,7 +189,7 @@ async fn detect_from_source(
     // Dropped with this request: the recogniser stops when the caller gives up.
     let (_cancel, cancelled) = tokio::sync::watch::channel(false);
     let recognized = burrata_providers::radio::recognize_captured_sample_with_offset_cancellable(
-        &station, &path, cancelled,
+        &station, &path, cancelled, true,
     )
     .await
     .map_err(failed)?;

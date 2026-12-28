@@ -1092,6 +1092,10 @@ pub(super) fn call<'a>(
                 }
                 Ok(snapshot)
             }
+            "get_live_playback_estimates" if a["lyrics"] == true => {
+                native(ctx)?.radio_lyrics_shown();
+                Ok(Value::Null)
+            }
             "get_live_playback_estimates" => to_json(
                 native(ctx)?
                     .live_playback_estimates(a["beats"].as_bool().unwrap_or(false))

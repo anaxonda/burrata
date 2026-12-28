@@ -230,6 +230,7 @@ pub struct PcmCaptureTiming {
 /// them. It retains at most twelve seconds of interleaved PCM in a worker task.
 pub struct PcmTap {
     pub(crate) radio_delay: crate::radio_delay::Slots,
+    pub(crate) radio_lyrics: crate::radio_song_clock::Demand,
     pub(crate) rolling_bpm: Mutex<crate::live_bpm::RollingBpm>,
     pub(crate) ahead: crate::stream_ahead::Slots,
     pub(crate) lossless_only: crate::opened_format::LosslessOnly,
@@ -252,6 +253,7 @@ impl PcmTap {
             rolling_bpm: Mutex::default(),
             ahead: Default::default(),
             radio_delay: Default::default(),
+            radio_lyrics: Default::default(),
             lossless_only: Default::default(),
             samples: sample_tx,
             captures: capture_tx,

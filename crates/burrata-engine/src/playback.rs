@@ -1588,6 +1588,8 @@ struct State {
     steady_http_stream: bool,
     radio_delay_seconds: u8,
     radio_now: Value,
+    /// Generation and song clock (see `radio_song_clock`), `Null` when no lyrics follow it.
+    radio_lyrics: (u64, Value),
     radio_last_report: Option<Instant>,
     radio_hidden: Value,
     /// Occurrence whose cover lookup was already started (once per song).
@@ -1716,6 +1718,7 @@ impl Default for State {
             steady_http_stream: false,
             radio_delay_seconds: 0,
             radio_now: Value::Null,
+            radio_lyrics: (0, Value::Null),
             radio_last_report: None,
             radio_hidden: Value::Null,
             radio_art_lookup: None,
@@ -1871,6 +1874,31 @@ impl State {
         }
         Some(track)
     }
+    /// The song clock of the radio song on screen, while it is that song.
+    fn radio_song_clock(&self) -> Option<Value> {
+        let (generation, clock) = &self.radio_lyrics;
+        let names = |value: &Value| {
+            Some((
+                value["artist"].as_str()?.to_owned(),
+                value["title"].as_str()?.to_owned(),
+            ))
+        };
+        let ((artist, title), (shown_artist, shown_title)) =
+            (names(clock)?, names(&self.radio_now)?);
+        if *generation != self.generation
+            || !burrata_providers::radio::same_radio_recording(
+                (&artist, &title),
+                (&shown_artist, &shown_title),
+            )
+        {
+            return None;
+        }
+        let mut clock = clock.clone();
+        if self.status != "playing" {
+            clock["clock"] = Value::Null;
+        }
+        Some(clock)
+    }
     fn snapshot(&self, native: bool, queue: bool) -> Value {
         let operation_trace = [
             Some(json!({"phase":"ipc_received","atMs":0}))
@@ -1938,6 +1966,9 @@ impl State {
         };
         value["diagnostics"]["startupTimeoutSeconds"] = json!(self.startup_budget.as_secs());
         value["queueTotal"] = json!(self.queue.len());
+        if let Some(clock) = self.radio_song_clock() {
+            value["radioLyrics"] = clock;
+        }
         if let Some(title) = self.radio_now["title"].as_str() {
             value["track"]["title"] = json!(title);
             value["track"]["artist"] = self.radio_now["artist"].clone();
@@ -5060,6 +5091,11 @@ impl PlaybackService {
         }
     }
 
+    /// Lyrics of the playing radio song are on a screen for the next half minute.
+    pub fn radio_lyrics_shown(&self) {
+        self.inner.output.tap().radio_lyrics.renew();
+    }
+
     /// Estimate BPM and provisional key only from the current native playback
     /// generation. These are ephemeral display values, never Track metadata.
     /// `beats` says a beat view is open. Tempo runs for "Show live BPM" or for
@@ -6548,9 +6584,11 @@ impl PlaybackService {
                     .send(OutputCommand::Volume(volume as f32))?;
                 self.change(|s| {
                     s.volume = volume;
+                    // A changed value only: the radio worker takes a change for a gap in the sound.
+                    let heard = s.status == "playing" && volume > 0.;
                     self.inner
                         .audible
-                        .send_replace(s.status == "playing" && volume > 0.);
+                        .send_if_modified(|audible| std::mem::replace(audible, heard) != heard);
                 });
             }
             "repeat" => {
@@ -9827,13 +9865,25 @@ impl PlaybackService {
         }
     }
     fn radio_event(&self, event: RadioEvent) {
-        let RadioEvent::Metadata {
-            generation,
-            station: event_station,
-            metadata,
-            history,
-            poll_failed,
-        } = event;
+        let (generation, event_station, metadata, history, poll_failed) = match event {
+            RadioEvent::Metadata {
+                generation,
+                station,
+                metadata,
+                history,
+                poll_failed,
+            } => (generation, station, metadata, history, poll_failed),
+            RadioEvent::SongClock { generation, clock } => {
+                let mut s = self.inner.state.lock().unwrap();
+                if s.generation != generation {
+                    return;
+                }
+                s.radio_lyrics = (generation, clock);
+                s.revision += 1;
+                drop(s);
+                return self.publish();
+            }
+        };
         let mut s = self.inner.state.lock().unwrap();
         if s.generation != generation || s.station.is_none() {
             return;
@@ -10233,6 +10283,14 @@ impl PlaybackService {
         let cancelled = job.cancellation();
         let result_cancelled = cancelled.clone();
         let recognition_cancelled = cancelled.clone();
+        // Track detection names the playback it asks for; a person just asks.
+        let automatic = expected_owner.is_some();
+        burrata_providers::recognition_pause::set_pause_minutes(
+            self.inner
+                .store
+                .playback_settings()?
+                .recognition_pause_minutes,
+        );
         let request_id = job.id().to_owned();
         let (
             generation,
@@ -10369,6 +10427,7 @@ impl PlaybackService {
                         &station,
                         &capture,
                         recognition_cancelled.clone(),
+                        automatic,
                     )
                     .await?;
                 if identified.is_some() {

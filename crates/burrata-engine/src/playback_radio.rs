@@ -4,19 +4,25 @@
 //! the generation-scoped PCM that Burrata's output mixer actually consumes.
 
 use crate::{
-    pcm_tap::PcmTap,
+    pcm_tap::{PcmCaptureTiming, PcmTap},
     playback_history::{PlaybackHistory, PlaybackHistorySearchOptions},
+    radio_checks::Checks,
+    radio_song_clock::{Anchor, Outcome, Recording, SongClock},
 };
 use burrata_providers::radio::{self, RadioStation, RadioTrackMetadata};
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, watch};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// With a faster "Check for a new song" the station's own title is read more often too.
+const FAST_POLL_INTERVAL: Duration = Duration::from_secs(15);
+/// After a technical failure (no network, no recognizer).
+const RETRY_AFTER_FAILURE: f64 = 30.0;
 const HISTORY_LIMIT: usize = 100;
 
 pub(crate) fn station_report(
@@ -40,6 +46,8 @@ pub enum RadioEvent {
         history: Vec<Value>,
         poll_failed: bool,
     },
+    /// Where in its song the station is, for lyrics; `Null` when that is not followed.
+    SongClock { generation: u64, clock: Value },
 }
 
 /// Start station metadata polling for one playback generation. The caller owns
@@ -62,19 +70,49 @@ pub fn spawn(
         transitions.seed(initial_metadata.as_ref());
         let mut live_history: Vec<Value> = Vec::new();
         let mut audible_since: Option<Instant> = None;
-        let mut validation = StationMetadataValidation::default();
+        let mut countdown = StationCountdown::default();
+        let mut checks = Checks::default();
+        let mut clock = SongClock::default();
+        let mut clock_shown = Value::Null;
+        let started = Instant::now();
+        let seconds = move |at: Instant| at.saturating_duration_since(started).as_secs_f64();
+        // What the last poll or recognition said is playing, and the station's own last words.
+        let mut metadata: Option<RadioTrackMetadata> = None;
+        let mut station_title: Option<(String, String)> = None;
+        let mut poll_failed = false;
+        let mut next_poll = Instant::now();
+        // The sound stopped at least once since the last look at it.
+        let mut gap = false;
         // Fetch the opening tag while the decoder fills. It describes the
         // beginning of this connection, not the end of the initial burst.
-        let mut opening = tap.radio_delay.seconds(generation) > 0;
+        let mut poll = (tap.radio_delay.seconds(generation) > 0)
+            .then(|| ask_station(&station, generation, &tap, &store, false));
+        let mut report = None;
+        let mut reports = 0u32;
+        // Nothing was heard yet: the opening tag stays valid.
+        let mut opening = true;
 
         loop {
             if cancelled(&cancel) || events.is_closed() {
                 break;
             }
-            if !opening && !*audible.borrow() {
+            gap |= !opening && audible.has_changed().unwrap_or(true);
+            let heard = *audible.borrow_and_update();
+            if !opening && (gap || !heard) {
                 // Require a fresh three seconds of continuous output after a
-                // pause/buffer gap before PCM can be sampled again.
+                // pause/buffer gap before PCM can be sampled again. A report for
+                // the sound before the gap is dropped.
                 audible_since = None;
+                poll = None;
+                report = None;
+                next_poll = Instant::now();
+                checks.interrupted();
+                clock.interrupted();
+                let shown = !clock_shown.is_null();
+                show_clock(&events, generation, &clock, &mut clock_shown, shown);
+            }
+            gap = false;
+            if !heard {
                 tokio::select! {
                     biased;
                     changed = cancel.changed() => if changed.is_err() || *cancel.borrow() { break; },
@@ -82,142 +120,90 @@ pub fn spawn(
                 }
                 continue;
             }
-            if !opening {
-                audible_since.get_or_insert_with(Instant::now);
-            }
+            opening = false;
+            let since = *audible_since.get_or_insert_with(Instant::now);
 
-            // Treat each newly observed title/artist pair as one occurrence.
-            // The value is retained through metadata expiry so repeated poll
-            // responses cannot create duplicate history entries.
             let should_recognize = store
                 .get_json_preference("radioRecognitionEnabled.v1")
                 .ok()
                 .flatten()
                 .and_then(|v| v.as_bool().map(|enabled| enabled.to_owned()))
                 .unwrap_or(true);
-            // Station reports come from a separate endpoint with no PCM
-            // timestamps. Associate each request with the decoder edge at
-            // dispatch, then release it only once that edge has played.
-            let marker = if opening {
-                None
-            } else {
-                tap.radio_delay.get(generation).map(|d| (d.id, d.edge()))
-            };
-            let poll = radio::poll_radio_station(station.id.clone(), false, &store);
-            let result = tokio::select! {
-                biased;
-                changed = cancel.changed() => {
-                    if changed.is_err() || *cancel.borrow() { break; }
-                    continue;
-                }
-                changed = audible.changed(), if !opening => {
-                    if changed.is_err() { break; }
-                    continue;
-                }
-                result = poll => result,
-            };
-            if opening {
-                opening = false;
-                while !*audible.borrow_and_update() {
-                    tokio::select! {
-                        changed = cancel.changed() => if changed.is_err() || *cancel.borrow() { return; },
-                        changed = audible.changed() => if changed.is_err() { return; },
-                    }
-                }
+            let settings = store.playback_settings().unwrap_or_default();
+            burrata_providers::recognition_pause::set_pause_minutes(
+                settings.recognition_pause_minutes,
+            );
+            let follow_song = settings.radio_lyrics_timing && should_recognize;
+            checks.interval = f64::from(settings.radio_check_seconds);
+            checks.lyrics = follow_song && tap.radio_lyrics.wanted();
+            show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
+
+            let mut changed_display = false;
+            if poll.is_none() && Instant::now() >= next_poll {
+                poll = Some(ask_station(&station, generation, &tap, &store, true));
             }
-            let audible_since = *audible_since.get_or_insert_with(Instant::now);
-            if cancelled(&cancel) || !*audible.borrow() || events.is_closed() {
-                continue;
+            if let Some(result) = report.take() {
+                poll = None;
+                let now = Instant::now();
+                reports += 1;
+                next_poll = now + poll_interval(settings.radio_check_seconds);
+                let (reported, seconds_remaining, failed) = station_report(result);
+                poll_failed = failed;
+                metadata = radio::reconcile_played_radio_metadata(
+                    &station.id,
+                    generation,
+                    reported.clone(),
+                );
+                // A countdown belongs to the reported program, not to any newer
+                // audio match that has quarantined an incorrect station tag.
+                let matching_report =
+                    reported
+                        .as_ref()
+                        .zip(metadata.as_ref())
+                        .is_some_and(|(reported, current)| {
+                            reported.artist == current.artist && reported.title == current.title
+                        });
+                checks.tagged = matching_report
+                    && reported
+                        .as_ref()
+                        .is_some_and(|item| !item.artist.trim().is_empty());
+                checks.counted = countdown.observe(
+                    metadata.as_ref(),
+                    matching_report.then_some(seconds_remaining).flatten(),
+                    now,
+                );
+                let title = reported.as_ref().map(names);
+                if title.is_some() && title != station_title {
+                    // The sound may have said so before the station did.
+                    let known = title
+                        .as_ref()
+                        .is_some_and(|(artist, title)| clock.is(artist, title));
+                    if station_title.is_some() && !known {
+                        checks.station_title_changed(seconds(now));
+                    }
+                    station_title = title;
+                }
+                changed_display = true;
             }
 
-            if let Some((id, edge)) = marker {
-                loop {
-                    match tap.radio_delay.get(generation) {
-                        Some(d) if d.id == id && !d.heard(edge) => {}
-                        _ => break,
-                    }
-                    tokio::select! {
-                        changed = cancel.changed() => if changed.is_err() || *cancel.borrow() { return; },
-                        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
-                    }
-                }
-                if !*audible.borrow()
-                    || !tap.radio_delay.get(generation).is_some_and(|d| d.id == id)
-                {
-                    continue;
-                }
-            }
-            let (reported, seconds_remaining, poll_failed) = station_report(result);
-            let mut metadata =
-                radio::reconcile_played_radio_metadata(&station.id, generation, reported.clone());
-            // A countdown belongs to the reported program, not to any newer
-            // audio match that has quarantined an incorrect station tag.
-            let matching_report =
-                reported
-                    .as_ref()
-                    .zip(metadata.as_ref())
-                    .is_some_and(|(reported, current)| {
-                        reported.artist == current.artist && reported.title == current.title
-                    });
-            let station_tag_needs_validation = validation.observe(
-                metadata.as_ref(),
-                matching_report.then_some(seconds_remaining).flatten(),
-                Instant::now(),
-            );
-            let needs_pcm_identification = metadata
-                .as_ref()
-                .map_or(true, |item| item.artist.trim().is_empty())
-                || station_tag_needs_validation;
-            if needs_pcm_identification && should_recognize && pcm_window_ready(audible_since) {
+            // The station's first words say whether it counts its songs down and need no
+            // fingerprint. They are not waited for longer than this.
+            let ready_at = since
+                + if reports == 0 && poll.is_some() && !checks.lyrics {
+                    FIRST_REPORT
+                } else {
+                    PCM_READY
+                };
+            let ready = Instant::now() >= ready_at;
+            let due = checks
+                .due()
+                .is_some_and(|due| seconds(Instant::now()) >= due);
+            let mut identifiers = None;
+            if due && ready && should_recognize {
                 let station_reported = metadata.clone();
-                let path = std::env::temp_dir()
-                    .join(format!("burrata-played-radio-{}.wav", uuid::Uuid::new_v4()));
-                let _cleanup = Arc::new(TemporaryPcmFile(path.clone()));
-                let capture_tap = tap.clone();
-                let capture_path = path.clone();
-                let capture_cleanup = _cleanup.clone();
-                let capture_cancel = cancel.clone();
-                let recognition = radio::recognize_played_samples_progressively(
-                    &station,
-                    cancel.clone(),
-                    move |seconds| {
-                        let capture_path = capture_path.clone();
-                        let capture_cleanup = capture_cleanup.clone();
-                        let capture_tap = capture_tap.clone();
-                        let mut capture_cancel = capture_cancel.clone();
-                        async move {
-                            let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-                            while capture_tap.available_seconds(generation) < seconds {
-                                if *capture_cancel.borrow() {
-                                    return Err("Audio identification was cancelled".into());
-                                }
-                                if tokio::time::Instant::now() >= deadline {
-                                    return Err(
-                                        "Not enough current audible PCM for identification".into(),
-                                    );
-                                }
-                                tokio::select! {
-                                    _ = capture_cancel.changed() => return Err("Audio identification was cancelled".into()),
-                                    _ = tokio::time::sleep(Duration::from_millis(25)) => {},
-                                }
-                            }
-                            let capture_path_for_worker = capture_path.clone();
-                            tokio::task::spawn_blocking(move || {
-                                // The worker clone owns cleanup if this async future
-                                // is cancelled while capture_wav is still writing.
-                                let _cleanup = capture_cleanup;
-                                capture_tap.capture_wav(
-                                    generation,
-                                    &capture_path_for_worker,
-                                    seconds,
-                                )
-                            })
-                            .await
-                            .map_err(|error| format!("PCM capture worker stopped: {error}"))??;
-                            Ok(capture_path)
-                        }
-                    },
-                );
+                let windows = checks.windows();
+                checks.tried(seconds(Instant::now()));
+                let recognition = listen(&station, generation, &tap, cancel.clone(), windows);
                 let recognized = tokio::select! {
                     biased;
                     changed = cancel.changed() => {
@@ -226,6 +212,7 @@ pub fn spawn(
                     }
                     changed = audible.changed() => {
                         if changed.is_err() { break; }
+                        gap = true;
                         continue;
                     }
                     result = recognition => result,
@@ -233,188 +220,455 @@ pub fn spawn(
                 if cancelled(&cancel) || !*audible.borrow() || events.is_closed() {
                     continue;
                 }
-                validation.attempted(Instant::now());
+                let now = Instant::now();
+                checks.tried(seconds(now));
                 let category = match &recognized {
-                    Ok((Some(_), _)) => "audio_match",
-                    Ok((None, _)) => "no_match_or_cooldown",
-                    Err(_) => "unavailable",
+                    Listened::Match { .. } => "audio_match",
+                    Listened::NoMatch => "no_match",
+                    Listened::Refused(_) => "refused",
+                    Listened::Failed => "unavailable",
                 };
                 eprintln!(
                     "burrata_radio_identification {}",
                     json!({"generation":generation,
-                    "reason":if station_tag_needs_validation {"unchanged_station_tag"} else {"missing_or_quarantined_metadata"},
+                    "reason":if checks.tagged {"station_tag"} else {"no_station_tag"},
                     "category":category})
                 );
-                // The station tag (or an earlier match) is the established identity within one song;
-                // a fingerprint that drops its mix or version qualifier does not replace it.
-                let identified = radio::adopt_identification(
-                    &station.id,
-                    generation,
-                    station_reported.as_ref(),
-                    recognized.ok().and_then(|(track, _note)| track),
-                );
-                metadata = identified.or(station_reported);
-            }
-            // A manual identification may have completed while this poll was
-            // in flight. Reconcile again before stale station tags reach history.
-            if metadata
-                .as_ref()
-                .is_some_and(|track| !track.metadata_confidence.contains("SongRec"))
-            {
-                metadata =
-                    radio::reconcile_played_radio_metadata(&station.id, generation, metadata);
-            }
-            if let Some(occurrence) = transitions.observe(metadata.as_ref()) {
-                if let Some(item) = metadata.as_ref() {
-                    // Timestamp the moment this generation observes the song
-                    // while output is audible; station program timestamps may
-                    // precede the listener actually hearing it.
-                    let listened_at = chrono::Utc::now().to_rfc3339();
-                    let occurrence_key = format!("{}:{}", generation, occurrence);
-                    // Persistence is gated by the existing user preference in
-                    // record_radio_occurrence, and uses the canonical radio song
-                    // Track builder there.
-                    let persisted = history
-                        .record_radio_occurrence(
-                            &store,
-                            &listening_session_id,
-                            &occurrence_key,
-                            &listened_at,
-                            &station,
-                            item,
-                        )
-                        .unwrap_or(false);
-                    if !persisted {
-                        live_history.insert(
-                            0,
-                            json!({
-                                "id": format!("radio-live:{listening_session_id}:{occurrence}"),
-                                "track": crate::playback_history::radio_song_track(&station, item),
-                                "playedAt": listened_at,
-                                "stationName": station.name,
-                            }),
+                match recognized {
+                    Listened::Match {
+                        found,
+                        timing,
+                        captured_at,
+                    } => {
+                        let heard = Recording {
+                            artist: found.metadata.artist.clone(),
+                            title: found.metadata.title.clone(),
+                            duration: None,
+                        };
+                        let anchor = timing
+                            .and_then(|timing| timing.start_position_seconds)
+                            .zip(found.reference_offset_seconds)
+                            .map(|(stream, song)| Anchor { stream, song });
+                        let sample_end = timing.and_then(|timing| {
+                            Some(timing.start_position_seconds? + timing.duration_seconds)
+                        });
+                        take_match(
+                            &mut checks,
+                            &mut clock,
+                            seconds(now),
+                            &heard,
+                            anchor,
+                            sample_end.map(|end| (end, captured_at.elapsed().as_secs_f64())),
                         );
-                        live_history.truncate(HISTORY_LIMIT);
+                        if clock.duration().is_none() {
+                            identifiers = found
+                                .metadata
+                                .identifiers
+                                .clone()
+                                .map(|ids| (ids, sample_end, captured_at));
+                        }
+                        // The station tag (or an earlier match) is the established identity within one song;
+                        // a fingerprint that drops its mix or version qualifier does not replace it.
+                        let identified = radio::adopt_identification(
+                            &station.id,
+                            generation,
+                            station_reported.as_ref(),
+                            Some(found.metadata),
+                        );
+                        metadata = identified.or(station_reported);
+                        changed_display = true;
+                        show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
+                    }
+                    Listened::NoMatch => checks.no_match(seconds(now)),
+                    Listened::Refused(wait) => {
+                        checks.no_answer(seconds(now), wait.as_secs_f64() + 1.0)
+                    }
+                    Listened::Failed => checks.no_answer(seconds(now), RETRY_AFTER_FAILURE),
+                }
+                hold_name(&checks, &station, generation, seconds(now));
+            }
+
+            if changed_display {
+                // A manual identification may have completed while this poll was
+                // in flight. Reconcile again before stale station tags reach history.
+                if metadata
+                    .as_ref()
+                    .is_some_and(|track| !track.metadata_confidence.contains("SongRec"))
+                {
+                    metadata =
+                        radio::reconcile_played_radio_metadata(&station.id, generation, metadata);
+                }
+                // Treat each newly observed title/artist pair as one occurrence.
+                // The value is retained through metadata expiry so repeated poll
+                // responses cannot create duplicate history entries.
+                if let Some(occurrence) = transitions.observe(metadata.as_ref()) {
+                    if let Some(item) = metadata.as_ref() {
+                        // Timestamp the moment this generation observes the song
+                        // while output is audible; station program timestamps may
+                        // precede the listener actually hearing it.
+                        let listened_at = chrono::Utc::now().to_rfc3339();
+                        let occurrence_key = format!("{}:{}", generation, occurrence);
+                        // Persistence is gated by the existing user preference in
+                        // record_radio_occurrence, and uses the canonical radio song
+                        // Track builder there.
+                        let persisted = history
+                            .record_radio_occurrence(
+                                &store,
+                                &listening_session_id,
+                                &occurrence_key,
+                                &listened_at,
+                                &station,
+                                item,
+                            )
+                            .unwrap_or(false);
+                        if !persisted {
+                            live_history.insert(
+                                0,
+                                json!({
+                                    "id": format!("radio-live:{listening_session_id}:{occurrence}"),
+                                    "track": crate::playback_history::radio_song_track(&station, item),
+                                    "playedAt": listened_at,
+                                    "stationName": station.name,
+                                }),
+                            );
+                            live_history.truncate(HISTORY_LIMIT);
+                        }
                     }
                 }
+
+                if cancelled(&cancel) || !*audible.borrow() || events.is_closed() {
+                    continue;
+                }
+                let mut recent_history = history_for_station(&history, &store, &station);
+                for entry in live_history.iter().rev() {
+                    if !recent_history
+                        .iter()
+                        .any(|saved| saved["id"] == entry["id"])
+                    {
+                        recent_history.insert(0, entry.clone());
+                    }
+                }
+                recent_history.truncate(HISTORY_LIMIT);
+                if cancelled(&cancel) || !*audible.borrow() || events.is_closed() {
+                    continue;
+                }
+                let _ = events.send(RadioEvent::Metadata {
+                    generation,
+                    station: station.clone(),
+                    metadata: metadata.clone(),
+                    history: recent_history,
+                    poll_failed,
+                });
             }
 
-            if cancelled(&cancel) || !*audible.borrow() || events.is_closed() {
-                continue;
-            }
-            let mut recent_history = history_for_station(&history, &store, &station);
-            for entry in live_history.iter().rev() {
-                if !recent_history
-                    .iter()
-                    .any(|saved| saved["id"] == entry["id"])
-                {
-                    recent_history.insert(0, entry.clone());
+            // The name is on screen; now the length, which tells when the song ends and whether
+            // synced lyrics fit.
+            if let Some((ids, sample_end, captured_at)) = identifiers {
+                let length = tokio::select! {
+                    biased;
+                    changed = cancel.changed() => {
+                        if changed.is_err() || *cancel.borrow() { break; }
+                        continue;
+                    }
+                    changed = audible.changed() => {
+                        if changed.is_err() { break; }
+                        gap = true;
+                        continue;
+                    }
+                    length = burrata_providers::recognized_length::recognized_length(&ids) => length,
+                };
+                if length.is_some() {
+                    clock.set_duration(length);
+                    let ends_in = sample_end.and_then(|end| clock.remaining(end));
+                    checks.ends(ends_in.map(|left| seconds(captured_at) + left));
+                    let now = seconds(Instant::now());
+                    hold_name(&checks, &station, generation, now);
+                    show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
                 }
             }
-            recent_history.truncate(HISTORY_LIMIT);
-            if cancelled(&cancel) || !*audible.borrow() || events.is_closed() {
-                continue;
-            }
-            let _ = events.send(RadioEvent::Metadata {
-                generation,
-                station: station.clone(),
-                metadata,
-                history: recent_history,
-                poll_failed,
-            });
 
+            // Sleep until the next poll or check, whichever comes first. A station's report
+            // wakes too, when its sound is heard; it never holds up a recognition.
+            let wake = match checks.due().filter(|_| should_recognize) {
+                Some(due) => Some((started + Duration::from_secs_f64(due)).max(ready_at)),
+                None => None,
+            }
+            .into_iter()
+            .chain(poll.is_none().then_some(next_poll))
+            .min()
+            // Settings are read again at least this often.
+            .unwrap_or_else(|| Instant::now() + POLL_INTERVAL);
             tokio::select! {
                 biased;
                 changed = cancel.changed() => if changed.is_err() || *cancel.borrow() { break; },
-                changed = audible.changed() => if changed.is_err() { break; },
-                _ = tokio::time::sleep(next_poll_delay(audible_since, needs_pcm_identification && should_recognize)) => {},
+                changed = audible.changed() => {
+                    if changed.is_err() { break; }
+                    gap = true;
+                },
+                heard = async { (&mut poll.as_mut().expect("a poll").0).await }, if poll.is_some() => {
+                    match heard {
+                        Ok(Some(result)) => report = Some(result),
+                        // Its sound was never heard, or the task died: ask again.
+                        _ => {
+                            poll = None;
+                            next_poll = Instant::now() + Duration::from_secs(1);
+                        }
+                    }
+                },
+                // Lyrics were opened: they want their first recognition now.
+                _ = tap.radio_lyrics.started() => {},
+                _ = tokio::time::sleep_until(wake.into()) => {},
             }
         }
     });
+}
+
+type StationAnswer = Result<radio::RadioMetadata, String>;
+
+/// A question to the station on its way; dropped, it is forgotten.
+struct StationPoll(tokio::task::JoinHandle<Option<StationAnswer>>);
+impl Drop for StationPoll {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Station reports come from a separate endpoint with no PCM timestamps. Associate each request
+/// with the decoder edge at dispatch, then release it only once that edge has played. The first
+/// question of a connection describes its beginning and needs no edge.
+fn ask_station(
+    station: &RadioStation,
+    generation: u64,
+    tap: &Arc<PcmTap>,
+    store: &Arc<Store>,
+    timed: bool,
+) -> StationPoll {
+    let marker = timed
+        .then(|| tap.radio_delay.get(generation).map(|d| (d.id, d.edge())))
+        .flatten();
+    let (id, tap, store) = (station.id.clone(), tap.clone(), store.clone());
+    StationPoll(tokio::spawn(async move {
+        let answer = async { radio::poll_radio_station(id, false, &store).await };
+        released_when_heard(answer, || match marker {
+            None => Some(true),
+            Some((id, edge)) => tap
+                .radio_delay
+                .get(generation)
+                .filter(|d| d.id == id)
+                .map(|d| d.heard(edge)),
+        })
+        .await
+    }))
+}
+
+/// `heard`: whether the sound the answer belongs to has played; `None` when it never will.
+async fn released_when_heard<T>(
+    answer: impl std::future::Future<Output = T>,
+    heard: impl Fn() -> Option<bool>,
+) -> Option<T> {
+    let answer = answer.await;
+    while !heard()? {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Some(answer)
+}
+
+/// One recognition, for the plan and for the song clock. `sample_end`: the playback position at the
+/// end of the sample, and how long ago that was.
+fn take_match(
+    checks: &mut Checks,
+    clock: &mut SongClock,
+    now: f64,
+    heard: &Recording,
+    anchor: Option<Anchor>,
+    sample_end: Option<(f64, f64)>,
+) {
+    // First whose song it is: nothing of the old one may stay, even when this answer has no
+    // position.
+    let same_song = clock.hears(heard);
+    let place = anchor.map(|anchor| clock.observe(anchor));
+    let ends_in =
+        sample_end.and_then(|(end, ago)| clock.remaining(end).map(|left| (left - ago).max(0.0)));
+    checks.matched(now, same_song, ends_in);
+    checks.place(!matches!(place, Some(Outcome::Doubtful | Outcome::Lost)));
+}
+
+enum Listened {
+    Match {
+        found: radio::SongRecRecognition,
+        timing: Option<PcmCaptureTiming>,
+        captured_at: Instant,
+    },
+    NoMatch,
+    Refused(Duration),
+    Failed,
+}
+
+/// Recognize the last seconds that were heard.
+async fn listen(
+    station: &RadioStation,
+    generation: u64,
+    tap: &Arc<PcmTap>,
+    cancel: watch::Receiver<bool>,
+    windows: &'static [f64],
+) -> Listened {
+    let path =
+        std::env::temp_dir().join(format!("burrata-played-radio-{}.wav", uuid::Uuid::new_v4()));
+    let cleanup = Arc::new(TemporaryPcmFile(path.clone()));
+    let captured: Arc<Mutex<Option<(PcmCaptureTiming, Instant)>>> = Default::default();
+    let capture = |seconds: f64| {
+        let path = path.clone();
+        let cleanup = cleanup.clone();
+        let captured = captured.clone();
+        let tap = tap.clone();
+        let mut cancel = cancel.clone();
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+            while tap.available_seconds(generation) < seconds {
+                if *cancel.borrow() {
+                    return Err("Audio identification was cancelled".into());
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("Not enough current audible PCM for identification".into());
+                }
+                tokio::select! {
+                    _ = cancel.changed() => return Err("Audio identification was cancelled".into()),
+                    _ = tokio::time::sleep(Duration::from_millis(25)) => {},
+                }
+            }
+            tokio::task::spawn_blocking(move || {
+                // The worker clone owns cleanup if this async future
+                // is cancelled while capture_wav is still writing.
+                let _cleanup = cleanup;
+                let at = Instant::now();
+                let timing = tap.capture_wav_with_timing(generation, &path, seconds)?;
+                *captured.lock().unwrap_or_else(|e| e.into_inner()) = Some((timing, at));
+                Ok(path)
+            })
+            .await
+            .map_err(|error| format!("PCM capture worker stopped: {error}"))?
+        }
+    };
+    let result = match windows {
+        [seconds] => {
+            radio::recognize_played_samples_once(station, *seconds, cancel.clone(), capture).await
+        }
+        _ => radio::recognize_played_samples_progressively(station, cancel.clone(), capture).await,
+    };
+    match result {
+        Ok((Some(found), _)) => {
+            let captured = *captured.lock().unwrap_or_else(|e| e.into_inner());
+            Listened::Match {
+                found,
+                timing: captured.map(|(timing, _)| timing),
+                captured_at: captured.map_or_else(Instant::now, |(_, at)| at),
+            }
+        }
+        Ok((None, None)) => Listened::NoMatch,
+        // Another recognition of this station is running or has just ended.
+        Ok((None, Some(_))) => Listened::Failed,
+        Err(_) => match burrata_providers::recognition_pause::automatic_pause() {
+            Some(wait) => Listened::Refused(wait),
+            None => Listened::Failed,
+        },
+    }
+}
+
+/// The audible song keeps its name until the next planned look at the stream.
+fn hold_name(checks: &Checks, station: &RadioStation, generation: u64, now: f64) {
+    if let Some(until) = checks.name_holds_until() {
+        radio::hold_played_radio_evidence(
+            &station.id,
+            generation,
+            Duration::from_secs_f64((until - now).max(0.0)),
+        );
+    }
+}
+
+fn show_clock(
+    events: &mpsc::UnboundedSender<RadioEvent>,
+    generation: u64,
+    clock: &SongClock,
+    last: &mut Value,
+    wanted: bool,
+) {
+    let value = if wanted { clock.to_json() } else { Value::Null };
+    if *last != value {
+        *last = value.clone();
+        let _ = events.send(RadioEvent::SongClock {
+            generation,
+            clock: value,
+        });
+    }
+}
+
+fn names(track: &RadioTrackMetadata) -> (String, String) {
+    (
+        track.artist.trim().to_lowercase(),
+        track.title.trim().to_lowercase(),
+    )
 }
 
 fn cancelled(cancel: &watch::Receiver<bool>) -> bool {
     *cancel.borrow()
 }
 
-fn pcm_window_ready(audible_since: Instant) -> bool {
-    audible_since.elapsed() >= Duration::from_secs(3)
-}
+const PCM_READY: Duration = Duration::from_secs(3);
+const FIRST_REPORT: Duration = Duration::from_secs(8);
 
-fn next_poll_delay(audible_since: Instant, needs_recognition: bool) -> Duration {
-    let ready_after = Duration::from_secs(3);
-    if needs_recognition && audible_since.elapsed() < ready_after {
-        ready_after.saturating_sub(audible_since.elapsed())
+fn poll_interval(check_seconds: u8) -> Duration {
+    if u64::from(check_seconds) < POLL_INTERVAL.as_secs() {
+        FAST_POLL_INTERVAL
     } else {
         POLL_INTERVAL
     }
 }
 
+/// Radio Paradise supplies a live program countdown. A decreasing countdown is
+/// fresh evidence for the same song; listening every 90 seconds could replace
+/// station names with SongRec's alternate credits/version and create a second
+/// history occurrence for the same audible song.
 #[derive(Default)]
-struct StationMetadataValidation {
+struct StationCountdown {
     pair: Option<(String, String)>,
-    checked_at: Option<Instant>,
-    attempted_once: bool,
     seconds_remaining: Option<u64>,
-    countdown_advanced_at: Option<Instant>,
+    advanced_at: Option<Instant>,
 }
-impl StationMetadataValidation {
+impl StationCountdown {
+    /// Whether the station counts this song down.
     fn observe(
         &mut self,
         metadata: Option<&RadioTrackMetadata>,
         seconds_remaining: Option<u64>,
         now: Instant,
     ) -> bool {
-        let pair = metadata.map(|track| {
-            (
-                track.artist.trim().to_lowercase(),
-                track.title.trim().to_lowercase(),
-            )
-        });
-        let changed = self.pair != pair;
-        if changed {
-            self.pair = pair;
-            self.checked_at = Some(now);
-            self.seconds_remaining = None;
-            self.countdown_advanced_at = None;
+        let pair = metadata.map(names);
+        if self.pair != pair {
+            *self = Self {
+                pair,
+                ..Self::default()
+            };
         }
-        if self.pair.is_some() {
-            match seconds_remaining {
-                Some(remaining) => {
-                    // Radio Paradise supplies a live program countdown. A
-                    // decreasing countdown is fresh evidence for the same song;
-                    // validating it every 90 seconds can replace station names
-                    // with SongRec's alternate credits/version and create a
-                    // second history occurrence for the same audible song.
-                    if self
-                        .seconds_remaining
-                        .map_or(remaining > 0, |previous| remaining < previous)
-                    {
-                        self.countdown_advanced_at = Some(now);
-                    }
-                    self.seconds_remaining = Some(remaining);
+        if self.pair.is_none() {
+            return false;
+        }
+        match seconds_remaining {
+            Some(remaining) => {
+                if self
+                    .seconds_remaining
+                    .map_or(remaining > 0, |previous| remaining < previous)
+                {
+                    self.advanced_at = Some(now);
                 }
-                None => {
-                    self.seconds_remaining = None;
-                    self.countdown_advanced_at = None;
-                }
+                self.seconds_remaining = Some(remaining);
             }
-            if self
-                .countdown_advanced_at
-                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(90))
-            {
-                return false;
+            None => {
+                self.seconds_remaining = None;
+                self.advanced_at = None;
             }
         }
-        !self.attempted_once
-            || (self.pair.is_some()
-                && self
-                    .checked_at
-                    .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(90)))
-    }
-    fn attempted(&mut self, now: Instant) {
-        self.attempted_once = true;
-        self.checked_at = Some(now);
+        self.advanced_at
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(90))
     }
 }
 
@@ -541,42 +795,23 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_station_tags_get_bounded_periodic_audio_validation() {
-        let now = Instant::now();
-        let song = track("Cassius", "I <3 U So");
-        let mut validation = StationMetadataValidation::default();
-        assert!(validation.observe(Some(&song), None, now));
-        assert!(validation.observe(Some(&song), None, now + Duration::from_secs(3)));
-        validation.attempted(now);
-        assert!(!validation.observe(Some(&song), None, now + Duration::from_secs(89)));
-        assert!(validation.observe(Some(&song), None, now + Duration::from_secs(90)));
-        validation.attempted(now + Duration::from_secs(91));
-        assert!(!validation.observe(Some(&song), None, now + Duration::from_secs(120)));
-        assert!(!validation.observe(
-            Some(&track("Other", "Next")),
-            None,
-            now + Duration::from_secs(180)
-        ));
-    }
-
-    #[test]
     fn advancing_program_countdown_avoids_duplicate_fingerprint_occurrences() {
         let now = Instant::now();
         let song = track("Robert Plant", "All The King's Horses");
-        let mut validation = StationMetadataValidation::default();
+        let mut countdown = StationCountdown::default();
         let mut transitions = MetadataTransitions::default();
         assert_eq!(transitions.observe(Some(&song)), Some(1));
         // A healthy station countdown stays fresh even on a long track. No
         // fingerprint alternate spelling replaces its reusable song identity.
         for poll in 0..12 {
             let at = now + Duration::from_secs(poll * 30);
-            assert!(!validation.observe(Some(&song), Some(360 - poll * 30), at));
+            assert!(countdown.observe(Some(&song), Some(360 - poll * 30), at));
             assert_eq!(transitions.observe(Some(&song)), None);
         }
         let other = track("Neil Young", "Helpless");
-        assert!(!validation.observe(Some(&other), Some(300), now + Duration::from_secs(360)));
+        assert!(countdown.observe(Some(&other), Some(300), now + Duration::from_secs(360)));
         assert_eq!(transitions.observe(Some(&other)), Some(2));
-        assert!(!validation.observe(Some(&song), Some(360), now + Duration::from_secs(660)));
+        assert!(countdown.observe(Some(&song), Some(360), now + Duration::from_secs(660)));
         assert_eq!(transitions.observe(Some(&song)), Some(3));
     }
 
@@ -584,24 +819,161 @@ mod tests {
     fn stalled_or_missing_countdown_still_requests_bounded_audio_validation() {
         let now = Instant::now();
         let song = track("Artist", "Song");
-        let mut validation = StationMetadataValidation::default();
-        assert!(!validation.observe(Some(&song), Some(300), now));
-        assert!(!validation.observe(Some(&song), Some(300), now + Duration::from_secs(89)));
-        assert!(validation.observe(Some(&song), Some(300), now + Duration::from_secs(90)));
-        validation.attempted(now + Duration::from_secs(90));
-        assert!(!validation.observe(Some(&song), Some(300), now + Duration::from_secs(179)));
-        assert!(validation.observe(Some(&song), Some(300), now + Duration::from_secs(180)));
-        assert!(!validation.observe(Some(&song), Some(240), now + Duration::from_secs(181)));
-        assert!(validation.observe(Some(&song), None, now + Duration::from_secs(182)));
-        let mut fresh = StationMetadataValidation::default();
-        assert!(fresh.observe(Some(&song), None, now));
-        assert!(fresh.observe(Some(&song), Some(0), now));
+        let mut countdown = StationCountdown::default();
+        assert!(countdown.observe(Some(&song), Some(300), now));
+        assert!(countdown.observe(Some(&song), Some(300), now + Duration::from_secs(89)));
+        assert!(!countdown.observe(Some(&song), Some(300), now + Duration::from_secs(90)));
+        assert!(!countdown.observe(Some(&song), Some(300), now + Duration::from_secs(180)));
+        assert!(countdown.observe(Some(&song), Some(240), now + Duration::from_secs(181)));
+        assert!(!countdown.observe(Some(&song), None, now + Duration::from_secs(182)));
+        let mut fresh = StationCountdown::default();
+        assert!(!fresh.observe(Some(&song), None, now));
+        assert!(!fresh.observe(Some(&song), Some(0), now));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_report_waits_for_its_sound_without_holding_up_anything_else() {
+        let begin = tokio::time::Instant::now();
+        let since = move || begin.elapsed().as_secs_f64();
+        // A slow station answer (4 s) and a 10 s radio delay.
+        let slow = || async {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            7
+        };
+        let mut report = std::pin::pin!(released_when_heard(slow(), || Some(since() >= 10.0)));
+        let mut looks = 0;
+        let value = loop {
+            tokio::select! {
+                value = &mut report => break value,
+                _ = tokio::time::sleep(Duration::from_secs(3)) => looks += 1,
+            }
+        };
+        assert_eq!((value, looks), (Some(7), 3));
+        assert!((10.0..10.2).contains(&since()));
+        // The delay line went away (reconnect): the answer belongs to nothing that is heard.
+        assert_eq!(released_when_heard(slow(), || None).await, None);
+        // Paused: the sound is not heard, and the dropped question ends its task.
+        let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+        let poll = StationPoll(tokio::spawn(async move {
+            let _alive = alive;
+            released_when_heard(std::future::pending(), || Some(false)).await
+        }));
+        tokio::task::yield_now().await;
+        drop(poll);
+        assert!(gone.await.is_err());
+    }
+
+    /// 1.8 % faster, 10 s radio delay, 250 ms output delay; a pause, a reconnect and a song change.
     #[test]
-    fn pcm_capture_waits_for_three_seconds_of_continuous_audible_output() {
-        let now = Instant::now();
-        assert!(!pcm_window_ready(now));
-        assert!(pcm_window_ready(now - Duration::from_secs(3)));
+    fn lyrics_on_a_delayed_fast_station_stay_within_sixty_milliseconds() {
+        const SPEED: f64 = 1.018;
+        const RADIO_DELAY: f64 = 10.0;
+        const OUTPUT_DELAY: f64 = 0.25;
+        const LENGTHS: [f64; 3] = [240.0, 200.0, 220.0];
+        // What the station sends at a moment: which song, and the place in it.
+        let sent = |mut moment: f64| {
+            for (index, length) in LENGTHS.iter().enumerate() {
+                if moment < length / SPEED {
+                    return (index, moment * SPEED);
+                }
+                moment -= length / SPEED;
+            }
+            unreachable!("the run is shorter")
+        };
+        let recording = |index: usize| Recording {
+            artist: "Artist".into(),
+            title: ["First", "Second", "Third"][index].into(),
+            duration: None,
+        };
+        let (mut checks, mut clock) = (Checks::default(), SongClock::default());
+        (checks.interval, checks.lyrics) = (8.0, true);
+        // `connected`: when this connection began; `heard`: its played seconds.
+        let (mut connected, mut heard, mut since, mut now) = (20.0, 0.0, 0.0, 30.0);
+        // An answer on its way: when, the song, its place, and where the sample ended.
+        let mut answer: Option<(f64, usize, Anchor, f64)> = None;
+        let (mut settled, mut worst, mut checked, mut noise) = (0, 0.0_f64, 0, 0.008);
+        const STEP: f64 = 0.05;
+        const EASED: f64 = 5.0;
+        while now < 600.0 {
+            now += STEP;
+            let paused = (150.0..170.0).contains(&now);
+            let reconnects = (330.0..330.0 + STEP).contains(&now);
+            if reconnects {
+                (connected, heard) = (now - RADIO_DELAY - 2.0, 0.0);
+            }
+            if paused || reconnects {
+                // The worker's gap: a fresh three seconds are needed.
+                checks.interrupted();
+                clock.interrupted();
+                (since, answer, settled) = (now, None, 0);
+                assert!(clock.to_json()["clock"].is_null());
+                if paused {
+                    continue;
+                }
+            }
+            heard += STEP;
+            // The pause ends where it began: the delay line kept the sound.
+            let moment = connected + heard;
+            if let Some((at, index, anchor, end)) = answer.filter(|a| now >= a.0) {
+                answer = None;
+                let _ = at;
+                take_match(
+                    &mut checks,
+                    &mut clock,
+                    now,
+                    &recording(index),
+                    Some(anchor),
+                    Some((end, heard - end)),
+                );
+                clock.set_duration(Some(LENGTHS[index]));
+                checks.ends(clock.remaining(end).map(|left| now - (heard - end) + left));
+                settled += 1;
+            }
+            if answer.is_none() && now - since >= 3.0 && checks.due().is_some_and(|due| now >= due)
+            {
+                checks.tried(now);
+                let (index, song) = sent(moment - 3.0);
+                if sent(moment).0 == index {
+                    noise = -noise;
+                    let anchor = Anchor {
+                        stream: heard - 3.0,
+                        song: song + noise,
+                    };
+                    answer = Some((now + 0.55, index, anchor, heard));
+                } else {
+                    checks.no_match(now);
+                }
+            }
+            // The screen: its position less the output delay, which is what the ear hears.
+            let ear = heard - OUTPUT_DELAY;
+            let shown = clock.to_json();
+            let Some(line) = shown["clock"].as_object() else {
+                continue;
+            };
+            let of = |key: &str| line[key].as_f64().unwrap();
+            let passed = ear - of("position");
+            let place = of("songSeconds")
+                + passed * of("speed")
+                + of("easeSeconds") * (1.0 - passed / of("easeOver")).clamp(0.0, 1.0);
+            let (index, truth) = sent(connected + ear);
+            if shown["title"] != recording(index).title {
+                // Only the old song's end is past: the screen highlights nothing then.
+                assert!(
+                    place > LENGTHS[index.saturating_sub(1)] - 0.1,
+                    "a stale line at {now}"
+                );
+                settled = 0;
+                continue;
+            }
+            // Settled: the third recognition, and its correction has glided away.
+            if settled >= 3 && passed > EASED {
+                worst = worst.max((place - truth).abs());
+                checked += 1;
+            }
+        }
+
+        assert!(checked > 3000, "{checked}");
+        println!("worst after settling: {:.0} ms", worst * 1000.0);
+        assert!(worst <= 0.06, "{worst}");
     }
 }
