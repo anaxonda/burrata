@@ -425,6 +425,9 @@ pub fn remove_playlist_occurrence_entries(
         store.ensure_playlist_occurrence_ids(&id)?;
     }
     let occurrences = store.list_playlist_occurrences(&id)?;
+    // Only a freshly created copy shares the source order and has an ID map.
+    // For an existing copy, return its playlistId so the caller can reselect.
+    let can_use_ordinal = id == collection_id || !copied.is_empty();
     let mut removed = Vec::new();
     let mut absent = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -435,13 +438,13 @@ pub fn remove_playlist_occurrence_entries(
                 .iter()
                 .position(|row| &row.occurrence_id == copied.get(wanted).unwrap_or(wanted))
                 .filter(|place| &occurrences[*place].listing_id == track_id),
-            (None, Some(ordinal)) => occurrences
+            (None, Some(ordinal)) if can_use_ordinal => occurrences
                 .iter()
                 .enumerate()
                 .filter(|(_, row)| &row.listing_id == track_id)
                 .nth(ordinal)
                 .map(|(place, _)| place),
-            (None, None) => None,
+            (None, _) => None,
         };
         if !seen.insert((track_id, &entry.entry_id, entry.ordinal)) {
             continue;
@@ -963,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn original_ids_cannot_remove_reordered_duplicates_from_an_existing_copy() {
+    fn original_ids_and_ordinals_cannot_remove_reordered_duplicates_from_an_existing_copy() {
         let (store, dir) = test_store();
         let original = playlist_of(&store, &["a", "a", "b"]);
         protect(&store, &original);
@@ -998,23 +1001,28 @@ mod tests {
             entry_id: Some(source[i].occurrence_id.clone()),
             ..entry("a", i)
         });
+        let ordinals = [entry("a", 0), entry("a", 1)];
         drop(store);
-        for count in [1, 2] {
+        for (request, dry_run) in [
+            (&entries[..1], false),
+            (&entries[..], false),
+            (&ordinals[..1], true),
+            (&ordinals[..1], false),
+            (&ordinals[..1], false),
+            (&ordinals[..], false),
+            (&ordinals[..], false),
+        ] {
             let store = Store::open(
                 &dir.join("library.sqlite"),
                 std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
             )
             .unwrap();
-            let result = remove_playlist_occurrence_entries(
-                &store,
-                &original,
-                &entries[..count],
-                false,
-                editable,
-            )
-            .unwrap();
+            let result =
+                remove_playlist_occurrence_entries(&store, &original, request, dry_run, editable)
+                    .unwrap();
             assert_eq!(result["playlistId"], copy);
             assert_eq!(result["removed"], json!([]));
+            assert_eq!(result["absent"].as_array().unwrap().len(), request.len());
             assert_eq!(store.list_playlist_occurrences(&copy).unwrap(), before);
             assert_eq!(store.playlist_contents(&copy).unwrap(), layout);
             for (key, body) in keys.iter().zip(["first", "second"]) {
@@ -1024,6 +1032,27 @@ mod tests {
                 );
             }
         }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn ordinals_work_when_creating_a_copy_and_when_addressing_it_directly() {
+        let (store, dir) = test_store();
+        let original = playlist_of(&store, &["a", "b", "a"]);
+        protect(&store, &original);
+        let remove_first = |id: &str| {
+            remove_playlist_occurrence_entries(&store, id, &[entry("a", 0)], false, editable)
+                .unwrap()
+        };
+        let result = remove_first(&original);
+        let copy = result["playlistId"].as_str().unwrap();
+        assert_ne!(copy, original);
+        assert_eq!(order(&store, copy), ["b", "a"]);
+        assert_eq!(remove_first(&original)["removed"], json!([]));
+        assert_eq!(order(&store, copy), ["b", "a"]);
+        remove_first(copy);
+        assert_eq!(order(&store, copy), ["b"]);
+        assert_eq!(order(&store, &original), ["a", "b", "a"]);
         std::fs::remove_dir_all(dir).ok();
     }
 
