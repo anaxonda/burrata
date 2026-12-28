@@ -4661,6 +4661,19 @@ impl ArtistService {
         .await
     }
 
+    /// The recordings MusicBrainz knows by this code, whatever their names are.
+    pub async fn album_recordings_by_code(&self, isrc: &str) -> Result<Value, String> {
+        let query = format!("isrc:\"{}\"", lucene_escape(isrc));
+        self.musicbrainz_json(
+            "recording",
+            &[("query", query.clone()), ("limit", "12".into())],
+            "navigation.recording-search.musicbrainz.v1",
+            &query,
+            SEARCH_TTL,
+        )
+        .await
+    }
+
     pub async fn album_recording_search(
         &self,
         title: &str,

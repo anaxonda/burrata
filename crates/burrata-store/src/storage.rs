@@ -6037,6 +6037,34 @@ impl Store {
         Ok(())
     }
 
+    /// Songs read from an imported list, with the id an older version gave them where the library
+    /// has them under that one. A song that is saved under its present id keeps it.
+    pub fn keep_earlier_import_ids(&self, mut tracks: Vec<Track>) -> Result<Vec<Track>> {
+        let earlier = tracks
+            .iter()
+            .map(burrata_core::imports::earlier_import_id)
+            .collect::<Vec<_>>();
+        let ids = tracks
+            .iter()
+            .zip(&earlier)
+            .filter_map(|(track, id)| Some([track.id.clone(), format!("import:{}", id.as_ref()?)]))
+            .flatten()
+            .collect::<Vec<_>>();
+        let saved = self
+            .get_tracks(&ids)?
+            .into_iter()
+            .map(|track| track.id)
+            .collect::<std::collections::HashSet<_>>();
+        for (track, id) in tracks.iter_mut().zip(earlier) {
+            let Some(id) = id else { continue };
+            if !saved.contains(&track.id) && saved.contains(&format!("import:{id}")) {
+                track.id = format!("import:{id}");
+                track.provider_id = id;
+            }
+        }
+        Ok(tracks)
+    }
+
     pub fn get_tracks(&self, ids: &[String]) -> Result<Vec<Track>> {
         let conn = self.lock_connection()?;
         let mut by_id = std::collections::HashMap::new();
@@ -15004,6 +15032,28 @@ mod tests {
                 assert_eq!(rows.len(), 1, "{term} {earlier}");
             }
         }
+    }
+
+    #[test]
+    fn an_import_keeps_the_id_an_older_version_gave_it() {
+        let (_dir, store) = seed_library_search_store(1);
+        let read =
+            || burrata_core::imports::parse("ＡＢＣ - Song\nＤＥＦ - Song", "tracklist").unwrap();
+        let [first, second] = &read()[..] else {
+            panic!("two songs")
+        };
+        let mut saved = first.clone();
+        saved.provider_id = burrata_core::imports::earlier_import_id(first).unwrap();
+        saved.id = format!("import:{}", saved.provider_id);
+        store.save_track(&saved).unwrap();
+        let ids = |store: &Store| {
+            let tracks = store.keep_earlier_import_ids(read()).unwrap();
+            tracks.into_iter().map(|track| track.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&store), [saved.id.clone(), second.id.clone()]);
+        // Saved under the present id as well: that one is meant.
+        store.save_track(first).unwrap();
+        assert_eq!(ids(&store), [first.id.clone(), second.id.clone()]);
     }
 
     #[test]

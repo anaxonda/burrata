@@ -68,6 +68,32 @@ fn m3u_tracks(text: &str) -> Result<Vec<Track>, String> {
     }
     Ok(tracks)
 }
+fn names_hash(names: [String; 3]) -> String {
+    format!("{:x}", Sha256::digest(names.join("\n").as_bytes()))
+}
+
+/// The provider id of a song known by its names only. Width and compatibility forms and letters
+/// composed in two ways ("ＡＢＣ", "é" as two characters) are the same name.
+pub fn import_id(artist: &str, title: &str, version: &str) -> String {
+    let nfkc = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc();
+    names_hash([artist, title, version].map(|name| nfkc.normalize(name).to_lowercase()))
+}
+
+/// The provider id an older version of Burrata gave the same imported song, if it was another one.
+pub fn earlier_import_id(track: &Track) -> Option<String> {
+    if track.provider != "import" {
+        return None;
+    }
+    let version = track.version.as_deref().unwrap_or_default();
+    [version, version.trim()].into_iter().find_map(|version| {
+        let names = [track.artist.as_str(), track.title.as_str(), version];
+        let earlier = names_hash(names.map(str::to_lowercase));
+        (import_id(names[0], names[1], names[2]) == track.provider_id
+            && earlier != track.provider_id)
+            .then_some(earlier)
+    })
+}
+
 fn make_track(artist: &str, title: &str, version: Option<String>) -> Result<Track, String> {
     make_track_with_missing_artist(artist, title, version, false)
 }
@@ -86,13 +112,7 @@ fn make_track_with_missing_artist(
             "Artist is required".into()
         });
     }
-    let identity = format!(
-        "{}\n{}\n{}",
-        artist.to_lowercase(),
-        title.to_lowercase(),
-        version.as_deref().unwrap_or("").trim().to_lowercase()
-    );
-    let id = format!("{:x}", Sha256::digest(identity.as_bytes()));
+    let id = import_id(artist, title, version.as_deref().unwrap_or("").trim());
     Ok(Track {
         id: format!("import:{id}"),
         provider: "import".into(),
@@ -365,6 +385,28 @@ fn spotify_track_id(reference: &str) -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn width_and_composition_do_not_make_another_song() {
+        let one = |text: &str| parse(text, "tracklist").unwrap().remove(0);
+        let plain = one("ABC - Café");
+        for other in ["ＡＢＣ - Café", "abc - Cafe\u{301}"] {
+            let other = one(other);
+            assert_eq!(other.id, plain.id);
+            let earlier = earlier_import_id(&other).unwrap();
+            assert_ne!(earlier, plain.provider_id);
+        }
+        // Names without such forms have the id they always had.
+        let id = names_hash(["abc", "café", ""].map(str::to_owned));
+        assert_eq!(plain.provider_id, id);
+        assert_eq!(earlier_import_id(&plain), None);
+        assert_ne!(one("ABC - が").id, one("ABC - か").id);
+        // An id that does not come from the names has no earlier one.
+        let mut own = one("ＡＢＣ - Café");
+        own.provider_id = "own".into();
+        assert_eq!(earlier_import_id(&own), None);
+    }
+
     #[test]
     fn csv_splits_a_balanced_nested_main_version_without_inventing_duration() {
         let rows = parse(

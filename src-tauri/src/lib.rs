@@ -7405,7 +7405,9 @@ async fn merge_recordings(
 }
 #[tauri::command]
 fn import_tracks(state: State<'_, AppState>, text: String, kind: String) -> Result<Vec<Track>> {
-    imports::parse(&text, &kind)?
+    state
+        .store
+        .keep_earlier_import_ids(imports::parse(&text, &kind)?)?
         .into_iter()
         .map(|t| state.store.save_track(&t))
         .collect()

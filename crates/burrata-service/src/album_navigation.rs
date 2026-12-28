@@ -286,6 +286,15 @@ fn verified_edition_tracks(release: &ArtistReleaseRef, group: &str, tracks: &[Tr
         && (group == release.release.id || tracks[0].provenance["releaseGroupId"] == group)
 }
 
+/// How the rows of a recording search are compared with the track.
+#[derive(Clone, Copy, PartialEq)]
+enum RecordingNames {
+    Same,
+    /// The search was for the recording code, so title and performers may be written in another
+    /// script.
+    Translated,
+}
+
 struct RecordingAlbumHint {
     recording_id: String,
     release: ArtistReleaseRef,
@@ -300,7 +309,14 @@ fn recording_album_releases(
     performers: &[String],
     isrc: Option<&str>,
     response: &serde_json::Value,
+    compare: RecordingNames,
 ) -> Option<Vec<RecordingAlbumHint>> {
+    let translated = |wanted: &str, found: &str| {
+        compare == RecordingNames::Translated
+            && isrc.is_some()
+            && track.duration_seconds.is_some()
+            && burrata_core::text_fold::in_different_scripts(wanted, found)
+    };
     use burrata_core::recording_identity::{normalize_isrc, parse_title};
     use burrata_store::spotify_mb_crosswalk::valid_mbid;
     let recordings = response["recordings"].as_array()?;
@@ -335,14 +351,24 @@ fn recording_album_releases(
         let Some(credited_title) = recording["title"].as_str().map(parse_title) else {
             continue;
         };
+        let performer_names = names(recording);
+        let same_performers = performer_names.as_ref().is_some_and(|found| {
+            found == &expected_names
+                || found.len() == expected_names.len()
+                    && found
+                        .iter()
+                        .zip(&expected_names)
+                        .all(|(found, wanted)| found == wanted || translated(wanted, found))
+        });
         if key(&credited_title.title) != key(&title.title)
+            && !translated(&title.title, &credited_title.title)
             || credited_title.version.as_deref().map(key) != expected_version
             || credited_title.soundtrack.as_deref().map(key) != title.soundtrack.as_deref().map(key)
             || credited_title
                 .featured_credit
                 .as_deref()
                 .is_some_and(|guest| performers.get(1).is_none_or(|name| key(guest) != key(name)))
-            || names(recording).as_ref() != Some(&expected_names)
+            || !same_performers
             || isrc.is_some_and(|expected| {
                 !recording["isrcs"]
                     .as_array()
@@ -382,7 +408,7 @@ fn recording_album_releases(
                 && group["secondary-types"]
                     .as_array()
                     .is_none_or(Vec::is_empty)
-                && names(release).as_ref() == Some(&expected_names);
+                && names(release) == performer_names;
             let Some(release) =
                 burrata_providers::artists::parse_musicbrainz_release(release, &artist)
             else {
@@ -464,7 +490,25 @@ async fn resolve_recording_albums(
         .album_recording_search(&title.title, &performers, isrc.as_deref())
         .await
         .ok()?;
-    let hints = recording_album_releases(track, &title, &performers, isrc.as_deref(), &response)?;
+    let mut hints = recording_album_releases(
+        track,
+        &title,
+        &performers,
+        isrc.as_deref(),
+        &response,
+        RecordingNames::Same,
+    )?;
+    if let (true, Some(code), true) = (hints.is_empty(), &isrc, track.duration_seconds.is_some()) {
+        let response = artists.album_recordings_by_code(code).await.ok()?;
+        hints = recording_album_releases(
+            track,
+            &title,
+            &performers,
+            isrc.as_deref(),
+            &response,
+            RecordingNames::Translated,
+        )?;
+    }
     let best = hints.first()?.priority;
     let candidates = hints
         .into_iter()
@@ -1564,6 +1608,59 @@ mod tests {
             .await
             .is_none());
     }
+    #[tokio::test]
+    async fn a_translated_title_finds_its_album_by_the_recording_code() {
+        use serde_json::json;
+        let code = "KRB819900149";
+        let song = Track {
+            title: "Red Dragonfly".into(),
+            artist: "CHO YONG PIL".into(),
+            album: Some("30th Anniversary Greatest Hits, Pt. 2".into()),
+            isrc: Some(code.into()),
+            duration_seconds: Some(327.0),
+            ..Track::default()
+        };
+        let mbid = |n: u32| format!("{n:08x}-0183-49b0-beff-4f1c8b6b0b4a");
+        let credits = json!([{"name":"조용필","artist":{"id":mbid(9)}}]);
+        let album = json!({"id":mbid(1),"title":"30주년 기념 음반","status":"Official",
+            "artist-credit":credits,"release-group":{"id":mbid(5),"primary-type":"Album"}});
+        let row = |title: &str, isrc: &str, ms: u32| {
+            json!({"count":1,"offset":0,"recordings":[{"id":mbid(7),"title":title,"length":ms,
+                "isrcs":[isrc],"artist-credit":credits,"releases":[album]}]})
+        };
+        for (answer, found) in [
+            (row("고추잠자리", code, 327000), true),
+            (row("고추잠자리", "KRB819900150", 327000), false),
+            (row("고추잠자리", code, 331000), false),
+            (row("고추잠자리 (Live)", code, 327000), false),
+            (row("Blue Dragonfly", code, 327000), false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("translated.sqlite");
+            let store =
+                std::sync::Arc::new(burrata_engine::storage_open::open_store(&path).unwrap());
+            let searches = "navigation.recording-search.musicbrainz.v1";
+            let by_names = format!(
+                "recording:\"Red Dragonfly\" AND artist:\"CHO YONG PIL\" AND isrc:\"{code}\""
+            );
+            let nothing = json!({"count":0,"offset":0,"recordings":[]});
+            let mut detail = album.clone();
+            detail["media"] = json!([{"position":1,"track-count":1,"tracks":[{"position":1,
+                "title":"고추잠자리","recording":{"id":mbid(7),"artist-credit":credits}}]}]);
+            for (cache, key, value) in [
+                (searches, by_names, &nothing),
+                (searches, format!("isrc:\"{code}\""), &answer),
+                ("artists.release-tracks.musicbrainz", mbid(1), &detail),
+            ] {
+                store.set_provider_cache(cache, &key, value, 60).unwrap();
+            }
+            let artists = burrata_providers::artists::ArtistService::new(store.clone()).unwrap();
+            let result = resolve_recording_albums(&artists, &Default::default(), &song).await;
+            let resolved = matches!(result, Some(AlbumResolution::Resolved { .. }));
+            assert_eq!(resolved, found, "{answer}");
+        }
+    }
+
     /// "Get Lucky" as Deezer lists it, against what MusicBrainz knows of the same recordings.
     #[tokio::test]
     async fn a_named_edition_is_found_by_the_recording_code() {
