@@ -693,7 +693,8 @@ impl ArtistLinkingSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct AiMatchingSettings {
     pub enabled: bool,
-    /// Seconds without a verified match before the AI is asked; 0 asks only when nothing matches.
+    /// Seconds without a verified match before the AI is asked. 1: as soon as the first search
+    /// results show nothing that could fit. 0: only when the rules have refused everything.
     pub ask_after_seconds: u8,
     /// Seconds before the AI's choice may start while the normal search is still running.
     pub play_after_seconds: u8,
@@ -703,19 +704,21 @@ impl Default for AiMatchingSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            ask_after_seconds: 8,
+            ask_after_seconds: Self::AS_NEEDED,
             play_after_seconds: 10,
         }
     }
 }
 
 impl AiMatchingSettings {
+    pub const AS_NEEDED: u8 = 1;
+
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.ask_after_seconds, 0 | 3 | 5 | 8 | 12)
+        if !matches!(self.ask_after_seconds, 0 | Self::AS_NEEDED | 3 | 5 | 8 | 12)
             || !matches!(self.play_after_seconds, 8 | 10 | 15)
         {
             return Err(
-                "Ask AI after 3, 5, 8 or 12 seconds or only when nothing matches, and play its match after 8, 10 or 15 seconds"
+                "Ask AI as soon as needed, after 3, 5, 8 or 12 seconds or only when nothing matches, and play its match after 8, 10 or 15 seconds"
                     .into(),
             );
         }

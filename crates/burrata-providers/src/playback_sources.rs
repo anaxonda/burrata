@@ -592,6 +592,8 @@ pub struct SourceTrace {
     search_near_misses: std::sync::Arc<std::sync::Mutex<Vec<ResolvedRejection>>>,
     /// Uploads this lookup's searches returned, in search order, for the AI fallback.
     found_uploads: std::sync::Arc<std::sync::Mutex<Vec<Candidate>>>,
+    /// Told when the first search results hold nothing the rules could accept.
+    nothing_fits: Arc<ai_match::NothingFits>,
     /// Public Deezer recording used to locate a release.
     isrc_crosswalk: Option<Arc<crate::isrc_crosswalk::CrosswalkRecording>>,
     /// The lookup used release metadata and supplied no authoritative request ISRC.
@@ -751,6 +753,7 @@ impl SourceTrace {
             resolved_rejections: Default::default(),
             search_near_misses: Default::default(),
             found_uploads: Default::default(),
+            nothing_fits: Default::default(),
             isrc_crosswalk: None,
             release_recovery_nomination: false,
             release_recovery_recording_id: None,
@@ -9813,6 +9816,7 @@ async fn resolve_serial(
                 "rows": ordered_rows,
             }),
         );
+        trace.nothing_fits.results_checked(attempt_count > 0);
         failures.had_results |= !candidate_entries.is_empty();
         let mut tried_rows = Vec::new();
         let mut stop_reason: Option<CandidateLoopStop> = None;

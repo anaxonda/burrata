@@ -44,6 +44,7 @@ fn store() -> (tempfile::TempDir, Arc<Store>) {
 fn fitness(track: &Track) -> Fitness {
     Fitness {
         artist_names: artist_names(track, &[]),
+        titles: vec![track.title.clone()],
         rejected: Vec::new(),
         matching_level: crate::recording_match::MatchLevel::Balanced,
     }
@@ -76,7 +77,12 @@ async fn play(
             after(ai.0, ai.1)
         },
         &AtomicBool::new(false),
-        ask_after.map(at),
+        async {
+            match ask_after {
+                Some(seconds) => tokio::time::sleep_until(at(seconds)).await,
+                None => std::future::pending().await,
+            }
+        },
         at(play_after),
         at(19.75),
     )
@@ -363,7 +369,12 @@ fn a_requested_version_must_be_there() {
 fn a_latin_artist_name_from_the_ai_does_not_count() {
     let (_directory, store) = store();
     let track = song();
-    let other = upload("bbbbbbbbbbb", "Blue Paper Boat", "John Doe", 229.);
+    let other = upload(
+        "bbbbbbbbbbb",
+        "John Doe - Paper Boat Song",
+        "John Doe",
+        229.,
+    );
     assert!(!fitness(&track).fits(&store, &track, &other, "John Doe"));
     let short = |name: &str| {
         names_artist(
@@ -384,6 +395,30 @@ fn joined_credits_are_known_by_their_parts() {
         &upload("bbbbbbbbbbb", "Clair de lune", "Arno Feld", 1.),
         &names
     ));
+}
+
+#[test]
+fn an_upload_that_does_not_name_the_artist_needs_the_songs_title() {
+    let (_directory, store) = store();
+    let track = song();
+    let rules = fitness(&track);
+    for (title, channel, fits) in [
+        ("Blue Paper Boat", "old records", true),
+        ("Blue Paper Boat 1983 vinyl", "old records", true),
+        // Another artist's own channel, another song, a part of a word, another version.
+        ("Blue Paper Boat", "Somebody - Topic", false),
+        ("Red Paper Boat", "old records", false),
+        ("Blue Paper Boats", "old records", false),
+        ("Blue Paper Boat (cover)", "old records", false),
+        ("Blue Paper Boat live 1990", "old records", false),
+    ] {
+        let found = upload("bbbbbbbbbbb", title, channel, 229.);
+        assert_eq!(
+            rules.fits(&store, &track, &found, ""),
+            fits,
+            "{title} {channel}"
+        );
+    }
 }
 
 // --- requests -------------------------------------------------------------------------------
@@ -634,6 +669,8 @@ struct FakeSteps {
     verified: Option<&'static str>,
     more: Vec<Candidate>,
     nothing: AtomicBool,
+    /// The rules accept the choice once the upload has been read.
+    accepted_when_read: bool,
 }
 
 #[async_trait::async_trait]
@@ -662,6 +699,10 @@ impl Steps for FakeSteps {
     fn nothing(&self) {
         self.nothing.store(true, Ordering::SeqCst);
     }
+    async fn verify(&self, choice: &Candidate) -> Option<String> {
+        self.accepted_when_read
+            .then(|| format!("verified {}", choice.id))
+    }
     async fn open(&self, choice: Candidate) -> Option<String> {
         Some(choice.id)
     }
@@ -679,6 +720,30 @@ fn picks(choice: Candidate) -> Judged {
         choice: Some(choice),
         names: None,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn as_soon_as_needed_asks_only_when_the_first_results_fit_nothing() {
+    for (first_fits, asked) in [(false, true), (true, false)] {
+        let checked = NothingFits::default();
+        checked.results_checked(first_fits);
+        // What a later provider finds changes nothing any more.
+        checked.results_checked(!first_fits);
+        let waited = tokio::time::timeout(Duration::from_secs(30), checked.wait()).await;
+        assert_eq!(waited.is_ok(), asked);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_choice_the_rules_verify_is_an_ordinary_match_and_plays_at_once() {
+    let steps = FakeSteps {
+        found: vec![right()],
+        answers: Mutex::new(vec![picks(right())]),
+        accepted_when_read: true,
+        ..Default::default()
+    };
+    let help = help(&steps, |_| true).await;
+    assert!(matches!(help, Help::Verified(id) if id == format!("verified {}", right().id)));
 }
 
 #[tokio::test(start_paused = true)]

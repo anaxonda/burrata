@@ -121,20 +121,44 @@ pub(super) enum Help<T> {
     Nothing,
 }
 
+/// "As soon as needed" at the latest, in seconds: 1 of 108 recorded ordinary plays took longer.
+const NEEDED_AT_LATEST: u8 = 10;
+
+/// Whether the first checked search results held anything the rules could still accept.
+#[derive(Debug, Default)]
+pub(super) struct NothingFits {
+    checked: AtomicBool,
+    signal: tokio::sync::Notify,
+}
+
+impl NothingFits {
+    /// Only the first results count: later ones belong to a song that is already being tried.
+    pub(super) fn results_checked(&self, something_fits: bool) {
+        if !self.checked.swap(true, Ordering::Relaxed) && !something_fits {
+            self.signal.notify_one();
+        }
+    }
+
+    async fn wait(&self) {
+        self.signal.notified().await;
+    }
+}
+
 /// Run the normal search and, when it is time, the AI's help beside it.
 ///
-/// `ask_after`: `None` asks only when the rules have refused everything. `play_at`: when a choice
+/// `ask`: when the AI may be asked before the rules have refused everything. `play_at`: when a choice
 /// of the AI may be used although the normal search is still running.
 pub(super) async fn beside<T, H: Future<Output = Help<T>>>(
     normal: impl Future<Output = Result<T, String>>,
     helps_with: impl Fn(&str) -> bool,
     help: impl FnOnce() -> H,
     normal_finished: &AtomicBool,
-    ask_at: Option<Clock>,
+    ask: impl Future<Output = ()>,
     play_at: Clock,
     until: Clock,
 ) -> Result<T, String> {
     let mut normal = std::pin::pin!(normal);
+    let mut ask = std::pin::pin!(ask);
     let mut refusal: Option<String> = None;
     let mut help = Some(help);
     let mut helping = std::pin::pin!(None::<H>);
@@ -179,9 +203,7 @@ pub(super) async fn beside<T, H: Future<Output = Help<T>>>(
                     }
                 }
             }
-            _ = tokio::time::sleep_until(ask_at.unwrap_or(until)),
-                if ask_at.is_some() && help.is_some() =>
-            {
+            () = &mut ask, if help.is_some() => {
                 let start = help.take().expect("guarded");
                 helping.set(Some(start()));
             }
@@ -555,10 +577,25 @@ fn names_artist(candidate: &Candidate, names: &[String]) -> bool {
     })
 }
 
+/// The upload is titled like the song although it does not say who performs it. A "Topic" channel
+/// does say so: it belongs to another artist then.
+fn names_song(candidate: &Candidate, titles: &[String]) -> bool {
+    let channel = candidate.uploader.as_deref().unwrap_or_default();
+    let words = format!(" {} ", search_fold(&candidate.title));
+    !channel.trim_end().ends_with(" - Topic")
+        && titles.iter().any(|title| {
+            let title = search_fold(title.split(['(', '[']).next().unwrap_or_default());
+            title.chars().filter(|c| c.is_alphanumeric()).count() >= 2
+                && words.contains(&format!(" {title} "))
+        })
+}
+
 /// What an upload must satisfy whatever the AI says.
 #[derive(Clone)]
 struct Fitness {
     artist_names: Vec<String>,
+    /// The song's titles from the catalog, never the AI's.
+    titles: Vec<String>,
     rejected: Vec<String>,
     matching_level: crate::recording_match::MatchLevel,
 }
@@ -600,7 +637,7 @@ impl Fitness {
         {
             names.push(original_artist.to_owned());
         }
-        if !names_artist(candidate, &names) {
+        if !names_artist(candidate, &names) && !names_song(candidate, &self.titles) {
             return false;
         }
         let (_, compared) = policy_matching::evaluate_with_diagnostics(
@@ -791,6 +828,8 @@ trait Steps: Send + Sync {
     ) -> Option<(Option<Self::Source>, Vec<Candidate>)>;
     /// Nothing fits, also under the original names.
     fn nothing(&self);
+    /// The rules accept the AI's choice once the upload itself has been read.
+    async fn verify(&self, choice: &Candidate) -> Option<Self::Source>;
     async fn open(&self, choice: Candidate) -> Option<Self::Source>;
 }
 
@@ -813,7 +852,7 @@ async fn help<S: Steps>(steps: &S, fits: impl Fn(&Candidate) -> bool) -> Help<S:
         return Help::Nothing;
     };
     if let Some(choice) = first.choice {
-        return steps.open(choice).await.map_or(Help::Nothing, Help::Chosen);
+        return play(steps, choice).await;
     }
     let Some((title, artist)) = first.names else {
         return Help::Nothing;
@@ -836,9 +875,17 @@ async fn help<S: Steps>(steps: &S, fits: impl Fn(&Candidate) -> bool) -> Help<S:
         .ask(pick(more.into_iter().chain(uploads).collect()), false)
         .await;
     match second.and_then(|judged| judged.choice) {
-        Some(choice) => steps.open(choice).await.map_or(Help::Nothing, Help::Chosen),
+        Some(choice) => play(steps, choice).await,
         None => Help::Nothing,
     }
+}
+
+/// The AI only says what to try first: verified by the rules it is an ordinary match.
+async fn play<S: Steps>(steps: &S, choice: Candidate) -> Help<S::Source> {
+    if let Some(source) = steps.verify(&choice).await {
+        return Help::Verified(source);
+    }
+    steps.open(choice).await.map_or(Help::Nothing, Help::Chosen)
 }
 
 struct Playback<'a> {
@@ -855,6 +902,30 @@ struct Playback<'a> {
 }
 
 impl Playback<'_> {
+    /// The normal check of one upload, the same as for any search result.
+    async fn check(
+        &self,
+        aliases: &crate::artist_credit_aliases::VerifiedPlaybackArtistAliases,
+        candidate: &Candidate,
+    ) -> Option<ResolvedSource> {
+        Box::pin(try_verified_candidate(
+            self.store,
+            self.acquisition,
+            self.track,
+            aliases,
+            candidate.clone(),
+            self.settings,
+            self.cancel.clone(),
+            None,
+            &self.own_trace(),
+            self.deadline,
+            2,
+            None,
+        ))
+        .await
+        .ok()
+    }
+
     /// Extractions for the AI's help do not use up those of the normal search.
     fn own_trace(&self) -> SourceTrace {
         SourceTrace::new(self.trace.native_operation_id.clone(), None, None)
@@ -948,22 +1019,7 @@ impl Steps for Playback<'_> {
             .accepted()
         });
         let verified = match accepted {
-            Some(candidate) => Box::pin(try_verified_candidate(
-                self.store,
-                self.acquisition,
-                self.track,
-                &aliases,
-                candidate.clone(),
-                self.settings,
-                self.cancel.clone(),
-                None,
-                &trace,
-                self.deadline,
-                2,
-                None,
-            ))
-            .await
-            .ok(),
+            Some(candidate) => self.check(&aliases, candidate).await,
             None => None,
         };
         Some((verified, found))
@@ -974,6 +1030,14 @@ impl Steps for Playback<'_> {
         let _ = self
             .store
             .remember_ai_match_nothing(&self.track.id, &service, NOTHING_TTL);
+    }
+
+    async fn verify(&self, choice: &Candidate) -> Option<ResolvedSource> {
+        let mut aliases = crate::artist_credit_aliases::cached_verified_playback_artist_aliases(
+            self.store, self.track,
+        );
+        include_candidate_aliases(&mut aliases, self.track, choice, None);
+        self.check(&aliases, choice).await
     }
 
     async fn open(&self, choice: Candidate) -> Option<ResolvedSource> {
@@ -1189,7 +1253,20 @@ pub(super) async fn resolve(
             ))
         },
         &normal_finished,
-        (ask_after_seconds > 0).then(|| after(ask_after_seconds)),
+        async {
+            match ask_after_seconds {
+                0 => std::future::pending().await,
+                AiMatchingSettings::AS_NEEDED => {
+                    // Something fitted at first, but it is still not playing: leave the AI and
+                    // its choice time to start.
+                    tokio::select! {
+                        () = trace.nothing_fits.wait() => {}
+                        () = tokio::time::sleep_until(after(NEEDED_AT_LATEST)) => {}
+                    }
+                }
+                seconds => tokio::time::sleep_until(after(seconds)).await,
+            }
+        },
         after(play_after_seconds),
         until,
     )
@@ -1222,6 +1299,8 @@ async fn ask_for_playback(
         crate::artist_credit_aliases::cached_verified_playback_artist_aliases(store, track);
     let mut artists = native.artists.clone();
     artists.extend(aliases.tracks().iter().map(|alias| alias.artist.clone()));
+    let mut titles = native.titles.clone();
+    titles.push(track.title.clone());
     let mut other_names = native.titles;
     other_names.extend(artists.iter().cloned());
     other_names.retain(|name| {
@@ -1231,6 +1310,7 @@ async fn ask_for_playback(
     other_names.dedup();
     let fitness = Fitness {
         artist_names: artist_names(track, &artists),
+        titles,
         rejected: record["rejected"]
             .as_array()
             .into_iter()
