@@ -12516,6 +12516,15 @@ mod tests {
                 .collect()
         }
 
+        fn name(&self, collection: &str) -> String {
+            let collections = self.store.list_collections().unwrap();
+            collections
+                .into_iter()
+                .find(|item| item.id == collection)
+                .unwrap()
+                .name
+        }
+
         /// Everything a replacement could take from a playlist.
         fn kept(&self, collection: &str) -> (Vec<String>, Vec<String>) {
             let notes = self.store.list_playlist_entry_notes(collection).unwrap();
@@ -12650,6 +12659,115 @@ mod tests {
                 if edited { "AECD" } else { "AC" }
             );
         }
+    }
+
+    #[test]
+    fn a_copy_changed_back_to_look_like_the_original_is_not_replaced() {
+        for (case, given) in [
+            ("removed addition", &["A", "B", "C"][..]),
+            ("removed duplicate", &["A", "B", "B"][..]),
+            ("restored order", &["B", "A"][..]),
+            ("restored name", &["A", "E"][..]),
+        ] {
+            for source_changes in [false, true] {
+                let case = format!("{case}, source changes: {source_changes}");
+                let mut fixture = Guarded::new();
+                let copy = fixture.copy.clone();
+                fixture.edit_mirror(given);
+                fixture.sync();
+                fixture.sync();
+                assert_eq!(fixture.songs(&copy), given.concat(), "{case}");
+
+                // The user changes the copy to what the original holds.
+                let mut original = &["A", "B"][..];
+                if source_changes {
+                    original = &["A", "B", "F"];
+                    fixture.set(&fixture.original, original);
+                    let source = Guarded::file(&fixture.tracks, &["A", "B"]);
+                    fs::write(&fixture.source, format!("{source}# changed\n")).unwrap();
+                }
+                fixture.set(&copy, original);
+                if case.starts_with("restored name") {
+                    let name = fixture.name(&fixture.original);
+                    fixture.store.rename_collection(&copy, &name).unwrap();
+                }
+                let before = (fixture.name(&copy), fixture.kept(&copy));
+                fixture.restart();
+                fixture.edit_mirror(&["A", "E"]);
+                fixture.sync();
+                assert_eq!((fixture.name(&copy), fixture.kept(&copy)), before, "{case}");
+                let conflicts = fixture.conflicts();
+                assert_eq!(conflicts.len(), 1, "{case}");
+                assert_eq!(fixture.songs(&conflicts[0]), "AE", "{case}");
+                fixture.sync();
+                fixture.restart();
+                fixture.sync();
+                assert_eq!((fixture.name(&copy), fixture.kept(&copy)), before, "{case}");
+                assert_eq!(fixture.conflicts(), conflicts, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_personal_baseline_counts_as_a_changed_copy() {
+        let fixture = Guarded::new();
+        let mut state = read_state(&fixture.store).unwrap();
+        state
+            .personal_baselines
+            .insert(fixture.copy.clone(), "not a fingerprint".into());
+        state
+            .personal_baselines
+            .insert("no such playlist".into(), "stale".into());
+        persist_state(&fixture.store, &state).unwrap();
+        fixture.edit_mirror(&["A", "E"]);
+        fixture.sync();
+        assert_eq!(fixture.songs(&fixture.copy), "AB");
+        assert_eq!(fixture.conflicts().len(), 1);
+        // Only baselines of playlists that are gone for good are dropped.
+        let baselines = read_state(&fixture.store).unwrap().personal_baselines;
+        assert!(baselines.contains_key(&fixture.copy));
+        assert!(!baselines.contains_key("no such playlist"));
+        fixture.store.delete_collection(&fixture.copy).unwrap();
+        fixture.sync();
+        let baselines = read_state(&fixture.store).unwrap().personal_baselines;
+        assert!(baselines.contains_key(&fixture.copy));
+    }
+
+    #[test]
+    fn a_conflict_playlist_takes_the_new_title_of_the_file() {
+        let fixture = Guarded::new();
+        fixture.set(&fixture.copy, &["A", "B", "C"]);
+        let text = Guarded::file(&fixture.tracks, &["A", "E"]);
+        let text = text.replacen("#EXTM3U\n", "#EXTM3U\n#PLAYLIST:Evening\n", 1);
+        fs::write(&fixture.mirror, text).unwrap();
+        fixture.sync();
+        let conflicts = fixture.conflicts();
+        assert_eq!(conflicts.len(), 1);
+        assert!(fixture
+            .name(&conflicts[0])
+            .starts_with("Evening (conflict "));
+    }
+
+    #[test]
+    fn long_playlist_names_are_cut_for_copies_and_conflicts() {
+        let fixture = Guarded::new();
+        let long = "é".repeat(118);
+        fixture
+            .store
+            .rename_collection(&fixture.original, &long)
+            .unwrap();
+        fixture.set(&fixture.copy, &["A", "B", "C"]);
+        fixture.edit_mirror(&["A", "E"]);
+        fixture.sync();
+        let conflicts = fixture.conflicts();
+        assert_eq!(conflicts.len(), 1);
+        assert!(fixture.name(&conflicts[0]).chars().count() <= 120);
+
+        // Making the copy again cuts the name too.
+        fixture.store.delete_collection(&fixture.copy).unwrap();
+        let copy = ensure_editable_collection(&fixture.store, &fixture.original).unwrap();
+        let name = fixture.name(&copy);
+        assert!(name.ends_with(" (Personal copy)") && name.chars().count() == 120);
     }
 
     #[test]
