@@ -1,5 +1,7 @@
 <script lang="ts">
   import PlaylistReach from "./PlaylistReach.svelte";
+  import { confirmBlockGuest } from "./lib/party-confirm";
+  import { shareablePlaylists } from "./lib/shareable-playlists";
   import { errorText, partyTool, sharingText, skipText, type PartyHostState, type PartyLibraryAccess, type PartySettings, type PauseControl, type SkipMode } from "./lib/party";
 
   let { party, onchange, onclose }: { party: PartyHostState; onclose: () => void; onchange: (next: PartyHostState) => void } = $props();
@@ -15,6 +17,10 @@
     }
   }
 
+  async function block(guestId: string, name: string): Promise<void> {
+    if (await confirmBlockGuest(name)) await run("party_block_guest", { guestId, removeQueued: true });
+  }
+
   // Polls can update guest activity while the owner edits. Only send the changed fields.
   let patch = $state<Partial<PartySettings>>({});
   let saving = $state(false);
@@ -27,9 +33,9 @@
   let playlistsLoaded = $state(false);
   $effect(() => {
     let cancelled = false;
-    void partyTool<{ id: string; name: string; kind?: string }[]>("list_collections", {}).then((all) => {
-      if (cancelled || !Array.isArray(all)) return;
-      playlists = all.filter((c) => !c.kind || c.kind === "playlist");
+    void shareablePlaylists(partyTool).then((all) => {
+      if (cancelled || !all) return;
+      playlists = all;
       playlistsLoaded = true;
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -110,7 +116,7 @@
     {#each party.guests ?? [] as guest (guest.id)}
       <li class:connected={guest.connected}>
         <span class="dot"></span>{guest.name}<small>{guest.pending} queued</small>
-        <button type="button" onclick={() => void run("party_block_guest", { guestId: guest.id, removeQueued: true })}>Block</button>
+        <button type="button" onclick={() => void block(guest.id, guest.name)}>Block</button>
       </li>
     {:else}
       <li class="none">Nobody has joined yet</li>

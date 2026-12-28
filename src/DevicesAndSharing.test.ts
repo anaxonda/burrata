@@ -19,6 +19,7 @@ vi.mock("./lib/api", () => ({
   },
 }));
 import DevicesAndSharing from "./DevicesAndSharing.svelte";
+import { answerConfirm } from "./lib/confirm.svelte";
 import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
 
 let destroy: (() => void) | undefined;
@@ -292,6 +293,9 @@ describe("Devices and Sharing", () => {
     expect(end.closest("[hidden]")).toBeNull();
     expect(target.querySelector('[aria-label="Invite a guest"]')).toBeNull();
     click(end);
+    await settle();
+    expect(calls.some((c) => c.command === "party_end")).toBe(false);
+    answerConfirm(true);
     await settle();
     expect(calls.some(({ command }) => command === "party_end")).toBe(true);
     expect(target.querySelector("[data-testid=party-end]")).toBeNull();
