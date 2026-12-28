@@ -838,6 +838,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_listing_merged_into_another_recording_never_gets_the_like() {
+        let mut song = saved_radio("Thick As Thieves", "Natalie Merchant");
+        song.isrc = Some("USEE19800001".into());
+        let (dir, store) = store_with(&[&song]);
+        let mut other = recording("b", &song.title, &song.artist, "Ophelia", 251.0);
+        other.isrc = Some("USEE10500002".into());
+        let mut alias = recording("7", &song.title, &song.artist, "Ophelia", 251.0);
+        (alias.id, alias.provider) = ("deezer:7".into(), "deezer".into());
+        for track in [&other, &alias] {
+            store.cache_track(track).unwrap();
+        }
+        store
+            .merge_recording_automatically(&other.id, &alias.id)
+            .unwrap();
+        drop(store);
+        let lock = tokio::sync::Mutex::new(());
+        for _ in 0..2 {
+            let store =
+                burrata_engine::storage_open::open_store(&dir.path().join("l.sqlite")).unwrap();
+            let state = || {
+                [&other.id, &alias.id].map(|id| {
+                    let track = store.get_track(id).unwrap().unwrap();
+                    let saved = store.recording_is_in_library(id).unwrap();
+                    (track.favorite, track.isrc, saved)
+                })
+            };
+            let before = state();
+            assert!(before.iter().all(|(liked, _, saved)| !liked && !saved));
+            let resolve = |track: Track| {
+                let mut answers = burrata_providers::radio_song::CatalogAnswers::default();
+                let answer = answers
+                    .adopt(&store, &track, &mut vec![alias.clone()], "deezer")
+                    .unwrap_or_else(|| Resolution::Unresolved(answers.reason().to_owned()));
+                async move { answer }
+            };
+            // As the like does it: the catalog recording when there is one, else the station song.
+            let liked = match resolve(song.clone()).await {
+                Resolution::Resolved(catalog) => *catalog,
+                _ => song.clone(),
+            };
+            assert_eq!(liked.id, song.id);
+            burrata_providers::playlist_preferences::set_favorite_membership(&store, &liked, true)
+                .unwrap();
+            for dry_run in [true, false] {
+                let result = migrate_with(&store, &lock, dry_run, &resolve).await;
+                assert_eq!(result["migrated"], json!([]));
+                assert_eq!(result["wouldMigrate"], json!([]));
+                assert_eq!(result["needsSource"][0]["trackId"], song.id);
+            }
+            assert_eq!(state(), before);
+            let favorites = store.list_tracks("favorites", None).unwrap();
+            let ids: Vec<&str> = favorites.iter().map(|track| track.id.as_str()).collect();
+            assert_eq!(ids, [song.id.as_str()]);
+        }
+    }
+
+    #[tokio::test]
     async fn an_undo_before_the_first_merge_ends_the_run_too() {
         let song = saved_radio("Thick As Thieves", "Natalie Merchant");
         let (_dir, store) = store_with(&[&song]);
