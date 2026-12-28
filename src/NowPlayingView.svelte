@@ -18,7 +18,7 @@
   import { highResArtworkSources } from "./lib/artwork-url";
   import { loadCoverPalette } from "./lib/cover-palette";
   import { loadSoftCover, type SoftCover } from "./lib/soft-backdrop";
-  import { lightBackdropOpacity, setNowPlayingPage } from "./lib/page-tone";
+  import { darkBackdropVeil, lightBackdropOpacity, setNowPlayingPage } from "./lib/page-tone";
   import { pageVisibility } from "./lib/page-visibility.svelte";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import type { PlaybackArtworkMode, PlaybackTitleMode } from "./lib/playback-display";
@@ -147,6 +147,7 @@
   $effect(() => { const tiny = backdropBlur; let current = true; softCover = null; if (tiny) void loadSoftCover(tiny).then(soft => { if (current) softCover = soft; }); return () => { current = false; }; });
   /** Mean luminance of the cover (0..1): a dark cover must not turn the light-theme backdrop mid-grey, so the backdrop opacity follows it. */
   let backdropLuma = $state(0.35);
+  const darkVeil = $derived(darkBackdropVeil(backdropLuma));
   $effect(() => {
     const url = backdropUrl; let current = true; backdropBlur = null;
     if (url) void loadCoverPalette(url).then(p => { if (current) { backdropBlur = p.blurUrl; backdropLuma = p.luma; } });
@@ -304,7 +305,7 @@
       {/if}
     </div>
   {/if}
-  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-light-op={lightBackdropOpacity(backdropLuma)} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0 && Boolean(backdropBlur)} class:drift-paused={pageHidden || !playing}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}{#if softCover}<i class="np-backdrop-tiny" style:--np-soft={`url(${softCover.dark})`} style:--np-soft-light={`url(${softCover.light})`}></i>{/if}{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
+  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-light-op={lightBackdropOpacity(backdropLuma)} style:--np-dark-op={darkVeil.opacity} style:--np-veil-top={`${darkVeil.top * 100}%`} style:--np-veil-bottom={`${darkVeil.bottom * 100}%`} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0 && Boolean(backdropBlur)} class:drift-paused={pageHidden || !playing}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}{#if softCover}<i class="np-backdrop-tiny" style:--np-soft={`url(${softCover.dark})`} style:--np-soft-light={`url(${softCover.light})`}></i>{/if}{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
   <div class="artwork-stage" class:double-tap={doubleTapOn} role="presentation" onpointerdown={(event) => { pressedBy = event.pointerType; }} onclick={() => { if (artworkClickTaps || pressedBy === "touch") onArtworkTap?.(); }} use:touchGestures={stageGestures}>
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
@@ -410,7 +411,7 @@
   .np-backdrop { position: fixed; inset: 0; z-index: 54; overflow: hidden; pointer-events: none; background: var(--base, #101512); }
   /* The same square crop as the visible cover (object-fit: cover), scaled up to cover the whole screen: the black side bars of 16:9
      thumbnails never reach the backdrop. */
-  .np-backdrop-crop { position: absolute; left: 50%; top: 50%; width: max(100vw, 100dvh); height: max(100vw, 100dvh); transform: translate(-50%, -50%); overflow: hidden; opacity: .5; }
+  .np-backdrop-crop { position: absolute; left: 50%; top: 50%; width: max(100vw, 100dvh); height: max(100vw, 100dvh); transform: translate(-50%, -50%); overflow: hidden; opacity: var(--np-dark-op, .5); }
   /* Slow Plexamp/Apple-Music-like drift of the ambient background: transform only, long cycles, no jumps. */
   .np-backdrop.drifting .np-backdrop-crop { will-change: transform; animation: np-drift var(--np-drift, 70s) steps(var(--np-drift-steps, 560), end) infinite alternate; }
   /* 8 steps a second: the drift moves a fraction of a pixel per step (invisible), but a screen-sized layer is re-composited 8x, not 60x, a second (software compositing: ~62% -> ~12% of a core). */
@@ -421,7 +422,7 @@
   :global(.app-shell.light) .np-backdrop-tiny { background-image: var(--np-soft-light); }
   /* Only where the cover's pixels cannot be read (no palette): a filtered picture, which therefore does not drift. */
   .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(1.2); }
-  .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) 45%, transparent), color-mix(in srgb, var(--base, #101512) 85%, transparent)); }
+  .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) var(--np-veil-top, 45%), transparent), color-mix(in srgb, var(--base, #101512) var(--np-veil-bottom, 85%), transparent)); }
   /* Light theme: a clearly visible pastel of the cover (not a white wash); the base shows through only softly. */
   :global(.app-shell.light) .np-backdrop-crop { opacity: var(--np-light-op, .5); }
   :global(.app-shell.light) .np-backdrop-crop img { filter: blur(60px) saturate(1.1) brightness(1.12); }
