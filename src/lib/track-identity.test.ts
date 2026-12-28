@@ -34,3 +34,9 @@ describe("track identity", () => {
     expect(sameTrackIdentity(first, chapter("one", { sourceUrl: "https://example.test/other-mix" }))).toBe(false);
   });
 });
+
+it("treats a song playing from its part of a full-album video as the song", () => {
+  const song = recording("musicbrainz:1");
+  const playing = { ...song, playbackRange: { parentTrackId: "youtube:abcdefghijk", chapterId: "album-section:abcdefghijk", sourceUrl: "https://example.test/album", startTime: 60, endTime: 240 } } as Track;
+  expect(sameTrackIdentity(song, playing)).toBe(true);
+});

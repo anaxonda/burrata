@@ -233,6 +233,8 @@ export interface NativePlaybackFailure {
   terminalMessage?: string;
   missingDownloadWithoutVerifiedSource?: boolean;
   playAnyway?: PlayAnywayOffer | null;
+  /** Only unsure playlists or videos of its album were found: the user can choose one. */
+  albumSources?: boolean;
 }
 /** Ephemeral bounded failure history; entryId identifies duplicate queue occurrences. */
 export interface PlaybackTrackFailure extends NativePlaybackFailure {
@@ -443,6 +445,8 @@ export interface Settings {
   outputBuffer?: "automatic" | "low" | "large";
   backgroundSourcePreparation?: boolean;
   albumYoutubeMusicLinking?: boolean;
+  /** Allowed length difference between a YouTube playlist and its album. */
+  albumPlaylistLengths?: "strict" | "normal" | "loose";
   preferLibraryCopy?: boolean;
   libraryCopyQuality?: "any" | "preferLossless" | "losslessOnly";
   downloadFallbackEnabled?: boolean;

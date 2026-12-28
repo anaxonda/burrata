@@ -948,3 +948,17 @@ describe("PlayingInfo for a browser guest", () => {
     expect(buttons(target)).toEqual(expect.arrayContaining(["Play", "Add to playlist", "Download"]));
   });
 });
+
+it("names the album playlist a song plays from and can refuse it", async () => {
+  const onOpenPlaylistOrigin = vi.fn(), onRefuseAlbumSource = vi.fn(async () => {});
+  const candidate = { id: "youtube:abcdefghijk", provider: "youtube", url: "https://www.youtube.com/watch?v=abcdefghijk", title: "A1 vinyl", formats: [],
+    sourceMetadata: { albumSongSource: { kind: "playlist", id: "PLabcdefghijkl", title: "Green LP" } } };
+  const target = render({ ...radioTrack, id: "musicbrainz:1", provider: "musicbrainz", sourceUrl: "", provenance: {} }, { candidate, onOpenPlaylistOrigin, onRefuseAlbumSource });
+  await settle();
+  const click = (text: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent?.trim() === text)!.click();
+  expect(target.textContent).toContain("Matched by album, not verified");
+  click("YouTube playlist: Green LP");
+  expect(onOpenPlaylistOrigin).toHaveBeenCalledWith({ kind: "remote", provider: "youtube", url: "https://www.youtube.com/playlist?list=PLabcdefghijkl" });
+  click("Not the right song"); await settle();
+  expect(onRefuseAlbumSource).toHaveBeenCalledWith("PLabcdefghijkl");
+});

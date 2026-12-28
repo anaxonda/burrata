@@ -1,0 +1,68 @@
+<script lang="ts">
+  import Dialog from "./Dialog.svelte";
+  import { findAlbumSources, setAlbumSource, type AlbumSourceRequest, type AlbumSourceRow, type AlbumSources } from "./lib/album-source";
+  import { cleanErrorText } from "./lib/not-shared";
+
+  /** What an album's songs without a source of their own play from. */
+  let { request, call, onClose, onChosen = () => {} }: {
+    request: AlbumSourceRequest;
+    call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
+    onClose: () => void; /** Chosen for a song that just failed: it can play now. */ onChosen?: (trackId: string) => void;
+  } = $props();
+  let found = $state.raw<AlbumSources | null>(null), used = $state<string | null>(null), chosen = $state<string | null>(null);
+  let busy = $state(false), error = $state("");
+  const text = (reason: unknown) => cleanErrorText(reason instanceof Error ? reason.message : String(reason));
+
+  $effect(() => {
+    const { trackId } = request;
+    let current = true;
+    found = null; error = "";
+    findAlbumSources(call, trackId)
+      .then(answer => { if (current) { found = answer; chosen = answer.chosen ?? null; used = chosen ?? answer.used ?? null; } })
+      .catch(reason => { if (current) error = text(reason); });
+    return () => { current = false; };
+  });
+
+  async function decide(source: AlbumSourceRow, decision: "choose" | "clear") {
+    if (busy) return;
+    busy = true; error = "";
+    try {
+      await setAlbumSource(call, request.trackId, source.id, decision);
+      used = chosen = decision === "choose" ? source.id : null;
+      if (used && request.failed) { onChosen(request.trackId); onClose(); }
+    } catch (reason) { error = text(reason); } finally { busy = false; }
+  }
+  const detail = (source: AlbumSourceRow) => [
+    source.kind === "playlist" ? `YouTube playlist · ${source.matched} of ${found!.songs} songs${source.sure ? "" : " · please check"}` : "Full album video",
+    source.owner, request.failed && source.kind === "playlist" && source.songVideo ? `this song: ${source.songVideo}` : "",
+  ].filter(Boolean).join(" · ");
+</script>
+
+<Dialog title="Choose a source" subtitle={found?.title ? `For songs of ${found.title} that Burrata found no source for` : "For songs that Burrata found no source for"} {onClose} outside>
+  {#if !found && !error}<p class="state" role="status">Looking on YouTube…</p>
+  {:else if found && !found.sources.length}<p class="state" role="status">No playlist or video of this album was found.</p>
+  {:else if found}<ul class="sources">
+    {#each found.sources as source (source.id)}
+      <li>
+        <div><strong>{source.title}</strong><small>{detail(source)}</small></div>
+        {#if used === source.id}<span class="in-use">In use</span>{#if chosen === source.id}<button type="button" disabled={busy} onclick={() => void decide(source, "clear")}>Undo</button>{/if}
+        {:else}<button type="button" disabled={busy} aria-label={`Use ${source.title}`} onclick={() => void decide(source, "choose")}>Use</button>{/if}
+      </li>
+    {/each}
+  </ul>{/if}
+  {#if error}<p class="state error" role="alert">{error}</p>{/if}
+</Dialog>
+
+<style>
+  ul { margin: 0; padding: 0; list-style: none; }
+  li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+  li:first-child { border-top: 0; }
+  li div { flex: 1; min-width: 0; }
+  strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
+  small, .state, .in-use { color: var(--muted); font-size: .85rem; }
+  .in-use { flex: none; }
+  .error { color: var(--danger); }
+  li button { flex: none; }
+  /* A phone sheet makes its buttons as wide as the sheet. */
+  :global(.app-shell.phone .phone-actions) .sources li button { width: auto; margin-top: 0; }
+</style>
