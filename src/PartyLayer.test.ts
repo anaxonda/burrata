@@ -37,7 +37,7 @@ vi.mock("./lib/api", () => ({
     return tool === "playback_command" ? {} : h.state;
   },
 }));
-vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
+vi.mock("./lib/transport", () => ({ transport: () => ({ assetUrl: (key: string) => `/asset/${key}`, capabilities: () => h.caps }) }));
 import PartyLayer from "./PartyLayer.svelte";
 
 let destroy: (() => void) | undefined;
@@ -72,6 +72,12 @@ describe("PartyLayer", () => {
     destroy!(); destroy = undefined; document.body.innerHTML = "";
     expect(q((await open(partyState(), [1920, 1080])).target, "party-now")).toBeNull();
   }, 30_000);
+
+  it("shows the server's cover of a local song in Up next", async () => {
+    h.caps = { web: true };
+    const { target } = await open({ ...partyState(), queue: [{ entryId: "e1", track: { id: "local:q", title: "Next Song", artist: "Band", provider: "local" }, addedBy: "Maria" }] }, [1920, 1080]);
+    expect(q(target, "kiosk-next-list")!.querySelector("img")!.getAttribute("src")).toBe("/asset/track-artwork:local:q");
+  });
 
   it("shows no song area between two songs or before the first one", async () => {
     expect(q((await open({ ...partyState(), nowPlaying: null }, [1920, 1080], 60_000, { standalone: true })).target, "party-now")).toBeNull();

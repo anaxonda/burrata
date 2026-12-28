@@ -3,6 +3,7 @@
   import SharingSheet from "./SharingSheet.svelte";
   import PlaylistReach from "./PlaylistReach.svelte";
   import { call } from "./lib/api";
+  import { shareablePlaylists } from "./lib/shareable-playlists";
   import { confirmDialog } from "./lib/confirm.svelte";
   import { tick } from "svelte";
 
@@ -159,9 +160,9 @@
   $effect(() => {
     if (!active || !loaded || (!permissionsOpen && !selectedScope)) return;
     let cancelled = false;
-    void call<{ id: string; name: string; kind?: string }[]>("list_collections", {}).then((all) => {
-      if (cancelled || !Array.isArray(all)) return;
-      playlists = all.filter((c) => !c.kind || c.kind === "playlist");
+    void shareablePlaylists(call).then((all) => {
+      if (cancelled || !all) return;
+      playlists = all;
       playlistsLoaded = true;
     }).catch(() => {});
     return () => { cancelled = true; };

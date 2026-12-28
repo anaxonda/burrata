@@ -7,7 +7,8 @@
    */
   import { onDestroy } from "svelte";
   import QueueRow from "./QueueRow.svelte";
-  import { call, capabilities, playable } from "./lib/api";
+  import { call, capabilities } from "./lib/api";
+  import { partyArtworkSources } from "./lib/catalog-artwork";
   import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
   import { partyTool, skipText, trackLine, type PartyHostState } from "./lib/party";
   import type { Track } from "./lib/types";
@@ -270,7 +271,7 @@
         <div class="pl-now" data-testid="party-now">
           <!-- Loaded when it is needed: the app start stays free of Now Playing. -->
           {#await import("./NowPlayingView.svelte") then { default: NowPlayingView }}
-          <NowPlayingView embedded details={false} bottom={0} track={song} artworkTrack={song} title={song.title} artworkUrl={song.artworkUrl ? playable(song.artworkUrl) : null}
+          <NowPlayingView embedded details={false} bottom={0} track={song} artworkTrack={song} title={song.title} artworkUrl={partyArtworkSources(song)[0] ?? null}
             ambientBackground={false} playing={!isPaused} playbackIdentity={playing?.entryId ?? ""} absolutePosition={playing?.position ?? 0} />
           {/await}
         </div>
@@ -334,7 +335,8 @@
   .pl[data-layout="phone"] [data-testid="kiosk-fullscreen"], .pl[data-layout="phone"] [data-testid="kiosk-qr-toggle"] { display: none; }
   /* The party's song when no Now Playing is behind the layer: the free space between Up next and the join card (wide, phone
      landscape) or between the join chip and the Up next sheet (portrait). */
-  .pl-now { --base: #0b0b10; --text: #fff; --muted: rgba(255,255,255,.72); position: absolute; display: flex; inset: calc(max(1.6vmin, var(--sai-top)) + 52px) calc(max(2.4vw, var(--sai-left), var(--sai-right)) + clamp(10rem, 20vw, 24rem) + 2vw) max(2.2vmin, var(--sai-bottom)); pointer-events: none; }
+  /* z-index 0 keeps Now Playing's own layers inside, so the header, its menu, Join and Up next stay above it. */
+  .pl-now { z-index: 0; --base: #0b0b10; --text: #fff; --muted: rgba(255,255,255,.72); position: absolute; display: flex; inset: calc(max(1.6vmin, var(--sai-top)) + 52px) calc(max(2.4vw, var(--sai-left), var(--sai-right)) + clamp(10rem, 20vw, 24rem) + 2vw) max(2.2vmin, var(--sai-bottom)); pointer-events: none; }
   .pl[data-layout="stacked"] .pl-now, .pl[data-layout="phone"] .pl-now { inset: calc(max(1.6vmin, var(--sai-top)) + 96px) max(2.4vw, var(--sai-right)) calc(52px + var(--sai-bottom)) max(2.4vw, var(--sai-left)); }
   .pl[data-phone-landscape="true"] .pl-now { inset: calc(max(1.6vmin, var(--sai-top)) + 44px) max(2.4vw, var(--sai-right)) max(8px, var(--sai-bottom)) calc(max(2.4vw, var(--sai-left)) + min(30vw, 16rem) + 12px); }
   /* Portrait: the cover is as high as it is wide, and the title follows right below it. */
@@ -386,7 +388,7 @@
   :global(.app-shell:has(.pl[data-phone-landscape="true"]) .g-title) { padding-inline: calc(max(2.4vw, var(--sai-left)) + min(30vw, 16rem) + 12px); }
   @media (prefers-reduced-motion: no-preference) { .pl-join, .pl-next { transition: opacity .3s; } }
   /* --- header: reserved row; controls hidden until activity --- */
-  .pl-top { pointer-events: none; flex-wrap: nowrap; justify-content: space-between; min-height: 44px; }
+  .pl-top { z-index: 1; pointer-events: none; flex-wrap: nowrap; justify-content: space-between; min-height: 44px; }
   .pl-top > * { pointer-events: none; }
   .pl-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: none; }
   .pl-controls { display: flex; align-items: center; gap: .5rem; flex: 0 0 auto; opacity: 0; transition: opacity .25s ease; }

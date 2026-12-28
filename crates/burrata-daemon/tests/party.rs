@@ -1528,3 +1528,133 @@ async fn a_party_shares_only_the_chosen_playlists_and_follows_changes() {
         json!({"mode":"selected","playlists":[]})
     );
 }
+
+/// A guest's song from a shared playlist is named for every guest with saved music off; other
+/// songs of the host stay unnamed, and no file detail shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_song_from_a_shared_playlist_is_named_for_every_guest() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let chosen = seed(&source, source_dir.path(), "chosen", false);
+    let other = seed(&source, source_dir.path(), "other", false);
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let made = net
+        .owner(&owner, "create_playlist", json!({"name": "Shared"}))
+        .await;
+    let list = result(&made)["playlistId"].as_str().unwrap().to_owned();
+    result(
+        &net.owner(
+            &owner,
+            "add_tracks_to_playlist",
+            json!({"playlistId": list, "trackIds": [chosen]}),
+        )
+        .await,
+    );
+    let access = |lists: Vec<&String>| json!({"libraryAccess": {"savedLibrary": false, "playlists": {"mode": "selected", "playlists": lists}}});
+    let mut start = access(vec![&list]);
+    start["autoStart"] = json!(false);
+    let started = net.owner(&owner, "party_start", start).await;
+    let code = result(&started)["link"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, _, ann) = net.join(&code, "Ann", "client-ann-0000001").await;
+    let (_, _, ben) = net.join(&code, "Ben", "client-ben-0000001").await;
+    let add = |id: String| net.cookie_call(&ann, "party_add_to_queue", json!({"trackId": id}));
+    let (_, added) = add(chosen.clone()).await;
+    assert_eq!(result(&added)["title"], "Fixture chosen", "{added}");
+    let (_, refused) = add(other.clone()).await;
+    assert_eq!(error_code(&refused), "NOT_FOUND");
+
+    let cover = |id: String| {
+        net.http
+            .get(net.url(&format!("/v1/assets/artwork/track?track={id}")))
+            .header("cookie", &ben)
+            .send()
+    };
+    // The files carry no picture: "none" for the shared song, "not yours" for the other one.
+    assert_eq!(cover(chosen.clone()).await.unwrap().status(), 404);
+    assert_eq!(cover(other.clone()).await.unwrap().status(), 403);
+    for tool in ["get_party_state", "get_playback_snapshot", "playback_state"] {
+        for guest in [&ann, &ben] {
+            let (_, seen) = net.cookie_call(guest, tool, json!({})).await;
+            let row = &result(&seen)["queue"][0];
+            let track = row.get("track").unwrap_or(row);
+            assert_eq!(track["title"], "Fixture chosen", "{tool}: {seen}");
+            assert_eq!(track["artist"], "Fixture Artist", "{tool}: {seen}");
+            let text = seen.to_string();
+            for private in [
+                "Unknown track",
+                "Fixture other",
+                "localPath",
+                "asset-",
+                ".wav",
+            ] {
+                assert!(!text.contains(private), "{tool} shows {private}: {text}");
+            }
+        }
+    }
+    // No longer shared: a guest's row says nothing about the host's song again.
+    result(
+        &net.owner(&owner, "set_party_settings", access(vec![]))
+            .await,
+    );
+    let (_, seen) = net.cookie_call(&ben, "get_party_state", json!({})).await;
+    assert!(!seen.to_string().contains("Fixture chosen"), "{seen}");
+    host.stop().await;
+    source.shutdown().await;
+}
+
+/// Choosing the server speakers during a party takes control of its queue and never replaces it.
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_the_speakers_during_a_party_keeps_its_queue() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let party = seed(&source, source_dir.path(), "party", false);
+    let browser = seed(&source, source_dir.path(), "browser", false);
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let queue = |id: &String| json!({"trackIds": [id]});
+    result(&net.owner(&owner, "queue_tracks", queue(&party)).await);
+    result(
+        &net.owner(&owner, "party_start", json!({"autoStart": false}))
+            .await,
+    );
+    result(
+        &net.owner(
+            &owner,
+            "session_save",
+            json!({"deviceId": "dev-1", "deviceName": "Chrome", "session": {"queue": [{"id": browser}], "index": 0, "position": 0}}),
+        )
+        .await,
+    );
+    let take = json!({"deviceId": "dev-1", "play": true});
+    result(&net.owner(&owner, "speakers_take", take.clone()).await);
+    let state = net.owner(&owner, "playback_state", json!({})).await;
+    assert_eq!(result(&state)["queue"][0]["id"], json!(party), "{state}");
+    assert_eq!(result(&state)["queueTotal"], 1, "{state}");
+    assert_eq!(result(&state)["status"], "idle", "{state}");
+    let status = net.owner(&owner, "speakers_status", json!({})).await;
+    assert_eq!(result(&status)["owner"]["deviceName"], "Chrome", "{status}");
+    // Without a party the hand-over works as before.
+    result(
+        &net.owner(&owner, "party_end", json!({"savePlaylist": false}))
+            .await,
+    );
+    result(&net.owner(&owner, "speakers_take", take).await);
+    let state = net.owner(&owner, "playback_state", json!({})).await;
+    assert_eq!(result(&state)["queue"][0]["id"], json!(browser), "{state}");
+    host.stop().await;
+    source.shutdown().await;
+}

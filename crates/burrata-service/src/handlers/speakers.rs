@@ -231,14 +231,30 @@ async fn take(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
         .execute(json!({"action": "shuffle", "enabled": session.get("shuffle").and_then(Value::as_bool).unwrap_or(false)}))
         .await
         .map_err(failed)?;
+    claim(ctx, &device_id, &device_name)?;
+    let mut snapshot = playback.snapshot_page(0, 50);
+    strip_native_playback_fields(&mut snapshot);
+    Ok(json!({"skipped": skipped, "playback": snapshot}))
+}
+
+/// Make a device the speakers' remote control without touching what they play: no session is read
+/// and the queue, position and pause state stay.
+pub fn take_as_they_are(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
+    let playback = available(ctx)?;
+    let device_id = str_arg(a, "deviceId", 80)?;
+    let (device_name, _) = device_name(ctx, &device_id)?;
+    claim(ctx, &device_id, &device_name)?;
+    let mut snapshot = playback.snapshot_page(0, 50);
+    strip_native_playback_fields(&mut snapshot);
+    Ok(json!({"skipped": 0, "playback": snapshot}))
+}
+
+fn claim(ctx: &ServiceCtx, device_id: &str, device_name: &str) -> Result<(), CommandError> {
     set_owner(
         ctx,
         &json!({"deviceId": device_id, "deviceName": device_name,
             "since": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)}),
-    )?;
-    let mut snapshot = playback.snapshot_page(0, 50);
-    strip_native_playback_fields(&mut snapshot);
-    Ok(json!({"skipped": skipped, "playback": snapshot}))
+    )
 }
 
 async fn release(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {

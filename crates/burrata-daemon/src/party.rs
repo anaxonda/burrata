@@ -1205,15 +1205,20 @@ impl Party {
         };
         object.retain(|key, _| GUEST_PLAYBACK_FIELDS.contains(&key.as_str()));
         // Saved music decides whether a party also sees queue rows as they are.
+        let settings = current_settings(ctx);
         if !CALLER.try_with(Device::is_party_guest).unwrap_or(false)
-            || current_settings(ctx).library_access.saved_library
+            || settings.library_access.saved_library
         {
             return;
         }
         let state = self.lock();
-        let hidden = |entry: Option<&str>, id: &str| match (state.as_ref(), entry) {
-            (Some(active), Some(entry)) => active.guest_entry(entry, id),
-            _ => true,
+        // A song from a shared playlist is named like the playlist names it.
+        let hidden = |entry: Option<&str>, id: &str| {
+            let guests = match (state.as_ref(), entry) {
+                (Some(active), Some(entry)) => active.guest_entry(entry, id),
+                _ => true,
+            };
+            guests && !party_shares(ctx, &settings, id)
         };
         let entries: Vec<Option<String>> = object
             .get("queueEntryIds")
@@ -1292,7 +1297,8 @@ impl Party {
             .cloned()
             .unwrap_or_default();
         let status = snapshot["status"].as_str().unwrap_or("idle").to_owned();
-        let hide = !host && !load_settings(ctx)?.library_access.saved_library;
+        let settings = load_settings(ctx)?;
+        let hide = !host && !settings.library_access.saved_library;
         let items: Vec<Value> = tracks
             .iter()
             .zip(ids.iter())
@@ -1300,7 +1306,10 @@ impl Party {
                 let entry = id.as_str().unwrap_or_default();
                 let item = active.items.get(entry);
                 let id = track["id"].as_str().unwrap_or_default();
-                let track = if hide && active.guest_entry(entry, id) {
+                let track = if hide
+                    && active.guest_entry(entry, id)
+                    && !party_shares(ctx, &settings, id)
+                {
                     public_row(ctx, id)
                 } else {
                     compact_track(track)
@@ -1743,7 +1752,7 @@ impl Party {
                     .adding
                     .as_ref()
                     .is_some_and(|(adding, _)| *adding == id);
-                if row["addedBy"].is_string() || adding {
+                if (row["addedBy"].is_string() || adding) && !party_shares(ctx, &settings, &id) {
                     let public = public_row(ctx, &id);
                     row["title"] = public["title"].clone();
                     row["artist"] = public["artist"].clone();
@@ -1929,11 +1938,12 @@ impl Party {
                 let _ = playback.execute(command).await;
             }
         }
-        let title = if settings.library_access.saved_library {
-            json!(track.title)
-        } else {
-            public_row(ctx, &track_id)["title"].clone()
-        };
+        let title =
+            if settings.library_access.saved_library || party_shares(ctx, &settings, &track_id) {
+                json!(track.title)
+            } else {
+                public_row(ctx, &track_id)["title"].clone()
+            };
         Ok(json!({
             "added": true,
             "entryId": entry,
@@ -2002,7 +2012,9 @@ impl Party {
         }
         let playback = engine(ctx)?;
         let (entries, index, status) = playback.queue_position();
-        if entries.get(index).is_none() || status == "idle" {
+        // After the end of the queue or a stop there is nothing to pause or resume.
+        let running = matches!(status.as_str(), "playing" | "buffering" | "resolving");
+        if entries.get(index).is_none() || !(running || status == "paused") {
             return Err(err(ErrorCode::NotFound, "Nothing is playing"));
         }
         let name = {
@@ -2504,6 +2516,40 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(host_call.code, ErrorCode::TokenScopeDenied);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resuming_an_ended_queue_does_not_claim_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let service = host.service.clone();
+        let (party, ctx) = (&service.party, &service.ctx);
+        let playback = engine(ctx).unwrap();
+        playback
+            .execute(json!({"action": "restore", "tracks": [test_track()], "finished": true}))
+            .await
+            .unwrap();
+        assert_eq!(playback.queue_position().2, "ended");
+        party
+            .tool(
+                ctx,
+                "set_party_settings",
+                &json!({"pauseControl": "everyone"}),
+            )
+            .await
+            .unwrap();
+        let ((guest, _, _), _) = party
+            .join(party.generation().as_deref(), None, None)
+            .unwrap();
+        let resumed = CALLER
+            .scope(
+                guest,
+                party.tool(ctx, "party_set_paused", &json!({"paused": false})),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(resumed.message, "Nothing is playing");
         host.shutdown().await;
     }
 

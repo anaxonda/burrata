@@ -12,11 +12,12 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true, hostPlaybackEngine: h.hostPlaybackEngine }),
-  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); return { active: h.active, partyName: "Lena's party", settings: { hostName: "Lena's party", queueLimit: 3, skipMode: "vote" }, link: null }; },
+  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); return { active: h.active, partyName: "Lena's party", settings: { hostName: "Lena's party", queueLimit: 3, skipMode: "vote" }, link: null, guests: [{ id: "g1", name: "Ann", connected: true, pending: 2, adds: 2, joinedAt: 0 }] }; },
 }));
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 vi.mock("./ShareQrView.svelte", () => ({ default: () => {} }));
 import PartySection from "./PartySection.svelte";
+import { answerConfirm, confirmState } from "./lib/confirm.svelte";
 
 let destroy: (() => void) | undefined;
 afterEach(() => {
@@ -104,6 +105,32 @@ describe("PartySection shared playlists", () => {
     target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
     await wait();
     expect(h.calls).toContainEqual(["set_party_settings", { arguments: { libraryAccess: { savedLibrary: true, jellyfin: false, subsonic: false, playlists: { mode: "all", playlists: [] } } } }]);
+  });
+});
+
+describe("PartySection confirmations", () => {
+  it.each([
+    ["party_end", "End “Lena's party”?", undefined],
+    ["party_block_guest", "Block Ann?", { arguments: { guestId: "g1", removeQueued: true } }],
+  ])("asks before %s and does nothing on Cancel", async (tool, title, args) => {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(PartySection, { target, props: { running: true, intervalMs: 60_000 } });
+    destroy = () => unmount(instance);
+    const wait = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); };
+    await wait();
+    if (tool === "party_block_guest") { target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click(); await wait(); }
+    const press = () => (tool === "party_end" ? target.querySelector<HTMLButtonElement>("[data-testid=party-end]")! : target.querySelector<HTMLButtonElement>(".party-guests button")!).click();
+    const sent = () => h.calls.filter(([name]) => name === tool);
+    press(); await wait();
+    expect(confirmState.current).toMatchObject({ title, danger: true, cancelLabel: "Cancel" });
+    expect(sent()).toEqual([]);
+    answerConfirm(false); await wait();
+    expect(sent()).toEqual([]);
+    press(); await wait();
+    answerConfirm(true); await wait();
+    expect(sent()).toHaveLength(1);
+    if (args) expect(sent()[0]![1]).toEqual(args);
   });
 });
 

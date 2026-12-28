@@ -8,7 +8,12 @@
 
   let { onPaired, existingSession = null }: { existingSession?: WebSession | null; onPaired: (session: WebSession) => void } = $props();
   const hash = typeof location !== "undefined" ? location.hash : "";
-  const partyCode = partyCodeFromHash(hash);
+  let partyCode = $state(partyCodeFromHash(hash));
+  /** A party is on: whoever opens the address without its link may type the code. */
+  let partyOn = $state(false);
+  /** A code typed by hand, instead of a scanned link or after the link's code was refused. */
+  let typedPartyCode = $state("");
+  let linkRefused = $state(false);
   /** The LAN guest listener (reported by status) shows the guest page even when the address lost its `#guest`. */
   let lanGuest = $state(false);
   let statusReady = $state(false);
@@ -16,6 +21,8 @@
   $effect(() => { if (guestEntry) useGuestManifest(); });
   let guestEntryOpen = $state(false);
   let guestEntryRequiresCode = $state(false);
+  /** The bare guest address during a party, with guest sharing closed: the party is the only way in. */
+  const barePartyOnly = $derived(partyOn && !guestEntryOpen && hash !== "#guest");
   /** Why the guest form changed under the guest: the host changed the code or closed/reopened entry. */
   let guestNotice = $state("");
   const STATUS_REFRESH_MS = 10_000;
@@ -92,7 +99,8 @@
       }
       // A code typed for rules that no longer apply must not stay in the field.
       if (guestEntry && !guestEntryRequiresCode) code = "";
-      if (!guestEntry && !partyCode && wasInParty()) {
+      partyOn = status.party === true;
+      if (partyCode ? status.party === false : hash !== "#guest" && wasInParty()) {
         partyNotice = status.party ? "You are no longer in this party. Ask the host for the link again." : "The party has ended";
       }
       return true;
@@ -128,20 +136,35 @@
   }
 
   /** Join a party with the display name this guest chose (kept in this browser). */
-  async function joinParty() {
-    if (!partyCode) return;
+  async function joinParty(code = partyCode) {
+    if (!code) return;
     busy = true;
     error = "";
     try {
       savePartyName(name);
-      const session = await pairBrowser({ code: partyCode, name: name.trim(), client: partyClientId() });
+      const session = await pairBrowser({ code, name: name.trim(), client: partyClientId() });
       markPartyJoined(true);
       history.replaceState(null, "", location.pathname + location.search);
       onPaired(session);
     } catch (failure) {
       error = failure instanceof Error ? failure.message : "Could not join the party.";
+      if (failure instanceof WebCallError && failure.code === "INVALID_CODE") linkRefused = true;
+      // Removed by the host, or the party ended just now: say so with the offer to keep the playlist.
+      if (failure instanceof WebCallError && ["PERMISSION_DENIED", "NOT_FOUND"].includes(failure.code)) { partyNotice = error; error = ""; }
+      else await refreshStatus();
     } finally {
       busy = false;
+    }
+  }
+
+  function closeNotice() {
+    markPartyJoined(false);
+    forgetLastParty();
+    partyNotice = "";
+    if (partyCode) {
+      partyCode = null;
+      history.replaceState(null, "", location.pathname + location.search);
+      if (existingSession) onPaired(existingSession);
     }
   }
 
@@ -151,7 +174,7 @@
     const timer = setInterval(refresh, STATUS_REFRESH_MS);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
-    if (partyCode) {
+    if (partyCodeFromHash(hash)) {
       if (!existingSession && savedPartyName()) void joinParty();
     } else if (linkCode) void submit({ code: linkCode });
     return () => {
@@ -162,7 +185,40 @@
   });
 </script>
 
-{#if partyCode}
+{#snippet partyNotices()}
+  <main class="pair-browser" data-testid="party-notice">
+    <h1 role="status">{partyNotice}</h1>
+    {#if saved}<button type="button" data-testid="party-save-playlist" onclick={() => void savePlaylist()}>Save this party's playlist</button>{/if}
+    {#if saveError}<p role="alert">{saveError}</p>{/if}
+    <button type="button" onclick={closeNotice}>Close</button>
+  </main>
+{/snippet}
+
+{#snippet partyFields()}
+  <label>
+    Party code
+    <input bind:value={typedPartyCode} autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" data-testid="party-code" />
+  </label>
+{/snippet}
+
+{#snippet partyName()}
+  <label>
+    Your name
+    <input bind:value={name} autocomplete="nickname" maxlength="24" placeholder="Name" data-testid="party-name" />
+  </label>
+{/snippet}
+
+{#snippet typedParty()}
+  <form class="party-typed" data-testid="party-code-form" onsubmit={(event) => { event.preventDefault(); void joinParty(typedPartyCode.trim()); }}>
+    {@render partyFields()}
+    {@render partyName()}
+    <button type="submit" class="primary" disabled={busy || !typedPartyCode.trim() || !name.trim()}>Join the party</button>
+  </form>
+{/snippet}
+
+{#if partyNotice}
+  {@render partyNotices()}
+{:else if partyCode}
   <main class="pair-browser" data-testid="party-join">
     <h1>Join the party</h1>
     {#if existingSession}
@@ -173,18 +229,19 @@
       }}>Keep current session</button>
     {/if}
     <p>Pick a name. Everyone sees it next to the tracks you add.</p>
-    <form onsubmit={(event) => { event.preventDefault(); void joinParty(); }}>
-      <label>
-        Your name
-        <input bind:value={name} autocomplete="nickname" maxlength="24" placeholder="Name" data-testid="party-name" />
-      </label>
-      <button type="submit" disabled={busy || !name.trim()}>Join</button>
+    <form onsubmit={(event) => { event.preventDefault(); void joinParty(linkRefused ? typedPartyCode.trim() : partyCode); }}>
+      {#if linkRefused}{@render partyFields()}{/if}
+      {@render partyName()}
+      <button type="submit" disabled={busy || !name.trim() || (linkRefused && !typedPartyCode.trim())}>Join</button>
     </form>
     {#if error}<p role="alert">{error}</p>{/if}
   </main>
 {:else if guestEntry}
   <main class="pair-browser" data-testid="guest-join">
-    <h1>Listen as a guest</h1>
+    {#if barePartyOnly}
+      <h1>Join the party</h1>
+      <p>Enter the code from the party screen, or scan its QR code.</p>
+    {:else}<h1>Listen as a guest</h1>{/if}
     {#if existingSession}
       <p>Joining replaces your paired session in this browser.</p>
       <button type="button" onclick={() => {
@@ -199,21 +256,18 @@
         {/if}
         <button type="submit" class="primary" disabled={busy}>Continue as guest</button>
       </form>
-    {:else if statusReady}
+    {:else if statusReady && !barePartyOnly}
       <p>Guest sharing is closed. Ask your host to open it.</p>
     {/if}
     {#if guestNotice}<p role="status" data-testid="guest-notice">{guestNotice}</p>{/if}
+    {#if partyOn && hash !== "#guest"}
+      {#if !barePartyOnly}<h2>Join the party</h2>{/if}
+      {@render typedParty()}
+    {/if}
     {#if error}<p role="alert">{error}</p>{/if}
   </main>
 {:else if !statusReady && !linkCode}
   <main class="pair-browser" aria-busy="true"></main>
-{:else if partyNotice}
-  <main class="pair-browser" data-testid="party-notice">
-    <h1 role="status">{partyNotice}</h1>
-    {#if saved}<button type="button" data-testid="party-save-playlist" onclick={() => void savePlaylist()}>Save this party's playlist</button>{/if}
-    {#if saveError}<p role="alert">{saveError}</p>{/if}
-    <button type="button" onclick={() => { markPartyJoined(false); forgetLastParty(); partyNotice = ""; }}>Close</button>
-  </main>
 {:else}
   <main class="pair-browser">
     <h1>Pair this browser</h1>
@@ -242,6 +296,10 @@
       <p>This server lets anyone on the network join as a guest.</p>
       <button type="button" class="primary" disabled={busy} onclick={() => submit({ guest: true })}>Continue as guest</button>
     {/if}
+    {#if partyOn}
+      <h2>Join the party</h2>
+      {@render typedParty()}
+    {/if}
     {#if error}<p role="alert">{error}</p>{/if}
   </main>
 {/if}
@@ -253,5 +311,8 @@
   label { min-width: 0; }
   input { font-size: 1.5rem; letter-spacing: 0.15em; min-width: 0; max-width: 100%; }
   .pair-name input { font-size: 1rem; letter-spacing: normal; }
-  [data-testid="party-join"] input { text-transform: none; letter-spacing: normal; }
+  .party-typed { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  h2 { margin: 0; font-size: 1.1rem; }
+  [data-testid="party-code"] { text-transform: uppercase; }
+  [data-testid="party-name"] { text-transform: none; letter-spacing: normal; }
 </style>

@@ -18,6 +18,7 @@ vi.mock("./lib/api", () => ({
   },
 }));
 import NetworkShareSettings from "./DevicesAndSharing.svelte";
+import { answerConfirm } from "./lib/confirm.svelte";
 import ShareIndicator from "./ShareIndicator.svelte";
 import ShareQrView from "./ShareQrView.svelte";
 import { indicatorLabel, indicatorState, plainHttpLine, remaining, shortFingerprint } from "./lib/network-share";
@@ -243,6 +244,9 @@ describe("ShareIndicator party mode", () => {
     expect(opened).toHaveBeenCalledTimes(1);
     expect(location.hash).toBe(before);
     target.querySelector<HTMLButtonElement>("[data-testid=party-end]")!.click();
+    await settle();
+    expect(calls.some((c) => c.command === "party_end")).toBe(false);
+    answerConfirm(true);
     await settle();
     expect(calls.some((c) => c.command === "party_end")).toBe(true);
     expect(target.querySelector("[data-testid=party-start]")).not.toBeNull();

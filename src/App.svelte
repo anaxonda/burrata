@@ -315,6 +315,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import ShareIndicator from "./ShareIndicator.svelte";
   import PartyLayer from "./PartyLayer.svelte";
+  import { confirmBlockGuest } from "./lib/party-confirm";
   import { partyTool, errorText, type PartyHostState } from "./lib/party";
   import { isKioskHash } from "./lib/party";
   import FlexibleMatchingSettings from "./FlexibleMatchingSettings.svelte";
@@ -1410,11 +1411,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     });
   });
   // An empty party screen opens before anything plays: when the first track starts, bring Now Playing up under the party layer.
+  // The same when the song comes to this page's player only after the screen opened (a direct #kiosk address).
   let kioskHadTrack = false;
   $effect(() => {
-    const has = Boolean(playingTrack), was = kioskHadTrack;
+    const has = Boolean(playingTrack) && !partyElsewhere, was = kioskHadTrack;
     kioskHadTrack = has;
-    if (!kioskOpen || !has || was || untrack(() => partyElsewhere)) return;
+    if (!kioskOpen || !has || was) return;
     untrack(() => { if (!showFullNowPlaying) { openPlayerPanel(null); showFullNowPlaying = true; } });
   });
   $effect(() => { const config = npConfig; if (kioskOpen && partyPrevConfig) savePartyDisplay(localStorage, config); });
@@ -12749,6 +12751,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => { stopped = true; clearTimeout(timer); };
   });
   async function blockPartyGuest(guestId: string, name: string) {
+    if (!await confirmBlockGuest(name)) return;
     try { await partyTool("party_block_guest", { guestId, removeQueued: true }); setNotice(`Blocked ${name}`); }
     catch (failure) { setNotice(safePreviewError(failure)); }
   }
@@ -14438,7 +14441,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   </main>
   {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={song ? "Tap to the beat" : "Fix a late speaker"} hint={song ? isPhone() ? "Tap anywhere in time with the music." : "Tap anywhere, or press Space, in time with the music." : "The music is paused. Count ONE, two, three, four with the clicks and tap only on the high ONE."} count={tapSession.count} wanted={song ? TAPS_WANTED : CLICK_ACCENTS} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
-    <PartyLayer onclose={closeKiosk} onJump={partyElsewhere ? undefined : partyJump} paused={partyElsewhere ? undefined : paused} standalone={partyElsewhere || !playingTrack} onOpenDisplay={playingTrack && !partyElsewhere ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
+    <PartyLayer onclose={closeKiosk} onJump={partyElsewhere ? undefined : partyJump} paused={partyElsewhere ? undefined : paused} standalone={partyElsewhere || !playingTrack || !showFullNowPlaying} onOpenDisplay={playingTrack && !partyElsewhere ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
   {/if}
   {#if playlistTrack}<div class="download-backdrop">
     <dialog class="download-dialog playlist-picker-dialog" use:activateDownloadDialog={closePlaylistPicker} aria-labelledby="playlist-picker-title" tabindex="-1">

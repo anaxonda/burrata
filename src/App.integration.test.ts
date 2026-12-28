@@ -4942,6 +4942,35 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => ["play_tracks", "resolve_preview", "resolve_audio"].includes(String(command)))).toBe(false);
   });
 
+  it("draws the party over Now Playing, never over the library, when #kiosk is opened directly and the server speakers are controlled here", async () => {
+    let browserAudio = true;
+    // The page's own player at first, then the remote control of the server speakers.
+    mocks.http = { capabilities: () => ({ tauri: true, fileDialogs: true, fileDrop: true, assetUrls: true, uiBridge: true, browserAudio }), supports: () => true } as unknown as HttpTransport;
+    const party = { active: true, connected: 1, guests: [], recentAdds: [], queue: [], nowPlaying: { entryId: "entry-0", track: { id: savedTrack.id, title: "Party song" }, addedBy: "Ann" } };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "get_party" ? party : original(command, args));
+    const playing = (revision: number, track: Track) => makeNativeSnapshot({ revision, status: "playing", track, trackId: track.id, queue: [track], queueEntryIds: ["entry-0"], entryId: "entry-0", currentIndex: 0, paused: false });
+    nativePlaybackSnapshot = playing(1, savedTrack);
+    history.replaceState(null, "", "#kiosk");
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle(); await settle();
+      const layer = () => document.querySelector<HTMLElement>('[data-testid="party-layer"]')!;
+      expect(layer().classList.contains("standalone")).toBe(true);
+      // The page finds that it controls the server speakers: its player is now the party's.
+      browserAudio = false;
+      nativePlaybackSnapshot = playing(2, { ...savedTrack, id: "party-song", title: "Party song" });
+      eventHandlers.get("native-playback-state")?.({ event: "native-playback-state", id: 2, payload: nativePlaybackSnapshot });
+      await settle(); await settle();
+      expect(layer().classList.contains("standalone")).toBe(false);
+      expect(document.querySelector(".now-playing-view, .now-playing-load-state")).not.toBeNull();
+    } finally {
+      history.replaceState(null, "", location.pathname);
+      mocks.http = undefined;
+    }
+  });
+
   it("shows which playlist the playing entry came from and opens it, only for a playlist this device can see", async () => {
     const originalCall = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => command === "list_collections"

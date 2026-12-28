@@ -100,15 +100,28 @@ describe("OutputController", () => {
     local.state = snapshot({ revision: 40, status: "playing", paused: false });
     await output.useDaemon();
     expect(local.commands).toEqual([{ action: "pause" }]);
-    expect(server.calls.map((c) => c.tool)).toEqual(["session_save", "speakers_take", "get_playback_snapshot", "speakers_status"]);
-    expect(server.calls[0]!.args).toMatchObject({ deviceId: "dev-1", session: { position: 12.5, volume: 0.8 } });
-    expect(server.calls[1]!.args).toEqual({ deviceId: "dev-1", play: true });
+    expect(server.calls.map((c) => c.tool)).toEqual(["get_party", "session_save", "speakers_take", "get_playback_snapshot", "speakers_status"]);
+    expect(server.calls[1]!.args).toMatchObject({ deviceId: "dev-1", session: { position: 12.5, volume: 0.8 } });
+    expect(server.calls[2]!.args).toEqual({ deviceId: "dev-1", play: true });
     expect(output.current).toBe("daemon");
     // Controls go to the daemon, not the local player.
     await output.command({ action: "seek", position: 50 });
     expect(server.calls.some((c) => c.tool === "playback_command" && JSON.stringify(c.args) === JSON.stringify({ command: { action: "seek", position: 50 } }))).toBe(true);
     expect(local.commands).toEqual([{ action: "pause" }]);
     expect(output.snapshot()).toMatchObject({ trackId: "a", generation: 9 });
+  });
+
+  it.each([["a full", true], ["an empty", false]])("takes control of a party's queue without handing %s browser queue over", async (_, full) => {
+    const { local, server, output } = make();
+    local.state = snapshot({ revision: 40, status: "playing", paused: false, ...(full ? {} : { queue: [] }) });
+    const base = server.http.callTool.bind(server.http);
+    server.http.callTool = (async (tool: string, args: Record<string, unknown> = {}) => tool === "get_party" ? { active: true } : base(tool, args)) as never;
+    await output.useDaemon();
+    expect(server.calls.some((c) => c.tool === "session_save")).toBe(false);
+    expect(server.calls.find((c) => c.tool === "speakers_take")!.args).toEqual({ deviceId: "dev-1", play: false });
+    expect(local.commands).toEqual([{ action: "pause" }]);
+    expect(output.current).toBe("daemon");
+    expect(output.snapshot()).toMatchObject({ generation: 9 });
   });
 
   it("hands over paused when the device was paused", async () => {
