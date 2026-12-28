@@ -3418,7 +3418,10 @@ async fn resolve_inner_core(
                             &effective_track, lookup_budget / 2,
                         ) => result,
                     };
-                    if let Some(catalog) = catalog.and_then(|catalog| {
+                    if let Some(lead) = catalog.as_ref().filter(|c| crate::radio_song::is_playback_lead(c)) {
+                        // Not a catalog identity: nothing to reconcile or remember.
+                        effective_track = lead.clone();
+                    } else if let Some(catalog) = catalog.and_then(|catalog| {
                         run_store_on_blocking_worker(|| {
                             reconcile_stale_local_asset(store, &catalog, false)
                         }).ok()
@@ -3802,6 +3805,7 @@ async fn resolve_inner_core(
             } else {
                 exact_deadline
             };
+            let radio_lead = crate::radio_song::is_playback_lead(&effective_track);
             let mut result = Box::pin(resolve_inner_prepared(store, acquisition, &effective_track, selected.clone(), cancel.clone(),
                 settings.clone(), &effective_trace, failed, primary_deadline, attempt_limit)).await;
             if exact_youtube_music {
@@ -4113,6 +4117,13 @@ async fn resolve_inner_core(
                         break;
                     }
                 }
+            }
+            if radio_lead {
+                // The saved song itself is not verified, whichever provider played it.
+                if let Some(candidate) = result.as_mut().ok().and_then(|source| source.candidate.as_mut()) {
+                    crate::radio_song::mark_unverified(candidate);
+                }
+                return result;
             }
             if result.is_err() && !*cancel.borrow()
                 && settings.streaming_fallback_sources.iter().any(|provider| provider == "bandcamp")
@@ -12799,6 +12810,9 @@ fn remember_verified_source(
     fingerprint: Option<&str>,
     settings: Option<&Settings>,
 ) {
+    if crate::radio_song::is_playback_lead(track) {
+        return;
+    }
     let Some(mut persisted_proof) = proof.and_then(|proof| proof.persisted(candidate, audio))
     else {
         return;

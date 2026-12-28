@@ -9680,17 +9680,13 @@ impl AcquisitionManager {
             self.inner.store.clone(),
             self.inner.connections.clone(),
         );
-        match crate::radio_song::resolve_with_discovery(
+        crate::radio_song::resolve_for_playback(
             &self.inner.store,
             &discovery,
             track,
-            Some(source_timeout),
+            source_timeout,
         )
         .await
-        {
-            crate::radio_song::Resolution::Resolved(track) => Some(*track),
-            _ => None,
-        }
     }
 
     pub fn alias_store(&self) -> Arc<Store> {
