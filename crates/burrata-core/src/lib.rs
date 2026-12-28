@@ -47,6 +47,7 @@ pub mod recording_match;
 pub mod recording_match_aliases;
 pub mod release_date;
 pub mod relocate_log;
+pub mod romanize;
 pub mod rt;
 pub mod safe_copy;
 pub mod search_plan;

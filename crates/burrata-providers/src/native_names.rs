@@ -96,7 +96,7 @@ pub(crate) fn cached(store: &Store, track: &Track) -> NativeNames {
             .flatten()
             .filter_map(Value::as_str)
             .filter(|name| has_native_script(name))
-            .take(3)
+            .take(5)
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
@@ -144,8 +144,9 @@ fn words(name: &str) -> String {
 }
 
 /// The one artist of the search result whose official Latin spelling is the requested one and
-/// whose own name is in another script.
-fn native_artist(requested: &str, search: &Value) -> Option<String> {
+/// whose own name is in another script. Their other native spellings follow: a Chinese name is
+/// written with traditional or simplified characters, depending on the country.
+fn native_artist(requested: &str, search: &Value) -> Option<Vec<String>> {
     let hits = search["artists"].as_array()?;
     if search["count"].as_u64()? > hits.len() as u64 {
         return None;
@@ -180,7 +181,24 @@ fn native_artist(requested: &str, search: &Value) -> Option<String> {
         return None;
     }
     let name = owner["name"].as_str()?.trim();
-    (latin_only(name) == Some(false)).then(|| name.to_owned())
+    if latin_only(name) != Some(false) {
+        return None;
+    }
+    let mut names = vec![name.to_owned()];
+    let aliases = owner["aliases"].as_array().into_iter().flatten();
+    for alias in aliases.filter(|alias| {
+        alias["type"].as_str() == Some("Artist name") && alias["locale"].as_str().is_some()
+    }) {
+        let alias = alias["name"].as_str().unwrap_or_default().trim();
+        if names.len() < 3
+            && latin_only(alias) == Some(false)
+            && alias.chars().count() <= 120
+            && !names.iter().any(|known| known == alias)
+        {
+            names.push(alias.to_owned());
+        }
+    }
+    Some(names)
 }
 
 /// The song's only performer as its own page writes them.
@@ -507,7 +525,7 @@ pub(crate) async fn discover(store: &Store, track: &Track) -> Result<(), String>
             }
             tries += 1;
         };
-        Ok(native_artist(name, &search).into_iter().collect::<Vec<_>>())
+        Ok(native_artist(name, &search).unwrap_or_default())
     };
     let (pages, artists) = tokio::join!(pages, async {
         tokio::time::timeout_at(until, artists)
@@ -718,6 +736,7 @@ mod tests {
             "aliases":[{"name":"Kim Changwan"}]});
         let found = |rows: Vec<Value>, count: usize| {
             native_artist("Kim Chang-Wan", &json!({"count":count,"artists":rows}))
+                .map(|names| names.join("|"))
         };
         assert_eq!(found(vec![kim.clone()], 1).as_deref(), Some("김창완"));
         // Two people romanised alike, an incomplete list, another name, or a Latin main name.
@@ -735,6 +754,20 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn an_artist_brings_the_spellings_of_other_countries() {
+        let alias = |name: &str, kind: &str, locale: Option<&str>| json!({"name":name,"type":kind,"locale":locale});
+        let jay = json!({"count":1,"artists":[{"name":"周杰倫","sort-name":"Chou, Jay","aliases":[
+            alias("Jay Chou", "Artist name", Some("en")),
+            alias("周杰伦", "Artist name", Some("zh_Hans")),
+            alias("周董", "Search hint", Some("zh")),
+            alias("周杰侖", "Legal name", Some("zh")),
+        ]}]});
+        let names = native_artist("Jay Chou", &jay).unwrap();
+        assert_eq!(names, ["周杰倫", "周杰伦"]);
+        assert_eq!(native_artist("Jay Chung", &jay), None);
     }
 
     #[tokio::test]

@@ -5719,10 +5719,16 @@ async fn resolve_inner_prepared(
         trace.fresh_exact_alias_track(track).as_ref(),
     );
     let native_names = !crate::native_names::cached(store, track).is_empty();
-    if alias_lookup.is_err() && context.tracks().is_empty() && !native_names {
+    // Another spelling is worth one more search, never an acceptance.
+    let respelled = respelled_request(track).is_some();
+    if alias_lookup.is_err() && context.tracks().is_empty() && !native_names && !respelled {
         return result;
     }
-    if !context.has_verified_credit_sets() && context.tracks().is_empty() && !native_names {
+    if !context.has_verified_credit_sets()
+        && context.tracks().is_empty()
+        && !native_names
+        && !respelled
+    {
         let identity_error = if track.duration_seconds.is_none() {
             SOURCE_MISSING_DURATION
         } else {
@@ -5760,6 +5766,36 @@ async fn resolve_inner_prepared(
             error,
         )
     })
+}
+
+/// The track as a search query in Latin letters, and a second spelling of its artist. For words of
+/// a search only: what it finds is compared with the track itself.
+fn respelled_request(track: &Track) -> Option<(Track, Vec<String>)> {
+    let manual = &track.provenance["manualFields"];
+    if manual["title"] == true || manual["artist"] == true || manual["artistCredits"] == true {
+        return None;
+    }
+    let mut artists = burrata_core::romanize::search_spellings(&track.artist);
+    let title = burrata_core::romanize::search_spellings(&track.title)
+        .into_iter()
+        .next();
+    if artists.is_empty() && title.is_none() {
+        return None;
+    }
+    let mut query = track.clone();
+    if !artists.is_empty() {
+        query.artist = artists.remove(0);
+        // The query is worded by the credits when there are any.
+        if let Some(provenance) = query.provenance.as_object_mut() {
+            for field in ["artistCredits", "catalog", "spotifyNavigationCredits"] {
+                provenance.remove(field);
+            }
+        }
+    }
+    if let Some(title) = title {
+        query.title = title;
+    }
+    Some((query, artists))
 }
 
 // An unmodified YouTube browser capture whose saved page is exactly its own
@@ -8776,9 +8812,16 @@ async fn resolve_serial(
                 .or_else(|| {
                     (!trace.verified_search_titles().is_empty()).then(|| track.artist.clone())
                 });
-            if let Some(alternate) = alternate {
-                let mut query_track = track.clone();
-                query_track.artist = alternate;
+            let retry_query = alternate
+                .map(|artist| {
+                    let artist_track = Track {
+                        artist,
+                        ..track.clone()
+                    };
+                    (artist_track, Vec::new())
+                })
+                .or_else(|| respelled_request(track));
+            if let Some((query_track, other_artists)) = retry_query {
                 trace.event(
                     "alias_search_start",
                     &provider,
@@ -8787,7 +8830,7 @@ async fn resolve_serial(
                 match acquisition
                     .prefetch_playback_candidates_cancelled_traced(
                         &query_track,
-                        &[],
+                        &other_artists,
                         std::slice::from_ref(&provider),
                         &settings,
                         cancel.clone(),
@@ -25161,6 +25204,61 @@ mod tests {
             crate::recording_match::MatchLevel::Flexible,
             strict_runtime,
         ));
+    }
+
+    #[test]
+    fn a_respelled_request_only_words_a_search() {
+        let song = |artist: &str, title: &str| Track {
+            artist: artist.into(),
+            title: title.into(),
+            ..Track::default()
+        };
+        let (query, others) = respelled_request(&song("Щурците", "Клетва")).unwrap();
+        assert_eq!(query.artist, "shchurtsite");
+        assert_eq!(query.title, "kletva");
+        assert_eq!(others, ["shturtsite"]);
+        let (query, others) = respelled_request(&song("Bill", "Αυγή")).unwrap();
+        assert_eq!(
+            (query.artist.as_str(), query.title.as_str()),
+            ("Bill", "avgi")
+        );
+        assert!(others.is_empty());
+        for (artist, title) in [
+            ("Cho Yong Pil", "Red Dragonfly"),
+            ("周杰倫", "晴天"),
+            ("조용필", "고추잠자리"),
+        ] {
+            assert!(
+                respelled_request(&song(artist, title)).is_none(),
+                "{artist}"
+            );
+        }
+        let mut edited = song("Сергей", "Клетва");
+        edited.provenance = json!({"manualFields":{"title":true}});
+        assert!(respelled_request(&edited).is_none());
+        // The names it asks for prove nothing about what comes back.
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("r.sqlite")).unwrap();
+        let mut wanted = song("Сергей", "Клетва");
+        wanted.duration_seconds = Some(200.0);
+        let row = Candidate {
+            provider: "youtube".into(),
+            id: "youtube:gGIxqajS4Zk".into(),
+            title: "Kletva".into(),
+            uploader: Some("Sergey - Topic".into()),
+            duration_seconds: Some(200.0),
+            source_metadata: Some(json!({"provider":"youtube","artist":"Sergey",
+                "artists":["Sergey"],"track":"Kletva","duration":200.0})),
+            ..Candidate::default()
+        };
+        let found = crate::recording_match_context::assess(
+            &store,
+            &wanted,
+            &row,
+            crate::recording_match::MatchLevel::Balanced,
+            crate::recording_match::MatchStage::Resolved,
+        );
+        assert_ne!(found.action, crate::recording_match::MatchAction::Accept);
     }
 
     /// Songs that play because an upload's names fit, and one that plays through a radio lead.
