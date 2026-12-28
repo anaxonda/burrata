@@ -2014,11 +2014,12 @@ async fn only_an_owners_device_has_an_artist_text_written() {
             body["structuredContent"]["result"]["text"].clone()
         }
     };
-    for cookie in [&reader, &guest] {
-        assert_eq!(read(cookie.clone()).await, Value::Null);
+    for (role, cookie) in [("reader", &reader), ("guest", &guest)] {
+        assert_eq!(read(cookie.clone()).await, Value::Null, "{role}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "{role}");
     }
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
     assert_eq!(read(owner).await, text);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
     // Once it is written, everybody may read it.
     for cookie in [&reader, &guest] {
         assert_eq!(read(cookie.clone()).await, text);

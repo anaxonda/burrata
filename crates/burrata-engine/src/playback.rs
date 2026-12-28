@@ -1009,6 +1009,23 @@ fn hydrate_view_positions(
     Ok(())
 }
 
+/// Give the current queue entry its part of a full-album video, or take it away. Seeking, the end
+/// of the song and the change to the next one then work as for a chapter.
+fn set_section(state: &mut State, section: &Option<burrata_core::models::PlaybackRange>) {
+    let index = state.index;
+    let Some(queued) = state.queue.get_mut(index) else {
+        return;
+    };
+    if queued.playback_range != *section {
+        queued.playback_range = section.clone();
+        state.queue_revision = state.queue_revision.wrapping_add(1);
+    }
+    state.duration_verified = section.is_some();
+    if let Some(range) = section {
+        state.duration = range.end_time - range.start_time;
+    }
+}
+
 fn track_can_fade(track: &Track) -> bool {
     track.provider != "radio"
         && track.provider != "chapter"
@@ -7143,6 +7160,9 @@ impl PlaybackService {
         } else {
             self.track_with_registered_chapter_asset(&track)
         };
+        // Sources are found for the song itself; the part of a video follows from the answer.
+        let mut track = track;
+        let last_section = burrata_providers::album_fallback::take_section(&mut track);
         self.publish();
         // This deadline includes reader/decoder readiness after URL resolution.
         // A successful first-audio event ends the watchdog permanently, so later
@@ -7250,11 +7270,11 @@ impl PlaybackService {
                         // One refresh has failed. Spend the final recovery
                         // extraction on another verified source, excluding the
                         // failed ID, rather than repeating that ID indefinitely.
-                        burrata_providers::playback_sources::resolve_with_trace_context_excluding_until_attempt_limit(
+                        burrata_providers::playback_purpose::Purpose::OwnerListens.scope(burrata_providers::playback_sources::resolve_with_trace_context_excluding_until_attempt_limit(
                             &service.inner.store, &service.inner.acquisition, &track, None,
                             rx.clone(), operation_id, seek_operation_id, None,
                             &failed_candidates, deadline, 1,
-                        ).await
+                        )).await
                     } else {
                         let backoff = explicit_youtube_recovery_backoff(recovery, &track);
                         if !backoff.is_zero() {
@@ -7324,6 +7344,16 @@ impl PlaybackService {
                         duration,
                         origin,
                     } = resolved;
+                    let mut track = track;
+                    let had_section = last_section.is_some();
+                    let section = burrata_providers::album_fallback::section_range(
+                        candidate.as_ref(),
+                        last_section,
+                    );
+                    let section_changes = had_section || section.is_some();
+                    if section.is_some() {
+                        track.playback_range = section;
+                    }
                     if let Some(candidate) = candidate.as_mut() {
                         attach_search_chapters(&track, candidate, duration);
                     }
@@ -7545,6 +7575,9 @@ impl PlaybackService {
                         s.steady_http_stream = steady_http_stream;
                         s.offset = offset;
                         s.end = end;
+                        if section_changes {
+                            set_section(&mut s, &track.playback_range);
+                        }
                         if s.end.is_none() {
                             if let Some(duration) = duration {
                                 s.duration = duration;
@@ -9018,7 +9051,9 @@ impl PlaybackService {
                 || (s.queue[index].clone(), None),
                 |selection| (selection.tracks[index].clone(), selection.candidate.clone()),
             );
-            if track.provider == "radio" {
+            // A part of a full-album video starts when it is its turn, not ahead of it.
+            let part = burrata_providers::album_fallback::take_section(&mut track.clone());
+            if track.provider == "radio" || part.is_some() {
                 return;
             }
             let (tx, rx) = watch::channel(false);
@@ -9335,6 +9370,12 @@ impl PlaybackService {
                         .await;
                     }
                 }
+            }
+            if resolved.as_ref().is_ok_and(|source| {
+                burrata_providers::album_fallback::section_range(source.candidate.as_ref(), None)
+                    .is_some()
+            }) {
+                resolved = Err("A part of a full-album video starts when it is its turn".into());
             }
             let resolved_ok = resolved.is_ok();
             let failure_reason = resolved.as_ref().err().map(|error| {
@@ -9824,11 +9865,17 @@ impl PlaybackService {
                 return;
             }
             s.recorded = true;
-            s.track().cloned().map(|track| {
+            s.track().cloned().map(|mut track| {
+                // The song counts as itself, whatever video it was a part of.
+                let part = burrata_providers::album_fallback::take_section(&mut track);
                 (
                     s.session.clone(),
                     track,
-                    s.chapter(),
+                    if part.is_some() {
+                        Value::Null
+                    } else {
+                        s.chapter()
+                    },
                     s.candidate.as_ref().map(|c| c.provider.clone()),
                 )
             })
@@ -12836,6 +12883,7 @@ fn source_failure_snapshot(track: &Track, reason: &str) -> Value {
         "reason": safe_failure_text(reason, 250),
         "needsYtDlpUpdate": failure_needs_ytdlp_update(reason),
         "playAnyway": burrata_providers::playback_sources::play_anyway_offer(&track.id),
+        "albumSources": burrata_providers::album_fallback::left_to_the_user(&track.id),
     })
 }
 
@@ -18117,6 +18165,29 @@ mod tests {
         assert!(state.last_skipped_track_failure.is_some());
         assert_eq!(snapshot["trackId"], "next");
         assert!(snapshot["diagnostics"]["lastSourceFailure"].is_null());
+    }
+
+    #[test]
+    fn a_part_of_an_album_video_sets_the_length_and_leaves_with_the_next_source() {
+        let mut state = State {
+            queue: vec![Track::default()],
+            ..State::default()
+        };
+        let part = burrata_core::models::PlaybackRange {
+            parent_track_id: "youtube:whole".into(),
+            chapter_id: "album-section:whole".into(),
+            source_url: "https://www.youtube.com/watch?v=whole".into(),
+            start_time: 200.0,
+            end_time: 450.0,
+            parent_title: "Whole album".into(),
+            parent_duration_seconds: None,
+        };
+        set_section(&mut state, &Some(part));
+        assert!(state.duration == 250.0 && state.duration_verified);
+        let mut queued = state.queue[0].clone();
+        assert!(burrata_providers::album_fallback::take_section(&mut queued).is_some());
+        set_section(&mut state, &None);
+        assert!(state.queue[0].playback_range.is_none() && !state.duration_verified);
     }
 
     #[test]

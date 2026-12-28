@@ -1552,6 +1552,8 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone footer.player .play-button-loading-ring { width: 36px; height: 36px; margin: -18px 0 0 -18px; }
 /* A message with buttons under its text (Undo, Add note): room above the text and below the buttons. */
 .app-shell.phone .notification-stack .banner:not(.player-error):has(> button:not(.notification-close)) { padding-block: 6px; }
+/* The first of those buttons starts where the text does. */
+.app-shell.phone .notification-stack .banner:not(.player-error) > span + button:not(.notification-close) { margin-inline-start: 0; }
 /* "From: <playlist>" under the artist and album. */
 .app-shell.phone.phone-np > footer.player .np-origin { min-width: 0; }
 .app-shell.phone.phone-np > footer.player .np-origin .playlist-origin { min-height: 32px; }

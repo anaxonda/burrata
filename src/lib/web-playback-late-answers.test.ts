@@ -542,7 +542,7 @@ describe("a song only the AI finds", () => {
       if (source[id] === "none" && !options?.preload) { asked.push(id); source[id] = "ai"; }
       const link = { url: `/s/${id}?n=${++serial}&src=${source[id]}`, downloadUrl: "/d", expiresInSeconds: 3600 };
       return source[id] === "none" ? { ...link, probeError: { status: 404 } }
-        : { ...link, info: { transcoded: false, duration: 100, mimeType: "audio/mpeg", ...(source[id] === "ai" ? { aiMatch: chosen } : {}) } };
+        : { ...link, info: { transcoded: false, duration: 100, mimeType: "audio/mpeg", ...(source[id] === "ai" ? { unverified: { ...chosen, sourceMetadata: { aiMatched: true, playbackOnly: true } } } : {}) } };
     };
     const fetch = async (url: RequestInfo | URL) => new Response(null, { status: status(String(url)) });
     return { source, asked, status, ...setup({ deps: { signStream }, fetch: fetch as typeof globalThis.fetch }) };

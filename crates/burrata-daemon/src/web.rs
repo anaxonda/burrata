@@ -2630,8 +2630,8 @@ async fn sign_stream(
                     answer["info"]["analysisSourceId"] = json!(id);
                 }
                 if owner {
-                    if let Some(chosen) = info.ai_match {
-                        answer["info"]["aiMatch"] = chosen;
+                    if let Some(upload) = info.unverified {
+                        answer["info"]["unverified"] = upload;
                     }
                     let url = answer["url"].as_str().unwrap_or_default();
                     answer["url"] = json!(format!("{url}&src={}", info.source_tag));

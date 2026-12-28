@@ -212,9 +212,7 @@ async fn only_the_owners_playback_with_the_setting_on_may_ask() {
     let track = song();
     let may = |track: &Track, settings: &Settings| {
         let (track, settings) = (track.clone(), settings.clone());
-        allowing(AiUse::Ask, async move {
-            eligible(&track, false, &[], &settings)
-        })
+        Purpose::OwnerListens.scope(async move { eligible(&track, false, &[], &settings) })
     };
     assert!(!may(&track, &settings).await);
     settings.ai_matching.enabled = true;
@@ -223,9 +221,7 @@ async fn only_the_owners_playback_with_the_setting_on_may_ask() {
     assert!(!eligible(&track, false, &[], &settings));
     let owner = |selected: bool, failed: Vec<FailedPlaybackCandidate>| {
         let (track, settings) = (track.clone(), settings.clone());
-        allowing(AiUse::Ask, async move {
-            eligible(&track, selected, &failed, &settings)
-        })
+        Purpose::OwnerListens.scope(async move { eligible(&track, selected, &failed, &settings) })
     };
     assert!(!owner(true, vec![]).await);
     let failed = FailedPlaybackCandidate {
@@ -282,6 +278,43 @@ fn playback_manager(store: &Arc<Store>, address: String) -> AcquisitionManager {
         })
         .unwrap();
     AcquisitionManager::new_for_playback_test(store.clone(), connections)
+}
+
+#[tokio::test]
+async fn album_recheck_never_spends_a_request() {
+    let (_directory, store) = store();
+    let (address, asked) = service(json!({"match":0})).await;
+    let manager = playback_manager(&store, address);
+    let mut settings = store.settings().unwrap();
+    settings.preferred_streaming_source = "youtube".into();
+    settings.streaming_fallback_enabled = false;
+    settings.yt_dlp_path = "/unused-recovery-fixture".into();
+    store.save_settings(&settings).unwrap();
+    // A due recheck outlives the listening scope (skip, stop or failed startup).
+    let album_track = crate::album_fallback::tests::song("deezer:prepared", "Low Tide", 214.);
+    crate::album_fallback::remember_for_test(&store, &album_track, "abcdefg0000");
+    crate::album_fallback::tests::note_refused(&store, &album_track, 25);
+    manager
+        .seed_empty_playback_search_for_test(&album_track, &settings)
+        .await;
+    let (done, finished) = tokio::sync::oneshot::channel();
+    tokio::time::pause();
+    Purpose::OwnerListens
+        .scope(async {
+            assert!(eligible(&album_track, false, &[], &settings));
+            let search = search_again(store.clone(), manager.clone(), album_track.clone());
+            crate::album_fallback::recheck(&store, &album_track, async move {
+                search.await;
+                done.send(()).unwrap();
+            });
+        })
+        .await;
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(21)).await;
+    tokio::time::resume();
+    finished.await.unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(store.spend_ai_request("song-matching", 1).unwrap());
 }
 
 #[tokio::test]
@@ -1150,4 +1183,9 @@ async fn a_recovered_ai_match_stays_marked() {
     let candidate = again.candidate.as_ref().unwrap();
     assert!(is_ai_match(candidate) && crate::radio_song::is_playback_only(candidate));
     assert!(!crate::verified_source::qualifies(&again));
+    reject(&store, &track.id, &candidate.id).unwrap();
+    assert_eq!(
+        store.ai_match_record(&track.id).unwrap()["rejectedByUser"],
+        json!([candidate.id])
+    );
 }

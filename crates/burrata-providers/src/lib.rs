@@ -24,6 +24,7 @@ pub mod monochrome_resolver;
 pub mod net_safety;
 pub mod playback_diagnostics;
 pub mod playback_diagnostics_context;
+pub mod playback_purpose;
 pub mod playback_util;
 pub mod preview_audio;
 pub mod provider_read_requests;
@@ -42,6 +43,7 @@ pub mod youtube_public_catalog;
 pub mod youtube_upload_date;
 pub mod youtube_web_search;
 
+pub mod album_fallback;
 pub mod artist_alias_discovery;
 pub mod artist_alias_lookup;
 pub mod artist_credit_aliases;
@@ -66,6 +68,7 @@ mod script_pair_tests;
 pub mod slskd;
 pub mod soulseek_share;
 pub mod source_fallback;
+pub mod source_inspection;
 pub mod youtube_music;
 pub mod youtube_music_album_crosswalk;
 

@@ -6,6 +6,7 @@ use burrata_core::models::Track;
 use burrata_store::storage::{CollectionEntry, Store};
 use serde_json::Value;
 
+mod album_fallback;
 mod analysis;
 mod artists;
 mod backups;
@@ -337,6 +338,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (library::NAMES, library::call),
     (history::NAMES, history::call),
     (artists::NAMES, artists::call),
+    (album_fallback::NAMES, album_fallback::call),
     (downloads::NAMES, downloads::call),
     (discovery::NAMES, discovery::call),
     (playlists::NAMES, playlists::call),

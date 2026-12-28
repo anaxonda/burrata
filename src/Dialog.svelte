@@ -37,7 +37,7 @@
   .app-dialog header { display: flex; justify-content: space-between; }
   .app-dialog-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
   .app-dialog.phone-dialog { width: auto; }
-  /* A question is as high as its text; the full-screen height belongs to the download windows. */
-  .app-dialog.phone-dialog.confirm-dialog { height: fit-content; }
+  /* A question or a short list is as high as its content; the full-screen height belongs to the download windows. */
+  .app-dialog.phone-dialog:is(.confirm-dialog, .album-source-dialog) { height: fit-content; }
   .app-dialog.phone-dialog .app-dialog-footer { display: grid; grid-auto-flow: row; }
 </style>

@@ -595,6 +595,7 @@ const PREFERENCE_KEYS: &[&str] = &[
     "playingTrackDetectionPolicy.v1",
     "playlistHistoryMirror.v1",
     "backupSchedule.v1",
+    "albumSourceDecisions.v1",
 ];
 
 const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
@@ -5231,6 +5232,7 @@ fn sanitize_preference(key: &str, value: Value) -> Option<Value> {
     "playingTrackDetectionPolicy.v1"=>crate::playing_track_detections::sanitize_policy_backup_value(value),
     "playlistHistoryMirror.v1"=>sanitize_history_mirror_options(value),
     "backupSchedule.v1"=>sanitize_backup_schedule(value),
+    "albumSourceDecisions.v1"=>burrata_providers::album_fallback::clean_decisions(value),
     "autotag.settings"=>value.as_object().map(|m|{let allowed=["enabled","embedArtwork","embedLyrics","embedReplayGain","overwriteExisting"];Value::Object(m.iter().filter(|(k,v)|allowed.contains(&k.as_str())&&v.is_boolean()).map(|(k,v)|(k.clone(),v.clone())).collect())}),
     key if key.starts_with("radioPlaylistCapture.v1:")=>value.as_object().map(|m|serde_json::json!({"enabled":m.get("enabled").and_then(Value::as_bool).unwrap_or(false),"collectionId":m.get("collectionId").and_then(Value::as_str).filter(|s|valid_id(s)).map(str::to_owned)})),
     key if lyrics_choice_scope_from_key(key).is_some()=>sanitize_lyrics_choice(value),
@@ -10300,6 +10302,30 @@ mod tests {
         let merged: Value = serde_json::from_str(&merged_json).unwrap();
         assert_eq!(merged["playlistMirroringEnabled"], false);
         assert_eq!(merged["compactPlaybackBar"], true);
+    }
+
+    #[test]
+    fn decisions_about_album_sources_are_part_of_a_backup() {
+        let source = tempfile::tempdir().unwrap();
+        insert_fixture(source.path());
+        let library = source.path().join("burrata.sqlite");
+        let decisions = serde_json::json!({
+            "album:umbrella weather|the fixtures": {"chosen": null, "refused": ["PLabcdefghijkl"]}
+        });
+        Connection::open(&library)
+            .unwrap()
+            .execute(
+                "INSERT INTO settings(key,value) VALUES('albumSourceDecisions.v1',?1)",
+                [decisions.to_string()],
+            )
+            .unwrap();
+        let prepared =
+            prepare_backup(source.path(), Uuid::new_v4(), BackupStateOptions::default()).unwrap();
+        let archive: SettingsArchive = read_json(&prepared.settings_json).unwrap();
+        assert_eq!(
+            archive.preferences.get("albumSourceDecisions.v1"),
+            Some(&decisions)
+        );
     }
 
     #[test]

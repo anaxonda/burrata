@@ -10,12 +10,14 @@ import { randomUuid } from "./uuid";
 import { sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
 
 /** A signed, short-lived pair of URLs for one track (see `POST /v1/stream/sign`). */
+/** What plays without being verified as the song; `sourceMetadata` says who found it: the AI (`aiMatched`) or its album (`albumSongSource`). */
+export interface UnverifiedUpload { id: string; provider: string; title: string; uploader?: string | null; url: string; sourceMetadata: Record<string, unknown> }
 export interface SignedStream {
   url: string;
   downloadUrl: string;
   expiresInSeconds: number;
   /** What a HEAD would report, answered with the signature (saves a round trip). */
-  info?: { beatKey?: string; analysisSourceId?: string; aiMatch?: { id: string; provider: string; title: string; uploader?: string | null; url: string }; transcoded: boolean; duration: number | null; mimeType: string | null };
+  info?: { beatKey?: string; analysisSourceId?: string; unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null };
   /** The server's probe was refused: report it instead of resolving again with a HEAD. */
   probeError?: { status: number; code?: string };
 }
@@ -59,8 +61,7 @@ export function servedCodec(mimeType: string | null | undefined): string | undef
 interface StreamInfo {
   beatKey?: string;
   analysisSourceId?: string;
-  /** The upload the AI chose for this song; nobody verified it. */
-  aiMatch?: { id: string; provider: string; title: string; uploader?: string | null; url: string };
+  unverified?: UnverifiedUpload;
   /** The daemon cannot serve byte ranges: seek by restarting with `?start=`. */
   transcoded: boolean;
   duration: number | null;
@@ -367,11 +368,11 @@ export class WebPlaybackBackend implements PlaybackBackend {
     return () => set!.delete(handler);
   }
 
-  /** Only what the AI chose has a candidate here, so that it is marked and can be refused. */
-  private aiCandidate(entryId: string | null): Candidate | null {
-    const chosen = this.current.entryId === entryId ? this.current.info?.aiMatch : undefined;
+  /** Only an unverified upload has a candidate here, so that it is marked and can be refused. */
+  private unverifiedCandidate(entryId: string | null): Candidate | null {
+    const chosen = this.current.entryId === entryId ? this.current.info?.unverified : undefined;
     return chosen ? { id: chosen.id, provider: chosen.provider, title: chosen.title, uploader: chosen.uploader ?? undefined, url: chosen.url, formats: [],
-      permission: "unknown", confidence: "review", score: 0, reasons: [], official: false, sourceMetadata: { aiMatched: true, playbackOnly: true } } : null;
+      permission: "unknown", confidence: "review", score: 0, reasons: [], official: false, sourceMetadata: chosen.sourceMetadata } : null;
   }
 
   /** The source of this song changed: its saved link describes the old one. */
@@ -397,7 +398,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       transition: null,
       track,
       radioNowPlaying: this.radioNowPlaying,
-      candidate: this.aiCandidate(entryId),
+      candidate: this.unverifiedCandidate(entryId),
       queue: [...this.queue],
       queueRevision: this.queueRevision,
       queueEntryIds: [...this.entryIds],
@@ -1041,7 +1042,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (!this.owns(claim)) return false;
     if (urls.probeError) throw new StreamRefusal(urls.probeError.status, urls.probeError.code);
     const info = urls.info
-      ? { beatKey: urls.info.beatKey, analysisSourceId: urls.info.analysisSourceId, aiMatch: urls.info.aiMatch, transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
+      ? { beatKey: urls.info.beatKey, analysisSourceId: urls.info.analysisSourceId, unverified: urls.info.unverified, transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
       : await this.probe(urls.url, slot.format, claim.abort.signal);
     if (!this.owns(claim)) return false;
     slot.baseUrl = urls.url;

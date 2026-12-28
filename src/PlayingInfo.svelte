@@ -30,6 +30,7 @@
 import { trackSource } from "./lib/source-link";
 import { playingSourceNote } from "./lib/playing-source";
   import MenuIcon from "./MenuIcon.svelte";
+  import { albumSource as albumSourceOf, albumSourceOrigin, albumSourceText } from "./lib/album-source";
   import PlaylistOriginLine from "./PlaylistOriginLine.svelte";
   import type { PlaylistOrigin, PlaylistOriginTarget } from "./lib/playlist-origin";
   import type { Track, Candidate, LocalAsset, LiveBpmEstimate, LiveKeyEstimate, LibraryCopyInfo } from "./lib/types";
@@ -66,7 +67,7 @@ import { playingSourceNote } from "./lib/playing-source";
     loadArtist,
     loadRecording,
     onChooseSource,
-    onRejectAiMatch,
+    onRejectMatch,
     contextLookupConfigured = false,
     contextLookupRevision = 0,
     contextTargets = undefined,
@@ -136,8 +137,8 @@ import { playingSourceNote } from "./lib/playing-source";
     loadArtist?: (track: Track) => Promise<ArtistProfile | null>;
     loadRecording?: (track: Track) => Promise<RecordingInformationResult>;
     onChooseSource?: (track: Track) => void;
-    /** "Not the right song" for a source the AI chose; absent when it cannot be changed here. */
-    onRejectAiMatch?: () => void;
+    /** "Not the right song" for what the AI or the album found; absent when it cannot be changed here. */
+    onRejectMatch?: () => Promise<void> | void;
     contextLookupConfigured?: boolean;
     contextLookupRevision?: number;
     contextTargets?: { track: Track; label: string; targetKind: "song" | "concert" | "set" }[];
@@ -250,6 +251,19 @@ import { playingSourceNote } from "./lib/playing-source";
 
   const sourceOpener = getContext<SourceOpener | undefined>(SOURCE_OPENER);
   let sourceOpenError = $state("");
+  // A song that plays from its album's YouTube playlist or full-album video.
+  const albumSource = $derived(albumSourceOf(candidate));
+  const albumSourceTarget = $derived(albumSourceOrigin(albumSource)?.target);
+  // Who found an upload that nobody verified; both have one row and one way to refuse it.
+  const unverifiedBy = $derived(albumSource ? "album" : matchedByAi(candidate) ? "AI" : null);
+  let refusingSource = $state(false);
+  async function refuseSource() {
+    if (!onRejectMatch || refusingSource) return;
+    refusingSource = true; sourceOpenError = "";
+    try { await onRejectMatch(); }
+    catch (error) { sourceOpenError = cleanErrorText(error instanceof Error ? error.message : String(error)); }
+    finally { refusingSource = false; }
+  }
   let sourceCopyStatus = $state("");
   let sourceCopyGeneration = 0;
   function copyableSourceUrl(value: unknown): string {
@@ -475,7 +489,7 @@ import { playingSourceNote } from "./lib/playing-source";
         {#if musicVideoVersion}<p class="track-version">{musicVideoVersion}</p>{/if}
       {#if track.artist}<button class="artist-link entity-link" onclick={onArtist}>{track.artist}</button>{:else}<p class="unknown-artist">Artist unknown</p>{/if}
         {#if displayAlbum(track.album)}{#if onAlbum}<button class="album album-link entity-link" onclick={onAlbum}>{displayAlbum(track.album)}</button>{:else}<p class="album">{displayAlbum(track.album)}</p>{/if}{/if}
-      {#if activeChapter}<p class="chapter"><span>From</span><strong>{track.playbackRange?.parentTitle || track.title}</strong></p>{/if}
+      {#if activeChapter && !albumSource}<p class="chapter"><span>From</span><strong>{track.playbackRange?.parentTitle || track.title}</strong></p>{/if}
       </div>
     </div>
     {#if playlistOrigin}<div class="info-origin"><PlaylistOriginLine origin={playlistOrigin} onOpen={onOpenPlaylistOrigin ? () => onOpenPlaylistOrigin(playlistOrigin.target) : undefined} /></div>{/if}
@@ -604,8 +618,9 @@ import { playingSourceNote } from "./lib/playing-source";
       {/if}
       {#if sourcePage}<div class:radio-source={radioLinks.isRadio}><dt>Source</dt><dd><a href={sourcePage.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, sourcePage!.url)}>{radioLinks.isRadio ? `${displayedStationName} ↗︎` : `Open ${sourcePage.label} ↗︎`}</a>{#if (radioLinks.isRadio || !candidate?.url && ["youtube","soundcloud","bandcamp"].includes(track.provider)) && copyableSourceUrl(sourcePage.url)}<button type="button" class="copy-source icon-button" aria-label={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} title={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} onclick={() => void copyAudioSource(copyableSourceUrl(sourcePage!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
       {#if candidate?.provider}<div><dt>Audio provider</dt><dd>{providerLabel(candidate.provider)}</dd></div>{/if}
-      {#if candidate?.title}<div><dt>Audio source</dt><dd title={candidate.title}>{#if candidate.url && /^https:\/\//i.test(candidate.url)}<a href={candidate.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, candidate!.url!)}>{candidate.title} ↗︎</a>{:else}{candidate.title}{/if}{#if copyableSourceUrl(candidate.url)}<button type="button" class="copy-source icon-button" aria-label="Copy audio source link" title="Copy audio source link" onclick={() => void copyAudioSource(copyableSourceUrl(candidate!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
-      {#if matchedByAi(candidate)}<div><dt>Match</dt><dd data-testid="ai-match-note">Matched by AI, not verified{#if onRejectAiMatch} <button type="button" class="playlist-membership-link" data-testid="reject-ai-match" title="Look for another source and never use this upload for this song again" onclick={onRejectAiMatch}>Not the right song</button>{/if}</dd></div>{/if}
+      {#if albumSource}<div class="album-match"><dt>Audio source</dt><dd title={albumSourceText(albumSource)}>{#if albumSource.kind === "playlist" && onOpenPlaylistOrigin && albumSourceTarget}<button type="button" class="playlist-membership-link" onclick={() => onOpenPlaylistOrigin(albumSourceTarget)}>{albumSourceText(albumSource)}</button>{:else if candidate?.url}<a class="playlist-membership-link" href={candidate.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, candidate!.url!)}>{albumSourceText(albumSource)} ↗︎</a>{:else}{albumSourceText(albumSource)}{/if}</dd></div>
+      {:else if candidate?.title}<div><dt>Audio source</dt><dd title={candidate.title}>{#if candidate.url && /^https:\/\//i.test(candidate.url)}<a class="playlist-membership-link" href={candidate.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, candidate!.url!)}>{candidate.title} ↗︎</a>{:else}{candidate.title}{/if}{#if copyableSourceUrl(candidate.url)}<button type="button" class="copy-source icon-button" aria-label="Copy audio source link" title="Copy audio source link" onclick={() => void copyAudioSource(copyableSourceUrl(candidate!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
+      {#if unverifiedBy}<div class="album-match"><dt>Match</dt><dd data-testid="match-note">Matched by {unverifiedBy}, not verified{#if onRejectMatch} <button type="button" class="playlist-membership-link" data-testid="reject-match" disabled={refusingSource} title={albumSource ? "Look for another source and never use this one for this album again" : "Look for another source and never use this upload for this song again"} onclick={() => void refuseSource()}>Not the right song</button>{/if}</dd></div>{/if}
       {#if candidate?.uploader}<div><dt>Uploader</dt><dd title={candidate.uploader}>{candidate.uploader}</dd></div>{/if}
       {#if track.bpm}<div><dt>Tempo</dt><dd>{bpmNumber(retimedBpm(track.bpm, correctedBpm), true)} BPM{estimateNote(track, "bpm")}</dd></div>{:else if analysisEstimate?.bpm && Number.isFinite(analysisEstimate.bpm.bpm) && analysisEstimate.bpm.bpm > 0}<div><dt>Tempo</dt><dd>{bpmNumber(retimedBpm(analysisEstimate.bpm.bpm, correctedBpm), true)} BPM · estimated from audio</dd></div>{:else if analysisStatus}<div><dt>Tempo</dt><dd>{analysisStatusText()}</dd></div>{/if}
       {#if currentLiveBpm || acceptedLastLiveBpm}<div class="live-bpm" title={currentLiveBpm ? `Approximate tempo estimated from ${currentLiveBpm.windowSeconds.toFixed(1)} seconds of current playback${bpmAlternativeHint(currentLiveBpm) ? `. ${bpmAlternativeHint(currentLiveBpm)}` : ""}` : undefined}><dt>{currentLiveBpm ? "Live BPM" : "Last BPM"}</dt><dd>{currentLiveBpm ? liveBpmLabel({ ...currentLiveBpm, bpm: retimedBpm(currentLiveBpm.bpm, correctedBpm) }) : `${bpmNumber(acceptedLastLiveBpm!.value, true)} BPM`}{#if acceptedLastLiveBpm}<small class="last-measurement">{lastMeasurementText(acceptedLastLiveBpm.measuredAt, acceptedLastLiveBpm.positionSeconds)}</small>{/if}</dd></div>{:else if currentLiveStatus && (playbackSettings || currentLiveStatus !== "disabled")}<div class="live-bpm" title={liveBpmStatusReason ?? undefined}><dt>Live BPM</dt><dd>{liveBpmStatusReason ? liveBpmStatusReason.slice(0, 160) : {disabled:"Disabled · enable in Settings → Playback",unsupported:"This source has no supported Web Audio PCM route",paused:"Paused",warming:"Listening for audio…",estimating:"Estimating BPM…",insufficient:"No live BPM reading yet",waiting:"Waiting for the current playback buffer…",unavailable:"Estimate temporarily unavailable"}[currentLiveStatus]}</dd></div>{/if}
@@ -706,6 +721,7 @@ import { playingSourceNote } from "./lib/playing-source";
   dd { min-width: 0; margin: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
   dd:has(.copy-source){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px;overflow:hidden}
   dd:has(.copy-source)>a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .album-match dd,.album-match button { white-space: normal; overflow-wrap: anywhere; text-align: right; }
   .radio-source dd,.radio-source dd a { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
   .copy-source{display:inline-grid;place-items:center;color:var(--muted);vertical-align:middle;cursor:pointer}.copy-source:hover{color:var(--accent);border-color:var(--accent)}.copy-source :global(svg){width:15px;height:15px}.source-copy-status{display:block;margin-top:3px;color:var(--muted);font-size:10px}
   .last-measurement { display:block; color:var(--muted); font-size:9px; font-weight:400; white-space:normal; }

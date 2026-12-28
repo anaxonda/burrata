@@ -130,7 +130,7 @@ it("never lets through a tool the server keeps private from guests", () => {
 });
 
 it("refuses by default: what the page used to send on every load stays here", () => {
-  for (const tool of ["get_notes", "count_assets", "get_playlist_hierarchy", "enrich_search_result", "match_artist_playback_sources", "a_tool_added_tomorrow"]) {
+  for (const tool of ["get_notes", "count_assets", "get_playlist_hierarchy", "enrich_search_result", "match_artist_playback_sources", "find_album_sources", "set_album_source", "reject_ai_match", "a_tool_added_tomorrow"]) {
     expect(refusedLocally(tool, {}, jellyfinOnly), tool).toBe(true);
   }
   expect(refusedLocally("resolve_track_album", {}, jellyfinOnly)).toBe(true);

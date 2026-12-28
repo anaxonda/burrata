@@ -3810,6 +3810,93 @@ async fn a_lookup_nobody_wants_any_more_stops() {
     guest.daemon.shutdown().await;
 }
 
+/// A song found through its album only is there to listen to. A download asks again, by the
+/// ordinary rules, and does not get the plan playback left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_never_uses_the_album_match_playback_kept() {
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let mut album = online("https://media.example/album", Container::WebmOpus);
+    let marked = serde_json::json!({"albumSongSource": {"kind": "playlist", "id": "list"}, "playbackOnly": true});
+    album.candidate = Some(Arc::new(burrata_core::models::Candidate {
+        source_metadata: Some(marked),
+        ..Default::default()
+    }));
+    let track = &guest.track;
+    let plan = |purpose: Purpose| async move {
+        let track = Some(track.clone());
+        let planned = plan_for(
+            service, SONG, false, track, true, true, "me", false, purpose,
+        );
+        let (_, plan) = planned.await.ok().unwrap();
+        plan.address().unwrap().to_owned()
+    };
+    guest.knows(&album);
+    guest.finds(&online("https://media.example/own", Container::WebmOpus));
+    assert_eq!(
+        plan(Purpose::OwnerListens).await,
+        "https://media.example/album"
+    );
+    assert_eq!(plan(Purpose::Download).await, "https://media.example/own");
+    // What the download found is good for playback too.
+    assert_eq!(
+        plan(Purpose::OwnerListens).await,
+        "https://media.example/own"
+    );
+}
+
+/// "Not the right song" counts for a plan playback kept, and a better source found during a play
+/// waits for the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_album_match_ends_with_a_refusal_and_changes_only_between_plays() {
+    use burrata_providers::{album_fallback, verified_source};
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let store = &service.ctx.store;
+    let mut track = store.get_track(SONG).unwrap().unwrap();
+    track.artist = "The Fixtures".into();
+    track.album = Some("Umbrella Weather".into());
+    store.save_track(&track).unwrap();
+    let track = store.get_track(SONG).unwrap().unwrap();
+    let video = album_fallback::remember_for_test(store, &track, "abcdefg0000");
+    let mut album = online("https://media.example/album", Container::WebmOpus);
+    album.candidate = Some(Arc::new(video));
+    let key = format!("false:{SONG}");
+    let keep = || async {
+        let stamp = source_stamp(service, SONG, false).await;
+        assert!(stamp.is_some());
+        service.stream.remember_plan(&key, &track, &album, stamp);
+    };
+    let kept = || async { kept_plan(service, &key, SONG, None, false).await.is_some() };
+
+    keep().await;
+    assert!(kept().await);
+    let better = burrata_core::models::Candidate {
+        id: "youtube:hijklmn0000".into(),
+        provider: "youtube".into(),
+        url: "https://www.youtube.com/watch?v=hijklmn0000".into(),
+        ..Default::default()
+    };
+    verified_source::save(store, &track, &better, false);
+    assert!(kept().await, "the play that is running keeps its source");
+    forget_outdated(service, &key, SONG, false).await;
+    assert!(!kept().await, "the next one gets the better source");
+
+    service.stream.remember_plan(&key, &track, &album, None);
+    assert!(kept().await);
+    forget_outdated(service, &key, SONG, false).await;
+    assert!(
+        !kept().await,
+        "an unstamped plan must be checked on a new play"
+    );
+
+    // Refusal also stops an unstamped plan during playback.
+    service.stream.remember_plan(&key, &track, &album, None);
+    assert!(kept().await);
+    album_fallback::decide(store, &track, "test-list", "refuse").unwrap();
+    assert!(!kept().await);
+    guest.daemon.shutdown().await;
+}
 /// What the AI chose may be heard, but never becomes a file named and tagged as the song: not
 /// from the plan its playback left behind, and not from a new lookup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3994,14 +4081,14 @@ async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() 
 
     found(&chosen);
     let by_ai = sign(false).await;
-    assert_eq!(by_ai["info"]["aiMatch"]["id"], "youtube:bbbbbbbbbbb");
+    assert_eq!(by_ai["info"]["unverified"]["id"], "youtube:bbbbbbbbbbb");
     assert_eq!(get(link(&by_ai)).await.status(), StatusCode::OK);
     // A verified source took its place, and then the other way round.
     found(&verified);
     let replaced = get(link(&by_ai)).await;
     assert_eq!(replaced.status(), StatusCode::CONFLICT);
     let by_rules = sign(false).await;
-    assert!(by_rules["info"].get("aiMatch").is_none(), "{by_rules}");
+    assert!(by_rules["info"].get("unverified").is_none(), "{by_rules}");
     assert_eq!(get(link(&by_rules)).await.status(), StatusCode::OK);
     found(&chosen);
     let replaced = get(link(&by_rules)).await;
@@ -4010,7 +4097,7 @@ async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() 
 }
 
 #[test]
-fn a_page_learns_which_upload_the_ai_chose() {
+fn a_page_learns_which_upload_is_not_verified_and_who_found_it() {
     use burrata_core::models::Candidate;
     let mut candidate = Candidate {
         id: "youtube:bbbbbbbbbbb".into(),
@@ -4018,9 +4105,74 @@ fn a_page_learns_which_upload_the_ai_chose() {
         title: "x".repeat(1000),
         ..Candidate::default()
     };
-    assert_eq!(ai_match_facts(&candidate), None);
+    assert_eq!(unverified_facts(&candidate), None);
     candidate.source_metadata = Some(serde_json::json!({"aiMatched":true}));
-    let facts = ai_match_facts(&candidate).unwrap();
+    let facts = unverified_facts(&candidate).unwrap();
     assert_eq!(facts["id"], "youtube:bbbbbbbbbbb");
     assert_eq!(facts["title"].as_str().unwrap().len(), 300);
+    let marks = &facts["sourceMetadata"];
+    assert_eq!(
+        marks,
+        &serde_json::json!({"aiMatched":true,"playbackOnly":true})
+    );
+    let source = serde_json::json!({"kind":"playlist","id":"PLabcdefghijkl","title":"Whole album"});
+    candidate.source_metadata =
+        Some(serde_json::json!({"albumSongSource":source,"playbackOnly":true,"channel":"x"}));
+    let marks = unverified_facts(&candidate).unwrap()["sourceMetadata"].clone();
+    assert_eq!(
+        marks,
+        serde_json::json!({"albumSongSource":source,"playbackOnly":true})
+    );
+}
+
+#[tokio::test]
+async fn equal_sections_of_different_album_uploads_do_not_share_converted_audio() {
+    let job = |id: &str| {
+        let mut plan = online(&format!("https://media.example/{id}"), Container::WebmOpus);
+        plan.range = Some((10., 130.));
+        plan.candidate = Some(Arc::new(burrata_core::models::Candidate {
+            id: format!("youtube:{id}"),
+            source_metadata: Some(
+                serde_json::json!({"albumSongSource":{"kind":"video","id":id},"playbackOnly":true}),
+            ),
+            ..Default::default()
+        }));
+        converted::Job {
+            plan,
+            start: 0.,
+            save: None,
+        }
+    };
+    assert_ne!(
+        converted::key(SONG, false, &job("aaaaaaaaaaa")).await,
+        converted::key(SONG, false, &job("bbbbbbbbbbb")).await
+    );
+}
+
+/// A link names the album's playlist or video and the part of it, so that neither another source
+/// nor another part plays under its name.
+#[test]
+fn a_link_names_the_part_of_the_album_it_was_made_for() {
+    let by = |source: serde_json::Value, range: Option<(f64, f64)>| {
+        let mut plan = online("https://media.example/a", Container::WebmOpus);
+        plan.range = range;
+        plan.candidate = Some(Arc::new(burrata_core::models::Candidate {
+            id: "youtube:bbbbbbbbbbb".into(),
+            source_metadata: Some(source),
+            ..Default::default()
+        }));
+        plan.source_tag()
+    };
+    let album = |id: &str| serde_json::json!({"albumSongSource":{"kind":"video","id":id},"playbackOnly":true});
+    let first = by(album("a"), Some((0., 200.)));
+    assert!(first.starts_with("album-"));
+    assert_eq!(first, by(album("a"), Some((0., 200.))));
+    assert_ne!(first, by(album("a"), Some((200., 400.))));
+    assert_ne!(first, by(album("b"), Some((0., 200.))));
+    let ai = by(
+        serde_json::json!({"aiMatched":true,"playbackOnly":true}),
+        None,
+    );
+    assert!(ai != "rules" && !ai.starts_with("album-"));
+    assert_eq!(by(serde_json::json!({}), None), "rules");
 }

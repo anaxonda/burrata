@@ -1,0 +1,59 @@
+// A song without a source of its own, played from a source of its whole album: a video of a
+// YouTube playlist, or its part of a full-album video. Never verified.
+import type { PlaylistOrigin } from "./playlist-origin";
+import type { Candidate, NativePlaybackFailure, Track } from "./types";
+
+type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
+
+/** One entry of `find_album_sources`. */
+export interface AlbumSourceRow {
+  kind: "playlist" | "video"; id: string; title: string; owner?: string | null;
+  /** False: only the user can tell. */ sure: boolean;
+  /** Songs of the album it has. */ matched: number;
+  /** The title of the video for the song that was asked for. */ songVideo?: string | null;
+}
+export interface AlbumSources { title: string; artist: string; songs: number; sources: AlbumSourceRow[]; used?: string | null; /** The user's own choice. */ chosen?: string | null }
+
+/** Any song of the album; `failed` when it just could not be played. */
+export interface AlbumSourceRequest { trackId: string; failed?: boolean }
+export const findAlbumSources = (call: Call, trackId: string) => call<AlbumSources>("find_album_sources", { trackId });
+export const setAlbumSource = (call: Call, trackId: string, id: string, decision: "choose" | "refuse" | "clear") =>
+  call("set_album_source", { trackId, id, decision });
+
+/** What the playing candidate says about the playlist or video it came from. */
+export interface PlayingAlbumSource { kind: "playlist" | "video"; id: string; title: string; owner?: string | null; section?: [number, number] | null }
+
+export function albumSource(candidate: Pick<Candidate, "sourceMetadata"> | null | undefined): PlayingAlbumSource | null {
+  const source = candidate?.sourceMetadata?.albumSongSource as PlayingAlbumSource | undefined;
+  return source && typeof source.id === "string" && typeof source.title === "string" && (source.kind === "playlist" || source.kind === "video") ? source : null;
+}
+
+function clock(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds)), pad = (value: number) => String(value).padStart(2, "0");
+  const hours = Math.floor(whole / 3600), minutes = Math.floor(whole / 60) % 60;
+  return hours ? `${hours}:${pad(minutes)}:${pad(whole % 60)}` : `${minutes}:${pad(whole % 60)}`;
+}
+
+/** The text of the "Audio source" row. */
+export function albumSourceText(source: PlayingAlbumSource): string {
+  if (source.kind === "playlist") return `YouTube playlist: ${source.title}`;
+  return `Full album video: ${source.title}${source.section ? `, from ${clock(source.section[0])}` : ""}`;
+}
+
+/** The "From:" line of a song that plays from its album's playlist or video. */
+export function albumSourceOrigin(source: PlayingAlbumSource | null): PlaylistOrigin | null {
+  if (!source) return null;
+  if (source.kind === "playlist") return { name: source.title, service: "YouTube", target: { kind: "remote", provider: "youtube", url: `https://www.youtube.com/playlist?list=${source.id}` } };
+  const track = {
+    id: `youtube:${source.id}`, provider: "youtube", providerId: source.id, title: source.title, artist: source.owner ?? "",
+    sourceUrl: `https://www.youtube.com/watch?v=${source.id}`, favorite: false, provenance: {},
+  } as unknown as Track;
+  return { name: source.section ? `${source.title}, ${clock(source.section[0])}` : source.title, service: "YouTube", target: { kind: "video", track } };
+}
+
+/** Whether to ask for a source after this failure: once per album, and only when there is something to choose. */
+export function asksForSource(failure: NativePlaybackFailure, album: string, asked: Set<string>): boolean {
+  if (!failure.albumSources || asked.has(album)) return false;
+  asked.add(album);
+  return true;
+}

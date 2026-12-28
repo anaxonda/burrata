@@ -84,7 +84,8 @@ pub(super) fn is_remembered(store: &Store, track: &Track, candidate: &Candidate)
             .is_ok_and(|record| record["match"]["id"] == candidate.id)
 }
 
-/// The user says the AI's choice is not this song.
+/// The user says the unverified upload that plays is not this song. The AI never chooses it for the
+/// song again; a playlist or video of the album is not used for the album again.
 pub fn reject(store: &Store, track_id: &str, candidate_id: &str) -> Result<(), String> {
     let known = candidate_id
         .split_once(':')
@@ -92,29 +93,42 @@ pub fn reject(store: &Store, track_id: &str, candidate_id: &str) -> Result<(), S
     if !known {
         return Err("This source was not matched by AI".into());
     }
+    if store.ai_match_record(track_id)?["match"]["id"] != candidate_id {
+        use crate::album_fallback::{decide, source_of};
+        if let Some(track) = store.get_track(track_id)? {
+            if let Some(source) = source_of(store, &track, candidate_id) {
+                return decide(store, &track, &source, "refuse");
+            }
+        }
+    }
     store.reject_ai_match(track_id, candidate_id, true)
 }
 
-/// `failed` and the uploads the listener called "not the right song" for this song: neither the
-/// normal rules nor the AI take those again.
-fn without_rejected(
+/// `failed` and the uploads the listener called "not the right song" for this song, whoever found
+/// them: neither the normal rules nor the AI nor the album take those again.
+pub(super) fn without_rejected(
     store: &Store,
     track: &Track,
     failed: &[FailedPlaybackCandidate],
 ) -> Vec<FailedPlaybackCandidate> {
-    let record =
-        run_store_on_blocking_worker(|| store.ai_match_record(&track.id)).unwrap_or_default();
+    let (record, of_album) = run_store_on_blocking_worker(|| {
+        (
+            store.ai_match_record(&track.id).unwrap_or_default(),
+            crate::album_fallback::refused_videos(store, track),
+        )
+    });
     let mut left_out = failed.to_vec();
     left_out.extend(
         record["rejectedByUser"]
             .as_array()
             .into_iter()
             .flatten()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .chain(of_album)
             .filter_map(|id| {
-                let id = id.as_str()?;
                 Some(FailedPlaybackCandidate {
                     provider: id.split_once(':')?.0.to_owned(),
-                    id: id.to_owned(),
+                    id,
                 })
             }),
     );
@@ -1388,6 +1402,9 @@ async fn ask_for_playback(
             .into_iter()
             .flatten()
             .filter_map(|id| id.as_str().map(str::to_owned))
+            .chain(run_store_on_blocking_worker(|| {
+                crate::album_fallback::refused_videos(store, track)
+            }))
             .collect(),
         matching_level: settings.matching_level,
     };

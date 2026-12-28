@@ -7,7 +7,8 @@ import type { Track } from "./types";
 
 export type PlaylistOriginTarget =
   | { kind: "library"; id: string }
-  | { kind: "remote"; provider: "spotify" | "youtube"; url: string };
+  | { kind: "remote"; provider: "spotify" | "youtube"; url: string }
+  | { kind: "video"; track: Track };
 export interface PlaylistOrigin { name: string; service: string | null; target: PlaylistOriginTarget }
 export interface RemoteOrigin { provider: "spotify" | "youtube"; url: string; name: string }
 export type RemoteOrigins = ReadonlyMap<string, RemoteOrigin>;

@@ -871,6 +871,14 @@ struct Plan {
 }
 
 impl Plan {
+    /// Found through the song's album only.
+    fn from_album(&self) -> bool {
+        use burrata_providers::{album_fallback, playback_sources::ai_match};
+        self.candidate.as_deref().is_some_and(|candidate| {
+            album_fallback::is_album_match(candidate) && !ai_match::is_ai_match(candidate)
+        })
+    }
+
     /// The plan for the source's AAC version, where it has one and the song is whole.
     fn as_aac(mut self) -> Self {
         let playable = direct_for_format(self.direct, Format::Safari).is_some();
@@ -898,16 +906,27 @@ impl Plan {
         }
     }
 
-    /// Fit to be heard, but nobody proved it to be the song: the AI's choice, for example.
-    /// What a page is told about the source: the upload the AI chose, or that it is no such one.
+    /// What a page is told about the source: the unverified upload, for a match by album with the
+    /// playlist or video and the part of it, or that it is no such one.
     fn source_tag(&self) -> String {
-        use burrata_providers::playback_sources::ai_match::is_ai_match;
-        match self.candidate.as_deref().filter(|c| is_ai_match(c)) {
-            Some(chosen) => format!("{:x}", Sha256::digest(chosen.id.as_bytes()))[..16].to_owned(),
-            None => "rules".into(),
+        use burrata_providers::album_fallback;
+        let Some(chosen) = self.candidate.as_deref() else {
+            return "rules".into();
+        };
+        if unverified_facts(chosen).is_none() {
+            return "rules".into();
+        }
+        let hash = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()))[..16].to_owned();
+        match album_fallback::album_source(chosen).filter(|_| self.from_album()) {
+            Some(source) => {
+                let part = serde_json::json!([chosen.id, source["id"], self.range]);
+                format!("album-{}", hash(&part.to_string()))
+            }
+            None => hash(&chosen.id),
         }
     }
 
+    /// Fit to be heard, but nobody proved it to be the song: the AI's choice, for example.
     fn playback_only(&self) -> bool {
         self.candidate
             .as_deref()
@@ -934,29 +953,7 @@ impl Plan {
     }
 }
 
-/// What a song is looked up for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Purpose {
-    /// The owner listens: only then may the AI be asked when nothing is found.
-    OwnerListens,
-    /// The owner's player makes its next song ready, which may never play, or follows a signed
-    /// link: what the AI chose earlier plays, but it is asked nothing.
-    OwnerWithoutAsking,
-    /// A guest listens, or something works in the background.
-    Other,
-    /// A file to keep. It is only made from a source known to be the song.
-    Download,
-}
-
-impl Purpose {
-    pub(crate) fn of_listener(owner: bool, may_ask: bool) -> Self {
-        match (owner, may_ask) {
-            (true, true) => Self::OwnerListens,
-            (true, false) => Self::OwnerWithoutAsking,
-            (false, _) => Self::Other,
-        }
-    }
-}
+pub(crate) use burrata_providers::playback_purpose::Purpose;
 
 /// Why there is no plan, as the answer to send. Shared by all who waited for the same lookup.
 #[derive(Clone)]
@@ -1141,6 +1138,9 @@ async fn source_stamp(service: &Arc<DaemonService>, id: &str, public_only: bool)
             quality,
             store.playback_settings().ok()?,
             store.user_chosen_playback_source(&id).ok()?,
+            track
+                .as_ref()
+                .and_then(|t| burrata_providers::album_fallback::playing_from(store, t)),
             store.ai_match_record(&id).ok()?["rejected"],
             sessions,
             track.map(|t| serde_json::json!([
@@ -1613,9 +1613,39 @@ async fn kept_plan(
             && cached.provider_id == track.provider_id
             && cached.source_url == track.source_url
     });
-    let current =
-        same && (hit.stamp.is_none() || hit.stamp == source_stamp(service, id, public_only).await);
+    if !same {
+        return None;
+    }
+    if hit.plan.from_album() && !public_only {
+        // A refusal counts at once. A better source found meanwhile counts from the next play on
+        // ([`forget_outdated`]): the rest of this one comes from where it began.
+        let (store, track) = (service.ctx.store.clone(), hit.track.clone());
+        let candidate = hit.plan.candidate.clone()?;
+        let used = tokio::task::spawn_blocking(move || {
+            burrata_providers::album_fallback::still_used(&store, &track, &candidate)
+        });
+        if !used.await.unwrap_or(false) {
+            return None;
+        }
+        let choices = |stamp: &Option<Stamp>| stamp.as_ref().map(|stamp| stamp[0].clone());
+        let current = hit.stamp.is_none()
+            || choices(&hit.stamp) == choices(&source_stamp(service, id, public_only).await);
+        return current.then_some((hit.track, hit.plan));
+    }
+    let current = hit.stamp.is_none() || hit.stamp == source_stamp(service, id, public_only).await;
     current.then_some((hit.track, hit.plan))
+}
+
+/// A play begins: what was found through the song's album gives way to a source verified since.
+async fn forget_outdated(service: &Arc<DaemonService>, key: &str, id: &str, public_only: bool) {
+    let Some(kept) = service.stream.cached_plan(key) else {
+        return;
+    };
+    if kept.plan.from_album()
+        && (kept.stamp.is_none() || kept.stamp != source_stamp(service, id, public_only).await)
+    {
+        service.stream.plans(key).remove(key);
+    }
 }
 
 async fn plan_for(
@@ -1856,8 +1886,8 @@ pub struct StreamProbe {
     pub transcoded: bool,
     pub duration: Option<f64>,
     pub mime_type: &'static str,
-    /// The upload the AI chose for this song, when that is what plays.
-    pub ai_match: Option<serde_json::Value>,
+    /// The upload that plays without being verified as the song, and who found it.
+    pub unverified: Option<serde_json::Value>,
     /// Goes into the link, so that another source is not played under this one's name.
     pub source_tag: String,
 }
@@ -1880,6 +1910,8 @@ pub(crate) async fn probe(
             "format must be auto, source, opus, aac, safari or safari-opus",
         ));
     };
+    let target = burrata_core::audio_quality::current_target();
+    forget_outdated(service, &plan_key(public_only, id, target), id, public_only).await;
     let (_, plan) = Box::pin(plan_for(
         service,
         id,
@@ -1910,24 +1942,31 @@ pub(crate) async fn probe(
         transcoded,
         duration: plan.duration,
         mime_type,
-        ai_match: plan.candidate.as_deref().and_then(ai_match_facts),
+        unverified: plan.candidate.as_deref().and_then(unverified_facts),
         source_tag: plan.source_tag(),
     })
 }
 
-/// What a page needs to name the AI's choice and to refuse it. No address of the audio.
-fn ai_match_facts(candidate: &burrata_core::models::Candidate) -> Option<serde_json::Value> {
-    use burrata_providers::playback_sources::ai_match::is_ai_match;
+/// What a page needs to name an upload nobody verified, and to refuse it: the AI's choice or the
+/// album's. No address of the audio.
+fn unverified_facts(candidate: &burrata_core::models::Candidate) -> Option<serde_json::Value> {
+    use burrata_providers::{album_fallback, playback_sources::ai_match, radio_song};
     let short = |text: &str| text.chars().take(300).collect::<String>();
-    is_ai_match(candidate).then(|| {
-        serde_json::json!({
-            "id": short(&candidate.id),
-            "provider": short(&candidate.provider),
-            "title": short(&candidate.title),
-            "uploader": candidate.uploader.as_deref().map(short),
-            "url": short(&candidate.url),
-        })
-    })
+    let mut origin = serde_json::json!({ radio_song::PLAYBACK_ONLY_KEY: true });
+    if ai_match::is_ai_match(candidate) {
+        origin["aiMatched"] = serde_json::json!(true);
+    } else {
+        let source = album_fallback::album_source(candidate)?;
+        origin[album_fallback::METADATA] = source.clone();
+    }
+    Some(serde_json::json!({
+        "id": short(&candidate.id),
+        "provider": short(&candidate.provider),
+        "title": short(&candidate.title),
+        "uploader": candidate.uploader.as_deref().map(short),
+        "url": short(&candidate.url),
+        "sourceMetadata": origin,
+    }))
 }
 
 /// A cold public plan has no reference to the owner's resolver inputs.
@@ -2095,15 +2134,13 @@ async fn plan_uncached(
         );
     }
     let attempts = Arc::new(Mutex::new(Vec::new()));
+    let purpose = match purpose {
+        Purpose::Download => Purpose::Download,
+        _ if guest || public_only => Purpose::Other,
+        purpose => purpose,
+    };
     #[cfg(test)]
     service.stream.purposes.lock().unwrap().push(purpose);
-    use burrata_providers::playback_sources::ai_match::AiUse;
-    let ai = match purpose {
-        _ if guest || public_only => AiUse::Nothing,
-        Purpose::OwnerListens => AiUse::Ask,
-        Purpose::OwnerWithoutAsking => AiUse::Remembered,
-        Purpose::Other | Purpose::Download => AiUse::Nothing,
-    };
     let resolved = tokio::time::timeout(
         budget.unwrap_or(RESOLVE_TIMEOUT),
         burrata_providers::playback_sources::resolve_for_stream(
@@ -2115,7 +2152,7 @@ async fn plan_uncached(
                 .then(|| format!("daemon-stream:{id}")),
             attempts.clone(),
             public_only,
-            ai,
+            purpose,
             // It ends by itself shortly before it is stopped, and then says why.
             budget.map(|budget| budget.saturating_sub(Duration::from_secs(3))),
         ),
@@ -2160,7 +2197,12 @@ async fn plan_uncached(
     let mut range = track
         .playback_range
         .as_ref()
-        .map(|range| (range.start_time, range.end_time));
+        .map(|range| (range.start_time, range.end_time))
+        // A song that plays from its part of a full-album video.
+        .or_else(|| {
+            burrata_providers::album_fallback::section_range(resolved.candidate.as_ref(), None)
+                .map(|range| (range.start_time, range.end_time))
+        });
     let asset_id = resolved.quality["assetId"].as_str().map(str::to_owned);
     let mut gain_db = None;
     let mut asset_resource = None;
