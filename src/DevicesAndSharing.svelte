@@ -896,7 +896,7 @@
   .devices-info { display: grid; min-width: 0; }
   .devices-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .devices-status { opacity: 0.7; font-size: 0.85em; }
-  .devices-blocked { font-size: 0.85em; color: var(--warn, #e8b44c); }
+  .devices-blocked { font-size: 0.85em; color: var(--warning, #d39c45); }
   .devices-fix { justify-self: start; margin-top: 0.2rem; }
   .devices-rename { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .devices-menu { position: relative; }
