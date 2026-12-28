@@ -617,6 +617,32 @@ fn recording_versions(recording: &serde_json::Value) -> Vec<String> {
     .collect()
 }
 
+/// Whether two version labels can name one recording. A live recording is often described with its
+/// date and place: one of the labels may say less, but not something else.
+fn versions_agree(left: &str, right: &str) -> bool {
+    use burrata_core::recording_identity::version_categories;
+    let live_details = |label: &str| {
+        let words = label.split_whitespace().collect::<Vec<_>>();
+        let categories = version_categories(label);
+        let live = words.contains(&"live")
+            && !words.contains(&"acoustic")
+            && !words.contains(&"demo")
+            && !categories.mix
+            && !categories.cover;
+        live.then(|| {
+            words
+                .into_iter()
+                .filter(|word| !matches!(*word, "live" | "version" | "at" | "in" | "on" | "the"))
+                .map(str::to_owned)
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+    };
+    left == right
+        || live_details(left)
+            .zip(live_details(right))
+            .is_some_and(|(left, right)| left.is_subset(&right) || right.is_subset(&left))
+}
+
 /// Editions of one album with the whole requested name that contain the recording with this
 /// code. MusicBrainz often keeps the edition as a note beside the title.
 fn named_editions(
@@ -634,17 +660,20 @@ fn named_editions(
         return None;
     }
     // The version the track names, in its title or beside it.
-    let mut wanted = burrata_core::matching::split_balanced_trailing_parenthetical(&track.title)
+    let wanted = burrata_core::matching::split_balanced_trailing_parenthetical(&track.title)
         .map(|(_, label)| label)
         .into_iter()
         .chain(track.version.as_deref())
         .filter_map(stated_version)
         .collect::<Vec<_>>();
-    wanted.dedup();
-    if wanted.len() > 1 {
+    let agree = |labels: &[String]| {
+        labels
+            .iter()
+            .all(|left| labels.iter().all(|right| versions_agree(left, right)))
+    };
+    if !agree(&wanted) {
         return None;
     }
-    let wanted = wanted.pop();
     let by_artist = |row: &serde_json::Value| {
         row["artist-credit"][0]["name"]
             .as_str()
@@ -675,10 +704,9 @@ fn named_editions(
         };
         // A recording code is sometimes used for another version too.
         let versions = recording_versions(recording);
+        let known = !versions.is_empty();
         if !same_recording
-            || versions
-                .iter()
-                .any(|version| Some(version) != wanted.as_ref())
+            || known && (wanted.is_empty() || !agree(&[wanted.clone(), versions].concat()))
         {
             continue;
         }
@@ -697,8 +725,8 @@ fn named_editions(
                 continue;
             };
             // A version that the recording does not state must be the one its release is named after.
-            let version_known = !versions.is_empty()
-                || wanted.as_ref().is_none_or(|version| {
+            let version_known = known
+                || wanted.iter().all(|version| {
                     format!(" {} ", key(&format!("{name} {note}")))
                         .contains(&format!(" {version} "))
                 });
@@ -1866,6 +1894,37 @@ mod tests {
             ),
             (studio, "Get Lucky (Daft Punk remix)", "", false),
             (versioned("Live"), "Get Lucky (live)", "", true),
+            (
+                versioned("Live"),
+                "Get Lucky (live)",
+                "live, 2014-01-26: Los Angeles",
+                true,
+            ),
+            (
+                versioned("Live in Los Angeles"),
+                "Get Lucky",
+                "live, 2014-01-26: Los Angeles",
+                true,
+            ),
+            (
+                versioned("Live in Paris"),
+                "Get Lucky",
+                "live, 2014-01-26: Los Angeles",
+                false,
+            ),
+            (
+                versioned("Live 2013"),
+                "Get Lucky",
+                "live, 2014-01-26: Los Angeles",
+                false,
+            ),
+            (
+                versioned("Live"),
+                "Get Lucky (live in Paris)",
+                "live, 2014-01-26: Los Angeles",
+                false,
+            ),
+            (versioned("Live"), "Get Lucky", "live acoustic", false),
             (versioned("Live"), "Get Lucky", "", false),
             (versioned("Live"), "Get Lucky (Daft Punk remix)", "", false),
             (
