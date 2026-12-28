@@ -17,6 +17,8 @@ export interface PageCapabilities {
   entitySorts: readonly string[] | null;
   /** Some music of the host's (saved or a media server) is listed. */
   library: boolean;
+  /** A History and Liked Songs of this reader's own (a party guest has none). */
+  personal: boolean;
   /** Playlists of the host's this reader can open. */
   hostPlaylists: boolean;
   /** Playlists kept in this browser. */
@@ -38,7 +40,7 @@ export const GUEST_ENTITY_SORTS = ["name", "artist", "year", "tracks", "source"]
 const EVERYTHING: PageCapabilities = {
   hostTools: true, views: null, trackSorts: null, entitySorts: null, library: true, hostPlaylists: true,
   browserPlaylists: false, exportPlaylists: true, saveToHost: false, editsPlaylist: () => true,
-  beats: true,
+  beats: true, personal: true,
 };
 
 export function pageCapabilities(guest: boolean, me: MyPermissions | null | undefined): PageCapabilities {
@@ -52,17 +54,22 @@ export function pageCapabilities(guest: boolean, me: MyPermissions | null | unde
   const hostPlaylists = Boolean(access?.playlists && access.playlists.mode !== "none");
   const browserPlaylists = Boolean(switches?.browserPlaylists);
   const edit = switches?.editPlaylists;
+  // Their own history and likes, once there is something they can listen to.
+  const personal = library || hostPlaylists || browserPlaylists || Boolean(switches?.searchOnline)
+    || (switches?.spotify ?? "off") !== "off" || (switches?.youtube ?? "off") !== "off";
   return {
     hostTools: false,
     views: [
       ...(library ? ["tracks", "artists", "albums"] as const : []),
-      ...(hostPlaylists || browserPlaylists ? ["playlists"] as const : []),
+      // The Playlists page holds Liked Songs.
+      ...(personal ? ["playlists", "history"] as const : []),
       // Stations of the public directory.
       ...(switches?.searchOnline ? ["radio"] as const : []),
     ],
     trackSorts: GUEST_TRACK_SORTS,
     entitySorts: GUEST_ENTITY_SORTS,
     library,
+    personal,
     hostPlaylists,
     browserPlaylists,
     exportPlaylists: Boolean(switches?.exportPlaylists),
@@ -91,7 +98,7 @@ export function partyCapabilities(
   return {
     hostTools: false, views: [], trackSorts: GUEST_TRACK_SORTS, entitySorts: GUEST_ENTITY_SORTS,
     library: settings?.shareLibrary === true,
-    hostPlaylists: false, browserPlaylists: false, exportPlaylists: false, saveToHost: false, editsPlaylist: () => false,
+    hostPlaylists: false, browserPlaylists: false, exportPlaylists: false, saveToHost: false, editsPlaylist: () => false, personal: false,
     pause: settings?.pauseControl === "everyone",
     skip: skipMode ?? "off",
     playNext: settings?.allowPlayNext === true,

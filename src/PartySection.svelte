@@ -45,9 +45,10 @@
     finally { starting = false; }
   }
   async function end(): Promise<void> {
-    if (!(await confirmEndParty(party?.partyName))) return;
+    const answer = await confirmEndParty(party?.partyName);
+    if (!answer) return;
     error = "";
-    try { await partyTool("party_end"); party = null; await refresh(); }
+    try { await partyTool("party_end", answer); party = null; await refresh(); }
     catch (failure) { error = errorText(failure, "Could not end the party."); }
   }
 </script>

@@ -8,6 +8,8 @@
   .app-shell:has(.fullscreen-panel) .now-playing-view { --np-panel:min(var(--info-panel-width,340px),calc(100vw - 64px)); right:var(--np-panel); }
 }
 .player-panel-tabs { display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--line);flex:0 0 auto; }
+/* The tabs above already name and close the panel; phones have no tabs and keep the header. */
+.app-shell:not(.phone) .player-panel-host .playing-info > header { display:none; }
 .player-panel-tabs button { background:transparent;color:var(--muted);padding:7px 10px; }
 .player-panel-tabs button.active { color:var(--text);background:var(--raised); }
 .player-panel-tabs button:last-child { margin-left:auto; }

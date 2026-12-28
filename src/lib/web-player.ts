@@ -1,5 +1,6 @@
 import { OFFER_TTL_MS, offerRemaining } from "./handoff";
 import { GuestStore } from "./guest-store";
+import { GuestPersonal } from "./guest-personal";
 import type { HttpTransport } from "./http-transport";
 import type { ClientSession, SavedClientSession } from "./playback-backend";
 import { claimPlaybackTakeover } from "./playback-claim";
@@ -95,6 +96,8 @@ export async function installWebPlayer(
   const deviceId = browserDeviceId(storage);
   const deviceName = options.deviceName ?? browserDeviceName();
   const guestStore = new GuestStore(storage);
+  // A guest's History and Liked Songs pages read this browser's own records. Party guests get no player here.
+  if (options.guest) http.setGuestPersonal(new GuestPersonal(guestStore));
   const safari = options.preferAac ?? wantsAac();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: { session: ClientSession; entryId: string } | null = null;
@@ -212,7 +215,7 @@ export async function installWebPlayer(
     ...(options.createAudio ? { createAudio: options.createAudio } : isIos() ? { createSilence: createSilentTrack } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
     onPlayed: (track) => {
-      if (options.guest) { guestStore.recordPlay(track.id); return; }
+      if (options.guest) { guestStore.recordPlay(track); return; }
       // The server's History and Recently played also show what a browser played.
       void http.callTool("record_playback", { sessionId: `web-${deviceId}-${Date.now()}`, provider: track.provider, track }).catch(() => {});
     },

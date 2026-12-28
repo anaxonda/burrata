@@ -21,16 +21,20 @@ describe("pageCapabilities", () => {
   });
   it("offers only the granted views and public sorts", () => {
     const saved = pageCapabilities(true, guest({ libraryAccess: { jellyfin: true } }));
-    expect(saved.views).toEqual(["tracks", "artists", "albums"]);
+    expect(saved.views).toEqual(["tracks", "artists", "albums", "playlists", "history"]);
     expect(saved.trackSorts).not.toContain("dateAdded");
     expect(saved.entitySorts).not.toContain("lastPlayed");
     const lists = pageCapabilities(true, guest({ libraryAccess: { playlists: { mode: "selected", playlists: ["a"] } }, editPlaylists: { mode: "selected", playlists: ["a"] } }));
-    expect(lists.views).toEqual(["playlists"]);
+    expect(lists.views).toEqual(["playlists", "history"]);
     expect(lists.editsPlaylist("a")).toBe(true);
     expect(lists.editsPlaylist("b")).toBe(false);
   });
   it("offers Radio only while the host allows online search", () => {
-    expect(pageCapabilities(true, guest({ searchOnline: true })).views).toEqual(["radio"]);
+    expect(pageCapabilities(true, guest({ searchOnline: true })).views).toEqual(["playlists", "history", "radio"]);
+    // With nothing to listen to there is no history or likes entry either; the owner always has both.
+    expect(pageCapabilities(true, guest({})).views).toEqual([]);
+    expect(pageCapabilities(true, null).personal).toBe(false);
+    expect(pageCapabilities(false, null).personal).toBe(true);
     expect(pageCapabilities(true, guest({ searchOnline: false, libraryAccess: { savedLibrary: true } })).views).not.toContain("radio");
   });
   it("gives beats to a guest only with the host's switch, and never to a party guest", () => {

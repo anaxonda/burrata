@@ -5,8 +5,11 @@ import { expect, it } from "vitest";
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const phone = read("./phone-layout.css"), lyrics = read("./LyricsPanel.svelte");
 
-it("keeps the translation column headings opaque above the scrolling lines", () => {
-  expect(lyrics).toMatch(/\.lyrics-column-headings\{[^}]*background:var\(--surface[^}]*border-bottom:/);
+it("shows the translation column headings as plain labels in the flow above the lines", () => {
+  // They never stick or float, so no line can run behind them and they need no background of their own.
+  const rule = lyrics.match(/\.lyrics-column-headings\{[^}]*\}/)![0];
+  expect(rule).toContain("position:relative");
+  expect(rule).not.toMatch(/background|border|sticky|absolute/);
 });
 
 it("puts the phone loading ring outside the pause bars", () => {

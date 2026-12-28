@@ -669,11 +669,11 @@ import { playingSourceNote } from "./lib/playing-source";
   .album { margin: 5px 0 0; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
   .downloaded-badge { display:flex;align-items:center;gap:6px;align-self:flex-start;margin:14px 0 0;padding:5px 9px;border:1px solid color-mix(in srgb,var(--accent) 55%,var(--line));border-radius:999px;color:var(--accent);font-size:11px;font-weight:650; }
   .downloaded-badge span { display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:color-mix(in srgb,var(--accent) 20%,transparent);font-size:11px; }
-  .track-library-summary{display:grid;gap:8px;margin:12px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}
+  .track-library-summary{display:grid;gap:8px;margin:12px 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}
   .track-library-summary > dl{display:grid;grid-template-columns:minmax(0,1fr);gap:0;margin:0}
   .track-library-summary > dl>div{align-items:baseline;padding:5px 0}
   .track-library-summary dt,.track-library-summary dd{font-size:11px}
-  .plays-disclosure-row{padding:0 0 5px;border-bottom:1px solid var(--line)}
+  .plays-disclosure-row{padding:0}
   .plays-disclosure{width:100%}
   .plays-disclosure summary{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:9px;min-height:32px;cursor:pointer;list-style:none;color:var(--text);font-size:11px}
   .plays-disclosure summary::-webkit-details-marker{display:none}

@@ -1,0 +1,77 @@
+/**
+ * A web guest's listening history and likes, answered from this browser in the shape of the host's commands, so
+ * the normal History page, Liked Songs page and heart work unchanged. The host refuses guests its own history
+ * and favorites, and none of this is sent to it.
+ */
+import { GuestStore } from "./guest-store";
+import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
+import type { Track } from "./types";
+
+const COMMANDS: ReadonlySet<string> = new Set([
+  "search_playback_history", "remove_playback_history_entry", "clear_playback_history",
+  "list_favorite_track_ids", "set_favorite",
+]);
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+const number = (value: unknown) => (typeof value === "number" ? value : undefined);
+
+export class GuestPersonal {
+  constructor(private readonly store: GuestStore) {}
+
+  handles(command: string, args: Record<string, unknown> = {}): boolean {
+    // Liked Songs is also read as a track list.
+    if (command === "list_tracks" || command === "list_tracks_page") return args.view === "favorites";
+    return COMMANDS.has(command);
+  }
+
+  run(command: string, args: Record<string, unknown>): unknown {
+    switch (command) {
+      case "search_playback_history": return this.history((args.options ?? {}) as Record<string, unknown>);
+      case "remove_playback_history_entry": return void this.store.removePlay(text(args.sessionId));
+      case "clear_playback_history": return void this.store.clearHistory();
+      case "list_favorite_track_ids": return this.store.read().likes.map((like) => like.trackId);
+      case "set_favorite": return void this.store.setLiked(args.track as Track, args.value === true);
+      case "list_tracks": return this.liked();
+      case "list_tracks_page": {
+        const all = this.arranged(this.liked(), args, args.direction === "desc");
+        const offset = Number(args.offset ?? 0);
+        return { tracks: all.slice(offset, offset + Number(args.limit ?? all.length)), total: all.length };
+      }
+    }
+  }
+
+  private liked(): Track[] {
+    return this.store.read().likes.map((like) => ({ ...like.track, favorite: true }));
+  }
+
+  /** Text and length filters and the sorts, as the host applies them. "Play order" / "Original order" keep the given one. */
+  private arranged(tracks: Track[], options: Record<string, unknown>, reverse: boolean): Track[] {
+    const found = filterTracks(tracks, {
+      query: text(options.query),
+      minDurationSeconds: number(options.minDurationSeconds),
+      maxDurationSeconds: number(options.maxDurationSeconds),
+    });
+    const field = text(options.sortField) || "sourceOrder";
+    if (field === "sourceOrder") return reverse ? found.reverse() : found;
+    return sortTracks(found, field as TrackSortField, (options.direction ?? "asc") as SortDirection);
+  }
+
+  private history(options: Record<string, unknown>) {
+    const provider = text(options.provider), station = text(options.stationId);
+    const from = Date.parse(text(options.from)), to = Date.parse(text(options.to));
+    const rows = this.store.read().history.flatMap((entry) => {
+      const track = entry.track;
+      if (!track || !entry.sessionId) return [];
+      const provenance = (track.provenance ?? {}) as Record<string, unknown>;
+      const radio = track.provider === "radio" || typeof provenance.radioStationName === "string";
+      if (provider === "radio" ? !radio : provider === "non-radio" ? radio : provider && track.provider !== provider) return [];
+      if (station && provenance.radioStationId !== station && provenance.stationId !== station) return [];
+      if (entry.playedAt < from || entry.playedAt > to) return [];
+      return [{ id: entry.sessionId, sessionId: entry.sessionId, provider: track.provider, playedAt: new Date(entry.playedAt).toISOString(), track }];
+    });
+    // Stored newest first.
+    const byTrack = new Map(rows.map((row) => [row.track, row]));
+    const all = this.arranged(rows.map((row) => row.track), options, options.sort === "oldest").map((track) => byTrack.get(track)!);
+    const offset = Number(options.offset ?? 0), items = all.slice(offset, offset + Number(options.limit ?? 200));
+    return { items, total: all.length, hasMore: offset + items.length < all.length };
+  }
+}
