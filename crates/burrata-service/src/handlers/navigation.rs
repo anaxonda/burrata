@@ -385,7 +385,7 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
             track.release_date = fact("releaseDate");
             track.genre = fact("genre");
             track.label = fact("label");
-            json!(if burrata_store::storage::is_guest_call() {
+            json!(if !crate::dispatch::may_spend() {
                 artist_text::stored(&ctx.store, &track)
             } else {
                 artist_text::write(

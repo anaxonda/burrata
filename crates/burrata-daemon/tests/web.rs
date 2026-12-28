@@ -4,7 +4,14 @@ use burrata_daemon::{start, DaemonConfig, RunningDaemon};
 use reqwest::{header, Client, Method, RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 struct Web {
     _dir: tempfile::TempDir,
@@ -1904,6 +1911,66 @@ async fn https_negotiates_h2_compresses_json_and_never_audio() {
 
 fn http_body_util_empty() -> axum::body::Body {
     axum::body::Body::empty()
+}
+
+/// A stand-in for the AI service: its address, and how often it was asked.
+async fn ai_service(answer: Value) -> (String, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let body = json!({"choices": [{"message": {"content": answer.to_string()}}]});
+    let app = axum::Router::new().fallback(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        let body = body.clone();
+        async move { axum::Json(body) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (address, asked)
+}
+
+/// A new artist text is paid for by the owner: only a device that may control things asks for one.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owners_device_has_an_artist_text_written() {
+    use burrata_providers::connections::{ArtistTexts, ConnectionSettings, ConnectionUpdate};
+    let w = web(true, false).await;
+    let text = "Annelise is a singer.";
+    let (address, asked) = ai_service(json!({"known": true, "text": text, "names": []})).await;
+    let mut settings = ConnectionSettings::default();
+    settings.lyrics_translation.base_url = address;
+    settings.lyrics_translation.model = "test/model".into();
+    settings.lyrics_translation.task_models.information = "test/model".into();
+    settings.lyrics_translation.artist_texts = ArtistTexts::On;
+    w.daemon
+        .service
+        .ctx
+        .connections
+        .update(ConnectionUpdate {
+            settings,
+            lyrics_translation_api_key: Some("key".into()),
+            ..ConnectionUpdate::default()
+        })
+        .unwrap();
+    let reader = w.pair("owner", json!({"tier": "read"})).await;
+    let guest = w.pair("guest", json!({})).await;
+    let owner = w.pair("owner", json!({})).await;
+    let song = json!({"track": {"title": "Paper Lantern", "artist": "Annelise"}});
+    let read = |cookie: String| {
+        let (w, song) = (&w, song.clone());
+        async move {
+            let (_, body) = w.call(&cookie, "get_artist_ai_text", song).await;
+            body["structuredContent"]["result"]["text"].clone()
+        }
+    };
+    for cookie in [&reader, &guest] {
+        assert_eq!(read(cookie.clone()).await, Value::Null);
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(read(owner).await, text);
+    // Once it is written, a reader gets it too.
+    assert_eq!(read(reader).await, text);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    w.daemon.shutdown().await;
 }
 
 /// "Not the right song" in the owner's browser, with changes from other devices left off.
