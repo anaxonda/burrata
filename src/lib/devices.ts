@@ -1,6 +1,6 @@
 /** View model for Settings → Devices and Sharing: one list of every paired, linked or synced device. */
 import type { ShareClient } from "./network-share";
-import type { DeviceSyncStatus, SyncPeerRow } from "./device-sync";
+import { unappliedLine, unfinishedLine, type DeviceSyncStatus, type SyncPeerRow } from "./device-sync";
 
 export interface DeviceRow {
   /** Stable key for the list. */
@@ -24,6 +24,8 @@ export interface DeviceRow {
   statusTip?: string;
   /** Why the sync link is not moving, and the one-tap fix. */
   blocked?: { reason: string; fix: string | null; waiting: string };
+  /** The link works, but something is not synced or not applied yet. */
+  unfinished?: string;
   /** A linked Burrata server (not a sync device): the library to use, or the place downloads go. */
   server?: { role: "remote" | "download"; enabled: boolean; address?: string; tier?: string };
 }
@@ -112,6 +114,15 @@ function blockedOf(peer: SyncPeerRow | null, name: string): DeviceRow["blocked"]
 /** The app's own WebView session on its embedded daemon (`embedded-app:<id>`): this app itself, not a paired device. */
 export const isOwnAppSession = (client: Pick<ShareClient, "name">): boolean => client.name.startsWith("embedded-app:");
 
+/** Which device's line tells about received changes that could not be applied: what a hub passes on is the most. */
+function noteUnfinished(rows: DeviceRow[], sync: DeviceSyncStatus | null): DeviceRow[] {
+  for (const row of rows) if (row.peer) row.unfinished = unfinishedLine(row.peer) || undefined;
+  const line = unappliedLine(sync), linked = rows.filter((row) => row.peer?.state === "active" || row.peer?.state === "offline");
+  const shown = linked.find((row) => row.peer!.hub) ?? linked[0];
+  if (line && shown) shown.unfinished ??= line;
+  return rows;
+}
+
 /** Merge paired devices and sync links by local pairing ID; guests and the app's own session are never listed. */
 export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus | null): DeviceRow[] {
   const peers = sync?.peers ?? [];
@@ -159,7 +170,7 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
     };
     rows.push({ ...base, status: statusLine(base), statusTip: statusTip(base) });
   }
-  return rows;
+  return noteUnfinished(rows, sync);
 }
 
 /** Ids of the paired devices and sync peers, to notice a device that joined while the Add panel was open. */

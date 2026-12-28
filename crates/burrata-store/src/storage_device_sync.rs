@@ -277,6 +277,32 @@ pub struct ApplyOutcome {
     pub rejected: usize,
     /// Ops dropped because their clock is too far ahead of this device's.
     pub skewed: usize,
+    /// What an open page may show was written into the live tables.
+    pub shown: ShownChange,
+}
+
+/// Which open pages a sync may have changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShownChange {
+    /// Playlists, Liked Songs, folders, saved songs, albums and artists, notes.
+    pub library: bool,
+    pub history: bool,
+}
+
+impl ShownChange {
+    fn add(&mut self, kind: &str, key: &str) {
+        match kind {
+            KIND_HISTORY => self.history = true,
+            KIND_SETTING => self.library |= key == FAVORITES_KEY,
+            // Rebuilt entries and section assignments are kept as one marker per playlist.
+            "entries" | "section-assignments" | "section-assignments-all" => self.library = true,
+            _ => self.library |= LIBRARY_KINDS.contains(&kind),
+        }
+    }
+
+    pub fn any(self) -> bool {
+        self.library || self.history
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -2152,14 +2178,24 @@ impl Store {
         rows.collect::<std::result::Result<_, _>>().map_err(err)
     }
 
+    /// Received changes that wait to be written here, for the person. Without the source
+    /// matches: those are hints that wait for their song and change nothing one can see.
+    pub fn sync_unapplied_changes(&self) -> Result<usize> {
+        let hint = format!("unmat:{KIND_PLAYBACK_SOURCE}|");
+        let markers = self.sync_unmaterialized()?;
+        Ok(markers.iter().filter(|m| !m.starts_with(&hint)).count())
+    }
+
     /// Try again to write the records that failed earlier (a newer app version,
     /// a track that has arrived since). Returns how many are still unwritten.
     pub fn sync_retry_unmaterialized(&self) -> Result<usize> {
-        self.sync_retry_unmaterialized_with_organization()
-            .map(|(remaining, _)| remaining)
+        self.sync_retry_unmaterialized_with_changes()
+            .map(|(remaining, _, _)| remaining)
     }
 
-    pub fn sync_retry_unmaterialized_with_organization(&self) -> Result<(usize, bool)> {
+    /// How many are still unwritten, whether folders or sections changed, and what
+    /// the records written now may have changed on an open page.
+    pub fn sync_retry_unmaterialized_with_changes(&self) -> Result<(usize, bool, ShownChange)> {
         let mut organization_changed = false;
         // Playlists first, then their entries, then what depends on the entries.
         let mut markers = self.sync_unmaterialized()?;
@@ -2176,6 +2212,7 @@ impl Store {
             }
         };
         markers.sort_by_key(|marker| stage(marker));
+        let waiting = markers.clone();
         let mut rebuilt = HashSet::new();
         for marker in markers {
             // Earlier work in this pass may already have resolved it.
@@ -2229,7 +2266,14 @@ impl Store {
                 self.sync_delete_meta(&marker)?;
             }
         }
-        Ok((self.sync_unmaterialized()?.len(), organization_changed))
+        let left = self.sync_unmaterialized()?;
+        let mut shown = ShownChange::default();
+        for marker in waiting.iter().filter(|marker| !left.contains(marker)) {
+            if let Some((kind, key)) = marker.trim_start_matches("unmat:").split_once('|') {
+                shown.add(kind, key);
+            }
+        }
+        Ok((left.len(), organization_changed, shown))
     }
 
     /// Deleted records still inside the 30-day window, newest first.
@@ -2580,6 +2624,9 @@ impl Store {
         let (mut outcome, touched) = self.sync_apply_records(ops, categories, collect)?;
         if !touched.is_empty() {
             outcome.playlist_organization_changed |= self.sync_materialize(&touched)?;
+            for (kind, key) in &touched {
+                outcome.shown.add(kind, key);
+            }
         }
         Ok(outcome)
     }
@@ -2597,8 +2644,8 @@ impl Store {
         // Fold in local edits first so they take part in the merge.
         let mut outcome = ApplyOutcome::default();
         if collect {
-            (_, outcome.playlist_organization_changed) =
-                self.sync_retry_unmaterialized_with_organization()?;
+            (_, outcome.playlist_organization_changed, outcome.shown) =
+                self.sync_retry_unmaterialized_with_changes()?;
             self.collect_after_retry()?;
         }
         let mut touched: Vec<(String, String)> = Vec::new();
@@ -7077,6 +7124,8 @@ mod tests {
             .collect();
         receiver.sync_apply(&sources, &all()).unwrap();
         assert_eq!(receiver.sync_unmaterialized().unwrap().len(), 2);
+        // Hints that wait for their song are nothing to tell the person about.
+        assert_eq!(receiver.sync_unapplied_changes().unwrap(), 0);
 
         for item in [&original, &late, &survivor] {
             receiver.save_track(item).unwrap();
@@ -12253,6 +12302,34 @@ mod tests {
             .iter()
             .any(|o| o.kind == KIND_ENTRY && o.key == key && !o.deleted));
         assert_eq!(a.sync_unmaterialized().unwrap().len(), 1);
+        assert_eq!(a.sync_unapplied_changes().unwrap(), 1);
+    }
+
+    #[test]
+    fn an_applied_page_says_which_open_pages_it_changed() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = a.create_collection("List").unwrap().id;
+        a.replace_playlist_entries(&pid, &[track("one")]).unwrap();
+        a.sync_collect().unwrap();
+        let ops = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 1000)
+            .unwrap()
+            .0;
+        let first = b.sync_apply(&ops, &all()).unwrap();
+        assert!(first.shown.library && !first.shown.history, "{first:?}");
+        // The same page again, as after a lost reply, changes nothing.
+        assert!(!b.sync_apply(&ops, &all()).unwrap().shown.any());
+        a.replace_playlist_entries(&pid, &[track("one"), track("two")])
+            .unwrap();
+        a.sync_collect().unwrap();
+        let ops = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 1000)
+            .unwrap()
+            .0;
+        let entry: Vec<_> = ops.into_iter().filter(|o| o.kind == KIND_ENTRY).collect();
+        assert!(!entry.is_empty());
+        assert!(b.sync_apply(&entry, &all()).unwrap().shown.library);
     }
 
     #[test]

@@ -669,8 +669,9 @@
               <span class="devices-status" data-testid="sync-scope">{row.syncing ? "Sync on" : "Sync off"}{syncScopes.length ? " · " + syncScopes.join(", ") : ""}</span>
             {/if}
             {#if row.offline || row.blocked}
-              <span class="devices-blocked">{row.offline ? "Offline" : "Waiting to connect"}</span>
+              <span class="devices-blocked">{row.offline ? "Offline" : row.blocked?.reason === row.peer?.deliveryWarning ? "Some changes are not synced" : "Waiting to connect"}</span>
             {/if}
+            {#if row.unfinished}<span class="devices-blocked" role="status" data-testid="device-unfinished">{row.unfinished}</span>{/if}
             {#if syncFailure?.key === row.key}<span class="settings-error" role="alert">{syncFailure.message}</span>{/if}
           </div>
           <div class="devices-menu" use:dismissWhile={{ open: menu === row.key, onDismiss: () => { if (menu === row.key) menu = null; } }}>
@@ -721,7 +722,7 @@
                 {/if}
                 {#if row.peer?.lastSyncAt}<span class="devices-status" data-testid="device-last-sync">Synced {lastSynced(row.peer.lastSyncAt)}</span>{/if}
                 {#if row.blocked}
-                  <span class="devices-blocked" data-testid="device-blocked">{#if /^Waiting for /.test(row.blocked.reason)}{row.blocked.waiting}{:else}{row.blocked.reason}. {row.blocked.waiting}{/if}</span>
+                  <span class="devices-blocked" data-testid="device-blocked">{#if /^Waiting for /.test(row.blocked.reason)}{row.blocked.waiting}{:else}{row.blocked.reason.replace(/\.$/, "")}.{row.blocked.reason === row.peer?.deliveryWarning ? "" : ` ${row.blocked.waiting}`}{/if}</span>
                   {#if row.blocked.fix === "turnOnSharing"}
                     <button type="button" class="devices-fix secondary" data-testid="device-fix" disabled={busy} onclick={() => void ensureSharing()}>Turn on visibility</button>
                   {/if}

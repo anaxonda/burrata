@@ -4489,3 +4489,242 @@ async fn a_damaged_revocation_list_is_kept_and_reported() {
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"[");
 }
+
+/// Measurement, not a check: how long one edit takes to reach the other devices when nothing but the
+/// background loops moves it, and how many exchange calls idle links make. Prints its numbers.
+/// `BURRATA_SYNC_FIXTURE_TRACE=1` makes every exchange round a line on stderr, to be counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement, takes minutes"]
+async fn measure_edit_delay_and_idle_calls() {
+    use std::time::{Duration, Instant};
+    let samples: usize = std::env::var("BURRATA_SYNC_SAMPLES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(8);
+    let (desktop, hub, phone) = (
+        node("Desktop", false).await,
+        node("Hub", true).await,
+        node("Phone", false).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    // The two loops of real devices do not start together.
+    tokio::time::sleep(Duration::from_millis(11_300)).await;
+    phone.pair_to(&hub, Tier::Manage);
+    join(&phone, &hub, all()).await;
+    sync_all(&[&desktop, &phone]).await;
+    let has = |node: &Node, pid: &str| {
+        node.store()
+            .list_collections()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == pid)
+    };
+    let (mut direct, mut relayed) = (Vec::new(), Vec::new());
+    for n in 0..samples {
+        tokio::time::sleep(Duration::from_millis(1_000 + 7_919 * n as u64 % 29_000)).await;
+        let started = Instant::now();
+        let pid = desktop
+            .store()
+            .create_collection(&format!("E{n}"))
+            .unwrap()
+            .id;
+        while !has(&hub, &pid) {
+            assert!(started.elapsed().as_secs() < 120);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        direct.push(started.elapsed().as_secs_f64());
+        while !has(&phone, &pid) {
+            assert!(started.elapsed().as_secs() < 180);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        relayed.push(started.elapsed().as_secs_f64());
+        eprintln!(
+            "[measure] edit {n}: hub {:.2}s, phone {:.2}s",
+            direct[n], relayed[n]
+        );
+    }
+    for (label, mut all) in [("desktop to hub", direct), ("desktop to phone", relayed)] {
+        all.sort_by(f64::total_cmp);
+        eprintln!(
+            "[measure] {label}: mean {:.2}s, median {:.2}s, max {:.2}s",
+            all.iter().sum::<f64>() / all.len() as f64,
+            all[all.len() / 2],
+            all[all.len() - 1]
+        );
+    }
+    eprintln!("[measure] idle start");
+    tokio::time::sleep(Duration::from_secs(180)).await;
+    eprintln!("[measure] idle end");
+}
+
+/// Measurement, not a check: the first sync of about 19,000 records, 10,000 of them one playlist.
+/// `BURRATA_DB_METRICS=1` adds the long waits for and holds of the database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement, takes minutes"]
+async fn measure_first_sync_of_a_large_playlist() {
+    use std::time::Instant;
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    phone.pair_to(&desktop, Tier::Manage);
+    let songs = |prefix: &str, count: usize| -> Vec<Track> {
+        (0..count)
+            .map(|i| desktop.track(&format!("{prefix}-{i}")))
+            .collect()
+    };
+    let list = |name: &str, tracks: &[Track]| {
+        let pid = desktop.store().create_collection(name).unwrap().id;
+        desktop
+            .store()
+            .replace_playlist_entries(&pid, tracks)
+            .unwrap();
+        pid
+    };
+    let big = list("Big", &songs("big", 10_000));
+    let mut small = Vec::new();
+    for n in 0..76 {
+        small.push(list(&format!("Small {n}"), &songs(&format!("s{n}"), 60)));
+    }
+    desktop
+        .store()
+        .save_library_tracks(&songs("lib", 4_300))
+        .unwrap();
+    phone
+        .sync()
+        .set_first_sync_wait(std::time::Duration::from_secs(1_800));
+    let started = Instant::now();
+    join(&phone, &desktop, all()).await;
+    eprintln!("[measure] first sync: {:?}", started.elapsed());
+    assert_eq!(phone.playlist_ids(&big), desktop.playlist_ids(&big));
+    for pid in &small {
+        assert_eq!(phone.playlist_ids(pid).len(), 60);
+    }
+    // One song more in one of 77 playlists.
+    desktop
+        .store()
+        .append_playlist_entries(&small[0], &[desktop.track("extra")])
+        .unwrap();
+    let started = Instant::now();
+    let collected = desktop.store().sync_collect().unwrap();
+    eprintln!(
+        "[measure] collect after one added song: {:?}, {collected} records",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    desktop.store().sync_collect().unwrap();
+    eprintln!("[measure] second collect: {:?}", started.elapsed());
+    let started = Instant::now();
+    desktop.store().sync_collect().unwrap();
+    eprintln!("[measure] idle collect: {:?}", started.elapsed());
+}
+
+/// An exchange that reaches its page limit says so, goes on without waiting for the
+/// timer, and tells the open pages about it only a few times.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exchange_over_the_page_limit_goes_on_by_itself() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    phone.pair_to(&desktop, Tier::Manage);
+    let store = desktop.store();
+    let lists: Vec<String> = (0..20)
+        .map(|p| {
+            let pid = store.create_collection(&format!("List {p}")).unwrap().id;
+            let tracks: Vec<Track> = (0..120)
+                .map(|i| desktop.track(&format!("{p}-{i}")))
+                .collect();
+            store.replace_playlist_entries(&pid, &tracks).unwrap();
+            pid
+        })
+        .collect();
+    let mut told = phone.daemon.bus.subscribe(
+        Some(phone.daemon.bus.last_seq()),
+        burrata_service::events::NameFilter::parse(Some("automation-library-changed")),
+    );
+    // The first page asks for permissions only, so each exchange moves one page.
+    phone.sync().set_max_rounds(2);
+    phone
+        .sync()
+        .set_first_sync_wait(std::time::Duration::from_millis(1));
+    phone
+        .sync()
+        .start(&desktop.name, cats(all()), false)
+        .await
+        .unwrap();
+    desktop.sync().accept(None, true, None).unwrap();
+    let code = desktop.sync().status().unwrap()["incoming"][0]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    phone.sync().confirm(&desktop.name, &code).await.unwrap();
+    // Nothing but the exchange itself starts the next one.
+    let started = std::time::Instant::now();
+    let mut said_incomplete = false;
+    loop {
+        let incomplete = peer_field(&phone, "Desktop", "incomplete") == true;
+        said_incomplete |= incomplete;
+        if !incomplete && lists.iter().all(|pid| phone.playlist_ids(pid).len() == 120) {
+            break;
+        }
+        // At least five exchanges: 150 s and more if each waited for the timer.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(120),
+            "the exchange did not go on by itself"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        said_incomplete,
+        "the status never said that it was incomplete"
+    );
+    assert_eq!(phone.sync().status().unwrap()["unappliedChanges"], 0);
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], true, "{report}");
+
+    // One more song in one list: no folder or section changed, the open page still hears of it.
+    phone.sync().set_max_rounds(200);
+    let count = |sub: burrata_service::events::Subscription| async move {
+        let (mut sub, mut seen) = (sub, 0);
+        while let Ok(Some(message)) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), sub.next()).await
+        {
+            let message = message.to_json();
+            assert_eq!(message["payload"]["source"], "sync", "{message}");
+            assert!(
+                message["payload"].as_object().unwrap().len() == 2,
+                "{message}"
+            );
+            seen += 1;
+        }
+        (sub, seen)
+    };
+    tokio::time::sleep(std::time::Duration::from_secs(17)).await;
+    let (sub, seen) = count(told).await;
+    assert!(
+        (1..=10).contains(&seen),
+        "{seen} reloads for one first sync"
+    );
+    told = sub;
+    phone.sync().sync_now(None).await.unwrap();
+    let (sub, seen) = count(told).await;
+    assert_eq!(seen, 0, "a sync without changes reloads nothing");
+    store
+        .add_to_collection(&lists[0], &[desktop.track("late")])
+        .unwrap();
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
+    assert_eq!(phone.playlist_ids(&lists[0]).len(), 121);
+    assert_eq!(count(sub).await.1, 1);
+
+    // A play recorded on one device reaches the other's open history page.
+    let sub = phone.daemon.bus.subscribe(
+        Some(phone.daemon.bus.last_seq()),
+        burrata_service::events::NameFilter::parse(Some("play-history-changed")),
+    );
+    assert!(desktop
+        .daemon
+        .service
+        .ctx
+        .history
+        .record_enriched(&store, "play-1", "fixture", &desktop.track("late"), None)
+        .unwrap());
+    phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(count(sub).await.1, 1);
+}

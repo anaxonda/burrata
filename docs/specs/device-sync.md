@@ -140,6 +140,17 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
   requests current permissions and receipts before uploading. Subsequent pages use `continue`
   to reuse local collection. Only the returned vector acknowledges delivery. The initiator dials
   every 30 s and on demand (`syncNow`).
+- One exchange moves at most 200 pages. When more is left, or the connection breaks after the first
+  page, the store keeps the marker `incomplete:<device>` until an exchange with that device finishes.
+  At the page limit the next run starts at once, after the other devices had their turn; an exchange
+  in which 20 pages in a row got nothing through stops and waits for the next timed run. Results carry
+  `complete` per device; status carries `incomplete` per device and `unappliedChanges` (received
+  records that cannot be written yet, without source hints that wait for their song).
+- Written changes are announced as `automation-library-changed` or `play-history-changed` with
+  `{at, source: "sync"}` and no names or ids. The first is sent at once, further ones at gaps growing
+  from 1 s to 16 s while changes keep coming. An open page reads its loaded rows again, keeps its
+  place and selection, and waits while a row is dragged, a move is saved or a row menu is open.
+  Guests never receive `play-history-changed`.
 - On first open after upgrading, seed the sending order from all surviving records including
   tombstones. Clear old peer vectors and one-time replay markers. Infer no receipts from v1
   maxima, including on unchanged links. A previous build's already-purged keys cannot be

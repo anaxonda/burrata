@@ -16,8 +16,8 @@ pub use burrata_store::android_sync_io::enable_android_sync_io;
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
-    SyncOp, SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS, CATEGORY_LIBRARY, KIND_DEVICE,
-    KIND_REMOVAL, KIND_SEALED, LIBRARY_ENABLED,
+    ShownChange, SyncOp, SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS, CATEGORY_LIBRARY,
+    KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_ENABLED,
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
@@ -267,6 +267,106 @@ struct Progress {
     touched: Option<Instant>,
 }
 
+/// How an exchange with one device ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Nothing,
+    /// The page limit was reached with more to come: go on at once.
+    More,
+    /// More to come, but no page got through any more: wait for the next run.
+    Stuck,
+}
+
+/// Pages one exchange moves before the other devices get their turn.
+const MAX_ROUNDS: usize = 200;
+/// So many pages in a row that neither side could take end an exchange.
+const MAX_ROUNDS_WITHOUT_PROGRESS: usize = 20;
+
+/// Set while an exchange with this device ended, or broke off, with more to come.
+fn incomplete_key(peer: &str) -> String {
+    format!("incomplete:{peer}")
+}
+
+/// Tells open pages that a sync changed something. The first change is told at once; while
+/// more keep coming the gap doubles, so a first sync of many pages causes few reloads.
+struct ShownChanges {
+    events: Arc<dyn burrata_core::event_sink::EventSink>,
+    state: Mutex<ShownState>,
+}
+
+#[derive(Default)]
+struct ShownState {
+    waiting: ShownChange,
+    /// A task is sleeping that will tell what waits.
+    scheduled: bool,
+    last: Option<Instant>,
+    gap: Duration,
+}
+
+const SHOWN_GAP: Duration = Duration::from_secs(1);
+const SHOWN_GAP_MAX: Duration = Duration::from_secs(16);
+
+impl ShownChanges {
+    fn note(self: &Arc<Self>, change: ShownChange) {
+        if !change.any() {
+            return;
+        }
+        let wait = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.waiting.library |= change.library;
+            state.waiting.history |= change.history;
+            if state.scheduled {
+                return;
+            }
+            let since = state.last.map(|at| at.elapsed());
+            if since.is_none_or(|since| since >= state.gap * 2) {
+                state.gap = Duration::ZERO;
+            }
+            let wait = since.map_or(Duration::ZERO, |since| state.gap.saturating_sub(since));
+            state.scheduled = !wait.is_zero();
+            wait
+        };
+        let runtime = tokio::runtime::Handle::try_current();
+        match runtime {
+            Ok(runtime) if !wait.is_zero() => {
+                let changes = Arc::clone(self);
+                runtime.spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    changes.tell();
+                });
+            }
+            _ => self.tell(),
+        }
+    }
+
+    fn tell(&self) {
+        let change = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.scheduled = false;
+            state.last = Some(Instant::now());
+            state.gap = (state.gap * 2).clamp(SHOWN_GAP, SHOWN_GAP_MAX);
+            std::mem::take(&mut state.waiting)
+        };
+        // No names or ids: guests with a shared library receive the first event too.
+        for (changed, name) in [
+            (change.library, "automation-library-changed"),
+            (change.history, "play-history-changed"),
+        ] {
+            if changed {
+                let _ = burrata_core::event_sink::try_emit(
+                    self.events.as_ref(),
+                    name,
+                    json!({"at": chrono::Utc::now().to_rfc3339(), "source": "sync"}),
+                );
+            }
+        }
+    }
+}
+
 /// How long one sync batch may take on the peer, queueing included.
 const BATCH_CALL_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -354,12 +454,14 @@ pub struct DeviceSyncService {
     hub: bool,
     minter: std::sync::OnceLock<Arc<dyn TokenMinter>>,
     embedded_permissions: Mutex<Option<std::sync::Weak<dyn TokenMinter>>>,
-    events: std::sync::OnceLock<Arc<dyn burrata_core::event_sink::EventSink>>,
+    shown: std::sync::OnceLock<Arc<ShownChanges>>,
     key_lock: Mutex<()>,
     inner: Mutex<Inner>,
     progress: Mutex<BTreeMap<String, Progress>>,
     /// How long confirming a link waits for its first sync (milliseconds).
     first_sync_wait_ms: std::sync::atomic::AtomicU64,
+    /// Pages one exchange moves at most (`MAX_ROUNDS`; fewer in tests).
+    max_rounds: std::sync::atomic::AtomicUsize,
     /// Wakes the background loop (a sync that outlasted the wait for it).
     wake: tokio::sync::Notify,
     /// One exchange at a time per process keeps merge and materialise atomic.
@@ -795,28 +897,22 @@ impl DeviceSyncService {
             hub,
             minter: std::sync::OnceLock::new(),
             embedded_permissions: Mutex::new(None),
-            events: std::sync::OnceLock::new(),
+            shown: std::sync::OnceLock::new(),
             key_lock: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
             progress: Mutex::new(BTreeMap::new()),
             wake: tokio::sync::Notify::new(),
             first_sync_wait_ms: std::sync::atomic::AtomicU64::new(FIRST_SYNC_WAIT_MS),
+            max_rounds: std::sync::atomic::AtomicUsize::new(MAX_ROUNDS),
             gate: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
     pub fn set_event_sink(&self, events: Arc<dyn burrata_core::event_sink::EventSink>) {
-        let _ = self.events.set(events);
-    }
-
-    fn notify_playlist_organization(events: Option<&dyn burrata_core::event_sink::EventSink>) {
-        if let Some(events) = events {
-            let _ = burrata_core::event_sink::try_emit(
-                events,
-                "automation-library-changed",
-                json!({"at": chrono::Utc::now().to_rfc3339()}),
-            );
-        }
+        let _ = self.shown.set(Arc::new(ShownChanges {
+            events,
+            state: Mutex::default(),
+        }));
     }
 
     /// Let this device vouch new members into the group (headless servers).
@@ -2233,14 +2329,14 @@ impl DeviceSyncService {
         let permissions = self.peer_permissions(&id)?;
         let categories = peer_categories(&link, &peer_vv, permissions);
         let peer = id.clone();
-        let events = self.events.get().cloned();
+        let shown = self.shown.get().cloned();
         let (outcome, next) = on_store_gated(&self.store, gate, move |s| {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_apply");
             let outcome =
                 s.sync_apply_peer_with(&peer, permissions.connections, &ops, &categories, collect)?;
-            if outcome.playlist_organization_changed {
-                Self::notify_playlist_organization(events.as_deref());
+            if let Some(shown) = &shown {
+                shown.note(outcome.shown);
             }
             Ok::<_, String>(outcome)
         })
@@ -2812,6 +2908,11 @@ impl DeviceSyncService {
         );
     }
 
+    pub fn set_max_rounds(&self, rounds: usize) {
+        self.max_rounds
+            .store(rounds, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn claim_exchange<'a>(
         &'a self,
         peer_id: &'a str,
@@ -2911,7 +3012,13 @@ impl DeviceSyncService {
         )
         .await
         {
-            Ok(result) => result.map(|_| true),
+            Ok(result) => result.map(|report| {
+                report["peers"].as_array().is_none_or(|peers| {
+                    peers
+                        .iter()
+                        .all(|p| p["ok"] != true || p["complete"] == true)
+                })
+            }),
             Err(_) => {
                 self.wake.notify_one();
                 Ok(false)
@@ -2948,6 +3055,7 @@ impl DeviceSyncService {
         let named = peer.is_some();
         let mut reports = Vec::new();
         let mut beats = Vec::new();
+        let mut unfinished = false;
         'peers: for p in peers {
             if p.role != "initiator" {
                 if named {
@@ -3048,11 +3156,17 @@ impl DeviceSyncService {
             } else if stopped {
                 self.store.sync_peer_resume(&p.peer_id).map_err(fail)?;
             }
-            beats.extend(result.ok().flatten());
-            reports.push(
-                json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error,
-                "resumed": stopped && error.is_none()}),
-            );
+            let (turn, left) = result.unwrap_or((None, Left::Nothing));
+            beats.extend(turn);
+            let mut report = json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error,
+                "resumed": stopped && error.is_none(),
+                "complete": error.is_none() && left == Left::Nothing});
+            if left != Left::Nothing {
+                report["note"] = json!("Not everything is synced yet. It continues by itself.");
+            }
+            reports.push(report);
+            // The other devices have their turn first, then this one goes on.
+            unfinished |= left == Left::More;
         }
         if reports.is_empty() {
             if let Some(name) = peer {
@@ -3062,6 +3176,9 @@ impl DeviceSyncService {
             }
         }
         self.after_exchange().await;
+        if unfinished {
+            self.wake.notify_one();
+        }
         if origin == "pairing" {
             // Whoever links the devices does not wait for beats.
             self.wake.notify_one();
@@ -3076,7 +3193,7 @@ impl DeviceSyncService {
         link: &SyncPeer,
         probe: Option<&'static str>,
         asked: bool,
-    ) -> Result<Option<BeatTurn>, CommandError> {
+    ) -> Result<(Option<BeatTurn>, Left), CommandError> {
         let dir_id = self
             .store
             .sync_meta(&format!("peer_ref:{}", link.peer_id))
@@ -3103,19 +3220,20 @@ impl DeviceSyncService {
         link: &SyncPeer,
         dir_id: &str,
         probe: Option<&'static str>,
-    ) -> Result<Option<BeatTurn>, CommandError> {
+    ) -> Result<(Option<BeatTurn>, Left), CommandError> {
         let (client, primary) = self.dial_sync(&link.peer_id, dir_id).await?;
         let me = self.device_id()?;
-        let beats = self.exchange_rounds(link, &client, me, probe).await?;
+        let (beats, left) = self.exchange_rounds(link, &client, me, probe).await?;
         if let Some(primary) = primary {
             self.learn_after_exchange(dir_id, primary, &client).await;
         }
-        Ok(beats.map(|peer_vv| BeatTurn {
+        let beats = beats.map(|peer_vv| BeatTurn {
             link: link.clone(),
             client,
             peer_vv,
             theirs: None,
-        }))
+        });
+        Ok((beats, left))
     }
 
     async fn exchange_rounds(
@@ -3124,11 +3242,16 @@ impl DeviceSyncService {
         client: &RemoteClient,
         me: String,
         probe: Option<&'static str>,
-    ) -> Result<Option<BTreeMap<String, String>>, CommandError> {
+    ) -> Result<(Option<BTreeMap<String, String>>, Left), CommandError> {
         let mut peer_vv = BTreeMap::new();
+        let max_rounds = self.max_rounds.load(std::sync::atomic::Ordering::Relaxed);
+        let mut left = Left::More;
+        let mut marked = false;
+        // What each side had taken after the last page that got through.
+        let (mut reached, mut idle_rounds) = ((BTreeMap::new(), BTreeMap::new()), 0);
         let mut takes_beats = false;
         let library_negotiated = link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
-        for round in 0..200 {
+        for round in 0..max_rounds {
             let first = round == 0;
             let sample = probe.filter(|_| round < 2 || round % 8 == 0);
             let prepare_probe = sync_fixture_phase(sample, round, "collect_select");
@@ -3207,7 +3330,7 @@ impl DeviceSyncService {
             let permissions = self.peer_permissions(&peer_id)?;
             let categories = peer_categories(link, &vv, permissions);
             takes_beats = reply["beats"] == true && shares_beats(&categories);
-            let events = self.events.get().cloned();
+            let shown = self.shown.get().cloned();
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                 #[cfg(all(target_os = "android", debug_assertions))]
                 let _sync_io = android_sync_io::sample("initiator_apply_progress");
@@ -3218,14 +3341,14 @@ impl DeviceSyncService {
                     &categories,
                     false,
                 )?;
-                if outcome.playlist_organization_changed {
-                    Self::notify_playlist_organization(events.as_deref());
+                if let Some(shown) = &shown {
+                    shown.note(outcome.shown);
                 }
                 s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)?;
-                Ok::<_, String>(outcome.skewed > 0)
+                Ok::<_, String>((outcome.skewed > 0, s.sync_vv_for(&peer_id)?))
             })
             .await?;
-            let skewed = result.map_err(fail)?;
+            let (skewed, taken) = result.map_err(fail)?;
             inline(|| self.note_skew(&link.peer_id, skewed));
             finish_sync_fixture_phase(apply_probe, round, "apply");
             if let Some(origin) = sample {
@@ -3234,10 +3357,36 @@ impl DeviceSyncService {
                 );
             }
             if !more_out && reply["more"].as_bool() != Some(true) {
+                left = Left::Nothing;
                 break;
             }
+            let now = (taken, peer_vv.clone());
+            idle_rounds = if now == reached { idle_rounds + 1 } else { 0 };
+            reached = now;
+            if idle_rounds >= MAX_ROUNDS_WITHOUT_PROGRESS {
+                left = Left::Stuck;
+                break;
+            }
+            // Kept in the store, so it also shows after a lost connection or a restart.
+            // The first page never says whether there is more.
+            if !first && !marked {
+                marked = true;
+                self.store
+                    .sync_set_meta(&incomplete_key(&link.peer_id), "1")
+                    .map_err(fail)?;
+            }
         }
-        Ok(takes_beats.then_some(peer_vv))
+        if left == Left::Nothing {
+            let key = incomplete_key(&link.peer_id);
+            if self.store.sync_meta(&key).map_err(fail)?.is_some() {
+                self.store.sync_delete_meta(&key).map_err(fail)?;
+            }
+        }
+        // Beats never go before other changes.
+        Ok((
+            (takes_beats && left == Left::Nothing).then_some(peer_vv),
+            left,
+        ))
     }
 
     /// Beats, after every device had its ordinary exchange: one page per device and
@@ -3346,15 +3495,14 @@ impl DeviceSyncService {
         let _ = self.receive_sealed().await;
         {
             let gate = Arc::clone(&self.gate).lock_owned().await;
-            let events = self.events.get().cloned();
+            let shown = self.shown.get().cloned();
             let _ = on_store_gated(&self.store, gate, move |s| {
                 #[cfg(all(target_os = "android", debug_assertions))]
                 let _sync_io = android_sync_io::sample("post_exchange_compact");
-                if matches!(
-                    s.sync_retry_unmaterialized_with_organization(),
-                    Ok((_, true))
-                ) {
-                    Self::notify_playlist_organization(events.as_deref());
+                if let (Some(shown), Ok((_, _, change))) =
+                    (&shown, s.sync_retry_unmaterialized_with_changes())
+                {
+                    shown.note(change);
                 }
                 let _ = s.sync_compact();
                 s.sync_expire_unconfirmed(7 * 24 * 3600 * 1000)
@@ -3794,6 +3942,9 @@ impl DeviceSyncService {
                 "clockWarning": clock_warning,
                 "connectionsWarning": null,
                 "syncing": self.progress_of(&p.peer_id, Some(pending)),
+                // The last exchange ended with more to come. It continues by itself.
+                "incomplete": p.state == "active"
+                    && self.store.sync_meta(&incomplete_key(&p.peer_id)).map_err(fail)?.is_some(),
                 // Why a stopped link stopped, and what can be done about it.
                 "stoppedBy": (p.state == "stopped").then(|| self.stopped_by(&p.peer_id)),
                 "canLinkAgain": p.state == "stopped",
@@ -3840,6 +3991,8 @@ impl DeviceSyncService {
             "pendingApproval": self.device_trust().map(|(_, p)| p).unwrap_or_default().iter()
                 .map(|(id, name, fp, hub)| json!({"deviceId": id, "name": name, "fingerprint": fp, "claimsHub": hub})).collect::<Vec<_>>(),
             "fingerprint": self.keys().map(|k| fingerprint(&k.public_hex(), &k.sign_public_hex())).ok(),
+            // What the person is told; the count after it includes source hints.
+            "unappliedChanges": self.store.sync_unapplied_changes().unwrap_or(0),
             "unappliedRecords": self.store.sync_unmaterialized().map(|v| v.len()).unwrap_or(0),
             "groupId": self.store.sync_group_id_if_any().map_err(fail)?,
             "trash": self.store.sync_trash().map_err(fail)?,
