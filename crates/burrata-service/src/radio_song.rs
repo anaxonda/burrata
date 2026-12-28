@@ -759,11 +759,82 @@ mod tests {
             assert_eq!(result["needsSource"][0]["reason"], SEVERAL_MATCHES);
         }
         assert_eq!(saved_unresolved(&store).len(), 1);
-        // The same row with the station's ISRC settles it.
+        // A row with the station's ISRC settles it.
         let mut right = other;
+        (right.id, right.provider_id) = ("deezer:8".into(), "8".into());
         right.isrc = song.isrc.clone();
+        store.cache_track(&right).unwrap();
         let result = run(right, true).await;
-        assert_eq!(result["wouldMigrate"][0]["to"], "deezer:7");
+        assert_eq!(result["wouldMigrate"][0]["to"], "deezer:8");
+    }
+
+    #[tokio::test]
+    async fn a_saved_listing_with_another_isrc_is_never_merged_into() {
+        let mut song = saved_radio("Thick As Thieves", "Natalie Merchant");
+        song.isrc = Some("USEE19800001".into());
+        let (dir, store) = store_with(&[&song]);
+        store.set_favorite(&song, true).unwrap();
+        let mut listed = recording("7", &song.title, &song.artist, "Ophelia", 251.0);
+        (listed.id, listed.provider) = ("deezer:7".into(), "deezer".into());
+        let mut found = listed.clone();
+        listed.isrc = Some("USEE10500002".into());
+        store.cache_track(&listed).unwrap();
+        drop(store);
+        let lock = tokio::sync::Mutex::new(());
+        // The second round starts from the reopened database.
+        for _ in 0..2 {
+            let store =
+                burrata_engine::storage_open::open_store(&dir.path().join("l.sqlite")).unwrap();
+            for dry_run in [true, false] {
+                // The lookup refuses the row that lacks the code; a resolver that misses it is
+                // stopped by the destination itself.
+                for checked in [true, false] {
+                    // Forget the refusal of the round before.
+                    let key = lookup_key(&saved_unresolved(&store)[0]);
+                    store
+                        .set_provider_cache(FAILED, &key, &json!(null), 0)
+                        .unwrap();
+                    let result = migrate_with(&store, &lock, dry_run, |track: Track| {
+                        let mut answers = burrata_providers::radio_song::CatalogAnswers::default();
+                        let answer = if checked {
+                            answers
+                                .adopt(&store, &track, &mut vec![found.clone()], "deezer")
+                                .unwrap_or_else(|| {
+                                    Resolution::Unresolved(answers.reason().to_owned())
+                                })
+                        } else {
+                            Resolution::Resolved(Box::new(link_back(&track, found.clone())))
+                        };
+                        async move { answer }
+                    })
+                    .await;
+                    assert_eq!(result["migrated"], json!([]));
+                    assert_eq!(result["wouldMigrate"], json!([]));
+                    let reason = result["needsSource"][0]["reason"].as_str().unwrap();
+                    assert_eq!(reason.contains("names another recording"), !checked);
+                }
+            }
+            // The merge checks for itself, whatever came before it.
+            let merged = store.merge_recording_automatically("deezer:7", &song.id);
+            assert!(merged
+                .unwrap_err()
+                .to_string()
+                .contains("another recording"));
+            assert_eq!(saved_unresolved(&store).len(), 1);
+            let favorites = store.list_tracks("favorites", None).unwrap();
+            assert_eq!(favorites.len(), 1);
+            assert_eq!(favorites[0].id, song.id);
+        }
+        // The same listing with the station's ISRC is fine.
+        found.isrc = song.isrc.clone();
+        (found.id, found.provider_id) = ("deezer:8".into(), "8".into());
+        let store = burrata_engine::storage_open::open_store(&dir.path().join("l.sqlite")).unwrap();
+        store.cache_track(&found).unwrap();
+        store.recording_merge_snapshot(&found.id, &song.id).unwrap();
+        store
+            .merge_recording_automatically(&found.id, &song.id)
+            .unwrap();
+        assert!(saved_unresolved(&store).is_empty());
     }
 
     #[tokio::test]

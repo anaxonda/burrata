@@ -2501,6 +2501,36 @@ pub fn choose_play_anyway_source(
     Ok(offer)
 }
 
+/// Whether `candidate` is exactly the source the user chose for `track`.
+pub fn is_user_chosen_source(
+    track: &Track,
+    choice: &burrata_core::playback_selection::UserSourceChoice,
+    candidate: &Candidate,
+) -> bool {
+    let page = |url: &str| linked_candidate_from_url(track, url, false);
+    let Some(chosen) = page(&choice.url).filter(|chosen| chosen.provider == candidate.provider)
+    else {
+        return false;
+    };
+    if crate::radio_song::is_playback_only(candidate) {
+        return false;
+    }
+    match chosen.provider.as_str() {
+        "youtube" => {
+            chosen.id == candidate.id && choice.source_id.as_ref().is_none_or(|id| *id == chosen.id)
+        }
+        // The page names no id; the resolver read it from that page.
+        "soundcloud" => {
+            candidate
+                .id
+                .strip_prefix("soundcloud:")
+                .is_some_and(valid_soundcloud_provider_id)
+                && page(&candidate.url).is_some_and(|found| found.url == chosen.url)
+        }
+        _ => false,
+    }
+}
+
 /// The persisted user-chosen source for a request, as an explicit candidate.
 fn user_chosen_candidate(store: &Store, track: &Track) -> Option<Candidate> {
     let value = store
