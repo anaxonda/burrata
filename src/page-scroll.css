@@ -85,7 +85,7 @@ html.page-scroll .app-shell.phone > main .search-content .results-text-filter.st
 
 html.page-scroll .app-shell.phone > main :is(.list-header:not(.compact, .docked), .phone-letter-head) { top: var(--sai-top); }
 /* Bars that stick to the bottom of a list stop above the fixed mini player and tab bar. */
-html.page-scroll .app-shell.phone > main :is(.playlist-selection-actions, .selection-host:has(> .compact), .phone-selection-bar, .remote-import-footer, .party-panel .actions) {
+html.page-scroll .app-shell.phone > main :is(.playlist-selection-actions, .selection-host:has(> .compact), .phone-selection-bar, .remote-import-footer) {
   bottom: var(--page-bottom);
 }
 

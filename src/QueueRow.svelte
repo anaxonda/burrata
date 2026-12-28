@@ -4,7 +4,7 @@
   import type { Snippet } from "svelte";
   import { playable } from "./lib/api";
   import ArtworkImage from "./ArtworkImage.svelte";
-  import { queueArtworkLookup, trackArtworkSources } from "./lib/catalog-artwork";
+  import { partyArtworkSources, queueArtworkLookup, trackArtworkSources } from "./lib/catalog-artwork";
   import type { PartyTrack } from "./lib/party";
   let { track, playback, phoneRow = false, addedBy = null, own = false, current = false, actions, testId, onSelect, selectLabel, selectTestId }: {
     track: PartyTrack | Track;
@@ -35,7 +35,8 @@
 {/snippet}
 
 {#snippet body()}
-  {#if track.artworkUrl}<img src={playable(track.artworkUrl)} alt="" width="44" height="44" />{:else}<span class="art" aria-hidden="true">♫</span>{/if}
+  {@const covers = partyArtworkSources(track)}
+  {#if track.artworkUrl}<img src={playable(track.artworkUrl)} alt="" width="44" height="44" />{:else}<span class="art" aria-hidden="true">{#if covers.length}<ArtworkImage urls={covers} />{:else}♫{/if}</span>{/if}
   {@render copy()}
 {/snippet}
 

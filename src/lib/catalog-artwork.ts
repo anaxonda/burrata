@@ -1,5 +1,6 @@
 import type { Track } from "./types";
-import { call } from "./api";
+import { call, capabilities, playable } from "./api";
+import type { PartyTrack } from "./party";
 import { transport } from "./transport";
 import { webDevice } from "./web-device.svelte";
 import { subsonicArtworkDataUrl, subsonicTrackArtworkKey } from "./subsonic";
@@ -27,6 +28,13 @@ export function trackArtworkSources(track: Track): (string | null | undefined)[]
   // A browser has no file access: a local track's embedded cover comes from the daemon by track id.
   const embedded = !track.artworkUrl && track.assetId && transport().capabilities().web ? transport().assetUrl(`track-artwork:${track.id}`) : null;
   return [track.artworkUrl, group, musicBrainzCover(provenance?.requestedReleaseSourceUrl), ...(embedded ? [embedded] : [])];
+}
+
+/** A party song's cover: its own address, else the server's copy by track id (it checks the song is shared). A song without a
+ *  source is one the host has not shared: nothing is asked for it. */
+export function partyArtworkSources(track: PartyTrack | Track): string[] {
+  const own = track.artworkUrl ? [playable(track.artworkUrl)] : [];
+  return capabilities().web && track.provider ? [...own, transport().assetUrl(`track-artwork:${track.id}`)] : own;
 }
 
 /** How a track row loads artwork it does not carry as a URL (server libraries, Last.fm top tracks). */

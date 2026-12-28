@@ -6,9 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 
 const calls: { command: string; args?: Record<string, unknown> }[] = [];
+let web = false;
 let handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {};
 vi.mock("./lib/api", () => ({
-  capabilities: () => ({ tauri: false, web: false }),
+  capabilities: () => ({ tauri: false, web }),
   playable: (url: string) => url,
   desktop: () => false,
   call: async (command: string, args?: Record<string, unknown>) => {
@@ -20,7 +21,7 @@ vi.mock("./lib/api", () => ({
     return handler(inner);
   },
 }));
-vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
+vi.mock("./lib/transport", () => ({ transport: () => ({ assetUrl: (key: string) => `/asset/${key}`, capabilities: () => ({ web }) }) }));
 import PartyGuest from "./PartyGuest.svelte";
 import { chooseSort } from "./test-list-controls";
 import { pushLayer } from "./lib/back-stack";
@@ -30,7 +31,7 @@ beforeEach(() => {
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
 });
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; vi.unstubAllGlobals(); });
+afterEach(() => { web = false; destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; vi.unstubAllGlobals(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 function render(props: Record<string, unknown> = {}) {
   const target = document.createElement("div");
@@ -502,6 +503,31 @@ describe("PartyGuest", () => {
     expect(by(target, "party-queue")!.querySelector("img")).toBeNull();
     await openTab(target, NOW);
     for (const img of target.querySelectorAll("img")) expect(img.getAttribute("src")).toMatch(/^data:/); // the drawn cover only
+  });
+
+  it("asks the server for the cover of a song without an address, never for one the host has not shared", async () => {
+    web = true;
+    const local = { id: "local:a", title: "Local", artist: "Band", provider: "local" };
+    handlers = { get_party_state: () => ({ ...playing, nowPlaying: { ...playing.nowPlaying, track: local }, queue: [{ entryId: "e1", track: { ...local, id: "local:b" }, addedBy: "Host" }, { entryId: "e2", track: { id: "p", title: "Unknown track", artist: "" }, addedBy: "Ann" }] }) };
+    const target = render();
+    await settle();
+    expect(by(target, "party-mini")!.querySelector("img")!.getAttribute("src")).toBe("/asset/track-artwork:local:a");
+    expect([...by(target, "party-queue")!.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toEqual(["/asset/track-artwork:local:b"]);
+  });
+
+  it("adds a found song when its title is tapped", async () => {
+    handlers = {
+      get_party_state: () => base,
+      search_source: (args) => ({ complete: true, results: (args!.sourceIds as string[])[0] === "deezer" ? [row("d1", "Found", "deezer")] : [] }),
+      party_add_to_queue: () => ({ added: true }),
+    };
+    const target = render({ name: "Ann" });
+    await settle();
+    await search(target, "found");
+    target.querySelector<HTMLButtonElement>('.result-row .track-title[aria-label="Add Found to queue"]')!.click();
+    await settle();
+    expect(calls.filter((c) => c.command === "party_add_to_queue").map((c) => c.args)).toEqual([{ trackId: "d1" }]);
+    expect(by(target, "party-notice")!.textContent).toBe("Added Found");
   });
 
   it("says the party has ended and offers nothing more", async () => {

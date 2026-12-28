@@ -5,7 +5,7 @@
   import TransportIcon from "./TransportIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import "./guest-tokens.css";
-  import { playable } from "./lib/api";
+  import { partyArtworkSources } from "./lib/catalog-artwork";
   import ArtworkImage from "./ArtworkImage.svelte";
   import NowPlayingView from "./NowPlayingView.svelte";
   import QueueRow from "./QueueRow.svelte";
@@ -176,7 +176,7 @@
   }
 
   const item = $derived(view?.nowPlaying ?? null);
-  const art = $derived(item?.track.artworkUrl ? playable(item.track.artworkUrl) : null);
+  const art = $derived(item ? partyArtworkSources(item.track)[0] ?? null : null);
   /** The server's compact row as the Now Playing view's track: only the fields it was sent. */
   const track = $derived<Track | null>(item ? {
     ...item.track, title: item.track.title ?? "Unknown track", artist: item.track.artist ?? "",
@@ -237,7 +237,7 @@
 <!-- .phone shares the owner's compact phone search (phone-layout.css): one row, options in a sheet. -->
 <main class="party-guest" class:phone={isPhone()} data-testid="party-guest" data-tab={tab} style:--party-bottom="{bottomHeight}px">
   <header>
-    <h1 data-testid="party-guest-title">{view?.settings?.hostName || "Party"}</h1>
+    <h1 data-testid="party-guest-title" title={view?.settings?.hostName || undefined}>{view?.settings?.hostName || "Party"}</h1>
     {#if you && !renaming && view?.active !== false}<span class="limits" data-testid="party-queued">{limitText(you)}</span>{/if}
     {#if renaming}
       <form class="who-edit" data-testid="party-who-form" onsubmit={(event) => { event.preventDefault(); void saveName(); }}>
@@ -316,7 +316,7 @@
 <style>
   .party-guest { position: fixed; inset: 0; display: flex; flex-direction: column; box-sizing: border-box; max-width: 32rem; margin: 0 auto; color: var(--text); background: var(--base); }
   header { position: relative; z-index: 56; display: flex; flex-wrap: wrap; gap: 0 0.6rem; align-items: center; padding: calc(0.4rem + var(--sai-top)) 1rem 0.1rem; }
-  h1 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--party); font-size: 1.15rem; }
+  h1 { flex: 1 1 6rem; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--party); font-size: 1.15rem; }
   h2 { margin: 0 0 0.4rem; font-size: 1rem; }
   .muted { opacity: 0.65; font-size: 0.85rem; }
   .limits { font-size: 0.8rem; opacity: 0.75; white-space: nowrap; }
@@ -355,7 +355,7 @@
   .tabs button { min-height: 56px; border: 0; border-radius: 0; background: transparent; color: inherit; opacity: 0.7; font-weight: 600; }
   .tabs button.active { color: var(--party); opacity: 1; box-shadow: inset 0 2px 0 var(--party); }
   button { min-height: 2.4rem; }
-  button.who { background: transparent; border: 0; padding: 4px 6px; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  button.who { flex: 0 1 auto; min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; border: 0; padding: 4px 6px; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
   .who-edit { display: flex; flex: 1 0 100%; gap: 6px; align-items: center; }
   .who-edit input { flex: 1; min-width: 0; }
   /* Landscape phones and short windows: more width, so Now Playing puts the artwork beside its controls. */
