@@ -28,6 +28,7 @@ export interface PartyItem {
   entryId: string;
   track: PartyTrack;
   addedBy: string | null;
+  own?: boolean;
   /** Host view only. */
   addedById?: string | null;
   position?: number;
@@ -66,6 +67,11 @@ export interface PartySettings {
   allowPlayNext: boolean;
   skipMode: SkipMode;
   voteThreshold: number | null;
+  singleGuestSkip?: boolean;
+  hostControl?: PauseControl;
+  speakerControl?: PauseControl;
+  takeover?: "ask" | "immediate";
+  hostLeaves?: "longest" | "anyone" | "end";
   queueLimit: number;
   rateLimitSeconds: number;
   explicitFilter: boolean;
@@ -100,6 +106,7 @@ export interface PartyYou {
 /** `get_party_state`: what a guest sees. */
 export interface PartyGuestState {
   speakerAvailable?: boolean;
+  roles?: RoleSummary;
   active: boolean;
   settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean; sharing?: PartySharing; pauseControl?: PauseControl; hostName?: string };
   guests?: number;
@@ -131,7 +138,17 @@ export interface PartyAdded {
 }
 
 /** `get_party`: the host's view. */
+export interface RoleSummary {
+  hostName?: string | null;
+  speakerName?: string | null;
+  isHost: boolean;
+  isSpeaker: boolean;
+  pending?: boolean;
+  request?: string | null;
+}
+
 export interface PartyHostState {
+  roles?: RoleSummary;
   active: boolean;
   settings: PartySettings;
   partyId?: string;
@@ -158,7 +175,7 @@ type CallTool = <T>(tool: string, args: Record<string, unknown>) => Promise<T>;
 export function partyTool<T>(tool: string, args: Record<string, unknown> = {}): Promise<T> {
   const web = transport() as unknown as { callTool?: CallTool };
   if (capabilities().web && typeof web.callTool === "function") return web.callTool<T>(tool, args);
-  return call<T>(tool, { arguments: args });
+  return call<T>(tool, tool === "party_control" ? args : { arguments: args });
 }
 
 export function errorText(failure: unknown, fallback: string): string {

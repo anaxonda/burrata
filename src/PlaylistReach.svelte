@@ -3,7 +3,8 @@
   import GuestPlaylistPicker from "./GuestPlaylistPicker.svelte";
 
   type Scope = { mode: "none" | "selected" | "all"; playlists: string[] };
-  let { label, scope, playlists, loaded, onUpdate }: {
+  let { favorites = [], label, scope, playlists, loaded, onUpdate }: {
+    favorites?: string[];
     label: string;
     scope: Scope;
     playlists: { id: string; name: string }[];
@@ -19,6 +20,6 @@
     <option value="none">None</option><option value="selected">Selected playlists</option><option value="all">All</option>
   </select></label>
 {#if scope.mode === "selected"}
-  <GuestPlaylistPicker {label} verb={label.startsWith("Edit") ? "editable" : "shared"} {playlists} {loaded} selected={scope.playlists}
+  <GuestPlaylistPicker {label} verb={label.startsWith("Edit") ? "editable" : "shared"} {playlists} {loaded} selected={scope.playlists.filter(id => !favorites.includes(id))}
     onToggle={(id) => onUpdate({ mode: "selected", playlists: toggle(id) })} />
 {/if}

@@ -137,8 +137,11 @@ The web client in Safari asks for `format=safari`, or `format=safari-opus` when 
 
 ### Party control and speaker sessions
 
-The running install holds the party. Restart ends it. Guests need a fresh
-invitation after restart. There is no server transfer operation.
+The install restores an unexpired party paused after a planned or unexpected
+restart. The existing link, roles, queue, votes and blocks survive. Recovery
+requires the private party-v1.bin checkpoint, its party-v1.key, the matching
+device records and native queue. End removes the checkpoint. Invalid or
+expired state restores no party. There is no server transfer operation.
 
 Use `party_control` with `{"action":"state"}` to read your roles, playback,
 `partyId` and `revision`. Include both values with every change. Refresh after
@@ -153,15 +156,17 @@ the invitation and member list, never an owner token.
   member ID. `end` ends without saving a playlist. `drop` takes an entry ID.
   `pause` takes `paused` and the current entry ID. A listening starter uses
   `add` with `trackId` and optional `playNext`.
-- `move` takes `entryId` and an optional target member, defaulting to the
-  caller. The target starts muted and sends `ready` or `cancel`. Preparation
-  expires after 20 seconds. The previous browser pauses before sending
-  `released`. Only the current speaker sends `report` with position in seconds
-  or `ended`. Include the occurrence's `entryId` with each of these messages.
+- Only the owner may `move` to `target: "server"` with the current `entryId`.
+  The old browser pauses and sends `released` with the entry and position.
+  A request expires after 20 seconds. A failed start leaves the old speaker
+  assigned. Only that session may send `report` or `ended` for the occurrence.
+  Moving to a browser is disabled.
+- Vote mode uses `singleGuestSkip` (default true). With only one guest
+  connected, one vote skips when enabled. With more guests the usual
+  threshold applies. Queue rows include the caller-specific `own` flag.
 - The owner can persist `hostControl` and `speakerControl` (host or everyone),
   `takeover` (ask or immediate), and `hostLeaves` (longest, anyone or end).
   The first value in each list is the default for existing settings.
 
-Browser handoff is experimental. After moving off native output the server
-maintains the remaining queue separately. Returning that queue to the native
-player and recovering an interrupted final speaker change are open issues.
+The server keeps a guest-started queue separate until the owner explicitly
+returns it to native output. Another native queue prevents the move.

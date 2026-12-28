@@ -1,6 +1,8 @@
 <script lang="ts">
   import { copyText } from "./lib/copy-text";
   import SharingSheet from "./SharingSheet.svelte";
+  import PartyPanel from "./PartyPanel.svelte";
+  import LibraryPermissions from "./LibraryPermissions.svelte";
   import PlaylistReach from "./PlaylistReach.svelte";
   import { call } from "./lib/api";
   import { shareablePlaylists } from "./lib/shareable-playlists";
@@ -8,12 +10,13 @@
   import { tick } from "svelte";
 
   /** Settings → Devices and Sharing → Guests: what a guest who opens your link may do. One row per permission. */
-  let { running = false, active = true, addressPending = false, firstUse = false, busy = false, showLink = $bindable(false), ensureSharing }: {
+  let { running = false, active = true, addressPending = false, firstUse = false, busy = false, showLink = $bindable(false), ensureSharing, party = $bindable(null), editingParty = $bindable(false) }: {
+    party?: import("./lib/party").PartyHostState | null; editingParty?: boolean;
     running?: boolean; active?: boolean; addressPending?: boolean; firstUse?: boolean; busy?: boolean; showLink?: boolean; ensureSharing?: (guestInvite?: boolean) => Promise<boolean>;
   } = $props();
 
   type Reach = { mode: "none" | "selected" | "all"; playlists: string[] };
-  type LibraryAccess = { savedLibrary: boolean; jellyfin: boolean; subsonic: boolean; playlists: Reach };
+  type LibraryAccess = import("./lib/party").PartyLibraryAccess;
   type Perms = {
     libraryAccess?: LibraryAccess;
     library: Reach; searchOnline: boolean; playback: "none" | "queue" | "full";
@@ -50,6 +53,7 @@
   let policy = $state<Perms | null>(null);
   let guests = $state<Guest[]>([]);
   let playlists = $state<{ id: string; name: string }[]>([]);
+  let favorites = $state<string[]>([]);
   let playlistsLoaded = $state(false);
   let open = $state<string | null>(null);
   let error = $state("");
@@ -66,6 +70,7 @@
   let storedPolicy: Perms | null = null;
   let copied = $state(false);
   let permissionsOpen = $state(false);
+  let partyDirty = $state(false);
   const saved = $derived(policy ?? newGuestDefault());
   // Project old scopes for display only. Editing a source or playlist scope
   // opts this policy into the new representation. No legacy grant implies a server grant.
@@ -89,6 +94,8 @@
   const libraryLabel = $derived(librarySummary(saved));
 
   function closePermissions() {
+    partyDirty = false;
+    editingParty = false;
     permissionsOpen = false;
     open = null;
     defaultsChanged = false;
@@ -160,7 +167,7 @@
   $effect(() => {
     if (!active || !loaded || (!permissionsOpen && !selectedScope)) return;
     let cancelled = false;
-    void shareablePlaylists(call).then((all) => {
+    void shareablePlaylists(call, (ids) => { if (!cancelled) favorites = ids; }).then((all) => {
       if (cancelled || !all) return;
       playlists = all;
       playlistsLoaded = true;
@@ -253,10 +260,6 @@
   {@const updateAccess = (patch: Partial<LibraryAccess>) => put({
     libraryAccess: { ...access, ...patch }, library: { mode: "none", playlists: [] },
   })}
-  {#snippet source(label: string, key: "savedLibrary" | "jellyfin" | "subsonic")}
-    <label><span>{label}</span>
-      <input type="checkbox" checked={access[key]} onchange={(e) => updateAccess({ [key]: e.currentTarget.checked })} /></label>
-  {/snippet}
   {#snippet flag(label: string, key: keyof Perms)}
     <label><span>{label}</span>
       <input type="checkbox" checked={Boolean(p[key])} onchange={(e) => put({ [key]: e.currentTarget.checked } as Partial<Perms>)} /></label>
@@ -265,12 +268,9 @@
     <details class="permission-group">
       <summary><span>Library and search<small>{sourceControls ? librarySummary(p) : reachLabel(p.library)} · Online search {p.searchOnline ? "on" : "off"}</small></span></summary>
       {#if sourceControls}
-        {@render source("Saved music", "savedLibrary")}
-        {@render source("Jellyfin", "jellyfin")}
-        {@render source("Subsonic", "subsonic")}
-        <PlaylistReach label="Share playlists" scope={access.playlists} {playlists} loaded={playlistsLoaded} onUpdate={(playlists) => updateAccess({ playlists })} />
+        <LibraryPermissions {favorites} {access} {playlists} loaded={playlistsLoaded} update={updateAccess} />
       {:else}
-        <PlaylistReach label="Your library" scope={p.library} {playlists} loaded={playlistsLoaded} onUpdate={(library) => put({ library })} />
+        <PlaylistReach {favorites} label="Your library" scope={p.library} {playlists} loaded={playlistsLoaded} onUpdate={(library) => put({ library })} />
       {/if}
       {@render flag("Search online", "searchOnline")}
     </details>
@@ -288,7 +288,7 @@
       {@render flag("Own playlists in their browser", "browserPlaylists")}
       {@render flag("Save their playlists on your server", "savePlaylistsOnServer")}
       {@render flag("Export playlists", "exportPlaylists")}
-      <PlaylistReach label="Edit your playlists" scope={p.editPlaylists} {playlists} loaded={playlistsLoaded} onUpdate={(editPlaylists) => put({ editPlaylists })} />
+      <PlaylistReach {favorites} label="Edit your playlists" scope={p.editPlaylists} {playlists} loaded={playlistsLoaded} onUpdate={(editPlaylists) => put({ editPlaylists })} />
     </details>
     <details class="permission-group">
       <summary><span>Downloads<small>{enabled([p.saveToDevice && "Their device", p.downloadOnServer && "Your server"])}</small></span></summary>
@@ -353,8 +353,21 @@
   <p class="settings-group-hint" id="guest-resume-hint">The same address and code work again after a restart. The address can change if the router gives this computer another one.{resumeAfterRestart && saved.duration !== "untilStopped" ? ` “${duration(saved)}” still ends on time: once it is over, a restart leaves guest access closed.` : ""}</p>
 {/if}
 {/if}
-{#if permissionsOpen && notAllowed === null}
-  <SharingSheet title="Guest permissions" onclose={closePermissions}>
+{#if editingParty || (permissionsOpen && notAllowed === null)}
+  <SharingSheet title={editingParty ? "Party permissions" : "Guest permissions"} onclose={closePermissions}>
+  {#if party && notAllowed === null}
+    <div class="permission-tabs" role="group" aria-label="Permissions for">
+      <button type="button" aria-pressed={!editingParty} disabled={saving || partyDirty} onclick={() => { editingParty = false; permissionsOpen = true; }}>Guests</button>
+      <button type="button" aria-pressed={editingParty} disabled={saving || defaultsChanged} onclick={() => editingParty = true}>Party</button>
+    </div>
+  {/if}
+  {#if editingParty}
+    {#if party?.settings}
+      <PartyPanel {party} bind:dirty={partyDirty} onchange={(next) => party = next} onclose={closePermissions} />
+    {:else}
+      <p role="status">Party permissions are unavailable.</p>
+    {/if}
+  {:else}
   {#if loaded}
   <div class="guest-access" data-testid="guest-access">
     <p class="settings-group-hint">Guest access {admission ? "on" : "off"} · Defaults apply to new guests.</p>
@@ -410,8 +423,9 @@
     <p class="settings-group-hint">Guest permissions are unavailable.</p>
     <button type="button" class="secondary" onclick={() => void refresh()}>Try again</button>
   {/if}
+  {/if}
   {#snippet footer()}
-    {#if loaded}
+    {#if loaded && !editingParty}
       {#if admission && defaultsChanged}
         <small>Current guests keep their access. The link keeps its deadline.{defaultsDraft.requireCode !== saved.requireCode ? " The code setting changes immediately." : ""}</small>
       {/if}
@@ -467,6 +481,9 @@
 {/if}
 
 <style>
+  .permission-tabs { display: flex; gap: .5rem; }
+  .permission-tabs button { flex: 1; min-height: 44px; }
+  .permission-tabs [aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
   .guest-resume { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; min-height: 44px; margin: 0; }
   .guest-resume input { flex: none; accent-color: var(--accent); }
   fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }

@@ -404,6 +404,27 @@ pub fn display_code(code: &str) -> String {
 }
 
 impl Invitations {
+    pub(crate) fn restore_party(&self, code: &str, remaining: u64) -> bool {
+        if code.len() != CODE_LEN
+            || !code.bytes().all(|b| CODE_ALPHABET.contains(&b))
+            || remaining == 0
+            || remaining > crate::party::LINK_TTL.as_secs()
+        {
+            return false;
+        }
+        let mut state = self.lock();
+        if state.invites.iter().any(|i| i.code == code) {
+            return false;
+        }
+        state.invites.push(Invite {
+            code: code.into(),
+            role: Role::Party,
+            expires: Instant::now() + Duration::from_secs(remaining),
+            reusable: true,
+        });
+        true
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, InviteState> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }

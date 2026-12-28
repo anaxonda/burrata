@@ -17,6 +17,8 @@
   import GuestAccessSection from "./GuestAccessSection.svelte";
 
   /** Settings → Devices & Sharing: linked devices, guest invitations, and network controls. */
+  let party = $state<import("./lib/party").PartyHostState | null>(null);
+  let editingParty = $state(false);
   let { active = true, intervalMs = 3000, guestLinkOpen = $bindable(false) }: { active?: boolean; intervalMs?: number; guestLinkOpen?: boolean } = $props();
   let documentVisible = $state(typeof document !== "undefined" && document.visibilityState !== "hidden");
   const shouldPoll = $derived(active && documentVisible);
@@ -489,10 +491,10 @@
   {#if canInvite}
     <div class="sharing-cards">
       <section class="sharing-card" aria-labelledby="devices-guests-title">
-        <GuestAccessSection active={shouldPoll} running={status.running} {busy} bind:showLink={guestLinkOpen} addressPending={status.tls?.state === "pending"} firstUse={!status.running && !status.acknowledged} {ensureSharing} />
+        <GuestAccessSection bind:party bind:editingParty active={shouldPoll} running={status.running} {busy} bind:showLink={guestLinkOpen} addressPending={status.tls?.state === "pending"} firstUse={!status.running && !status.acknowledged} {ensureSharing} />
       </section>
       <section class="sharing-card" aria-label="Party">
-        <PartySection active={shouldPoll} running={status.running} {busy} {ensureSharing} />
+        <PartySection bind:party onPermissions={() => editingParty = true} active={shouldPoll} running={status.running} {busy} {ensureSharing} />
       </section>
     </div>
   {/if}

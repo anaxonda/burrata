@@ -3,12 +3,13 @@
   import { sharingText, errorText, partyTool, type PartyHostState, type PartyStartWith } from "./lib/party";
   import { confirmEndParty } from "./lib/party-confirm";
   import SharingSheet from "./SharingSheet.svelte";
+  import PartyControls from "./PartyControls.svelte";
   import PartyPanel from "./PartyPanel.svelte";
   import PartyHat from "./PartyHat.svelte";
   import ShareQrView from "./ShareQrView.svelte";
 
   /** Party actions in Settings → Devices and Sharing. */
-  let { running, active = true, intervalMs = 4000, busy = false, party = $bindable(null), ensureSharing }: { running: boolean; active?: boolean; intervalMs?: number; busy?: boolean; party?: PartyHostState | null; ensureSharing?: () => Promise<boolean> } = $props();
+  let { running, active = true, intervalMs = 4000, busy = false, party = $bindable(null), ensureSharing, onPermissions }: { onPermissions?: () => void; running: boolean; active?: boolean; intervalMs?: number; busy?: boolean; party?: PartyHostState | null; ensureSharing?: () => Promise<boolean> } = $props();
 
   let error = $state("");
   let starting = $state(false);
@@ -62,12 +63,13 @@
       <small>Off</small>
     {/if}
   </div>
-  <p class="settings-group-hint">One queue plays on this device.</p>
+  <p class="settings-group-hint">One queue, one speaker.</p>
   {#if party?.settings}
     <small class="party-summary">See what’s playing · Add to queue<br />{sharingText(party.settings.sharing)} · Play next {party.settings.allowPlayNext ? "on" : "off"} · {party.settings.skipMode === "vote" ? "Vote to skip" : party.settings.skipMode === "direct" ? "Skip without voting" : "Skipping off"}</small>
   {/if}
   <div class="sharing-actions">
     {#if party?.active}
+      {#if party.roles}<PartyControls owner summary={party.roles} onchange={refresh} />{/if}
       <button type="button" class="primary" data-testid="party-qr" onclick={() => (qr = true)}>Party QR &amp; link</button>
     {:else if canStart}
       <label class="party-start-with">Start with
@@ -80,7 +82,7 @@
     {:else}
       <span>Start a party on a device with playback.</span>
     {/if}
-    <button type="button" class="secondary" aria-label="Party permissions" data-testid="party-permissions" onclick={() => (permissions = true)}>Permissions</button>
+    <button type="button" class="secondary" aria-label="Party permissions" data-testid="party-permissions" onclick={() => onPermissions ? onPermissions() : permissions = true}>Permissions</button>
   </div>
   {#if error && !permissions}<p class="settings-error" role="alert">{error}</p>{/if}
   {#if permissions}

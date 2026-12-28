@@ -57,3 +57,20 @@ describe("browser speaker", () => {
     expect(audio.muted).toBe(true);
   });
 });
+
+it.each([true, false])("after a lost release response, plays only if the server still assigns this session (%s)", async (retained) => {
+  const { player, audio, send, state } = setup();
+  await player.poll(true);
+  const resumed = { ...state, isSpeaker: retained, revision: 7, output: { target: null, remote: retained, prepare: false, release: false } };
+  audio.pause.mockImplementation(() => Object.assign(audio, { paused: true }));
+  audio.play.mockImplementation(async () => Object.assign(audio, { paused: false }));
+  send.mockResolvedValueOnce({ ...resumed, isSpeaker: true, revision: 6, output: { target: "server", remote: true, prepare: false, release: true } })
+    .mockRejectedValueOnce(new Error("response lost")).mockResolvedValue(resumed);
+  audio.currentTime = 29;
+  await player.poll();
+  expect(send).toHaveBeenCalledWith({ partyId: "p", revision: 6, action: "released", entryId: "e", position: 29 });
+  expect(audio.play).toHaveBeenCalledTimes(1);
+  await player.poll();
+  expect(audio.play).toHaveBeenCalledTimes(retained ? 2 : 1);
+  player.destroy();
+});

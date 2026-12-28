@@ -18,6 +18,7 @@ export interface MyPermissions {
   expiresAt?: number | null;
   /** The host can run a party (missing on an older server). */
   partyAvailable?: boolean;
+  partyMember?: boolean;
   permissions: GuestSwitches | null;
 }
 

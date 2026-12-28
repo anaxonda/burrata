@@ -171,3 +171,26 @@ describe("PartySection playback capability", () => {
     expect(target.textContent).not.toContain("Start a party on a device with playback.");
   });
 });
+
+it("defaults lone voting on, only shows it for votes and saves off", async () => {
+  const target = document.createElement("div");
+  document.body.append(target);
+  const instance = mount(PartySection, { target, props: { running: true } });
+  destroy = () => unmount(instance);
+  await tick();
+  target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+  await tick();
+  const lone = () => target.querySelector<HTMLInputElement>("[data-testid=party-single-skip]");
+  expect(lone()?.checked).toBe(true);
+  lone()!.click();
+  const mode = lone()!.closest("details")!.querySelector("select")!;
+  for (const value of ["off", "direct", "vote"]) {
+    mode.value = value;
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    await tick();
+    expect(lone()?.checked).toBe(value === "vote" ? false : undefined);
+  }
+  target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
+  await tick();
+  expect(h.calls).toContainEqual(["set_party_settings", { arguments: { singleGuestSkip: false, skipMode: "vote" } }]);
+});

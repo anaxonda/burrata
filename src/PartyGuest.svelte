@@ -1,5 +1,7 @@
 <script lang="ts">
   import PartySpeaker from "./PartySpeaker.svelte";
+  import PartyControls from "./PartyControls.svelte";
+  import ConfirmHost from "./ConfirmHost.svelte";
   import { tick } from "svelte";
   import { installBackStack, uninstallPageHistory } from "./lib/back-stack";
   import { pageScrollOn, pageScrollTo, pageTop } from "./lib/page-scroll";
@@ -241,6 +243,7 @@
     <h1 data-testid="party-guest-title" title={view?.settings?.hostName || undefined}>{view?.settings?.hostName || "Party"}</h1>
     {#if you && !renaming && view?.active !== false}<span class="limits" data-testid="party-queued">{limitText(you)}</span>{/if}
     {#if view?.speakerAvailable}<PartySpeaker />{/if}
+    {#if view?.roles}<PartyControls summary={view.roles} onchange={refresh} />{/if}
     {#if renaming}
       <form class="who-edit" data-testid="party-who-form" onsubmit={(event) => { event.preventDefault(); void saveName(); }}>
         <input aria-label="Your name" maxlength="24" bind:value={draftName} onkeydown={(event) => { if (event.key === "Escape") renaming = false; }} />
@@ -269,7 +272,7 @@
       <h2>Up next{#if view?.queueTotal}{" "}<small data-testid="party-up-next-count">({view.queueTotal})</small>{/if}</h2>
       <ul class="queue" data-testid="party-queue">
         {#each view?.queue ?? [] as item (item.entryId)}
-          <QueueRow track={item.track} addedBy={item.addedBy} own={Boolean(you?.name) && item.addedBy === you?.name} />
+          <QueueRow track={item.track} addedBy={item.addedBy} own={item.own === true} />
         {:else}
           <li class="muted">The queue is empty.</li>
         {/each}
@@ -314,6 +317,7 @@
   {/if}
   </div>
 </main>
+<ConfirmHost />
 
 <style>
   .party-guest { position: fixed; inset: 0; display: flex; flex-direction: column; box-sizing: border-box; max-width: 32rem; margin: 0 auto; color: var(--text); background: var(--base); }

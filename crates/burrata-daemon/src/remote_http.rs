@@ -1153,6 +1153,9 @@ async fn gated_call(
     })?;
     if call.name == "get_my_permissions" {
         result["partyAvailable"] = json!(state.service.ctx.playback.is_some());
+        if device.is_guest() && !device.is_party_guest() {
+            result["partyMember"] = json!(state.service.party.guest_name(&device.id).is_some());
+        }
     }
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, local, loopback, &mut result);

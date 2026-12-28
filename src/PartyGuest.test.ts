@@ -46,7 +46,7 @@ const base = {
   active: true,
   settings: { allowPlayNext: false, skipMode: "vote", voteThreshold: 3, queueLimit: 3, rateLimitSeconds: 20, explicitFilter: false },
   nowPlaying: { entryId: "e0", track: track("n", "Now Song"), addedBy: "Bob" },
-  queue: [{ entryId: "e1", track: track("q", "Queued Song"), addedBy: "Ann" }],
+  queue: [{ entryId: "e1", track: track("q", "Queued Song"), addedBy: "Ann", own: true }],
   queueTotal: 1,
   skip: { mode: "vote", votes: 1, needed: 3 },
   you: { name: "Ann", queued: 2, limit: 3, nextAddInSeconds: 0, canAdd: true, reason: null, votedToSkip: false },
@@ -75,6 +75,13 @@ async function openRowMenu(title: string) {
 }
 
 describe("PartyGuest", () => {
+  it("never claims a song from the display name", async () => {
+    handlers = { get_party_state: () => ({ ...base, queue: [{ ...base.queue[0], own: false }] }) };
+    const target = render();
+    await settle();
+    await openTab(target, 1);
+    expect(target.querySelector(".queue-row.own")).toBeNull();
+  });
   it("mounts shared search when HTTP lacks crypto.randomUUID", async () => {
     vi.stubGlobal("crypto", {
       getRandomValues(bytes: Uint8Array) {

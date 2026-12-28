@@ -57,6 +57,11 @@ async function open(state: Record<string, unknown>, size?: [number, number], int
 const q = (target: HTMLElement, id: string) => target.querySelector(`[data-testid=${id}]`);
 
 describe("PartyLayer", () => {
+  it.each([320, 390])("keeps the name off the playing cover at %i", async (width) => {
+    const { target } = await open(partyState(), [width, 458]);
+    expect(q(target, "kiosk-name")).toBeNull();
+    expect(q(target, "party-controls")).not.toBeNull();
+  });
   it("draws the party's song itself when no Now Playing is behind the layer", async () => {
     const { target } = await open(partyState(), [1920, 1080], 60_000, { standalone: true });
     const now = q(target, "party-now")!;

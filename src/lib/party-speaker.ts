@@ -94,9 +94,12 @@ export class PartySpeaker {
       }
       if (!state.isSpeaker && !state.output.prepare) { this.stop(); return; }
       if (state.output.release) {
-        this.audio?.pause();
-        await command("released");
-        this.stop();
+        // Keep the element and gesture grant until the server confirms.
+        // After a lost acknowledgement, only a fresh state can resume us.
+        const outgoing = this.audio;
+        outgoing?.pause();
+        const result = await command("released", { position: outgoing?.currentTime ?? item.position });
+        if (!result.isSpeaker) this.stop();
         return;
       }
       if (!this.audio && !tap) return;

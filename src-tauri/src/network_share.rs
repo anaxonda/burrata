@@ -475,7 +475,7 @@ impl NetworkShare {
     }
 }
 
-/// Restarting the server ends a party and closes guest sharing, so a lost address
+/// Restarting the server interrupts guest connections, so a lost address
 /// (Wi-Fi reconnecting, waking up) has to be missing on three checks in a row.
 #[derive(Default)]
 struct Moved(u8);

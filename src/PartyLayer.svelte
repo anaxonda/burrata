@@ -232,7 +232,9 @@
 
 <div class="pl" class:standalone data-layout={layout} data-phone-landscape={layout === "phone" && width > height} data-empty={empty} role="region" aria-label="Party screen" data-testid="party-layer">
   <header class="pl-top" class:shown={controlsShown} bind:this={topEl}>
+    {#if !playing || width > 390}
     <h3 class="pl-name" data-testid="kiosk-name">{name}{#if layout === "wide" && !showQr && party?.active}<span class="pl-guests-pin" data-testid="kiosk-guests-pin"> · {guestsText}</span>{/if}</h3>
+    {/if}
     <div class="pl-controls" data-testid="party-controls" data-shown={controlsShown}>
       {#if layout === "phone"}
         <div class="pl-more" use:dismissWhile={{ open: menuOpen, onDismiss: () => { menuOpen = false; } }}>

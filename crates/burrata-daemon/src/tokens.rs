@@ -83,6 +83,10 @@ struct Record {
     // Runtime-only. Restored listening sessions wait for an open admission.
     #[serde(skip)]
     paused: bool,
+    // Bound only by a validated party checkpoint. A paused listening
+    // cookie can rejoin that party, without reopening guest listening.
+    #[serde(skip)]
+    party_only: bool,
     #[serde(skip)]
     revision: u64,
     id: String,
@@ -113,6 +117,13 @@ struct Record {
 }
 
 impl Record {
+    fn session_name(&self) -> String {
+        if self.party_only && self.paused {
+            format!("{PARTY_GUEST_PREFIX}{}", self.id)
+        } else {
+            self.name.clone()
+        }
+    }
     /// The kind of device. An older record carries none: a browser session always expires with
     /// its cookie (older ones were given that deadline when the server started), so a record that
     /// never expires was paired by an app through the native pairing path and stays an app, with
@@ -538,6 +549,7 @@ impl TokenStore {
         let secret = random_hex(2);
         let record = Record {
             paused: false,
+            party_only: false,
             revision: 0,
             id: id.clone(),
             name: name.to_owned(),
@@ -615,10 +627,12 @@ impl TokenStore {
 
     pub(crate) fn paused(&self, id: &str) -> bool {
         self.state.lock().is_ok_and(|s| {
-            s.file
-                .tokens
-                .iter()
-                .any(|r| r.id == id && r.paused && r.expires_at.is_none_or(|at| at > Utc::now()))
+            s.file.tokens.iter().any(|r| {
+                r.id == id
+                    && r.paused
+                    && !r.party_only
+                    && r.expires_at.is_none_or(|at| at > Utc::now())
+            })
         })
     }
 
@@ -641,7 +655,11 @@ impl TokenStore {
             .file
             .tokens
             .iter()
-            .find(|r| r.id == id && !r.paused && r.expires_at.is_none_or(|at| at > Utc::now()))
+            .find(|r| {
+                r.id == id
+                    && (!r.paused || r.party_only)
+                    && r.expires_at.is_none_or(|at| at > Utc::now())
+            })
             .map(|r| r.revision)
     }
 
@@ -660,6 +678,7 @@ impl TokenStore {
         self.state.lock().is_ok_and(|state| {
             state.file.tokens.iter().any(|r| {
                 r.paused
+                    && !r.party_only
                     && r.id == id
                     && r.name.starts_with(LAN_GUEST_PREFIX) == lan
                     && r.expires_at.is_none_or(|at| at > Utc::now())
@@ -699,7 +718,7 @@ impl TokenStore {
         if record.expires_at.is_some_and(|at| at <= Utc::now()) {
             return None;
         }
-        if record.paused {
+        if record.paused && !record.party_only {
             return None;
         }
         let lan_guest = record.name.starts_with(LAN_GUEST_PREFIX);
@@ -711,7 +730,7 @@ impl TokenStore {
         record.last_used_at = Some(Utc::now());
         let device = Device {
             id: record.id.clone(),
-            name: record.name.clone(),
+            name: record.session_name(),
             tier: record.tier,
             sync_allowed: record.sync_allowed,
             device_type: record.kind(),
@@ -748,12 +767,12 @@ impl TokenStore {
         if record.expires_at.is_some_and(|at| at <= Utc::now()) {
             return None;
         }
-        if record.paused {
+        if record.paused && !record.party_only {
             return None;
         }
         Some(Device {
             id: record.id.clone(),
-            name: record.name.clone(),
+            name: record.session_name(),
             tier: record.tier,
             sync_allowed: record.sync_allowed,
             device_type: record.kind(),
@@ -848,6 +867,26 @@ impl TokenStore {
             return None;
         }
         switches(record)
+    }
+
+    pub(crate) fn set_party_starter(&self, id: &str, active: bool) -> bool {
+        let Ok(mut state) = self.lock() else {
+            return false;
+        };
+        let Some(r) = state.file.tokens.iter_mut().find(|r| r.id == id) else {
+            return false;
+        };
+        if active
+            && (!guest_name(&r.name)
+                || r.name.starts_with(PARTY_GUEST_PREFIX)
+                || r.tier != Tier::Read
+                || r.expires_at.is_some_and(|t| t <= Utc::now())
+                || !switches(r).is_some_and(|p| p.can_start_party))
+        {
+            return false;
+        }
+        r.party_only = active;
+        true
     }
 
     /// Withdraw a temporary party stream grant without cancelling guest listening.

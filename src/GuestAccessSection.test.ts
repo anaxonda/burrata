@@ -480,3 +480,19 @@ describe("GuestAccessSection", () => {
     expect(byId("guest-access")!.textContent).toContain("Guest access off");
   });
 });
+
+it("switches between guest and party in one editor and omits a saved Liked Songs selection", async () => {
+  libraryAccessVersion = 1;
+  policy = { library: { mode: "selected", playlists: ["favorites"] } };
+  await render({ running: true, party: { active: true, settings: { queueLimit: 3, skipMode: "vote" } } });
+  byId("guest-permissions")!.click();
+  await settle();
+  expect(byId("guest-defaults")!.textContent).not.toContain("Deleted playlist");
+  const sheet = document.querySelector("dialog")!;
+  sheet.querySelectorAll<HTMLButtonElement>(".permission-tabs button")[1]!.click();
+  await settle();
+  expect(document.querySelector("dialog")).toBe(sheet);
+  expect(byId("party-panel")).not.toBeNull();
+  expect(byId("guest-defaults")).toBeNull();
+  expect(calls.some(c => c.command === "set_guest_access" || c.command === "set_party_settings")).toBe(false);
+});

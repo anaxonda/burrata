@@ -745,7 +745,7 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn party_guests_do_not_survive_a_restart_of_the_host() {
+async fn party_guests_and_links_survive_restart_until_owner_ends_it() {
     let source_dir = tempfile::tempdir().unwrap();
     let share_dir = tempfile::tempdir().unwrap();
     let source = host_services(source_dir.path()).await;
@@ -765,12 +765,20 @@ async fn party_guests_do_not_survive_a_restart_of_the_host() {
     assert_eq!(status, 200);
     host.stop().await;
 
-    // A party lives in memory: after a restart it is over and its tokens are gone.
+    // Same install, still within the invitation lifetime.
     let again = share(&source, share_dir.path()).await.unwrap();
     let net = Net {
         host: &again,
         http: client(share_dir.path()),
     };
+    let (status, _) = net.cookie_call(&guest, "get_party_state", json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(again.status()["party"], true);
+    assert_eq!(net.join(&code, "Ann", "client-ann-00003").await.0, 200);
+    result(
+        &net.owner(&owner, "party_end", json!({"savePlaylist":false}))
+            .await,
+    );
     let (status, _) = net.cookie_call(&guest, "get_party_state", json!({})).await;
     assert_eq!(status, 401);
     assert_eq!(again.status()["party"], false);
@@ -1656,5 +1664,113 @@ async fn taking_the_speakers_during_a_party_keeps_its_queue() {
     let state = net.owner(&owner, "playback_state", json!({})).await;
     assert_eq!(result(&state)["queue"][0]["id"], json!(browser), "{state}");
     host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_host_controls_server_queue_via_its_party_cookie() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let id = seed(&source, source_dir.path(), "song", false);
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let started=net.owner(&owner,"party_start",json!({"hostControl":"everyone","takeover":"immediate","shareLibrary":true,"autoStart":false})).await;
+    let code = result(&started)["link"]["code"].as_str().unwrap();
+    let (_, _, first) = net.join(code, "Sam", "client-first").await;
+    let (_, _, second) = net.join(code, "Sam", "client-second").await;
+    assert_ne!(net.join(code, "Host", "client-third").await.0, 200);
+    let (_, added) = net
+        .cookie_call(&first, "party_add_to_queue", json!({"trackId":id}))
+        .await;
+    assert_eq!(result(&added)["added"], true);
+    for (session, own, name) in [(&first, true, "Sam"), (&second, false, "Sam (2)")] {
+        let (_, view) = net.cookie_call(session, "get_party_state", json!({})).await;
+        assert_eq!(result(&view)["queue"][0]["own"], own);
+        assert_eq!(result(&view)["you"]["name"], name);
+    }
+    let engine = source.service.ctx.playback.as_ref().unwrap();
+    let track = source.service.ctx.store.get_track(&id).unwrap().unwrap();
+    engine
+        .queue_tracks(vec![track; 2], "append", "userQueued")
+        .await
+        .unwrap();
+    engine
+        .execute(json!({"action":"select","index":0}))
+        .await
+        .unwrap();
+    let entries = engine.queue_position().0;
+    for (action, at) in [("request", 0), ("pause", 0), ("drop", 2), ("drop", 0)] {
+        let (_, state) = net
+            .cookie_call(&second, "party_control", json!({"action":"state"}))
+            .await;
+        let view = result(&state);
+        assert_eq!(view["speaker"], "server");
+        let mut args =
+            json!({"action":action,"partyId":view["partyId"],"revision":view["revision"]});
+        if action != "request" {
+            args["entryId"] = json!(entries[at]);
+        }
+        if action == "pause" {
+            args["paused"] = json!(true);
+        }
+        let (_, response) = net.cookie_call(&second, "party_control", args).await;
+        assert!(result(&response).is_object());
+        if action == "pause" {
+            assert_eq!(engine.queue_position().2, "paused");
+        }
+    }
+    let (left, at, _) = engine.queue_position();
+    assert_eq!(left.len(), 2);
+    assert_eq!(left[at], entries[1]);
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_return_rolls_back_when_the_device_never_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(dir.path()).await;
+    let id = seed(&source, dir.path(), "return", false);
+    let ctx = &source.service.ctx;
+    let track = ctx.store.get_track(&id).unwrap().unwrap();
+    let engine = ctx.playback.as_ref().unwrap();
+    let pending = engine
+        .prepare_party_output(vec![("return-entry".into(), track)], 0.1, false)
+        .unwrap();
+    // The isolated sink accepts the command but never reports first audio.
+    // Do not claim the speaker on buffering, even after the resolver succeeds.
+    assert!(!pending.ready().await);
+    assert_eq!(engine.queue_position().2, "buffering");
+    drop(pending);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (entries, _, status) = engine.queue_position();
+    assert!(entries.is_empty());
+    assert_eq!(status, "idle");
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancellation_after_native_output_is_ready_restores_the_prior_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(dir.path()).await;
+    let id = seed(&source, dir.path(), "paused-return", false);
+    let ctx = &source.service.ctx;
+    let track = ctx.store.get_track(&id).unwrap().unwrap();
+    let engine = ctx.playback.as_ref().unwrap();
+    let pending = engine
+        .prepare_party_output(vec![("return-entry".into(), track)], 0.1, true)
+        .unwrap();
+    assert!(pending.ready().await);
+    assert_eq!(engine.queue_position().2, "paused");
+    // Lose the request after readiness but before confirming the speaker.
+    drop(pending);
+    let (entries, _, status) = engine.queue_position();
+    assert!(entries.is_empty());
+    assert_eq!(status, "idle");
     source.shutdown().await;
 }

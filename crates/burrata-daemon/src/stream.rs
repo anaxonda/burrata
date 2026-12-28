@@ -691,6 +691,7 @@ enum Target {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 enum Format {
     Auto,
     Source,

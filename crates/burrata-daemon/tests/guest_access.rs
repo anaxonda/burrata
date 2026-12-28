@@ -1197,6 +1197,7 @@ async fn listening_guest_can_only_start_a_party_with_the_hosts_opt_in() {
         .cookie_call(cookie, "get_my_permissions", json!({}))
         .await;
     assert_eq!(result(&me)["partyAvailable"], true);
+    assert_eq!(result(&me)["partyMember"], false);
     assert_eq!(result(&me)["permissions"]["canStartParty"], false);
     let (status, body) = net.cookie_call(cookie, "party_start", json!({})).await;
     assert!(refused(status, &body), "{body}");
@@ -1231,6 +1232,7 @@ async fn listening_guest_can_only_start_a_party_with_the_hosts_opt_in() {
     let (_, me) = net
         .cookie_call(cookie, "get_my_permissions", json!({}))
         .await;
+    assert_eq!(result(&me)["partyMember"], true);
     assert_eq!(result(&me)["kind"], "guest");
     assert_eq!(result(&me)["permissions"]["library"]["mode"], "none");
     for tool in [

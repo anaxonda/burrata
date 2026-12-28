@@ -1,6 +1,7 @@
 use super::*;
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Output {
     pub(super) rows: VecDeque<Value>,
     pub(super) position: f64,
@@ -82,6 +83,7 @@ impl Active {
         if self.transfer.as_ref().is_some_and(|t| {
             t.started.elapsed() >= Duration::from_secs(20) || !self.present(&t.target)
         }) {
+            self.output_error = Some("The speaker did not respond. Playback has not moved.".into());
             self.transfer = None;
             self.revision += 1;
         }
@@ -255,13 +257,23 @@ impl Party {
                     .as_f64()
                     .filter(|p| p.is_finite() && *p >= 0.)
                     .ok_or_else(unavailable)?;
-                a.output.as_mut().unwrap().position = position;
+                let out = a.output.as_mut().unwrap();
+                if position < out.position || position > 86400. {
+                    return Err(unavailable());
+                }
+                out.position = position;
+                // Position samples don't invalidate a host editing settings.
+                return Ok(a.roles(actor));
             }
             "ended" if speaker && a.output.as_ref().and_then(Output::entry) == Some(entry) => {
                 a.remove_remote(entry)?;
                 return Ok(a.roles(actor));
             }
-            "pause" if host && a.output.is_some() => {
+            "pause"
+                if host
+                    && a.output.as_ref().and_then(Output::entry) == Some(entry)
+                    && a.speaker.is_some() =>
+            {
                 a.output.as_mut().unwrap().paused =
                     args["paused"].as_bool().ok_or_else(unavailable)?;
             }
@@ -279,6 +291,114 @@ impl Party {
             _ => return Err(unavailable()),
         }
         a.revision += 1;
+        Ok(a.roles(actor))
+    }
+
+    // A return to the install needs an explicit owner request. No party
+    // guest (including the host) may commandeer the owner's speakers.
+    pub(super) async fn return_to_server(
+        &self,
+        ctx: &ServiceCtx,
+        actor: &str,
+        args: &Value,
+    ) -> Result<Value, CommandError> {
+        let engine = engine(ctx)?;
+        let entry = args["entryId"].as_str().ok_or_else(unavailable)?;
+        let (rows, position, paused) = {
+            let mut state = self.lock();
+            let a = self.checked_member(&mut state, actor)?;
+            a.check_revision(args)?;
+            let out = a
+                .output
+                .as_ref()
+                .filter(|o| o.entry() == Some(entry))
+                .ok_or_else(unavailable)?;
+            if args["action"] == "move" {
+                if actor != "server" || args["target"] != "server" || a.transfer.is_some() {
+                    return Err(unavailable());
+                }
+                let (entries, index, status) = engine.queue_position();
+                if !entries.is_empty()
+                    && (status != "paused" || entries.get(index).map(String::as_str) != Some(entry))
+                {
+                    return Err(err(
+                        ErrorCode::Busy,
+                        "The server has another queue. Clear it before moving the party.",
+                    ));
+                }
+                a.output_error = None;
+                a.transfer = Some(Transfer {
+                    target: "server".into(),
+                    entry: entry.into(),
+                    started: Instant::now(),
+                    ready: true,
+                });
+                if a.speaker.is_some() {
+                    a.revision += 1;
+                    return Ok(a.roles(actor));
+                }
+            } else if a.speaker.as_deref() != Some(actor)
+                || !a
+                    .transfer
+                    .as_ref()
+                    .is_some_and(|t| t.ready && t.target == "server" && t.entry == entry)
+            {
+                return Err(unavailable());
+            }
+            let position = args["position"]
+                .as_f64()
+                .filter(|p| p.is_finite() && *p >= 0. && *p <= 86400.)
+                .unwrap_or(out.position);
+            (out.rows.clone(), position, out.paused)
+        };
+        let prepare = || {
+            let mut tracks = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let id = row["track"]["id"].as_str()?;
+                let key = row["entryId"].as_str()?;
+                let track = ctx.store.get_track(id).ok()??;
+                tracks.push((key.to_owned(), track));
+            }
+            engine.prepare_party_output(tracks, position, paused).ok()
+        };
+        let pending = prepare();
+        let ready = match &pending {
+            Some(p) => p.ready().await,
+            None => false,
+        };
+        let mut state = self.lock();
+        let a = self.checked_member(&mut state, actor)?;
+        let provenance: Vec<_> = a.earlier.iter().chain(a.items.keys()).collect();
+        if !ready
+            || a.check_revision(args).is_err()
+            || !a
+                .transfer
+                .as_ref()
+                .is_some_and(|t| t.target == "server" && t.entry == entry)
+            || ctx
+                .store
+                .set_json_preference(PROVENANCE, &json!(provenance))
+                .is_err()
+        {
+            drop(pending);
+            a.transfer = None;
+            a.revision += 1;
+            a.output_error = Some(
+                "Server playback failed. Check the previous speaker or press Play party there."
+                    .into(),
+            );
+            return Err(unavailable());
+        }
+        pending.unwrap().commit();
+        if actor != "server" {
+            self.bound()?.devices.end_party_streams(actor);
+        }
+        a.output = None;
+        a.commit_output();
+        if let Ok(mut log) = a.log.lock() {
+            log.detached = false;
+        }
+        watch_playback(engine.clone(), &a.log);
         Ok(a.roles(actor))
     }
 
@@ -398,6 +518,83 @@ impl Party {
 mod tests {
     use super::*;
     use crate::party::tests::test_host;
+
+    #[tokio::test]
+    async fn native_return_needs_owner_and_release_and_retains_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let id = p.generation().unwrap();
+        let d = p.join(Some(&id), Some("Pat"), None).unwrap().0 .0;
+        let track = Track {
+            id: "deezer:123".into(),
+            title: "Song".into(),
+            provider: "deezer".into(),
+            provider_id: "123".into(),
+            duration_seconds: Some(180.),
+            ..Default::default()
+        };
+        ctx.store.cache_track(&track).unwrap();
+        {
+            let mut state = p.lock();
+            let a = state.as_mut().unwrap();
+            a.host = Some(d.id.clone());
+            a.speaker = Some(d.id.clone());
+            a.output = Some(Output {
+                rows: VecDeque::from([json!({"entryId":"first","track":{"id":"missing"}})]),
+                position: 24.,
+                paused: false,
+            });
+        }
+        let command = |action: &str, revision: u64| json!({"action":action,"partyId":id,"revision":revision,"target":"server","entryId":"first","position":26.5});
+        assert!(CALLER
+            .scope(d.clone(), p.tool(ctx, "party_control", &command("move", 0)))
+            .await
+            .is_err());
+        p.tool(ctx, "party_control", &command("move", 0))
+            .await
+            .unwrap();
+        assert!(engine(ctx).unwrap().queue_position().0.is_empty());
+        assert!(CALLER
+            .scope(
+                d.clone(),
+                p.tool(ctx, "party_control", &command("released", 1))
+            )
+            .await
+            .is_err());
+        {
+            let mut state = p.lock();
+            let a = state.as_mut().unwrap();
+            assert!(a.output_error.is_some());
+            assert_eq!(a.speaker.as_ref(), Some(&d.id));
+            assert!(a.transfer.is_none());
+            let out = a.output.as_mut().unwrap();
+            assert!(!out.paused);
+            out.rows[0]["track"]["id"] = json!(track.id);
+            out.paused = true;
+        }
+        p.tool(ctx, "party_control", &command("move", 2))
+            .await
+            .unwrap();
+        CALLER
+            .scope(
+                d.clone(),
+                p.tool(ctx, "party_control", &command("released", 3)),
+            )
+            .await
+            .unwrap();
+        let after = p.host_view(ctx).unwrap();
+        assert_eq!(after["roles"]["speaker"], "server");
+        assert_eq!(after["nowPlaying"]["entryId"], "first");
+        assert_eq!(after["nowPlaying"]["position"], 26.5);
+        assert_eq!(after["status"], "paused");
+        assert!(CALLER
+            .scope(d, p.tool(ctx, "party_control", &command("report", 4)))
+            .await
+            .is_err());
+        host.shutdown().await;
+    }
 
     #[tokio::test]
     async fn speaker_handoff_keeps_old_output_until_release_and_fences_reports() {

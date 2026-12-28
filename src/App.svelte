@@ -13028,7 +13028,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else}<p>{backupHydrationReady ? "Restoring saved playback…" : "Starting Burrata…"}</p>{/if}
   </div>
 {/if}
-{#if startedGuestParty && guestCanStartParty}
+{#if (startedGuestParty || webDevice.me?.partyMember) && guestCanStartParty}
   <div class="banner"><PartySpeaker starter trackId={playingTrack?.id} beforePlay={() => { if (nativeSnapshot?.status === "playing") togglePlayback(); }} /></div>
 {/if}
 {#snippet startPartyEntry(buttonClass: string)}

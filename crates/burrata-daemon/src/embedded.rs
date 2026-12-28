@@ -1587,7 +1587,9 @@ pub async fn start_embedded(
     if let Some(assets) = config.ui_assets.clone() {
         web.set_ui_assets(assets);
     }
-    service.party.bind(web.clone(), devices.clone());
+    service
+        .party
+        .bind_server(web.clone(), devices.clone(), &service.ctx);
     let remote_state = RemoteState::new(
         service.clone(),
         devices.clone(),

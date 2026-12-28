@@ -1,10 +1,10 @@
 <script lang="ts">
-  import PlaylistReach from "./PlaylistReach.svelte";
+  import LibraryPermissions from "./LibraryPermissions.svelte";
   import { confirmBlockGuest } from "./lib/party-confirm";
   import { shareablePlaylists } from "./lib/shareable-playlists";
   import { errorText, partyTool, sharingText, skipText, type PartyHostState, type PartyLibraryAccess, type PartySettings, type PauseControl, type SkipMode } from "./lib/party";
 
-  let { party, onchange, onclose }: { party: PartyHostState; onclose: () => void; onchange: (next: PartyHostState) => void } = $props();
+  let { party, onchange, onclose, saveRules, dirty = $bindable(false) }: { dirty?: boolean; saveRules?: (patch: Partial<PartySettings>) => Promise<void>; party: PartyHostState; onclose: () => void; onchange: (next: PartyHostState) => void } = $props();
   let error = $state("");
 
   async function run(tool: string, args: Record<string, unknown>): Promise<void> {
@@ -24,16 +24,19 @@
   // Polls can update guest activity while the owner edits. Only send the changed fields.
   let patch = $state<Partial<PartySettings>>({});
   let saving = $state(false);
+  $effect(() => { dirty = Object.keys(patch).length > 0; });
   const settings = $derived({ ...party.settings, ...patch });
   const invalid = $derived(!Number.isInteger(settings.queueLimit) || settings.queueLimit < 1 || settings.queueLimit > 50 ||
     (settings.voteThreshold != null && (!Number.isInteger(settings.voteThreshold) || settings.voteThreshold < 1 || settings.voteThreshold > 100)));
   const access = $derived<PartyLibraryAccess>(settings.libraryAccess ?? { savedLibrary: false, jellyfin: false, subsonic: false, playlists: { mode: "none", playlists: [] } });
   const updateAccess = (next: Partial<PartyLibraryAccess>) => (patch.libraryAccess = { ...access, ...next });
   let playlists = $state<{ id: string; name: string }[]>([]);
+  let favorites = $state<string[]>([]);
   let playlistsLoaded = $state(false);
   $effect(() => {
+    if (saveRules) return;
     let cancelled = false;
-    void shareablePlaylists(partyTool).then((all) => {
+    void shareablePlaylists(partyTool, (ids) => { if (!cancelled) favorites = ids; }).then((all) => {
       if (cancelled || !all) return;
       playlists = all;
       playlistsLoaded = true;
@@ -50,8 +53,8 @@
     error = "";
     saving = true;
     try {
-      const updated = await partyTool<PartyHostState>("set_party_settings", patch);
-      onchange(updated);
+      if (saveRules) await saveRules(patch);
+      else onchange(await partyTool<PartyHostState>("set_party_settings", patch));
       onclose();
     } catch (failure) { error = errorText(failure, "Could not save Party permissions."); }
     finally { saving = false; }
@@ -59,16 +62,34 @@
 </script>
 
 <div class="party-panel" data-testid="party-panel">
-  <p class="party-hint">Guests see what’s playing, search online and add songs. To let guests start a Party, use Guest permissions.</p>
+  {#if !saveRules}<p class="party-hint">Guests see what’s playing, search online and add songs. To let guests start a Party, use Guest permissions.</p>{/if}
   <fieldset disabled={saving}>
+    {#if !saveRules}
     <details class="permission-group">
       <summary><span>Search<small>{summary}</small></span></summary>
-      <label><span>Saved music</span><input type="checkbox" role="switch" data-testid="party-saved-music" checked={access.savedLibrary} onchange={(e) => updateAccess({ savedLibrary: e.currentTarget.checked })} /></label>
-      <PlaylistReach label="Share playlists" scope={access.playlists} {playlists} loaded={playlistsLoaded} onUpdate={(scope) => updateAccess({ playlists: scope })} />
+      <LibraryPermissions {favorites} party {access} {playlists} loaded={playlistsLoaded} update={updateAccess} />
       <p class="party-hint">Guests always search online catalogs. They can also find and add what you share here.</p>
     </details>
+    {/if}
     <details class="permission-group">
-      <summary><span>Pause and resume<small>{settings.pauseControl === "everyone" ? "Everyone" : "Host only"}</small></span></summary>
+      <summary><span>Host and playback<small>{settings.pauseControl === "everyone" ? "Everyone" : "Host only"}</small></span></summary>
+      <label>Who can take over as host
+        <select value={settings.hostControl ?? "host"} onchange={(e) => patch.hostControl = e.currentTarget.value as PauseControl}>
+          <option value="host">Only by handover</option><option value="everyone">Everyone in the party</option>
+        </select>
+      </label>
+      {#if settings.hostControl === "everyone"}
+        <label>Taking over
+          <select value={settings.takeover ?? "ask"} onchange={(e) => patch.takeover = e.currentTarget.value as PartySettings["takeover"]}>
+            <option value="ask">Ask the host first</option><option value="immediate">Hand over immediately</option>
+          </select>
+        </label>
+      {/if}
+      <label>If the host leaves
+        <select value={settings.hostLeaves ?? "longest"} onchange={(e) => patch.hostLeaves = e.currentTarget.value as PartySettings["hostLeaves"]}>
+          <option value="longest">Longest joined guest</option><option value="anyone">Anyone can take over</option><option value="end">End the party</option>
+        </select>
+      </label>
       <label>Who can pause
         <select data-testid="party-pause-control" value={settings.pauseControl ?? "host"} onchange={(e) => (patch.pauseControl = e.currentTarget.value as PauseControl)}>
           <option value="host">Only the host</option>
@@ -92,6 +113,7 @@
         </select>
       </label>
       {#if settings.skipMode === "vote"}
+        <label>A single guest can skip<input type="checkbox" data-testid="party-single-skip" checked={settings.singleGuestSkip ?? true} onchange={(e) => patch.singleGuestSkip = e.currentTarget.checked} /></label>
         <label>Votes needed
           <input type="number" min="1" max="100" placeholder="majority" value={settings.voteThreshold ?? ""}
             oninput={(e) => (patch.voteThreshold = e.currentTarget.value === "" ? null : Number(e.currentTarget.value))} />
@@ -109,7 +131,7 @@
     </details>
   </fieldset>
 
-  {#if party.active}
+  {#if party.active && !saveRules}
   <details class="permission-group">
     <summary><span>Party guests<small>{party.guests?.length ?? 0} joined</small></span></summary>
   <ul class="party-guests">
@@ -135,18 +157,24 @@
 </div>
 
 <style>
-  .party-panel { min-width: 0; font-size: 0.9rem; }
+  .party-panel { min-width: 0; overflow-wrap: anywhere; font-size: 0.9rem; }
   fieldset { padding: 0; border: 0; margin: 0; min-width: 0; }
   .party-hint { margin: 0 0 0.6rem; color: var(--muted); }
   .actions { display: flex; position: sticky; bottom: 0; align-items: center; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 0.75rem 1rem; margin: 0 -1rem -1rem; background: var(--surface); }
   .actions small { margin-right: auto; color: var(--muted); }
   .party-panel label input[type="number"] { width: 4.5rem; }
   ul { list-style: none; margin: 0; padding: 0; max-height: 8rem; overflow: auto; }
-  li { display: flex; align-items: center; gap: 0.4rem; padding: 0.1rem 0; }
+  li { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; align-items: center; gap: 0.4rem; padding: 0.1rem 0; }
+  button { min-height: 44px; }
   li small { margin-left: auto; opacity: 0.65; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #666; }
   .connected .dot { background: #e879f9; }
   .none { opacity: 0.6; }
   .party-votes { margin: 0.3rem 0 0; opacity: 0.7; }
-  .party-error { color: #ff8a80; margin: 0; }
+  .party-error { color: var(--danger, #b1232d); margin: 0; }
+  @media (max-width: 390px) {
+    .party-panel .permission-group > label:has(select) { flex-direction: column; align-items: stretch; }
+    .party-panel .permission-group > label select { width: 100%; max-width: 100%; min-height: 44px; }
+    .actions { position: static; }
+  }
 </style>

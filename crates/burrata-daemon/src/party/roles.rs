@@ -69,6 +69,8 @@ impl Active {
         }
         self.votes.remove(id);
         if self.starter.as_deref() == Some(id) {
+            self.starter = None;
+            devices.set_party_starter(id, false);
             devices.end_party_streams(id);
         } else {
             devices.revoke_id(id).map_err(CommandError::failed)?;
@@ -200,7 +202,13 @@ impl Party {
                 Some("drop") => {
                     json!({"action":"remove_many","indices":[at],"expectedEntryId":entry})
                 }
-                Some("pause") if at == index && matches!(status.as_str(), "playing" | "paused") => {
+                Some("pause")
+                    if at == index
+                        && matches!(
+                            status.as_str(),
+                            "playing" | "paused" | "buffering" | "resolving"
+                        ) =>
+                {
                     let paused = args["paused"].as_bool().ok_or_else(denied)?;
                     json!({"action":if paused{"pause"}else{"resume"},"expectedStatus":status,"unchangedSince":playback.generation(),"expectedEntryId":entry})
                 }
@@ -215,6 +223,7 @@ impl Party {
     }
 
     pub(super) fn expire_roles(&self, state: &mut Option<Active>) {
+        let revision = state.as_ref().map(|a| a.revision);
         let previous = state.as_ref().and_then(|a| a.speaker.clone());
         if state.as_mut().is_some_and(Active::departures) {
             let _ = self.finish(state.take().unwrap(), None, false);
@@ -222,6 +231,9 @@ impl Party {
             if id != SERVER && state.as_ref().is_some_and(|a| a.speaker.is_none()) {
                 bound.devices.end_party_streams(&id);
             }
+        }
+        if let Some(a) = state.as_ref().filter(|a| Some(a.revision) != revision) {
+            let _ = self.checkpoint(a);
         }
     }
 
@@ -247,7 +259,7 @@ impl Party {
             view["members"] = json!(a
                 .guests
                 .iter()
-                .map(|(id, g)| json!({"id":id,"name":g.name}))
+                .map(|(id, g)| json!({"id":id,"name":g.name,"connected":a.present(id)}))
                 .collect::<Vec<_>>());
             let mut settings = json!(a.rules);
             settings.as_object_mut().unwrap().remove("libraryAccess");

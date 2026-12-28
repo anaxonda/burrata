@@ -170,3 +170,9 @@ Only the server owner can change `libraryAccess` or its older spelling
 saving anything to the owner's playlists. Removing a party member also
 withdraws their party streams. Queue occurrence IDs added by guests are
 remembered across parties without retaining guest names in that preference.
+
+Guest and party permissions share the library editor. A guest host can
+edit party rules without seeing owner-only sharing controls. A restored
+party does not reopen a closed listening link. If the starter’s listening
+session is paused, the same cookie has only party access until the party
+ends or that session is removed. See [recovery](party-roles.md#recovery).

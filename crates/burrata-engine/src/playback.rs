@@ -3294,6 +3294,119 @@ async fn migrate_only_if_pending(
     }
 }
 
+/// Until the party confirms this output, a cancelled request or failed
+/// resolver must leave no delayed start behind.
+pub struct PendingPartyOutput<'a> {
+    engine: &'a PlaybackService,
+    original: Option<QueueUndo>,
+    entry: String,
+    paused: bool,
+}
+
+impl PendingPartyOutput<'_> {
+    pub async fn ready(&self) -> bool {
+        let mut updates = self.engine.subscribe();
+        let wait = async {
+            loop {
+                {
+                    let state = self.engine.inner.state.lock().unwrap();
+                    if state.entries.get(state.index) != Some(&self.entry) {
+                        return false;
+                    }
+                    match state.status.as_str() {
+                        "paused" => return self.paused,
+                        "playing" => return !self.paused,
+                        "buffering" | "resolving" => (),
+                        _ => return false,
+                    }
+                }
+                if updates.changed().await.is_err() {
+                    return false;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(8), wait)
+            .await
+            .unwrap_or(false)
+    }
+    pub fn commit(mut self) {
+        self.original = None;
+    }
+}
+
+impl Drop for PendingPartyOutput<'_> {
+    fn drop(&mut self) {
+        let Some(original) = self.original.take() else {
+            return;
+        };
+        let mut state = self.engine.inner.state.lock().unwrap();
+        if !state.entries.contains(&self.entry) {
+            return;
+        }
+        self.engine.cancel_locked(&mut state);
+        apply_queue_record(&mut state, original);
+        restore_needs_no_resolution(&mut state, true);
+        if state.queue.is_empty() {
+            state.status = "idle".into();
+        }
+        drop(state);
+        self.engine.publish();
+    }
+}
+
+impl PlaybackService {
+    /// Only the server owner can reserve native output. Never displace an
+    /// unrelated playback session or reconstruct tracks from browser data.
+    pub fn prepare_party_output(
+        &self,
+        rows: Vec<(String, Track)>,
+        position: f64,
+        paused: bool,
+    ) -> Result<PendingPartyOutput<'_>, String> {
+        let _commands = self
+            .inner
+            .commands
+            .try_lock()
+            .map_err(|_| "Playback is busy")?;
+        if !self.native_enabled()
+            || self.inner.migration_pending.load(Ordering::Acquire)
+            || rows.is_empty()
+            || !position.is_finite()
+            || position < 0.
+            || restored_track_is_at_end(&rows[0].1, position)
+        {
+            return Err("Server playback is unavailable".into());
+        }
+        let (entries, tracks): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        let entry = entries[0].clone();
+        let original = {
+            let mut state = self.inner.state.lock().unwrap();
+            if !state.queue.is_empty()
+                && (state.status != "paused" || state.entries.get(state.index) != Some(&entry))
+            {
+                return Err("The server already has another queue".into());
+            }
+            let original = capture_queue_record(&state, 0);
+            let saved = json!({"entryIds":entries,"tracks":tracks,"position":position,"currentEntryId":entry,"queueRevision":state.queue_revision+1,"volume":state.volume,"repeat":state.repeat,"shuffle":state.shuffle});
+            restore_state(&mut state, &saved)?;
+            self.cancel_locked(&mut state);
+            restore_needs_no_resolution(&mut state, true);
+            original
+        };
+        if paused {
+            self.publish();
+        } else {
+            self.start_with_pause(None, position, false, false);
+        }
+        Ok(PendingPartyOutput {
+            engine: self,
+            original: Some(original),
+            entry,
+            paused,
+        })
+    }
+}
+
 impl PlaybackService {
     pub fn new(
         host: Arc<dyn crate::host::EngineHost>,
@@ -5461,6 +5574,17 @@ impl PlaybackService {
     pub fn queue_position(&self) -> (Vec<String>, usize, String) {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         (state.entries.clone(), state.index, state.status.clone())
+    }
+
+    /// Occurrences and track identities for validating a party checkpoint.
+    pub fn party_queue_identity(&self) -> Vec<(String, String)> {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .entries
+            .iter()
+            .zip(&state.queue)
+            .map(|(entry, t)| (entry.clone(), t.id.clone()))
+            .collect()
     }
 
     /// Whether the queue holds a track with this id (any occurrence).

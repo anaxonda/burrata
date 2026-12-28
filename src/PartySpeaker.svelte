@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PartyControls from "./PartyControls.svelte";
   import { onMount } from "svelte";
   import { partyTool } from "./lib/party";
   import { PartySpeaker, type PartyRoles } from "./lib/party-speaker";
@@ -22,11 +23,12 @@
   });
 </script>
 {#if roles}
+  {#if starter}<PartyControls summary={roles} />{/if}
   {#if starter && trackId}
     <button type="button" onclick={() => void player.poll(false, trackId)}>Add to party</button>
   {/if}
-  {#if roles.playback?.nowPlaying && (roles.output.prepare || roles.isSpeaker || roles.isHost || roles.speakerControl === "everyone")}
-    <button type="button" onclick={() => { beforePlay?.(); void player.playHere(); }}>Play here</button>
+  {#if roles.isSpeaker && roles.playback?.nowPlaying}
+    <button type="button" onclick={() => { beforePlay?.(); void player.playHere(); }}>Play party</button>
   {/if}
   {#if roles.output.prepare}
     {@const invitation = roles}
