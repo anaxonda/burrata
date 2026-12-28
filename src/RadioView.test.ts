@@ -24,6 +24,58 @@ const stations: RadioStation[] = [
 let cleanup: (() => void) | undefined;
 afterEach(() => { cleanup?.(); cleanup = undefined; vi.useRealTimers(); vi.clearAllMocks(); document.body.innerHTML = ""; });
 
+describe("RadioView for a guest", () => {
+  const found: RadioStation = { id: "rb:960e57c5-0601-11e8-ae97-52543be04c81", name: "Jazz Harbour", streamUrl: "https://radio.example/jazz", sourceUrl: "https://www.radio-browser.info/", country: "Canada", codec: "MP3", bitrateKbps: 192, faviconUrl: "http://radio.example/logo.png" };
+  const nothing = { query: "", country: "", tag: "", found: null };
+  const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); await tick(); };
+  const show = async (props: Record<string, unknown>) => {
+    const instance = mount(RadioView, { target: document.body, props: { onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: [], ...props } as never });
+    cleanup = () => { void unmount(instance); };
+    await settle();
+  };
+
+  it("searches the directory and plays what it found, with no other call", async () => {
+    mocks.call.mockImplementation(async (command: string) => {
+      if (command === "search_radio_stations") return [found];
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const onSearch = vi.fn(), onOpen = vi.fn(), onPlayStation = vi.fn();
+    await show({ onPlayStation, directory: { search: nothing, onSearch, onOpen } });
+    expect(document.body.textContent).toContain("Search for a station to start listening.");
+    const input = document.querySelector<HTMLInputElement>('[aria-label="Search internet radio"]')!;
+    input.value = "jazz";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(onSearch).toHaveBeenCalledWith({ query: "jazz", country: "", tag: "", found: [found] });
+    expect(document.querySelector('[aria-label="Radio stations"]')?.textContent).toContain("Jazz Harbour");
+    expect(document.querySelector('[aria-label^="Remove"]')).toBeNull();
+    document.querySelector<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')!.click();
+    expect(onOpen).toHaveBeenCalledWith(found);
+    expect(onPlayStation).not.toHaveBeenCalled();
+    document.querySelector<HTMLButtonElement>('[aria-label="Play Jazz Harbour"]')!.click();
+    expect(onPlayStation).toHaveBeenCalledWith(found);
+    expect(mocks.call.mock.calls.map(([command]) => command)).toEqual(["search_radio_stations"]);
+  });
+
+  it("shows a playing station without the host's history, recognition, playlists or edits, and asks for none", async () => {
+    vi.useFakeTimers();
+    mocks.call.mockRejectedValue(new Error("not for a guest"));
+    const onPausePlayback = vi.fn();
+    await show({ savedStations: [found], selectedStationId: found.id, playingStationId: found.id, onPausePlayback, onOpenHistory: vi.fn(),
+      onIdentifyPlayingStation: vi.fn(), directory: { search: { ...nothing, query: "jazz", found: [found] }, onSearch: vi.fn(), onOpen: vi.fn() } });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mocks.call).not.toHaveBeenCalled();
+    expect(document.querySelector("h1")?.textContent).toBe("Jazz Harbour");
+    for (const absent of [".history", ".radio-playlist-capture", ".identify-button", ".edit-station-url", '[aria-label^="More actions"]', '[aria-label="Filter stations"]']) {
+      expect(document.querySelector(absent), absent).toBeNull();
+    }
+    document.querySelector<HTMLButtonElement>('[aria-label="Pause Jazz Harbour"]')!.click();
+    expect(onPausePlayback).toHaveBeenCalled();
+  });
+});
+
 describe("RadioView", () => {
   it("replaces failed radio artwork and resets the station image when its source changes", async () => {
     const artworkStations: RadioStation[] = [

@@ -66,6 +66,15 @@ describe("guest library gate", () => {
     expect(refusedLocally("get_stream_beats", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("get_stream_beats", {}, { ...jellyfinOnly, beats: true })).toBe(false);
   });
+  it("searches the public station directory with Search online, and asks nothing of the host's radio", () => {
+    expect(refusedLocally("search_radio_stations", { query: "jazz", country: null, tag: null, limit: 20 }, jellyfinOnly)).toBe(false);
+    expect(refusedLocally("search_radio_stations", { query: "jazz" }, { ...jellyfinOnly, searchOnline: false })).toBe(true);
+    for (const tool of ["list_radio_stations", "add_radio_station", "add_custom_radio_station", "edit_radio_station_url", "remove_radio_station", "rename_radio_station",
+      "poll_radio_station", "identify_radio_station", "resolve_radio_station_artwork", "resolve_radio_station_artwork_large", "get_radio_playlist_option",
+      "set_radio_playlist_option", "list_radio_playlist_targets", "get_radio_song_track", "search_playback_history", "record_playback"]) {
+      expect(refusedLocally(tool, { stationId: "main" }, jellyfinOnly), tool).toBe(true);
+    }
+  });
   it("turns a server refusal into friendly text for a guest, never the raw message", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ isError: true, structuredContent: { error: { code: "TOKEN_SCOPE_DENIED", message: "The host has not shared that library view with guests" } } }), { status: 403 }));
     const http = new HttpTransport({ fetch: fetchMock, guest: true });

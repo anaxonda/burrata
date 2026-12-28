@@ -1013,6 +1013,19 @@ pub fn may_stream_online(perms: &GuestPermissions, track_id: &str, download: boo
     perms.search_online && is_online_stream_id(track_id) && (!download || perms.save_to_device)
 }
 
+/// The public directory ID of a station's track ID (`radio:rb:<uuid>`). The host's custom and
+/// built-in stations have none.
+pub fn directory_station(track_id: &str) -> Option<&str> {
+    track_id
+        .strip_prefix("radio:")
+        .filter(|id| burrata_providers::radio::is_directory_station_id(id))
+}
+
+/// A guest with Search online may listen to a station of the public directory, never save it.
+pub fn may_stream_station(perms: &GuestPermissions, track_id: &str, download: bool) -> bool {
+    perms.search_online && !download && directory_station(track_id).is_some()
+}
+
 /// Whether a permissioned guest may stream (or, with `download`, keep a copy of) `track_id`.
 pub fn may_stream(
     perms: &GuestPermissions,
@@ -2198,6 +2211,49 @@ mod tests {
         let mut off = junco();
         off.search_online = false;
         assert!(!may_stream_online(&off, "youtube:abc", false));
+    }
+
+    #[test]
+    fn a_guest_searches_stations_and_reaches_nothing_of_the_hosts() {
+        let p = junco();
+        assert!(ok(&p, "search_radio_stations", json!({"query": "jazz"})));
+        for tool in [
+            "list_radio_stations",
+            "add_radio_station",
+            "add_custom_radio_station",
+            "edit_radio_station_url",
+            "remove_radio_station",
+            "rename_radio_station",
+            "poll_radio_station",
+            "identify_radio_station",
+            "resolve_radio_station_artwork",
+            "resolve_radio_station_artwork_large",
+            "get_radio_history_setting",
+            "get_radio_playlist_option",
+            "list_radio_playlist_targets",
+            "set_radio_playlist_option",
+            "get_radio_song_track",
+            "search_playback_history",
+            "record_playback",
+        ] {
+            assert!(!ok(&p, tool, json!({"stationId": "main"})), "{tool}");
+        }
+        let id = "radio:rb:960e57c5-0601-11e8-ae97-52543be04c81";
+        assert!(may_stream_station(&p, id, false));
+        assert!(!may_stream_station(&p, id, true), "a station is not saved");
+        for id in [
+            "radio:main",
+            "radio:custom:960e57c5-0601-11e8-ae97-52543be04c81",
+            "radio:rb:unknown",
+            "radio:http://192.168.0.1/",
+            "rb:960e57c5-0601-11e8-ae97-52543be04c81",
+        ] {
+            assert!(!may_stream_station(&p, id, false), "{id}");
+        }
+        let mut off = junco();
+        off.search_online = false;
+        assert!(!may_stream_station(&off, id, false));
+        assert!(!ok(&off, "search_radio_stations", json!({"query": "jazz"})));
     }
 
     #[test]

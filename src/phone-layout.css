@@ -1374,6 +1374,12 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .radio-page .station-page-options { align-self: flex-start; margin-inline-start: auto; }
 .app-shell.phone .radio-page .station-hero .station-page-options { position: absolute; top: 0; right: 0; }
 .app-shell.phone .radio-page .station-hero ~ .radio-now-playing { margin-top: 12px; }
+/* A guest's station search: Back and the title in one row, as on the list pages, so results show sooner. */
+.app-shell.phone .radio-page.directory { padding-top: 0; }
+.app-shell.phone .radio-page.directory > .page-heading { margin-bottom: 4px; }
+.app-shell.phone .radio-page.directory > .page-heading .station-identity { gap: 4px; margin-inline-start: -12px; }
+.app-shell.phone .radio-page.directory > .page-heading .eyebrow { display: none; }
+.app-shell.phone .radio-page.directory > .page-heading h1 { margin: 0; font-size: 20px; line-height: 44px; }
 
 /* ---- Very small windows: a small phone whose browser bars take part of the screen. ---- */
 /* Small phones held upright, cover view: the cover is as large as the controls leave room for, with the close button on it.

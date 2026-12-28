@@ -1624,6 +1624,100 @@ async fn guest_album_page_rows_play_and_say_nothing_about_the_host() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_hears_directory_stations_only_and_leaves_nothing_on_the_host() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    use burrata_providers::radio;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let store = &daemon.service.ctx.store;
+    let guest = |name: &str, search_online: bool| {
+        let permissions = GuestPermissions {
+            search_online,
+            save_to_device: true,
+            library_access: Some(Default::default()),
+            ..Default::default()
+        };
+        let (_, token) = daemon
+            .devices
+            .create_guest(name, Tier::Read, None, Some(permissions))
+            .unwrap();
+        daemon.devices.authenticate(&token).unwrap()
+    };
+    let (listener, unsearching) = (guest("listener", true), guest("unsearching", false));
+    const STATION: &str = "radio:rb:960e57c5-0601-11e8-ae97-52543be04c81";
+    let directory_entry = |url: &str| -> burrata_core::radio_types::RadioStation {
+        serde_json::from_value(serde_json::json!({
+            "id": STATION.trim_start_matches("radio:"),
+            "name": "Host private name",
+            "streamUrl": url,
+            "sourceUrl": "",
+        }))
+        .unwrap()
+    };
+    // The host saved the same station under an address on its own network.
+    radio::add_radio_station(directory_entry("http://192.168.1.9:8000/live"), store).unwrap();
+    let stations = radio::get_radio_stations_saved(store).unwrap();
+    let counts = store.library_counts().unwrap();
+    let authorize = |device: &crate::tokens::Device, id: &'static str, download: bool| {
+        let device = device.clone();
+        let daemon = &daemon;
+        async move {
+            let ctx = &daemon.service.ctx;
+            authorize_guest_stream(ctx, &daemon.devices, Some(&device), id, download, true).await
+        }
+    };
+
+    let grant = authorize(&listener, STATION, false).await.unwrap();
+    assert!(grant.public_only, "never planned from the host's stations");
+    let track = grant.track.unwrap();
+    assert_eq!(
+        (track.id.as_str(), track.provider.as_str()),
+        (STATION, "radio")
+    );
+    assert!(track.source_url.is_empty() && !format!("{track:?}").contains("private"));
+    assert!(
+        authorize(&listener, STATION, true).await.is_err(),
+        "not saved"
+    );
+    assert!(authorize(&unsearching, STATION, false).await.is_err());
+    for id in [
+        "radio:main",
+        "radio:custom:0123456789abcdef",
+        "radio:rb:unknown",
+        "radio:http://192.168.1.9:8000/live",
+    ] {
+        assert!(authorize(&listener, id, false).await.is_err(), "{id}");
+    }
+
+    // Whatever the directory answers, only public addresses are reached.
+    let policy = crate::net_policy::NetPolicy::default();
+    for (url, reached) in [
+        ("http://192.168.1.9:8000/live", false),
+        ("http://127.0.0.1:18080/", false),
+        ("http://[fd00::1]:8000/", false),
+        ("http://8.8.8.8:8000/live", true),
+    ] {
+        let plan = directory_station_plan(&policy, directory_entry(url), "ffmpeg".into());
+        assert!(is_station(&plan) && plan.duration.is_none());
+        // iPhone Safari gets plain AAC, as from the host's own stations.
+        assert_eq!(format_for_plan(Format::Safari, &plan), Format::Aac);
+        let Origin::Http(Remote::Web { url, policy, .. }) = plan.origin else {
+            panic!("a station is streamed");
+        };
+        let vetted = policy.vet(&url::Url::parse(&url).unwrap()).await;
+        assert_eq!(vetted.is_ok(), reached, "{url}");
+    }
+
+    assert_eq!(radio::get_radio_stations_saved(store).unwrap(), stations);
+    assert_eq!(store.library_counts().unwrap(), counts);
+    assert!(store.get_track(STATION).unwrap().is_none());
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guest_public_plan_is_independent_of_host_assets_and_choices() {
     use crate::{guest_access::GuestPermissions, tokens::Tier};
     use burrata_core::models::LocalAsset;

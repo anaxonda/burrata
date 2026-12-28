@@ -542,6 +542,58 @@ pub async fn search_radio_stations(
         .collect())
 }
 
+/// Whether `station_id` names an entry of the public directory (`rb:<uuid>`), in the one spelling
+/// the directory uses. A built-in, custom or malformed ID does not.
+pub fn is_directory_station_id(station_id: &str) -> bool {
+    station_id.strip_prefix("rb:").is_some_and(|id| {
+        uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
+    })
+}
+
+/// One station as the public directory lists it now. Nothing saved on this host is read or
+/// written, so the caller learns nothing about the host's own stations.
+pub async fn directory_station(station_id: &str) -> Result<RadioStation, String> {
+    if !is_directory_station_id(station_id) {
+        return Err("Radio station was not found".into());
+    }
+    let client = radio_http_client(Duration::from_secs(6))?;
+    let mut last_error = "Radio Browser servers are unavailable".to_owned();
+    for server in RADIO_BROWSER_SERVERS {
+        let request = client
+            .get(format!("{server}/json/stations/byuuid"))
+            .query(&[("uuids", &station_id[3..])]);
+        let entries = match request.send().await {
+            Ok(response) => {
+                read_limited_json::<Vec<RadioBrowserStation>>(
+                    response,
+                    MAX_RADIO_METADATA_BYTES * 16,
+                )
+                .await
+            }
+            Err(error) => Err(format!("Radio Browser lookup failed: {error}")),
+        };
+        match entries {
+            Ok(entries) => {
+                if let Some(station) = directory_entry(entries, station_id) {
+                    return Ok(station);
+                }
+                // A mirror can be briefly behind the others: ask the next one.
+                last_error = "Radio station was not found".into();
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+fn directory_entry(entries: Vec<RadioBrowserStation>, station_id: &str) -> Option<RadioStation> {
+    entries
+        .into_iter()
+        .map(RadioStation::from)
+        .find(|station| station.id == station_id)
+        .filter(|station| validate_stream_url(&station.stream_url).is_ok())
+}
+
 fn radio_mirror_for_attempt(attempt: usize, working_mirror: Option<usize>) -> usize {
     working_mirror.unwrap_or(attempt % RADIO_BROWSER_SERVERS.len())
 }
@@ -1462,6 +1514,45 @@ mod tests {
         let store =
             crate::test_support::open_store(&directory.path().join("radio.sqlite")).unwrap();
         (directory, store)
+    }
+
+    #[test]
+    fn a_directory_station_is_the_exact_entry_with_a_plain_http_address() {
+        const ID: &str = "rb:960e57c5-0601-11e8-ae97-52543be04c81";
+        assert!(is_directory_station_id(ID));
+        for id in [
+            "main",
+            "custom:960e57c5-0601-11e8-ae97-52543be04c81",
+            "rb:",
+            "rb:x",
+            "rb:960e57c5060111e8ae9752543be04c81",
+            "rb:{960e57c5-0601-11e8-ae97-52543be04c81}",
+            "rb:960E57C5-0601-11E8-AE97-52543BE04C81",
+            "rb:960e57c5-0601-11e8-ae97-52543be04c81&uuids=x",
+        ] {
+            assert!(!is_directory_station_id(id), "{id}");
+        }
+        let entry = |uuid: &str, url: &str| -> RadioBrowserStation {
+            serde_json::from_value(json!({"stationuuid": uuid, "name": "Fixture", "url": url}))
+                .unwrap()
+        };
+        let other = "11111111-0601-11e8-ae97-52543be04c81";
+        let good = "https://radio.example/live";
+        let found = directory_entry(
+            vec![
+                entry(other, "https://other.example/"),
+                entry(&ID[3..], good),
+            ],
+            ID,
+        );
+        assert_eq!(found.unwrap().stream_url, good);
+        assert!(directory_entry(vec![entry(other, good)], ID).is_none());
+        for url in ["", "file:///etc/passwd", "https://user:pass@radio.example/"] {
+            assert!(
+                directory_entry(vec![entry(&ID[3..], url)], ID).is_none(),
+                "{url}"
+            );
+        }
     }
 
     #[test]

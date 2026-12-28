@@ -20,6 +20,7 @@
   import EntityCard from "./EntityCard.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import StationLogo from "./StationLogo.svelte";
+  import StationSearch, { type StationSearchState } from "./StationSearch.svelte";
   import { directStationLogo } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
   import { radioSecondary } from "./lib/phone-list";
@@ -47,7 +48,7 @@
   };
 
   let {
-      mobileBack, mobileOptions, onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
+      directory, mobileBack, mobileOptions, onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
     onPlayTrack, onDownloadTrack, onFavoriteTrack, onQueueTracks, onAddTrackToPlaylist, onAddSelectedToPlaylist, onTrackContext, onInfoTrack, onTrackAlbum, onOpenHistory, onIdentifyPlayingStation, identifyingPlayingStation = false, currentStationMetadata, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, favoriteTrackIds = [],
   }:
     { onPlayStation: (station: RadioStation) => void; onPausePlayback?: () => void; onArtist: (track: Track) => void; playingStationId?: string; playOnStationClick?: boolean; onNowPlaying?: (station: RadioStation, track: RadioTrackMetadata | null) => void; selectedStationId?: string; onStationsChanged?: (stations: RadioStation[]) => void;stationNames?:Record<string,string>; savedStations?:RadioStation[];
@@ -61,6 +62,9 @@
       playingTrack?: Track | null; bufferingTrack?: Track | null;
       playingTrackId?: string; bufferingTrackId?: string; paused?: boolean;
       favoriteTrackIds?: string[];
+      /** A guest: stations come from the public directory only. Nothing of the host's (its stations, listening history,
+          recognition, playlists) is asked for, shown or changed. */
+      directory?: { search: StationSearchState; onSearch: (search: StationSearchState) => void; onOpen: (station: RadioStation) => void };
       /** Phone: Back and page options share the station heading; there is no bar above it. */
       mobileBack?: import("svelte").Snippet; mobileOptions?: import("svelte").Snippet;
     } = $props();
@@ -81,6 +85,7 @@
   let playlistRequest = 0;
   $effect(() => {
     const stationId = selectedStationId;
+    if (directory) return;
     const request = ++playlistRequest;
     playlistLoading = true;
     playlistSaving = false;
@@ -184,12 +189,12 @@
     }
     const page = historyPage;
     historyRevision;
-    void loadSavedHistory(selectedStationId, page);
+    if (!directory) void loadSavedHistory(selectedStationId, page);
   });
   $effect(() => {
     const stationId = selectedStationId;
     historyRevision;
-    void loadLatestSavedIdentification(stationId);
+    if (!directory) void loadLatestSavedIdentification(stationId);
   });
   async function loadLatestSavedIdentification(stationId: string) {
     if (!stationId) return;
@@ -229,7 +234,7 @@
       if (request === historyRequest) savedHistory = null;
     } finally { if (request === historyRequest) historyBusy = false; }
   }
-  const selectedStationId = $derived(activeStationId);
+  const selectedStationId = $derived(directory ? requestedStationId : activeStationId);
   const selectedStation = $derived(stations.find((station) => station.id === selectedStationId) ? {
     ...stations.find((station) => station.id === selectedStationId)!,
     ...(stationDetailsById[selectedStationId] ?? {}),
@@ -290,7 +295,7 @@
   async function recoverStationArtwork() {
     const station = selectedStation;
     const identity = artworkIdentity;
-    if (!station || artworkRequests.has(identity) || recoveredArtwork[identity]) return;
+    if (!station || directory || artworkRequests.has(identity) || recoveredArtwork[identity]) return;
     artworkRequests.add(identity);
     try {
       const image = await call<string | null>("resolve_radio_station_artwork", { stationId: station.id });
@@ -304,7 +309,7 @@
   let requestedDetailsStationId = "";
   $effect(() => {
     const stationId = selectedStation?.id;
-    if (stationId && stationId !== requestedDetailsStationId) {
+    if (stationId && !directory && stationId !== requestedDetailsStationId) {
       requestedDetailsStationId = stationId;
       void loadStationDetails(stationId);
     }
@@ -496,7 +501,7 @@
     historyByStation = { ...historyByStation, [stationId]: [previous, ...history] };
   }
   async function fetchMetadata(stationId: string) {
-    if (playingStationId !== stationId || selectedStationId !== stationId) return;
+    if (directory || playingStationId !== stationId || selectedStationId !== stationId) return;
     if (refreshTimer) clearTimeout(refreshTimer);
     const request = ++requestSerial;
     try {
@@ -527,6 +532,7 @@
     }
   }
   function chooseStation(station: RadioStation) {
+    if (directory) { directory.onOpen(station); return; }
     activeStationId = station.id;
     identificationStatus = "";
     metadata = null;
@@ -558,7 +564,12 @@
     } catch (failure) { if (mounted && selectedStationId === stationId && playingStationId === stationId && !/cancelled|canceled/i.test(String(failure))) error = String(failure); }
     finally { recognizing = false; }
   }
+  function playFromCard(station: RadioStation) {
+    chooseStation(station);
+    if (directory) onPlayStation(station);
+  }
   async function loadStations() {
+    if (directory) { loadingStations = false; return; }
     loadingStations = true;
     try {
       const result = await call<RadioStation[]>("get_radio_stations");
@@ -638,7 +649,7 @@
   });
 </script>
 
-<section class="radio-page" aria-label="Radio">
+<section class="radio-page" class:directory={Boolean(directory && !selectedStation)} aria-label="Radio">
   <header class="page-heading" class:station-hero={Boolean(mobileBack && selectedStation)}>
     {#if mobileBack && selectedStation}<div class="hero-back">{@render mobileBack()}</div>{/if}
     <div class="station-identity">
@@ -648,26 +659,32 @@
         <StationArtwork src={selectedStationFavicon} onImageError={() => void recoverStationArtwork()} alt="" fallbackLabel={`${selectedStation.name} station artwork`} imageClass="station-favicon" placeholderClass="station-art-placeholder" />
       {/key}
     {/if}
-    <div class="station-copy"><p class="eyebrow">LIVE RADIO</p><h1>{selectedStation?.name ?? "Radio"}</h1><p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p></div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div><div class="heading-actions">{#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a>{/if}</div></header>
+    <div class="station-copy"><p class="eyebrow">LIVE RADIO</p><h1>{selectedStation?.name ?? "Radio"}</h1>{#if !directory || selectedStation}<p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p>{/if}</div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div><div class="heading-actions">{#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a>{/if}</div></header>
   {#if loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
-  {#if stations.length && !requestedStationId}<ListHeader dock bind:value={stationFilter} ariaLabel="Filter stations" listName="stations" /><nav class="stations" aria-label="Radio stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
-    {#each stations.filter(station => matchesListFilter(stationFilter, station.name, station.country, station.description)) as station (station.id)}
+  {#snippet stationCards(shown: RadioStation[])}<nav class="stations" aria-label="Radio stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
+    {#each shown as station (station.id)}
       <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name} subtitle={station.country || ""} icon="♫"
         meta={[station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || (playingStationId === station.id ? "Playing" : "Live stream")}
-        active={selectedStationId === station.id} onOpen={() => void chooseStation(station)} onPlay={isPhone() ? undefined : () => void chooseStation(station)} playLabel={`Play ${station.name}`}>
-        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} />{/snippet}
+        active={(directory ? playingStationId : selectedStationId) === station.id} onOpen={() => void chooseStation(station)} onPlay={isPhone() ? undefined : () => playFromCard(station)} playLabel={`Play ${station.name}`}>
+        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} recover={!directory} />{/snippet}
       </EntityCard>
-      {#if removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
+      {#if !directory && removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
-  </nav>{/if}
+  </nav>{/snippet}
+  {#if directory}
+    {#if !selectedStation}
+      <StationSearch initial={directory.search} onFound={directory.onSearch} results={stationCards} />
+      {#if !directory.search.found}<p class="radio-empty">Search for a station to start listening.</p>{/if}
+    {/if}
+  {:else if stations.length && !requestedStationId}<ListHeader dock bind:value={stationFilter} ariaLabel="Filter stations" listName="stations" />{@render stationCards(stations.filter(station => matchesListFilter(stationFilter, station.name, station.country, station.description)))}{/if}
   {#if error}<PageError message={error} />{/if}
   {#if selectedStation}
     <section class="radio-now-playing" aria-label={`Now playing on ${selectedStation.name}`} aria-live="polite">
-      <p class="eyebrow">{showingLastIdentified ? "LAST IDENTIFIED" : "NOW PLAYING"} · {selectedStation.name.toLocaleUpperCase()}{#if lastIdentifiedAge}<span class="identified-age"> · {lastIdentifiedAge}</span>{/if}</p>
+      <p class="eyebrow">{directory && playingStationId !== selectedStation.id ? "STATION" : showingLastIdentified ? "LAST IDENTIFIED" : "NOW PLAYING"} · {selectedStation.name.toLocaleUpperCase()}{#if lastIdentifiedAge}<span class="identified-age"> · {lastIdentifiedAge}</span>{/if}</p>
       {#if selectedStation.country || selectedStation.tags?.length || selectedStation.codec || selectedStation.bitrateKbps || selectedStation.bitrate || selectedStation.language}
         <p class="station-details">{[selectedStation.country, selectedStation.language, stationTags(selectedStation).join(" · "), selectedStation.codec, (selectedStation.bitrateKbps ?? selectedStation.bitrate) ? `${selectedStation.bitrateKbps ?? selectedStation.bitrate} kbps` : ""].filter(Boolean).join(" · ")}</p>
       {/if}
-      <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} onPause={playingStationId === selectedStation.id ? onPausePlayback : undefined} moreLabel={`More actions for ${selectedStation.name}`} onMore={(button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4 }; }} />
+      <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} onPause={playingStationId === selectedStation.id ? onPausePlayback : undefined} moreLabel={`More actions for ${selectedStation.name}`} onMore={directory ? undefined : (button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4 }; }} />
       {#if stationMoreMenu}{@const station = selectedStation}<ActionSheet class="station-more-menu" label={`Actions for ${station.name}`} title={station.name} anchor={stationMoreMenu} closeLabel="Close station actions" onClose={() => stationMoreMenu = null}
         groups={buildActionGroups("station", {
           play: () => onPlayStation(station),
@@ -678,6 +695,8 @@
       {#if editStreamOpen}<form class="edit-station-url" onsubmit={(event) => { event.preventDefault(); void saveStationStreamUrl(); }}><label for="radio-stream-url">Stream URL</label><input id="radio-stream-url" aria-label="Edit stream URL" type="url" disabled={editStreamSaving} bind:value={editedStationUrl} maxlength="2048" required /><button type="button" disabled={alternateStreamSearching || editStreamSaving} onclick={() => void searchAlternateStreams()}>{alternateStreamSearching ? "Searching…" : "Find alternate streams"}</button>{#if alternateStreamResults.length}<ul aria-label="Alternate streams" class="search-results">{#each alternateStreamResults as candidate (candidate.id)}<li><div><strong>{candidate.name}</strong><small>{[candidate.country, candidate.codec, (candidate.bitrateKbps ?? candidate.bitrate) ? `${candidate.bitrateKbps ?? candidate.bitrate} kbps` : "Reported stream details"].filter(Boolean).join(" · ")}</small></div><button type="button" onclick={() => { editedStationUrl = candidate.streamUrl; }}>{"Use URL"}</button></li>{/each}</ul>{:else if !alternateStreamSearching}<small>Search directory matches by station name. Check the stream before saving; reported codec and bitrate may vary.</small>{/if}<button class="primary" disabled={editStreamSaving || !editedStationUrl.trim()}>{editStreamSaving ? "Saving…" : "Save stream URL"}</button><button type="button" class="remove-station" disabled={editStreamSaving} onclick={cancelStationUrlEdit}>Cancel URL edit</button><small>The new stream will be used the next time you play this station.</small></form>{/if}
       {#if stationActionStatus}<p role="status">{stationActionStatus}</p>{/if}
       {#if stationActionError}<PageError message={stationActionError} />{/if}
+      {#if directory}<!-- A directory station's song is not known here: asking would go through the host's history. -->
+      {:else}
       {#if playingStationId === selectedStation.id}<button class="identify-button" disabled={recognizing || identifyingPlayingStation} onclick={() => void identifyCurrentSong(selectedStation.id)}>{recognizing || identifyingPlayingStation ? "Identifying…" : "Identify current song"}</button>{/if}
       {#if displayedNowPlaying}
         {@const item = displayedNowPlaying}
@@ -687,9 +706,10 @@
         </div>
       {:else}<p class="radio-empty">{playingStationId === selectedStation.id ? "Current track information is unavailable." : "Play this station to see its current track."}</p>{/if}
       {#if identificationStatus}<p class="radio-empty" role="status">{identificationStatus}</p>{/if}
+      {/if}
     </section>
   {/if}
-  {#if selectedStation}
+  {#if selectedStation && !directory}
     <section class="history" aria-label={`Recently heard on ${selectedStation?.name ?? "Radio Paradise"}`}>
       <h2>Station history <small>your listening history</small></h2>
       {#if onOpenHistory}<button class="full-history" onclick={() => onOpenHistory?.(selectedStation.id)}>Full listening history →</button>{/if}
@@ -717,6 +737,9 @@
 <style>
   .radio-page{box-sizing:border-box;flex:1 1 auto;min-height:0;min-width:0;width:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-wrap:anywhere;margin:0;--radio-inset:clamp(16px,2%,32px);padding:var(--radio-inset);color:var(--text);container-type:inline-size}.page-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:24px}.page-heading h1{margin:3px 0;font-size:clamp(24px,4vw,34px)}.page-heading p:not(.eyebrow){margin:5px 0;color:var(--muted)}.heading-actions{display:flex;align-items:center;gap:12px}.heading-actions>a{color:var(--accent);font-size:13px}.eyebrow{margin:0;color:var(--muted);font-size:10px;font-weight:650;letter-spacing:.12em}.stations{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr));gap:1rem}
   :global(.app-shell.phone) .stations{grid-template-columns:minmax(0,1fr);gap:0}.radio-now-playing,.history{margin-top:26px;padding:18px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}.station-details{margin:7px 0;color:var(--muted);font-size:12px;line-height:1.5}.radio-now-playing :global(.station-actions){margin:10px 0}.radio-track-card{display:grid;grid-template-columns:128px minmax(0,1fr);gap:18px;align-items:center;margin-top:12px}.radio-track-card :global(img),:global(.art-placeholder){width:128px;aspect-ratio:1;object-fit:cover;border-radius:9px;background:var(--raised)}:global(.art-placeholder){display:grid;place-items:center;color:var(--muted);font-size:44px}.radio-track-copy{min-width:0}.radio-track-copy h2{margin:0 0 6px;font-size:22px}.radio-track-copy p{margin:8px 0;color:var(--muted);font-size:13px}.artist-link{border:0;padding:0;background:transparent;color:var(--accent);text-align:left;font-size:16px;text-decoration:underline}.radio-empty{color:var(--muted);font-size:12px;line-height:1.5}.history h2{margin:0 0 9px;font-size:15px}.history h2 small{color:var(--muted);font-weight:400}.error{padding:12px;border:1px solid #a44;border-radius:8px;color:#ff9c9c}@media(max-width:560px){.page-heading{display:block}.heading-actions{margin-top:10px;flex-wrap:wrap}.radio-track-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.radio-track-card :global(img),:global(.art-placeholder){width:88px}.radio-track-copy h2{font-size:18px}.radio-now-playing,.history{padding:13px}}
+  /* The guest's search on the page: as wide as in the Add station dialog. */
+  .directory > .page-heading{padding:0}.directory > :global(.station-search){max-width:620px}.directory > :global(.station-search label){margin:0}.directory .stations{margin-top:16px}
+  .directory > :global(.station-search .radio-filters){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .station-history-toolbar { margin-inline: 0; padding-inline: 0; --sticky-bleed: var(--radio-inset); }
   @container (max-width: 640px){.page-heading{flex-wrap:wrap}.heading-actions{flex-wrap:wrap}.station-identity{flex:1 1 260px}.station-actions{flex-wrap:wrap}.radio-track-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.radio-track-card :global(img),:global(.art-placeholder){width:88px}.radio-track-copy h2{overflow-wrap:anywhere;font-size:18px}.radio-now-playing,.history{padding:13px}}
   .station-identity{display:flex;align-items:center;gap:12px;min-width:0}:global(.station-favicon),:global(.station-art-placeholder){width:38px;height:38px;object-fit:contain;border-radius:7px}:global(.station-art-placeholder){display:grid;place-items:center;flex:none;background:var(--raised);color:var(--muted);font-size:20px}.station-identity>div{min-width:0}.identify-button{border:1px solid var(--line);border-radius:7px;padding:7px 11px;background:var(--raised);color:var(--text)}

@@ -61,11 +61,14 @@
     sheetMode = "more",
     restrictedLibrary = false,
     hideSearch = false,
+    showRadio = false,
     onSettingsCategory,
   }: {
     restrictedLibrary?: boolean;
     /** A guest whose host did not share Search online has no catalog to open. */
     hideSearch?: boolean;
+    /** A Radio page entry, for a sidebar without the station list. */
+    showRadio?: boolean;
     inert?: boolean;
     favoritesPlaylistId?: string;
     call?: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -449,6 +452,9 @@
     <button class:active={view === "library" || view === "collections" || view === "favorites"} title="Library" aria-label="Library" onclick={() => { onNavigate("library"); closeDrawer(); }}>
       <span class="primary-icon" aria-hidden="true">♫</span><span class="nav-label">Library</span>
     </button>
+    {#if showRadio}<button class:active={view === "radio"} title="Radio" aria-label="Radio" onclick={() => { onNavigate("radio"); closeDrawer(); }}>
+      <span class="primary-icon" aria-hidden="true">◉</span><span class="nav-label">Radio</span>
+    </button>{/if}
   </nav>
 
   {#if !restrictedLibrary}
