@@ -109,17 +109,21 @@ pub fn edit_collection_entries(
         None => collection_id.to_owned(),
     };
     record_entry_origin(store, &target, tracks)?;
-    if crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_err() {
-        // Adding a song that is there leaves it as it is, also one known by its names only.
-        store.fill_import_evidence(tracks)?;
-    }
+    // A guest never writes to a song of the host.
+    let guest = crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok();
     if unique {
-        store.add_to_collection(&target, tracks)?;
+        if guest {
+            store.add_to_collection(&target, tracks)?;
+        } else {
+            store.add_imports_to_collection(&target, tracks)?;
+        }
         burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(
             store, &target,
         )?;
-    } else {
+    } else if guest {
         store.append_playlist_entries(&target, tracks)?;
+    } else {
+        store.append_import_entries(&target, tracks)?;
     }
     Ok(target)
 }

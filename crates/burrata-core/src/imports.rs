@@ -97,10 +97,13 @@ impl RecordingEvidence {
         }
     }
 
-    /// Not the same recording: the codes decide, and without two of them the lengths.
+    /// Not the same recording: another code, or a clearly different length. One code is
+    /// sometimes used for two recordings.
     pub fn contradicts(&self, other: &Self) -> bool {
         if let (Some(left), Some(right)) = (&self.code, &other.code) {
-            return left != right;
+            if left != right {
+                return true;
+            }
         }
         self.seconds
             .zip(other.seconds)
@@ -201,15 +204,36 @@ pub fn own_import_id(track: &Track, names_id: &str, attempt: usize) -> String {
     )
 }
 
+/// Whether a song still has the names of another one, as the id of an import is made of them.
+pub fn same_names(left: &Track, right: &Track) -> bool {
+    let names = |track: &Track| {
+        let version = track.version.as_deref().unwrap_or_default();
+        [track.artist.as_str(), track.title.as_str(), version]
+            .map(|name| name.trim().to_lowercase())
+    };
+    names(left) == names(right)
+}
+
 /// One key for names that differ in width or composition only ("ＡＢＣ", "é" as two characters).
-/// Only a place to look: equal names prove nothing.
+/// Other compatibility characters stay what they are: "②" is not "2". Only a place to look:
+/// equal names prove nothing.
 pub fn names_key(track: &Track) -> String {
     let nfkc = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc();
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    let one_width = |name: &str| {
+        let mut text = String::with_capacity(name.len());
+        for c in name.chars() {
+            match c {
+                '\u{3000}' | '\u{ff01}'..='\u{ff5e}' | '\u{ff61}'..='\u{ff9f}' => {
+                    text.push_str(&nfkc.normalize(c.encode_utf8(&mut [0; 4])));
+                }
+                _ => text.push(c),
+            }
+        }
+        nfc.normalize(&text).to_lowercase()
+    };
     let version = track.version.as_deref().unwrap_or_default().trim();
-    names_hash(
-        [track.artist.as_str(), track.title.as_str(), version]
-            .map(|name| nfkc.normalize(name).to_lowercase()),
-    )
+    names_hash([track.artist.as_str(), track.title.as_str(), version].map(one_width))
 }
 
 fn make_track(artist: &str, title: &str, version: Option<String>) -> Result<Track, String> {
@@ -561,9 +585,24 @@ mod tests {
         }
         // With one recording they are the same row, which says what both say.
         assert_eq!(read(&(rows[0].clone() + &rows[1])), [pair("2", one)]);
+        // One code on two clearly different lengths.
+        let reused = format!("Example,2,{one},180\nExample,2,{one},245\n");
+        assert_eq!(read(&reused).len(), 2);
         // A length joins a code only once.
         let lengths = format!("Example,2,{one},\nExample,2,,180\nExample,2,,300\n");
         assert_eq!(read(&lengths), [pair("2", one), pair("2", "")]);
+        // Width and composition are spelling, other compatibility characters are not.
+        let key = |line: &str| names_key(&parse(line, "tracklist").unwrap()[0]);
+        for (left, right) in [
+            ("ＡＢＣ - Ｓｏｎｇ　２", "abc - Song 2"),
+            ("ABC - ｶﾞｰﾙ", "ABC - ガール"),
+            ("ABC - Cafe\u{301}", "ABC - Café"),
+        ] {
+            assert_eq!(key(left), key(right), "{left}");
+        }
+        for (left, right) in [("ABC - 2", "ABC - ②"), ("ABC - x2", "ABC - x²")] {
+            assert_ne!(key(left), key(right), "{left}");
+        }
         // The id made of the names is the one every version so far has written.
         let track = parse("ＡＢＣ - Ｓｏｎｇ", "tracklist").unwrap().remove(0);
         let id = format!("{:x}", Sha256::digest("ａｂｃ\nｓｏｎｇ\n".as_bytes()));

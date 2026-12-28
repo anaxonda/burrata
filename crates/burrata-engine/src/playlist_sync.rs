@@ -6863,7 +6863,14 @@ impl SongEvidence {
         if new.keys.is_empty() {
             new.link.as_ref().is_some_and(|link| self.has_link_to(link))
         } else {
-            new.keys.iter().any(|key| self.keys.contains(key)) && !self.other_recording(&new.keys)
+            // One code is sometimes used for two recordings.
+            let another_length = self
+                .duration
+                .zip(known_duration(&new.track))
+                .is_some_and(|(own, other)| !close_durations(own, other));
+            new.keys.iter().any(|key| self.keys.contains(key))
+                && !self.other_recording(&new.keys)
+                && !another_length
         }
     }
 
@@ -10407,8 +10414,16 @@ mod tests {
 
     #[test]
     fn two_recordings_of_one_name_reach_another_device_as_two() {
-        let text = "artist,title,isrc,duration\nExample,Song,,\n\
-            Example,Song,USABC2400001,180\nExample,Song,USABC2400002,245\n";
+        for code in ["USABC2400002", "USABC2400001"] {
+            two_recordings_reach_another_device(code);
+        }
+    }
+
+    fn two_recordings_reach_another_device(second_code: &str) {
+        let text = format!(
+            "artist,title,isrc,duration\nExample,Song,,\n\
+            Example,Song,USABC2400001,180\nExample,Song,{second_code},245\n"
+        );
         let bare = crate::imports::parse("Example - Song", "tracklist").unwrap();
         let dir = tempfile::tempdir().unwrap();
         let open = |name: &str| {
@@ -10417,7 +10432,7 @@ mod tests {
             store
         };
         let (here, there) = (open("here.sqlite"), open("there.sqlite"));
-        let songs = crate::imports::parse(text, "csv").unwrap();
+        let songs = crate::imports::parse(&text, "csv").unwrap();
         let songs = here.name_imported_songs(songs).unwrap();
         let list = here.create_collection("Set").unwrap().id;
         here.append_playlist_entries(&list, &songs).unwrap();
@@ -10435,8 +10450,11 @@ mod tests {
                     |track: &Track| (track.id.clone(), track.isrc.clone(), track.duration_seconds);
                 tracks.iter().map(tell).collect::<Vec<_>>()
             };
-            assert_eq!(told(&received), told(&members));
-            assert_eq!(received.len(), 2);
+            if second_code != "USABC2400001" {
+                assert_eq!(told(&received), told(&members));
+            }
+            let lengths = received.iter().map(|track| track.duration_seconds);
+            assert_eq!(lengths.collect::<Vec<_>>(), [Some(180.0), Some(245.0)]);
             assert_ne!(received[0].id, received[1].id);
         }
     }

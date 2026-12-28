@@ -6041,7 +6041,7 @@ impl Store {
     /// the first id. A song that says more only gets it when no other song of the list that fits
     /// there is another recording; those get ids of their own, whatever their order is.
     pub fn name_imported_songs(&self, mut tracks: Vec<Track>) -> Result<Vec<Track>> {
-        use burrata_core::imports::{names_key, own_import_id, RecordingEvidence};
+        use burrata_core::imports::{names_key, own_import_id, same_names, RecordingEvidence};
         let evidence = tracks.iter().map(RecordingEvidence::of).collect::<Vec<_>>();
         let mut rows = (0..tracks.len())
             .filter(|row| tracks[*row].provider == "import")
@@ -6064,16 +6064,17 @@ impl Store {
         candidates.extend(self.import_ids_by_code(&codes)?);
         let candidates = candidates.into_iter().collect::<Vec<_>>();
         let mut stored = HashMap::<String, RecordingEvidence>::new();
-        let mut names = HashMap::<String, (String, String, Option<String>)>::new();
+        // The names each song has now, which the user may have changed since it got its id.
+        let mut names = HashMap::<String, Track>::new();
         let mut by_code = HashMap::<(String, String), Vec<String>>::new();
-        let spelling = |track: &Track| {
-            (
-                track.artist.clone(),
-                track.title.clone(),
-                track.version.clone(),
-            )
+        let spelling = |track: &Track| Track {
+            artist: track.artist.clone(),
+            title: track.title.clone(),
+            version: track.version.clone(),
+            ..Track::default()
         };
-        for track in self.get_tracks(&candidates)? {
+        let saved = import_listings(self.hooks.as_ref(), &self.lock_connection()?, &candidates)?;
+        for track in saved.into_iter().map(|listing| listing.track) {
             let known = RecordingEvidence::of(&track);
             if let Some(code) = known.code.clone() {
                 by_code
@@ -6105,17 +6106,24 @@ impl Store {
                 .filter(|id| taken[*id].is_same(says))
                 .min_by_key(|id| (**id != plain, **id != own, (*id).clone()))
                 .cloned();
-            let fits = |id: &str, taken: &HashMap<String, RecordingEvidence>| {
+            let row_names = spelling(&tracks[row]);
+            let fits = |id: &str,
+                        taken: &HashMap<String, RecordingEvidence>,
+                        names: &HashMap<String, Track>| {
                 taken.get(id).is_none_or(|known| !known.contradicts(says))
+                    && names
+                        .get(id)
+                        .is_none_or(|known| same_names(known, &row_names))
             };
             let known_by_code = same.is_some();
             let nothing = RecordingEvidence::default();
             let before = stored.get(&plain).unwrap_or(&nothing);
             let id = if let Some(id) = same {
                 id
-            } else if says.strength() > 0 && taken.contains_key(&own) && fits(&own, &taken) {
+            } else if says.strength() > 0 && taken.contains_key(&own) && fits(&own, &taken, &names)
+            {
                 own
-            } else if fits(&plain, &taken)
+            } else if fits(&plain, &taken, &names)
                 && !groups[&names_id].iter().any(|other| {
                     evidence[*other].contradicts(says) && !evidence[*other].contradicts(before)
                 })
@@ -6124,14 +6132,16 @@ impl Store {
             } else {
                 let mut id = own;
                 let mut attempt = 0;
-                while !fits(&id, &taken) {
+                while !fits(&id, &taken, &names) {
                     attempt += 1;
                     id = own_id(attempt);
                     // Only the first ones were looked up with the others.
-                    if let Some(saved) = self.get_tracks(std::slice::from_ref(&id))?.pop() {
-                        taken
-                            .entry(id.clone())
-                            .or_insert_with(|| RecordingEvidence::of(&saved));
+                    let ids = std::slice::from_ref(&id);
+                    let saved =
+                        import_listings(self.hooks.as_ref(), &self.lock_connection()?, ids)?.pop();
+                    if let Some(saved) = saved.filter(|_| !taken.contains_key(&id)) {
+                        taken.insert(id.clone(), RecordingEvidence::of(&saved.track));
+                        names.insert(id.clone(), spelling(&saved.track));
                     }
                 }
                 id
@@ -6143,47 +6153,18 @@ impl Store {
                     ids.push(id.clone());
                 }
             }
+            let known = names.entry(id.clone()).or_insert(row_names);
             let track = &mut tracks[row];
-            let known = names.entry(id.clone()).or_insert_with(|| spelling(track));
             if known_by_code {
                 // Its names may be written in another width there. The first song keeps its own.
-                (track.artist, track.title, track.version) = known.clone();
+                track.artist = known.artist.clone();
+                track.title = known.title.clone();
+                track.version = known.version.clone();
             }
             track.provider_id = id["import:".len()..].to_owned();
             track.id = id;
         }
         Ok(tracks)
-    }
-
-    /// Save the recording code and length of imported songs with the listings that lack them, so
-    /// that a song known by its names only is that recording from now on. Nothing is replaced.
-    pub fn fill_import_evidence(&self, tracks: &[Track]) -> Result<()> {
-        use burrata_core::imports::RecordingEvidence;
-        for track in tracks.iter().filter(|track| track.provider == "import") {
-            let says = RecordingEvidence::of(track);
-            if says.strength() == 0 {
-                continue;
-            }
-            let Some(saved) = self.get_tracks(std::slice::from_ref(&track.id))?.pop() else {
-                continue;
-            };
-            let known = RecordingEvidence::of(&saved);
-            let mut filled = known.clone();
-            filled.fill(&says);
-            if filled == known || known.contradicts(&says) {
-                continue;
-            }
-            self.apply_playlist_enrichment(
-                &track.id,
-                &burrata_core::playlist_enrichment::EnrichmentFields {
-                    duration_seconds: says.seconds,
-                    isrc: says.code,
-                    ..Default::default()
-                },
-                &serde_json::json!({"source":"import"}),
-            )?;
-        }
-        Ok(())
     }
 
     /// The imported songs with one of these recording codes.
@@ -6405,7 +6386,6 @@ impl Store {
         found: &burrata_core::playlist_enrichment::EnrichmentFields,
         provenance: &serde_json::Value,
     ) -> Result<Vec<&'static str>> {
-        use serde_json::{json, Value};
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let row: Option<(String, String)> = tx
@@ -6419,96 +6399,9 @@ impl Store {
         let Some((raw, manual_raw)) = row else {
             return Ok(Vec::new());
         };
-        let manual: Value = decode(manual_raw).unwrap_or(Value::Null);
-        let mut metadata: Value = decode(raw.clone())?;
-        if !metadata.is_object() {
-            return Ok(Vec::new());
-        }
-        let listing_manual = metadata["provenance"]["manualFields"].clone();
-        let manual_field = |field: &str| {
-            manual.get(field).is_some_and(|value| !value.is_null())
-                || manual["provenance"]["manualFields"][field] == true
-                || listing_manual[field] == true
-        };
-        let empty = |value: &Value| match value {
-            Value::Null => true,
-            Value::String(text) => text.trim().is_empty(),
-            Value::Array(rows) => rows.is_empty(),
-            _ => false,
-        };
-        let has_range = !metadata["playbackRange"].is_null()
-            || !manual["playbackRange"].is_null()
-            || metadata["provenance"]["chapters"]
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty());
-        let mut filled = Vec::new();
-        if let Some(seconds) = found
-            .duration_seconds
-            .filter(|value| value.is_finite() && *value >= 1. && *value <= 21_600.)
-        {
-            let existing = metadata["durationSeconds"]
-                .as_f64()
-                .is_some_and(|value| value.is_finite() && value > 0.);
-            if !existing && !has_range && !manual_field("durationSeconds") {
-                metadata["durationSeconds"] = json!(seconds);
-                filled.push("durationSeconds");
-            }
-        }
-        if let Some(isrc) = found
-            .isrc
-            .as_deref()
-            .and_then(burrata_core::recording_identity::normalize_isrc)
-        {
-            if empty(&metadata["isrc"]) && !manual_field("isrc") {
-                metadata["isrc"] = json!(isrc);
-                filled.push("isrc");
-            }
-        }
-        if let Some(album) = found
-            .album
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && value.len() <= 512)
-        {
-            if empty(&metadata["album"]) && !manual_field("album") {
-                metadata["album"] = json!(album);
-                filled.push("album");
-            }
-        }
-        if !found.artist_credits.is_empty()
-            && empty(&metadata["provenance"]["artistCredits"])
-            && empty(&metadata["provenance"]["catalog"]["artists"])
-            && !manual_field("artist")
-            && !manual_field("artistCredits")
-        {
-            if !metadata["provenance"].is_object() {
-                metadata["provenance"] = json!({});
-            }
-            metadata["provenance"]["artistCredits"] = json!(found.artist_credits);
-            filled.push("artistCredits");
-        }
-        if filled.is_empty() {
-            return Ok(filled);
-        }
-        if !metadata["provenance"].is_object() {
-            metadata["provenance"] = json!({});
-        }
-        let mut record = provenance.clone();
-        record["fields"] = json!(filled);
-        metadata["provenance"]["playlistEnrichment"] = record;
-        let changed = tx
-            .execute(
-                "UPDATE catalog_listings SET metadata=?1,updated_at=?2 WHERE id=?3 AND metadata=?4",
-                params![
-                    encode(&metadata)?,
-                    chrono::Utc::now().to_rfc3339(),
-                    track_id,
-                    raw
-                ],
-            )
-            .map_err(err)?;
+        let filled = enrich_listing(&tx, track_id, raw, manual_raw, found, provenance)?;
         tx.commit().map_err(err)?;
-        Ok(if changed == 1 { filled } else { Vec::new() })
+        Ok(filled)
     }
 
     /// Test-only helper (used by app tests); not part of the stable API.
@@ -7107,6 +7000,20 @@ impl Store {
         self.active_collection(&conn, DOWNLOADS_COLLECTION_ID)
     }
     pub fn add_to_collection(&self, collection_id: &str, tracks: &[Track]) -> Result<()> {
+        self.add_to_collection_in(collection_id, tracks, false)
+    }
+
+    /// Add imported songs. One that is there and lacks a recording code or length gets it.
+    pub fn add_imports_to_collection(&self, collection_id: &str, tracks: &[Track]) -> Result<()> {
+        self.add_to_collection_in(collection_id, tracks, true)
+    }
+
+    fn add_to_collection_in(
+        &self,
+        collection_id: &str,
+        tracks: &[Track],
+        fill_evidence: bool,
+    ) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let mut ordered_changed = false;
@@ -7119,6 +7026,9 @@ impl Store {
             .map_err(err)?;
         if !active {
             return Err("Collection not found or deleted".into());
+        }
+        if fill_evidence {
+            fill_import_evidence(self.hooks.as_ref(), &tx, tracks)?;
         }
         for track in tracks {
             ensure_track(&tx, track)?;
@@ -7144,12 +7054,27 @@ impl Store {
         self.append_playlist_entries_with_portable_sources(collection_id, tracks, &HashMap::new())
     }
 
+    /// Append imported songs. One that is there and lacks a recording code or length gets it.
+    pub fn append_import_entries(&self, collection_id: &str, tracks: &[Track]) -> Result<()> {
+        self.append_playlist_entries_in(collection_id, tracks, &HashMap::new(), true)
+    }
+
     /// Append occurrences and their explicitly reviewed portable source bindings atomically.
     pub fn append_playlist_entries_with_portable_sources(
         &self,
         collection_id: &str,
         tracks: &[Track],
         reviewed_sources: &HashMap<usize, serde_json::Value>,
+    ) -> Result<()> {
+        self.append_playlist_entries_in(collection_id, tracks, reviewed_sources, false)
+    }
+
+    fn append_playlist_entries_in(
+        &self,
+        collection_id: &str,
+        tracks: &[Track],
+        reviewed_sources: &HashMap<usize, serde_json::Value>,
+        fill_evidence: bool,
     ) -> Result<()> {
         if tracks.len() > 100_000 {
             return Err("A playlist append is limited to 100000 occurrences".into());
@@ -7188,6 +7113,9 @@ impl Store {
         }
         if tracks.is_empty() {
             return Ok(());
+        }
+        if fill_evidence {
+            fill_import_evidence(self.hooks.as_ref(), &tx, tracks)?;
         }
         for track in tracks {
             ensure_track(&tx, track)?;
@@ -12325,6 +12253,207 @@ fn apply_file_tags(old: &mut Track, read: &Track) {
     old.catalog_number = read.catalog_number.clone();
     old.duration_seconds = read.duration_seconds;
 }
+/// Write what a lookup or an import knows into the empty fields of one listing. Returns the names
+/// of the fields written.
+fn enrich_listing(
+    tx: &Connection,
+    track_id: &str,
+    raw: String,
+    manual_raw: String,
+    found: &burrata_core::playlist_enrichment::EnrichmentFields,
+    provenance: &serde_json::Value,
+) -> Result<Vec<&'static str>> {
+    use serde_json::{json, Value};
+    let manual: Value = decode(manual_raw).unwrap_or(Value::Null);
+    let mut metadata: Value = decode(raw.clone())?;
+    if !metadata.is_object() {
+        return Ok(Vec::new());
+    }
+    let listing_manual = metadata["provenance"]["manualFields"].clone();
+    let manual_field = |field: &str| {
+        manual.get(field).is_some_and(|value| !value.is_null())
+            || manual["provenance"]["manualFields"][field] == true
+            || listing_manual[field] == true
+    };
+    let empty = |value: &Value| match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Array(rows) => rows.is_empty(),
+        _ => false,
+    };
+    let has_range = !metadata["playbackRange"].is_null()
+        || !manual["playbackRange"].is_null()
+        || metadata["provenance"]["chapters"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty());
+    let mut filled = Vec::new();
+    if let Some(seconds) = found
+        .duration_seconds
+        .filter(|value| value.is_finite() && *value >= 1. && *value <= 21_600.)
+    {
+        let existing = metadata["durationSeconds"]
+            .as_f64()
+            .is_some_and(|value| value.is_finite() && value > 0.);
+        if !existing && !has_range && !manual_field("durationSeconds") {
+            metadata["durationSeconds"] = json!(seconds);
+            filled.push("durationSeconds");
+        }
+    }
+    if let Some(isrc) = found
+        .isrc
+        .as_deref()
+        .and_then(burrata_core::recording_identity::normalize_isrc)
+    {
+        if empty(&metadata["isrc"]) && !manual_field("isrc") {
+            metadata["isrc"] = json!(isrc);
+            filled.push("isrc");
+        }
+    }
+    if let Some(album) = found
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 512)
+    {
+        if empty(&metadata["album"]) && !manual_field("album") {
+            metadata["album"] = json!(album);
+            filled.push("album");
+        }
+    }
+    if !found.artist_credits.is_empty()
+        && empty(&metadata["provenance"]["artistCredits"])
+        && empty(&metadata["provenance"]["catalog"]["artists"])
+        && !manual_field("artist")
+        && !manual_field("artistCredits")
+    {
+        if !metadata["provenance"].is_object() {
+            metadata["provenance"] = json!({});
+        }
+        metadata["provenance"]["artistCredits"] = json!(found.artist_credits);
+        filled.push("artistCredits");
+    }
+    if filled.is_empty() {
+        return Ok(filled);
+    }
+    if !metadata["provenance"].is_object() {
+        metadata["provenance"] = json!({});
+    }
+    let mut record = provenance.clone();
+    record["fields"] = json!(filled);
+    metadata["provenance"]["playlistEnrichment"] = record;
+    let changed = tx
+        .execute(
+            "UPDATE catalog_listings SET metadata=?1,updated_at=?2 WHERE id=?3 AND metadata=?4",
+            params![
+                encode(&metadata)?,
+                chrono::Utc::now().to_rfc3339(),
+                track_id,
+                raw
+            ],
+        )
+        .map_err(err)?;
+    Ok(if changed == 1 { filled } else { Vec::new() })
+}
+
+/// A listing with the names and evidence it has now, and its saved rows.
+struct ImportListing {
+    track: Track,
+    raw: String,
+    manual_raw: String,
+}
+
+fn import_listings(
+    hooks: &dyn crate::hooks::StoreHooks,
+    conn: &Connection,
+    ids: &[String],
+) -> Result<Vec<ImportListing>> {
+    let mut found = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(400) {
+        let places = vec!["?"; chunk.len()].join(",");
+        let mut statement = conn
+            .prepare(&format!("SELECT l.metadata,r.manual_metadata,EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=l.recording_id) FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE l.provider='import' AND l.id IN ({places})"))
+            .map_err(err)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(chunk), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })
+            .map_err(err)?;
+        for row in rows {
+            let (raw, manual_raw, has_file) = row.map_err(err)?;
+            let track = decode(raw.clone())?;
+            let track = if has_file {
+                // An identified file can say more about names and length.
+                hydrate(hooks, conn, track)?
+            } else {
+                apply_hydration_metadata(track, (false, None, manual_raw.clone()))?.0
+            };
+            found.push(ImportListing {
+                track,
+                raw,
+                manual_raw,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// Save the recording code and length of imported songs with the listings that lack them, so that
+/// a song known by its names only is that recording from now on. Nothing is replaced, and a song
+/// that has other names by now stays as it is.
+fn fill_import_evidence(
+    hooks: &dyn crate::hooks::StoreHooks,
+    tx: &Connection,
+    tracks: &[Track],
+) -> Result<()> {
+    use burrata_core::imports::{same_names, RecordingEvidence};
+    let mut says = std::collections::BTreeMap::<&str, (&Track, RecordingEvidence)>::new();
+    for track in tracks.iter().filter(|track| track.provider == "import") {
+        let evidence = RecordingEvidence::of(track);
+        if evidence.strength() == 0 {
+            continue;
+        }
+        match says.entry(track.id.as_str()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((track, evidence));
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if !entry.get().1.contradicts(&evidence) {
+                    entry.get_mut().1.fill(&evidence);
+                }
+            }
+        }
+    }
+    let ids = says.keys().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    for listing in import_listings(hooks, tx, &ids)? {
+        let Some((track, evidence)) = says.get(listing.track.id.as_str()) else {
+            continue;
+        };
+        let known = RecordingEvidence::of(&listing.track);
+        let mut filled = known.clone();
+        filled.fill(evidence);
+        if filled == known || known.contradicts(evidence) || !same_names(&listing.track, track) {
+            continue;
+        }
+        enrich_listing(
+            tx,
+            &listing.track.id,
+            listing.raw,
+            listing.manual_raw,
+            &burrata_core::playlist_enrichment::EnrichmentFields {
+                duration_seconds: evidence.seconds,
+                isrc: evidence.code.clone(),
+                ..Default::default()
+            },
+            &serde_json::json!({"source":"import"}),
+        )?;
+    }
+    Ok(())
+}
+
 fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
     if track.id != format!("{}:{}", track.provider, track.provider_id) {
         return Err("Invalid track identity".into());
@@ -15330,6 +15459,113 @@ mod tests {
         store.save_track(&first).unwrap();
         let second = store.name_imported_songs(read(&[two])).unwrap().remove(0);
         assert_ne!(second.id, names_only.id);
+    }
+
+    #[test]
+    fn a_renamed_song_takes_nothing_from_an_import_of_its_old_name() {
+        let read = |row: &str| {
+            let text = format!("artist,title,isrc,duration\n{row}\n");
+            burrata_core::imports::parse(&text, "csv").unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let store = Store::open_for_test(&path).unwrap();
+        let renamed = store.save_track(&read("Example,Song,,")[0]).unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE recordings SET manual_metadata='{\"title\":\"Another Song\"}' WHERE id=(SELECT recording_id FROM catalog_listings WHERE id=?1)",
+                [&renamed.id],
+            )
+            .unwrap();
+        let untouched = |store: &Store| {
+            let song = store.get_track(&renamed.id).unwrap().unwrap();
+            assert_eq!(song.title, "Another Song");
+            assert_eq!((song.isrc, song.duration_seconds), (None, None));
+        };
+        let row = "Example,Song,USABC2400001,180";
+        let list = store.create_collection("Imported").unwrap().id;
+        let songs = store.name_imported_songs(read(row)).unwrap();
+        assert_ne!(songs[0].id, renamed.id);
+        store.append_import_entries(&list, &songs).unwrap();
+        untouched(&store);
+        // Also when it was renamed after the list was read.
+        store.append_import_entries(&list, &read(row)).unwrap();
+        store.add_imports_to_collection(&list, &read(row)).unwrap();
+        untouched(&store);
+        drop(store);
+        let store = Store::open_for_test(&path).unwrap();
+        untouched(&store);
+        let again = store.name_imported_songs(read(row)).unwrap();
+        assert_eq!(again[0].id, songs[0].id);
+        // Its old name alone is another song too, and always the same one.
+        let bare = store.name_imported_songs(read("Example,Song,,")).unwrap();
+        assert!(bare[0].id != renamed.id && bare[0].id != songs[0].id);
+        // By its present name it is found under no other id than the one of that name.
+        let present = store.name_imported_songs(read("Example,Another Song,,"));
+        assert_ne!(present.unwrap()[0].id, renamed.id);
+    }
+
+    #[test]
+    fn a_rejected_import_leaves_no_evidence_behind() {
+        let read = |row: &str| {
+            let text = format!("artist,title,isrc,duration\n{row}\n");
+            burrata_core::imports::parse(&text, "csv").unwrap()
+        };
+        let (_dir, store) = db();
+        let saved = store.save_track(&read("Example,Song,,")[0]).unwrap();
+        let list = store.create_collection("Imported").unwrap().id;
+        let songs = read("Example,Song,USABC2400001,180");
+        let mut invalid = songs.clone();
+        invalid.push(Track {
+            id: "import:something-else".into(),
+            ..read("Example,Other,,").remove(0)
+        });
+        let evidence = || {
+            let song = store.get_track(&saved.id).unwrap().unwrap();
+            (song.isrc, song.duration_seconds)
+        };
+        assert!(store.append_import_entries("no-such-list", &songs).is_err());
+        assert!(store
+            .add_imports_to_collection("no-such-list", &songs)
+            .is_err());
+        assert!(store.append_import_entries(&list, &invalid).is_err());
+        assert!(store.add_imports_to_collection(&list, &invalid).is_err());
+        assert_eq!(evidence(), (None, None));
+        // Other ways of adding a song never write to it.
+        store.append_playlist_entries(&list, &songs).unwrap();
+        assert_eq!(evidence(), (None, None));
+        store.append_import_entries(&list, &songs).unwrap();
+        assert_eq!(evidence(), (Some("USABC2400001".into()), Some(180.0)));
+    }
+
+    #[test]
+    fn one_code_on_two_lengths_or_unlike_characters_is_two_songs() {
+        let read = |rows: &[&str]| {
+            let text = format!("artist,title,isrc,duration\n{}\n", rows.join("\n"));
+            burrata_core::imports::parse(&text, "csv").unwrap()
+        };
+        for [one, two] in [
+            ["Example,2,USABC2400001,180", "Example,2,USABC2400001,245"],
+            ["Example,2,USABC2400001,180", "Example,②,USABC2400001,180"],
+        ] {
+            for [first, second] in [[one, two], [two, one]] {
+                let (_dir, store) = db();
+                let mut ids = Vec::new();
+                for row in [first, second, first, second] {
+                    let song = store.name_imported_songs(read(&[row])).unwrap().remove(0);
+                    store.save_track(&song).unwrap();
+                    ids.push(song.id);
+                }
+                assert_ne!(ids[0], ids[1], "{first} {second}");
+                assert_eq!(ids[..2], ids[2..], "{first} {second}");
+                let (_dir, store) = db();
+                let songs = store.name_imported_songs(read(&[first, second])).unwrap();
+                assert_eq!(songs.len(), 2);
+                assert_ne!(songs[0].id, songs[1].id);
+            }
+        }
     }
 
     #[test]
