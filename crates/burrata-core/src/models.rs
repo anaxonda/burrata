@@ -838,6 +838,9 @@ pub struct Settings {
     /// plays from its exact album-audio video without per-track matching.
     #[serde(default = "default_true")]
     pub album_youtube_music_linking: bool,
+    /// How far the lengths of a YouTube playlist may be off its album.
+    #[serde(default, deserialize_with = "deserialize_album_playlist_lengths")]
+    pub album_playlist_lengths: crate::album_alignment::AlbumLengthTolerance,
     #[serde(default)]
     pub download_fallback_enabled: bool,
     #[serde(default = "default_download_fallbacks")]
@@ -905,6 +908,13 @@ fn deserialize_radio_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8,
 fn deserialize_beat_detection_mode<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<BeatDetectionMode, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// As above: an unknown choice reads as Normal.
+fn deserialize_album_playlist_lengths<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<crate::album_alignment::AlbumLengthTolerance, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
@@ -1221,6 +1231,7 @@ impl Default for Settings {
             prefer_library_copy: true,
             library_copy_quality: default_library_copy_quality(),
             album_youtube_music_linking: true,
+            album_playlist_lengths: Default::default(),
             download_fallback_enabled: false,
             download_fallback_sources: default_download_fallbacks(),
             download_fallback_allow_lossy: false,

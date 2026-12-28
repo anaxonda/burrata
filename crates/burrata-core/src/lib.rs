@@ -1,5 +1,6 @@
 //! Tauri-free matching and policy primitives.
 
+pub mod album_alignment;
 pub mod album_membership;
 pub mod analysis_model;
 pub mod api_version;
