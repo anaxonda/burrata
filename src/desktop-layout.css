@@ -5,7 +5,7 @@
 @keyframes fullscreen-panel-enter { from { transform:translateX(100%); } to { transform:translateX(0); } }
 @media (prefers-reduced-motion:reduce) { .app-shell .player-panel-host.fullscreen-panel { animation:none; } }
 @media (min-width: DESKTOP_MIN_WIDTH) {
-  .app-shell:has(.fullscreen-panel) .now-playing-view { right:min(var(--info-panel-width,340px),calc(100vw - 64px)); }
+  .app-shell:has(.fullscreen-panel) .now-playing-view { --np-panel:min(var(--info-panel-width,340px),calc(100vw - 64px)); right:var(--np-panel); }
 }
 .player-panel-tabs { display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--line);flex:0 0 auto; }
 .player-panel-tabs button { background:transparent;color:var(--muted);padding:7px 10px; }

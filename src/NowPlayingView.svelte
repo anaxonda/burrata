@@ -488,8 +488,10 @@
   @keyframes skip-hint-in { from { opacity: 0; scale: .85; } }
   /* Artwork and lyrics side by side (desktop option): the stage fills the left half, the right half holds the title and the lyrics. */
   @media (min-width: 1100px) {
-    .now-playing-view.side-by-side .artwork-stage { position: fixed; left: 0; top: 0; width: 50%; height: var(--stage-height); }
-    .now-playing-view.side-by-side .content { width: calc(50% - 48px); max-width: none; margin: 0 0 0 calc(50% + 24px); --np-side-gutter: max(0px, calc((var(--stage-height) - min(calc(50vw - 2 * var(--cover-gutter)), 1000px, var(--cover-height))) / 2)); padding: calc(var(--np-side-gutter) - 8px) 0 var(--np-side-gutter); height: var(--stage-height); box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; }
+    /* Half of the view, not of the window: the open side panel (--np-panel) takes its share. The stage is fixed, so % would mean the window. */
+    .now-playing-view.side-by-side { --np-half: calc((100vw - var(--np-panel, 0px)) / 2); }
+    .now-playing-view.side-by-side .artwork-stage { position: fixed; left: 0; top: 0; width: var(--np-half); height: var(--stage-height); }
+    .now-playing-view.side-by-side .content { width: calc(50% - 48px); max-width: none; margin: 0 0 0 calc(50% + 24px); --np-side-gutter: max(0px, calc((var(--stage-height) - min(calc(var(--np-half) - 2 * var(--cover-gutter)), 1000px, var(--cover-height))) / 2)); padding: calc(var(--np-side-gutter) - 8px) 0 var(--np-side-gutter); height: var(--stage-height); box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; }
     .now-playing-view.side-by-side .recording { margin: 8px 0 12px; max-width: none; flex: none; }
     .now-playing-view.side-by-side .cards { display: flex; align-items: stretch; flex: 1 1 0; min-height: 0; margin-top: 0; }
     .now-playing-view.side-by-side .cards > :not(.lyrics-card) { display: none; }
