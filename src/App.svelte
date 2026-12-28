@@ -257,6 +257,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   // Until the guest picks one it follows this device's system theme, not the host's setting.
   $effect(() => { if (!webDevice.active?.guest) return; let saved: string | null = null; try { saved = localStorage.getItem("burrata.guest.theme"); } catch { /* storage unavailable */ } settings.theme = saved === "dark" || saved === "light" ? saved : "system"; });
   import { cleanErrorText, isSilentRefusal } from "./lib/not-shared";
+  import { NO_ARTIST_ALBUM } from "./lib/guest-gate";
   // Browser-kept playlists appear beside shared ones in every picker.
   $effect(() => {
     if (!webDevice.active?.guest) return;
@@ -2342,6 +2343,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!hostTools) {
       const online = webDevice.allowed.search && track.provider !== "subsonic" && track.provider !== "jellyfin";
       if (await openGuestEntity(track, "album", online) || !online) return;
+      // The host looks an album up by title and artist, so without an artist only an exact album link can open.
+      if (!track.artist?.trim() && trackAlbumTarget(track)?.kind !== "catalog") { setNotice(NO_ARTIST_ALBUM); return; }
     }
     if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "album");
     cancelAlbumLookup();
@@ -7883,7 +7886,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (view !== "library") await navigate("library", false);
       return true;
     }
-    if (online && trackAlbumTarget(track)) return false;
+    if (online && (trackAlbumTarget(track) || kind === "album" && !track.artist?.trim())) return false;
     // The whole credit first ("Earth, Wind & Fire"), then the first of several artists.
     if (kind === "artist") for (const name of new Set([track.artist.trim(), leadArtistName(track.artist)])) {
       if (!name) continue;
@@ -14135,7 +14138,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                       : "Save recordings or import local files to build your library."}
                 </span>
                 {#if listFiltered && (view !== "collections" || collectionId)}<button type="button" class="link-button" onclick={clearListFilter}>Clear filter</button>{/if}
-                {#if view === "library" && appliedFilter.trim() && !jellyfinStatus?.endpoint}
+                {#if hostTools && view === "library" && appliedFilter.trim() && !jellyfinStatus?.endpoint}
                   <p class="jellyfin-empty-hint" data-testid="jellyfin-not-connected">Jellyfin isn't connected on this device · <button type="button" class="link-button" onclick={() => phone ? void phoneSettings("connections") : void navigate("settings").then(() => openSettingsCategory("connections"))}>Connect</button></p>
                 {/if}
               </EmptyState>{/if}

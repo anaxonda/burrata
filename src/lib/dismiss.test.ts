@@ -27,6 +27,24 @@ describe("shared dismiss behaviour", () => {
     document.querySelector<HTMLElement>("#under")!.click();
     expect(underClick).toHaveBeenCalledTimes(1);
   });
+  it("swallows the click of a press however long it is held, and no later one", () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = '<div id="menu"></div><button id="under"></button>';
+    const under = document.querySelector<HTMLElement>("#under")!, clicked = vi.fn();
+    under.addEventListener("click", clicked);
+    const dismissing = () => { const menu = dismissable(document.querySelector<HTMLElement>("#menu")!, { onDismiss: () => menu.destroy() }); press(under); };
+    const release = (type: string) => under.dispatchEvent(new Event(type, { bubbles: true }));
+    dismissing(); vi.advanceTimersByTime(3000); release("pointerup"); under.click();
+    expect(clicked).not.toHaveBeenCalled();
+    under.click();
+    expect(clicked).toHaveBeenCalledTimes(1);
+    // A drag or scroll ends without a click: the next one works.
+    dismissing(); release("pointercancel"); vi.advanceTimersByTime(700); under.click();
+    expect(clicked).toHaveBeenCalledTimes(2);
+    // So does the keyboard, also when the release was never seen.
+    dismissing(); under.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); under.click();
+    expect(clicked).toHaveBeenCalledTimes(3);
+  });
   it("closes on Escape without reaching a parent handler, and on Back", () => {
     document.body.innerHTML = '<div id="menu"><button>in</button></div>';
     const onDismiss = vi.fn(); const parent = vi.fn();

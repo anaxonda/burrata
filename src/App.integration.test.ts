@@ -11604,6 +11604,45 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".shared-track-list")?.textContent).toContain(savedTrack.title);
   });
 
+  it("tells a guest that a song without an artist has no album lookup, and asks the host nothing", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    try {
+      const track = { ...savedTrack, provider: "youtube", artist: "", albumArtist: "Someone", album: "Some Album" };
+      mountNative(makeNativeSnapshot({ status: "playing", trackId: track.id, track, queue: [track], currentIndex: 0, paused: false }));
+      await settle();
+      document.querySelector<HTMLButtonElement>('.player [title="Open album: Some Album"]')!.click();
+      await settle(); await settle();
+      expect(document.body.textContent).toContain("This song has no artist, so its album can't be looked up.");
+      expect(mocks.call.mock.calls.filter(([name]) => name === "resolve_track_album")).toEqual([]);
+    } finally { webDevice.active = null; webDevice.me = null; }
+  });
+
+  it.each([true, false])("offers to connect Jellyfin after an empty filter to the owner only (guest: %s)", async guest => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_tracks_page" && args?.view === "library") return String(args.query ?? "")
+        ? { tracks: [], total: 0, offset: 0, limit: 200 }
+        : { tracks: [savedTrack], total: 1, offset: 0, limit: 200 };
+      return original(command, args);
+    });
+    if (guest) {
+      webDevice.active = { player: {} as never, http: {} as never, guest: true };
+      webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, libraryAccess: { savedLibrary: false, jellyfin: true }, searchOnline: false, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    }
+    try {
+      const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle(); await settle();
+      const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
+      filter.value = "nothing like this"; filter.dispatchEvent(new Event("input", { bubbles: true })); await settle(); await settle();
+      const empty = document.querySelector(".empty-state")!;
+      expect(empty.textContent).toContain("No matching recordings");
+      expect(empty.textContent).toContain("Clear filter");
+      expect(Boolean(empty.querySelector('[data-testid="jellyfin-not-connected"]'))).toBe(!guest);
+    } finally { webDevice.active = null; webDevice.me = null; }
+  });
+
   it("shows the short playback message for an expired stream address, never the tool output", async () => {
     const failed = makeNativeSnapshot({
       revision: 44, generation: 8, status: "failed", trackId: savedTrack.id, track: savedTrack, queue: [savedTrack], currentIndex: 0, paused: false,

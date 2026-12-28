@@ -409,16 +409,29 @@ pub fn track_ids_of(args: &Value) -> Vec<String> {
 /// The argument object a guest names a track with, when it is complete enough to use.
 fn named_track<'a>(name: &str, args: &'a Value) -> Option<&'a Value> {
     let key = NAMED_TRACK_TOOLS.iter().find(|(tool, _)| *tool == name)?.1;
-    let object = args.get(key)?.as_object()?;
-    let text = |keys: &[&str]| {
-        keys.iter().any(|k| {
-            object
-                .get(*k)
-                .and_then(Value::as_str)
-                .is_some_and(|v| !v.trim().is_empty())
-        })
-    };
-    (text(&["title", "trackName"]) && text(&["artist", "artistName"])).then(|| &args[key])
+    let track = args.get(key)?;
+    (names(track, &["title", "trackName"]) && names(track, &["artist", "artistName"]))
+        .then_some(track)
+}
+
+fn names(track: &Value, keys: &[&str]) -> bool {
+    keys.iter()
+        .any(|key| track[*key].as_str().is_some_and(|v| !v.trim().is_empty()))
+}
+
+/// The refusal for a call that names its song by title only. It is about the arguments alone:
+/// nothing is looked up, so it says nothing about what the host has.
+fn missing_artist(name: &str, args: &Value) -> Option<CommandError> {
+    let key = NAMED_TRACK_TOOLS.iter().find(|(tool, _)| *tool == name)?.1;
+    let track = args.get(key)?;
+    if !names(track, &["title", "trackName"]) || names(track, &["artist", "artistName"]) {
+        return None;
+    }
+    Some(CommandError::invalid_argument(if key == "track" {
+        "This song has no artist, so its album can't be looked up."
+    } else {
+        "This song has no artist, so its lyrics can't be looked up."
+    }))
 }
 
 /// Rewrite a guest's arguments so a handler never reads a host track or the host's playback:
@@ -914,10 +927,13 @@ pub fn gate(
         return Err(not_shared(name));
     }
     if NAMED_TRACK_TOOLS.iter().any(|(tool, _)| *tool == name) {
-        return if perms.search_online && named_track(name, args).is_some() {
+        if !perms.search_online {
+            return Err(not_shared(name));
+        }
+        return if named_track(name, args).is_some() {
             Ok(())
         } else {
-            Err(not_shared(name))
+            Err(missing_artist(name, args).unwrap_or_else(|| not_shared(name)))
         };
     }
     if CATALOG_PAGE_TOOLS.contains(&name) || CATALOG_MORE_TOOLS.contains(&name) {
@@ -2077,6 +2093,45 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn a_song_without_an_artist_is_refused_with_the_reason() {
+        let p = junco();
+        for artist in [json!(null), json!(""), json!("  ")] {
+            for (name, args, what) in [
+                (
+                    "resolve_track_album",
+                    json!({"trackId": "local:1", "track": {"title": "T", "artist": artist}}),
+                    "album",
+                ),
+                (
+                    "get_lyrics",
+                    json!({"visibleTrack": {"trackName": "T", "artistName": artist, "trackId": "local:1"}}),
+                    "lyrics",
+                ),
+            ] {
+                let error = gate(&p, spec(name), &args).unwrap_err();
+                assert_eq!(error.code, ErrorCode::InvalidArgument);
+                assert_eq!(
+                    error.message,
+                    format!("This song has no artist, so its {what} can't be looked up.")
+                );
+                // Without the switch the answer stays the plain refusal.
+                let mut off = p.clone();
+                off.search_online = false;
+                let error = gate(&off, spec(name), &args).unwrap_err();
+                assert_eq!(error.code, ErrorCode::TokenScopeDenied);
+            }
+        }
+        // An id alone names no song: nothing about it is confirmed.
+        let error = gate(
+            &p,
+            spec("resolve_track_album"),
+            &json!({"trackId": "local:1", "track": {}}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::TokenScopeDenied);
     }
 
     #[test]

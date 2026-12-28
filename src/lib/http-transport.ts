@@ -13,7 +13,7 @@ import type { Transport, TransportCapabilities, TransportEvent, TransportHandler
 export const CSRF_HEADER = "X-Burrata-Request";
 
 import { notSharedMessage } from "./not-shared";
-import { refusedLocally } from "./guest-gate";
+import { missingArtist, refusedLocally } from "./guest-gate";
 import type { GuestCollections } from "./guest-collections";
 import type { GuestSwitches } from "./my-permissions";
 
@@ -559,6 +559,8 @@ export class HttpTransport implements Transport {
     if (this.guest && refusedLocally(tool, args, this.guestSwitches)) {
       throw new WebCallError(notSharedMessage(tool), "TOKEN_SCOPE_DENIED", 403);
     }
+    const noArtist = this.guest && this.guestSwitches ? missingArtist(tool, args) : null;
+    if (noArtist) throw new WebCallError(noArtist, "INVALID_ARGUMENT", 400);
     try {
       return await (this.guest && !keepalive ? this.guestCall(() => this.send<T>(tool, args, {}, false, signal)) : this.send<T>(tool, args, {}, keepalive, signal));
     } catch (failure) {

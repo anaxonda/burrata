@@ -55,6 +55,16 @@ describe("SortMenu", () => {
       // Its own button closes it too, and does not open it again with the same click.
       await press(button); await press(button);
       expect(button.getAttribute("aria-expanded")).toBe("false");
+      // Also when the press is held for long.
+      await press(button);
+      vi.useFakeTimers();
+      try {
+        button.dispatchEvent(new Event("pointerdown", { bubbles: true })); await tick();
+        expect(button.getAttribute("aria-expanded")).toBe("false");
+        vi.advanceTimersByTime(2000);
+        button.dispatchEvent(new Event("pointerup", { bubbles: true })); button.click(); await tick();
+        expect(button.getAttribute("aria-expanded")).toBe("false");
+      } finally { vi.useRealTimers(); }
     }
     expect(document.querySelectorAll(".sort-menu-button, .list-header-options").length).toBe(2);
     void unmount(sort); void unmount(header);

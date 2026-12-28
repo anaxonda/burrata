@@ -99,9 +99,16 @@ export function dismissable(node: HTMLElement, options: DismissOptions | (() => 
   let swallow: ((event: Event) => void) | undefined;
   const stopSwallowing = () => {
     clearTimeout(swallowTimer);
-    if (swallow) { win.removeEventListener("click", swallow, true); win.removeEventListener("pointerdown", stopSwallowing, true); }
+    if (swallow) {
+      win.removeEventListener("click", swallow, true);
+      for (const type of ["pointerdown", "keydown"]) win.removeEventListener(type, stopSwallowing, true);
+      for (const type of ["pointerup", "pointercancel"]) win.removeEventListener(type, released, true);
+    }
     swallow = undefined;
   };
+  // The click comes right after the release, however long the press was held. A drag or scroll that started outside
+  // never produces one: stop waiting.
+  const released = () => { clearTimeout(swallowTimer); swallowTimer = setTimeout(stopSwallowing, 600); };
   const swallowNextClick = (pressed: Node) => {
     stopSwallowing();
     // A press on the page background has no control underneath to protect.
@@ -114,9 +121,9 @@ export function dismissable(node: HTMLElement, options: DismissOptions | (() => 
       stopSwallowing();
     };
     win.addEventListener("click", swallow, true);
-    win.addEventListener("pointerdown", stopSwallowing, { capture: true, once: true });
-    // A drag or scroll that starts outside never produces a click: stop waiting.
-    swallowTimer = setTimeout(stopSwallowing, 600);
+    // A new press or a key belongs to something else, also when this press was never released here.
+    for (const type of ["pointerdown", "keydown"]) win.addEventListener(type, stopSwallowing, true);
+    for (const type of ["pointerup", "pointercancel"]) win.addEventListener(type, released, true);
   };
   const scrolled = (event: Event) => {
     if (event.target instanceof Node && !node.contains(event.target)) opts.onDismiss();
@@ -136,8 +143,7 @@ export function dismissable(node: HTMLElement, options: DismissOptions | (() => 
       releaseLayer();
       win.removeEventListener("scroll", scrolled, true);
       releaseBack();
-      // Keep swallowing for a moment: the click that follows the dismissing pointerdown lands after destroy.
-      if (swallow) swallowTimer = setTimeout(stopSwallowing, 600);
+      // A click still being waited for stays swallowed: it follows the dismissing pointerdown and lands after destroy.
     },
   };
 }
