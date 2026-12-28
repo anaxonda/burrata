@@ -15,7 +15,9 @@ use crate::{
 use burrata_core::{
     matching::normalize,
     models::{Candidate, Track},
-    recording_identity::{self, parse_recording_text, search_fold, AnnotationKind},
+    recording_identity::{
+        self, another_isrc, known_isrcs, parse_recording_text, search_fold, AnnotationKind,
+    },
 };
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
@@ -130,28 +132,6 @@ fn same_song(radio: &Track, row: &Track, provider: &str) -> bool {
         && credit_names(row).contains(&normalize(&radio.artist))
 }
 
-/// Every ISRC a row is known by.
-fn isrcs(row: &Track) -> BTreeSet<String> {
-    row.provenance["catalog"]["isrcs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .chain(row.isrc.as_deref())
-        .filter_map(recording_identity::normalize_isrc)
-        .collect()
-}
-
-/// The station's ISRC names another recording than this row. A row without one is only unknown.
-fn another_isrc(radio: &Track, row: &Track) -> bool {
-    let wanted = radio
-        .isrc
-        .as_deref()
-        .and_then(recording_identity::normalize_isrc);
-    let known = isrcs(row);
-    wanted.is_some_and(|isrc| !known.is_empty() && !known.contains(&isrc))
-}
-
 /// All release titles of a MusicBrainz row during one lookup: its album is only the first of them.
 const RELEASES: &str = "radioReleaseTitles";
 
@@ -189,7 +169,7 @@ impl StationEvidence {
                 .isrc
                 .as_deref()
                 .and_then(recording_identity::normalize_isrc)
-                .is_some_and(|isrc| isrcs(row).contains(&isrc)),
+                .is_some_and(|isrc| known_isrcs(row).contains(&isrc)),
             album: !wanted.is_empty() && albums.any(|album| normalize(album) == wanted),
         }
     }
@@ -845,6 +825,33 @@ impl CatalogAnswers {
         None
     }
 
+    /// [`Self::next`], kept in the catalog as the song's recording. A search row may lack the ISRC
+    /// that its saved listing has, so what is saved has to agree with the station as well. Rows
+    /// whose listing does not are taken out of `rows`: they may not lend their length either.
+    pub fn adopt(
+        &mut self,
+        store: &Store,
+        radio: &Track,
+        rows: &mut Vec<Track>,
+        provider: &str,
+    ) -> Option<Resolution> {
+        let contradicted = |row: &Track| match store.get_track(&row.id) {
+            Ok(saved) => saved.is_some_and(|saved| another_isrc(radio, &saved)),
+            Err(_) => true,
+        };
+        if radio.isrc.is_some() {
+            rows.retain(|row| !contradicted(row));
+        }
+        let linked = link_back(radio, self.next(radio, rows, provider)?);
+        Some(match store.cache_track(&linked) {
+            Ok(saved) if another_isrc(radio, &saved) || contradicted(&saved) => {
+                Resolution::Unresolved(NO_MATCH.into())
+            }
+            Ok(saved) => Resolution::Resolved(Box::new(saved)),
+            Err(error) => Resolution::Unresolved(error),
+        })
+    }
+
     pub fn reason(&self) -> &str {
         self.reason.as_deref().unwrap_or(NO_MATCH)
     }
@@ -899,7 +906,7 @@ async fn look_up(
             }
             None => discovery.async_shared_search(request).await,
         };
-        let rows: Vec<Track> = pages
+        let mut rows: Vec<Track> = pages
             .iter()
             .flat_map(|p| p.results.iter().filter_map(with_releases))
             .collect();
@@ -907,12 +914,8 @@ async fn look_up(
             unreachable = true;
             continue;
         }
-        if let Some(catalog) = answers.next(radio, &rows, source) {
-            let linked = link_back(radio, catalog);
-            return match store.cache_track(&linked) {
-                Ok(saved) => Resolution::Resolved(Box::new(saved)),
-                Err(error) => Resolution::Unresolved(error),
-            };
+        if let Some(answer) = answers.adopt(store, radio, &mut rows, source) {
+            return answer;
         }
         seen.push((source, rows));
     }
@@ -1342,6 +1345,57 @@ mod tests {
         ));
         live.title = "Another Song".into();
         assert!(!isrc_is_listed(&song, &[("musicbrainz", vec![live])]));
+    }
+
+    #[test]
+    fn a_saved_isrc_missing_from_the_search_row_still_refuses_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("isrc.sqlite");
+        let mut song = radio("The Band", "The Song", Some("First Album"));
+        song.isrc = Some("GBAAA8500001".into());
+        let listed = deezer(
+            "7",
+            "The Band",
+            "The Song",
+            "First Album",
+            200.0,
+            "GBAAA0500001",
+        );
+        let mut found = listed.clone();
+        found.isrc = None;
+        crate::test_support::open_store(&path)
+            .unwrap()
+            .cache_track(&listed)
+            .unwrap();
+        for _ in 0..2 {
+            let store = crate::test_support::open_store(&path).unwrap();
+            let mut rows = vec![found.clone()];
+            // The row alone looks right.
+            assert!(pick_from(&song, &rows, "deezer").is_ok());
+            assert!(lead(&song, &rows, "deezer", &["The Band"]).is_some());
+            let mut answers = CatalogAnswers::default();
+            assert!(answers.adopt(&store, &song, &mut rows, "deezer").is_none());
+            assert_eq!(answers.reason(), NO_MATCH);
+            // Playback may not borrow its length either.
+            assert!(rows.is_empty());
+        }
+        // A listing with the station's ISRC, and one without any, are adopted.
+        let store = crate::test_support::open_store(&path).unwrap();
+        let mut right = found.clone();
+        (right.id, right.provider_id) = ("deezer:8".into(), "8".into());
+        let mut other = right.clone();
+        other.isrc = song.isrc.clone();
+        store.cache_track(&other).unwrap();
+        let mut unknown = found;
+        (unknown.id, unknown.provider_id) = ("deezer:9".into(), "9".into());
+        for row in [right, unknown] {
+            let answer =
+                CatalogAnswers::default().adopt(&store, &song, &mut vec![row.clone()], "deezer");
+            let Some(Resolution::Resolved(saved)) = answer else {
+                panic!("{answer:?}");
+            };
+            assert_eq!(saved.id, row.id);
+        }
     }
 
     #[test]

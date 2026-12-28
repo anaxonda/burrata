@@ -441,6 +441,28 @@ pub struct PreparedRecordingEvidence {
     pub durations: Vec<DurationObservation>,
 }
 
+/// Every ISRC a track is known by.
+pub fn known_isrcs(track: &Track) -> std::collections::BTreeSet<String> {
+    track.provenance["catalog"]["isrcs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .chain(track.isrc.as_deref())
+        .filter_map(normalize_isrc)
+        .collect()
+}
+
+/// The ISRC of `wanted` names another recording than `found`. Without a code nothing is known.
+pub fn another_isrc(wanted: &Track, found: &Track) -> bool {
+    let known = known_isrcs(found);
+    wanted
+        .isrc
+        .as_deref()
+        .and_then(normalize_isrc)
+        .is_some_and(|isrc| !known.is_empty() && !known.contains(&isrc))
+}
+
 pub fn normalize_isrc(value: &str) -> Option<String> {
     let value = value.trim();
     // Accept the standard printed XX-XXX-YY-NNNNN form, not arbitrary punctuation.
