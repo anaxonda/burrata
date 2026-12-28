@@ -1624,6 +1624,189 @@ async fn guest_album_page_rows_play_and_say_nothing_about_the_host() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_plays_the_spotify_songs_it_was_shown_from_public_audio() {
+    use crate::{
+        guest_access::{GuestPermissions, SpotifyAccess},
+        tokens::Tier,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (_, url, upstream) = Object::new(b"PUBLIC PROVIDER AUDIO".to_vec()).serve().await;
+    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let store = &daemon.service.ctx.store;
+    let song = |letter: &str| Track {
+        id: format!("spotify:{}", letter.repeat(22)),
+        provider: "spotify".into(),
+        provider_id: letter.repeat(22),
+        title: "Playlist song".into(),
+        artist: "Artist".into(),
+        duration_seconds: Some(230.0),
+        ..Default::default()
+    };
+    let (listed, unseen) = (song("A"), song("Z"));
+    // A fake reply of the host's Spotify playlist, noted as the daemon notes it.
+    let reply = serde_json::json!({"provider":"spotify","title":"Private mix","tracks":[listed]});
+    let shown = crate::guest_access::spotify_songs(&reply["tracks"]);
+    store.remember_guest_spotify_tracks(&shown, true).unwrap();
+    // The host also has the unseen one in its catalog: that opens nothing.
+    store.save_track(&unseen).unwrap();
+    let public = store
+        .guest_spotify_track(&listed.id, true)
+        .unwrap()
+        .unwrap();
+    let mut fake = plan(station(url.clone()));
+    fake.direct = Some(Container::Mp3);
+    fake.duration = Some(230.0);
+    daemon
+        .service
+        .stream
+        .remember_plan(&format!("fixture:{}", listed.id), &public, &fake, None);
+
+    let grant = |spotify, save_to_device| GuestPermissions {
+        search_online: true,
+        spotify,
+        save_to_device,
+        library_access: Some(Default::default()),
+        ..Default::default()
+    };
+    let (record, token) = daemon
+        .devices
+        .create_guest(
+            "guest-spotify",
+            Tier::Read,
+            None,
+            Some(grant(SpotifyAccess::Playlists, false)),
+        )
+        .unwrap();
+    let device = daemon.devices.authenticate(&token).unwrap();
+    let authorize = |id: String, download: bool, signing: bool| {
+        let (daemon, device) = (&daemon, &device);
+        async move {
+            authorize_guest_stream(
+                &daemon.service.ctx,
+                &daemon.devices,
+                Some(device),
+                &id,
+                download,
+                signing,
+            )
+            .await
+        }
+    };
+    let serve = |download: bool| {
+        serve_authorized(
+            StreamState {
+                service: daemon.service.clone(),
+                auth: device_authorizer(daemon.devices.clone()),
+                signer: Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+            },
+            Caller {
+                key: device.id.clone(),
+                device: Some(device.clone()),
+                owner_diagnostics: false,
+            },
+            listed.id.clone(),
+            StreamQuery {
+                tags: Some("0".into()),
+                ..Default::default()
+            },
+            Method::GET,
+            HeaderMap::new(),
+            download,
+        )
+    };
+
+    let signed = authorize(listed.id.clone(), false, true).await.unwrap();
+    assert!(signed.public_only, "never the host's file or account");
+    assert!(signed.shared().is_none());
+    let response = serve(false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"PUBLIC PROVIDER AUDIO");
+    assert!(authorize(unseen.id.clone(), false, true).await.is_err());
+    assert!(authorize(listed.id.clone(), true, true).await.is_err());
+    assert_eq!(serve(true).await.status(), StatusCode::FORBIDDEN);
+
+    // Lowered after signing: a playlist's song is refused at once, at every lower level.
+    for level in [
+        SpotifyAccess::Search,
+        SpotifyAccess::Matching,
+        SpotifyAccess::Off,
+    ] {
+        daemon
+            .devices
+            .set_guest_permissions(&record.id, grant(level, true))
+            .unwrap();
+        assert!(authorize(listed.id.clone(), false, true).await.is_err());
+        assert_eq!(
+            serve(false).await.status(),
+            StatusCode::FORBIDDEN,
+            "{level:?}"
+        );
+    }
+    daemon
+        .devices
+        .set_guest_permissions(
+            &record.id,
+            GuestPermissions {
+                search_online: false,
+                ..grant(SpotifyAccess::Playlists, true)
+            },
+        )
+        .unwrap();
+    assert!(authorize(listed.id.clone(), false, true).await.is_err());
+
+    // A search that showed the song makes it playable at the search level.
+    store.remember_guest_spotify_tracks(&shown, false).unwrap();
+    daemon
+        .devices
+        .set_guest_permissions(&record.id, grant(SpotifyAccess::Search, true))
+        .unwrap();
+    assert!(authorize(listed.id.clone(), false, false).await.is_ok());
+    assert!(authorize(listed.id.clone(), true, false).await.is_ok());
+
+    // A party guest is shown no Spotify and plays none.
+    let (_, party_token) = daemon
+        .devices
+        .create_guest("guest-party-spotify", Tier::Read, None, None)
+        .unwrap();
+    let party_guest = daemon.devices.authenticate(&party_token).unwrap();
+    assert!(authorize_stream(
+        &daemon.service.ctx,
+        &daemon.devices,
+        &daemon.service.party,
+        Some(&party_guest),
+        &listed.id,
+        false,
+        true,
+    )
+    .await
+    .is_err());
+
+    // The songs count against the same budget as other online songs.
+    let mut refused = 0;
+    for _ in 0..80 {
+        refused += usize::from(authorize(listed.id.clone(), false, true).await.is_err());
+    }
+    assert!(refused >= 20, "{refused}");
+    assert!(
+        !count_saved_song(
+            &daemon.service.ctx,
+            &daemon.devices,
+            Some(&device),
+            &listed.id
+        )
+        .await
+    );
+    daemon.shutdown().await;
+    upstream.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_guests_remembered_songs_show_only_while_it_may_hear_them() {
     use crate::{guest_access::GuestPermissions, tokens::Tier};
     let dir = tempfile::tempdir().unwrap();

@@ -1125,7 +1125,7 @@ pub(crate) async fn count_saved_song(
     let Some(guest) = device.filter(|device| device.is_guest()) else {
         return true;
     };
-    if !crate::guest_access::is_online_stream_id(id) {
+    if !crate::guest_access::is_online_stream_id(id) && !id.starts_with("spotify:") {
         return true;
     }
     match devices.listening_guest_permissions(&guest.id) {
@@ -1262,17 +1262,26 @@ pub(crate) async fn authorize_guest_stream(
     let track = match explicit_guest_stream_track(ctx, &scope, id, download).await {
         Ok(track) => track,
         // Not a shared listing: a public online result still plays on the guest's own device.
-        Err(()) if crate::guest_access::may_stream_online(&perms, id, download) => {
+        // So does a Spotify song this kind of guest was shown, by matching it to public audio.
+        Err(())
+            if crate::guest_access::may_stream_online(&perms, id, download)
+                || crate::guest_access::may_stream_spotify(&perms, id, download) =>
+        {
             if !guest_online_budget(&device.id, signing) {
                 return Err(());
             }
             let store = ctx.store.clone();
             let key = id.to_owned();
-            let track = tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
-                .await
-                .map_err(|_| ())?
-                .map_err(|_| ())?
-                .ok_or(())?;
+            let spotify = crate::guest_access::may_stream_spotify(&perms, id, download)
+                .then(|| perms.spotify >= crate::guest_access::SpotifyAccess::Playlists);
+            let track = tokio::task::spawn_blocking(move || match spotify {
+                Some(playlists) => store.guest_spotify_track(&key, playlists),
+                None => store.public_catalog_track(&key),
+            })
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())?
+            .ok_or(())?;
             return (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
                 .then_some(StreamGrant {
                     track: Some(track),
@@ -1340,6 +1349,7 @@ pub(crate) async fn guest_record_visibility(
                 }
                 if crate::guest_access::may_stream_station(&checked, &id, false)
                     || crate::guest_access::may_stream_online(&checked, &id, false)
+                    || crate::guest_access::may_stream_spotify(&checked, &id, false)
                 {
                     let listing = store.public_catalog_track(&id).ok().flatten();
                     return Some((id, listing));

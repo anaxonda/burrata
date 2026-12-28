@@ -1211,6 +1211,12 @@ async fn gated_call(
     if guest_perms.is_some() && call.name == "download_on_server" {
         project_guest_download(&device.id, &mut result);
     }
+    if let (Some(_), Some(playlist)) = (
+        guest_perms.as_ref(),
+        crate::guest_access::shows_spotify_songs(&call.name, &call.arguments),
+    ) {
+        remember_spotify_songs(state, &result, playlist).await;
+    }
     if device.is_guest() {
         strip_host_track_state(&mut result);
         if !crate::guest_access::lists_public_rows(&call.name) {
@@ -1224,6 +1230,22 @@ async fn gated_call(
         }
     }
     Ok(result)
+}
+
+/// Every Spotify song in a reply to a guest, kept so that a guest can play it.
+async fn remember_spotify_songs(state: &RemoteState, result: &Value, from_playlist: bool) {
+    let tracks = crate::guest_access::spotify_songs(result);
+    if tracks.is_empty() {
+        return;
+    }
+    let store = state.service.ctx.store.clone();
+    let kept = tokio::task::spawn_blocking(move || {
+        store.remember_guest_spotify_tracks(&tracks, from_playlist)
+    })
+    .await;
+    if !matches!(kept, Ok(Ok(()))) {
+        eprintln!("burrata-daemon: the Spotify songs shown to a guest could not be kept");
+    }
 }
 
 const GUEST_DOWNLOAD_TRACKS: usize = 100;

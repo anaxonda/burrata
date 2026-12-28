@@ -275,7 +275,7 @@ export class HttpTransport implements Transport {
         this.options.onSharingClosed?.();
         throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
       }
-      throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
+      throw new WebCallError(response.status === 403 && this.guest ? "The host has not allowed you to play this song." : "Could not authorize audio for this track.", "FAILED", response.status);
     }
     const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };

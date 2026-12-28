@@ -1002,6 +1002,49 @@ pub const ONLINE_STREAM_PROVIDERS: &[&str] = &[
     "deezer",
 ];
 
+/// Whether a reply of this tool can show a guest Spotify songs, and if so whether from a playlist of
+/// the host's account. Only those songs can be played later ([`may_stream_spotify`]).
+pub(crate) fn shows_spotify_songs(name: &str, args: &Value) -> Option<bool> {
+    match name {
+        "get_remote_playlist" => (args["provider"] == "spotify").then_some(true),
+        "search_source" => args["sourceIds"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == "spotify"))
+            .then_some(false),
+        _ => (SPOTIFY_ACCOUNT_TOOLS.contains(&name)
+            || (CATALOG_PAGE_TOOLS.contains(&name) || CATALOG_MORE_TOOLS.contains(&name))
+                && args.to_string().to_ascii_lowercase().contains("spotify"))
+        .then_some(false),
+    }
+}
+
+/// Every Spotify song in a reply, wherever it is nested.
+pub(crate) fn spotify_songs(reply: &Value) -> Vec<burrata_core::models::Track> {
+    fn walk(value: &Value, found: &mut Vec<burrata_core::models::Track>) {
+        match value {
+            Value::Array(rows) => rows.iter().for_each(|row| walk(row, found)),
+            Value::Object(object) if object.get("provider") == Some(&json!("spotify")) => {
+                found.extend(serde_json::from_value(value.clone()).ok());
+            }
+            Value::Object(object) => object.values().for_each(|row| walk(row, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(reply, &mut found);
+    found
+}
+
+/// A guest with Search online and the host's Spotify search or playlists may play (and, with Save to
+/// device, keep) a Spotify song it was shown, from public audio: never from the host's account.
+/// Which songs it was shown is the store's to say; `true` here means "look it up".
+pub fn may_stream_spotify(perms: &GuestPermissions, track_id: &str, download: bool) -> bool {
+    perms.search_online
+        && perms.spotify >= SpotifyAccess::Search
+        && track_id.starts_with("spotify:")
+        && (!download || perms.save_to_device)
+}
+
 /// Whether `track_id` is a public online catalog id. A `catalog:` id (an album
 /// page row) additionally has to have been shown to a guest: see
 /// `Store::remember_guest_catalog_track`.
@@ -2193,6 +2236,75 @@ mod tests {
             json!({"collectionIds": ["a", "b"]})
         ));
         assert!(!ok(&p, "search_library", json!({"query": "x"})));
+    }
+
+    #[test]
+    fn a_spotify_song_plays_only_with_search_online_and_the_hosts_spotify_grant() {
+        let mut p = GuestPermissions::default();
+        for (search_online, spotify, allowed) in [
+            (true, SpotifyAccess::Off, false),
+            (true, SpotifyAccess::Matching, false),
+            (false, SpotifyAccess::Playlists, false),
+            (true, SpotifyAccess::Search, true),
+            (true, SpotifyAccess::Playlists, true),
+        ] {
+            (p.search_online, p.spotify) = (search_online, spotify);
+            assert_eq!(may_stream_spotify(&p, "spotify:x", false), allowed);
+            assert!(
+                !may_stream_spotify(&p, "spotify:x", true),
+                "no save to device"
+            );
+            assert!(!may_stream_spotify(&p, "local:x", false));
+        }
+        p.save_to_device = true;
+        assert!(may_stream_spotify(&p, "spotify:x", true));
+    }
+
+    #[test]
+    fn spotify_songs_are_noted_from_the_replies_that_can_show_them() {
+        let shows = |name, args| shows_spotify_songs(name, &args);
+        assert_eq!(
+            shows("get_remote_playlist", json!({"provider":"spotify"})),
+            Some(true)
+        );
+        assert_eq!(
+            shows("get_remote_playlist", json!({"provider":"youtube"})),
+            None
+        );
+        assert_eq!(
+            shows("search_source", json!({"sourceIds":["youtube","spotify"]})),
+            Some(false)
+        );
+        assert_eq!(
+            shows("search_source", json!({"sourceIds":["youtube"]})),
+            None
+        );
+        assert_eq!(shows("get_remote_album_tracks", json!({})), Some(false));
+        assert_eq!(
+            shows(
+                "get_release_tracks",
+                json!({"release":{"provider":"spotify"}})
+            ),
+            Some(false)
+        );
+        // A library list is not the host's Spotify sharing.
+        assert_eq!(
+            shows("list_tracks_page", json!({"provider":"spotify"})),
+            None
+        );
+        let track = |provider: &str, id: &str| burrata_core::models::Track {
+            id: format!("{provider}:{id}"),
+            provider: provider.into(),
+            provider_id: id.into(),
+            ..Default::default()
+        };
+        let reply = json!([
+            {"results":[{"id":"spotify:a","track":track("spotify","a")}]},
+            {"tracks":[track("spotify","b"), track("youtube","c")], "provider":"other"},
+        ]);
+        let found: Vec<String> = spotify_songs(&reply).into_iter().map(|t| t.id).collect();
+        assert_eq!(found.len(), 2);
+        assert!(found.contains(&"spotify:a".into()) && found.contains(&"spotify:b".into()));
     }
 
     #[test]

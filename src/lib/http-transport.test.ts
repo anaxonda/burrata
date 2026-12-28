@@ -221,6 +221,12 @@ describe("HttpTransport browser playback", () => {
     expect(await http.signArtwork("https://img.example/x.jpg")).toBe("https://img.example/x.jpg");
   });
 
+  it("tells a guest why a refused song does not play", async () => {
+    const refused = vi.fn(async () => new Response("{}", { status: 403 }));
+    await expect(new HttpTransport({ guest: true, fetch: refused }).signStream("spotify:x")).rejects.toThrow("The host has not allowed you to play this song.");
+    await expect(new HttpTransport({ fetch: refused }).signStream("x")).rejects.toThrow("Could not authorize audio for this track.");
+  });
+
   it("calls registry tools directly for session sync", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({ deviceId: "d" })));
     const http = new HttpTransport({ fetch: fetchMock });
