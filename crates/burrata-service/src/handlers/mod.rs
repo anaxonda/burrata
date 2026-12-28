@@ -16,6 +16,7 @@ mod connections;
 mod destructive;
 mod device_sync;
 mod diagnostics;
+mod dictionaries;
 mod discovery;
 mod downloads;
 mod enrichment;
@@ -357,6 +358,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (backups::NAMES, backups::call),
     (library_maintenance::NAMES, library_maintenance::call),
     (lyrics::NAMES, lyrics::call),
+    (dictionaries::NAMES, dictionaries::call),
     (analysis::NAMES, analysis::call),
     (portable::NAMES, portable::call),
     (destructive::NAMES, destructive::call),

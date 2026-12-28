@@ -316,7 +316,7 @@ pub async fn translate_current_document(
     lines: Vec<lyrics::LyricsLine>,
 ) -> Result<LyricsTranslationResponse, String> {
     validate_source(&source_hash, &lines)?;
-    translate_validated_document(connection, source_hash, lines).await
+    translate_validated_document(connection, source_hash, lines, None).await
 }
 
 pub async fn translate_current_chunk(
@@ -346,15 +346,42 @@ pub async fn translate_current_chunk(
     // Stable IDs belong to the full document, including repeated-line ordinals.
     // Validate that full document above, then retain those IDs inside each batch.
     let key = lyrics::source_hash_for_lines(&chunk);
-    let mut result = translate_validated_document(connection, key, chunk).await?;
+    let mut result = translate_validated_document(connection, key, chunk, None).await?;
     result.source_hash = source_hash;
     Ok(result)
+}
+
+/// Translates words picked from a song. An AI model is also given `context`, the lines
+/// they are from; Google is sent the words alone.
+pub async fn translate_phrase(
+    connection: LyricsTranslationConnection,
+    phrase: &str,
+    context: &str,
+) -> Result<LyricsTranslationResponse, String> {
+    let lines: Vec<_> = phrase
+        .lines()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .enumerate()
+        .map(|(ordinal, text)| lyrics::LyricsLine {
+            id: lyrics::stable_line_id(None, text, ordinal),
+            time_seconds: None,
+            text: text.into(),
+        })
+        .collect();
+    let source_hash = lyrics::source_hash_for_lines(&lines);
+    if lines.is_empty() {
+        return Err("Select some words to translate".into());
+    }
+    translate_validated_document(connection, source_hash, lines, Some(context)).await
 }
 
 async fn translate_validated_document(
     connection: LyricsTranslationConnection,
     source_hash: String,
     lines: Vec<lyrics::LyricsLine>,
+    // For a phrase: the lines it is from.
+    context: Option<&str>,
 ) -> Result<LyricsTranslationResponse, String> {
     if connection.provider == LyricsTranslationProvider::OpenaiCompatible
         && (connection.model.trim().is_empty()
@@ -365,7 +392,10 @@ async fn translate_validated_document(
     {
         return Err("Translation is not fully configured in Connections".into());
     }
-    let key = cache_key(&connection, &source_hash);
+    let key = match context {
+        Some(context) => cache_key(&connection, &format!("phrase\0{source_hash}\0{context}")),
+        None => cache_key(&connection, &source_hash),
+    };
     if let Ok(mut entries) = cache().lock() {
         entries.retain(|_, entry| entry.inserted.elapsed() < CACHE_TTL);
         if let Some(entry) = entries.get(&key) {
@@ -395,7 +425,7 @@ async fn translate_validated_document(
             };
             let (translated, used_fallback) = free_first_translation(
                 free,
-                translate_openai(&connection, &source_hash, &lines),
+                translate_openai(&connection, &source_hash, &lines, context),
                 key_available,
             )
             .await?;
@@ -407,7 +437,7 @@ async fn translate_validated_document(
             translated
         }
         LyricsTranslationProvider::OpenaiCompatible => {
-            translate_openai(&connection, &source_hash, &lines).await?
+            translate_openai(&connection, &source_hash, &lines, context).await?
         }
         LyricsTranslationProvider::GoogleFree => tokio::time::timeout(
             Duration::from_secs(45),
@@ -459,11 +489,12 @@ async fn translate_validated_document(
     Ok(result)
 }
 
-async fn translate_openai(
+fn openai_body(
     connection: &LyricsTranslationConnection,
     source_hash: &str,
     lines: &[lyrics::LyricsLine],
-) -> Result<Vec<TranslatedLine>, String> {
+    context: Option<&str>,
+) -> Result<Value, String> {
     let url = endpoint(&connection.base_url)?;
     let source = lines
         .iter()
@@ -478,9 +509,27 @@ async fn translate_openai(
             {"role":"user","content":serde_json::to_string(&json!({"sourceHash":source_hash,"lines":source})).map_err(|_| "Could not prepare translation request")?}
         ]
     });
+    if let Some(context) = context.filter(|context| !context.trim().is_empty()) {
+        let system = &mut body["messages"][0]["content"];
+        *system = json!(format!("{} The lines are words picked from the song passage in `context`. Use the passage only to understand them: translate just the picked words, as they are meant there.", system.as_str().unwrap_or_default()));
+        body["messages"][1]["content"] = json!(serde_json::to_string(
+            &json!({"sourceHash":source_hash,"lines":source,"context":context})
+        )
+        .map_err(|_| "Could not prepare translation request")?);
+    }
     if url.host_str() == Some("openrouter.ai") && connection.model == "openai/gpt-6-luna" {
         body["reasoning"] = json!({"effort":"none"});
     }
+    Ok(body)
+}
+
+async fn translate_openai(
+    connection: &LyricsTranslationConnection,
+    source_hash: &str,
+    lines: &[lyrics::LyricsLine],
+    context: Option<&str>,
+) -> Result<Vec<TranslatedLine>, String> {
+    let body = openai_body(connection, source_hash, lines, context)?;
     let envelope = post_chat_completion(
         connection,
         body,
@@ -718,6 +767,46 @@ mod tests {
         let _ = release_body.send(());
         assert_eq!(response.status, 401);
         assert!(response.body.is_empty());
+    }
+
+    #[test]
+    fn a_picked_phrase_is_sent_with_its_passage_only_when_there_is_one() {
+        let connection = LyricsTranslationConnection {
+            provider: LyricsTranslationProvider::OpenaiCompatible,
+            base_url: "https://api.example.test/v1".into(),
+            model: "fixture".into(),
+            target_language: "en".into(),
+            api_key: "fixture".into(),
+        };
+        let (hash, lines) = document();
+        let body = |context| {
+            openai_body(&connection, &hash, &lines[..1], context).unwrap()["messages"].clone()
+        };
+        let plain = body(None);
+        assert_eq!(plain, body(Some(" ")));
+        assert!(!plain.to_string().contains("context"));
+        let with = body(Some("First line\nSecond line"));
+        assert!(with[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("just the picked words"));
+        let sent: Value = serde_json::from_str(with[1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(sent["context"], "First line\nSecond line");
+        assert_eq!(sent["lines"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_empty_phrase_is_refused_before_any_request() {
+        let connection = LyricsTranslationConnection {
+            provider: LyricsTranslationProvider::GoogleFree,
+            base_url: String::new(),
+            model: String::new(),
+            target_language: "en".into(),
+            api_key: String::new(),
+        };
+        assert!(translate_phrase(connection, " \n ", "a line")
+            .await
+            .is_err());
     }
 
     fn document() -> (String, Vec<lyrics::LyricsLine>) {

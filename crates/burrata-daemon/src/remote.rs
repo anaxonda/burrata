@@ -979,6 +979,8 @@ mod tests {
     /// tool shows up here (allowed by default), so adding one forces a
     /// decision: extend `GUEST_DENIED_READ` or update this list.
     const GUEST_ALLOWED: &[&str] = &[
+        "list_dictionaries",
+        "lookup_dictionary_word",
         "lookup_recording_artwork",
         "resolve_classical_work_composer",
         "catalog_artist_suggestions",

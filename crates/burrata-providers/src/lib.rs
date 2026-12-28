@@ -4,6 +4,7 @@
 pub mod artwork_cache;
 pub mod browser_snapshot;
 pub mod diagnostic_metrics;
+pub mod dictionaries;
 pub mod directory_browser;
 pub mod env;
 pub mod library_files;

@@ -17,6 +17,7 @@ The Tauri setup uses `BURRATA_APP_DATA` when set, otherwise Tauri's app data dir
 | Cached artwork | `artwork/` | Exclude as regenerable cache by default. User-supplied artwork requires a separately identified ownership/reference path before it can be included safely. |
 | Browser bridge discovery/configuration | `browser-bridge.json` | Exclude; it contains machine-local integration/runtime information. Recreate on this device. |
 | Managed provider browser/session files | `managed-provider-session/` | Exclude session authorization, cookies, browser profiles and worker state. Sign in again after restore. |
+| Dictionaries for lyrics | `dictionaries/<language>.dict` | Exclude; public files (Wiktionary, CC BY-SA 4.0) that can be downloaded again. Device sync leaves them out too. |
 | YouTube helper/runtime data | `youtube-support/` | Exclude installed helpers, temporary state, and runtime cache. |
 | Automation configuration | `automation.json` | Do not archive wholesale. It can contain local endpoint/configuration data; inventory any user-authored, portable automation separately before adding a versioned allowlist. |
 | Temporary acquisition/publication/verification files | task-specific staging/state files | Exclude. Restore must never resume or publish a pending job automatically. |

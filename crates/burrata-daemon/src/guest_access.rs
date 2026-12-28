@@ -346,8 +346,14 @@ pub const GUEST_DOWNLOAD_QUEUE_READS: &[&str] = &[
     "get_download_operation",
     "download_server_status",
 ];
-/// Render-only reads with no host data: open to every permissioned guest.
-const OPEN_TOOLS: &[&str] = &["get_capabilities", "get_sidebar_layout"];
+/// Render-only reads with no host data: open to every permissioned guest. The dictionaries are
+/// public files; a guest looks up words in those the host has, and never adds or removes one.
+const OPEN_TOOLS: &[&str] = &[
+    "get_capabilities",
+    "get_sidebar_layout",
+    "list_dictionaries",
+    "lookup_dictionary_word",
+];
 /// Public catalog tools added to [`CATALOG_PAGE_TOOLS`]'s family: search results, radio, transcripts,
 /// identity links. They read public services and the shared catalog cache, never the host's library.
 const CATALOG_MORE_TOOLS: &[&str] = &[
@@ -2219,6 +2225,32 @@ mod tests {
         let mut off = junco();
         off.search_online = false;
         assert!(!may_stream_online(&off, "youtube:abc", false));
+    }
+
+    #[test]
+    fn a_guest_looks_words_up_but_never_changes_the_dictionaries_or_translates() {
+        let word = json!({"language":"fr","word":"amour"});
+        for p in [GuestPermissions::default(), junco()] {
+            assert!(ok(&p, "list_dictionaries", json!({})));
+            assert!(ok(&p, "lookup_dictionary_word", word.clone()));
+        }
+        for name in [
+            "download_dictionary",
+            "remove_dictionary",
+            "translate_lyrics_phrase",
+            "translate_lyrics",
+        ] {
+            assert!(!ok(&junco(), name, word.clone()), "{name}");
+        }
+        for name in [
+            "list_dictionaries",
+            "lookup_dictionary_word",
+            "download_dictionary",
+            "remove_dictionary",
+            "translate_lyrics_phrase",
+        ] {
+            assert!(!crate::party::PARTY_GUEST_TOOLS.contains(&name), "{name}");
+        }
     }
 
     #[test]

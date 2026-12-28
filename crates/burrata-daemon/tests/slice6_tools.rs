@@ -510,3 +510,77 @@ async fn recognition_review_previews_and_refuses_without_a_review() {
     );
     h.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dictionaries_are_looked_up_previewed_and_removed_on_the_host() {
+    let h = Harness::start().await;
+    let list = h.read_only("list_dictionaries", json!({})).await.unwrap();
+    no_paths(&list, &h);
+    let list = list["dictionaries"].as_array().unwrap();
+    assert_eq!(list.len(), 27);
+    assert!(list.iter().all(|one| one["installed"] == json!(false)));
+    let word = json!({"language":"fr","word":"L’Amour"});
+    let missing = h
+        .read_only("lookup_dictionary_word", word.clone())
+        .await
+        .unwrap();
+    assert_eq!(missing["installed"], false);
+
+    let folder = h.dir.path().join("data/dictionaries");
+    std::fs::create_dir(&folder).unwrap();
+    let part = "amour\tNoun\t\tlove\tmasculine";
+    // Deflate data that is only stored, not compressed.
+    let stored = |text: &str| {
+        let length = text.len() as u16;
+        let head = [length.to_le_bytes(), (!length).to_le_bytes()].concat();
+        [&[1], &head[..], text.as_bytes()].concat()
+    };
+    let part = stored(part);
+    let index = json!({"lang":"fr","parts":[["amour",0,part.len()]]});
+    let index = stored(&index.to_string());
+    let length = (index.len() as u32).to_le_bytes();
+    let file = [b"BTDICT1\n", &length[..], &index, &part].concat();
+    std::fs::write(folder.join("fr.dict"), file).unwrap();
+    let found = h.read_only("lookup_dictionary_word", word).await.unwrap();
+    assert_eq!(found["found"]["senses"][0]["meanings"], json!(["love"]));
+    let nothing = json!({"language":"fr","word":"zzz"});
+    let nothing = h
+        .read_only("lookup_dictionary_word", nothing)
+        .await
+        .unwrap();
+    assert_eq!(
+        (&nothing["installed"], &nothing["found"]),
+        (&json!(true), &Value::Null)
+    );
+
+    for tool in [
+        "lookup_dictionary_word",
+        "download_dictionary",
+        "remove_dictionary",
+    ] {
+        let bad = json!({"language":"../fr","word":"a"});
+        assert_eq!(h.full(tool, bad).await.unwrap_err(), "INVALID_ARGUMENT");
+    }
+    for tool in ["download_dictionary", "remove_dictionary"] {
+        let french = json!({"language":"fr"});
+        assert_eq!(
+            h.read_only(tool, french.clone()).await.unwrap_err(),
+            "TOKEN_SCOPE_DENIED"
+        );
+        let plan = h.dry(tool, french).await.unwrap();
+        assert_eq!(plan["planned"]["installed"], true, "{tool}");
+    }
+    // What is there is not downloaded again.
+    let again = h
+        .full("download_dictionary", json!({"language":"fr"}))
+        .await
+        .unwrap();
+    assert_eq!(again["started"], false);
+    let removed = h
+        .full("remove_dictionary", json!({"language":"fr"}))
+        .await
+        .unwrap();
+    assert_eq!(removed["removed"], true);
+    assert!(!folder.join("fr.dict").exists());
+    h.daemon.shutdown().await;
+}

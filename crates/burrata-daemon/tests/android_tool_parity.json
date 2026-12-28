@@ -1999,6 +1999,26 @@
     "youtube_upload_dates": {
       "reason": "",
       "status": "supported"
+    },
+    "list_dictionaries": {
+      "reason": "",
+      "status": "supported"
+    },
+    "lookup_dictionary_word": {
+      "reason": "",
+      "status": "supported"
+    },
+    "download_dictionary": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_dictionary": {
+      "reason": "",
+      "status": "supported"
+    },
+    "translate_lyrics_phrase": {
+      "reason": "",
+      "status": "supported"
     }
   }
 }
