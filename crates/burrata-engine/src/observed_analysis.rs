@@ -710,6 +710,24 @@ impl ObservedAnalysis {
         );
     }
 
+    /// Tell a generation that just began which encoding plays. Its beats can only
+    /// be exchanged with other devices, versions and guests when that is known.
+    pub fn name_audio(
+        &self,
+        tap: &PcmTap,
+        generation: u64,
+        track: &Track,
+        candidate: Option<&Candidate>,
+        quality: &serde_json::Value,
+    ) {
+        let variant = StreamAudioVariant::from_resolver_quality(quality);
+        if let Some(audio) = resource_for_variant(track, candidate, variant.as_ref())
+            .filter(AnalysisResource::names_exact_audio)
+        {
+            tap.ahead.name_audio(generation, audio);
+        }
+    }
+
     /// Explicitly discard a generation that cannot reach verified natural end
     /// (for example, a failed or abandoned load). Supersession alone does not
     /// call this because gapless output may have ended the prior track first.
@@ -797,14 +815,6 @@ impl ObservedAnalysis {
                     })
                 })
                 .cloned()
-        });
-        let cached = cached.map(|mut record| {
-            let own = record.beat_grid.as_ref().and_then(|g| g.model_frames());
-            let synced = self.synced_grid(&resource, record.duration_seconds);
-            if let Some(grid) = synced.filter(|g| g.model_frames() > own) {
-                record.beat_grid = Some(grid);
-            }
-            record
         });
         tap.ahead.register(
             generation,

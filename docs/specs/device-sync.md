@@ -199,12 +199,15 @@ group id, known devices, Trash, incoming request with code, connection outcomes.
 
 ### Beats and tap corrections
 
-Whole-song beats and tap corrections travel in an extra field of `exchange_v4`, not as sync records
+Whole-song beats and tap corrections travel in their own `exchange_v4` request, `op: "beats"`, not as sync records
 (`storage_beat_sync.rs`): `"beats": {"have", "epoch", "upto", "more", "items": [[kind, key, rank, origin, payload]]}`.
-A version without it ignores the field and never sends one, so it is never sent any items; the protocol number stays.
+A hub says `"beats": true` in its ordinary answers; one without it is never sent the request. The protocol number stays.
 
-- **When:** only on links where both devices share the library, and after all waiting records, one page per round.
+- **When:** only on links where both devices share the library. Every device's ordinary exchange comes first, then one
+  page per device in turn, for at most 20 s; what is left waits for the next run, which starts at once.
   A page holds at most 400 items or 128 KB. A failure is logged and never fails the sync.
+- **Exact audio only:** a file's hash, a server's song ID, or a stream whose encoding is known. A tap made where the
+  encoding is not known stays on its device, because equally long encodes can start at different moments.
 - **Key:** a hash of the file's content, or of provider, source ID and encoding. Never a local row ID. The length
   the beats were found on is part of the payload and is checked before use. Sources that are not proven to be the
   song (`playback_only`) are left out, and so is everything computed for guests.
@@ -213,11 +216,14 @@ A version without it ignores the field and never sends one, so it is never sent 
   missing or from a shorter context.
 - **Corrections:** the later edit wins (time, then device ID), a removal leaves a dated marker. They always apply
   over an analysis because they live in their own table.
+  `beat_tap_shared` remembers which ones name exact audio. Restoring a backup does not bring back a correction that was
+  removed after it was made.
 - **Position:** each device numbers its rows; a peer remembers `epoch:number`. A new or restored database has a new
   epoch or a lower number and is read from the start, which changes nothing that is already there.
 - **Backup:** backups contain the corrections as before, not `beat_sync`. Restored corrections count as edits when
   they differ from what the device knew.
 - A hub with an older version does not pass beats on.
+- Not sent: results computed for guests and onset prints.
 
 ## 6a. Per-device sync access
 

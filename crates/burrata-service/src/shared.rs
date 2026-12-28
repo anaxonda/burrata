@@ -81,6 +81,14 @@ pub fn create_track_bookmark(
     store.create_track_bookmark(&key, recording_id, track, position_seconds, name)
 }
 
+/// The key of a track's beat correction, and whether other devices of the owner
+/// can use it: only when it names the very same audio there.
+pub fn beat_correction_audio(store: &Store, track: &Track) -> Result<(String, bool), String> {
+    let exact = burrata_providers::playing_track_detections::saved_track_audio(store, track)
+        .is_some_and(|(_, exact)| exact);
+    Ok((beat_correction_key(store, track)?, exact))
+}
+
 /// The key of a track's beat correction: the audio its beat times count from,
 /// so an excerpt of a longer source has its own.
 pub fn beat_correction_key(store: &Store, track: &Track) -> Result<String, String> {

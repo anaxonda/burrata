@@ -1009,10 +1009,12 @@ pub fn detection_resource_key(
     DetectionResourceKey::for_playback_source(track, source_identity, local_hash.as_deref())
 }
 
-pub fn saved_track_detection_key(
+/// The key, and whether it names exact audio: a verified file or a song of a media
+/// server. Another stream's key says nothing about its encoding.
+pub fn saved_track_audio(
     store: &Store,
     track: &crate::models::Track,
-) -> Option<DetectionResourceKey> {
+) -> Option<(DetectionResourceKey, bool)> {
     let provenance = track.provenance.as_object();
     let candidate = provenance
         .and_then(|value| value.get("audioCandidate"))
@@ -1045,7 +1047,21 @@ pub fn saved_track_detection_key(
             .filter(|source| source.provider_source_id().0 == "local")
             .map(|source| source.provider_source_id().1)
     });
-    detection_resource_key(store, track, source_identity.as_ref(), asset_id)
+    let exact = requires_verified_local_hash(track, source_identity.as_ref(), asset_id.is_some())
+        || burrata_core::analysis_model::provider_names_files(
+            source_identity
+                .as_ref()
+                .map_or(track.provider.as_str(), |s| s.provider_source_id().0),
+        );
+    let key = detection_resource_key(store, track, source_identity.as_ref(), asset_id)?;
+    Some((key, exact))
+}
+
+pub fn saved_track_detection_key(
+    store: &Store,
+    track: &crate::models::Track,
+) -> Option<DetectionResourceKey> {
+    saved_track_audio(store, track).map(|(key, _)| key)
 }
 
 pub fn track_bookmark_source_key(

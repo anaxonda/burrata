@@ -190,6 +190,8 @@ pub(crate) struct Job {
     session: OnceLock<Weak<crate::native_output::DecoderSession>>,
     duration: f64,
     resource: AnalysisResource,
+    /// `resource` with its encoding, once that is known for certain.
+    audio: OnceLock<AnalysisResource>,
     manager: Weak<ObservedAnalysis>,
     preview: Mutex<Option<Preview>>,
 }
@@ -258,9 +260,18 @@ impl Slots {
             session: OnceLock::new(),
             duration,
             resource,
+            audio: OnceLock::new(),
             manager,
             preview: Mutex::new(preview),
         }));
+    }
+    pub fn name_audio(&self, generation: u64, audio: AnalysisResource) {
+        let Ok(slots) = self.0.lock() else { return };
+        for job in slots.iter() {
+            if job.generation.load(Ordering::Relaxed) == generation {
+                let _ = job.audio.set(audio.clone());
+            }
+        }
     }
     // Queue generations change on seek. Keep the same job, including
     // any complete preview and the one-shot independent read claim.
@@ -1163,7 +1174,7 @@ impl<'a> Progress<'a> {
             .manager
             .upgrade()
             .filter(|m| m.beat_grid_enabled())
-            .and_then(|m| m.synced_grid(&resource, duration));
+            .and_then(|m| m.synced_grid(job.audio.get()?, duration));
         drop(job);
         let rounded = duration.fract() == 0.0;
         let mut capture = if rounded {
@@ -1276,11 +1287,11 @@ impl<'a> Progress<'a> {
             });
         // Another version of the recording that is only shifted saves the model run.
         let manager = owner.job.upgrade().and_then(|job| job.manager.upgrade());
-        let resource = self.capture.model_input().map(|(_, r, _)| r.clone());
+        let audio = owner.job.upgrade().and_then(|job| job.audio.get().cloned());
         let mut versions = None;
         let grid = grid.or_else(|| {
-            let (limit, _, pcm) = self.capture.model_input()?;
-            let new = Versions::new(manager.as_ref()?.store(), resource.as_ref()?, pcm);
+            let (limit, pcm) = self.capture.model_input()?;
+            let new = Versions::new(manager.as_ref()?.store(), audio.as_ref()?, pcm);
             let moved = new
                 .beats(pcm, limit, &|| owner.wait_final())
                 .filter(|g| g.validate(end).is_ok());
@@ -1325,6 +1336,9 @@ impl<'a> Progress<'a> {
             record.key = local.key.or(record.key);
             record.validate().ok()?;
         }
+        if let (Some(m), Some(audio), Some(grid)) = (&manager, &audio, &record.beat_grid) {
+            let _ = m.store().offer_beats(audio, record.duration_seconds, grid);
+        }
         Some(record)
     }
 }
@@ -1363,6 +1377,19 @@ mod tests {
             audio_variant_sha256: None,
             playback_only: false,
         }
+    }
+
+    /// The same source once its encoding is known.
+    fn exact() -> AnalysisResource {
+        let mut exact = resource();
+        if let AnalysisResource::Stream {
+            audio_variant_sha256,
+            ..
+        } = &mut exact
+        {
+            *audio_variant_sha256 = Some("d".repeat(64));
+        }
+        exact
     }
 
     #[test]
@@ -1924,7 +1951,7 @@ mod tests {
             sections: vec![],
             beat_deltas_ms: vec![500, 500],
         };
-        store.offer_beats(&resource(), 12., &synced).unwrap();
+        store.offer_beats(&exact(), 12., &synced).unwrap();
         let manager = ObservedAnalysis::new(store);
         let slots = Slots::default();
         slots.register(
@@ -1935,6 +1962,7 @@ mod tests {
             Arc::downgrade(&manager),
             None,
         );
+        slots.name_audio(7, exact());
         let demand = Arc::new(Demand::default());
         demand.set("beats-7-balanced-view", true, Instant::now());
         let owner = parked_owner(demand, &slots);
@@ -1994,6 +2022,7 @@ mod tests {
             Arc::downgrade(&manager),
             None,
         );
+        slots.name_audio(7, exact());
         let demand = Arc::new(Demand::default());
         demand.set("beats-7-balanced-view", true, Instant::now());
         let owner = parked_owner(demand, &slots);
@@ -2006,7 +2035,7 @@ mod tests {
         assert!((moved.first_beat_ms - 3000.).abs() <= 5., "{moved:?}");
         assert_eq!(moved.beat_deltas_ms, [7000, 50_000]);
         // Moved beats are not a source for further versions.
-        assert_eq!(store.beat_prints(&resource()).unwrap().len(), 1);
+        assert_eq!(store.beat_prints(&exact()).unwrap().len(), 1);
         assert!(store.beat_prints(&other).unwrap().is_empty());
     }
 

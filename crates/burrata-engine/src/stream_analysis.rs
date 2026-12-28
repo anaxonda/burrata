@@ -764,12 +764,8 @@ impl WholeTrackCapture {
     }
 
     /// What a whole-song beat model would run on.
-    pub(crate) fn model_input(&self) -> Option<(usize, &AnalysisResource, &[f32])> {
-        Some((
-            self.model_context?,
-            &self.resource,
-            self.key_pcm.as_ref()?.output(),
-        ))
+    pub(crate) fn model_input(&self) -> Option<(usize, &[f32])> {
+        Some((self.model_context?, self.key_pcm.as_ref()?.output()))
     }
 
     pub(crate) fn preview_grid(&self, active: &dyn Fn() -> bool) -> Option<BeatGridMeasurement> {

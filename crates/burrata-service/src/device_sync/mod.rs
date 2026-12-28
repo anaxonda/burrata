@@ -671,36 +671,48 @@ fn exchange_page(
     Ok((vv, ops))
 }
 
-/// The `beats` part of an exchange message (see `storage_beat_sync.rs`): how far this
-/// device has read the peer's, and the next page for the peer once its own position is
-/// known. A version without it ignores the field and never sends one. `withheld`: other
-/// records go first, the beats follow in a later round.
-fn beats_part(store: &Store, peer: &str, theirs: Option<&Value>, withheld: bool) -> Value {
-    let part = || -> Result<Value, String> {
-        let mut part = json!({"have": store.beat_sync_position(peer)?});
-        if withheld {
-            part["more"] = json!(theirs.is_some());
-        } else if let Some(have) = theirs.and_then(|t| t["have"].as_str()) {
-            let page = store.beat_sync_page(peer, have)?;
-            for field in ["epoch", "upto", "items", "more"] {
-                part[field] = page[field].clone();
-            }
-        }
-        Ok(part)
-    };
-    // Beats can be computed again: a failure here never fails the sync.
-    part().unwrap_or_else(|error| {
-        eprintln!("device sync: beats were left out: {error}");
-        Value::Null
-    })
-}
-
-fn apply_beats(store: &Store, peer: &str, theirs: Option<&Value>) {
-    if let Some(page) = theirs.filter(|page| page["items"].is_array()) {
-        if let Err(error) = store.beat_sync_apply(peer, page) {
-            eprintln!("device sync: beats were not applied: {error}");
+/// One side of a `beats` message (see `storage_beat_sync.rs`): how far this device has
+/// read the peer's, and the next page for the peer once its own position is known.
+fn beats_part(store: &Store, peer: &str, theirs: Option<&Value>) -> Result<Value, String> {
+    let mut part = json!({"have": store.beat_sync_position(peer)?});
+    if let Some(have) = theirs.and_then(|t| t["have"].as_str()) {
+        let page = store.beat_sync_page(peer, have)?;
+        for field in ["epoch", "upto", "items", "more"] {
+            part[field] = page[field].clone();
         }
     }
+    Ok(part)
+}
+
+/// The peer already has everything `part` could tell it.
+fn beats_known(part: &Value, theirs: &Value) -> bool {
+    part["more"] != true
+        && part["items"].as_array().is_some_and(Vec::is_empty)
+        && theirs["have"].as_str()
+            == Some(&format!(
+                "{}:{}",
+                part["epoch"].as_str().unwrap_or_default(),
+                part["upto"]
+            ))
+}
+
+/// A link whose ordinary exchange is done and whose peer takes beats.
+struct BeatTurn {
+    link: SyncPeer,
+    client: burrata_remote::RemoteClient,
+    peer_vv: BTreeMap<String, String>,
+    theirs: Option<Value>,
+}
+
+/// One sync spends at most this long on beats. The background loop goes on after
+/// every device had its ordinary exchange again.
+const BEATS_BUDGET: Duration = Duration::from_secs(20);
+
+fn apply_beats(store: &Store, peer: &str, theirs: &Value) -> Result<(), String> {
+    if theirs["items"].is_array() {
+        store.beat_sync_apply(peer, theirs)?;
+    }
+    Ok(())
 }
 
 /// Beats follow the library: both devices have to share it.
@@ -1586,6 +1598,7 @@ impl DeviceSyncService {
             "request_v4" => self.peer_request(&caller, &args),
             "confirm_v4" => self.peer_confirm(&caller, &args),
             "exchange_v4" => self.peer_exchange(&caller, &args).await,
+            "beats" => self.peer_beats(&caller, &args).await,
             "hubs" => self.peer_hubs(&caller, &args).await,
             "admit" => self.peer_admit(&caller, &args),
             "receive_hub" => self.peer_receive_hub(&caller, &args).await,
@@ -2239,19 +2252,15 @@ impl DeviceSyncService {
         let permissions = self.peer_permissions(&id)?;
         let send_categories = peer_categories(&link, &peer_vv, permissions);
         let peer = id.clone();
-        let their_beats = a.get("beats").filter(|b| b.is_object()).cloned();
+        let beats = shares_beats(&send_categories);
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_select");
             let (out, more) = s.sync_ops_for_peer(&peer, &peer_vv, &send_categories, BATCH)?;
-            let beats = (their_beats.is_some() && shares_beats(&send_categories)).then(|| {
-                apply_beats(s, &peer, their_beats.as_ref());
-                beats_part(s, &peer, their_beats.as_ref(), more || !out.is_empty())
-            });
-            Ok::<_, String>((out, more, s.sync_vv_for(&peer)?, beats))
+            Ok::<_, String>((out, more, s.sync_vv_for(&peer)?))
         })
         .await?;
-        let (out, more, vv, beats) = served.map_err(fail)?;
+        let (out, more, vv) = served.map_err(fail)?;
         let vv = wire_vv(vv, permissions);
         self.note_progress(&id, ops_in, out.len());
         if began.elapsed() > Duration::from_secs(10) {
@@ -2261,10 +2270,38 @@ impl DeviceSyncService {
             );
         }
         let mut reply = json!({"protocol":PROTOCOL,"vv": vv, "ops": out, "more": more});
-        if let Some(beats) = beats {
-            reply["beats"] = beats;
+        if beats {
+            // This version answers `beats`; one without it is never asked.
+            reply["beats"] = json!(true);
         }
         Ok(reply)
+    }
+
+    /// One page of beats each way. Apart from the exchange: it holds the store for a
+    /// moment only and never comes before other records.
+    async fn peer_beats(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
+        let id = a["from"].as_str().unwrap_or_default().to_owned();
+        inline(|| self.require_link_owner(caller, &id))?;
+        let (peer_vv, _) = exchange_page(a, &id)?;
+        let gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
+        let link = inline(|| -> Result<SyncPeer, CommandError> {
+            self.require_link_owner(caller, &id)?;
+            if self.store.sync_device_removed(&id).map_err(fail)? {
+                return Err(fail("device sync link is not active"));
+            }
+            self.link(&id)
+        })?;
+        let permissions = self.peer_permissions(&id)?;
+        if !shares_beats(&peer_categories(&link, &peer_vv, permissions)) {
+            return Ok(json!({}));
+        }
+        let theirs = a["beats"].clone();
+        let (part, _gate) = on_store_gated(&self.store, gate, move |s| {
+            apply_beats(s, &id, &theirs)?;
+            beats_part(s, &id, Some(&theirs))
+        })
+        .await?;
+        Ok(json!({"beats": part.map_err(fail)?}))
     }
 
     // -------------------------------------------------------- initiator side
@@ -2885,6 +2922,7 @@ impl DeviceSyncService {
         let peers = self.links_named(peer)?;
         let named = peer.is_some();
         let mut reports = Vec::new();
+        let mut beats = Vec::new();
         'peers: for p in peers {
             if p.role != "initiator" {
                 if named {
@@ -2985,6 +3023,7 @@ impl DeviceSyncService {
             } else if stopped {
                 self.store.sync_peer_resume(&p.peer_id).map_err(fail)?;
             }
+            beats.extend(result.ok().flatten());
             reports.push(
                 json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error,
                 "resumed": stopped && error.is_none()}),
@@ -2998,6 +3037,12 @@ impl DeviceSyncService {
             }
         }
         self.after_exchange().await;
+        if origin == "pairing" {
+            // Whoever links the devices does not wait for beats.
+            self.wake.notify_one();
+        } else {
+            self.exchange_beats(beats, BEATS_BUDGET).await;
+        }
         Ok(json!({"peers": reports}))
     }
 
@@ -3006,7 +3051,7 @@ impl DeviceSyncService {
         link: &SyncPeer,
         probe: Option<&'static str>,
         asked: bool,
-    ) -> Result<(), CommandError> {
+    ) -> Result<Option<BeatTurn>, CommandError> {
         let dir_id = self
             .store
             .sync_meta(&format!("peer_ref:{}", link.peer_id))
@@ -3015,9 +3060,9 @@ impl DeviceSyncService {
         let dialed = self.exchange_at(link, &dir_id, probe).await;
         match dialed {
             // It answered: should it move later, the search starts without a long wait.
-            Ok(()) => {
+            Ok(beats) => {
                 self.reset_relocation(&dir_id);
-                Ok(())
+                Ok(beats)
             }
             // The device may have a new address. Exchanges resume from their receipts, so
             // trying again at the verified address is what the next tick would do.
@@ -3033,14 +3078,19 @@ impl DeviceSyncService {
         link: &SyncPeer,
         dir_id: &str,
         probe: Option<&'static str>,
-    ) -> Result<(), CommandError> {
+    ) -> Result<Option<BeatTurn>, CommandError> {
         let (client, primary) = self.dial_sync(&link.peer_id, dir_id).await?;
         let me = self.device_id()?;
-        self.exchange_rounds(link, &client, me, probe).await?;
+        let beats = self.exchange_rounds(link, &client, me, probe).await?;
         if let Some(primary) = primary {
             self.learn_after_exchange(dir_id, primary, &client).await;
         }
-        Ok(())
+        Ok(beats.map(|peer_vv| BeatTurn {
+            link: link.clone(),
+            client,
+            peer_vv,
+            theirs: None,
+        }))
     }
 
     async fn exchange_rounds(
@@ -3049,9 +3099,9 @@ impl DeviceSyncService {
         client: &RemoteClient,
         me: String,
         probe: Option<&'static str>,
-    ) -> Result<(), CommandError> {
+    ) -> Result<Option<BTreeMap<String, String>>, CommandError> {
         let mut peer_vv = BTreeMap::new();
-        let mut their_beats: Option<Value> = None;
+        let mut takes_beats = false;
         let library_negotiated = link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         for round in 0..200 {
             let first = round == 0;
@@ -3059,12 +3109,11 @@ impl DeviceSyncService {
             let prepare_probe = sync_fixture_phase(sample, round, "collect_select");
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
-            let (ops, more_out, our_vv, our_beats) = {
+            let (ops, more_out, our_vv) = {
                 let gate = Arc::clone(&self.gate).lock_owned().await;
                 let peer = link.peer_id.clone();
                 let permissions = self.peer_permissions(&peer)?;
                 let pv = peer_vv.clone();
-                let theirs = their_beats.take();
                 let send = peer_categories(link, &pv, permissions);
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                     #[cfg(all(target_os = "android", debug_assertions))]
@@ -3083,27 +3132,15 @@ impl DeviceSyncService {
                     } else {
                         s.sync_ops_for_peer(&peer, &pv, &send, BATCH)?
                     };
-                    // The first message only asks: the peer's permissions are not known yet.
-                    let beats = if first {
-                        library_negotiated.then(|| beats_part(s, &peer, None, false))
-                    } else {
-                        theirs
-                            .filter(|_| shares_beats(&send))
-                            .map(|t| beats_part(s, &peer, Some(&t), more || !ops.is_empty()))
-                    };
-                    Ok::<_, String>((ops, more, s.sync_vv_for(&peer)?, beats))
+                    Ok::<_, String>((ops, more, s.sync_vv_for(&peer)?))
                 })
                 .await?;
-                let (ops, more, vv, beats) = result.map_err(fail)?;
-                (ops, more, wire_vv(vv, permissions), beats)
+                let (ops, more, vv) = result.map_err(fail)?;
+                (ops, more, wire_vv(vv, permissions))
             };
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
             let ops_sent = ops.len();
-            let mut message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first});
-            let mut more_beats = our_beats.as_ref().is_some_and(|b| b["more"] == true);
-            if let Some(beats) = our_beats.filter(Value::is_object) {
-                message["beats"] = beats;
-            }
+            let message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first});
             let called = Instant::now();
             let request_probe = sync_fixture_phase(sample, round, "request");
             let reply = client
@@ -3144,12 +3181,7 @@ impl DeviceSyncService {
             let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
             let permissions = self.peer_permissions(&peer_id)?;
             let categories = peer_categories(link, &vv, permissions);
-            their_beats = reply
-                .get("beats")
-                .filter(|b| b.is_object() && shares_beats(&categories))
-                .cloned();
-            more_beats |= their_beats.as_ref().is_some_and(|b| b["more"] == true);
-            let beats = their_beats.clone();
+            takes_beats = reply["beats"] == true && shares_beats(&categories);
             let events = self.events.get().cloned();
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                 #[cfg(all(target_os = "android", debug_assertions))]
@@ -3164,7 +3196,6 @@ impl DeviceSyncService {
                 if outcome.playlist_organization_changed {
                     Self::notify_playlist_organization(events.as_deref());
                 }
-                apply_beats(s, &peer_id, beats.as_ref());
                 s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)?;
                 Ok::<_, String>(outcome.skewed > 0)
             })
@@ -3177,11 +3208,78 @@ impl DeviceSyncService {
                     "[sync-fixture] origin={origin} round={round} sent={ops_sent} received={ops_received}"
                 );
             }
-            if !more_out && !more_beats && reply["more"].as_bool() != Some(true) {
+            if !more_out && reply["more"].as_bool() != Some(true) {
                 break;
             }
         }
-        Ok(())
+        Ok(takes_beats.then_some(peer_vv))
+    }
+
+    /// Beats, after every device had its ordinary exchange: one page per device and
+    /// round, until all are done or the time is up. Beats can be computed again, so a
+    /// failure ends that device's turns without failing its sync.
+    async fn exchange_beats(&self, mut turns: Vec<BeatTurn>, budget: Duration) {
+        let started = Instant::now();
+        while !turns.is_empty() {
+            let mut left = Vec::new();
+            for mut turn in turns {
+                if started.elapsed() >= budget {
+                    self.wake.notify_one();
+                    return;
+                }
+                match self.beat_turn(&mut turn).await {
+                    Ok(true) => left.push(turn),
+                    Ok(false) => {}
+                    Err(error) => eprintln!(
+                        "device sync: beats with {} stopped: {}",
+                        turn.link.name, error.message
+                    ),
+                }
+            }
+            turns = left;
+        }
+    }
+
+    /// Returns whether there is more to exchange.
+    async fn beat_turn(&self, turn: &mut BeatTurn) -> Result<bool, CommandError> {
+        let peer = turn.link.peer_id.clone();
+        let permissions = self.peer_permissions(&peer)?;
+        if !shares_beats(&peer_categories(&turn.link, &turn.peer_vv, permissions)) {
+            return Ok(false);
+        }
+        let theirs = turn.theirs.take();
+        let gate = Arc::clone(&self.gate).lock_owned().await;
+        let (made, _gate) = on_store_gated(&self.store, gate, move |s| {
+            let part = beats_part(s, &peer, theirs.as_ref())?;
+            let known = theirs.as_ref().is_some_and(|t| beats_known(&part, t));
+            let more = theirs.is_none_or(|t| t["more"] == true);
+            Ok::<_, String>((part, s.sync_vv_for(&peer)?, known && !more))
+        })
+        .await?;
+        let (part, vv, done) = made.map_err(fail)?;
+        if done {
+            return Ok(false);
+        }
+        drop(_gate);
+        let reply = turn
+            .client
+            .call_tool(
+                "device_sync_peer",
+                json!({"op":"beats","protocol":PROTOCOL,"from": self.device_id()?,
+                    "vv": wire_vv(vv, permissions),"ops": [],"beats": part}),
+            )
+            .await
+            .map_err(remote_error)?;
+        let Some(theirs) = reply.get("beats").filter(|b| b.is_object()).cloned() else {
+            return Ok(false);
+        };
+        let (peer, page) = (turn.link.peer_id.clone(), theirs.clone());
+        let gate = Arc::clone(&self.gate).lock_owned().await;
+        let (applied, _gate) =
+            on_store_gated(&self.store, gate, move |s| apply_beats(s, &peer, &page)).await?;
+        applied.map_err(fail)?;
+        turn.theirs = Some(theirs);
+        Ok(true)
     }
 
     /// Remember (or forget) that this link's clocks are far apart. It is a

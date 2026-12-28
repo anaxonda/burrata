@@ -155,13 +155,7 @@ pub(crate) struct Song {
 impl Song {
     /// Without a known variant the same ID can be served in another encoding.
     fn names_exact_audio(&self) -> bool {
-        match &self.source {
-            Source::RegisteredAsset { .. } => true,
-            Source::Stream { provider, .. } => {
-                self.source.has_stable_audio_variant()
-                    || matches!(provider.as_str(), "jellyfin" | "subsonic")
-            }
-        }
+        self.source.names_exact_audio()
     }
 
     /// Whether the caller may analyse it is decided by whoever issues the ticket.

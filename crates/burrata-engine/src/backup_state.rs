@@ -2893,11 +2893,16 @@ fn merge_library(
                 reference_ms: number("reference_ms"),
                 period_ms: number("period_ms"),
             };
-            if row
+            let Some(key) = row
                 .get("source_key")
                 .and_then(sql_text)
-                .is_some_and(|key| correction.is_valid_for(key))
-                && !insert_values(target, spec.name, spec.columns, &row, true)?
+                .filter(|key| correction.is_valid_for(key))
+            else {
+                continue;
+            };
+            let made = row.get("updated_at").and_then(sql_text).unwrap_or("");
+            if crate::storage::beat_sync::correction_removed_since(target, key, made)?
+                || !insert_values(target, spec.name, spec.columns, &row, true)?
             {
                 summary.skipped_conflicts += 1;
             }
@@ -7538,6 +7543,85 @@ mod tests {
                 Some(tapped(if merge { 900.0 } else { 100.0 }))
             );
             assert_eq!(restored.beat_correction("damaged").unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn restoring_does_not_bring_back_a_removed_beat_correction() {
+        use crate::storage::beat_corrections::BeatCorrection;
+        let tap = Some(BeatCorrection {
+            reference_ms: 900.,
+            period_ms: 468.75,
+        });
+        let open = |dir: &tempfile::TempDir| {
+            crate::storage_open::open_store(&dir.path().join("burrata.sqlite")).unwrap()
+        };
+        let pull = |from: &crate::storage::Store, to: &crate::storage::Store| {
+            let id = from.sync_device_id().unwrap();
+            let have = to.beat_sync_position(&id).unwrap();
+            let page = from
+                .beat_sync_page(&to.sync_device_id().unwrap(), &have)
+                .unwrap();
+            to.beat_sync_apply(&id, &page).unwrap();
+        };
+        let dirs: [_; 4] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+        let [home, second, offline, copy] = &dirs;
+        let (a, b, c) = (open(home), open(second), open(offline));
+        a.set_beat_correction("song", tap).unwrap();
+        a.share_beat_correction("song").unwrap();
+        pull(&a, &b);
+        pull(&a, &c);
+        assert_eq!(c.beat_correction("song").unwrap(), tap);
+        // Backup, then removed; the third device is away.
+        let backup = copy.path().join("backup.sqlite");
+        a.lock_connection()
+            .unwrap()
+            .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+            .unwrap();
+        sanitize_library_snapshot(&backup, Uuid::new_v4()).unwrap();
+        a.set_beat_correction("song", None).unwrap();
+        let restore = |mode, target: &Path| {
+            reconstruct_staged(
+                Some(&backup),
+                None,
+                None,
+                None,
+                target,
+                &RestoreStateOptions {
+                    mode,
+                    include_library: true,
+                    snapshot_id: Uuid::new_v4().to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        };
+        // Once before a sync has seen the removal, once after.
+        drop(a);
+        restore(RestoreMode::Merge, home.path());
+        let a = open(home);
+        assert_eq!(a.beat_correction("song").unwrap(), None);
+        pull(&a, &b);
+        assert_eq!(b.beat_correction("song").unwrap(), None);
+        drop(a);
+        restore(RestoreMode::Merge, home.path());
+        let a = open(home);
+        pull(&c, &a);
+        pull(&a, &c);
+        pull(&a, &b);
+        for store in [&a, &b, &c] {
+            assert_eq!(store.beat_correction("song").unwrap(), None);
+        }
+        // A new profile knows nothing of the removal until it meets the others.
+        let fresh = tempfile::tempdir().unwrap();
+        restore(RestoreMode::Replace, fresh.path());
+        let f = open(&fresh);
+        assert_eq!(f.beat_correction("song").unwrap(), tap);
+        f.share_beat_correction("song").unwrap();
+        pull(&f, &b);
+        pull(&b, &f);
+        for store in [&f, &b] {
+            assert_eq!(store.beat_correction("song").unwrap(), None);
         }
     }
 

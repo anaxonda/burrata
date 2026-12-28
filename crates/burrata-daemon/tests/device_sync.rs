@@ -207,7 +207,7 @@ async fn beats_and_their_corrections_follow_the_library() {
         recording_id: listing.into(),
         provider: "youtube".into(),
         source_identity_sha256: "a".repeat(64),
-        audio_variant_sha256: None,
+        audio_variant_sha256: Some("b".repeat(64)),
         playback_only: false,
     };
     let grid = BeatGridMeasurement {
@@ -237,6 +237,7 @@ async fn beats_and_their_corrections_follow_the_library() {
         .offer_beats(&song("desktop"), 200., &grid)
         .unwrap();
     phone.store().set_beat_correction("song", tap).unwrap();
+    phone.store().share_beat_correction("song").unwrap();
     desktop.sync().sync_now(None).await.unwrap();
     assert_eq!(found(&hub), Some(grid.clone()));
     assert_eq!(hub.playlist_ids(&pid), ["fixture:one"]);
@@ -252,28 +253,89 @@ async fn beats_and_their_corrections_follow_the_library() {
         assert_eq!(node.store().beat_correction("song").unwrap(), None);
     }
 
-    // The message of the version before this one, and one that knows beats.
+    // The version before this one does not say that it takes beats, so it is never
+    // asked. Its own messages are answered as before, with one more field.
     let client = remote_client(&hub, &token);
     let id = desktop.sync().device_id().unwrap();
-    let mut message = json!({"op":"exchange_v4","protocol":4,"from":id,
-        "vv":{"@library-enabled":"~1"},"ops":[],"continue":true});
-    let old = client
-        .call_tool("device_sync_peer", message.clone())
-        .await
-        .unwrap();
-    assert!(old.get("beats").is_none(), "{old}");
-    message["beats"] = json!({"have": ""});
-    let new = client
-        .call_tool("device_sync_peer", message.clone())
-        .await
-        .unwrap();
-    assert!(new["beats"]["have"].is_string(), "{new}");
-    // Records still wait here: the beats say that they come later.
-    assert!(!new["ops"].as_array().unwrap().is_empty());
-    assert_eq!(new["beats"]["more"], true, "{new}");
-    message["vv"] = json!({"@library-enabled":"~0"});
-    let off = client.call_tool("device_sync_peer", message).await.unwrap();
+    let call = |op: &str, library: &str| {
+        let mut message = json!({"op":op,"protocol":4,"from":id,
+            "vv":{"@library-enabled":library},"ops":[],"continue":true});
+        if op == "beats" {
+            message["beats"] = json!({"have": ""});
+        }
+        client.call_tool("device_sync_peer", message)
+    };
+    let old = call("exchange_v4", "~1").await.unwrap();
+    assert_eq!(old["beats"], true);
+    assert!(old["ops"].is_array() && old["vv"].is_object());
+    let page = call("beats", "~1").await.unwrap();
+    assert!(!page["beats"]["items"].as_array().unwrap().is_empty());
+    // Without the library on both sides there are no beats.
+    let off = call("exchange_v4", "~0").await.unwrap();
     assert!(off.get("beats").is_none(), "{off}");
+    let off = call("beats", "~0").await.unwrap();
+    assert!(off.get("beats").is_none(), "{off}");
+}
+
+/// A first sync of many beats never holds up what the person changed: every device
+/// gets its ordinary exchange before any beats go anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_beats_wait_until_every_device_has_the_other_changes() {
+    use burrata_core::analysis_model::{AnalysisResource, BeatGridMeasurement};
+    let (desktop, phone, tablet) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Tablet", false).await,
+    );
+    for other in [&phone, &tablet] {
+        desktop.pair_to(other, Tier::Manage);
+        join(&desktop, other, all()).await;
+    }
+    let songs = 1_500;
+    let song = |n: usize| AnalysisResource::RegisteredAsset {
+        asset_id: "a".into(),
+        recording_id: "r".into(),
+        file_hash: format!("{n:064x}"),
+    };
+    let grid = BeatGridMeasurement {
+        method: Some(BeatGridMeasurement::MODEL.into()),
+        version: 3,
+        first_beat_ms: 140.,
+        beats_per_bar: 4,
+        downbeat_offset_ms: None,
+        downbeat_confidence: 0.,
+        beat_count: 3,
+        sections: vec![],
+        beat_deltas_ms: vec![500, 520],
+    };
+    for n in 0..songs {
+        desktop.store().offer_beats(&song(n), 200., &grid).unwrap();
+    }
+    let pid = desktop.store().create_collection("Mix").unwrap();
+    let has = |node: &Node, n| node.store().synced_beats(&song(n), |_| true).is_some();
+    let sync = desktop.sync();
+    let running = tokio::spawn(async move { sync.sync_now(None).await.unwrap() });
+    let edited = || {
+        [&phone, &tablet].iter().all(|n| {
+            n.store()
+                .list_collections()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == pid)
+        })
+    };
+    let started = std::time::Instant::now();
+    while !edited() {
+        assert!(started.elapsed().as_secs() < 60);
+        // Not even the first page is there before both have the edit.
+        let early = has(&phone, 0) || has(&tablet, 0);
+        assert!(!early || edited());
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    running.await.unwrap();
+    for node in [&phone, &tablet] {
+        assert!(has(node, 0) && has(node, songs - 1));
+    }
 }
 
 const SOURCE_FINGERPRINT: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";

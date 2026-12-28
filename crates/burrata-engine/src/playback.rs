@@ -7429,16 +7429,22 @@ impl PlaybackService {
                                 candidate.as_ref(),
                                 known_duration.unwrap_or(0.0),
                             );
+                            let server = crate::observed_analysis::server_identity(&quality);
+                            let source = candidate.as_ref().or(server.as_ref());
                             service.inner.observed_analysis.begin(
                                 service.inner.output.tap(),
                                 g,
                                 &track,
-                                candidate
-                                    .as_ref()
-                                    .or(crate::observed_analysis::server_identity(&quality)
-                                        .as_ref()),
+                                source,
                                 known_duration.unwrap_or(0.0),
                                 position,
+                            );
+                            service.inner.observed_analysis.name_audio(
+                                &service.inner.output.tap(),
+                                g,
+                                &track,
+                                source,
+                                &quality,
                             );
                         }
                         s.buffered_audio = buffered_audio;
@@ -9412,16 +9418,22 @@ impl PlaybackService {
                     resolved.candidate.as_ref(),
                     known_duration.unwrap_or(0.0),
                 );
+                let server = crate::observed_analysis::server_identity(&resolved.quality);
+                let source = resolved.candidate.as_ref().or(server.as_ref());
                 service.inner.observed_analysis.begin_preload(
                     service.inner.output.tap(),
                     generation,
                     &track,
-                    resolved
-                        .candidate
-                        .as_ref()
-                        .or(crate::observed_analysis::server_identity(&resolved.quality).as_ref()),
+                    source,
                     known_duration.unwrap_or(0.0),
                     offset,
+                );
+                service.inner.observed_analysis.name_audio(
+                    &service.inner.output.tap(),
+                    generation,
+                    &track,
+                    source,
+                    &resolved.quality,
                 );
             }
             let opus_decoder_capability = active_opus_decoder_capability(&resolved.source);

@@ -15,12 +15,18 @@ pub(super) fn call<'a>(
         match name {
             "get_beat_correction" => {
                 let track = track_arg(&ctx.store, &a)?;
-                let key = crate::shared::beat_correction_key(&ctx.store, &track)
+                let (key, exact) = crate::shared::beat_correction_audio(&ctx.store, &track)
                     .map_err(CommandError::failed)?;
                 let correction = ctx
                     .store
                     .beat_correction(&key)
                     .map_err(CommandError::failed)?;
+                // One made before this was recorded, or restored from a backup.
+                if exact && correction.is_some() {
+                    ctx.store
+                        .share_beat_correction(&key)
+                        .map_err(CommandError::failed)?;
+                }
                 Ok(json!({ "correction": correction }))
             }
             "set_beat_correction" => {
@@ -40,11 +46,16 @@ pub(super) fn call<'a>(
                 };
                 let track = track_arg(&ctx.store, &a)?;
                 let _guard = ctx.mutations.lock().await;
-                let key = crate::shared::beat_correction_key(&ctx.store, &track)
+                let (key, exact) = crate::shared::beat_correction_audio(&ctx.store, &track)
                     .map_err(CommandError::failed)?;
                 ctx.store
                     .set_beat_correction(&key, correction)
                     .map_err(CommandError::failed)?;
+                if exact && correction.is_some() {
+                    ctx.store
+                        .share_beat_correction(&key)
+                        .map_err(CommandError::failed)?;
+                }
                 Ok(json!({ "correction": correction }))
             }
             _ => Err(CommandError::new(ErrorCode::NotFound, "Unknown tool")),

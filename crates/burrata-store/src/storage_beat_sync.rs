@@ -39,10 +39,10 @@ const MAX_RESULTS: i64 = 50_000;
 /// One page. A page of analyses is about 40 KB on the wire per 100 songs.
 const PAGE_ITEMS: usize = 400;
 const PAGE_BYTES: usize = 128 * 1024;
-/// Local analyses read for one page, and in one go: each can hold a 30 KB
+/// Notes worked off for one page, and in one go: an analysis can hold a 30 KB
 /// waveform, and the writer is not kept from others for long.
-const PAGE_NOTES: i64 = 200;
-const NOTES_AT_ONCE: i64 = 40;
+const PAGE_NOTES: usize = 200;
+const NOTES_AT_ONCE: usize = 40;
 const MAX_ITEM_BYTES: usize = 32 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 128 * 1024;
 const MAX_CLOCK_MS: i64 = 9_999_999_999_999;
@@ -66,6 +66,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS beat_sync_notes(
             kind INTEGER NOT NULL,key TEXT NOT NULL,at INTEGER NOT NULL,
             PRIMARY KEY(kind,key)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS beat_tap_shared(source_key TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TRIGGER IF NOT EXISTS beat_note_stream_new AFTER INSERT ON analysis_cache_records
          WHEN NEW.namespace='stream-analysis-v2' AND instr(NEW.payload,'\"beatGrid\"')>0 BEGIN
             DELETE FROM beat_sync_notes WHERE kind=0 AND key=NEW.cache_key;
@@ -237,13 +238,20 @@ fn tap_note(conn: &Connection, me: &str, key: &str, noted: i64) -> Result<()> {
         .optional()
         .map_err(err)?;
     let known = row(conn, TAP, key)?;
+    if known.is_none() && !is_shared_tap(conn, key)? {
+        return Ok(()); // Other devices could play other audio under this key.
+    }
     let (payload, at) = match &local {
         Some((reference, period, at)) => (
             serde_json::to_vec(&(reference, period)).map_err(err)?,
             timestamp_ms(at),
         ),
         // Removed before any other device could have heard of it.
-        None if known.is_none() => return Ok(()),
+        None if known.is_none() => {
+            conn.execute("DELETE FROM beat_tap_shared WHERE source_key=?1", [key])
+                .map_err(err)?;
+            return Ok(());
+        }
         None => (Vec::new(), noted),
     };
     let at = match &known {
@@ -253,6 +261,32 @@ fn tap_note(conn: &Connection, me: &str, key: &str, noted: i64) -> Result<()> {
         None => at,
     };
     put(conn, TAP, key, &(at, me.to_owned(), payload), 0)
+}
+
+fn is_shared_tap(conn: &Connection, key: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM beat_tap_shared WHERE source_key=?1)",
+        [key],
+        |r| r.get(0),
+    )
+    .map_err(err)
+}
+
+/// A correction from a backup made at `updated_at` was removed after that, here or
+/// on another device. Restoring it would bring it back everywhere.
+pub fn correction_removed_since(conn: &Connection, key: &str, updated_at: &str) -> Result<bool> {
+    let made = timestamp_ms(updated_at);
+    let removed =
+        row(conn, TAP, key)?.is_some_and(|(clock, _, payload)| payload.is_empty() && clock >= made);
+    Ok(removed
+        || conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM beat_sync_notes WHERE kind=?1 AND key=?2 AND at>=?3 AND at>0)
+                 AND EXISTS(SELECT 1 FROM beat_tap_shared WHERE source_key=?2)",
+                params![TAP_NOTE, key, made],
+                |r| r.get(0),
+            )
+            .map_err(err)?)
 }
 
 fn stream_note(conn: &Connection, cache_key: &str) -> Result<()> {
@@ -306,23 +340,18 @@ fn asset_note(conn: &Connection, asset_id: &str) -> Result<()> {
     }
 }
 
-/// Turn notes into rows: every correction, and up to `limit` analyses.
-/// Returns whether notes are left.
-fn collect(conn: &mut Connection, limit: i64) -> Result<bool> {
+/// Turn up to `limit` notes into rows, corrections first. Returns whether notes are left.
+fn collect(conn: &mut Connection, limit: usize) -> Result<bool> {
     let mut notes: Vec<(i64, String, i64)> = Vec::new();
-    for (sql, limit) in [
-        (
-            "SELECT kind,key,at FROM beat_sync_notes WHERE kind=1 LIMIT ?1",
-            -1,
-        ),
-        (
-            "SELECT kind,key,at FROM beat_sync_notes WHERE kind<>1 LIMIT ?1",
-            limit,
-        ),
+    for sql in [
+        "SELECT kind,key,at FROM beat_sync_notes WHERE kind=1 LIMIT ?1",
+        "SELECT kind,key,at FROM beat_sync_notes WHERE kind<>1 LIMIT ?1",
     ] {
         let mut stmt = conn.prepare_cached(sql).map_err(err)?;
         let rows = stmt
-            .query_map([limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map([(limit - notes.len()) as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .map_err(err)?;
         for note in rows {
             notes.push(note.map_err(err)?);
@@ -412,6 +441,25 @@ impl Store {
         unpack(&found.2)
             .filter(|(duration, _)| matches(*duration))
             .map(|(_, grid)| grid)
+    }
+
+    /// The correction's key names the same audio on every device: sync it.
+    pub fn share_beat_correction(&self, source_key: &str) -> Result<()> {
+        let conn = self.lock_connection()?;
+        let new = conn
+            .execute(
+                "INSERT OR IGNORE INTO beat_tap_shared VALUES(?1)",
+                [source_key],
+            )
+            .map_err(err)?;
+        if new > 0 {
+            conn.execute(
+                "INSERT OR IGNORE INTO beat_sync_notes VALUES(?1,?2,0)",
+                params![TAP_NOTE, source_key],
+            )
+            .map_err(err)?;
+        }
+        Ok(())
     }
 
     /// Offer beats that are stored in no analysis record to the other devices.
@@ -507,15 +555,30 @@ impl Store {
         if items.is_empty() && self.beat_sync_position(peer)? == have {
             return Ok(0);
         }
+        let me = self.sync_device_id()?;
         let mut conn = self.lock_connection()?;
-        // Corrections made or removed here since the last sync take part.
-        collect(&mut conn, 0)?;
         let tx = conn.transaction().map_err(err)?;
         let mut changed = 0;
         for item in items {
             let Some((kind, key, new)) = checked(item) else {
                 continue;
             };
+            if kind == TAP {
+                // A change made here that no sync has picked up yet takes part.
+                let noted = tx
+                    .query_row(
+                        "DELETE FROM beat_sync_notes WHERE kind=?1 AND key=?2 RETURNING at",
+                        params![TAP_NOTE, key],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(err)?;
+                tx.execute("INSERT OR IGNORE INTO beat_tap_shared VALUES(?1)", [&key])
+                    .map_err(err)?;
+                if let Some(at) = noted {
+                    tap_note(&tx, &me, &key, at)?;
+                }
+            }
             if row(&tx, kind, &key)?.is_some_and(|old| old >= new) {
                 continue;
             }
@@ -666,6 +729,39 @@ mod tests {
         }
     }
 
+    /// As the tool does for a verified file.
+    fn set(store: &Store, key: &str, tap: Option<BeatCorrection>) {
+        store.set_beat_correction(key, tap).unwrap();
+        if tap.is_some() {
+            store.share_beat_correction(key).unwrap();
+        }
+    }
+
+    #[test]
+    fn audio_that_is_not_certain_stays_on_the_device() {
+        let ((_a, a), (_b, b)) = (open(), open());
+        // Two encodes of one video, equally long, the second with 180 ms more padding.
+        let mut late = grid(3, 480);
+        late.first_beat_ms += 180.;
+        save(&a, &song(1, "x", Some("c")), 250., grid(3, 480));
+        save(&b, &song(1, "x", Some("d")), 250., late.clone());
+        // Without the encoding nobody can tell which one it is.
+        save(&a, &song(2, "x", None), 250., grid(3, 480));
+        a.set_beat_correction("video", Some(tap(900.))).unwrap();
+        settle(&a, &b);
+        for store in [&a, &b] {
+            assert_eq!(beats(store, &song(1, "x", Some("c"))), Some(grid(3, 480)));
+            assert_eq!(beats(store, &song(1, "x", Some("d"))), Some(late.clone()));
+            assert_eq!(beats(store, &song(1, "x", None)), None);
+            assert_eq!(beats(store, &song(2, "x", None)), None);
+        }
+        assert_eq!(b.beat_correction("video").unwrap(), None);
+        // Known later: it travels then.
+        a.share_beat_correction("video").unwrap();
+        settle(&a, &b);
+        assert_eq!(b.beat_correction("video").unwrap(), Some(tap(900.)));
+    }
+
     #[test]
     fn packing_keeps_every_kind_of_grid_and_refuses_damage() {
         let light = BeatGridMeasurement {
@@ -700,36 +796,39 @@ mod tests {
     fn analyses_travel_by_audio_and_the_better_method_wins_everywhere() {
         let ((_a, a), (_b, b)) = (open(), open());
         // The same audio is another listing on the other device.
-        save(&a, &song(1, "a-row", None), 250., grid(3, 480));
+        save(&a, &song(1, "a-row", Some("e")), 250., grid(3, 480));
         save(&b, &song(2, "b-row", Some("c")), 250., grid(2, 480));
         settle(&a, &b);
-        assert_eq!(beats(&b, &song(1, "b-other", None)), Some(grid(3, 480)));
+        assert_eq!(
+            beats(&b, &song(1, "b-other", Some("e"))),
+            Some(grid(3, 480))
+        );
         assert_eq!(beats(&a, &song(2, "x", Some("c"))), Some(grid(2, 480)));
         // Another encoding, another song or another length is other audio.
-        assert_eq!(beats(&a, &song(2, "x", None)), None);
-        assert_eq!(beats(&a, &song(3, "x", None)), None);
-        assert_eq!(b.synced_beats(&song(1, "x", None), |d| d < 200.), None);
+        assert_eq!(beats(&a, &song(2, "x", Some("d"))), None);
+        assert_eq!(beats(&a, &song(3, "x", Some("c"))), None);
+        assert_eq!(b.synced_beats(&song(1, "x", Some("e")), |d| d < 200.), None);
 
         // A longer context replaces the result on both; a shorter one does not.
         save(&a, &song(2, "x", Some("c")), 250., grid(4, 470));
-        save(&b, &song(1, "x", None), 250., grid(2, 400));
+        save(&b, &song(1, "x", Some("e")), 250., grid(2, 400));
         settle(&a, &b);
         for store in [&a, &b] {
-            assert_eq!(beats(store, &song(1, "x", None)), Some(grid(3, 480)));
+            assert_eq!(beats(store, &song(1, "x", Some("e"))), Some(grid(3, 480)));
             assert_eq!(beats(store, &song(2, "x", Some("c"))), Some(grid(4, 470)));
         }
 
         // Two results of one level: both devices end with the same one.
-        save(&a, &song(5, "x", None), 250., grid(3, 300));
-        save(&b, &song(5, "y", None), 250., grid(3, 310));
+        save(&a, &song(5, "x", Some("e")), 250., grid(3, 300));
+        save(&b, &song(5, "y", Some("e")), 250., grid(3, 310));
         settle(&a, &b);
         assert_eq!(
-            beats(&a, &song(5, "x", None)),
-            beats(&b, &song(5, "x", None))
+            beats(&a, &song(5, "x", Some("e"))),
+            beats(&b, &song(5, "x", Some("e")))
         );
 
         // A source that is not proven to be the song is not shared.
-        let mut unproven = song(6, "x", None);
+        let mut unproven = song(6, "x", Some("e"));
         if let AnalysisResource::Stream { playback_only, .. } = &mut unproven {
             *playback_only = true;
         }
@@ -740,10 +839,10 @@ mod tests {
     #[test]
     fn corrections_travel_with_their_removal_and_the_later_edit_wins() {
         let ((_a, a), (_b, b), (_c, c)) = (open(), open(), open());
-        a.set_beat_correction("song", Some(tap(1.))).unwrap();
-        a.set_beat_correction("song", Some(tap(900.))).unwrap();
-        a.set_beat_correction("gone", Some(tap(1.))).unwrap();
-        a.set_beat_correction("gone", None).unwrap();
+        set(&a, "song", Some(tap(1.)));
+        set(&a, "song", Some(tap(900.)));
+        set(&a, "gone", Some(tap(1.)));
+        set(&a, "gone", None);
         settle(&a, &b);
         assert_eq!(b.beat_correction("song").unwrap(), Some(tap(900.)));
         assert_eq!(b.beat_correction("gone").unwrap(), None);
@@ -752,9 +851,9 @@ mod tests {
         assert_eq!(c.beat_correction("song").unwrap(), Some(tap(900.)));
 
         // Changed on both sides apart: the later one stays, on every device.
-        a.set_beat_correction("song", Some(tap(100.))).unwrap();
+        set(&a, "song", Some(tap(100.)));
         std::thread::sleep(std::time::Duration::from_millis(5));
-        c.set_beat_correction("song", Some(tap(200.))).unwrap();
+        set(&c, "song", Some(tap(200.)));
         settle(&a, &b);
         settle(&b, &c);
         settle(&a, &b);
@@ -763,14 +862,14 @@ mod tests {
         }
 
         // A removal reaches all, also one that still held the older edit.
-        b.set_beat_correction("song", None).unwrap();
+        set(&b, "song", None);
         settle(&b, &c);
         settle(&a, &b);
         for store in [&a, &b, &c] {
             assert_eq!(store.beat_correction("song").unwrap(), None);
         }
         // Tapping again afterwards wins over the removal, even by a slow clock.
-        c.set_beat_correction("song", Some(tap(300.))).unwrap();
+        set(&c, "song", Some(tap(300.)));
         c.lock_connection()
             .unwrap()
             .execute(
@@ -787,7 +886,7 @@ mod tests {
         let ((_a, a), (_b, b)) = (open(), open());
         let good = STANDARD_NO_PAD.encode(pack(250., &grid(3, 480)).unwrap());
         let level = LEVELS + 1000;
-        let key = song(1, "x", None).shared_beat_key().unwrap();
+        let key = song(1, "x", Some("e")).shared_beat_key().unwrap();
         let page = json!({"epoch":"e1","upto":9,"items":[
             [0, "../etc", level, "", good],
             [0, key, level + 1, "", good],
@@ -800,7 +899,7 @@ mod tests {
             [0, key, level, "", good],
         ]});
         assert_eq!(a.beat_sync_apply("peer", &page).unwrap(), 1);
-        assert_eq!(beats(&a, &song(1, "x", None)), Some(grid(3, 480)));
+        assert_eq!(beats(&a, &song(1, "x", Some("e"))), Some(grid(3, 480)));
         assert_eq!(a.beat_correction("song").unwrap(), None);
         assert_eq!(a.beat_sync_position("peer").unwrap(), "e1:9");
         // Not a page at all: nothing moves.
@@ -813,7 +912,7 @@ mod tests {
         assert_eq!(a.beat_sync_position("peer").unwrap(), "e1:9");
 
         // A position in another numbering, or past the end, reads from the start.
-        save(&b, &song(2, "x", None), 250., grid(3, 100));
+        save(&b, &song(2, "x", Some("c")), 250., grid(3, 100));
         for have in ["", "other:1", "junk"] {
             let page = b.beat_sync_page("a", have).unwrap();
             assert_eq!(page["items"].as_array().unwrap().len(), 1, "{have}");
@@ -830,12 +929,13 @@ mod tests {
     fn earlier_results_are_found_and_an_older_version_can_use_the_database() {
         let (dir, store) = open();
         store.set_beat_correction("song", Some(tap(900.))).unwrap();
-        save(&store, &song(1, "x", None), 250., grid(3, 480));
+        save(&store, &song(1, "x", Some("e")), 250., grid(3, 480));
         // As the version before this one left it.
         let drop_new = "DROP TRIGGER beat_note_stream_new; DROP TRIGGER beat_note_stream;
              DROP TRIGGER beat_note_asset_new; DROP TRIGGER beat_note_asset;
              DROP TRIGGER beat_note_tap_new; DROP TRIGGER beat_note_tap;
-             DROP TRIGGER beat_note_tap_gone; DROP TABLE beat_sync_notes; DROP TABLE beat_sync;";
+             DROP TRIGGER beat_note_tap_gone; DROP TABLE beat_sync_notes; DROP TABLE beat_sync;
+             DROP TABLE beat_tap_shared;";
         store
             .lock_connection()
             .unwrap()
@@ -852,9 +952,11 @@ mod tests {
         let before = schema(&path);
         let store = Store::open_for_test(&path).unwrap();
         assert_eq!(schema(&path), before);
+        // As when its song is opened again.
+        store.share_beat_correction("song").unwrap();
         let (_o, other) = open();
         assert_eq!(pull(&store, &other).0, 2);
-        assert_eq!(beats(&other, &song(1, "y", None)), Some(grid(3, 480)));
+        assert_eq!(beats(&other, &song(1, "y", Some("e"))), Some(grid(3, 480)));
         drop(store);
         // The version before it writes with plain SQL and knows no new table;
         // what it did is picked up afterwards.
@@ -870,15 +972,15 @@ mod tests {
     #[test]
     fn the_oldest_analyses_go_first_and_corrections_stay() {
         let (_a, a) = open();
-        a.set_beat_correction("song", Some(tap(900.))).unwrap();
-        collect(&mut *a.lock_connection().unwrap(), 0).unwrap();
+        set(&a, "song", Some(tap(900.)));
+        collect(&mut *a.lock_connection().unwrap(), 9).unwrap();
         for n in 0..10 {
-            a.offer_beats(&song(n, "x", None), 250., &grid(3, 100))
+            a.offer_beats(&song(n, "x", Some("e")), 250., &grid(3, 100))
                 .unwrap();
         }
         trim(&*a.lock_connection().unwrap(), 4).unwrap();
-        assert!(beats(&a, &song(5, "x", None)).is_none());
-        assert!(beats(&a, &song(6, "x", None)).is_some());
+        assert!(beats(&a, &song(5, "x", Some("e"))).is_none());
+        assert!(beats(&a, &song(6, "x", Some("e"))).is_some());
         assert_eq!(a.beat_sync_page("b", "").unwrap()["items"][0][1], "song");
     }
 
@@ -893,7 +995,7 @@ mod tests {
             for (i, gap) in grid.beat_deltas_ms.iter_mut().enumerate() {
                 *gap += 20 * ((i * 7919 + n * 104_729) % 11 / 9) as u32;
             }
-            save(&a, &song(n, "x", None), 400., grid);
+            save(&a, &song(n, "x", Some("e")), 400., grid);
         }
         let start = std::time::Instant::now();
         let (items, bytes) = pull(&a, &b);

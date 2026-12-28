@@ -220,16 +220,27 @@ impl AnalysisResource {
         Ok(hex_sha256(&identity))
     }
 
-    /// Names the measured audio alike on every device: a file by its content, a
-    /// stream by its source and encoding (unknown for native playback, where the
-    /// duration has to agree as well). No local row ID is part of it.
+    /// The same name means the same samples: a file by its content, a media-server
+    /// song (its ID names one file), any other stream only with its encoding. Two
+    /// encodings of one source can start at different moments.
+    pub fn names_exact_audio(&self) -> bool {
+        match self {
+            Self::RegisteredAsset { .. } => true,
+            Self::Stream { provider, .. } => {
+                !self.is_playback_only()
+                    && (self.has_stable_audio_variant() || provider_names_files(provider))
+            }
+        }
+    }
+
+    /// Names exact audio alike on every device; None where it is not certain.
+    /// No local row ID is part of it.
     pub fn shared_beat_key(&self) -> Option<String> {
         self.cache_identity().ok()?;
+        if !self.names_exact_audio() {
+            return None;
+        }
         let identity = match self {
-            Self::Stream {
-                playback_only: true,
-                ..
-            } => return None,
             Self::RegisteredAsset { file_hash, .. } => file_beat_identity(file_hash),
             Self::Stream {
                 provider,
@@ -238,7 +249,10 @@ impl AnalysisResource {
                 ..
             } => format!(
                 "burrata-beats-v1\nstream\n{provider}\n{source_identity_sha256}\n{}",
-                audio_variant_sha256.as_deref().unwrap_or("-")
+                audio_variant_sha256
+                    .as_deref()
+                    .filter(|_| !provider_names_files(provider))
+                    .unwrap_or("-")
             ),
         };
         Some(short_key(&identity))
@@ -299,6 +313,11 @@ impl AnalysisResource {
         }
         self
     }
+}
+
+/// Song IDs of these servers belong to one stored file.
+pub fn provider_names_files(provider: &str) -> bool {
+    matches!(provider, "jellyfin" | "subsonic")
 }
 
 fn file_beat_identity(file_hash: &str) -> String {
