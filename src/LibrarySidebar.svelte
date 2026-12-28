@@ -60,11 +60,14 @@
     /** Which phone sheet the drawer shows: the More groups, or only the playlists. */
     sheetMode = "more",
     restrictedLibrary = false,
+    personalEntries = false,
     hideSearch = false,
     showRadio = false,
     onSettingsCategory,
   }: {
     restrictedLibrary?: boolean;
+    /** A restricted page (web guest) with its own History and Liked Songs. */
+    personalEntries?: boolean;
     /** A guest whose host did not share Search online has no catalog to open. */
     hideSearch?: boolean;
     /** A Radio page entry, for a sidebar without the station list. */
@@ -457,6 +460,21 @@
     </button>{/if}
   </nav>
 
+  {#snippet ownCards()}
+        {#if matchesPlaylist(playlistNames.history, "History", "Recently played")}<button class="playlist-card" onclick={() => { onPlaylist("history"); closeDrawer(); }} oncontextmenu={(event)=>{ if (restrictedLibrary) return; event.preventDefault();onPlaylistContext?.("history",event);}}>
+          <span class="playlist-glyph history" aria-hidden="true"><TileIcon glyph="◷" /></span>
+          <span class="playlist-copy"><strong>{playlistNames.history??"History"}</strong><small>Recently played</small></span>
+        </button>{/if}
+        {#if matchesPlaylist(playlistNames[favoritesId], favoritesCollection?.name, playlistNames.favorites, "Liked Songs", "Favorites")}<button class="playlist-card" class:active={activeCollectionId===favoritesId || view === "favorites"} onclick={() => { onPlaylist(favoritesId); closeDrawer(); }} oncontextmenu={(event)=>{ if (restrictedLibrary) return; event.preventDefault();onPlaylistContext?.(favoritesId,event);}}>
+          <span class="playlist-glyph liked" aria-hidden="true"><TileIcon glyph="♥︎" /></span>
+          <span class="playlist-copy"><strong>{playlistNames[favoritesId]??favoritesCollection?.name??playlistNames.favorites??"Liked Songs"}</strong><small>{favoritesCollection ? `${favoritesCollection.trackCount} ${favoritesCollection.trackCount === 1 ? "track" : "tracks"}` : "Your favorites"}</small></span>
+        </button>{/if}
+  {/snippet}
+
+  {#if restrictedLibrary && personalEntries}
+    <div class="library-scroll own-only" role="group" aria-label="Playlists"><div class="playlist-list built-in-playlists">{@render ownCards()}</div></div>
+  {/if}
+
   {#if !restrictedLibrary}
   {#if drawerOpen}<button class="sidebar-scrim" aria-label="Close library menu" onclick={closeDrawer}></button>{/if}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused section heading.) -->
@@ -498,14 +516,7 @@
         <button class="icon-button" aria-label="Create playlist" title="Create playlist" onclick={() => { onImport(); closeDrawer(); }}>＋</button>
       </div>
       <div id="sidebar-personal-playlists" class="playlist-list built-in-playlists" hidden={!personalPlaylistsOpen}>
-        {#if matchesPlaylist(playlistNames.history, "History", "Recently played")}<button class="playlist-card" onclick={() => { onPlaylist("history"); closeDrawer(); }} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.("history",event);}}>
-          <span class="playlist-glyph history" aria-hidden="true"><TileIcon glyph="◷" /></span>
-          <span class="playlist-copy"><strong>{playlistNames.history??"History"}</strong><small>Recently played</small></span>
-        </button>{/if}
-        {#if matchesPlaylist(playlistNames[favoritesId], favoritesCollection?.name, playlistNames.favorites, "Liked Songs", "Favorites")}<button class="playlist-card" class:active={activeCollectionId===favoritesId || view === "favorites"} onclick={() => { onPlaylist(favoritesId); closeDrawer(); }} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.(favoritesId,event);}}>
-          <span class="playlist-glyph liked" aria-hidden="true"><TileIcon glyph="♥︎" /></span>
-          <span class="playlist-copy"><strong>{playlistNames[favoritesId]??favoritesCollection?.name??playlistNames.favorites??"Liked Songs"}</strong><small>{favoritesCollection ? `${favoritesCollection.trackCount} ${favoritesCollection.trackCount === 1 ? "track" : "tracks"}` : "Your favorites"}</small></span>
-        </button>{/if}
+        {@render ownCards()}
         {#if matchesPlaylist(playlistNames[downloadsId], collections.find(item=>item.id===downloadsId)?.name, "Downloads")}<button class="playlist-card" class:active={activeCollectionId===downloadsId || view === "downloads"} onclick={()=>{onPlaylist(downloadsId);closeDrawer();}} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.(downloadsId,event);}}><span class="playlist-glyph" aria-hidden="true">↓</span><span class="playlist-copy"><strong>{playlistNames[downloadsId]??collections.find(item=>item.id===downloadsId)?.name??"Downloads"}</strong><small>{collections.find(item=>item.id===downloadsId)?.trackCount??0} tracks</small></span>{#if activeJobs>0}<span class="jobs-count" aria-label={`${activeJobs} active download jobs`}>{activeJobs}</span>{/if}</button>{/if}
         {#each filteredPersonalCollections as collection (collection.id)}
           {#if phoneRows}
@@ -731,6 +742,9 @@
   .compact .library-primary button { justify-content:center;width:48px;min-height:44px;margin:auto;padding:0; }
   .compact .primary-icon { width:auto;font-size:22px; }
   .compact .library-scroll { display:none; }
+  /* A guest's rail has no button to open the lists: its two entries stay as glyphs. */
+  .compact .library-scroll.own-only { display:block; }
+  .compact .own-only .playlist-copy { display:none; }
   .compact .jobs-count { position:absolute;min-width:16px;height:16px;margin:-29px 0 0 26px;padding:0 3px;font-size:9px; }
   .compact .sidebar-scrim { display:block;position:fixed;inset:0 0 var(--player-height,100px) 64px;z-index:1000;width:auto;height:auto;padding:0;border:0;background:rgb(0 0 0 / 48%); }
   .compact.drawer-open .library-scroll { display:block;position:fixed;z-index:1001;top:0;bottom:var(--player-height,100px);left:64px;width:min(300px,calc(100vw - 64px));max-height:none;padding:18px 14px 12px;overflow-y:auto;overscroll-behavior:contain;background:var(--surface);border-right:1px solid var(--line);box-shadow:14px 0 34px rgb(0 0 0 / 28%); }

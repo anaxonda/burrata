@@ -21,6 +21,7 @@ function fakeHttp(saved: unknown = null, other: unknown = null) {
   return {
     calls,
     setPlayback: vi.fn(),
+    setGuestPersonal: vi.fn(),
     signStream: vi.fn(async (id: string) => ({ url: `/v1/stream/${id}`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600 })),
     signArtwork: vi.fn(async () => null),
     callTool: vi.fn(async (tool: string, args: Record<string, unknown>) => {
@@ -90,6 +91,15 @@ describe("installWebPlayer", () => {
     expect(http.calls).toHaveLength(1);
     expect(http.calls[0]).toMatchObject({ tool: "session_save", args: { deviceId: player.deviceId } });
     expect((http.calls[0].args.session as { queue: unknown[] }).queue).toHaveLength(1);
+  });
+
+  it("gives only a guest page its own history and likes", async () => {
+    vi.stubGlobal("Audio", FakeAudio);
+    for (const guest of [true, false]) {
+      const http = { ...fakeHttp(), setGuestPersonal: vi.fn() };
+      await installWebPlayer(http as never, { guest, storage: new MemoryStorage() as never });
+      expect(http.setGuestPersonal).toHaveBeenCalledTimes(guest ? 1 : 0);
+    }
   });
 
   it.each([false, true])("keeps guest playback local, without randomUUID: %s", async (plainHttp) => {

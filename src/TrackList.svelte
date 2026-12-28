@@ -55,7 +55,7 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload: downloadAction, onFavorite: favoriteAction, onNext, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload: downloadAction, onFavorite, onNext, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
     hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onContextRow, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionPicked, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, metaTail, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderHandles = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
@@ -163,8 +163,6 @@
     /** Optional outer scroll owner. When set, the list stays in flow and virtualizes against that container instead of scrolling itself. */
     scrollContainer?: HTMLElement | null;
   } = $props();
-  // Liked Songs live on the host, which refuses guests: no heart for them.
-  const onFavorite = $derived(webDevice.active?.guest ? undefined : favoriteAction);
   // A guest's download arrow saves to its device or asks the host; with neither allowed there is none.
   const onDownload = $derived(webDevice.active?.guest && !webDevice.allowed.downloadOnServer && !webDevice.allowed.saveToDevice ? undefined : downloadAction);
   const ownership = createOwnershipCache(call);
@@ -384,7 +382,7 @@
     else if (onQueue) actions.queue = done(() => eachSelected(onQueue));
     if (onAddSelectedToPlaylist) actions.playlist = done(() => { const sel = picked(); if (sel.length) return onAddSelectedToPlaylist(sel); });
     else if (onSelectionAction) actions.playlist = done(() => onSelectionAction("playlist", picked()));
-    if (onSelectionAction && !webDevice.active?.guest) actions.like = done(() => onSelectionAction("like", picked()));
+    if (onSelectionAction) actions.like = done(() => onSelectionAction("like", picked()));
     else if (onFavorite) actions.like = done(() => eachSelected(onFavorite, picked().filter(track => !(favoriteMembership?.(track) ?? track.favorite))));
     if (onSelectionAction && onDownload) actions.download = done(() => onSelectionAction("download", picked()));
     else if (onDownload) actions.download = done(() => eachSelected(onDownload));
@@ -581,7 +579,7 @@
       if (onNext) actions.next = run("next");
       if (onQueue || onQueueSelected) actions.queue = onQueueSelected ? () => { const sel = picked(); if (sel.length) return onQueueSelected(sel); } : run("queue");
       actions.playlist = run("playlist");
-      if (!webDevice.active?.guest) actions.like = run("like");
+      actions.like = run("like");
       if (onDownload) actions.download = run("download");
       addZip(actions, picked);
       if (onSwipeRemove || onRemoveSelected) actions.remove = onRemoveSelected ? () => { const sel = picked(); if (sel.length) return onRemoveSelected(sel); } : run("remove");

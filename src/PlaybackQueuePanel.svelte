@@ -272,8 +272,8 @@
     if (!movingRows && currentIndex >= -1 && currentIndex < tracks.length && movable().length) actions.next = () => moveSelection(movable(), currentIndex + 1 - selectedRows.filter(index => index < currentIndex).length);
     if (onSelectionAction) {
       actions.playlist = () => onSelectionAction("playlist", picked());
+      actions.like = () => onSelectionAction("like", picked());
       if (hostActions) {
-        actions.like = () => onSelectionAction("like", picked());
         actions.download = () => onSelectionAction("download", picked());
         if (webDevice.canZip) actions.zip = () => void webDevice.downloadSelection(picked());
       }
