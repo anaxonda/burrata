@@ -251,7 +251,7 @@ export class HttpTransport implements Transport {
     trackId: string,
     options: { probe?: boolean; format?: string } = {},
     signal?: AbortSignal,
-  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
+  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { aiMatch?: { id: string; provider: string; title: string; uploader?: string | null; url: string }; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
@@ -267,7 +267,7 @@ export class HttpTransport implements Transport {
       }
       throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
     }
-    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { aiMatch?: { id: string; provider: string; title: string; uploader?: string | null; url: string }; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 

@@ -30,11 +30,11 @@
 {#if !connected}
   <p class="settings-group-hint">Needs an AI connection. <button type="button" class="link-button" onclick={onConnect}>Set it up in Connections</button></p>
 {:else if value.enabled}
-  <SettingRow indent wrap={false} label="Start AI matching" hint="Counted from pressing play. The normal search keeps running.">
+  <SettingRow indent wrap={false} label="Start AI matching" hint="Counted from pressing play. Sooner if the normal search has found nothing.">
     <SecondsChoice id="ai-matching-ask-setting" label="Start AI matching" choice={askChoice(value, limit)} seconds={value.askAfterSeconds} options={askOptions(value, limit)} {limit}
       onchoose={(next) => changed(/^\d+$/.test(next) ? withAsk(value, "afterSeconds", Number(next)) : withAsk(value, next as AiMatchingAsk))} onseconds={(next) => changed(withAsk(value, "afterSeconds", next))} />
   </SettingRow>
-  <SettingRow indent wrap={false} label="Play an unconfirmed AI match" hint="Or once the normal search has failed. Confirmed matches play at once.">
+  <SettingRow indent wrap={false} label="Play an unconfirmed AI match" hint="At the latest. Sooner if the normal search has found nothing. A confirmed match plays at once.">
     <SecondsChoice id="ai-matching-play-setting" label="Play an unconfirmed AI match" choice={playChoice(value, limit)} seconds={value.playAfterSeconds} options={playOptions(value, limit)} {limit} note={playNote}
       onchoose={(next) => changed(withPlay(value, Number(next)))} onseconds={(next) => changed(withPlay(value, next))} />
   </SettingRow>
