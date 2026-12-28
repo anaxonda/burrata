@@ -2,6 +2,7 @@
 
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 /// Everything of a playlist that replacing it could take: its name, the songs in order, the sections, what is written
 /// on each entry and the entry notes. Takes the same few queries for a playlist of any length.
@@ -108,7 +109,59 @@ pub(super) fn playlist_revision(conn: &Connection, collection_id: &str) -> Resul
         .collect())
 }
 
+/// What became of a replacement that asked for a revision.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Replacement {
+    /// Replaced; the revision that was committed. Empty when none was asked for.
+    Committed(String),
+    /// The playlist is no longer as expected. Nothing was changed.
+    Changed,
+    /// An entry that would go carries a note, cue points or a playback range. Nothing was changed.
+    WouldLoseAnnotations,
+}
+
 impl Store {
+    /// The playlist for the version of `source`'s file that has this `digest`: the one already recorded for it, or
+    /// a new, empty one named `name`, made and recorded in one transaction. An interrupted pass finds it again.
+    pub fn conflict_playlist(&self, source: &str, digest: &str, name: &str) -> Result<String> {
+        let key = format!("playlistMirrorConflict.v1.{source}");
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let recorded: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key=?1", [&key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(err)?;
+        if let Some((recorded_digest, id)) =
+            recorded.and_then(|value| serde_json::from_str::<(String, String)>(&value).ok())
+        {
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if exists && recorded_digest == digest {
+                return Ok(id);
+            }
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO collections(id,name) VALUES(?1,?2)",
+            params![id, name.trim()],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, json(&(digest, &id))?],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(id)
+    }
+
     pub fn playlist_revision(&self, collection_id: &str) -> Result<String> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -116,8 +169,7 @@ impl Store {
     }
 
     /// Replaces the songs, and the sections when given, and renames the playlist when given, but only while its
-    /// revision is still `expected`: all in one transaction. Returns the revision it committed, or `None` when the
-    /// playlist is no longer as expected and nothing was changed.
+    /// revision is still `expected` and no annotated entry would go: all in one transaction.
     pub fn replace_playlist_if_revision(
         &self,
         collection_id: &str,
@@ -128,11 +180,12 @@ impl Store {
         )>,
         rename: Option<&str>,
         expected: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<Replacement> {
         let guard = ReplaceGuard {
             contents: None,
             revision: Some(expected),
             rename,
+            keep_annotated: true,
         };
         match sections {
             Some((sections, assignments)) => self.replace_playlist_sections_inner(
@@ -155,6 +208,8 @@ pub(super) struct ReplaceGuard<'a> {
     pub(super) contents: Option<&'a [String]>,
     pub(super) revision: Option<&'a str>,
     pub(super) rename: Option<&'a str>,
+    /// Refuse to drop an entry that carries something of its own: whoever removed its song may not have seen it.
+    pub(super) keep_annotated: bool,
 }
 
 impl ReplaceGuard<'_> {
@@ -169,6 +224,69 @@ impl ReplaceGuard<'_> {
             Some(expected) => Ok(playlist_revision(conn, collection_id)? == expected),
             None => Ok(true),
         }
+    }
+
+    /// Whether writing exactly the entries `kept` would drop an entry that has to stay.
+    pub(super) fn loses_annotations(
+        &self,
+        conn: &Connection,
+        collection_id: &str,
+        kept: &[String],
+    ) -> Result<bool> {
+        if !self.keep_annotated {
+            return Ok(false);
+        }
+        let kept = kept.iter().map(String::as_str).collect::<HashSet<_>>();
+        let gone = ordered_occurrence_rows(conn, collection_id)?
+            .into_iter()
+            .map(|row| row.occurrence_id)
+            .filter(|id| !kept.contains(id.as_str()))
+            .collect::<HashSet<_>>();
+        if gone.is_empty() {
+            return Ok(false);
+        }
+        let noted = conn
+            .prepare(
+                "SELECT target_key FROM notes WHERE target_kind='playlist_entry' AND target_key>=?1 AND target_key<?2",
+            )
+            .map_err(err)?
+            .query_map(
+                [format!("{collection_id}/"), format!("{collection_id}0")],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?;
+        if noted.iter().any(|key| {
+            key.rsplit_once('/')
+                .is_some_and(|(_, id)| gone.contains(id))
+        }) {
+            return Ok(true);
+        }
+        let hierarchy: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key='playlistHierarchy.v1'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some(raw) = hierarchy else {
+            return Ok(false);
+        };
+        let hierarchy: burrata_core::playlist_hierarchy::PlaylistHierarchy =
+            serde_json::from_str(&raw).map_err(err)?;
+        Ok(hierarchy
+            .playlists
+            .iter()
+            .filter(|playlist| playlist.collection_id == collection_id)
+            .flat_map(|playlist| &playlist.occurrences)
+            .any(|entry| {
+                gone.contains(&entry.id)
+                    && (entry.note.is_some()
+                        || !entry.cue_points.is_empty()
+                        || entry.playback_range.is_some())
+            }))
     }
 
     /// Renames, then returns the revision about to be committed; empty for a replacement that did not ask for one.
@@ -276,16 +394,23 @@ mod tests {
         store
             .set_note("playlist_entry", &format!("{id}/{entry}"), "", "keep", None)
             .unwrap();
-        assert_eq!(replace(&read), None);
+        assert_eq!(replace(&read), Replacement::Changed);
         let read = store.playlist_revision(&id).unwrap();
         store.rename_collection(&id, "Other").unwrap();
-        assert_eq!(replace(&read), None);
+        assert_eq!(replace(&read), Replacement::Changed);
         assert_eq!(store.list_playlist_occurrences(&id).unwrap().len(), 2);
 
+        // The entry that would go has the note, even with the right revision.
         let read = store.playlist_revision(&id).unwrap();
-        let committed = replace(&read).unwrap();
+        assert_eq!(replace(&read), Replacement::WouldLoseAnnotations);
+        assert_eq!(store.playlist_revision(&id).unwrap(), read);
+        store
+            .delete_note("playlist_entry", &format!("{id}/{entry}"))
+            .unwrap();
+        let read = store.playlist_revision(&id).unwrap();
+        let committed = replace(&read);
         let after = store.playlist_revision(&id).unwrap();
-        assert_eq!(after, committed);
+        assert_eq!(committed, Replacement::Committed(after));
         assert!(store
             .list_collections()
             .unwrap()

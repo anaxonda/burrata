@@ -12,6 +12,7 @@ use crate::{
     storage::Store,
 };
 use burrata_core::portable_playlist::is_placeholder_link;
+use burrata_store::storage::Replacement;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
@@ -5376,6 +5377,7 @@ fn write_mirrors(
         let expected_path = group_dir.join(format!("{}.m3u8", collection.id));
         let prior_path = state.mirror_paths.get(&collection.id).map(PathBuf::from);
         let original_path = prior_path.as_deref().unwrap_or(&expected_path);
+        recover_displaced(state, &dir, &original_group, &collection.id, original_path)?;
         if prior_path.as_deref().is_some_and(|prior| !prior.exists()) {
             state.paused_mirrors.insert(collection.id.clone());
             state.preserve_mirrors.insert(collection.id.clone());
@@ -5531,6 +5533,20 @@ fn write_mirrors(
         if target_id == collection.id {
             known.extend(edit.accepted.clone());
         }
+        // Writing the file, or accepting what it holds, is an exchange with it. A file left as it was is none: what
+        // changed only in Burrata since then stays protected.
+        let rewritten = previous_target.as_deref() != Some(&target_body);
+        let exchanged = rewritten || (target_id == collection.id && edit.accepted.is_some());
+        // Before the last look at the file, so that as little as possible lies between it and the write.
+        if rewritten
+            && state
+                .mirror_revisions
+                .get(&target_id)
+                .is_some_and(|stored| *stored != target_revision)
+        {
+            state.mirror_revisions.remove(&target_id);
+            persist_state(store, state)?;
+        }
         let kept = [target_path.as_path(), original_path]
             .into_iter()
             .take(if target_id == collection.id { 2 } else { 1 })
@@ -5546,20 +5562,15 @@ fn write_mirrors(
                 archive_mirror(state, &dir, &target_group, &target_id, previous)?;
             }
         }
-        // Writing the file, or accepting what it holds, is an exchange with it. A file left as it was is none: what
-        // changed only in Burrata since then stays protected.
-        let rewritten = previous_target.as_deref() != Some(&target_body);
-        let exchanged = rewritten || (target_id == collection.id && edit.accepted.is_some());
-        if rewritten {
-            if state
-                .mirror_revisions
-                .get(&target_id)
-                .is_some_and(|stored| *stored != target_revision)
-            {
-                state.mirror_revisions.remove(&target_id);
-                persist_state(store, state)?;
-            }
-            publish_mirror(&target_path, target_body.as_bytes(), &known)?;
+        if rewritten && !publish_mirror(&target_path, target_body.as_bytes(), &known)? {
+            keep_file(
+                state,
+                warnings,
+                &target_id,
+                &target_path,
+                CHANGED_WHILE_WRITING,
+            );
+            continue;
         }
         if exchanged || !state.mirror_revisions.contains_key(&target_id) {
             state
@@ -6216,9 +6227,22 @@ fn keep_mirror_edit_as_conflict(
         &title,
         &format!(" (conflict {})", chrono::Utc::now().format("%Y%m%d-%H%M%S")),
     );
-    let conflict = store.create_collection(&conflict_name)?;
-    store.copy_guest_playlist_entries(&collection.id, &conflict.id)?;
-    replace_mirror_entries(store, &conflict.id, tracks, sections)?;
+    let consumed = digest(contents.as_bytes());
+    let mut conflict = store.conflict_playlist(&collection.id, &consumed, &conflict_name)?;
+    // An interrupted pass may have made it, and even filled it.
+    let held = store.list_tracks("collection", Some(&conflict))?;
+    if !held
+        .iter()
+        .map(|track| &track.id)
+        .eq(tracks.iter().map(|track| &track.id))
+    {
+        if !held.is_empty() {
+            // Changed since it was made: it stays as it is.
+            conflict = store.create_collection(&conflict_name)?.id;
+        }
+        store.copy_guest_playlist_entries(&collection.id, &conflict)?;
+        replace_mirror_entries(store, &conflict, tracks, sections)?;
+    }
     state
         .mirror_hashes
         .insert(collection.id.clone(), digest(contents.as_bytes()));
@@ -6397,31 +6421,7 @@ fn apply_mirror_edit_with_options(
         None => state.personal_baselines.get(&target_id).cloned(),
     };
     if stored.as_ref() != Some(&current) {
-        let target_songs = if own_file {
-            current_tracks
-                .iter()
-                .map(|track| track.id.clone())
-                .collect::<Vec<_>>()
-        } else {
-            store
-                .list_tracks("collection", Some(&target_id))?
-                .into_iter()
-                .map(|track| track.id)
-                .collect()
-        };
-        // Nothing stored yet and the same songs: nothing to take over and nothing to lose.
-        if stored.is_none() && tracks.iter().map(|track| &track.id).eq(target_songs.iter()) {
-            let revisions = if own_file {
-                &mut state.mirror_revisions
-            } else {
-                &mut state.personal_baselines
-            };
-            revisions.insert(target_id, current);
-            return Ok(MirrorEditOutcome {
-                accepted,
-                ..Default::default()
-            });
-        }
+        // A file equal to what would be written returned above; whatever else it holds is kept beside the playlist.
         return keep_mirror_edit_as_conflict(
             store,
             state,
@@ -6440,7 +6440,7 @@ fn apply_mirror_edit_with_options(
         state.personal_baselines.remove(&target_id);
     }
     persist_state(store, state)?;
-    let Some(committed) = store.replace_playlist_if_revision(
+    let replaced = store.replace_playlist_if_revision(
         &target_id,
         &tracks,
         portable_sections.as_ref().map(|sections| {
@@ -6451,19 +6451,36 @@ fn apply_mirror_edit_with_options(
         }),
         title.as_deref(),
         &current,
-    )?
-    else {
-        return Ok(MirrorEditOutcome {
-            playlist_changed_meanwhile: true,
-            ..Default::default()
-        });
-    };
-    if own_file {
-        state.mirror_revisions.insert(target_id.clone(), committed);
+    )?;
+    let revisions = if own_file {
+        &mut state.mirror_revisions
     } else {
-        state
-            .personal_baselines
-            .insert(target_id.clone(), committed);
+        &mut state.personal_baselines
+    };
+    match replaced {
+        Replacement::Committed(committed) => {
+            revisions.insert(target_id.clone(), committed);
+        }
+        Replacement::Changed => {
+            return Ok(MirrorEditOutcome {
+                playlist_changed_meanwhile: true,
+                ..Default::default()
+            });
+        }
+        Replacement::WouldLoseAnnotations => {
+            // Nothing was changed, so the revision still holds.
+            revisions.insert(target_id.clone(), current);
+            return keep_mirror_edit_as_conflict(
+                store,
+                state,
+                &collection,
+                path,
+                &contents,
+                &tracks,
+                portable_sections.as_ref(),
+                warnings,
+            );
+        }
     }
     if app_changed && mirror_changed {
         state
@@ -6486,7 +6503,10 @@ fn apply_mirror_edit_with_options(
             keep_file(state, warnings, collection_id, path, &reason);
             return Ok(MirrorEditOutcome::default());
         }
-        publish_mirror(path, generated.as_bytes(), &known)?;
+        if !publish_mirror(path, generated.as_bytes(), &known)? {
+            keep_file(state, warnings, collection_id, path, CHANGED_WHILE_WRITING);
+            return Ok(MirrorEditOutcome::default());
+        }
         state
             .mirror_hashes
             .insert(collection_id.to_owned(), digest(generated.as_bytes()));
@@ -8175,10 +8195,95 @@ fn playlist_title(text: &str) -> Option<String> {
             .map(str::to_owned)
     })
 }
-/// Put a mirror file in place. `known` are the digests of what may be replaced; false when the file held something else.
-fn publish_mirror(path: &Path, body: &[u8], _known: &[String]) -> Result<bool> {
-    atomic_write(path, body)?;
-    Ok(true)
+const CHANGED_WHILE_WRITING: &str = "it was changed while Burrata was writing it";
+/// Follows a mirror's file name while the file waits beside its successor. Not a playlist by its name.
+const DISPLACED: &str = ".displaced-";
+
+/// Moves `from` to `to` only while nothing is there. `from` may remain as a second name of the file.
+fn place(from: &Path, to: &Path) -> std::io::Result<bool> {
+    match fs::hard_link(from, to) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        // No hard links on this file system.
+        Err(_) if !to.exists() => fs::rename(from, to).map(|()| true),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Put a mirror file in place without losing what another program saves there meanwhile. The file that was there is
+/// moved aside and only dropped once its digest is one of `known`; whatever stops this, every version stays complete
+/// on disk. False when the file was not the expected one: it is left in place for the next pass.
+fn publish_mirror(path: &Path, body: &[u8], known: &[String]) -> Result<bool> {
+    let name = path
+        .file_name()
+        .ok_or("Invalid playlist mirror path")?
+        .to_string_lossy();
+    let held = path.with_file_name(format!("{name}{DISPLACED}{}", uuid::Uuid::new_v4()));
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> std::io::Result<bool> {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(body)?;
+        file.sync_all()?;
+        drop(file);
+        let displaced = match fs::rename(path, &held) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        if displaced
+            && !fs::read(&held).is_ok_and(|bytes| bytes == body || known.contains(&digest(&bytes)))
+        {
+            if place(&held, path)? {
+                let _ = fs::remove_file(&held);
+            }
+            return Ok(false);
+        }
+        let placed = place(&temp, path)?;
+        if displaced {
+            let _ = fs::remove_file(&held);
+        }
+        Ok(placed)
+    })();
+    let _ = fs::remove_file(&temp);
+    result.map_err(|error| format!("Cannot write playlist mirror: {error}"))
+}
+
+/// Takes up what an interrupted publication left beside `path`: back into its place when that is empty, the newest
+/// first, and into the archive otherwise.
+fn recover_displaced(
+    state: &mut SyncState,
+    root: &Path,
+    group: &str,
+    id: &str,
+    path: &Path,
+) -> Result<()> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let prefix = format!("{}{DISPLACED}", name.to_string_lossy());
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Ok(());
+    };
+    let mut held = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| {
+            let modified = entry.metadata().and_then(|data| data.modified()).ok();
+            (modified, entry.path())
+        })
+        .collect::<Vec<_>>();
+    held.sort_by(|a, b| b.cmp(a));
+    for (_, held) in held {
+        if !path.exists()
+            && place(&held, path).map_err(|error| format!("Cannot restore playlist: {error}"))?
+        {
+            let _ = fs::remove_file(&held);
+        } else if let Ok(contents) = fs::read_to_string(&held) {
+            archive_mirror(state, root, group, id, &contents)?;
+            fs::remove_file(&held).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {

@@ -21,6 +21,7 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 #[path = "storage_playlist_revision.rs"]
 mod playlist_revision;
 use playlist_revision::ReplaceGuard;
+pub use playlist_revision::Replacement;
 
 #[path = "storage_artist_links.rs"]
 pub mod artist_links;
@@ -7476,7 +7477,7 @@ impl Store {
             ..Default::default()
         };
         self.replace_playlist_entries_inner(collection_id, tracks, &HashMap::new(), guard)
-            .map(|replaced| replaced.is_some())
+            .map(|replaced| matches!(replaced, Replacement::Committed(_)))
     }
     fn replace_playlist_entries_inner(
         &self,
@@ -7484,7 +7485,7 @@ impl Store {
         tracks: &[Track],
         reviewed_sources: &HashMap<usize, serde_json::Value>,
         guard: ReplaceGuard<'_>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Replacement> {
         validate_reviewed_portable_sources(tracks, reviewed_sources)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -7499,7 +7500,7 @@ impl Store {
             return Err("Collection not found".into());
         }
         if !guard.holds(&tx, collection_id)? {
-            return Ok(None);
+            return Ok(Replacement::Changed);
         }
         for track in tracks {
             ensure_track(&tx, track)?;
@@ -7512,6 +7513,9 @@ impl Store {
             collection_id,
             tracks.iter().map(|track| track.id.as_str()),
         )?;
+        if guard.loses_annotations(&tx, collection_id, &occurrence_ids)? {
+            return Ok(Replacement::WouldLoseAnnotations);
+        }
         write_ordered_playlist_rows(
             &tx,
             collection_id,
@@ -7522,7 +7526,7 @@ impl Store {
         )?;
         let committed = guard.finish(&tx, collection_id)?;
         tx.commit().map_err(err)?;
-        Ok(Some(committed))
+        Ok(Replacement::Committed(committed))
     }
     /// Replace ordered entries and apply reviewed portable section names/assignments in the
     /// same transaction. Portable IDs are sN tokens; they are never accepted as local UUIDs.
@@ -7557,7 +7561,7 @@ impl Store {
             ..Default::default()
         };
         self.replace_playlist_sections_inner(collection_id, tracks, sections, assignments, guard)
-            .map(|replaced| replaced.is_some())
+            .map(|replaced| matches!(replaced, Replacement::Committed(_)))
     }
     fn replace_playlist_sections_inner(
         &self,
@@ -7566,7 +7570,7 @@ impl Store {
         sections: &[burrata_core::portable_playlist::NamedItem],
         assignments: &[Option<String>],
         guard: ReplaceGuard<'_>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Replacement> {
         const MAX_SECTIONS: usize = 256;
         if sections.len() > MAX_SECTIONS
             || assignments.len() != tracks.len()
@@ -7613,7 +7617,7 @@ impl Store {
             return Err("Collection not found".into());
         }
         if !guard.holds(&tx, collection_id)? {
-            return Ok(None);
+            return Ok(Replacement::Changed);
         }
         for track in tracks {
             ensure_track(&tx, track)?;
@@ -7625,6 +7629,9 @@ impl Store {
             collection_id,
             tracks.iter().map(|track| track.id.as_str()),
         )?;
+        if guard.loses_annotations(&tx, collection_id, &occurrence_ids)? {
+            return Ok(Replacement::WouldLoseAnnotations);
+        }
         write_ordered_playlist_rows(
             &tx,
             collection_id,
@@ -7690,7 +7697,7 @@ impl Store {
         ).map_err(err)?;
         let committed = guard.finish(&tx, collection_id)?;
         tx.commit().map_err(err)?;
-        Ok(Some(committed))
+        Ok(Replacement::Committed(committed))
     }
     /// Remove selected recordings from one collection while preserving their catalog entries
     /// and memberships in every other collection.
