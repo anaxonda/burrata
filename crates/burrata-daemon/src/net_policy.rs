@@ -18,6 +18,7 @@
 //! ffmpeg never receives a URL: the daemon fetches through this policy and
 //! supplies an anonymous seekable file or a live pipe (see `stream.rs`).
 
+use crate::own_networks;
 use async_trait::async_trait;
 use std::{
     io,
@@ -110,6 +111,9 @@ pub struct NetPolicy {
     /// Exact origin of a catalog (Radio Browser) station: no wider grant, as
     /// the owner never typed that address.
     catalog: Option<url::Origin>,
+    /// Also refuse this machine's own networks, whose devices can have public addresses.
+    public_only: bool,
+    networks: fn() -> Option<Vec<own_networks::Network>>,
 }
 
 impl Default for NetPolicy {
@@ -137,6 +141,8 @@ impl NetPolicy {
             trusted_hosts,
             station: None,
             catalog: None,
+            public_only: false,
+            networks: own_networks::read,
         }
     }
 
@@ -158,17 +164,43 @@ impl NetPolicy {
         self
     }
 
-    /// Public addresses only, without the owner's trusted hosts: for an address the owner neither
-    /// typed nor saved.
+    /// Public addresses outside this machine's own networks only, without the owner's trusted
+    /// hosts: for an address the owner neither typed nor saved.
     pub(crate) fn public_only(mut self) -> Self {
         self.trusted_hosts.clear();
         self.station = None;
         self.catalog = None;
+        self.public_only = true;
         self
+    }
+
+    /// Whether a public-only fetch must not reach one of `addresses`.
+    fn near(&self, addresses: &[SocketAddr]) -> bool {
+        let own = (self.networks)();
+        addresses.iter().any(|address| match (address.ip(), &own) {
+            // Teredo carries the address of a device behind a home router.
+            (IpAddr::V6(ip), _) if ip.segments()[..2] == [0x2001, 0] => true,
+            // Without the list a neighbour cannot be told from the internet.
+            (IpAddr::V6(_), None) => true,
+            (IpAddr::V4(_), None) => false,
+            (ip, Some(own)) => {
+                own_networks::contains(own, ip)
+                    || matches!(ip, IpAddr::V6(v6) if own_networks::embedded_v4(v6)
+                        .is_some_and(|v4| own_networks::contains(own, v4)))
+            }
+        })
     }
 
     /// Vet one URL and return the addresses a connection may use.
     pub async fn vet(&self, url: &url::Url) -> Result<Vec<SocketAddr>, Refusal> {
+        let addresses = self.vet_destination(url).await?;
+        if self.public_only && self.near(&addresses) {
+            return Err(Refusal::Destination);
+        }
+        Ok(addresses)
+    }
+
+    async fn vet_destination(&self, url: &url::Url) -> Result<Vec<SocketAddr>, Refusal> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(Refusal::Scheme);
         }
@@ -425,6 +457,44 @@ mod tests {
             assert!(granted.vet(&url).await.is_ok());
             assert!(granted.public_only().vet(&url).await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn a_public_only_policy_refuses_the_hosts_own_networks() {
+        fn home() -> Option<Vec<own_networks::Network>> {
+            Some(vec![
+                ("2a02:8071:1:2::10".parse().unwrap(), 64),
+                ("93.184.216.34".parse().unwrap(), 32),
+            ])
+        }
+        let near: &[(&str, &[&str])] = &[
+            ("nas.test", &["2a02:8071:1:2::99"]),
+            ("mixed.test", &["8.8.8.8", "2a02:8071:1:2::99"]),
+        ];
+        let vet = |networks: fn() -> Option<Vec<own_networks::Network>>, public_only, url: &str| {
+            let mut policy = policy(near, &[]);
+            policy.networks = networks;
+            if public_only {
+                policy = policy.public_only();
+            }
+            let url = url::Url::parse(url).unwrap();
+            async move { policy.vet(&url).await.is_ok() }
+        };
+        for url in [
+            "http://nas.test/",
+            "http://mixed.test/",
+            "http://[2a02:8071:1:2::10]:8000/",
+            "http://93.184.216.34/",
+            "http://[2002:5db8:d822::1]/",
+            "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/",
+        ] {
+            assert!(!vet(home, true, url).await, "{url}");
+            assert!(vet(home, false, url).await, "the owner's own: {url}");
+        }
+        let far = "http://[2a02:8071:1:3::1]/";
+        assert!(vet(home, true, far).await);
+        assert!(!vet(|| None, true, far).await, "the networks are unknown");
+        assert!(vet(|| None, true, "http://8.8.8.8/").await);
     }
 
     #[tokio::test]
