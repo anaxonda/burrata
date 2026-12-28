@@ -223,6 +223,14 @@ const NETWORK_ROUTES: &[Row] = &[
         "/v1/stream/sign",
         [401, 400, 400],
     ),
+    // Which remembered songs a guest may still be shown. The probe's body is not this route's, so a signed-in
+    // caller gets 400 here; who is answered is pinned in `remembered_songs_are_answered_only_to_a_listening_guest`.
+    (
+        "POST",
+        "/v1/web/records/visible",
+        "/v1/web/records/visible",
+        [401, 400, 400],
+    ),
     // Several songs as one file. Any reader may ask; a job is known only to the device that started it.
     ("POST", "/v1/zip", "/v1/zip", [401, 400, 400]),
     ("GET", "/v1/zip/{id}", "/v1/zip/none", [401, 404, 404]),
@@ -503,6 +511,43 @@ fn mint_guest(net: &Net, permissioned: bool) -> String {
         )
         .unwrap()
         .1
+}
+
+/// A guest's history and likes live in its browser; only a signed-in listening guest, by POST, is told which of
+/// them it may still be shown. (A party guest's refusal is pinned in `plain_http.rs`, with a party running.)
+#[tokio::test(flavor = "multi_thread")]
+async fn remembered_songs_are_answered_only_to_a_listening_guest() {
+    let net = net().await;
+    let url = format!("{}/v1/web/records/visible", net.base);
+    let body = json!({"trackIds": ["local:none"]});
+    let listening = mint_guest(&net, true);
+    for (token, expected) in [
+        (None, 401),
+        (Some("brt_nobody_nothing"), 401),
+        (Some(net.control.as_str()), 403),
+        (Some(net.daemon.tokens.read_only.as_str()), 401),
+        (Some(listening.as_str()), 200),
+        (Some(net.guest.as_str()), 200),
+    ] {
+        let mut request = net.client.post(&url).json(&body);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let status = request.send().await.unwrap().status().as_u16();
+        assert_eq!(status, expected, "{token:?}");
+    }
+    // A cookie is sent by the browser on its own, so it needs the app's header.
+    let forged = net
+        .client
+        .post(&url)
+        .header("cookie", format!("burrata_session={listening}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged.status().as_u16(), 403);
+    let read = net.client.get(&url).bearer_auth(&listening).send().await;
+    assert!(matches!(read.unwrap().status().as_u16(), 404 | 405));
 }
 
 #[tokio::test(flavor = "multi_thread")]
