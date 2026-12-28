@@ -85,14 +85,14 @@ describe("PortableHistory", () => {
     const names: string[] = [];
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
     const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
-      if (command === "preview_history_playlist_export") return { entryCount: 5940, identityPlaceholders: 0, searchLinks: 0, excludedPrivateFields: [], fileCount: 2 };
+      if (command === "preview_history_playlist_export") return { entryCount: 5940, identityPlaceholders: 0, searchLinks: 0, excludedPrivateFields: [], fileCount: 2, snapshot: "5940-abc" };
       return `#EXTM3U ${args?.file}\n`;
     });
     const target = render(call);
     await settle();
     await button(target, "Save playlist file").click(); await settle(); await settle();
     expect(names).toEqual(["Listening History 1 of 2.m3u8", "Listening History 2 of 2.m3u8"]);
-    expect(call.mock.calls.filter(([command]) => command === "render_history_playlist_export").map(([, args]) => [args?.file, args?.plays])).toEqual([[1, 5940], [2, 5940]]);
+    expect(call.mock.calls.filter(([command]) => command === "render_history_playlist_export").map(([, args]) => [args?.file, args?.snapshot])).toEqual([[1, "5940-abc"], [2, "5940-abc"]]);
     expect(target.textContent).toContain("5940 tracks in 2 files");
     expect(target.textContent).toContain("Listening history saved as 2 playlist files.");
     openAdvanced(target); await settle();

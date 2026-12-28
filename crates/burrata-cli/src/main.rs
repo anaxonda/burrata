@@ -1007,7 +1007,7 @@ data commands (read-only):
   transcript <videoId>        caption transcript of the YouTube video that is playing
   analysis loudness-status <jobId> | waveform <jobId>|<assetId> <bins> | selected-status asset|stream <jobId>
   detections [trackId]        songs detected inside a long recording
-  portable export <playlistId> [--purpose P] [--preview]   portable M3U8 text of a playlist; portable history [--preview] [--file N --plays N]
+  portable export <playlistId> [--purpose P] [--preview]   portable M3U8 text of a playlist; portable history [--preview] [--file N --snapshot S]
   portable resolve <trackId>  playable source remembered by an imported portable track
   portable local              playlist files found in the playlist folders (by id)
   mirror get <playlistId> | mirror history | bindings [spotify|youtube]
@@ -1798,7 +1798,7 @@ fn parse_portable(rest: &[String]) -> Result<Action, String> {
         &[
             "--purpose",
             "--file",
-            "--plays",
+            "--snapshot",
             "--mode",
             "--target",
             "--name",
@@ -1832,13 +1832,17 @@ fn parse_portable(rest: &[String]) -> Result<Action, String> {
                 if o.has("--preview") { "preview_portable_playlist_export" } else { "render_portable_playlist_export" }
             } else {
                 if !o.pos.is_empty() {
-                    return Err("usage: portable history [--preview] [--file N --plays N]".into());
+                    return Err("usage: portable history [--preview] [--file N --snapshot S]".into());
                 }
-                for (flag, key) in [("--file", "file"), ("--plays", "plays")] {
-                    if let Some(value) = o.val(flag) {
-                        let number = value.parse::<u32>().map_err(|_| format!("{flag} must be a number"))?;
-                        args.insert(key.into(), json!(number));
-                    }
+                if o.has("--preview") && (o.val("--file").is_some() || o.val("--snapshot").is_some()) {
+                    return Err("--file and --snapshot choose a file to print; leave out --preview".into());
+                }
+                if let Some(value) = o.val("--file") {
+                    let number = value.parse::<u32>().map_err(|_| "--file must be a number")?;
+                    args.insert("file".into(), json!(number));
+                }
+                if let Some(value) = o.val("--snapshot") {
+                    args.insert("snapshot".into(), json!(value));
                 }
                 if o.has("--preview") { "preview_history_playlist_export" } else { "render_history_playlist_export" }
             };
@@ -4980,10 +4984,17 @@ mod tests {
             call_of(&["portable", "export", "p1", "--preview"]).tool,
             "preview_portable_playlist_export"
         );
-        let part = call_of(&["portable", "history", "--file", "2", "--plays", "5940"]);
+        let part = call_of(&[
+            "portable",
+            "history",
+            "--file",
+            "2",
+            "--snapshot",
+            "5940-abc",
+        ]);
         assert_eq!(
-            (&part.args["file"], &part.args["plays"]),
-            (&json!(2), &json!(5940))
+            (&part.args["file"], &part.args["snapshot"]),
+            (&json!(2), &json!("5940-abc"))
         );
         assert_eq!(
             call_of(&["portable", "history"]).tool,

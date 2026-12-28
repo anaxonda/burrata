@@ -244,15 +244,16 @@ pub(super) fn call<'a>(
                             .await?;
                     let mut preview = encode(ctx, &preview)?;
                     preview["fileCount"] = json!(files);
+                    preview["snapshot"] = json!(snapshot);
                     Ok(preview)
                 } else {
-                    let number = |key: &str| a[key].as_u64().map(|number| number as usize);
-                    let (file, plays) = (number("file"), number("plays"));
+                    let file = a["file"].as_u64().map(|number| number as usize);
+                    let snapshot = a["snapshot"].as_str().map(str::to_owned);
                     let text = blocking(move || {
                         playlist_sync::render_history_export(
                             &history,
                             &options,
-                            playlist_sync::HistoryExportPart { file, plays },
+                            playlist_sync::HistoryExportPart { file, snapshot },
                         )
                     })
                     .await?;

@@ -1653,12 +1653,26 @@ pub fn export_portable_playlist_path_with_fallback(
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// The preview of the whole history and the number of files it needs.
+/// The preview of the whole history, the number of files it needs, and the mark of exactly these plays.
 pub fn preview_history_export(
     history: &crate::playback_history::PlaybackHistory,
     options: &crate::portable_playlist::PlaylistExportOptions,
-) -> Result<(crate::portable_playlist::PlaylistExportPreview, usize)> {
-    preview_history_files(history_playlist_input(history, None)?, options)
+) -> Result<(
+    crate::portable_playlist::PlaylistExportPreview,
+    usize,
+    String,
+)> {
+    let input = history_playlist_input(history, None)?;
+    let snapshot = history_snapshot(&input.entries);
+    let (preview, files) = preview_history_files(input, options)?;
+    Ok((preview, files, snapshot))
+}
+
+/// The number of plays and a hash of their identities in order.
+fn history_snapshot(entries: &[crate::portable_playlist::PortableEntry]) -> String {
+    let ids = entries.iter().map(|entry| entry.id.as_str());
+    let ids = ids.collect::<Vec<_>>().join("\n");
+    format!("{}-{}", entries.len(), &digest(ids.as_bytes())[..32])
 }
 
 fn preview_history_files(
@@ -1685,12 +1699,13 @@ fn preview_history_files(
 }
 
 /// Which part of a long history to render.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct HistoryExportPart {
     /// The file, counted from 1 (newest plays first). Without it the history must fit in one.
     pub file: Option<usize>,
-    /// The number of plays the preview counted; plays since then are left out, so that all files fit together.
-    pub plays: Option<usize>,
+    /// The preview's mark: plays since then are left out, and any other change is refused, so that all files of
+    /// one export fit together.
+    pub snapshot: Option<String>,
 }
 
 pub fn render_history_export(
@@ -1706,11 +1721,15 @@ fn render_history_part(
     options: &crate::portable_playlist::PlaylistExportOptions,
     part: HistoryExportPart,
 ) -> Result<String> {
-    if let Some(plays) = part.plays {
-        let newer = input
-            .entries
-            .len()
-            .checked_sub(plays)
+    if let Some(snapshot) = &part.snapshot {
+        // A sync can add older plays in between; only plays at the newest end can be left out.
+        let plays = snapshot
+            .split('-')
+            .next()
+            .and_then(|plays| plays.parse::<usize>().ok());
+        let newer = plays
+            .and_then(|plays| input.entries.len().checked_sub(plays))
+            .filter(|newer| history_snapshot(&input.entries[*newer..]) == *snapshot)
             .ok_or("The listening history changed during the export. Start it again")?;
         input.entries.drain(..newer);
     }
@@ -8247,22 +8266,31 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(all, (0..6_000).rev().collect::<Vec<_>>());
         // Plays during the export are left out: the files still belong together.
-        for newer in [1, 2_500, 9_000] {
-            let texts = (1..=files.len()).map(|file| {
-                let part = HistoryExportPart {
-                    file: Some(file),
-                    plays: Some(6_000),
-                };
-                render_history_part(plays(6_000 + newer), &options, part).unwrap()
-            });
-            let same = history_export_files(plays(6_000), &options).unwrap();
-            assert!(texts.zip(&same).all(|(text, file)| text == file.1));
-        }
-        let part = HistoryExportPart {
-            file: Some(1),
-            plays: Some(6_000),
+        let snapshot = history_snapshot(&plays(6_000).entries);
+        let part = |file: usize| HistoryExportPart {
+            file: Some(file),
+            snapshot: Some(snapshot.clone()),
         };
-        assert!(render_history_part(plays(5_999), &options, part).is_err());
+        let same = history_export_files(plays(6_000), &options).unwrap();
+        for newer in [1, 2_500, 9_000] {
+            for (index, file) in same.iter().enumerate() {
+                let input = plays(6_000 + newer);
+                assert_eq!(
+                    render_history_part(input, &options, part(index + 1)).unwrap(),
+                    file.1
+                );
+            }
+        }
+        // An older play from another device, a deleted play and a missing mark are no such case.
+        let mut synced = plays(6_000);
+        let mut older = synced.entries[10].clone();
+        older.id = "h-other".into();
+        synced.entries.insert(4_000, older);
+        assert!(render_history_part(synced, &options, part(1)).is_err());
+        let mut deleted = plays(6_001);
+        deleted.entries.remove(3_000);
+        assert!(render_history_part(deleted, &options, part(1)).is_err());
+        assert!(render_history_part(plays(5_999), &options, part(1)).is_err());
         assert!(render_history_part(plays(6_000), &options, Default::default()).is_err());
         // A play during the export only touches the newest file.
         let later = titles(6_001);

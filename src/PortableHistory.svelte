@@ -4,7 +4,7 @@
   import { saveTextFile } from "./lib/save-text-file";
   import { untrack } from "svelte";
   type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
-  type Preview = { entryCount: number; identityPlaceholders: number; searchLinks: number; excludedPrivateFields: string[]; /** A long history needs several files. */ fileCount?: number };
+  type Preview = { entryCount: number; identityPlaceholders: number; searchLinks: number; excludedPrivateFields: string[]; /** A long history needs several files. */ fileCount?: number; /** Marks exactly these plays. */ snapshot?: string };
   let { call, includeYtdlpSearchDefault = false, onClose = () => {} }: { call: Call; includeYtdlpSearchDefault?: boolean; onClose?: () => void } = $props();
   let includeHistoryDates = $state(false);
   let includeYtdlpSearch = $state(untrack(() => includeYtdlpSearchDefault));
@@ -33,7 +33,7 @@
       preview = counted;
       const files = counted.fileCount ?? 1;
       for (let file = 1; file <= files; file++) {
-        const text = await call<string>("render_history_playlist_export", { options: chosen, ...files > 1 ? { file, plays: counted.entryCount } : {} });
+        const text = await call<string>("render_history_playlist_export", { options: chosen, ...files > 1 ? { file, snapshot: counted.snapshot } : {} });
         const saved = await saveTextFile(`Listening History${files > 1 ? ` ${file} of ${files}` : ""}.m3u8`, text, "audio/x-mpegurl;charset=utf-8");
         if (saved === null) { message = file > 1 ? `Only ${file - 1} of ${files} files were saved. The older plays are missing.` : ""; return; }
       }

@@ -9801,13 +9801,14 @@ async fn render_history_playlist_export(
     state: State<'_, AppState>,
     options: portable_playlist::PlaylistExportOptions,
     file: Option<u32>,
-    plays: Option<u32>,
+    snapshot: Option<String>,
 ) -> Result<String> {
     let mut args = serde_json::json!({"options": options});
-    for (key, value) in [("file", file), ("plays", plays)] {
-        if let Some(value) = value {
-            args[key] = value.into();
-        }
+    if let Some(file) = file {
+        args["file"] = file.into();
+    }
+    if let Some(snapshot) = snapshot {
+        args["snapshot"] = snapshot.into();
     }
     service_field(&state, "render_history_playlist_export", args, "text").await
 }
