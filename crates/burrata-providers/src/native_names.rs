@@ -173,7 +173,12 @@ where
 {
     let pages = futures_util::future::join_all(LANGUAGES.map(|language| {
         let page = crate::artist_alias_discovery::charge_request_budget().map(|()| fetch(language));
-        async move { page?.await }
+        async move {
+            // One page that hangs must not cost the answers of the others.
+            tokio::time::timeout(TIME_LIMIT, page?)
+                .await
+                .unwrap_or_else(|_| Err("Original titles took too long".into()))
+        }
     }))
     .await;
     let mut names = NativeNames::default();
@@ -275,18 +280,11 @@ pub(crate) async fn discover(store: &Store, track: &Track) -> Result<(), String>
         };
         Ok(native_artist(name, &search).into_iter().collect::<Vec<_>>())
     };
-    let (pages, artists) = tokio::join!(
-        async {
-            tokio::time::timeout(TIME_LIMIT, pages)
-                .await
-                .unwrap_or_else(|_| Err("Original titles took too long".into()))
-        },
-        async {
-            tokio::time::timeout(TIME_LIMIT, artists)
-                .await
-                .unwrap_or_else(|_| Err("Original artist names took too long".into()))
-        },
-    );
+    let (pages, artists) = tokio::join!(pages, async {
+        tokio::time::timeout(TIME_LIMIT, artists)
+            .await
+            .unwrap_or_else(|_| Err("Original artist names took too long".into()))
+    },);
     let (names, ttl) = combine(pages, artists)?;
     store.set_provider_cache(
         CACHE,
@@ -406,6 +404,26 @@ mod tests {
             assert_eq!(all, complete);
         }
         assert!(run(3).await.0.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_page_does_not_lose_the_other_pages() {
+        let song = song();
+        let asked = std::cell::Cell::new(0);
+        let pages = page_names(&song, |_| {
+            asked.set(asked.get() + 1);
+            let hangs = asked.get() == 2;
+            async move {
+                if hangs {
+                    std::future::pending::<()>().await;
+                }
+                Ok(json!({"title":"그래 걷자","duration":228893}))
+            }
+        });
+        let (found, _) = crate::artist_alias_discovery::with_discovery_budget(pages).await;
+        let (names, complete) = found.unwrap();
+        assert_eq!(names.titles, ["그래 걷자"]);
+        assert!(!complete);
     }
 
     #[test]

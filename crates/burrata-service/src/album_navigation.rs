@@ -686,6 +686,14 @@ mod tests {
         let other = song("Get Lucky", Some("(feat. Somebody Else)"), 370.0);
         assert!(!recording_member(&other, &album));
         assert!(recording_member(&song("Get Lucky", None, 370.0), &album));
+        let coded = |guest: &str| Track {
+            isrc: Some("USQX91300108".into()),
+            ..song(&format!("Get Lucky (feat. {guest})"), None, 370.0)
+        };
+        assert!(recording_member(
+            &coded("ファレル・ウィリアムス"),
+            &[coded("Pharrell Williams")]
+        ));
         assert!(!on_the_same_album(
             &song("Doin' It Right", None, 370.0),
             &album

@@ -129,8 +129,16 @@ fn guests(track: &Track) -> std::collections::HashSet<String> {
         .collect()
 }
 
-/// Both name guests, and nobody is named by both.
+/// Both name guests, and nobody is named by both. The same recording code settles it: then a
+/// guest is only spelled differently.
 fn guests_differ(request: &Track, member: &Track) -> bool {
+    let code = |track: &Track| {
+        let code = track.isrc.as_deref()?;
+        crate::recording_identity::normalize_isrc(code)
+    };
+    if code(request).is_some_and(|wanted| code(member) == Some(wanted)) {
+        return false;
+    }
     let (wanted, found) = (guests(request), guests(member));
     !wanted.is_empty() && !found.is_empty() && wanted.is_disjoint(&found)
 }
