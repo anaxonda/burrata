@@ -132,8 +132,11 @@ async fn join(initiator: &Node, responder: &Node, categories: Value) {
 }
 
 async fn join_with_status(initiator: &Node, responder: &Node, categories: Value) -> Value {
+    join_service(&initiator.sync(), responder, categories).await
+}
+
+async fn join_service(initiator: &DeviceSyncService, responder: &Node, categories: Value) -> Value {
     initiator
-        .sync()
         .start(&responder.name, cats(categories), false)
         .await
         .unwrap();
@@ -148,11 +151,7 @@ async fn join_with_status(initiator: &Node, responder: &Node, categories: Value)
         .as_str()
         .unwrap()
         .to_owned();
-    initiator
-        .sync()
-        .confirm(&responder.name, &code)
-        .await
-        .unwrap()
+    initiator.confirm(&responder.name, &code).await.unwrap()
 }
 
 async fn sync_all(nodes: &[&Node]) {
@@ -5267,9 +5266,9 @@ async fn an_awake_hub_relays_an_edit_without_manual_sync_or_a_timer() {
         }
         sync_all(&[&a, &b]).await;
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        let id = a.store().create_collection("Relayed").unwrap().id;
-        for peer in [&hub, &b] {
-            within(2, async {
+        within(2, async {
+            let id = a.store().create_collection("Relayed").unwrap().id;
+            for peer in [&hub, &b] {
                 while !peer
                     .store()
                     .list_collections()
@@ -5279,9 +5278,9 @@ async fn an_awake_hub_relays_an_edit_without_manual_sync_or_a_timer() {
                 {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
-            })
-            .await;
-        }
+            }
+        })
+        .await;
     })
     .await;
 }
@@ -5320,6 +5319,105 @@ async fn a_held_batch_does_not_hold_the_other_exchange() {
         assert!(!run.is_finished());
         proxy.hold.send_replace(false);
         run.await.unwrap().unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_peer_collects_a_local_rename_before_merging_an_older_one() {
+    use burrata_daemon::sync_peers::CredentialSecrets;
+    use burrata_service::device_sync::connections::NoConnections;
+    use burrata_store::{hooks::NoopStoreHooks, storage::Store};
+
+    within(60, async {
+        // No background task on the initiator. Only exchange preparation can
+        // publish its rename, as on a phone without accelerated collection.
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Arc::new(MemoryKeyring::default());
+        let directory = Arc::new(StoredPeerDirectory::new(dir.path(), keys.clone()));
+        let open = || {
+            let store = Arc::new(
+                Store::open(&dir.path().join("local.sqlite"), Arc::new(NoopStoreHooks)).unwrap(),
+            );
+            let sync = DeviceSyncService::new(
+                store.clone(),
+                directory.clone(),
+                Arc::new(CredentialSecrets(keys.clone())),
+                Arc::new(NoConnections),
+                "Local",
+                false,
+            );
+            (store, sync)
+        };
+        let (store, sync) = open();
+        let id = store.create_collection("Original").unwrap().id;
+        let a = node("A", false).await;
+        let b = node("B", false).await;
+        let queued = node("C", false).await;
+        let mut proxies = Vec::new();
+        for peer in [&a, &b, &queued] {
+            let (_, token) = peer.daemon.devices.create("Local", Tier::Manage).unwrap();
+            let proxy = relay(peer, &token).await;
+            directory
+                .add(&peer.name, &proxy.address, None, &token)
+                .unwrap();
+            join_service(&sync, peer, json!(["library"])).await;
+            proxies.push(proxy);
+        }
+        sync.sync_now(None).await.unwrap();
+        queued.store().rename_collection(&id, "Earlier").unwrap();
+        queued.store().sync_collect().unwrap();
+        let record = |s: &Store| s.sync_record("playlist", &id).unwrap().unwrap();
+        assert_eq!(record(&queued.store()).1["name"], "Earlier");
+        assert!(record(&queued.store()).0 > record(&store).0);
+
+        // Links are admitted in name order. Hold both permits after selection.
+        for proxy in &proxies {
+            proxy.hold.send_replace(true);
+        }
+        proxies[2].asked.lock().unwrap().clear();
+        let run = tokio::spawn({
+            let sync = sync.clone();
+            async move { sync.sync_now(None).await }
+        });
+        for proxy in &mut proxies[..2] {
+            within(8, proxy.holding.wait_for(|n| *n > 0)).await.unwrap();
+        }
+        assert!(proxies[2].asked.lock().unwrap().is_empty());
+        store.rename_collection(&id, "Latest").unwrap();
+        assert_eq!(record(&store).1["name"], "Original");
+        proxies[0].hold.send_replace(false);
+        within(8, proxies[2].holding.wait_for(|n| *n > 0))
+            .await
+            .unwrap();
+        // The new name must already be in the log before C's reply can merge.
+        assert_eq!(record(&store).1["name"], "Latest");
+        for proxy in &proxies[1..] {
+            proxy.hold.send_replace(false);
+        }
+        let report = run.await.unwrap().unwrap();
+        assert_eq!(report["peers"][2]["ok"], true, "{report}");
+        let check = |s: &Store| {
+            assert_eq!(record(s).1["name"], "Latest");
+            assert!(s
+                .list_collections()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == id && c.name == "Latest"));
+        };
+        check(&store);
+        check(&queued.store());
+        drop(sync);
+        drop(store);
+        let (store, sync) = open();
+        check(&store);
+        for _ in 0..2 {
+            sync.sync_now(None).await.unwrap();
+        }
+        for peer in [&a, &b, &queued] {
+            check(&peer.store());
+        }
+        check(&store);
     })
     .await;
 }

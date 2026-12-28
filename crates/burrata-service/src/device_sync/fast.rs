@@ -45,7 +45,7 @@ impl Queue {
             }
         }
     }
-    fn polling(&self) -> bool {
+    pub(super) fn polling(&self) -> bool {
         self.empty
             .lock()
             .unwrap()
@@ -326,12 +326,16 @@ impl DeviceSyncService {
             tokio::select! {
                 _=count.wait_for(|n|*n!=running.admitted)=>return Err(fail(STOPPED)),
                 _=restored.changed()=>return Err(fail(STOPPED)),
-                _=version.changed()=>{},
-                _=tokio::time::sleep_until(deadline)=>{},
-                _=tokio::time::sleep(Duration::from_secs(1))=>{
-                    let _gate=self.gate.lock().await;
-                    if self.wait_rights(caller,&running)?!=rights || epoch!=self.store.sync_restore_epoch(){return Err(denied("Sync access was withdrawn."));}
-                }
+                _=version.changed()=>continue,
+                _=tokio::time::sleep_until(deadline)=>continue,
+                _=tokio::time::sleep(Duration::from_secs(1))=>{},
+            }
+            // Drop the select outputs (including wait_for's watch guard) before awaiting.
+            let _gate = self.gate.lock().await;
+            if self.wait_rights(caller, &running)? != rights
+                || epoch != self.store.sync_restore_epoch()
+            {
+                return Err(denied("Sync access was withdrawn."));
             }
         }
     }

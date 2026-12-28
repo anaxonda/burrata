@@ -3242,10 +3242,9 @@ impl DeviceSyncService {
         let mut reports = Vec::new();
         let mut beats = Vec::new();
         let mut unfinished = false;
-        let collected = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let jobs = peers
             .into_iter()
-            .map(|(asked, p)| self.run_link(asked, p, named, origin, probe, collected.clone()));
+            .map(|(asked, p)| self.run_link(asked, p, named, origin, probe));
         for result in futures_util::future::join_all(jobs).await {
             let (report, beat, more) = result?;
             reports.extend(report);
@@ -3281,7 +3280,6 @@ impl DeviceSyncService {
         named: bool,
         origin: &'static str,
         probe: Option<&'static str>,
-        collected: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(Option<Value>, Option<BeatTurn>, bool), CommandError> {
         let mut report = None;
         if p.role != "initiator" {
@@ -3372,7 +3370,7 @@ impl DeviceSyncService {
         let result = tokio::select! {
             _ = self.fast.stalled(&queue) => Err(fail("Sync timed out.")),
             _ = count.wait_for(|n| *n != running.admitted) => Err(fail(STOPPED)),
-            result = self.exchange_with(&link, &running, probe, origin == "explicit", &collected) => result,
+            result = self.exchange_with(&link, &running, probe, origin == "explicit") => result,
         };
         drop(_permit);
         if let Some(origin) = probe {
@@ -3474,16 +3472,13 @@ impl DeviceSyncService {
         running: &Running,
         probe: Option<&'static str>,
         asked: bool,
-        collected: &Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(Option<BeatTurn>, Left), CommandError> {
         let dir_id = self
             .store
             .sync_meta(&format!("peer_ref:{}", link.peer_id))
             .map_err(fail)?
             .ok_or_else(|| fail("no connection for this peer"))?;
-        let dialed = self
-            .exchange_at(link, running, &dir_id, probe, collected)
-            .await;
+        let dialed = self.exchange_at(link, running, &dir_id, probe).await;
         match dialed {
             // It answered: should it move later, the search starts without a long wait.
             Ok(beats) => {
@@ -3496,8 +3491,7 @@ impl DeviceSyncService {
                 if inline(|| running.step(&self.store)).is_ok()
                     && self.relocate(&link.peer_id, &dir_id, asked).await =>
             {
-                self.exchange_at(link, running, &dir_id, probe, collected)
-                    .await
+                self.exchange_at(link, running, &dir_id, probe).await
             }
             result => result,
         }
@@ -3509,12 +3503,11 @@ impl DeviceSyncService {
         running: &Running,
         dir_id: &str,
         probe: Option<&'static str>,
-        collected: &Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(Option<BeatTurn>, Left), CommandError> {
         let (client, primary) = self.dial_sync(&link.peer_id, dir_id).await?;
         let me = self.device_id()?;
         let (beats, left) = self
-            .exchange_rounds(link, running, &client, me, probe, collected)
+            .exchange_rounds(link, running, &client, me, probe)
             .await?;
         if let Some(primary) = primary {
             self.learn_after_exchange(dir_id, primary, &client).await;
@@ -3536,7 +3529,6 @@ impl DeviceSyncService {
         client: &RemoteClient,
         me: String,
         probe: Option<&'static str>,
-        collected: &Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(Option<BTreeMap<String, String>>, Left), CommandError> {
         let mut peer_vv = BTreeMap::new();
         let max_rounds = self.max_rounds.load(std::sync::atomic::Ordering::Relaxed);
@@ -3556,7 +3548,6 @@ impl DeviceSyncService {
                 let peer = link.peer_id.clone();
                 let permissions = self.peer_permissions(&peer)?;
                 let pv = peer_vv.clone();
-                let collected = collected.clone();
                 let send = peer_categories(link, &pv, permissions);
                 let running = running.clone();
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
@@ -3566,13 +3557,15 @@ impl DeviceSyncService {
                     if first {
                         s.sync_admit_peer(&peer)?;
                     }
-                    let collect = first
-                        && library_negotiated
-                        && !collected.load(std::sync::atomic::Ordering::Relaxed);
-                    s.sync_apply_peer_with(&peer, permissions.connections, &[], &send, collect)?;
-                    if collect {
-                        collected.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
+                    // Local edits can land while this link waits for a permit.
+                    // Collect on its first page, even if another link already collected.
+                    s.sync_apply_peer_with(
+                        &peer,
+                        permissions.connections,
+                        &[],
+                        &send,
+                        first && library_negotiated,
+                    )?;
                     // Always refresh remote permissions and receipts before uploading,
                     // including on a migrated, reset or reactivated link.
                     let (ops, more) = if first {
