@@ -355,7 +355,7 @@
   .tabs button { min-height: 56px; border: 0; border-radius: 0; background: transparent; color: inherit; opacity: 0.7; font-weight: 600; }
   .tabs button.active { color: var(--party); opacity: 1; box-shadow: inset 0 2px 0 var(--party); }
   button { min-height: 2.4rem; }
-  button.who { flex: 0 1 auto; min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; border: 0; padding: 4px 6px; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  button.who { flex: 0 1 auto; min-width: 0; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; border: 0; padding: 4px 6px; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
   .who-edit { display: flex; flex: 1 0 100%; gap: 6px; align-items: center; }
   .who-edit input { flex: 1; min-width: 0; }
   /* Landscape phones and short windows: more width, so Now Playing puts the artwork beside its controls. */
