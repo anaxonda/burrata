@@ -155,25 +155,13 @@ pub fn spawn(
                     generation,
                     reported.clone(),
                 );
-                // A countdown belongs to the reported program, not to any newer
-                // audio match that has quarantined an incorrect station tag.
-                let matching_report =
-                    reported
-                        .as_ref()
-                        .zip(metadata.as_ref())
-                        .is_some_and(|(reported, current)| {
-                            reported.artist == current.artist && reported.title == current.title
-                        });
-                checks.tagged = matching_report
-                    && reported
-                        .as_ref()
-                        .is_some_and(|item| !item.artist.trim().is_empty());
+                let title = accepted_station_title(reported.as_ref(), metadata.as_ref());
+                checks.tagged = title.as_ref().is_some_and(|(artist, _)| !artist.is_empty());
                 checks.counted = countdown.observe(
                     metadata.as_ref(),
-                    matching_report.then_some(seconds_remaining).flatten(),
+                    title.as_ref().and(seconds_remaining),
                     now,
                 );
-                let title = reported.as_ref().map(names);
                 if let Some(next) = title.as_ref().filter(|_| title != station_title) {
                     if station_change(
                         &mut checks,
@@ -616,6 +604,15 @@ fn expire_timing(clock: &mut SongClock, until: &mut Option<f64>, now: f64) {
     }
 }
 
+// A quarantined tag must neither supply a countdown nor interrupt the audible song.
+fn accepted_station_title(
+    reported: Option<&RadioTrackMetadata>,
+    current: Option<&RadioTrackMetadata>,
+) -> Option<(String, String)> {
+    let (reported, current) = reported.zip(current)?;
+    (reported.artist == current.artist && reported.title == current.title).then(|| names(reported))
+}
+
 fn station_change(
     checks: &mut Checks,
     clock: &mut SongClock,
@@ -824,6 +821,23 @@ mod tests {
     }
 
     #[test]
+    fn quarantined_opening_tag_cannot_trigger_a_station_change() {
+        let station = "delayed-opening-tag";
+        let song = track("Artist", "Song");
+        radio::record_played_radio_identification(station, 1, Some(&song));
+        let stale = track("Artist", "Previous");
+        let current = radio::reconcile_played_radio_metadata(station, 1, Some(stale.clone()));
+        assert_eq!(current.as_ref().map(names), Some(names(&song)));
+        assert!(accepted_station_title(Some(&stale), current.as_ref()).is_none());
+        let next = track("Artist", "Next");
+        let current = radio::reconcile_played_radio_metadata(station, 1, Some(next.clone()));
+        assert_eq!(
+            accepted_station_title(Some(&next), current.as_ref()),
+            Some(names(&next))
+        );
+    }
+
+    #[test]
     fn timing_needs_fresh_evidence_after_misses_expiry_or_conflicting_station_versions() {
         let mut checks = Checks::default();
         let mut clock = SongClock::default();
@@ -1008,7 +1022,6 @@ mod tests {
             if paused || reconnects {
                 // The worker's gap: a fresh three seconds are needed.
                 checks.interrupted();
-                evidence_until = None;
                 clock.interrupted();
                 (since, answer, settled) = (now, None, 0);
                 assert!(clock.to_json()["clock"].is_null());

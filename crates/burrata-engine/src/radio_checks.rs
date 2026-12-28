@@ -381,11 +381,13 @@ mod tests {
     #[test]
     fn default_can_miss_a_short_recognizable_passage() {
         let station = Station {
-            items: vec![(60.0, false), (10.0, true), (3600.0, false)],
+            items: vec![(58.0, false), (10.0, true), (3600.0, false)],
             cut: 0.0,
             ..Station::songs(false)
         };
-        assert!(before(&station).requests.contains(&63.0));
+        let earlier = before(&station);
+        assert!(earlier.requests.contains(&63.0));
+        assert_eq!(earlier.found_after, vec![5.0]);
         let hour = station.hour(USUAL, false);
         assert_eq!(&hour.requests[..5], &[3.0, 13.0, 23.0, 53.0, 83.0]);
         assert!(hour.found_after.is_empty());
