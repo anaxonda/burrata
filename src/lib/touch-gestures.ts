@@ -203,7 +203,7 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
  * `touch-action: none`); `sheet` is the element that follows the finger, found
  * with `closest(sheetSelector)`.
  */
-export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => void; sheetSelector: string; distance?: number; onTap?: () => void }) {
+export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => void; sheetSelector: string; distance?: number; onTap?: () => void; /** False: the sheet goes back to its place and `onDismiss` decides. */ slideOut?: boolean; enabled?: () => boolean }) {
   let current = options;
   let pointer = -1;
   let startY = 0;
@@ -213,7 +213,7 @@ export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => voi
   // A finger that drifted past TAP_SLOP but ended close to where it began is still a tap: capture retargeted its click away from the button.
   const TAP_MAX = 24;
   const down = (event: PointerEvent) => {
-    if (event.pointerType !== "touch" || pointer !== -1) return;
+    if (event.pointerType !== "touch" || pointer !== -1 || current.enabled?.() === false) return;
     pointer = event.pointerId; startY = event.clientY; dragging = false;
     sheet = node.closest<HTMLElement>(current.sheetSelector);
   };
@@ -242,7 +242,7 @@ export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => voi
     if (!cancelled && wasDragging && Math.abs(dy) < TAP_MAX && current.onTap) { current.onTap(); return; }
     if (!cancelled && wasDragging && dy >= (current.distance ?? 96)) {
       // Continue the drag off the bottom before dismissing, so the sheet leaves along the finger's path.
-      if (leaving && !prefersReducedMotion() && typeof leaving.animate === "function") {
+      if (leaving && current.slideOut !== false && !prefersReducedMotion() && typeof leaving.animate === "function") {
         const animation = leaving.animate([{ transform: `translate3d(0, ${dy}px, 0)` }, { transform: "translate3d(0, 100%, 0)" }], { duration: MOTION_MS - 40, easing: EASING, fill: "forwards" });
         animation.onfinish = () => current.onDismiss();
         animation.oncancel = () => current.onDismiss();

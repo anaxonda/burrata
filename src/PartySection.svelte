@@ -14,6 +14,7 @@
   let error = $state("");
   let starting = $state(false);
   let permissions = $state(false);
+  let dirty = $state(false);
   let startWith = $state<PartyStartWith>("currentQueue");
   let qr = $state(false);
   const canHost = $derived(capabilities().guest !== true);
@@ -86,9 +87,9 @@
   </div>
   {#if error && !permissions}<p class="settings-error" role="alert">{error}</p>{/if}
   {#if permissions}
-    <SharingSheet title="Party permissions" onclose={() => (permissions = false)}>
+    <SharingSheet title="Party permissions" {dirty} onclose={() => (permissions = false)}>
       {#if party?.settings}
-        <PartyPanel {party} onchange={(next) => (party = next)} onclose={() => (permissions = false)} />
+        <PartyPanel {party} bind:dirty onchange={(next) => (party = next)} onclose={() => (permissions = false)} />
       {:else}
         <p class="settings-group-hint">Party permissions are unavailable.</p>
       {/if}

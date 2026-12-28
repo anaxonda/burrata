@@ -354,7 +354,17 @@
 {/if}
 {/if}
 {#if editingParty || (permissionsOpen && notAllowed === null)}
-  <SharingSheet title={editingParty ? "Party permissions" : "Guest permissions"} onclose={closePermissions}>
+  {#snippet guestFooter()}
+    {#if admission && defaultsChanged}
+      <small>Current guests keep their access. The link keeps its deadline.{defaultsDraft.requireCode !== saved.requireCode ? " The code setting changes immediately." : ""}</small>
+    {/if}
+    <button type="button" class="secondary" onclick={closePermissions}>Cancel</button>
+    <button type="button" class="primary" data-testid="guest-defaults-save" disabled={saving || busy || !defaultsChanged} onclick={async () => {
+      if (await save(null, { ...defaultsDraft, playback: "none" })) closePermissions();
+    }}>Save</button>
+  {/snippet}
+  <!-- The Party tab has its own buttons. -->
+  <SharingSheet title={editingParty ? "Party permissions" : "Guest permissions"} dirty={partyDirty || defaultsChanged} footer={loaded && !editingParty ? guestFooter : undefined} onclose={closePermissions}>
   {#if party && notAllowed === null}
     <div class="permission-tabs" role="group" aria-label="Permissions for">
       <button type="button" aria-pressed={!editingParty} disabled={saving || partyDirty} onclick={() => { editingParty = false; permissionsOpen = true; }}>Guests</button>
@@ -424,17 +434,6 @@
     <button type="button" class="secondary" onclick={() => void refresh()}>Try again</button>
   {/if}
   {/if}
-  {#snippet footer()}
-    {#if loaded && !editingParty}
-      {#if admission && defaultsChanged}
-        <small>Current guests keep their access. The link keeps its deadline.{defaultsDraft.requireCode !== saved.requireCode ? " The code setting changes immediately." : ""}</small>
-      {/if}
-      <button type="button" class="secondary" onclick={closePermissions}>Cancel</button>
-      <button type="button" class="primary" data-testid="guest-defaults-save" disabled={saving || busy || !defaultsChanged} onclick={async () => {
-        if (await save(null, { ...defaultsDraft, playback: "none" })) closePermissions();
-      }}>Save</button>
-    {/if}
-  {/snippet}
   </SharingSheet>
 {/if}
 {#if showLink}

@@ -2,9 +2,9 @@ import { pushLayer } from "./back-stack";
 import { closeWhenHidden, openModal } from "./modal-stack";
 import { restoreFocusTo } from "./restore-focus";
 
-type Options = { onCancel: () => void; /** Close when the backdrop is clicked (menu-like dialogs; not for forms with unsaved input). */ outside?: boolean; /** Phone sheets: focus the sheet, not its first field, so no keyboard opens by itself. */ noAutofocus?: boolean };
+type Options = { /** May answer "kept" when the dialog stays open (unsaved input). */ onCancel: () => unknown; /** Close when the backdrop is clicked (menu-like dialogs; not for forms with unsaved input). */ outside?: boolean; /** Phone sheets: focus the sheet, not its first field, so no keyboard opens by itself. */ noAutofocus?: boolean };
 
-export function modalDialog(node: HTMLDialogElement, options: (() => void) | Options) {
+export function modalDialog(node: HTMLDialogElement, options: (() => unknown) | Options) {
   const onCancelRequest = typeof options === "function" ? options : options.onCancel;
   const noAutofocus = typeof options === "function" ? false : Boolean(options.noAutofocus);
   const restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -20,7 +20,13 @@ export function modalDialog(node: HTMLDialogElement, options: (() => void) | Opt
   };
   node.addEventListener("cancel", onCancel);
   node.addEventListener("click", onBackdrop);
-  const releaseBack = pushLayer(onCancelRequest);
+  // Back used up its history entry: a dialog that stays open needs a new one.
+  const back = () => void Promise.resolve(onCancelRequest()).then(answer => {
+    if (answer !== "kept" || !node.isConnected) return;
+    releaseBack();
+    releaseBack = pushLayer(back);
+  });
+  let releaseBack = pushLayer(back);
   openModal(node);
   const releaseHidden = closeWhenHidden(node, onCancelRequest);
   if (noAutofocus) { node.tabIndex = -1; node.focus(); }

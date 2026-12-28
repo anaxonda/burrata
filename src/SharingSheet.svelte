@@ -1,12 +1,29 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { confirmDialog } from "./lib/confirm.svelte";
   import { modalDialog } from "./lib/modal-dialog";
+  import { dragToDismiss } from "./lib/touch-gestures";
 
-  let { title, titleId, onclose, children, footer }: { title: string; titleId?: string; footer?: Snippet; onclose: () => void; children: Snippet } = $props();
+  let { title, titleId, onclose, dirty = false, children, footer }: {
+    title: string; titleId?: string; footer?: Snippet; onclose: () => void; /** Unsaved edits: ask before the sheet closes. */ dirty?: boolean; children: Snippet;
+  } = $props();
+  let asking = false;
+  /** Escape, Back, a tap outside and a pull down. The buttons close at once. "kept": the sheet stays open. */
+  async function close(): Promise<"kept" | void> {
+    if (asking) return "kept";
+    if (dirty) {
+      asking = true;
+      const discard = await confirmDialog("Your changes are not saved.", { title: "Discard changes?", confirmLabel: "Discard", cancelLabel: "Keep editing", danger: true });
+      asking = false;
+      if (!discard) return "kept";
+    }
+    onclose();
+  }
+  const pull = $derived({ onDismiss: () => void close(), sheetSelector: "dialog", slideOut: !dirty, enabled: () => window.matchMedia?.("(max-width: 600px)").matches ?? false });
 </script>
 
-<dialog aria-label={title} aria-labelledby={titleId} use:modalDialog={{ onCancel: onclose, noAutofocus: true }}>
-  <header>
+<dialog aria-label={title} aria-labelledby={titleId} use:modalDialog={{ onCancel: close, outside: true, noAutofocus: true }}>
+  <header use:dragToDismiss={pull}>
     <h3 id={titleId}>{title}</h3>
     <button type="button" aria-label="Close" class="icon-button" onclick={onclose}>✕</button>
   </header>
@@ -29,15 +46,17 @@
   .sheet-content :global(.permission-group > summary small) { display: block; font-size: 0.8rem; margin-top: 0.2rem; font-weight: 400; color: var(--muted); }
   .sheet-content :global(.permission-group > label) { display: flex; flex-direction: row; text-align: left; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.7rem; min-height: 44px; margin: 0; font-size: 0.85rem; background: var(--raised); border-radius: 8px; margin-bottom: 0.35rem; }
   .sheet-content :global(.permission-group > label select), .sheet-content :global(.permission-group > label input[type="text"]) { min-width: 0; max-width: 58%; }
-  .sheet-content :global(.permission-group input[type="checkbox"]) { flex: none; accent-color: var(--accent); }
+  .sheet-content :global(.permission-group input[type="checkbox"]) { flex: none; width: auto; accent-color: var(--accent); }
   h3 { margin: 0; min-width: 0; font-size: 18px; line-height: 1.25; }
   .sheet-content { padding: 1rem; display: grid; gap: 0.8rem; overflow-wrap: anywhere; }
   @media (max-width: 600px) {
     /* Same rhythm as the other phone sheets: 18px title, 48px rows, full-width 44px footer buttons. */
+    header { touch-action: none; }
     header .icon-button { width: 44px; min-height: 44px; }
     .sheet-content :global(.permission-group > summary) { min-height: 48px; padding-block: 0.35rem; font-size: 15px; }
     footer :global(button) { flex: 1 1 0; min-height: 44px; }
     footer :global(small) { flex: 1 1 100%; }
-    dialog { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: 14px 14px 0 0; padding-bottom: var(--sai-bottom); }
+    dialog { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: 14px 14px 0 0; padding-bottom: var(--sai-bottom); transform: translateY(var(--sheet-y)); /* unset = none */ }
+    :global(:is(.app-shell, .party-guest).phone) dialog { max-width: 100%; }
   }
 </style>

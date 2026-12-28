@@ -16,7 +16,7 @@
     playback: Pick<PartyHostState, "nowPlaying" | "queue">;
     settings?: PartySettings;
     link?: PartyHostState["link"];
-    output: { remote: boolean; target: string | null };
+    output: { remote: boolean; target: string | null; otherQueue?: boolean };
     outputError?: string;
   };
   let { summary, owner = false, onchange }: {
@@ -26,6 +26,7 @@
   } = $props();
   let open = $state(false);
   let editing = $state(false);
+  let dirty = $state(false);
   let busy = $state(false);
   let error = $state("");
   let view = $state<State>();
@@ -73,6 +74,10 @@
   async function block(target: string, name: string) {
     if (await confirmDialog("They leave now and can’t rejoin from this browser. Their songs stay in the queue.", { title: `Block ${name}?`, confirmLabel: "Block", danger: true })) await send("block", { target });
   }
+  async function useServer(entryId: string, clearQueue: boolean) {
+    if (clearQueue && !await confirmDialog("The server has another queue. Its music stops and its songs are removed. Then the party plays there.", { title: "Clear the server’s queue?", confirmLabel: "Clear and move", danger: true })) return;
+    await send("move", { target: "server", entryId, ...(clearQueue ? { clearQueue } : {}) });
+  }
   async function end() {
     if (await confirmDialog("Everyone leaves. No playlist will be saved.", { title: "End the party?", confirmLabel: "End party", danger: true })) await send("end");
   }
@@ -92,7 +97,7 @@
         <div>Speaker · {s.speakerName ?? "Disconnected"}</div>
         {#if s.outputError}<p role="alert">{s.outputError}</p>{/if}
         {#if owner && s.output.remote && now}
-          <button disabled={busy || !!s.output.target} onclick={() => send("move", { target: "server", entryId: now.entryId })}>
+          <button disabled={busy || !!s.output.target} onclick={() => useServer(now.entryId, s.output.otherQueue === true)}>
             {s.output.target ? "Waiting for the speaker…" : "Use server speakers"}
           </button>
         {/if}
@@ -147,8 +152,8 @@
             <button disabled={busy} onclick={() => editing = true}>Party permissions</button>
             <button class="danger" disabled={busy} onclick={end}>End party</button>
             {#if editing}
-              <SharingSheet title="Party permissions" onclose={() => editing = false}>
-                <PartyPanel party={{ active: true, settings: s.settings }} saveRules={(settings) => send("settings", { settings })} onchange={() => {}} onclose={() => editing = false} />
+              <SharingSheet title="Party permissions" {dirty} onclose={() => editing = false}>
+                <PartyPanel bind:dirty party={{ active: true, settings: s.settings }} saveRules={(settings) => send("settings", { settings })} onchange={() => {}} onclose={() => editing = false} />
               </SharingSheet>
             {/if}
           {/if}

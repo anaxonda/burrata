@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("./lib/api", () => ({ capabilities: () => ({ web: true }), call: vi.fn() }));
 vi.mock("./lib/transport", () => ({ transport: () => ({ callTool: h.call }) }));
 import PartyControls from "./PartyControls.svelte";
+import { answerConfirm } from "./lib/confirm.svelte";
 
 let instance: unknown;
 afterEach(() => { unmount(instance); document.body.innerHTML = ""; h.call.mockReset(); });
@@ -78,4 +79,25 @@ it("does not offer server or browser speaker takeover to a guest host", async ()
   await open(false, true, true);
   expect(button("Use server speakers")).toBeUndefined();
   expect(button("Play here")).toBeUndefined();
+});
+
+it("clears the server's other queue only after the owner agrees", async () => {
+  await open(true, false, true);
+  const view = await h.call.mock.results[0]!.value;
+  view.output = { remote: true, otherQueue: true };
+  unmount(instance); document.body.innerHTML = "";
+  instance = mount(PartyControls, { target: document.body, props: { owner: true, summary: { isHost: false, isSpeaker: false } } });
+  document.querySelector<HTMLButtonElement>("[data-testid=party-controls-open]")!.click();
+  await settle();
+  const moves = () => h.call.mock.calls.filter(([, args]) => args.action === "move");
+  button("Use server speakers").click();
+  await settle();
+  answerConfirm(false);
+  await settle();
+  expect(moves()).toEqual([]);
+  button("Use server speakers").click();
+  await settle();
+  answerConfirm(true);
+  await settle();
+  expect(moves()).toEqual([["party_control", { action: "move", partyId: "party", revision: 19, target: "server", entryId: "now", clearQueue: true }]]);
 });
