@@ -4,12 +4,13 @@
    * (`onBack`) shown in the same sheet. Nothing expands inline on the page. Styling: `.phone-actions` in phone-layout.css.
    */
   import type { Snippet } from "svelte";
-  import { modalDialog } from "./lib/modal-dialog";
+  import { modalDialog, overPage } from "./lib/modal-dialog";
   import { keepFromLabel } from "./lib/keep-from-label";
   import { EASING, MOTION_MS, prefersReducedMotion } from "./lib/phone-motion";
-  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, expandable = false, children }: {
-    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; children: Snippet;
+  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, expandable = false, page = false, badge, children }: {
+    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; /** Beside the title. */ badge?: Snippet; children: Snippet;
   } = $props();
+  const open = (node: HTMLDialogElement) => page ? overPage(node, onClose) : modalDialog(node, { onCancel: onClose, noAutofocus: true });
   let tall = $state(false);
   /** On a short screen the sheet has one height only: the handle is just for pulling it down there. */
   let screenHeight = $state(0);
@@ -34,7 +35,7 @@
     const area = event.currentTarget as HTMLElement;
     // The title row is a second place to pull at, for a finger only; its buttons stay buttons.
     const onHandle = area.classList.contains("sheet-handle");
-    if (dragPointer !== -1 || !onHandle && (event.pointerType !== "touch" || (event.target as Element).closest("button"))) return;
+    if (dragPointer !== -1 || !onHandle && (event.pointerType !== "touch" || (event.target as Element).closest("button, select"))) return;
     dragPointer = event.pointerId; dragFrom = event.clientY; pulling = true;
     area.setPointerCapture?.(event.pointerId);
   }
@@ -56,13 +57,14 @@
 </script>
 
 <svelte:window bind:innerHeight={screenHeight} />
-<dialog bind:this={sheet} class="phone-actions phone-sheet" aria-label={label} class:expandable class:tall class:pulling style:translate={pull ? `0 ${pull}px` : undefined} use:modalDialog={{ onCancel: onClose, noAutofocus: true }}
+<dialog bind:this={sheet} class="phone-actions phone-sheet" aria-label={label} class:expandable class:tall class:pulling style:translate={pull ? `0 ${pull}px` : undefined} use:open
   onclick={event => { keepFromLabel(event.currentTarget, event); if (event.target === event.currentTarget) leave(); }}>
   {#if expandable}<button type="button" class="sheet-handle" aria-label={tall ? "Show less" : "Show more"} aria-expanded={tall} aria-hidden={!growable} tabindex={growable ? undefined : -1} onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragCancel} onkeydown={event => { if (growable && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); tall = !tall; } }}></button>{/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -- pulling is an extra; the buttons, Escape and Back close the sheet too -->
   <header class="phone-sheet-title" onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragCancel}>
     {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>←</button>{/if}
     <h2 class:long={title.length > 40}>{title}{#if subtitle}<small>{subtitle}</small>{/if}</h2>
+    {#if badge}{@render badge()}{/if}
     {#if closeX}<button type="button" class="sheet-close" aria-label="Close" onclick={() => leave()}>×</button>{/if}
   </header>
   <div class="phone-sheet-list">{@render children()}</div>
@@ -83,6 +85,8 @@
   .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--muted); opacity: .6; }
   .phone-sheet:not(.pulling) { transition: translate 160ms ease; }
   @media (prefers-reduced-motion: reduce) { .phone-sheet:not(.pulling) { transition: none !important; } }
+  /* Over a page that stays in reach nothing is dimmed. */
+  .phone-sheet.phone-actions:popover-open::backdrop { background: none; backdrop-filter: none; }
   .phone-sheet-title { touch-action: none; }
   /* The title is its own scroll box, so it does not take over the header's rule. */
   .phone-sheet-title h2 { touch-action: none; }

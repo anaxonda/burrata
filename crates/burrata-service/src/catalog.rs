@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn bundled_catalog_loads_with_unique_names() {
         let registry = load().unwrap();
-        assert_eq!(registry.len(), 500);
+        assert_eq!(registry.len(), 507);
         assert!(std::ptr::eq(registry_ref(), registry_ref()));
     }
 
@@ -99,9 +99,9 @@ mod tests {
         for spec in registry().list() {
             *counts.entry(spec.scope.as_str()).or_default() += 1;
         }
-        assert_eq!(counts["read"], 243);
-        assert_eq!(counts["control"], 136);
-        assert_eq!(counts["manage"], 121);
+        assert_eq!(counts["read"], 246);
+        assert_eq!(counts["control"], 138);
+        assert_eq!(counts["manage"], 123);
     }
 
     /// Same golden snapshot the app test uses (generated from the
@@ -213,6 +213,7 @@ mod tests {
                 ("enrich_youtube_track", 120_000),
                 ("export_lyrics", 120_000),
                 ("get_youtube_transcript", 60_000),
+                ("lookup_word_online", 60_000),
                 ("resolve_youtube_display_artist", 60_000),
                 ("preview_collection_import", 120_000),
                 ("repair_spotify_durations_public", 75_000),
@@ -222,6 +223,8 @@ mod tests {
                 ("resolve_portable_playback_candidate", 60_000),
                 ("sync_playlists", 120_000),
                 ("translate_lyrics", 120_000),
+                ("translate_lyrics_phrase", 120_000),
+                ("explain_lyrics_word", 120_000),
             ])
         );
         // The bridge no longer hardcodes timeouts: it reads `timeoutMs` from

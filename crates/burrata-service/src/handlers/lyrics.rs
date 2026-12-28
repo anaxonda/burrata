@@ -197,6 +197,7 @@ pub(super) fn call<'a>(
                     .get("useFallback")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let language = super::dictionaries::song_language(&a, "sourceLanguage")?;
                 let (snapshot, visible) = lyric_scope(ctx, &a)?;
                 let current = current_document(ctx, &snapshot, visible).await;
                 if !matches!(current.status.as_str(), "synced" | "unsynced") {
@@ -237,13 +238,16 @@ pub(super) fn call<'a>(
                 .map_err(failed)?
                 .ok_or_else(|| {
                     CommandError::failed("Lyrics translation is disabled in Connections")
-                })?;
+                })?
+                .into_language(super::dictionaries::target_language(&a)?.as_deref())
+                .map_err(CommandError::invalid_argument)?;
                 let response = match (start, end) {
                     (None, None) => {
                         lyrics_translation::translate_current_document(
                             connection,
                             source_hash,
                             lines,
+                            language.as_deref(),
                         )
                         .await
                     }
@@ -254,6 +258,7 @@ pub(super) fn call<'a>(
                             lines,
                             start,
                             end,
+                            language.as_deref(),
                         )
                         .await
                     }

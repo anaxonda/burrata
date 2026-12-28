@@ -590,3 +590,10 @@ The API lacks a reason for an unsupported route or a size limit. It also cannot 
   install owner's queue. The current switch supports browser targets only.
 - The control tool exposes host actions. An integrated host panel and a shared
   settings screen are still pending.
+
+## Word lookup in lyrics
+
+- `download_dictionary` runs until it is done or fails; no tool cancels it.
+- Browser guests can use only the dictionaries installed on the host.
+  `lookup_word_online` is denied to them, because the host's connection would
+  send what a guest types to Wiktionary.

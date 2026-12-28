@@ -134,6 +134,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("np-slim-keep-setting", "general"),
     ("np-side-lyrics-setting", "general"),
     ("radio-lyrics-timing-setting", "playback"),
+    ("lyrics-lookup-setting", "playback"),
     ("search-suggestions-setting", "general"),
     ("preferred-streaming-source", "playback"),
     ("audio-quality-settings-title", "playback"),

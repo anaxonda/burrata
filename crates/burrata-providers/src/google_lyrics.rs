@@ -1,4 +1,5 @@
 //! Public Google website translation with source-verified line preservation.
+use crate::lyrics_translation::WordClass;
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{json, Value};
 
@@ -180,9 +181,29 @@ pub fn parse_transliteration(value: &Value, source: &str) -> Result<String, Stri
     Ok(output)
 }
 
-pub async fn translate(client: &Client, to: &str, lines: &[&str]) -> Result<Value, String> {
+/// Google's name for a language of a song; "auto" when it is not known, not told apart by us, or
+/// none of ours: a client may name any language, and Google finds it out by itself.
+pub fn language(code: Option<&str>) -> &str {
+    match code {
+        Some("he") => "iw",
+        None | Some("zh" | "grc") => "auto",
+        Some(code) if crate::dictionaries::language(code).is_some() => code,
+        Some(_) => "auto",
+    }
+}
+
+pub async fn translate(
+    client: &Client,
+    from: &str,
+    to: &str,
+    lines: &[&str],
+) -> Result<Value, String> {
     let source = lines.join("\n");
-    let (mut translated, detected) = website_translation(client, &source, "auto", to).await?;
+    let (mut translated, mut detected) = website_translation(client, &source, from, to).await?;
+    // Told a wrong language, Google gives the text back as it is.
+    if from != "auto" && from != to && unchanged(&source, &translated) {
+        (translated, detected) = website_translation(client, &source, "auto", to).await?;
+    }
     if romanized_bulgarian(&source, &translated, &detected) {
         let response = client
             .get("https://inputtools.google.com/request")
@@ -215,9 +236,70 @@ pub async fn translate(client: &Client, to: &str, lines: &[&str]) -> Result<Valu
     Ok(json!([[[translated, source]], null, detected]))
 }
 
+/// Reads an answer with `dt=t` and `dt=bd`: the translation, then other ones by kind of word.
+fn parse_meanings(value: &Value, word: &str) -> Result<(String, Vec<WordClass>), String> {
+    let (mut text, mut echo) = (String::new(), String::new());
+    for segment in value[0].as_array().into_iter().flatten() {
+        text.push_str(segment[0].as_str().unwrap_or_default());
+        echo.push_str(segment[1].as_str().unwrap_or_default());
+    }
+    if echo != word || text.trim().is_empty() {
+        return Err("Google Translate returned no translation of this word".into());
+    }
+    let classes = value[1]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|class| WordClass {
+            kind: class[0].as_str().unwrap_or_default().to_owned(),
+            words: class[1]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        })
+        .collect();
+    Ok((text, classes))
+}
+
+/// A single word with its other meanings. The website's request above does not tell them;
+/// this is Google's public keyless address that does.
+pub async fn meanings(
+    client: &Client,
+    from: &str,
+    to: &str,
+    word: &str,
+) -> Result<(String, Vec<WordClass>), String> {
+    let response = client
+        .get("https://translate.googleapis.com/translate_a/single")
+        .query(&[
+            ("client", "gtx"),
+            ("sl", from),
+            ("tl", to),
+            ("dt", "t"),
+            ("dt", "bd"),
+            ("q", word),
+        ])
+        .send()
+        .await
+        .map_err(|_| "Google translation request failed")?;
+    let value = serde_json::from_str(&bounded_response(response).await?)
+        .map_err(|_| "Google returned invalid translation JSON")?;
+    parse_meanings(&value, word)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_language_without_a_dictionary_is_left_to_google() {
+        assert_eq!(
+            [Some("fr"), Some("he"), Some("zh"), Some("th"), None].map(language),
+            ["fr", "iw", "auto", "auto", "auto"]
+        );
+    }
     #[test]
     fn website_rpc_checks_the_echoed_document_and_reassembles_segments() {
         let raw = json!([
@@ -268,5 +350,33 @@ mod tests {
             "първо либе сухо дърво Денко мари",
             "bg"
         ));
+    }
+    #[test]
+    fn a_word_is_read_with_its_meanings_by_kind() {
+        let value = json!([
+            [["return", "volver", null, null, 10]],
+            [["verb", ["return", "go back", 7], []], ["noun", null]],
+            "es"
+        ]);
+        let (text, classes) = parse_meanings(&value, "volver").unwrap();
+        assert_eq!(text, "return");
+        assert_eq!(classes[0].words, ["return", "go back"]);
+        assert!(classes[1].words.is_empty());
+        assert!(parse_meanings(&value, "other").is_err());
+        for odd in [
+            json!(null),
+            json!([]),
+            json!({"0": 1}),
+            json!([[[null, "volver"]]]),
+        ] {
+            assert!(parse_meanings(&odd, "volver").is_err());
+        }
+    }
+    #[test]
+    fn only_languages_that_are_sure_are_told() {
+        assert_eq!(
+            [Some("fr"), Some("he"), Some("zh"), Some("grc"), None].map(language),
+            ["fr", "iw", "auto", "auto", "auto"]
+        );
     }
 }

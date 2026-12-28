@@ -958,6 +958,7 @@ mod tests {
             },
             hash.clone(),
             lines.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -1011,6 +1012,7 @@ mod tests {
             connection,
             hash.clone(),
             lines.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -1069,6 +1071,7 @@ mod tests {
                     lines.clone(),
                     0,
                     4,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -1079,7 +1082,8 @@ mod tests {
                 hash.clone(),
                 lines.clone(),
                 4,
-                lines.len().min(16)
+                lines.len().min(16),
+                None,
             )
         );
         let (first, first_ms) = first;
@@ -1097,6 +1101,7 @@ mod tests {
                     lines.clone(),
                     begin,
                     (begin + 12).min(lines.len()),
+                    None,
                 )
                 .await
                 .unwrap()
@@ -1110,6 +1115,7 @@ mod tests {
             provider: "chunk qualification".into(),
             model: None,
             fallback_used: false,
+            meanings: Vec::new(),
         };
         eprintln!(
             "First four translated lines ready in {first_ms} ms; complete document in {} ms",
@@ -1169,6 +1175,7 @@ mod tests {
             connection,
             hash.clone(),
             lines.clone(),
+            None,
         )
         .await
         .unwrap();

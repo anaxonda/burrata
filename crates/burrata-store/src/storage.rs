@@ -502,6 +502,11 @@ impl Store {
         outcome
     }
 
+    /// The folder the library file is in; none for a library in memory.
+    pub fn data_directory(&self) -> Option<&Path> {
+        self.wal_path.as_deref().and_then(Path::parent)
+    }
+
     pub fn checkpoint_wal_if_large(
         &self,
         threshold: u64,

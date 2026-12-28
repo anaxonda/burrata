@@ -2,16 +2,16 @@
   import { restoreFocusTo } from "./lib/restore-focus";
   import { pushLayer } from "./lib/back-stack";
   import { escapeLayer } from "./lib/dismiss";
-  import { closeWhenHidden, openModal } from "./lib/modal-stack";
+  import { closeWhenHidden, openModal, openOverPage } from "./lib/modal-stack";
   import { keepFromLabel } from "./lib/keep-from-label";
   import { onMount, type Snippet } from "svelte";
   import { positionContextMenu, type MenuAnchorRect } from "./lib/menu-geometry";
 
-  let { label, title, subtitle, closeLabel = "Close actions", anchor = null, anchorRect = null, anchorAlign = "end", playerHeight = 90, role = "dialog", class: className = "", children, badge, onClose }: {
+  let { label, title, subtitle, closeLabel = "Close actions", anchor = null, anchorRect = null, anchorAlign = "end", playerHeight = 90, role = "dialog", class: className = "", children, badge, page = false, onClose }: {
     label: string; title?: string; subtitle?: string; closeLabel?: string;
     anchor?: { x: number; y: number } | null; anchorRect?: MenuAnchorRect | null; playerHeight?: number;
     anchorAlign?: "start" | "end";
-    role?: "dialog" | "menu"; class?: string; children: Snippet; badge?: Snippet; onClose: () => void;
+    role?: "dialog" | "menu"; class?: string; children: Snippet; badge?: Snippet; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; onClose: () => void;
   } = $props();
   let dialog: HTMLDialogElement;
   let viewportWidth = $state(1024), viewportHeight = $state(768);
@@ -69,9 +69,9 @@
     const dismissForScroll = (event: Event) => { if (!(event.target instanceof Node) || !dialog.contains(event.target)) dismissForLayout(); };
     window.addEventListener("resize", dismissForLayout);
     window.addEventListener("scroll", dismissForScroll, true);
-    openModal(dialog);
+    if (page) openOverPage(dialog); else openModal(dialog);
     const releaseHidden = closeWhenHidden(dialog, dismissForLayout);
-    (dialog.querySelector<HTMLElement>(".primary-action:not(:disabled)") ?? dialog.querySelector<HTMLElement>("button:not(:disabled):not(.action-menu-close), a[href]") ?? dialog.querySelector<HTMLElement>("button:not(:disabled), a[href]"))?.focus();
+    if (!page) (dialog.querySelector<HTMLElement>(".primary-action:not(:disabled)") ?? dialog.querySelector<HTMLElement>("button:not(:disabled):not(.action-menu-close), a[href]") ?? dialog.querySelector<HTMLElement>("button:not(:disabled), a[href]"))?.focus();
     return () => {
       releaseHidden();
       window.removeEventListener("resize", dismissForLayout);
@@ -82,7 +82,7 @@
 </script>
 
 <svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} onpointerdown={(event) => { if (dialog?.open && !dialog.contains(event.target as Node)) onClose(); }} />
-<dialog bind:this={dialog} bind:clientWidth={menuWidth} bind:clientHeight={menuHeight} class={`action-menu ${className}`} class:context-menu={anchored} class:dropdown-menu={anchored} {role} aria-label={label} aria-modal="true" style:left={anchored ? `${position.left}px` : undefined} style:top={anchored ? `${position.top}px` : undefined} style:max-height={anchored ? `${position.maxHeight}px` : undefined} style:--menu-player-height={`${Math.max(0, playerHeight)}px`} onclose={onClose} oncancel={(event) => { event.preventDefault(); onClose(); }} onclick={(event) => { keepFromLabel(dialog, event); if (event.target === dialog) onClose(); }} onkeydown={handleKeydown}>
+<dialog bind:this={dialog} bind:clientWidth={menuWidth} bind:clientHeight={menuHeight} class={`action-menu ${className}`} class:context-menu={anchored} class:dropdown-menu={anchored} {role} aria-label={label} aria-modal={page ? undefined : "true"} style:left={anchored ? `${position.left}px` : undefined} style:top={anchored ? `${position.top}px` : undefined} style:max-height={anchored ? `${position.maxHeight}px` : undefined} style:--menu-player-height={`${Math.max(0, playerHeight)}px`} onclose={onClose} oncancel={(event) => { event.preventDefault(); onClose(); }} onclick={(event) => { keepFromLabel(dialog, event); if (event.target === dialog) onClose(); }} onkeydown={handleKeydown}>
   {#if title}<header><div class="action-menu-heading"><strong>{title}</strong>{#if subtitle}<small>{subtitle}</small>{/if}{#if badge}{@render badge()}{/if}</div><button class="action-menu-close" aria-label={closeLabel} onclick={onClose}>×</button></header>{/if}
   {@render children()}
 </dialog>

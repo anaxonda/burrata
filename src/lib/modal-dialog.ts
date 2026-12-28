@@ -1,5 +1,6 @@
 import { pushLayer } from "./back-stack";
-import { closeWhenHidden, openModal } from "./modal-stack";
+import { dismissable } from "./dismiss";
+import { closeWhenHidden, openModal, openOverPage } from "./modal-stack";
 import { restoreFocusTo } from "./restore-focus";
 
 type Options = { /** May answer "kept" when the dialog stays open (unsaved input). */ onCancel: () => unknown; /** Close when the backdrop is clicked (menu-like dialogs; not for forms with unsaved input). */ outside?: boolean; /** Phone sheets: focus the sheet, not its first field, so no keyboard opens by itself. */ noAutofocus?: boolean };
@@ -40,4 +41,12 @@ export function modalDialog(node: HTMLDialogElement, options: (() => unknown) | 
       restoreFocusTo(restoreFocus);
     },
   };
+}
+
+/** A sheet over a page that stays in reach (see `openOverPage`). It takes no focus, so that a selection keeps its handles. */
+export function overPage(node: HTMLDialogElement, onCancel: () => void) {
+  openOverPage(node);
+  const dismiss = dismissable(node, { onDismiss: onCancel });
+  const releaseHidden = closeWhenHidden(node, onCancel);
+  return { destroy() { releaseHidden(); dismiss.destroy(); } };
 }

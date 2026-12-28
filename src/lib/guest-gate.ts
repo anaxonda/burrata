@@ -29,7 +29,7 @@ export const GUEST_TOOL_LISTS = {
   EXPORT_TOOLS: ["preview_portable_playlist_export", "render_portable_playlist_export"],
   ACCOUNT_PLAYLIST_TOOLS: ["list_remote_playlists", "get_remote_playlist", "search_remote_playlists"],
   SERVER_DOWNLOAD_TOOLS: ["download_on_server"],
-  OPEN_TOOLS: ["get_capabilities", "get_sidebar_layout"],
+  OPEN_TOOLS: ["get_capabilities", "get_sidebar_layout", "list_dictionaries", "lookup_dictionary_word"],
 } as const satisfies Record<string, readonly string[]>;
 
 /** Tools that need the guest to name the track itself, and the argument that names it. */

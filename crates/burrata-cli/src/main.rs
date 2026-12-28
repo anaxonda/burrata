@@ -3722,6 +3722,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "list_download_watches",
     "list_enrichment_suggestions",
     "list_favorite_track_ids",
+    "list_dictionaries",
     "list_genres",
     "list_library_albums_for_track",
     "list_library_entities",
@@ -3786,6 +3787,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "wait_for",
     "poll_radio_station",
     "identify_radio_station",
+    "lookup_dictionary_word",
+    "lookup_word_online",
 ];
 
 /// Read-scoped tools whose only cache writes are metadata/evidence caches (no library rows),
