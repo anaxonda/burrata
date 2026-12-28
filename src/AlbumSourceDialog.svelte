@@ -44,9 +44,11 @@
   {:else if found}<ul class="sources">
     {#each found.sources as source (source.id)}
       <li>
-        <div><strong>{source.title}</strong><small>{detail(source)}</small></div>
-        {#if used === source.id}<span class="in-use">In use</span>{#if chosen === source.id}<button type="button" disabled={busy} onclick={() => void decide(source, "clear")}>Undo</button>{/if}
-        {:else}<button type="button" disabled={busy} aria-label={`Use ${source.title}`} onclick={() => void decide(source, "choose")}>Use</button>{/if}
+        <div class="about"><strong>{source.title}</strong><small>{detail(source)}</small></div>
+        <div class="actions">
+          {#if used === source.id}<span class="in-use">In use</span>{#if chosen === source.id}<button type="button" disabled={busy} onclick={() => void decide(source, "clear")}>Undo</button>{/if}
+          {:else}<button type="button" disabled={busy} aria-label={`Use ${source.title}`} onclick={() => void decide(source, "choose")}>Use</button>{/if}
+        </div>
       </li>
     {/each}
   </ul>{/if}
@@ -55,14 +57,15 @@
 
 <style>
   ul { margin: 0; padding: 0; list-style: none; }
-  li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+  /* The text keeps a readable width; actions that leave less room than that go below it. */
+  li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); }
   li:first-child { border-top: 0; }
-  li div { flex: 1; min-width: 0; }
+  .about { flex: 1 1 11rem; min-width: min(11rem, 100%); }
+  .actions { display: flex; flex: none; align-items: center; gap: 10px; margin-inline-start: auto; }
   strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
   small, .state, .in-use { color: var(--muted); font-size: .85rem; }
-  .in-use { flex: none; }
+  small { display: block; overflow-wrap: anywhere; }
   .error { color: var(--danger); }
-  li button { flex: none; }
-  /* A phone sheet makes its buttons as wide as the sheet. */
-  :global(.app-shell.phone .phone-actions) .sources li button { width: auto; margin-top: 0; }
+  /* A phone sheet makes its buttons as wide as the sheet; these stand beside text. */
+  :global(.phone .phone-actions) .sources .actions button { width: auto; margin-top: 0; }
 </style>

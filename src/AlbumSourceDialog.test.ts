@@ -4,6 +4,8 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+// @ts-expect-error Node types are not part of the app config.
+import { readFileSync } from "node:fs";
 import AlbumSourceDialog from "./AlbumSourceDialog.svelte";
 import type { AlbumSourceRow } from "./lib/album-source";
 
@@ -57,5 +59,25 @@ describe("AlbumSourceDialog", () => {
     const { target } = render(() => found());
     await settle();
     expect(target.textContent).toContain("No playlist or video of this album was found.");
+  });
+  // jsdom does not lay out, but it does apply the real rules of the phone sheet and of this list.
+  it("keeps the row text readable beside its actions on a phone sheet", async () => {
+    const own = /<style>([^]*)<\/style>/.exec(readFileSync("src/AlbumSourceDialog.svelte", "utf8"))![1].replace(/:global\(([^)]*)\)/g, "$1");
+    const sheet = readFileSync("src/phone-layout.css", "utf8").split("\n").filter((line: string) => line.includes(".phone-actions button,")).join("\n");
+    expect(sheet).toContain("width: 100%");
+    const style = document.createElement("style"); style.textContent = `${sheet}\n${own}`; document.body.append(style);
+    const { target } = render(() => ({ ...found(playlist, video), used: playlist.id, chosen: playlist.id }));
+    await settle();
+    target.className = "app-shell phone"; target.querySelector("dialog")!.classList.add("phone-actions");
+    const rows = [...target.querySelectorAll<HTMLElement>(".sources li")];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      const [text, actions] = [...row.children] as HTMLElement[];
+      expect(row.children).toHaveLength(2);
+      expect(getComputedStyle(row).flexWrap).toBe("wrap");
+      expect(getComputedStyle(text).minWidth).toBe("min(176px, 100%)");
+      expect(getComputedStyle(actions).flexGrow).toBe("0");
+      expect(getComputedStyle(actions.querySelector("button")!).width).toBe("auto");
+    }
   });
 });
