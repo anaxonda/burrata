@@ -6863,15 +6863,27 @@ impl SongEvidence {
         if new.keys.is_empty() {
             new.link.as_ref().is_some_and(|link| self.has_link_to(link))
         } else {
-            // One code is sometimes used for two recordings.
-            let another_length = self
-                .duration
-                .zip(known_duration(&new.track))
-                .is_some_and(|(own, other)| !close_durations(own, other));
             new.keys.iter().any(|key| self.keys.contains(key))
                 && !self.other_recording(&new.keys)
-                && !another_length
+                && !self.only_shares_a_code(new)
         }
+    }
+
+    /// Nothing but the recording code is the same, and the lengths are not: one code is sometimes
+    /// used for two recordings. A catalog id or a link stands for one song, whatever its length.
+    fn only_shares_a_code(&self, new: &NewSong) -> bool {
+        let shares = |code: bool| {
+            new.keys
+                .iter()
+                .any(|key| (key.0 == "isrc") == code && self.keys.contains(key))
+        };
+        shares(true)
+            && !shares(false)
+            && !new.link.as_ref().is_some_and(|link| self.has_link_to(link))
+            && self
+                .duration
+                .zip(known_duration(&new.track))
+                .is_some_and(|(own, other)| !close_durations(own, other))
     }
 
     /// Both have an identifier of one kind, and not the same.
@@ -7149,7 +7161,10 @@ impl CurrentSongs {
             link: link.map(|link| NewLink::new(link.text.clone(), link.exists)),
         };
         if !found.is_empty() {
-            found.retain(|index| !self.songs[*index].evidence.other_recording(&new.keys));
+            found.retain(|index| {
+                let evidence = &self.songs[*index].evidence;
+                !evidence.other_recording(&new.keys) && !evidence.only_shares_a_code(&new)
+            });
             if found.is_empty() {
                 return Ok(Pick::New(Box::new(new)));
             }
@@ -10410,6 +10425,70 @@ mod tests {
         );
         assert_eq!(named(&store, vec![second]), [ids[1].clone()]);
         assert_eq!(named(&store, vec![first]), [ids[0].clone()]);
+    }
+
+    #[test]
+    fn an_edited_file_with_another_length_for_one_code_means_another_song() {
+        let song = |seconds: f64| {
+            let text = format!("artist,title,isrc,duration\nExample,Song,USABC2400001,{seconds}\n");
+            crate::imports::parse(&text, "csv").unwrap().remove(0)
+        };
+        for (own, other) in [(180.0, 245.0), (245.0, 180.0)] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+            let file = dir.path().join("case.m3u8");
+            let resolve = |entries: &[&Track], current: &[Track]| {
+                let entries = entries.iter().map(|track| file_entry(track, None));
+                write_playlist(&file, entries.collect());
+                let text = fs::read_to_string(&file).unwrap();
+                resolve_mirror_edit(&store, &text, dir.path(), current, None)
+                    .unwrap()
+                    .0
+            };
+            let here = store.save_track(&song(own)).unwrap();
+            let edited = resolve(&[&song(other)], std::slice::from_ref(&here));
+            assert_eq!(edited.len(), 1);
+            assert_ne!(edited[0].id, here.id, "{own} {other}");
+            assert_eq!(edited[0].duration_seconds, Some(other));
+            // With both there, each entry is its own song in either order.
+            let there = store.save_track(&edited[0]).unwrap();
+            let both = [here.clone(), there.clone()];
+            for order in [[&here, &there], [&there, &here]] {
+                let read = resolve(&order, &both);
+                assert_eq!(read.len(), 2);
+                for (read, expected) in read.iter().zip(order) {
+                    assert_eq!(read.id, expected.id, "{own} {other}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_equal_catalog_id_is_one_song_whatever_its_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+        let read = |seconds: f64| {
+            let track = Track {
+                id: "spotify:4uLU6hMCjMI75M1A2tKUQC".into(),
+                provider: "spotify".into(),
+                provider_id: "4uLU6hMCjMI75M1A2tKUQC".into(),
+                source_url: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC".into(),
+                isrc: Some("USABC2400001".into()),
+                duration_seconds: Some(seconds),
+                ..streamed(1)
+            };
+            crate::portable_playlist::PortableTrack::from_track(&track).to_track()
+        };
+        let first = read(180.0);
+        assert!(SongEvidence::of(&first)
+            .keys
+            .iter()
+            .any(|key| key.0 == "spotify.track"));
+        store.save_track(&first).unwrap();
+        for seconds in [186.0, 245.0] {
+            let named = name_read_songs(&store, vec![ReadSong::New(read(seconds))]).unwrap();
+            assert_eq!(named[0].id, first.id, "{seconds}");
+        }
     }
 
     #[test]

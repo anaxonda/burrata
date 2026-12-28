@@ -108,9 +108,11 @@ pub fn edit_collection_entries(
         Some(edit) => edit.ensure_editable_collection(store, collection_id)?,
         None => collection_id.to_owned(),
     };
-    record_entry_origin(store, &target, tracks)?;
     // A guest never writes to a song of the host.
     let guest = crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok();
+    if guest {
+        record_entry_origin(store, &target, tracks)?;
+    }
     if unique {
         if guest {
             store.add_to_collection(&target, tracks)?;
@@ -124,6 +126,10 @@ pub fn edit_collection_entries(
         store.append_playlist_entries(&target, tracks)?;
     } else {
         store.append_import_entries(&target, tracks)?;
+    }
+    // Only once they are there: a refused list changes nothing.
+    if !guest {
+        record_entry_origin(store, &target, tracks)?;
     }
     Ok(target)
 }

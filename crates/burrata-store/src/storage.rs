@@ -6073,7 +6073,10 @@ impl Store {
             version: track.version.clone(),
             ..Track::default()
         };
-        let saved = import_listings(self.hooks.as_ref(), &self.lock_connection()?, &candidates)?;
+        let saved = {
+            let conn = self.lock_connection()?;
+            import_listings(self.hooks.as_ref(), &conn, &candidates)?
+        };
         for track in saved.into_iter().map(|listing| listing.track) {
             let known = RecordingEvidence::of(&track);
             if let Some(code) = known.code.clone() {
@@ -6137,8 +6140,10 @@ impl Store {
                     id = own_id(attempt);
                     // Only the first ones were looked up with the others.
                     let ids = std::slice::from_ref(&id);
-                    let saved =
-                        import_listings(self.hooks.as_ref(), &self.lock_connection()?, ids)?.pop();
+                    let saved = {
+                        let conn = self.lock_connection()?;
+                        import_listings(self.hooks.as_ref(), &conn, ids)?.pop()
+                    };
                     if let Some(saved) = saved.filter(|_| !taken.contains_key(&id)) {
                         taken.insert(id.clone(), RecordingEvidence::of(&saved.track));
                         names.insert(id.clone(), spelling(&saved.track));
@@ -12402,16 +12407,41 @@ fn import_listings(
 }
 
 /// Save the recording code and length of imported songs with the listings that lack them, so that
-/// a song known by its names only is that recording from now on. Nothing is replaced, and a song
-/// that has other names by now stays as it is.
+/// a song known by its names only is that recording from now on. Nothing is replaced. A list read
+/// before the library changed is refused when one of its songs is another one by now.
 fn fill_import_evidence(
     hooks: &dyn crate::hooks::StoreHooks,
     tx: &Connection,
     tracks: &[Track],
 ) -> Result<()> {
     use burrata_core::imports::{same_names, RecordingEvidence};
+    let imports = || tracks.iter().filter(|track| track.provider == "import");
+    let ids = imports()
+        .map(|track| track.id.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let listings = import_listings(hooks, tx, &ids)?
+        .into_iter()
+        .map(|listing| (listing.track.id.clone(), listing))
+        .collect::<HashMap<_, _>>();
+    // The id of a song read from a list was chosen for what the library held at that time. One
+    // that comes from the library itself is meant by its id, whatever its names are by now.
+    for track in imports().filter(|track| track.provenance.get("manualFields").is_none()) {
+        let Some(listing) = listings.get(&track.id) else {
+            continue;
+        };
+        if !same_names(&listing.track, track)
+            || RecordingEvidence::of(&listing.track).contradicts(&RecordingEvidence::of(track))
+        {
+            return Err(format!(
+                "\"{} - {}\" changed in the library after this list was read. Nothing was added. Preview the list again.",
+                track.artist, track.title
+            ));
+        }
+    }
     let mut says = std::collections::BTreeMap::<&str, (&Track, RecordingEvidence)>::new();
-    for track in tracks.iter().filter(|track| track.provider == "import") {
+    for track in imports() {
         let evidence = RecordingEvidence::of(track);
         if evidence.strength() == 0 {
             continue;
@@ -12427,8 +12457,7 @@ fn fill_import_evidence(
             }
         }
     }
-    let ids = says.keys().map(|id| (*id).to_owned()).collect::<Vec<_>>();
-    for listing in import_listings(hooks, tx, &ids)? {
+    for listing in listings.into_values() {
         let Some((track, evidence)) = says.get(listing.track.id.as_str()) else {
             continue;
         };
@@ -15490,9 +15519,32 @@ mod tests {
         assert_ne!(songs[0].id, renamed.id);
         store.append_import_entries(&list, &songs).unwrap();
         untouched(&store);
-        // Also when it was renamed after the list was read.
-        store.append_import_entries(&list, &read(row)).unwrap();
-        store.add_imports_to_collection(&list, &read(row)).unwrap();
+        // A list read before it was renamed is refused as a whole, whatever it says of the song.
+        for row in [row, "Example,Song,,"] {
+            let stale = read(&format!("Example,Other,,\n{row}"));
+            for refused in [
+                store.append_import_entries(&list, &stale),
+                store.add_imports_to_collection(&list, &stale),
+            ] {
+                assert!(refused.unwrap_err().contains("Preview the list again"));
+            }
+            assert!(store.get_track(&stale[0].id).unwrap().is_none());
+        }
+        let members = store.list_tracks("collection", Some(&list)).unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].id, songs[0].id);
+        untouched(&store);
+        // The song itself can be added, also from a view that still shows its old name.
+        let own = store.create_collection("Own").unwrap().id;
+        assert_eq!(renamed.title, "Song");
+        store
+            .append_import_entries(&own, std::slice::from_ref(&renamed))
+            .unwrap();
+        store
+            .add_imports_to_collection(&own, std::slice::from_ref(&renamed))
+            .unwrap();
+        let members = store.list_tracks("collection", Some(&own)).unwrap();
+        assert_eq!(members[0].id, renamed.id);
         untouched(&store);
         drop(store);
         let store = Store::open_for_test(&path).unwrap();
@@ -15505,6 +15557,43 @@ mod tests {
         // By its present name it is found under no other id than the one of that name.
         let present = store.name_imported_songs(read("Example,Another Song,,"));
         assert_ne!(present.unwrap()[0].id, renamed.id);
+    }
+
+    #[test]
+    fn of_two_lists_read_at_once_the_second_is_read_again() {
+        let read = |row: &str| {
+            let text = format!("artist,title,isrc,duration\nExample,Song,{row}\n");
+            burrata_core::imports::parse(&text, "csv").unwrap()
+        };
+        for unique in [false, true] {
+            let (_dir, store) = db();
+            let list = store.create_collection("Imported").unwrap().id;
+            let add = |songs: &[Track]| {
+                if unique {
+                    store.add_imports_to_collection(&list, songs)
+                } else {
+                    store.append_import_entries(&list, songs)
+                }
+            };
+            let one = store.name_imported_songs(read("USABC2400001,180"));
+            let two = store.name_imported_songs(read("USABC2400002,245"));
+            add(&one.unwrap()).unwrap();
+            let refused = add(&two.unwrap()).unwrap_err();
+            assert!(refused.contains("Preview the list again"), "{refused}");
+            let codes = || {
+                let members = store.list_tracks("collection", Some(&list)).unwrap();
+                let mut codes = members
+                    .into_iter()
+                    .filter_map(|track| track.isrc)
+                    .collect::<Vec<_>>();
+                codes.sort();
+                codes
+            };
+            assert_eq!(codes(), ["USABC2400001"]);
+            let two = store.name_imported_songs(read("USABC2400002,245"));
+            add(&two.unwrap()).unwrap();
+            assert_eq!(codes(), ["USABC2400001", "USABC2400002"]);
+        }
     }
 
     #[test]
