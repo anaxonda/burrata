@@ -26276,6 +26276,7 @@ mod local_alternative_notice_tests {
             },
             proof_strength: ProofStrength::MetadataOnly,
             evidence: None,
+            playback_only: false,
         };
         store.save_asset(&asset).unwrap();
         assert!(store

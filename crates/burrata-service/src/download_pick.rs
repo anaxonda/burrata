@@ -457,6 +457,7 @@ mod tests {
             },
             proof_strength: proof,
             evidence: None,
+            playback_only: false,
         }
     }
 

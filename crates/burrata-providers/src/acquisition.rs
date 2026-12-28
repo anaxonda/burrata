@@ -16144,6 +16144,7 @@ mod tests {
                 base_title_agrees_beside_unresolved_annotation: false,
                 stage_name_credit_match: false,
             }),
+            playback_only: false,
         }
     }
 

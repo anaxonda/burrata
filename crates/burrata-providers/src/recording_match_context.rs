@@ -17,6 +17,8 @@ use std::{collections::HashMap, sync::Arc};
 pub struct AssessmentContext {
     flexible_options: recording_match::FlexibleMatchingOptions,
     primary_credit_override: Option<Vec<String>>,
+    /// Set for playback only: see [`names_only_assessment`].
+    playback: bool,
     occurrence_titles: Option<(Track, crate::lyrics_aliases::PlaybackRecordingTitles)>,
     artist_profiles: ArtistProfileLookupMemo,
     search_identity: Option<(String, Arc<(Vec<String>, Vec<String>)>)>,
@@ -67,52 +69,6 @@ fn candidate_name_pairs(candidate: &Candidate) -> (Vec<(String, String)>, Vec<St
     (pairs, vec![candidate.title.clone()])
 }
 
-/// The candidate's artist when only its script differs from the requested one ("Yang Hyun Kyung",
-/// "양현경") and the release proves it: the same native title on the same album, and the album's
-/// own title names the artist ("양현경 - 수선화").
-fn same_release_artist_in_other_script(
-    track: &Track,
-    candidate: &Candidate,
-    pairs: &[(String, String)],
-) -> Option<String> {
-    use crate::search_names::{has_native_script, latin_only};
-    let manual = &track.provenance["manualFields"];
-    let album = track.album.as_deref()?;
-    let found = candidate.source_metadata.as_ref()?["album"].as_str()?;
-    let same = |a: &str, b: &str| {
-        let a = crate::matching::normalize(a);
-        !a.is_empty() && a == crate::matching::normalize(b)
-    };
-    if manual["artist"] == true
-        || manual["artistCredits"] == true
-        || !has_native_script(&track.title)
-        || !same(album, found)
-        || same(album, &track.title)
-    {
-        return None;
-    }
-    let one_name = |name: &str| !name.contains([',', '&', '/', ';', '+', '(', '[']);
-    let requested_latin = latin_only(&track.artist)?;
-    let album_words = format!(" {} ", crate::matching::normalize(album));
-    pairs
-        .iter()
-        .find(|(artist, title)| {
-            let native = if requested_latin {
-                artist
-            } else {
-                &track.artist
-            };
-            let native = crate::matching::normalize(native);
-            same(title, &track.title)
-                && one_name(artist)
-                && one_name(&track.artist)
-                && latin_only(artist) == Some(!requested_latin)
-                && native.chars().count() >= 2
-                && album_words.contains(&format!(" {native} "))
-        })
-        .map(|(artist, _)| artist.clone())
-}
-
 /// Title and album agree and only the Latin accents of the title differ ("Bembé dè plena",
 /// "Bembe De Plena").
 fn same_release_title_without_accents(
@@ -147,8 +103,24 @@ fn same_album(track: &Track, candidate: &Candidate) -> bool {
             .is_some_and(|album| crate::matching::normalize(album) == requested)
 }
 
+/// Words between the names of an ensemble that spellings leave out or replace by a comma.
+const CONNECTING_WORDS: &[&str] = &[
+    "of", "the", "and", "und", "et", "e", "y", "di", "del", "dello", "della", "dei", "degli",
+    "delle", "al", "alla", "alle", "il", "la", "le", "les", "de", "des", "du", "der", "die", "das",
+    "den", "van", "von",
+];
+
+/// The words that identify a performer, in order.
+fn significant_words(name: &str) -> Vec<String> {
+    burrata_core::recording_identity::artist_search_fold(name)
+        .split_whitespace()
+        .filter(|word| !CONNECTING_WORDS.contains(word))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The upload's performers when the same album has the same title and at least two of the same
-/// people, and the only difference is how one of them is written ("Orchestra del Teatro alla
+/// people, and the only difference is how one of them is spelled ("Orchestra del Teatro alla
 /// Scala, Milano" / "… di Milano") or the composer named before the title ("Mozart: …").
 fn same_release_performers(track: &Track, candidate: &Candidate) -> Option<(Vec<String>, String)> {
     let manual = &track.provenance["manualFields"];
@@ -209,136 +181,216 @@ fn same_release_performers(track: &Track, candidate: &Candidate) -> Option<(Vec<
         .filter(|name| !found.iter().any(|other| fold(other) == fold(name)))
         .collect();
     let mut shared = std::collections::BTreeSet::new();
+    let mut respelled = false;
     for name in &found {
         if requested.iter().any(|other| fold(other) == fold(name)) {
             shared.insert(fold(name));
             continue;
         }
-        // Another writing of one missing performer, not another performer.
-        let own = words(name);
-        let at = missing.iter().position(|other| {
-            let other = words(other);
-            let common = own.intersection(&other).count();
-            common >= 3 && common * 3 >= own.len().max(other.len()) * 2
-        })?;
+        // One performer spelled differently, never a similar name and never a second one.
+        let own = significant_words(name);
+        let at = missing
+            .iter()
+            .position(|other| own.len() >= 2 && significant_words(other) == own)?;
+        if std::mem::replace(&mut respelled, true) {
+            return None;
+        }
         missing.remove(at);
     }
     (shared.len() >= 2 && missing.iter().all(|name| composer == Some(fold(name))))
         .then_some((found, title))
 }
 
-/// A request rewritten to the candidate's spelling.
-struct NameVariant {
-    request: Track,
-    /// Only the upload's own text or release says the names are the same, not a verified identity:
-    /// good enough to play, never to be remembered as this exact recording.
-    unverified: bool,
+/// The request with its performers named as `performers`. Every identifier stays, so evidence of
+/// another recording still refuses the candidate.
+fn with_performers(track: &Track, performers: &[String]) -> Track {
+    let fold = burrata_core::recording_identity::artist_search_fold;
+    let mut request = track.clone();
+    request.artist = performers.join(", ");
+    if !request.provenance.is_object() {
+        request.provenance = serde_json::json!({});
+    }
+    let renamed = |known: &[Value]| -> Value {
+        performers
+            .iter()
+            .map(|name| {
+                let same = known.iter().find(|row| {
+                    row["name"]
+                        .as_str()
+                        .is_some_and(|other| fold(other) == fold(name))
+                });
+                let mut row = same.cloned().unwrap_or_else(|| serde_json::json!({}));
+                row["name"] = serde_json::json!(name);
+                row
+            })
+            .collect()
+    };
+    let provenance = &mut request.provenance;
+    let mut credited = false;
+    for (source, list) in [("catalog", "artists"), ("remoteCatalog", "artistRefs")] {
+        let known = provenance[source][list].as_array().cloned();
+        if let Some(known) = known.filter(|rows| !rows.is_empty()) {
+            provenance[source][list] = renamed(&known);
+            if !provenance[source]["artistCount"].is_null() {
+                provenance[source]["artistCount"] = serde_json::json!(performers.len());
+            }
+            credited = true;
+        }
+    }
+    let known = provenance["artistCredits"].as_array().cloned();
+    if known.is_some() || !credited {
+        provenance["artistCredits"] = renamed(&known.unwrap_or_default());
+    }
+    request
+}
+
+/// The candidate's own artist and title (or its "Artist - Title" text) when they equal a verified
+/// name and title variant of the requested track.
+fn verified_name_pair(
+    store: &Store,
+    track: &Track,
+    candidate: &Candidate,
+    context: &mut AssessmentContext,
+) -> Option<(String, String)> {
+    let identity = context.search_identity(store, track);
+    let (artists, titles) = &*identity;
+    if artists.len() < 2 && titles.len() < 2 {
+        return None;
+    }
+    let (pairs, combined) = candidate_name_pairs(candidate);
+    pairs
+        .iter()
+        .find(|(artist, title)| crate::search_names::pair_matches(artists, titles, artist, title))
+        .cloned()
+        .or_else(|| {
+            combined
+                .iter()
+                .find_map(|text| crate::search_names::combined_text_pair(artists, titles, text))
+        })
+}
+
+/// Nothing to gain when the candidate already uses the requested spelling.
+fn same_spelling(track: &Track, artist: &str, title: &str) -> bool {
+    crate::matching::normalize_single_artist_name(artist)
+        == crate::matching::normalize_single_artist_name(&track.artist)
+        && crate::matching::normalize(title) == crate::matching::normalize(&track.title)
 }
 
 /// Replace only the string-equality step: when the candidate's own artist and title (or its
-/// "Artist - Title" text) equal a verified name and title variant of the requested track, or
-/// carry the requested spelling next to one in another script, the request is rewritten to that
-/// spelling and assessed by the unchanged evaluator, so duration, version and identity gates all
-/// still apply. Cache only, no network.
+/// "Artist - Title" text) equal a verified name and title variant of the requested track, the
+/// request is rewritten to that spelling and assessed by the unchanged evaluator, so duration,
+/// version and identity gates all still apply. Cache only, no network.
 fn search_name_variant_request(
     store: &Store,
     track: &Track,
     candidate: &Candidate,
     context: &mut AssessmentContext,
-) -> Option<NameVariant> {
+) -> Option<Track> {
     if !crate::lyrics_aliases::safe_playback_title(&track.title) {
         return None;
     }
-    let (pairs, combined) = candidate_name_pairs(candidate);
-    let identity = context.search_identity(store, track);
-    let (artists, titles) = &*identity;
-    let verified = if artists.len() < 2 && titles.len() < 2 {
-        None
-    } else {
-        pairs
-            .iter()
-            .find(|(artist, title)| {
-                crate::search_names::pair_matches(artists, titles, artist, title)
-            })
-            .cloned()
-            .or_else(|| {
-                combined
-                    .iter()
-                    .find_map(|text| crate::search_names::combined_text_pair(artists, titles, text))
-            })
-    };
-    let unverified = verified.is_none();
+    let (artist, title) = verified_name_pair(store, track, candidate, context)?;
+    if same_spelling(track, &artist, &title) {
+        return None;
+    }
+    let mut variant = track.clone();
+    variant.artist = artist;
+    variant.title = title;
+    Some(variant)
+}
+
+/// The request in the candidate's spelling when only the upload's own text, its release or an
+/// original-name lookup says that the names are the same. Cache only, no network.
+fn names_only_request(
+    store: &Store,
+    track: &Track,
+    candidate: &Candidate,
+    context: &mut AssessmentContext,
+) -> Option<Track> {
     // Another performance with the same names hardly ever has the same length.
     let same_length = track
         .duration_seconds
         .zip(candidate.duration_seconds)
         .is_some_and(|(wanted, found)| (wanted - found).abs() <= 3.0);
-    if unverified && !same_length {
-        return None;
-    }
-    if unverified {
-        if let Some((performers, title)) = same_release_performers(track, candidate) {
-            let mut request = track.clone();
-            request.artist = performers.join(", ");
-            request.title = title;
-            if let Some(provenance) = request.provenance.as_object_mut() {
-                for key in ["catalog", "remoteCatalog", "recordingContext"] {
-                    provenance.remove(key);
-                }
-                provenance.insert(
-                    "artistCredits".into(),
-                    performers
-                        .iter()
-                        .map(|name| serde_json::json!({"name":name}))
-                        .collect(),
-                );
-            } else {
-                request.provenance = serde_json::json!({"artistCredits": performers
-                    .iter()
-                    .map(|name| serde_json::json!({"name":name}))
-                    .collect::<Vec<_>>()});
-            }
-            return Some(NameVariant {
-                request,
-                unverified,
-            });
-        }
-    }
-    let native = if unverified {
-        crate::native_names::cached(store, track)
-    } else {
-        Default::default()
-    };
-    let (artist, title) = verified.or_else(|| {
-        let artists = [artists.as_slice(), &native.artists].concat();
-        let titles = [titles.as_slice(), &native.titles].concat();
-        let (artists, titles) = (&artists, &titles);
-        pairs
-            .iter()
-            .find(|(artist, title)| {
-                crate::search_names::spelled_pair_matches(artists, titles, artist, title)
-            })
-            .cloned()
-            .or_else(|| {
-                same_release_artist_in_other_script(track, candidate, &pairs)
-                    .map(|artist| (artist, track.title.clone()))
-            })
-            .or_else(|| same_release_title_without_accents(track, candidate, &pairs))
-    })?;
-    // Nothing to gain when the candidate already uses the requested spelling.
-    if crate::matching::normalize_single_artist_name(&artist)
-        == crate::matching::normalize_single_artist_name(&track.artist)
-        && crate::matching::normalize(&title) == crate::matching::normalize(&track.title)
+    if !same_length
+        || !crate::lyrics_aliases::safe_playback_title(&track.title)
+        || verified_name_pair(store, track, candidate, context).is_some()
     {
         return None;
     }
-    let mut request = track.clone();
-    request.artist = artist;
+    if let Some((performers, title)) = same_release_performers(track, candidate) {
+        let mut request = with_performers(track, &performers);
+        request.title = title;
+        return Some(request);
+    }
+    let identity = context.search_identity(store, track);
+    let native = crate::native_names::cached(store, track);
+    let artists = [identity.0.as_slice(), &native.artists].concat();
+    let titles = [identity.1.as_slice(), &native.titles].concat();
+    let (pairs, _) = candidate_name_pairs(candidate);
+    let (artist, title) = pairs
+        .iter()
+        .find(|(artist, title)| {
+            crate::search_names::spelled_pair_matches(&artists, &titles, artist, title)
+        })
+        .cloned()
+        .or_else(|| same_release_title_without_accents(track, candidate, &pairs))?;
+    if same_spelling(track, &artist, &title) {
+        return None;
+    }
+    let one_credit = burrata_core::recording_identity::RecordingIdentity::from_track(track)
+        .credits
+        .len()
+        <= 1;
+    let mut request = if one_credit {
+        with_performers(track, &[artist])
+    } else {
+        Track {
+            artist,
+            ..track.clone()
+        }
+    };
     request.title = title;
-    Some(NameVariant {
-        request,
-        unverified,
-    })
+    Some(request)
+}
+
+/// Assess a candidate that matches by name only. The result is marked `playback_only`: it may be
+/// played now, but it is not evidence of the requested recording and nothing may remember it.
+fn names_only_assessment(
+    store: &Store,
+    track: &Track,
+    candidate: &Candidate,
+    level: MatchLevel,
+    stage: MatchStage,
+    known_isrc: Option<&str>,
+    ordinary: &MatchAssessment,
+    context: &mut AssessmentContext,
+) -> Option<MatchAssessment> {
+    let contradicted = ordinary.dimensions.isrc == Comparison::Conflict
+        || ordinary.dimensions.work == Comparison::Conflict
+        || ordinary
+            .reasons
+            .contains(&recording_match::MatchReason::ConflictingRequestIdentifiers)
+        || ordinary
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.identifier_conflict);
+    if contradicted {
+        return None;
+    }
+    let mut request = names_only_request(store, track, candidate, context)?;
+    if request.isrc.is_none() && track.provenance["manualFields"]["isrc"] != true {
+        request.isrc = known_isrc.map(str::to_owned);
+    }
+    let mut found = recording_match::assess_with_options(
+        &request,
+        candidate,
+        level,
+        stage,
+        &context.flexible_options,
+    );
+    found.playback_only = true;
+    Some(found)
 }
 
 /// Return an artist rendering from the authority appropriate to this stage.
@@ -511,6 +563,12 @@ impl AssessmentContext {
             flexible_options: options,
             ..Self::default()
         }
+    }
+    /// Also accept uploads whose names only look like the request. Such a match may be played, but
+    /// it proves nothing: downloads and metadata never ask for it.
+    pub fn for_playback(mut self) -> Self {
+        self.playback = true;
+        self
     }
     pub fn with_primary_credit_override(mut self, credits: Vec<String>) -> Self {
         self.primary_credit_override = Some(credits);
@@ -1391,6 +1449,32 @@ mod tests {
         assert_eq!(manual.action, MatchAction::Reject);
     }
 
+    /// As the playback resolver asks; [`assess`] is what downloads and metadata see.
+    fn assess_for_playback(
+        store: &Store,
+        track: &Track,
+        candidate: &Candidate,
+        level: MatchLevel,
+        stage: MatchStage,
+    ) -> MatchAssessment {
+        let ordinary = assess(store, track, candidate, level, stage);
+        assert!(crate::radio_song::is_playback_lead(track) || !ordinary.playback_only);
+        let mut context = AssessmentContext::default().for_playback();
+        let found = assess_with_context(store, track, candidate, level, stage, &mut context);
+        if found.playback_only {
+            assert_ne!(found.relationship, MatchRelationship::Exact);
+            assert!(level != MatchLevel::Exact || found.action != MatchAction::Accept);
+            assert!(
+                crate::radio_song::is_playback_lead(track)
+                    || ordinary.action != MatchAction::Accept,
+                "a name match is only added where the ordinary policy refuses"
+            );
+        } else {
+            assert_eq!(found, ordinary);
+        }
+        found
+    }
+
     fn accepted_at(stage: MatchStage) -> MatchAction {
         match stage {
             MatchStage::Search => MatchAction::Inspect,
@@ -1451,7 +1535,7 @@ mod tests {
         let title = "Mozart: Piano Concerto No. 23 in A Major, K. 488: II. Adagio";
         let scala = "Orchestra del Teatro alla Scala di Milano";
         let run = |candidate: &Candidate, stage| {
-            assess(&store, &song, candidate, MatchLevel::Balanced, stage)
+            assess_for_playback(&store, &song, candidate, MatchLevel::Balanced, stage)
         };
         let performers = [
             "Vladimir Horowitz",
@@ -1463,6 +1547,7 @@ mod tests {
             let found = run(&upload(&performers, title, album, 334.0), stage);
             assert_eq!(found.action, accepted_at(stage), "{found:#?}");
             assert_eq!(found.relationship, MatchRelationship::Probable);
+            assert!(found.playback_only);
         }
         let other_movement = "Mozart: Piano Concerto No. 23 in A Major, K. 488: III. Allegro assai";
         for (artists, title, album, seconds) in [
@@ -1479,6 +1564,30 @@ mod tests {
                     "Vladimir Horowitz",
                     "Berliner Philharmoniker",
                     "Carlo Maria Giulini",
+                ],
+                title,
+                album,
+                334.0,
+            ),
+            // Similar names are not one name.
+            (
+                vec![
+                    "Vladimir Horowitz",
+                    "Orchestra del Teatro alla Fenice di Milano",
+                    "Carlo Maria Giulini",
+                    "Wolfgang Amadeus Mozart",
+                ],
+                title,
+                album,
+                334.0,
+            ),
+            // A second performer spelled differently.
+            (
+                vec![
+                    "Vladimir Horowitz",
+                    scala,
+                    "Carlo Maria de Giulini",
+                    "Wolfgang Amadeus Mozart",
                 ],
                 title,
                 album,
@@ -1514,9 +1623,72 @@ mod tests {
                 "{artists:?} {title} {album} {seconds}"
             );
         }
+        // Another orchestra whose name shares most of its words.
+        let royal = |name: &'static str| {
+            [
+                "Wolfgang Amadeus Mozart",
+                "Vladimir Horowitz",
+                name,
+                "Carlo Maria Giulini",
+            ]
+        };
+        let mut philharmonic = song.clone();
+        let rows = royal("Royal Philharmonic Orchestra");
+        philharmonic.artist = rows.join(", ");
+        philharmonic.provenance["catalog"]["artists"] =
+            rows.iter().map(|name| json!({"name":name})).collect();
+        for (name, plays) in [
+            ("The Royal Philharmonic Orchestra", true),
+            ("Royal Liverpool Philharmonic Orchestra", false),
+            ("Royal Scottish National Orchestra", false),
+            ("Philharmonic Orchestra", false),
+        ] {
+            let found = assess_for_playback(
+                &store,
+                &philharmonic,
+                &upload(&royal(name), title, album, 334.0),
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            );
+            assert_eq!(
+                found.action == MatchAction::Accept,
+                plays,
+                "{name}: {found:#?}"
+            );
+        }
+        // Identifiers of the request still count, wherever they are kept.
+        let mut coded = upload(&performers, title, album, 334.0);
+        coded.source_metadata.as_mut().unwrap()["isrc"] = json!("USSM18700002");
+        for (path, code, plays) in [
+            ("recordingContext", "USSM18700001", false),
+            ("remoteCatalog", "USSM18700001", false),
+            ("recordingContext", "USSM18700002", true),
+        ] {
+            let mut known = song.clone();
+            known.provenance[path] = json!({"isrc":code});
+            let found = assess_for_playback(
+                &store,
+                &known,
+                &coded,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            );
+            assert_eq!(found.action == MatchAction::Accept, plays, "{path} {code}");
+        }
+        let mut contradictory = song.clone();
+        contradictory.isrc = Some("USSM18700001".into());
+        contradictory.provenance["recordingContext"] = json!({"isrc":"USSM18700003"});
+        let found = assess_for_playback(
+            &store,
+            &contradictory,
+            &upload(&performers, title, album, 334.0),
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+        );
+        assert_ne!(found.action, MatchAction::Accept, "{found:#?}");
         let mut corrected = song.clone();
         corrected.provenance["manualFields"] = json!({"artist":true});
-        let kept = assess(
+        let kept = assess_for_playback(
             &store,
             &corrected,
             &upload(&performers, title, album, 334.0),
@@ -1540,7 +1712,7 @@ mod tests {
             ..Track::default()
         };
         let run = |artist: &str, title: &str, album: &str, seconds: f64| {
-            assess(
+            assess_for_playback(
                 &store,
                 &song,
                 &upload(&[artist], title, album, seconds),
@@ -1571,6 +1743,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::test_support::open_store(&directory.path().join("nat.sqlite")).unwrap();
         let song = Track {
+            provenance: json!({"catalog":{"verified":true,"provider":"spotify",
+                "providerId":"2U1Eu386dNyt83f3kXTWMu","artistCount":1,
+                "artists":[{"name":"Kim Chang-Wan","id":"0U6S9OZCnZZ4w76c5xiSxO"}]}}),
             id: "spotify:2U1Eu386dNyt83f3kXTWMu".into(),
             provider: "spotify".into(),
             provider_id: "2U1Eu386dNyt83f3kXTWMu".into(),
@@ -1581,7 +1756,7 @@ mod tests {
             ..Track::default()
         };
         let run = |artist: &str, title: &str, seconds: f64| {
-            assess(
+            assess_for_playback(
                 &store,
                 &song,
                 &upload(&[artist], title, "기타가 있는 수필", seconds),
@@ -1648,15 +1823,6 @@ mod tests {
                 upload(&["Mogwai", "Iggy Pop"], "Underground", "Underground", 306.0),
             ),
             (
-                song("David Bowie", "Fashion (2017 Remaster)", None, 290.0),
-                upload(
-                    &["David Bowie"],
-                    "Fashion",
-                    "Scary Monsters (And Super Creeps)",
-                    291.0,
-                ),
-            ),
-            (
                 song(act, "Les Yeux Noirs", Some(album), 174.0),
                 upload(&[act], "Les yeux noirs", album, 175.0),
             ),
@@ -1670,7 +1836,8 @@ mod tests {
                 upload(&["Marina Herlop"], guest, "Vas volant", 219.0),
             ),
         ] {
-            let run = |level| assess(&store, &song, &upload, level, MatchStage::Resolved);
+            let run =
+                |level| assess_for_playback(&store, &song, &upload, level, MatchStage::Resolved);
             let found = run(MatchLevel::Balanced);
             assert_eq!(
                 found.action,
@@ -1679,6 +1846,7 @@ mod tests {
                 song.title
             );
             assert_eq!(found.relationship, MatchRelationship::Probable);
+            assert!(found.playback_only);
             assert_ne!(run(MatchLevel::Exact).action, MatchAction::Accept);
         }
         let song = song("Mogwai", "Underground (feat. Iggy Pop)", None, 305.552);
@@ -1692,7 +1860,7 @@ mod tests {
             (&["Mogwai", "Other Guest"][..], "Underground", 306.0),
         ] {
             let upload = upload(artists, title, "Underground", seconds);
-            let found = assess(
+            let found = assess_for_playback(
                 &store,
                 &song,
                 &upload,
@@ -1735,7 +1903,7 @@ mod tests {
             ..Candidate::default()
         };
         let run = |track: &Track, candidate: &Candidate, stage| {
-            assess(&store, track, candidate, MatchLevel::Balanced, stage)
+            assess_for_playback(&store, track, candidate, MatchLevel::Balanced, stage)
         };
         let song = requested("Cho Yong Pil", "Red Dragonfly", 327.026);
         let upload = candidate("조용필 (CHO YONG PIL)", "고추잠자리 (Red Dragonfly)", 328.0);
@@ -1746,7 +1914,7 @@ mod tests {
             // Played, but never remembered as the verified source of this recording.
             assert_eq!(found.relationship, MatchRelationship::Probable);
         }
-        let exact = assess(
+        let exact = assess_for_playback(
             &store,
             &song,
             &upload,
@@ -1801,7 +1969,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_release_proves_an_artist_written_in_another_script() {
+    fn only_a_looked_up_name_connects_an_artist_written_in_another_script() {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::test_support::open_store(&directory.path().join("rel.sqlite")).unwrap();
         let requested = Track {
@@ -1812,6 +1980,9 @@ mod tests {
             title: "불 좀 켜주세요".into(),
             album: Some("양현경 - 수선화".into()),
             duration_seconds: Some(251.115),
+            provenance: json!({"catalog":{"verified":true,"provider":"spotify",
+                "providerId":"1HEaurHJ9JP8bCwXzLWgc4","artistCount":1,
+                "artists":[{"name":"Yang Hyun Kyung","id":"0U6S9OZCnZZ4w76c5xiSxO"}]}}),
             ..Track::default()
         };
         let candidate = |artist: &str, title: &str, album: &str, seconds: f64| Candidate {
@@ -1828,16 +1999,24 @@ mod tests {
             ..Candidate::default()
         };
         let run = |candidate: &Candidate, stage| {
-            assess(&store, &requested, candidate, MatchLevel::Balanced, stage)
+            assess_for_playback(&store, &requested, candidate, MatchLevel::Balanced, stage)
         };
         let (title, album) = ("불 좀 켜주세요", "양현경 - 수선화");
+        // The album names the artist, which says nothing about who sings on this upload.
+        let refused = run(
+            &candidate("양현경", title, album, 252.0),
+            MatchStage::Resolved,
+        );
+        assert_ne!(refused.action, MatchAction::Accept, "{refused:#?}");
+        // MusicBrainz: "Yang Hyun Kyung" is the only alias of its kind and belongs to 양현경.
+        crate::native_names::remember_for_test(&store, &requested, &[], &["양현경"]);
         for stage in [MatchStage::Search, MatchStage::Resolved] {
             let found = run(&candidate("양현경", title, album, 252.0), stage);
             assert_eq!(found.action, accepted_at(stage), "{found:#?}");
             assert_eq!(found.relationship, MatchRelationship::Probable);
         }
         let upload = candidate("양현경", title, album, 252.0);
-        let exact = assess(
+        let exact = assess_for_playback(
             &store,
             &requested,
             &upload,
@@ -1847,7 +2026,7 @@ mod tests {
         assert_ne!(exact.action, MatchAction::Accept, "{exact:#?}");
         let mut corrected = requested.clone();
         corrected.provenance = json!({"manualFields":{"artist":true}});
-        let kept = assess(
+        let kept = assess_for_playback(
             &store,
             &corrected,
             &upload,
@@ -1855,8 +2034,12 @@ mod tests {
             MatchStage::Resolved,
         );
         assert_ne!(kept.action, MatchAction::Accept, "{kept:#?}");
-        // An album that does not name the artist proves nothing: a cover single, a "best of".
+        // An album title proves nothing: a cover single, a "best of", a tribute, in both directions.
         for (artist, title, album, other) in [
+            ("IU", "밤편지", "아이유 헌정 앨범", "Someone Else"),
+            ("아이유", "밤편지", "아이유 헌정 앨범", "Someone Else"),
+            ("Someone Else", "밤편지", "아이유 헌정 앨범", "아이유"),
+            ("IU", "밤편지", "아이유 헌정 앨범", "아이유"),
             ("IU", "밤편지", "밤편지", "홍길동"),
             ("Zemfira", "Ночь", "Лучшее", "Кино"),
             ("양현경", "수선화", "포크 베스트", "Various Artists"),
@@ -1868,7 +2051,7 @@ mod tests {
                 duration_seconds: Some(252.0),
                 ..requested.clone()
             };
-            let found = assess(
+            let found = assess_for_playback(
                 &store,
                 &request,
                 &candidate(other, title, album, 252.0),
@@ -3066,7 +3249,7 @@ pub fn assess_with_aliases_and_context(
     runtime_variants: &[crate::artist_alias_discovery::VerifiedReleaseRuntimeVariant],
     context: &mut AssessmentContext,
 ) -> MatchAssessment {
-    let assessment = assess_with_aliases_and_context_impl(
+    let ordinary = assess_with_aliases_and_context_impl(
         store,
         track,
         candidate,
@@ -3079,16 +3262,27 @@ pub fn assess_with_aliases_and_context(
         context,
         true,
     );
-    cap_radio_lead(track, level, assessment)
+    let ordinary = cap_playback_only(track, level, ordinary);
+    if !context.playback {
+        return ordinary;
+    }
+    names_only_assessment(
+        store, track, candidate, level, stage, known_isrc, &ordinary, context,
+    )
+    .map(|found| cap_playback_only(track, level, found))
+    .filter(|found| priority(found) < priority(&ordinary))
+    .unwrap_or(ordinary)
 }
 
-/// A radio song played with a catalog lead's length is never proven to be that recording.
-pub(crate) fn cap_radio_lead(
+/// A match that rests on names alone, or on a radio song's catalog lead, is never proven to be the
+/// requested recording: at most Probable, and not accepted at the Exact level.
+pub(crate) fn cap_playback_only(
     track: &Track,
     level: MatchLevel,
     mut found: MatchAssessment,
 ) -> MatchAssessment {
-    if crate::radio_song::is_playback_lead(track) {
+    found.playback_only |= crate::radio_song::is_playback_lead(track);
+    if found.playback_only {
         if found.relationship == recording_match::MatchRelationship::Exact {
             found.relationship = recording_match::MatchRelationship::Probable;
         }
@@ -3218,18 +3412,12 @@ fn assess_with_aliases_and_context_impl(
     }
     if let Some(variant) = search_name_variant_request(store, track, candidate, context) {
         let mut next = recording_match::assess_with_options(
-            &variant.request,
+            &variant,
             candidate,
             level,
             stage,
             &context.flexible_options,
         );
-        if variant.unverified
-            && next.proof_strength != recording_match::ProofStrength::RecordingIdentifier
-            && next.relationship == recording_match::MatchRelationship::Exact
-        {
-            next.relationship = recording_match::MatchRelationship::Probable;
-        }
         // Names equal under a verified variant are lexical evidence only; they never create
         // an exact recording identity.
         if level == MatchLevel::Exact
@@ -3240,7 +3428,7 @@ fn assess_with_aliases_and_context_impl(
         }
         if priority(&next) < priority(&best) {
             best = next;
-            best_request = variant.request;
+            best_request = variant;
         }
     }
     if track.provider == "catalog"
@@ -3829,7 +4017,7 @@ pub fn assess_with_artist_credit_set_variant_and_options(
     let scoped = recording_match::assess_with_scoped_artist_credit_set_variant_and_options(
         track, candidate, level, stage, variant, options,
     );
-    let scoped = cap_radio_lead(track, level, scoped);
+    let scoped = cap_playback_only(track, level, scoped);
     if priority(&scoped) <= priority(&base) || base.action == MatchAction::Reject {
         scoped
     } else {
