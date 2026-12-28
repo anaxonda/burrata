@@ -7,8 +7,8 @@
   import { modalDialog, overPage } from "./lib/modal-dialog";
   import { keepFromLabel } from "./lib/keep-from-label";
   import { EASING, MOTION_MS, prefersReducedMotion } from "./lib/phone-motion";
-  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, expandable = false, page = false, children }: {
-    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; children: Snippet;
+  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, expandable = false, page = false, badge, children }: {
+    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; /** Beside the title. */ badge?: Snippet; children: Snippet;
   } = $props();
   const open = (node: HTMLDialogElement) => page ? overPage(node, onClose) : modalDialog(node, { onCancel: onClose, noAutofocus: true });
   let tall = $state(false);
@@ -35,7 +35,7 @@
     const area = event.currentTarget as HTMLElement;
     // The title row is a second place to pull at, for a finger only; its buttons stay buttons.
     const onHandle = area.classList.contains("sheet-handle");
-    if (dragPointer !== -1 || !onHandle && (event.pointerType !== "touch" || (event.target as Element).closest("button"))) return;
+    if (dragPointer !== -1 || !onHandle && (event.pointerType !== "touch" || (event.target as Element).closest("button, select"))) return;
     dragPointer = event.pointerId; dragFrom = event.clientY; pulling = true;
     area.setPointerCapture?.(event.pointerId);
   }
@@ -64,6 +64,7 @@
   <header class="phone-sheet-title" onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragCancel}>
     {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>←</button>{/if}
     <h2 class:long={title.length > 40}>{title}{#if subtitle}<small>{subtitle}</small>{/if}</h2>
+    {#if badge}{@render badge()}{/if}
     {#if closeX}<button type="button" class="sheet-close" aria-label="Close" onclick={() => leave()}>×</button>{/if}
   </header>
   <div class="phone-sheet-list">{@render children()}</div>

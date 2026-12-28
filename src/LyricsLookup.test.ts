@@ -132,10 +132,10 @@ describe("looking up words in lyrics", () => {
     expect(call).toHaveBeenLastCalledWith("lookup_word_online", { language: "fr", word: "sais" });
     expect(popup()!.textContent).toContain("to love");
     expect(popup()!.textContent).toContain("CC BY-SA 4.0");
-    await click(button(/^download the French dictionary \(6 MB\)$/));
+    await click(button(/^Download the French dictionary \(6 MB\) for all forms and offline use$/));
     expect(call).toHaveBeenCalledWith("download_dictionary", { language: "fr" });
     expect(popup()!.textContent).toContain("present");
-    expect(button(/^download/)).toBeUndefined();
+    expect(button(/^Download/)).toBeUndefined();
   });
 
   it("asks the translation service about a word that Wiktionary does not have, unless that costs", async () => {
@@ -150,7 +150,7 @@ describe("looking up words in lyrics", () => {
     await click(word("sais"));
     expect(asked()).toEqual(["lookup_dictionary_word", "lookup_word_online"]);
     expect(popup()!.textContent).toContain("There is no entry for this word.");
-    await click(button(/^Translate$/));
+    await click(button(/^Translate with AI$/));
     expect(popup()!.textContent).toContain("love, like");
   });
 
@@ -159,13 +159,13 @@ describe("looking up words in lyrics", () => {
     await show();
     await click(word("sais"));
     expect(asked()).toEqual(["lookup_dictionary_word"]);
-    await click(button(/^In this line$/));
+    await click(button(/^Explain with AI$/));
     expect(call).toHaveBeenLastCalledWith("explain_lyrics_word", { word: "sais", line: LINES[0]!.text, before: [], after: [LINES[1]!.text], language: "fr" });
     expect(popup()!.textContent).toContain("feels love");
     destroy?.(); document.body.innerHTML = "";
     await show({ wordLookup: { manage: true, translate: true, explain: false } });
     await click(word("sais"));
-    expect(button(/^In this line$/)).toBeUndefined();
+    expect(button(/^Explain with AI$/)).toBeUndefined();
   });
 
   it("looks up a word of the popup, and goes back", async () => {
@@ -188,7 +188,7 @@ describe("looking up words in lyrics", () => {
     await show();
     await click(word("sais"));
     expect(popup()!.querySelector("[role=alert]")!.textContent).toBe("No connection to look this word up, and the French dictionary is not installed.");
-    expect(button(/^download the French/)).toBeDefined();
+    expect(button(/^Download the French/)).toBeDefined();
     expect(asked()).not.toContain("translate_lyrics_phrase");
   });
 
@@ -210,7 +210,7 @@ describe("looking up words in lyrics", () => {
     installed = false; lyricsLookup.set(true);
     answers.download_dictionary = () => { throw new Error("No room"); };
     await show();
-    await click(word("sais")); await click(button(/^download/));
+    await click(word("sais")); await click(button(/^Download/));
     expect(popup()!.querySelector("[role=alert]")!.textContent).toBe("No room");
   });
 
@@ -219,7 +219,7 @@ describe("looking up words in lyrics", () => {
     await show({ wordLookup: { manage: false, translate: false }, translateLyrics: null });
     await click(word("sais"));
     expect(popup()!.textContent).toContain("The host has no French dictionary.");
-    expect(button(/^download/)).toBeUndefined();
+    expect(button(/^Download/)).toBeUndefined();
     expect(asked()).toEqual(["lookup_dictionary_word"]);
     await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
     window.getSelection()!.selectAllChildren(document.querySelector("[data-lyric-line]")!);
@@ -255,6 +255,8 @@ describe("looking up words in lyrics", () => {
     await rest(350); await settle();
     expect(call).toHaveBeenCalledWith("translate_lyrics_phrase", { text: "tu le sais\nNon, rien", context: LINES.map(line => line.text).join("\n"), language: "fr" });
     expect(popup()!.textContent).toContain("I love you");
+    expect(popup()!.textContent).toContain("tu le sais / Non, rien");
+    expect([...document.querySelectorAll(".asked")].map(node => node.textContent)).toEqual(["tu", "le", "sais", "Non", "rien"]);
     expect(popup()!.textContent).toContain("French to English · Machine translation by Google Translate");
     // The popup is closed and the words are still selected: a click elsewhere only clears them.
     await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
@@ -273,8 +275,23 @@ describe("looking up words in lyrics", () => {
     window.getSelection()!.selectAllChildren(document.querySelector("[data-lyric-line]")!);
     document.dispatchEvent(new Event("selectionchange")); await rest(350); await settle();
     expect(asked()).toEqual([]);
-    await click(button(/^Translate$/));
+    await click(button(/^Translate with AI$/));
     expect(popup()!.textContent).toContain("I love you");
+    // Once agreed, the next phrase is translated at once.
+    expect(localStorage.getItem("burrata.lyrics-phrase-model.v1")).toBe("1");
+    lyricsLookup.setPhraseModel(false);
+  });
+
+  it("offers Google's opinion as a link beside Wiktionary when a word has meanings", async () => {
+    lyricsLookup.set(true);
+    await show();
+    await click(word("sais"));
+    const link = button(/^Google Translate$/);
+    expect(link.closest(".credit")!.textContent).toContain("Wiktionary");
+    expect(popup()!.querySelector(".lookup-tools")!.textContent).toBe("Explain with AI Play from this line");
+    await click(link);
+    expect(popup()!.textContent).toContain("love, like");
+    expect(button(/^Google Translate$/)).toBeUndefined();
   });
 
   it("jumps on a click and looks up on hold, or the other way round", async () => {
@@ -288,7 +305,10 @@ describe("looking up words in lyrics", () => {
     pointer(word("sais"), "up"); await click(word("sais"));
     expect(word("sais").classList.contains("held")).toBe(false);
     expect(popup()).not.toBeNull(); expect(onSeek).not.toHaveBeenCalled();
+    // The word stays marked while the popup is open.
+    expect([...document.querySelectorAll(".asked")]).toEqual([word("sais")]);
     await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
+    expect(document.querySelector(".asked")).toBeNull();
     lyricsLookup.setClick("word"); await settle();
     expect(target.querySelector(".word-press")).not.toBeNull();
     await press(word("sais"), 500);

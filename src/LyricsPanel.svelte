@@ -243,6 +243,7 @@
     const list = pieces(line.textContent ?? "", cutLanguage), at = list.findIndex(piece => piece.start === Number(node.dataset.word));
     if (!list[at]) return;
     const time = canSeekLyricLines ? lyrics?.lines?.[Number(line.closest<HTMLElement>("[data-lyric-index]")?.dataset.lyricIndex)]?.timeSeconds : null;
+    asked = [node];
     const text = line.textContent ?? "", place = sourcePlainLines.indexOf(text);
     const beside = (lines: string[]) => lines.filter(one => one.trim()).map(one => one.slice(0, 1000));
     const wanted = { kind: "word", word: list[at].text, line: text.slice(0, 1000), before: place < 0 ? [] : beside(sourcePlainLines.slice(0, place)).slice(-4), after: place < 0 ? [] : beside(sourcePlainLines.slice(place + 1)).slice(0, 4), lineTranslation: translationOf(line), longer: longerWords(list, at), startsLine: !list.slice(0, at).some(piece => piece.word), ...(typeof time === "number" ? { time } : {}) } as const;
@@ -254,6 +255,13 @@
     const found = translation?.lines.find(one => ids.has(one.id))?.text ?? line.closest(".lyrics-line-row")?.querySelector(".translated-line")?.textContent;
     return found?.trim() || undefined;
   }
+  /** The words that the popup is about; they stay marked while it is open. */
+  let asked: HTMLElement[] = [];
+  $effect(() => {
+    const words = lookup ? asked : [];
+    for (const word of words) word.classList.add("asked");
+    return () => { for (const word of words) word.classList.remove("asked"); };
+  });
   /** Room for the handles under selected text. */
   const HANDLES = 44;
   /** Lines that go to the top of the screen, so that the sheet of a phone does not cover them. */
@@ -310,15 +318,17 @@
     if (!wordLookup?.translate || lookup && !lookup.page || !panel || !selection?.rangeCount || selection.isCollapsed) return;
     const range = selection.getRangeAt(0);
     const lines = [...panel.querySelectorAll<HTMLElement>("[data-lyric-line]")].filter(line => range.intersectsNode(line));
-    const text = lines.map(line => {
+    const selected = (node: HTMLElement) => {
       const part = document.createRange();
-      part.selectNodeContents(line);
-      if (line.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
-      if (line.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+      part.selectNodeContents(node);
+      if (node.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+      if (node.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
       return part.toString().trim();
-    }).filter(Boolean).join("\n");
+    };
+    const text = lines.map(selected).filter(Boolean).join("\n");
     if (text.length > 500 || text === phrase || pieces(text, cutLanguage).filter(piece => piece.word).length < 2) return;
     phrase = text;
+    asked = lines.flatMap(line => [...line.querySelectorAll<HTMLElement>("[data-word]")]).filter(word => range.intersectsNode(word) && selected(word));
     const context = lines.map(line => line.textContent ?? "").join("\n").slice(0, 2000);
     void openBeside(lines, range, rect => ({ kind: "phrase", text, context, rect, page: true }), true);
   }
@@ -891,6 +901,7 @@
   .lyrics-timing{display:grid;gap:.6rem;padding:.65rem .15rem 0;color:var(--muted,#b5beb8);font-size:.8rem}.lyrics-timing-stepper{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.5rem}.lyrics-timing-stepper span{text-align:center;font-variant-numeric:tabular-nums}.lyrics-timing button{padding:.4rem .5rem}.lyrics-timing button:disabled{opacity:.5;cursor:default}.lyrics-timing .lyrics-reset{justify-self:end}
   /* Over the line's seek button, so that words can be pressed and selected. */
   .word-lookup .lyrics-line-row p{position:relative;z-index:2;cursor:pointer}.word-lookup .lyric-word{border-radius:4px}.word-press .lyric-word{cursor:help}.word-press .lyric-word:hover,.word-lookup .lyric-word:global(.word-cursor),.word-lookup :global(.held){background:color-mix(in srgb,var(--accent) 22%,transparent)}
+  .word-lookup .lyric-word:global(.asked){color:var(--text,#f0f4f1);background:color-mix(in srgb,var(--accent) 45%,transparent);box-shadow:0 2px 0 var(--accent)}
   @media (hover:none){.word-press .lyric-word:not(:global(.word-cursor),:global(.held)):hover{background:none}}
   .word-lookup:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
   .lyrics-error{color:var(--danger,#ff8c8c)}.lyrics-error button{margin-left:.4rem}
