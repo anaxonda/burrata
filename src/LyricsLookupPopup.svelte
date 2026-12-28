@@ -94,9 +94,10 @@
     waiting?.abort(); progress = null; failure = ""; undone = ""; answer = null; page = null; opened = []; allSenses = false; translated = null; asking = false; refused = ""; choosing = false; explaining = false; told = null; untold = "";
     try {
       if (request.kind === "phrase") {
-        if (!translationReady || !target || !(machineWords || lyricsLookup.allowsModel(ai))) return;
+        const model = ai && lyricsLookup.allowsModel(ai) ? ai : undefined;
+        if (!translationReady || !target || !(machineWords || model)) return;
         busy = true;
-        const result = await translatePhrase({ text: request.text, context: request.context, language, into, model: lyricsLookup.allowsModel(ai) ? ai! : undefined });
+        const result = await translatePhrase({ text: request.text, context: request.context, language, into, model });
         if (mine === epoch) translated = result;
       } else {
         busy = true;
@@ -127,11 +128,11 @@
   const unreachable = (message: string) => navigator.onLine === false || /request failed|timed out|took too long|check the network/i.test(message);
   const trouble = (message: string) => unreachable(message) ? `No connection to look this word up${offered ? `, and the ${languageLabel} dictionary is not installed` : ""}.` : message;
   /** What the translation service says a word can mean. */
-  async function translateWord() {
+  async function translateWord(model?: PhraseModel) {
     if (request.kind !== "word" || asking) return;
     const mine = epoch;
     asking = true; refused = "";
-    try { const result = await translatePhrase({ text: word, context: inner ? "" : request.line, language, into, meanings: true, model: machineWords ? undefined : ai ?? undefined }); if (mine === epoch) translated = result; }
+    try { const result = await translatePhrase({ text: word, context: inner ? "" : request.line, language, into, meanings: true, model }); if (mine === epoch) translated = result; }
     catch (error) { if (mine === epoch) { refused = text(error); await changed(refused); } }
     finally { if (mine === epoch) asking = false; }
   }
@@ -207,7 +208,7 @@
       {:else if asking}<p class="quiet">Translating…</p>
       {:else if refused}
         <p role="alert">{trouble(refused)}</p>
-        <button type="button" class="lookup-button" onclick={() => void translateWord()}>Retry</button>
+        {#if machineWords}<button type="button" class="lookup-button" onclick={() => void translateWord()}>Retry</button>{/if}
       {/if}
 {/snippet}
 {#snippet allowModel()}
@@ -305,9 +306,15 @@
       {#if progress !== null}<p class="quiet">Downloading the {languageLabel} dictionary…</p><progress aria-label="Download" value={progress}></progress>
       {:else if offered}<p class="credit"><button type="button" class="lookup-link" onclick={() => void download()}>Download the {languageLabel} dictionary ({megabytes(offered.bytes ?? 0)}) for all forms and offline use</button></p>{/if}
       {#if undone}<p role="alert">{undone}</p>{/if}
-      {@const second = online && target && !native && !busy && !translated && !asking && !refused}
+      {@const second = online && target && !native && !busy && !translated && !asking && (!refused || !machineWords) && (machineWords || ai)}
       {#if found || second}<p class="credit">
-        {#if found}<a href={found.page} target="_blank" rel="noreferrer">Wiktionary ↗︎</a>, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>{/if}{#if found && second}{" · "}{/if}{#if second}<button type="button" class="lookup-link" onclick={() => void translateWord()}>{machineWords ? "Google Translate" : "Translate with AI"}</button>{/if}
+        {#if found}<a href={found.page} target="_blank" rel="noreferrer">Wiktionary ↗︎</a>, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>{/if}{#if found && second}{" · "}{/if}{#if second}
+          {#if machineWords}<button type="button" class="lookup-link" onclick={() => void translateWord()}>Google Translate</button>
+          {:else if ai}
+            {inner ? "Sends this word" : "Sends this word and its line"} to {modelProvider(ai)}. This can cost money.
+            <button type="button" class="lookup-link" onclick={() => void translateWord(ai!)}>Translate with AI</button>
+          {/if}
+        {/if}
       </p>{/if}
     {/if}
     {#if below}<div class="below"><button type="button" aria-label="Show more" title="Show more" onclick={() => box?.scrollBy({ top: box.clientHeight * .8, behavior: "smooth" })}>⌄</button></div>{/if}

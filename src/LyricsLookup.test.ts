@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 const call = vi.fn();
 vi.mock("./lib/api", async original => ({ ...await original<object>(), call: (...args: unknown[]) => call(...args) }));
+import { createClassComponent } from "svelte/legacy";
+import LyricsLookupPopup from "./LyricsLookupPopup.svelte";
 import LyricsPanel from "./LyricsPanel.svelte";
 import LyricsLookupSettings from "./LyricsLookupSettings.svelte";
 import { lyricsLookup, phraseModelsKey, setLyricsHost, type PhraseModel } from "./lib/lyrics-lookup.svelte";
@@ -270,6 +272,62 @@ describe("looking up words in lyrics", () => {
     expect(onSeek).toHaveBeenCalledWith(10);
   });
 
+  it("requires a new word translation decision after the connection changes", async () => {
+    const replacement = { ...DIRECT, model: "dearer" };
+    const reload = vi.fn(async () => { component.$set({ ai: replacement }); });
+    const component = createClassComponent({ component: LyricsLookupPopup, target: document.body, props: {
+      request: { kind: "word", word: "sais", line: LINES[0]!.text, longer: [], before: [], after: [], startsLine: false, page: false, rect: new DOMRect() },
+      language: "fr", onLanguage: vi.fn(), onClose: vi.fn(), translate: true, translationReady: true, ai: DIRECT, reload,
+    } });
+    destroy = () => component.$destroy();
+    await settle();
+    expect(popup()!.textContent).toContain("Sends this word and its line to OpenRouter (fixture). This can cost money.");
+    answers.translate_lyrics_phrase = () => { throw new Error("The AI connection was changed. Allow it again to use it"); };
+    await click(button(/^Translate with AI$/));
+    expect(reload).toHaveBeenCalledOnce();
+    expect(phrases()).toEqual([expect.objectContaining({ allowModel: DIRECT })]);
+    expect(button(/^Retry$/)).toBeUndefined();
+    expect(popup()!.textContent).toContain("OpenRouter (dearer)");
+    await click(button(/^Translate with AI$/));
+    expect(phrases()[1]).toHaveProperty("allowModel", replacement);
+    expect(lyricsLookup.allowsModel(replacement)).toBe(false);
+  });
+
+  it("honors another window's revocation before its storage event and keeps it revoked on edit", async () => {
+    lyricsLookup.set(true);
+    lyricsLookup.allowModel(DIRECT, true);
+    const { target } = await show({ wordLookup: { manage: true, translate: true, words: false, ai: DIRECT } });
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const other = frame.contentWindow!.localStorage;
+    const settings = mount(LyricsLookupSettings, { target: document.body, props: { ai: DIRECT } });
+    const closePanel = destroy;
+    destroy = () => { unmount(settings); closePanel?.(); };
+    await settle();
+    const box = document.querySelector<HTMLInputElement>("#lyrics-ai-setting")!;
+    expect(box.checked).toBe(true);
+    const grant = other.getItem(phraseModelsKey)!;
+    other.setItem(phraseModelsKey, "[]");
+    await settle();
+    expect(box.checked).toBe(false);
+    other.setItem(phraseModelsKey, grant);
+    await settle();
+    expect(box.checked).toBe(true);
+    // Delay delivery to exercise the independent check at submission and write time.
+    const delay = (event: StorageEvent) => event.stopImmediatePropagation();
+    window.addEventListener("storage", delay, true);
+    try {
+      other.setItem(phraseModelsKey, "[]");
+      await select(target.querySelector("[data-lyric-line]")!);
+      expect(phrases()).toEqual([]);
+      expect(button(/^Translate with AI$/)).toBeDefined();
+      lyricsLookup.allowModel(FALLBACK, true);
+      for (const storage of [other, localStorage]) {
+        expect(JSON.parse(storage.getItem(phraseModelsKey)!)).toEqual([expect.stringContaining("fallback")]);
+      }
+    } finally { window.removeEventListener("storage", delay, true); }
+  });
+
   it("asks an AI model for a phrase only on the button", async () => {
     lyricsLookup.set(true);
     await show({ wordLookup: { manage: true, translate: true, words: false, ai: DIRECT } });
@@ -314,7 +372,7 @@ describe("looking up words in lyrics", () => {
     // Allowed for a failure of the free service: not for every phrase.
     await open(DIRECT);
     expect(phrases()).toEqual([]); expect(button(/^Translate with AI$/)).toBeDefined();
-    expect(popup()!.textContent).toContain("go to OpenRouter. This can cost money.");
+    expect(popup()!.textContent).toContain("go to OpenRouter (fixture). This can cost money.");
     await open({ ...FALLBACK, model: "dearer" });
     expect(phrases()).toHaveLength(1); expect(phrases()[0]).not.toHaveProperty("allowModel");
     setLyricsHost("elsewhere"); await open(FALLBACK);
@@ -646,11 +704,13 @@ describe("the setting", () => {
     expect(await at(null)).toBeNull();
     const box = (await at(FALLBACK))!;
     expect(box.checked).toBe(false);
-    expect(document.body.textContent).toContain("Only when Google Translate fails. Sends the words you select and their lines to OpenRouter. This can cost money.");
+    expect(document.body.textContent).toContain("Only when Google Translate fails. Sends the words you select and their lines to OpenRouter (fixture). This can cost money.");
     box.click(); await settle();
     expect(lyricsLookup.allowsModel(FALLBACK)).toBe(true);
     expect((await at(DIRECT))!.checked).toBe(false);
     expect(document.body.textContent).not.toContain("Only when Google Translate fails.");
+    await at({ ...DIRECT, model: "dearer" });
+    expect(document.body.textContent).toContain("OpenRouter (dearer)");
     const again = (await at(FALLBACK))!;
     expect(again.checked).toBe(true);
     again.click(); await settle();
