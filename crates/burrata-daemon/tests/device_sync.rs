@@ -237,6 +237,13 @@ async fn beats_and_their_corrections_follow_the_library() {
         .store()
         .offer_beats(&song("desktop"), 200., &grid)
         .unwrap();
+    // Another song, analysed on the phone.
+    let theirs = AnalysisResource::RegisteredAsset {
+        asset_id: "a".into(),
+        recording_id: "r".into(),
+        file_hash: "c".repeat(64),
+    };
+    phone.store().offer_beats(&theirs, 200., &grid).unwrap();
     phone.store().set_beat_correction("song", tap).unwrap();
     phone.store().share_beat_correction("song").unwrap();
     desktop.sync().sync_now(None).await.unwrap();
@@ -270,7 +277,11 @@ async fn beats_and_their_corrections_follow_the_library() {
     assert_eq!(old["beats"], true);
     assert!(old["ops"].is_array() && old["vv"].is_object());
     let page = call("beats", "~1").await.unwrap();
-    assert!(!page["beats"]["items"].as_array().unwrap().is_empty());
+    // Of the two songs and the removed correction the hub holds, only the phone's song:
+    // nothing goes back to the device it came from.
+    let items = page["beats"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{page}");
+    assert_eq!(items[0][1], json!(theirs.shared_beat_key().unwrap()));
     // Without the library on both sides there are no beats.
     let off = call("exchange_v4", "~0").await.unwrap();
     assert!(off.get("beats").is_none(), "{off}");
@@ -292,6 +303,10 @@ async fn many_beats_wait_until_every_device_has_the_other_changes() {
         desktop.pair_to(other, Tier::Manage);
         join(&desktop, other, all()).await;
     }
+    // Linking leaves a background sync behind. One that began before the edit below may
+    // rightly bring beats first, so only the sync started here is left to run.
+    let (sync, store) = (desktop.sync(), desktop.store());
+    desktop.daemon.shutdown().await;
     let songs = 1_500;
     let song = |n: usize| AnalysisResource::RegisteredAsset {
         asset_id: "a".into(),
@@ -311,11 +326,10 @@ async fn many_beats_wait_until_every_device_has_the_other_changes() {
         levels: None,
     };
     for n in 0..songs {
-        desktop.store().offer_beats(&song(n), 200., &grid).unwrap();
+        store.offer_beats(&song(n), 200., &grid).unwrap();
     }
-    let pid = desktop.store().create_collection("Mix").unwrap().id;
+    let pid = store.create_collection("Mix").unwrap().id;
     let has = |node: &Node, n| node.store().synced_beats(&song(n), |_| true).is_some();
-    let sync = desktop.sync();
     let running = tokio::spawn(async move { sync.sync_now(None).await.unwrap() });
     let edited = || {
         [&phone, &tablet].iter().all(|n| {
@@ -4391,6 +4405,35 @@ async fn sync_by_a_shared_name_never_resumes_a_stopped_link() {
         before.iter().find(|p| p.peer_id == stopped),
         "the stopped link was touched"
     );
+}
+
+/// Stopping a link while it exchanges: whatever moment the stop comes at, the running
+/// exchange leaves no trace on the link after `stop` has returned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_exchange_does_not_touch_a_link_that_was_stopped() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    let id = desktop.store().sync_peers().unwrap()[0].peer_id.clone();
+    for ms in [0, 1, 2, 4, 7, 10, 15, 20, 30, 45, 70, 100] {
+        for node in [&desktop, &phone] {
+            node.store()
+                .create_collection(&format!("After {ms}"))
+                .unwrap();
+        }
+        let sync = desktop.sync();
+        let running = tokio::spawn(async move { sync.sync_now(None).await });
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        desktop.sync().stop(&id).await.unwrap();
+        let before = desktop.store().sync_peers().unwrap();
+        assert_eq!(before[0].state, "stopped");
+        assert!(before[0].last_error.is_some());
+        running.await.unwrap().unwrap();
+        assert_eq!(desktop.store().sync_peers().unwrap(), before, "{ms} ms");
+        // Naming it takes it up again.
+        desktop.sync().sync_now(Some(&id)).await.unwrap();
+        assert_eq!(peer_state(&desktop, "Phone"), "active");
+    }
 }
 
 /// A damaged pairing list is reported, not shown as nothing paired.

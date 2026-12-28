@@ -671,6 +671,20 @@ fn exchange_page(
     Ok((vv, ops))
 }
 
+fn is_active(store: &Store, peer: &str) -> Result<bool, String> {
+    Ok(store.sync_peer(peer)?.is_some_and(|p| p.state == "active"))
+}
+
+/// Every store step of an exchange asks this while it holds the gate: once a link was
+/// stopped, an exchange that is still running changes nothing more. A link that was
+/// stopped before the exchange began is being resumed.
+fn not_stopped_since(store: &Store, link: &SyncPeer) -> Result<(), String> {
+    if link.state == "active" && !is_active(store, &link.peer_id)? {
+        return Err("Sync with this device was stopped.".into());
+    }
+    Ok(())
+}
+
 /// One side of a `beats` message (see `storage_beat_sync.rs`): how far this device has
 /// read the peer's, and the next page for the peer once its own position is known.
 fn beats_part(store: &Store, peer: &str, theirs: Option<&Value>) -> Result<Value, String> {
@@ -3015,7 +3029,10 @@ impl DeviceSyncService {
             }
             let error = result.as_ref().err().map(|e| e.message.clone());
             let _gate = Arc::clone(&self.gate).lock_owned().await;
-            if let Some(message) = &error {
+            let gone = not_stopped_since(&self.store, &link).is_err();
+            if gone {
+                // Stopped while it ran: the link keeps the state and reason it was given.
+            } else if let Some(message) = &error {
                 if (message.contains("link is not active")
                     || message.contains("no longer accepts this device"))
                     && !stopped
@@ -3048,7 +3065,7 @@ impl DeviceSyncService {
             } else if stopped {
                 self.store.sync_peer_resume(&p.peer_id).map_err(fail)?;
             }
-            beats.extend(result.ok().flatten());
+            beats.extend(result.ok().flatten().filter(|_| !gone));
             reports.push(
                 json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error,
                 "resumed": stopped && error.is_none()}),
@@ -3064,7 +3081,9 @@ impl DeviceSyncService {
         self.after_exchange().await;
         if origin == "pairing" {
             // Whoever links the devices does not wait for beats.
-            self.wake.notify_one();
+            if !beats.is_empty() {
+                self.wake.notify_one();
+            }
         } else {
             self.exchange_beats(beats, BEATS_BUDGET).await;
         }
@@ -3091,7 +3110,10 @@ impl DeviceSyncService {
             }
             // The device may have a new address. Exchanges resume from their receipts, so
             // trying again at the verified address is what the next tick would do.
-            Err(_) if self.relocate(&link.peer_id, &dir_id, asked).await => {
+            Err(_)
+                if inline(|| not_stopped_since(&self.store, link)).is_ok()
+                    && self.relocate(&link.peer_id, &dir_id, asked).await =>
+            {
                 self.exchange_at(link, &dir_id, probe).await
             }
             result => result,
@@ -3140,7 +3162,9 @@ impl DeviceSyncService {
                 let permissions = self.peer_permissions(&peer)?;
                 let pv = peer_vv.clone();
                 let send = peer_categories(link, &pv, permissions);
+                let running = link.clone();
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
+                    not_stopped_since(s, &running)?;
                     #[cfg(all(target_os = "android", debug_assertions))]
                     let _sync_io = android_sync_io::sample_initiator(first);
                     s.sync_apply_peer_with(
@@ -3208,7 +3232,9 @@ impl DeviceSyncService {
             let categories = peer_categories(link, &vv, permissions);
             takes_beats = reply["beats"] == true && shares_beats(&categories);
             let events = self.events.get().cloned();
+            let running = link.clone();
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
+                not_stopped_since(s, &running)?;
                 #[cfg(all(target_os = "android", debug_assertions))]
                 let _sync_io = android_sync_io::sample("initiator_apply_progress");
                 let outcome = s.sync_apply_peer_with(
@@ -3272,6 +3298,9 @@ impl DeviceSyncService {
         let theirs = turn.theirs.take();
         let gate = Arc::clone(&self.gate).lock_owned().await;
         let (made, _gate) = on_store_gated(&self.store, gate, move |s| {
+            if !is_active(s, &peer)? {
+                return Err("the link was stopped".to_owned());
+            }
             let part = beats_part(s, &peer, theirs.as_ref())?;
             let known = theirs.as_ref().is_some_and(|t| beats_known(&part, t));
             let more = theirs.is_none_or(|t| t["more"] == true);
@@ -3297,8 +3326,13 @@ impl DeviceSyncService {
         };
         let (peer, page) = (turn.link.peer_id.clone(), theirs.clone());
         let gate = Arc::clone(&self.gate).lock_owned().await;
-        let (applied, _gate) =
-            on_store_gated(&self.store, gate, move |s| apply_beats(s, &peer, &page)).await?;
+        let (applied, _gate) = on_store_gated(&self.store, gate, move |s| {
+            if !is_active(s, &peer)? {
+                return Err("the link was stopped".to_owned());
+            }
+            apply_beats(s, &peer, &page)
+        })
+        .await?;
         applied.map_err(fail)?;
         turn.theirs = Some(theirs);
         Ok(true)
@@ -3663,7 +3697,13 @@ impl DeviceSyncService {
         let _ = self
             .store
             .sync_set_meta(&format!("stopped-by:{}", link.peer_id), "us");
-        self.stop_link(&link.peer_id, "Sync with this device was stopped here");
+        let reason = "Sync with this device was stopped here";
+        self.stop_link(&link.peer_id, reason);
+        // A running exchange may be in the middle of a store step, which ends with a new
+        // receipt on the link. Its next step sees the stop.
+        if let Ok(_gate) = exchange_slot(&self.gate, Duration::from_secs(30)).await {
+            self.stop_link(&link.peer_id, reason);
+        }
         // The other device is told now, or at the next contact if it cannot be reached.
         let _ = self
             .store
