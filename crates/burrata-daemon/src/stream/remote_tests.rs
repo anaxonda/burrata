@@ -3296,7 +3296,7 @@ async fn an_unverified_choice_is_heard_but_not_downloaded() {
         .create("phone", crate::tokens::Tier::Manage)
         .unwrap();
     let mut chosen = plan(song("http://127.0.0.1:1/"));
-    chosen.origin = Origin::File(wrong);
+    chosen.origin = Origin::File(wrong.clone());
     chosen.duration = Some(12.);
     chosen.candidate = Some(Arc::new(Candidate {
         id: "youtube:bbbbbbbbbbb".into(),
@@ -3305,8 +3305,6 @@ async fn an_unverified_choice_is_heard_but_not_downloaded() {
         source_metadata: Some(serde_json::json!({"aiMatched":true,"playbackOnly":true})),
         ..Candidate::default()
     }));
-    let mut verified = chosen.clone();
-    verified.candidate = Some(Arc::new(Candidate::default()));
     let base = guest.base.replace(SONG, id);
     let ask = |path: &str| {
         reqwest::Client::new()
@@ -3327,12 +3325,45 @@ async fn an_unverified_choice_is_heard_but_not_downloaded() {
         assert_ne!(refused["ok"], true, "{query}");
         assert!(refused["error"].is_object(), "{query} {status}");
     }
-    // It still plays, and a verified source downloads.
+    // It still plays. Once the song itself is there, the download finds that, although the
+    // choice is still remembered, and it takes the choice's place for listening too.
     assert_eq!(ask("").await.unwrap().status(), StatusCode::OK);
-    service.stream.remember_plan(&key, &track, &verified, None);
-    let saved = ask("/download?tags=1").await.unwrap();
-    assert_eq!(saved.status(), StatusCode::OK);
-    assert!(saved.bytes().await.unwrap().len() > 1000);
+    let own = guest.dir.path().join("own.wav");
+    std::fs::write(&own, std::fs::read(&wrong).unwrap()).unwrap();
+    let own = own.to_string_lossy().into_owned();
+    let mut saved = track.clone();
+    saved.local_path = Some(own.clone());
+    saved.local_availability = "available".into();
+    let store = &service.ctx.store;
+    store.save_track(&saved).unwrap();
+    store
+        .save_asset(&burrata_core::models::LocalAsset {
+            id: "asset-gone".into(),
+            recording_id: id.into(),
+            path: own.clone(),
+            hash: "own".into(),
+            source_codec: "wav".into(),
+            final_codec: "wav".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: Some(12.),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: saved,
+        })
+        .unwrap();
+    let kept = service.stream.cached_plan(&key).unwrap();
+    assert!(kept.plan.playback_only());
+    let file = ask("/download?tags=0").await.unwrap();
+    assert_eq!(file.status(), StatusCode::OK);
+    assert!(file.bytes().await.unwrap().len() > 1000);
+    let kept = service.stream.cached_plan(&key).unwrap();
+    assert!(!kept.plan.playback_only());
+    assert!(matches!(&kept.plan.origin, Origin::File(path) if path == FsPath::new(&own)));
     guest.daemon.shutdown().await;
 }
 
