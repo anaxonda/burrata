@@ -27,10 +27,13 @@
   async function createFile() {
     busy = true; message = "";
     try {
-      preview = await call<Preview>("preview_history_playlist_export", { options: options() });
-      const files = preview.fileCount ?? 1;
+      // One export, one choice: a box ticked meanwhile counts for the next one.
+      const chosen = options();
+      const counted = await call<Preview>("preview_history_playlist_export", { options: chosen });
+      preview = counted;
+      const files = counted.fileCount ?? 1;
       for (let file = 1; file <= files; file++) {
-        const text = await call<string>("render_history_playlist_export", { options: options(), ...files > 1 ? { file } : {} });
+        const text = await call<string>("render_history_playlist_export", { options: chosen, ...files > 1 ? { file, plays: counted.entryCount } : {} });
         const saved = await saveTextFile(`Listening History${files > 1 ? ` ${file} of ${files}` : ""}.m3u8`, text, "audio/x-mpegurl;charset=utf-8");
         if (saved === null) { message = file > 1 ? `Only ${file - 1} of ${files} files were saved. The older plays are missing.` : ""; return; }
       }

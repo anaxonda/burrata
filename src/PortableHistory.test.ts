@@ -92,7 +92,7 @@ describe("PortableHistory", () => {
     await settle();
     await button(target, "Save playlist file").click(); await settle(); await settle();
     expect(names).toEqual(["Listening History 1 of 2.m3u8", "Listening History 2 of 2.m3u8"]);
-    expect(call.mock.calls.filter(([command]) => command === "render_history_playlist_export").map(([, args]) => args?.file)).toEqual([1, 2]);
+    expect(call.mock.calls.filter(([command]) => command === "render_history_playlist_export").map(([, args]) => [args?.file, args?.plays])).toEqual([[1, 5940], [2, 5940]]);
     expect(target.textContent).toContain("5940 tracks in 2 files");
     expect(target.textContent).toContain("Listening history saved as 2 playlist files.");
     openAdvanced(target); await settle();

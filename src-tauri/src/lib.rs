@@ -9800,14 +9800,16 @@ async fn preview_history_playlist_export(
 async fn render_history_playlist_export(
     state: State<'_, AppState>,
     options: portable_playlist::PlaylistExportOptions,
+    file: Option<u32>,
+    plays: Option<u32>,
 ) -> Result<String> {
-    service_field(
-        &state,
-        "render_history_playlist_export",
-        serde_json::json!({"options": options}),
-        "text",
-    )
-    .await
+    let mut args = serde_json::json!({"options": options});
+    for (key, value) in [("file", file), ("plays", plays)] {
+        if let Some(value) = value {
+            args[key] = value.into();
+        }
+    }
+    service_field(&state, "render_history_playlist_export", args, "text").await
 }
 #[tauri::command]
 async fn get_history_mirror_options(state: State<'_, AppState>) -> Result<serde_json::Value> {

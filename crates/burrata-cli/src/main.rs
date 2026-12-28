@@ -1007,7 +1007,7 @@ data commands (read-only):
   transcript <videoId>        caption transcript of the YouTube video that is playing
   analysis loudness-status <jobId> | waveform <jobId>|<assetId> <bins> | selected-status asset|stream <jobId>
   detections [trackId]        songs detected inside a long recording
-  portable export <playlistId> [--purpose P] [--preview]   portable M3U8 text of a playlist; portable history [--preview]
+  portable export <playlistId> [--purpose P] [--preview]   portable M3U8 text of a playlist; portable history [--preview] [--file N --plays N]
   portable resolve <trackId>  playable source remembered by an imported portable track
   portable local              playlist files found in the playlist folders (by id)
   mirror get <playlistId> | mirror history | bindings [spotify|youtube]
@@ -1797,6 +1797,8 @@ fn parse_portable(rest: &[String]) -> Result<Action, String> {
         rest.get(1..).unwrap_or(&[]),
         &[
             "--purpose",
+            "--file",
+            "--plays",
             "--mode",
             "--target",
             "--name",
@@ -1830,7 +1832,13 @@ fn parse_portable(rest: &[String]) -> Result<Action, String> {
                 if o.has("--preview") { "preview_portable_playlist_export" } else { "render_portable_playlist_export" }
             } else {
                 if !o.pos.is_empty() {
-                    return Err("usage: portable history [--preview]".into());
+                    return Err("usage: portable history [--preview] [--file N --plays N]".into());
+                }
+                for (flag, key) in [("--file", "file"), ("--plays", "plays")] {
+                    if let Some(value) = o.val(flag) {
+                        let number = value.parse::<u32>().map_err(|_| format!("{flag} must be a number"))?;
+                        args.insert(key.into(), json!(number));
+                    }
                 }
                 if o.has("--preview") { "preview_history_playlist_export" } else { "render_history_playlist_export" }
             };
@@ -4971,6 +4979,11 @@ mod tests {
         assert_eq!(
             call_of(&["portable", "export", "p1", "--preview"]).tool,
             "preview_portable_playlist_export"
+        );
+        let part = call_of(&["portable", "history", "--file", "2", "--plays", "5940"]);
+        assert_eq!(
+            (&part.args["file"], &part.args["plays"]),
+            (&json!(2), &json!(5940))
         );
         assert_eq!(
             call_of(&["portable", "history"]).tool,

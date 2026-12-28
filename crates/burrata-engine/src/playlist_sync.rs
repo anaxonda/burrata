@@ -1684,15 +1684,39 @@ fn preview_history_files(
     Ok((total.unwrap_or_default(), files.len()))
 }
 
-/// The text of one file, counted from 1 (newest plays first). Without `file` the history must fit in one.
+/// Which part of a long history to render.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HistoryExportPart {
+    /// The file, counted from 1 (newest plays first). Without it the history must fit in one.
+    pub file: Option<usize>,
+    /// The number of plays the preview counted; plays since then are left out, so that all files fit together.
+    pub plays: Option<usize>,
+}
+
 pub fn render_history_export(
     history: &crate::playback_history::PlaybackHistory,
     options: &crate::portable_playlist::PlaylistExportOptions,
-    file: Option<usize>,
+    part: HistoryExportPart,
 ) -> Result<String> {
-    let mut files = history_export_files(history_playlist_input(history, None)?, options)?;
+    render_history_part(history_playlist_input(history, None)?, options, part)
+}
+
+fn render_history_part(
+    mut input: crate::portable_playlist::PlaylistInput,
+    options: &crate::portable_playlist::PlaylistExportOptions,
+    part: HistoryExportPart,
+) -> Result<String> {
+    if let Some(plays) = part.plays {
+        let newer = input
+            .entries
+            .len()
+            .checked_sub(plays)
+            .ok_or("The listening history changed during the export. Start it again")?;
+        input.entries.drain(..newer);
+    }
+    let mut files = history_export_files(input, options)?;
     let count = files.len();
-    match file {
+    match part.file {
         None if count > 1 => Err(format!(
             "The listening history needs {count} files. Ask for one of them with file 1 to {count}"
         )),
@@ -1714,12 +1738,21 @@ fn history_export_files(
                 .to_string()
                 .contains(crate::portable_playlist::TOO_LARGE)
     };
-    match render_portable_m3u(&input, options) {
+    // The lines added after the format's own check count as well.
+    let render = |input: &crate::portable_playlist::PlaylistInput| {
+        let text = render_portable_m3u(input, options)?;
+        if text.len() as u64 > MAX_BYTES {
+            return Err(crate::portable_playlist::TOO_LARGE.into());
+        }
+        Ok(text)
+    };
+    match render(&input) {
         Ok(text) => return Ok(vec![(input, text)]),
         Err(error) if !too_large(input.entries.len(), &error) => return Err(error),
         Err(_) => {}
     }
-    let mut rest = input.entries.clone();
+    let mut input = input;
+    let mut rest = std::mem::take(&mut input.entries);
     let mut files = Vec::new();
     while !rest.is_empty() {
         let mut size = MAX_ENTRIES;
@@ -1731,7 +1764,7 @@ fn history_export_files(
             };
             // Room for the final number in the name.
             part.name = format!("{} 999 of 999", input.name);
-            match render_portable_m3u(&part, options) {
+            match render(&part) {
                 Ok(_) => {
                     rest.truncate(from);
                     files.push(part);
@@ -1750,7 +1783,7 @@ fn history_export_files(
         .map(|(index, mut part)| {
             part.id = format!("{}-{}", input.id, index + 1);
             part.name = format!("{} {} of {count}", input.name, index + 1);
-            let text = render_portable_m3u(&part, options)?;
+            let text = render(&part)?;
             Ok((part, text))
         })
         .collect()
@@ -8213,6 +8246,24 @@ mod tests {
             .flat_map(|(_, plays)| plays.clone())
             .collect::<Vec<_>>();
         assert_eq!(all, (0..6_000).rev().collect::<Vec<_>>());
+        // Plays during the export are left out: the files still belong together.
+        for newer in [1, 2_500, 9_000] {
+            let texts = (1..=files.len()).map(|file| {
+                let part = HistoryExportPart {
+                    file: Some(file),
+                    plays: Some(6_000),
+                };
+                render_history_part(plays(6_000 + newer), &options, part).unwrap()
+            });
+            let same = history_export_files(plays(6_000), &options).unwrap();
+            assert!(texts.zip(&same).all(|(text, file)| text == file.1));
+        }
+        let part = HistoryExportPart {
+            file: Some(1),
+            plays: Some(6_000),
+        };
+        assert!(render_history_part(plays(5_999), &options, part).is_err());
+        assert!(render_history_part(plays(6_000), &options, Default::default()).is_err());
         // A play during the export only touches the newest file.
         let later = titles(6_001);
         assert_eq!(later.len(), files.len());

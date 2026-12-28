@@ -246,9 +246,14 @@ pub(super) fn call<'a>(
                     preview["fileCount"] = json!(files);
                     Ok(preview)
                 } else {
-                    let file = a["file"].as_u64().map(|file| file as usize);
+                    let number = |key: &str| a[key].as_u64().map(|number| number as usize);
+                    let (file, plays) = (number("file"), number("plays"));
                     let text = blocking(move || {
-                        playlist_sync::render_history_export(&history, &options, file)
+                        playlist_sync::render_history_export(
+                            &history,
+                            &options,
+                            playlist_sync::HistoryExportPart { file, plays },
+                        )
                     })
                     .await?;
                     let name = file.map_or("history.m3u8".into(), |n| format!("history-{n}.m3u8"));
