@@ -44,6 +44,7 @@ impl Http for Recorded {
             };
             if url_matches && body.contains(wanted) {
                 return answer.clone().map(|(status, body)| HttpResponse {
+                    retry_after: None,
                     status,
                     body: body.into_bytes(),
                 });

@@ -15,6 +15,8 @@ pub struct HttpRequest {
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The `Retry-After` header in seconds, when the server sent one.
+    pub retry_after: Option<u64>,
 }
 
 impl HttpResponse {

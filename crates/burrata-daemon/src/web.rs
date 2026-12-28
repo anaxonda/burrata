@@ -2551,7 +2551,14 @@ async fn sign_stream(
     .await
     {
         Ok(track) => track,
-        Err(()) => {
+        Err(crate::stream::Refused::TryAgain) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "BUSY",
+                "The server is busy. Try again in a moment.",
+            )
+        }
+        Err(crate::stream::Refused::NotAllowed) => {
             return error_response(
                 StatusCode::FORBIDDEN,
                 "TOKEN_SCOPE_DENIED",

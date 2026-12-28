@@ -61,6 +61,7 @@ impl Http for Catalog {
             .push((request.url.clone(), body.clone()));
         let ok = |v: Value| {
             Ok(HttpResponse {
+                retry_after: None,
                 status: 200,
                 body: v.to_string().into_bytes(),
             })
@@ -72,6 +73,7 @@ impl Http for Catalog {
         }
         if request.url.contains("spotify-gql-hashes") {
             return Ok(HttpResponse {
+                retry_after: None,
                 status: 404,
                 body: Vec::new(),
             });
@@ -105,6 +107,7 @@ impl Http for Catalog {
                 .unwrap();
             let page: Vec<&str> = ids.iter().skip(offset).take(limit).copied().collect();
             return Ok(HttpResponse {
+                retry_after: None,
                 status: 200,
                 body: profile_page(&page, self.profile_total),
             });

@@ -29,6 +29,22 @@ pub const SPOTIFY_RATE_LIMITED_MESSAGE: &str =
     "Spotify is rate limiting requests; try again shortly";
 const SPOTIFY_RATE_LIMIT_DEFAULT_SECS: u64 = 30;
 const SPOTIFY_RATE_LIMIT_MAX_SECS: u64 = 3600;
+/// Exact-track lookups all guests together may send to Spotify in a minute.
+pub const GUEST_SPOTIFY_SHARED_LOOKUPS_PER_MINUTE: usize = 60;
+
+/// Whether a failed exact-track lookup says nothing about the song: a rate limit, a timeout,
+/// a signed-out account and the like. False only when Spotify's answer was about the song.
+pub fn spotify_lookup_may_succeed_later(error: &str) -> bool {
+    ![
+        "API_DENIED",
+        "TRACK_NOT_FOUND",
+        "UNSUPPORTED",
+        "A Spotify track ID",
+        "Spotify returned a different track",
+    ]
+    .iter()
+    .any(|permanent| error.starts_with(permanent))
+}
 static SPOTIFY_CATALOG_RATE_LIMIT_UNTIL: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 
@@ -723,6 +739,8 @@ pub struct RemotePlaylistService {
     duration_backfill_scheduled: Arc<Mutex<HashSet<DurationBackfillScope>>>,
     duration_backfill_deferred: Arc<Mutex<HashSet<String>>>,
     duration_backfill_commit_gate: Arc<Mutex<()>>,
+    /// When guests' recent exact-track lookups were sent.
+    guest_lookups: Arc<Mutex<std::collections::VecDeque<std::time::Instant>>>,
     public_duration_backoff_until: Arc<Mutex<Option<tokio::time::Instant>>>,
     previews: Arc<Mutex<HashMap<String, StoredPreview>>>,
     track_match_candidates: Arc<Mutex<HashMap<String, CachedTrackMatch>>>,
@@ -2116,6 +2134,7 @@ impl RemotePlaylistService {
             duration_backfill_scheduled: Arc::new(Mutex::new(HashSet::new())),
             duration_backfill_deferred: Arc::new(Mutex::new(HashSet::new())),
             duration_backfill_commit_gate: Arc::new(Mutex::new(())),
+            guest_lookups: Default::default(),
             public_duration_backoff_until: Arc::new(Mutex::new(None)),
             previews: Arc::new(Mutex::new(HashMap::new())),
             track_match_candidates: Arc::new(Mutex::new(HashMap::new())),
@@ -3265,12 +3284,40 @@ impl RemotePlaylistService {
         }
     }
 
-    /// [`Self::get_remote_track`] from the provider's answer alone: never the host's saved copy.
+    /// [`Self::get_remote_track`] for guests: the provider's answer alone, never the host's
+    /// saved copy. All guests share one limit on the lookups that are really sent.
     pub async fn get_public_spotify_track(&self, track_id: &str) -> Result<Track> {
+        if !valid_spotify_id(track_id) {
+            return Err("A Spotify track ID must contain exactly 22 letters or digits".into());
+        }
+        let account = self.require_account("spotify").await?;
+        // While Spotify's own cooldown runs, nothing is sent, so nothing is counted.
+        if spotify_catalog_rate_limit_remaining().is_none() && !self.guest_lookup_turn() {
+            return Err(format!(
+                "RATE_LIMITED: {SPOTIFY_RATE_LIMITED_MESSAGE} (guests' limit, HTTP 429)"
+            ));
+        }
         let (track, _account_id) = self
-            .get_remote_track_with_account("spotify", track_id)
+            .get_remote_track_for_account("spotify", track_id, account)
             .await?;
         Ok(track)
+    }
+
+    /// Count one guests' lookup, unless the shared limit is used up.
+    fn guest_lookup_turn(&self) -> bool {
+        let mut sent = self.guest_lookups.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        while sent
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= std::time::Duration::from_secs(60))
+        {
+            sent.pop_front();
+        }
+        if sent.len() >= GUEST_SPOTIFY_SHARED_LOOKUPS_PER_MINUTE {
+            return false;
+        }
+        sent.push_back(now);
+        true
     }
 
     /// Same exact lookup with the account identity that guarded the provider response.

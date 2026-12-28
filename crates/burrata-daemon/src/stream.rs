@@ -1125,36 +1125,43 @@ async fn public_spotify_track(
     ctx: &burrata_service::ServiceCtx,
     device_id: &str,
     id: &str,
-) -> Option<Track> {
+) -> Result<Track, Refused> {
     let (store, key) = (ctx.store.clone(), id.to_owned());
     let cached = tokio::task::spawn_blocking(move || store.guest_spotify_track(&key))
         .await
-        .ok()?
-        .ok()?;
-    if cached.is_some() {
-        return cached;
+        .map_err(|_| Refused::NotAllowed)?
+        .map_err(|_| Refused::NotAllowed)?;
+    if let Some(track) = cached {
+        return Ok(track);
     }
     if !guest_online_turn(
         &format!("spotify-lookup:{device_id}"),
         GUEST_SPOTIFY_LOOKUPS_PER_WINDOW,
     ) {
-        return None;
+        return Err(Refused::TryAgain);
     }
-    let service = ctx.remote_playlists.clone()?;
-    let item = id.strip_prefix("spotify:")?;
+    let service = ctx.remote_playlists.clone().ok_or(Refused::NotAllowed)?;
+    let item = id.strip_prefix("spotify:").ok_or(Refused::NotAllowed)?;
     let found = tokio::time::timeout(
         Duration::from_secs(10),
         service.get_public_spotify_track(item),
     )
     .await
-    .ok()?
-    .ok()?;
+    .map_err(|_| Refused::TryAgain)?
+    .map_err(|error| {
+        if burrata_providers::remote_playlists::spotify_lookup_may_succeed_later(&error) {
+            Refused::TryAgain
+        } else {
+            Refused::NotAllowed
+        }
+    })?;
     let store = ctx.store.clone();
     tokio::task::spawn_blocking(move || store.cache_guest_spotify_track(&found))
         .await
-        .ok()?
+        .map_err(|_| Refused::NotAllowed)?
         .ok()
         .filter(|track| track.id == id)
+        .ok_or(Refused::NotAllowed)
 }
 
 /// Rate-limit how many public online tracks one guest can have the host resolve and proxy.
@@ -1227,6 +1234,14 @@ impl StreamGrant {
     }
 }
 
+/// Why a guest's stream is not authorized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refused {
+    NotAllowed,
+    /// A lookup could not be made just now, which says nothing about the permission.
+    TryAgain,
+}
+
 /// [`authorize_guest_stream`], plus the party rule: a song only guests queued is
 /// served from its public source while the library is not shared, never from the
 /// host's file. A song the host queued plays as before.
@@ -1238,7 +1253,7 @@ pub(crate) async fn authorize_stream(
     id: &str,
     download: bool,
     signing: bool,
-) -> Result<StreamGrant, ()> {
+) -> Result<StreamGrant, Refused> {
     let starter = device.is_some_and(|d| {
         !download
             && d.is_guest()
@@ -1260,15 +1275,15 @@ pub(crate) async fn authorize_stream(
         return authorize_guest_stream(ctx, devices, device, id, download, signing).await;
     };
     if !crate::guest_access::is_online_stream_id(id) || !guest_online_budget(&guest.id, signing) {
-        return Err(());
+        return Err(Refused::NotAllowed);
     }
     let store = ctx.store.clone();
     let key = id.to_owned();
     let track = tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
         .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?
-        .ok_or(())?;
+        .map_err(|_| Refused::NotAllowed)?
+        .map_err(|_| Refused::NotAllowed)?
+        .ok_or(Refused::NotAllowed)?;
     Ok(StreamGrant {
         track: Some(track),
         public_only: true,
@@ -1282,14 +1297,17 @@ pub(crate) async fn authorize_guest_stream(
     id: &str,
     download: bool,
     signing: bool,
-) -> Result<StreamGrant, ()> {
+) -> Result<StreamGrant, Refused> {
     let Some(device) = device.filter(|d| d.is_guest() && !d.is_party_guest()) else {
         return Ok(StreamGrant {
             track: None,
             public_only: false,
         });
     };
-    let Some(perms) = devices.listening_guest_permissions(&device.id).ok_or(())? else {
+    let Some(perms) = devices
+        .listening_guest_permissions(&device.id)
+        .ok_or(Refused::NotAllowed)?
+    else {
         return Ok(StreamGrant {
             track: None,
             public_only: false,
@@ -1302,7 +1320,7 @@ pub(crate) async fn authorize_guest_stream(
                 track: Some(directory_station_track(id)),
                 public_only: true,
             })
-            .ok_or(());
+            .ok_or(Refused::NotAllowed);
     }
     // Apply legacy playlist selections at sign time too. Signing must not
     // resolve an arbitrary private listing before serve-time authorization.
@@ -1316,34 +1334,34 @@ pub(crate) async fn authorize_guest_stream(
                 || crate::guest_access::may_stream_spotify(&perms, id, download) =>
         {
             if !guest_online_budget(&device.id, signing) {
-                return Err(());
+                return Err(Refused::NotAllowed);
             }
             let store = ctx.store.clone();
             let key = id.to_owned();
             let track = if crate::guest_access::may_stream_spotify(&perms, id, download) {
-                public_spotify_track(ctx, &device.id, id).await
+                public_spotify_track(ctx, &device.id, id).await?
             } else {
                 tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
                     .await
-                    .map_err(|_| ())?
-                    .map_err(|_| ())?
-            }
-            .ok_or(())?;
+                    .map_err(|_| Refused::NotAllowed)?
+                    .map_err(|_| Refused::NotAllowed)?
+                    .ok_or(Refused::NotAllowed)?
+            };
             return (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
                 .then_some(StreamGrant {
                     track: Some(track),
                     public_only: true,
                 })
-                .ok_or(());
+                .ok_or(Refused::NotAllowed);
         }
-        Err(()) => return Err(()),
+        Err(()) => return Err(Refused::NotAllowed),
     };
     (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
         .then_some(StreamGrant {
             track: Some(track),
             public_only: false,
         })
-        .ok_or(())
+        .ok_or(Refused::NotAllowed)
 }
 
 /// A directory station as a guest's track: its ID and nothing of the host's.
@@ -2484,7 +2502,8 @@ async fn serve_authorized(
     .await
     {
         Ok(track) => track,
-        Err(()) => {
+        Err(Refused::TryAgain) => return busy().response(),
+        Err(Refused::NotAllowed) => {
             return error(
                 StatusCode::FORBIDDEN,
                 "TOKEN_SCOPE_DENIED",

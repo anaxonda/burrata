@@ -18,6 +18,7 @@ impl Http for Spotify {
         self.calls.lock().unwrap().push(request.url.clone());
         let ok = |body: Value| {
             Ok(HttpResponse {
+                retry_after: None,
                 status: 200,
                 body: body.to_string().into_bytes(),
             })
@@ -28,6 +29,7 @@ impl Http for Spotify {
         }
         if request.url.contains("spotify-gql-hashes") {
             return Ok(HttpResponse {
+                retry_after: None,
                 status: 404,
                 body: Vec::new(),
             });
@@ -38,6 +40,7 @@ impl Http for Spotify {
         if request.url.contains("/api/token") {
             let status = *self.token_status.lock().unwrap();
             return Ok(HttpResponse {
+                retry_after: None,
                 status,
                 body: json!({"accessToken": "BQDfaketoken1234567890"})
                     .to_string()

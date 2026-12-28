@@ -825,6 +825,17 @@ async fn gated_call(
             "Guest permissions changed",
         ));
     }
+    // An exact Spotify lookup counts toward the same per-guest limit as `get_track`.
+    if call.name == "get_remote_track"
+        && device.is_guest()
+        && !dry_run
+        && !crate::stream::guest_spotify_ask(&device.id)
+    {
+        return Err(CommandError::new(
+            ErrorCode::RateLimited,
+            "Guest request limit reached. Try again shortly.",
+        ));
+    }
     if let Some(perms) = guest_perms
         .as_ref()
         .filter(|_| matches!(call.name.as_str(), "get_track" | "get_tracks"))
@@ -860,7 +871,15 @@ async fn gated_call(
                 false,
             )
             .await
-            .map_err(|_| CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared"))?
+            .map_err(|refused| match refused {
+                crate::stream::Refused::NotAllowed => {
+                    CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared")
+                }
+                crate::stream::Refused::TryAgain => CommandError::new(
+                    ErrorCode::Busy,
+                    "This song could not be looked up just now. Try again in a moment.",
+                ),
+            })?
             .track
             .ok_or_else(|| CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared"))?;
             rows.push(json!(track));

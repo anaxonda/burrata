@@ -1623,9 +1623,13 @@ async fn guest_album_page_rows_play_and_say_nothing_about_the_host() {
     daemon.shutdown().await;
 }
 
-/// A signed-in Spotify that knows every well-formed id and counts its lookups.
+/// A signed-in Spotify that knows every well-formed id and counts its lookups. Set `.1` to
+/// answer every lookup with that error.
 #[derive(Default)]
-struct FakeSpotify(std::sync::atomic::AtomicUsize);
+struct FakeSpotify(std::sync::atomic::AtomicUsize, Mutex<Option<String>>);
+
+/// Spotify's cooldown is one per process: tests that look songs up take turns.
+static SPOTIFY_LOOKUPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[async_trait::async_trait]
 impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
@@ -1643,6 +1647,9 @@ impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
             "status" => Ok(json!({"accountId":"fixture","displayName":"Host account name"})),
             "getTrack" => {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(error) = self.1.lock().unwrap().clone() {
+                    return Err(error);
+                }
                 let id = args["trackId"].as_str().unwrap_or_default();
                 let url = format!("https://open.spotify.com/track/{id}");
                 Ok(json!({"accountId":"fixture","items":[{
@@ -1651,6 +1658,17 @@ impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
                     "data":{"id":id,"title":"Fixture track","artist":"Fixture artist",
                         "album":"Fixture album","durationSeconds":230.0,"url":url}
                 }]}))
+            }
+            "getPlaylist" => {
+                let id = args["playlistId"].as_str().unwrap_or_default();
+                let song = "P".repeat(22);
+                Ok(json!({"accountId":"fixture",
+                    "playlist":{"id":id,"url":format!("https://open.spotify.com/playlist/{id}"),
+                        "title":"Fixture mix","total":1},
+                    "entries":[{"entryId":"entry-one","trackId":song,"title":"Fixture track",
+                        "artist":"Fixture artist",
+                        "url":format!("https://open.spotify.com/track/{song}")}],
+                    "total":1,"complete":true}))
             }
             other => Err(format!("unexpected operation {other}")),
         }
@@ -1668,6 +1686,7 @@ impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_guest_plays_public_spotify_songs_from_public_audio() {
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
     use crate::{
         guest_access::{GuestPermissions, SpotifyAccess},
         tokens::Tier,
@@ -1773,7 +1792,9 @@ async fn a_guest_plays_public_spotify_songs_from_public_audio() {
     assert!(reply.contains("Fixture track"), "{reply}");
     assert!(!reply.contains("Host account name"), "{reply}");
     assert_eq!(lookups(), 1);
-    let (_, edited) = call(token.clone(), "get_track", json!({"trackId": other})).await;
+    let (status, edited) = call(token.clone(), "get_track", json!({"trackId": other})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(edited.contains("Fixture track"), "{edited}");
     assert!(!edited.contains("own edit"), "{edited}");
     // A cached song and a looked-up one answer alike.
     let (_, from_cache) = call(token.clone(), "get_track", json!({"trackId": cached})).await;
@@ -1868,6 +1889,205 @@ async fn a_guest_plays_public_spotify_songs_from_public_audio() {
     assert!(refused.contains("RATE_LIMITED"), "{refused}");
     daemon.shutdown().await;
     upstream.abort();
+}
+
+/// A daemon whose Spotify is a [`FakeSpotify`], a guest who may open the host's playlists,
+/// and tool calls over that daemon.
+async fn spotify_guest(
+    dir: &FsPath,
+    spotify: Arc<FakeSpotify>,
+) -> (
+    crate::RunningDaemon,
+    burrata_service::ServiceCtx,
+    crate::remote_http::RemoteState,
+    Device,
+    String,
+) {
+    use crate::{
+        guest_access::{GuestPermissions, SpotifyAccess},
+        tokens::Tier,
+    };
+    let mut config = crate::DaemonConfig::new(dir.join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let mut ctx = daemon.service.ctx.clone();
+    ctx.remote_playlists = Some(Arc::new(
+        burrata_providers::remote_playlists::RemotePlaylistService::new(ctx.store.clone(), spotify),
+    ));
+    let service = crate::service::DaemonService::new(
+        ctx.clone(),
+        burrata_service::EventBus::new(None),
+        &dir.join("second"),
+    );
+    let remote = crate::remote_http::RemoteState::new(
+        service,
+        daemon.devices.clone(),
+        crate::remote::RemotePolicy {
+            remote_manage: false,
+        },
+        Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+    );
+    let (_, token) = daemon
+        .devices
+        .create_guest(
+            "guest-spotify-playlists",
+            Tier::Read,
+            None,
+            Some(GuestPermissions {
+                search_online: true,
+                spotify: SpotifyAccess::Playlists,
+                library_access: Some(Default::default()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let device = daemon.devices.authenticate(&token).unwrap();
+    (daemon, ctx, remote, device, token)
+}
+
+async fn spotify_call(
+    remote: &crate::remote_http::RemoteState,
+    token: &str,
+    name: &str,
+    arguments: serde_json::Value,
+) -> String {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    let body = serde_json::from_value(serde_json::json!({"name":name,"arguments":arguments}));
+    let (_, reply) =
+        crate::remote_http::call_response(remote, &headers, Ok(axum::Json(body.unwrap())), false)
+            .await;
+    reply.0.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_opens_a_shared_spotify_playlist_and_plays_a_song_from_it() {
+    use serde_json::json;
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, url, upstream) = Object::new(b"PUBLIC PROVIDER AUDIO".to_vec()).serve().await;
+    let (daemon, ctx, remote, device, token) =
+        spotify_guest(dir.path(), Arc::new(FakeSpotify::default())).await;
+
+    let page = spotify_call(
+        &remote,
+        &token,
+        "get_remote_playlist",
+        json!({"provider":"spotify","playlistId":"1234567890123456789012"}),
+    )
+    .await;
+    let id = format!("spotify:{}", "P".repeat(22));
+    assert!(page.contains(&id), "{page}");
+    let signed = authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &id, false, true)
+        .await
+        .unwrap();
+    assert!(signed.public_only);
+    let public = signed.track.unwrap();
+    let mut fake = plan(station(url));
+    fake.direct = Some(Container::Mp3);
+    fake.duration = Some(230.0);
+    daemon
+        .service
+        .stream
+        .remember_plan(&format!("fixture:{id}"), &public, &fake, None);
+    let response = serve_authorized(
+        StreamState {
+            service: daemon.service.clone(),
+            auth: device_authorizer(daemon.devices.clone()),
+            signer: Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+        },
+        Caller {
+            key: device.id.clone(),
+            device: Some(device.clone()),
+            owner_diagnostics: false,
+        },
+        id,
+        StreamQuery {
+            tags: Some("0".into()),
+            ..Default::default()
+        },
+        Method::GET,
+        HeaderMap::new(),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"PUBLIC PROVIDER AUDIO");
+    daemon.shutdown().await;
+    upstream.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guests_share_one_spotify_limit_and_never_get_the_hosts_copy() {
+    use burrata_providers::remote_playlists::{
+        spotify_catalog_rate_limit_remaining, GUEST_SPOTIFY_SHARED_LOOKUPS_PER_MINUTE,
+    };
+    use serde_json::json;
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let spotify = Arc::new(FakeSpotify::default());
+    let lookups = || spotify.0.load(std::sync::atomic::Ordering::SeqCst);
+    let (daemon, ctx, remote, device, token) = spotify_guest(dir.path(), spotify.clone()).await;
+    let service = ctx.remote_playlists.clone().unwrap();
+    let (saved, unsaved) = ("S".repeat(22), "U".repeat(22));
+    ctx.store
+        .save_track(&Track {
+            id: format!("spotify:{saved}"),
+            provider: "spotify".into(),
+            provider_id: saved.clone(),
+            title: "The host's own edit".into(),
+            duration_seconds: Some(200.0),
+            ..Default::default()
+        })
+        .unwrap();
+    let asked = |id: &str| json!({"provider":"spotify","trackId":id});
+
+    // Other guests use up the shared limit.
+    for _ in 0..GUEST_SPOTIFY_SHARED_LOOKUPS_PER_MINUTE {
+        service.get_public_spotify_track(&unsaved).await.unwrap();
+    }
+    let sent = lookups();
+    let for_saved = spotify_call(&remote, &token, "get_remote_track", asked(&saved)).await;
+    assert!(for_saved.contains("BUSY"), "{for_saved}");
+    assert_eq!(
+        for_saved,
+        spotify_call(&remote, &token, "get_remote_track", asked(&unsaved)).await
+    );
+    let id = format!("spotify:{unsaved}");
+    let row = spotify_call(&remote, &token, "get_track", json!({"trackId": id})).await;
+    assert!(row.contains("BUSY"), "{row}");
+    assert_eq!(
+        authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &id, false, true)
+            .await
+            .err(),
+        Some(Refused::TryAgain)
+    );
+    assert_eq!(lookups(), sent, "nothing more went out for a guest");
+    // The owner's lookup still goes out.
+    service.get_remote_track("spotify", &unsaved).await.unwrap();
+    assert_eq!(lookups(), sent + 1);
+
+    // While Spotify itself limits us, the owner gets the saved copy and a guest does not.
+    *spotify.1.lock().unwrap() = Some("RATE_LIMITED: retry after 1 seconds".into());
+    let copy = service.get_remote_track("spotify", &saved).await.unwrap();
+    assert_eq!(copy.title, "The host's own edit");
+    let for_saved = spotify_call(&remote, &token, "get_remote_track", asked(&saved)).await;
+    assert!(!for_saved.contains("own edit"), "{for_saved}");
+    assert_eq!(
+        for_saved,
+        spotify_call(&remote, &token, "get_remote_track", asked(&unsaved)).await
+    );
+    while spotify_catalog_rate_limit_remaining().is_some() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    daemon.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
