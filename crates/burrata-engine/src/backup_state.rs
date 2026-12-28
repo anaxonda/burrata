@@ -7542,6 +7542,58 @@ mod tests {
     }
 
     #[test]
+    fn two_imported_recordings_of_one_name_survive_a_backup_merge() {
+        let bare = crate::imports::parse("Example - Song", "tracklist").unwrap();
+        let text = "artist,title,isrc,duration\nExample,Song,USABC2400001,180\n\
+            Example,Song,USABC2400002,245\n";
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("burrata.sqlite");
+        let store = crate::storage_open::open_store(&path).unwrap();
+        store.save_track(&bare[0]).unwrap();
+        let songs = crate::imports::parse(text, "csv").unwrap();
+        let songs = store.name_imported_songs(songs).unwrap();
+        let list = store.create_collection("Set").unwrap().id;
+        store.append_playlist_entries(&list, &songs).unwrap();
+        drop(store);
+        sanitize_library_snapshot(&path, Uuid::new_v4()).unwrap();
+        // The library it is merged into knows the names only.
+        let target = tempfile::tempdir().unwrap();
+        let target_path = target.path().join("burrata.sqlite");
+        crate::storage_open::open_store(&target_path)
+            .unwrap()
+            .save_track(&bare[0])
+            .unwrap();
+        reconstruct_staged(
+            Some(&path),
+            None,
+            None,
+            None,
+            target.path(),
+            &RestoreStateOptions {
+                mode: RestoreMode::Merge,
+                include_library: true,
+                snapshot_id: Uuid::new_v4().to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let merged = crate::storage_open::open_store(&target_path).unwrap();
+        let members = merged.list_tracks("collection", Some(&list)).unwrap();
+        let told = members
+            .iter()
+            .map(|track| (track.isrc.as_deref(), track.duration_seconds))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            told,
+            [
+                (Some("USABC2400001"), Some(180.0)),
+                (Some("USABC2400002"), Some(245.0))
+            ]
+        );
+        assert_ne!(members[0].id, members[1].id);
+    }
+
+    #[test]
     fn artist_override_backup_reports_minimum_reader() {
         assert!(validate_library_schema(15, 15).is_ok());
         assert!(validate_library_schema(16, 16).is_ok());

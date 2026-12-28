@@ -109,6 +109,10 @@ pub fn edit_collection_entries(
         None => collection_id.to_owned(),
     };
     record_entry_origin(store, &target, tracks)?;
+    if crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_err() {
+        // Adding a song that is there leaves it as it is, also one known by its names only.
+        store.fill_import_evidence(tracks)?;
+    }
     if unique {
         store.add_to_collection(&target, tracks)?;
         burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(
@@ -436,6 +440,57 @@ pub fn remove_playlist_occurrence_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recordings_of_one_name_imported_one_after_the_other_stay_two() {
+        let read = |row: &str| {
+            let text = format!("artist,title,isrc,duration\nExample,Song,{row}\n");
+            burrata_core::imports::parse(&text, "csv").unwrap()
+        };
+        let (one, two) = ("USABC2400001,180", "USABC2400002,245");
+        for unique in [false, true] {
+            for order in [[one, two], [two, one]] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("library.sqlite");
+                let open = || burrata_engine::storage_open::open_store(&path).unwrap();
+                let store = open();
+                let bare = store.save_track(&read(",")[0]).unwrap();
+                let list = store.create_collection("Imported").unwrap().id;
+                drop(store);
+                // Each import and its repetition open the library anew.
+                for row in [order[0], order[1], order[0]] {
+                    let store = open();
+                    let songs = store.name_imported_songs(read(row)).unwrap();
+                    edit_collection_entries(&store, None, &list, &songs, unique).unwrap();
+                }
+                let store = open();
+                let members = store.list_tracks("collection", Some(&list)).unwrap();
+                let told = members
+                    .iter()
+                    .map(|track| {
+                        let isrc = track.isrc.clone().unwrap_or_default();
+                        format!("{isrc},{}", track.duration_seconds.unwrap_or_default())
+                    })
+                    .collect::<Vec<_>>();
+                let expected = if unique {
+                    order.to_vec()
+                } else {
+                    vec![order[0], order[1], order[0]]
+                };
+                let sorted = |mut rows: Vec<String>| {
+                    rows.sort();
+                    rows
+                };
+                let expected = expected.into_iter().map(str::to_owned).collect();
+                assert_eq!(sorted(told), sorted(expected), "{unique}");
+                // The song known by its names became the first of them.
+                let kept = members.iter().find(|track| track.id == bare.id).unwrap();
+                assert!(order[0].starts_with(kept.isrc.as_deref().unwrap()));
+                let ids = members.iter().map(|track| &track.id);
+                assert_eq!(ids.collect::<std::collections::HashSet<_>>().len(), 2);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn only_guest_catalog_pages_make_a_catalog_row_public() {

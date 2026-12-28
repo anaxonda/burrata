@@ -10406,6 +10406,42 @@ mod tests {
     }
 
     #[test]
+    fn two_recordings_of_one_name_reach_another_device_as_two() {
+        let text = "artist,title,isrc,duration\nExample,Song,,\n\
+            Example,Song,USABC2400001,180\nExample,Song,USABC2400002,245\n";
+        let bare = crate::imports::parse("Example - Song", "tracklist").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let open = |name: &str| {
+            let store = crate::storage_open::open_store(&dir.path().join(name)).unwrap();
+            store.save_track(&bare[0]).unwrap();
+            store
+        };
+        let (here, there) = (open("here.sqlite"), open("there.sqlite"));
+        let songs = crate::imports::parse(text, "csv").unwrap();
+        let songs = here.name_imported_songs(songs).unwrap();
+        let list = here.create_collection("Set").unwrap().id;
+        here.append_playlist_entries(&list, &songs).unwrap();
+        let members = here.list_tracks("collection", Some(&list)).unwrap();
+        let input = crate::portable_playlist::PlaylistInput::from_tracks("Set", &members);
+        let file = crate::portable_playlist::serialize(&input, &Default::default()).unwrap();
+        let input = crate::portable_playlist::parse(&file).unwrap();
+        let list = there.create_collection("Set").unwrap().id;
+        for _ in 0..2 {
+            let received = resolve_portable_import_tracks(&there, &input).unwrap().0;
+            there.replace_playlist_entries(&list, &received).unwrap();
+            let received = there.list_tracks("collection", Some(&list)).unwrap();
+            let told = |tracks: &[Track]| {
+                let tell =
+                    |track: &Track| (track.id.clone(), track.isrc.clone(), track.duration_seconds);
+                tracks.iter().map(tell).collect::<Vec<_>>()
+            };
+            assert_eq!(told(&received), told(&members));
+            assert_eq!(received.len(), 2);
+            assert_ne!(received[0].id, received[1].id);
+        }
+    }
+
+    #[test]
     fn a_translated_song_is_the_one_in_the_library_only_by_its_recording_code() {
         let code = Some("KRB819900149");
         let local = |title: &str, artist: &str, isrc: Option<&str>, seconds: f64| Track {

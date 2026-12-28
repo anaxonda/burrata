@@ -82,23 +82,103 @@ fn recording_code(track: &Track) -> Option<String> {
     crate::recording_identity::normalize_isrc(track.isrc.as_deref()?)
 }
 
-/// Two songs of one name that cannot be the same recording: the codes decide, and without two of
-/// them the lengths.
-pub fn other_recording(left: &Track, right: &Track) -> bool {
-    if let (Some(left), Some(right)) = (recording_code(left), recording_code(right)) {
-        return left != right;
-    }
-    known_duration(left)
-        .zip(known_duration(right))
-        .is_some_and(|(left, right)| (left - right).abs() > 5.0_f64.max(left.max(right) * 0.02))
+/// What tells recordings of one name apart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecordingEvidence {
+    pub code: Option<String>,
+    pub seconds: Option<f64>,
 }
 
-/// The same recording by its code, and nothing against it.
-pub fn same_recording(left: &Track, right: &Track) -> bool {
-    recording_code(left).is_some_and(|code| recording_code(right) == Some(code))
-        && known_duration(left)
-            .zip(known_duration(right))
-            .is_some_and(|(left, right)| (left - right).abs() <= 2.0)
+impl RecordingEvidence {
+    pub fn of(track: &Track) -> Self {
+        Self {
+            code: recording_code(track),
+            seconds: known_duration(track),
+        }
+    }
+
+    /// Not the same recording: the codes decide, and without two of them the lengths.
+    pub fn contradicts(&self, other: &Self) -> bool {
+        if let (Some(left), Some(right)) = (&self.code, &other.code) {
+            return left != right;
+        }
+        self.seconds
+            .zip(other.seconds)
+            .is_some_and(|(left, right)| (left - right).abs() > 5.0_f64.max(left.max(right) * 0.02))
+    }
+
+    /// The same recording by its code, and nothing against it.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.code.is_some()
+            && self.code == other.code
+            && self
+                .seconds
+                .zip(other.seconds)
+                .is_some_and(|(left, right)| (left - right).abs() <= 2.0)
+    }
+
+    /// Take over what the same song says elsewhere, so that a third one is compared with both.
+    pub fn fill(&mut self, other: &Self) {
+        if self.code.is_none() {
+            self.code.clone_from(&other.code);
+        }
+        self.seconds = self.seconds.or(other.seconds);
+    }
+
+    /// A code says more than a length, and a length more than nothing.
+    pub fn strength(&self) -> u8 {
+        2 * u8::from(self.code.is_some()) + u8::from(self.seconds.is_some())
+    }
+}
+
+/// The rows of one file without those that only repeat another one. Rows of one name are compared
+/// from the one that says most to the one that says least, so that a row with names alone never
+/// stands for two recordings. A recording keeps the place of its first row.
+fn without_repeats(mut rows: Vec<Track>) -> Vec<Track> {
+    let mut groups = HashMap::<String, Vec<usize>>::new();
+    for (index, row) in rows.iter().enumerate() {
+        groups.entry(row.id.clone()).or_default().push(index);
+    }
+    // The place in the list, the row that says most, and what all rows of the recording say.
+    let mut kept = Vec::<(usize, usize, RecordingEvidence)>::new();
+    for mut group in groups.into_values() {
+        if rows[group[0]].provider != "import" {
+            kept.push((group[0], group[0], RecordingEvidence::default()));
+            continue;
+        }
+        let from = kept.len();
+        group.sort_by_key(|index| {
+            std::cmp::Reverse(RecordingEvidence::of(&rows[*index]).strength())
+        });
+        for index in group {
+            let evidence = RecordingEvidence::of(&rows[index]);
+            let fitting = (from..kept.len())
+                .filter(|known| !kept[*known].2.contradicts(&evidence))
+                .collect::<Vec<_>>();
+            match fitting[..] {
+                [] => kept.push((index, index, evidence)),
+                [known] => {
+                    kept[known].0 = kept[known].0.min(index);
+                    kept[known].2.fill(&evidence);
+                }
+                // It could be any of them and adds nothing.
+                _ => {}
+            }
+        }
+    }
+    kept.sort_by_key(|(place, ..)| *place);
+    kept.into_iter()
+        .map(|(_, row, evidence)| {
+            let mut track = std::mem::take(&mut rows[row]);
+            if track.isrc.is_none() {
+                track.isrc = evidence.code;
+            }
+            if track.duration_seconds.is_none() {
+                track.duration_seconds = evidence.seconds;
+            }
+            track
+        })
+        .collect()
 }
 
 /// The provider id of an imported song that needs one of its own, because another recording has
@@ -121,16 +201,15 @@ pub fn own_import_id(track: &Track, names_id: &str, attempt: usize) -> String {
     )
 }
 
-/// The provider id of the same names without width and composition differences ("ＡＢＣ", "é" as
-/// two characters), when it is another one. Only a place to look: equal names prove nothing.
-pub fn plain_names_id(track: &Track) -> Option<String> {
+/// One key for names that differ in width or composition only ("ＡＢＣ", "é" as two characters).
+/// Only a place to look: equal names prove nothing.
+pub fn names_key(track: &Track) -> String {
     let nfkc = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc();
     let version = track.version.as_deref().unwrap_or_default().trim();
-    let id = names_hash(
+    names_hash(
         [track.artist.as_str(), track.title.as_str(), version]
             .map(|name| nfkc.normalize(name).to_lowercase()),
-    );
-    (track.provider == "import" && id != track.provider_id).then_some(id)
+    )
 }
 
 fn make_track(artist: &str, title: &str, version: Option<String>) -> Result<Track, String> {
@@ -267,9 +346,6 @@ fn csv_tracks(text: &str) -> Result<Vec<Track>, String> {
     let duration = column(&["duration", "duration_seconds"]);
     let url = column(&["url", "source_url", "sourceurl"]);
     let mut result = Vec::<Track>::new();
-    // The rows kept under each id. Rows of one name can be different recordings; those are given
-    // their own ids where they are compared with the library.
-    let mut ids = HashMap::<String, Vec<usize>>::new();
     for (n, row) in reader.records().enumerate() {
         let row = row.map_err(|e| format!("CSV row {}: {e}", n + 2))?;
         let value = |idx: Option<usize>| {
@@ -380,17 +456,13 @@ fn csv_tracks(text: &str) -> Result<Vec<Track>, String> {
                 t.source_url = v;
             }
         }
-        let kept = ids.entry(t.id.clone()).or_default();
-        let repeated = kept
-            .iter()
-            .any(|index| t.provider != "import" || !other_recording(&result[*index], &t));
-        if !repeated {
-            kept.push(result.len());
-            result.push(t);
-        }
-        if result.len() > 10000 {
-            return Err("Import is limited to 10,000 tracks".into());
-        }
+        result.push(t);
+    }
+    // Different recordings of one name still share its id here. They are given their own ones
+    // where they are compared with the library.
+    let result = without_repeats(result);
+    if result.len() > 10000 {
+        return Err("Import is limited to 10,000 tracks".into());
     }
     if result.is_empty() {
         return Err("CSV contains no tracks".into());
@@ -469,6 +541,29 @@ mod tests {
             )),
             [pair("2", one)]
         );
+        // Names alone stand for neither of two recordings, wherever they are.
+        let rows = [
+            "Example,2,,\n".to_owned(),
+            format!("Example,2,{one},180\n"),
+            format!("Example,2,{two},245\n"),
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut found = read(&order.map(|row| rows[row].clone()).concat());
+            found.sort();
+            assert_eq!(found, [pair("2", one), pair("2", two)], "{order:?}");
+        }
+        // With one recording they are the same row, which says what both say.
+        assert_eq!(read(&(rows[0].clone() + &rows[1])), [pair("2", one)]);
+        // A length joins a code only once.
+        let lengths = format!("Example,2,{one},\nExample,2,,180\nExample,2,,300\n");
+        assert_eq!(read(&lengths), [pair("2", one), pair("2", "")]);
         // The id made of the names is the one every version so far has written.
         let track = parse("ＡＢＣ - Ｓｏｎｇ", "tracklist").unwrap().remove(0);
         let id = format!("{:x}", Sha256::digest("ａｂｃ\nｓｏｎｇ\n".as_bytes()));
