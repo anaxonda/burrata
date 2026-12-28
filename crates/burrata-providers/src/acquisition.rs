@@ -9766,6 +9766,12 @@ impl AcquisitionManager {
             *slot = Some(service);
         }
     }
+    pub(crate) fn connections(&self) -> &ConnectionManager {
+        &self.inner.connections
+    }
+    pub(crate) fn store(&self) -> Arc<Store> {
+        self.inner.store.clone()
+    }
     /// The same manager for a guest's work: the signed-in services are absent, as on a host
     /// where nobody signed in. Task-local guest marks do not follow spawned work; this does.
     pub fn without_host_accounts(&self) -> Self {

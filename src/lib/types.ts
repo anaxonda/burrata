@@ -381,6 +381,9 @@ export interface ArtistLinkingSettings {
   distinctiveMinLetters?: number | null;
   autoUnlinkOnContradiction?: boolean | null;
 }
+/** "Ask AI when a song isn't found". `askAfterSeconds` 0: only when nothing matches. */
+export interface AiMatching { enabled: boolean; askAfterSeconds: number; playAfterSeconds: number }
+
 export interface Settings {
   musicDirectory: string;
   autoPreview: boolean;
@@ -395,6 +398,8 @@ export interface Settings {
   matchingLevel?: "exact" | "balanced" | "flexible";
   flexibleMatching?: FlexibleMatching;
   flexibleMatchingNoticePending?: boolean;
+  /** Kept per device: neither synced nor backed up. */
+  aiMatching?: AiMatching;
   crossfadeEnabled?: boolean;
   softNextEnabled?: boolean;
   softTrackSelectionEnabled?: boolean;

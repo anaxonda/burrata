@@ -688,6 +688,44 @@ impl ArtistLinkingSettings {
     }
 }
 
+/// "Ask AI when a song isn't found": when the AI may be asked, and when its choice may play.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiMatchingSettings {
+    pub enabled: bool,
+    /// Seconds without a verified match before the AI is asked; 0 asks only when nothing matches.
+    pub ask_after_seconds: u8,
+    /// Seconds before the AI's choice may start while the normal search is still running.
+    pub play_after_seconds: u8,
+}
+
+impl Default for AiMatchingSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ask_after_seconds: 8,
+            play_after_seconds: 10,
+        }
+    }
+}
+
+impl AiMatchingSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.ask_after_seconds, 0 | 3 | 5 | 8 | 12)
+            || !matches!(self.play_after_seconds, 8 | 10 | 15)
+        {
+            return Err(
+                "Ask AI after 3, 5, 8 or 12 seconds or only when nothing matches, and play its match after 8, 10 or 15 seconds"
+                    .into(),
+            );
+        }
+        if self.play_after_seconds <= self.ask_after_seconds {
+            return Err("The AI's match can only play after the AI has been asked".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -726,6 +764,10 @@ pub struct Settings {
     pub flexible_matching: crate::recording_match::FlexibleMatchingOptions,
     #[serde(default)]
     pub flexible_matching_notice_pending: bool,
+    /// Ask the connected AI service when the matching rules find no source. Off by default and
+    /// kept on this device: neither synced nor backed up, because it sends data to that service.
+    #[serde(default)]
+    pub ai_matching: AiMatchingSettings,
     #[serde(default)]
     pub crossfade_enabled: bool,
     #[serde(default)]
@@ -989,6 +1031,7 @@ impl Settings {
         {
             return Err("Flexible duration limits must be between 0 and 3600 seconds".into());
         }
+        self.ai_matching.validate()?;
         Ok(())
     }
     /// Old or manually edited settings must never create an unbounded deadline.
@@ -1176,6 +1219,7 @@ impl Default for Settings {
             matching_level: new_profile_matching_level(),
             flexible_matching: Default::default(),
             flexible_matching_notice_pending: false,
+            ai_matching: AiMatchingSettings::default(),
             crossfade_enabled: false,
             soft_next_enabled: false,
             soft_track_selection_enabled: false,

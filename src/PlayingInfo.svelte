@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { matchedByAi } from "./lib/ai-matching";
   import { limitToGuest } from "./lib/guest-track-actions";
   import { webDevice } from "./lib/web-device.svelte";
   import { copyText } from "./lib/copy-text";
@@ -64,6 +65,7 @@ import { playingSourceNote } from "./lib/playing-source";
     loadArtist,
     loadRecording,
     onChooseSource,
+    onRejectAiMatch,
     contextLookupConfigured = false,
     contextLookupRevision = 0,
     contextTargets = undefined,
@@ -132,6 +134,8 @@ import { playingSourceNote } from "./lib/playing-source";
     loadArtist?: (track: Track) => Promise<ArtistProfile | null>;
     loadRecording?: (track: Track) => Promise<RecordingInformationResult>;
     onChooseSource?: (track: Track) => void;
+    /** "Not the right song" for a source the AI chose; absent when it cannot be changed here. */
+    onRejectAiMatch?: () => void;
     contextLookupConfigured?: boolean;
     contextLookupRevision?: number;
     contextTargets?: { track: Track; label: string; targetKind: "song" | "concert" | "set" }[];
@@ -599,6 +603,7 @@ import { playingSourceNote } from "./lib/playing-source";
       {#if sourcePage}<div class:radio-source={radioLinks.isRadio}><dt>Source</dt><dd><a href={sourcePage.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, sourcePage!.url)}>{radioLinks.isRadio ? `${displayedStationName} ↗︎` : `Open ${sourcePage.label} ↗︎`}</a>{#if (radioLinks.isRadio || !candidate?.url && ["youtube","soundcloud","bandcamp"].includes(track.provider)) && copyableSourceUrl(sourcePage.url)}<button type="button" class="copy-source icon-button" aria-label={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} title={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} onclick={() => void copyAudioSource(copyableSourceUrl(sourcePage!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
       {#if candidate?.provider}<div><dt>Audio provider</dt><dd>{providerLabel(candidate.provider)}</dd></div>{/if}
       {#if candidate?.title}<div><dt>Audio source</dt><dd title={candidate.title}>{#if candidate.url && /^https:\/\//i.test(candidate.url)}<a href={candidate.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, candidate!.url!)}>{candidate.title} ↗︎</a>{:else}{candidate.title}{/if}{#if copyableSourceUrl(candidate.url)}<button type="button" class="copy-source icon-button" aria-label="Copy audio source link" title="Copy audio source link" onclick={() => void copyAudioSource(copyableSourceUrl(candidate!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
+      {#if matchedByAi(candidate)}<div><dt>Match</dt><dd data-testid="ai-match-note">Matched by AI, not verified{#if onRejectAiMatch} <button type="button" class="playlist-membership-link" data-testid="reject-ai-match" title="Look for another source and never use this upload for this song again" onclick={onRejectAiMatch}>Not the right song</button>{/if}</dd></div>{/if}
       {#if candidate?.uploader}<div><dt>Uploader</dt><dd title={candidate.uploader}>{candidate.uploader}</dd></div>{/if}
       {#if track.bpm}<div><dt>Tempo</dt><dd>{bpmNumber(retimedBpm(track.bpm, correctedBpm), true)} BPM{estimateNote(track, "bpm")}</dd></div>{:else if analysisEstimate?.bpm && Number.isFinite(analysisEstimate.bpm.bpm) && analysisEstimate.bpm.bpm > 0}<div><dt>Tempo</dt><dd>{bpmNumber(retimedBpm(analysisEstimate.bpm.bpm, correctedBpm), true)} BPM · estimated from audio</dd></div>{:else if analysisStatus}<div><dt>Tempo</dt><dd>{analysisStatusText()}</dd></div>{/if}
       {#if currentLiveBpm || acceptedLastLiveBpm}<div class="live-bpm" title={currentLiveBpm ? `Approximate tempo estimated from ${currentLiveBpm.windowSeconds.toFixed(1)} seconds of current playback${bpmAlternativeHint(currentLiveBpm) ? `. ${bpmAlternativeHint(currentLiveBpm)}` : ""}` : undefined}><dt>{currentLiveBpm ? "Live BPM" : "Last BPM"}</dt><dd>{currentLiveBpm ? liveBpmLabel({ ...currentLiveBpm, bpm: retimedBpm(currentLiveBpm.bpm, correctedBpm) }) : `${bpmNumber(acceptedLastLiveBpm!.value, true)} BPM`}{#if acceptedLastLiveBpm}<small class="last-measurement">{lastMeasurementText(acceptedLastLiveBpm.measuredAt, acceptedLastLiveBpm.positionSeconds)}</small>{/if}</dd></div>{:else if currentLiveStatus && (playbackSettings || currentLiveStatus !== "disabled")}<div class="live-bpm" title={liveBpmStatusReason ?? undefined}><dt>Live BPM</dt><dd>{liveBpmStatusReason ? liveBpmStatusReason.slice(0, 160) : {disabled:"Disabled · enable in Settings → Playback",unsupported:"This source has no supported Web Audio PCM route",paused:"Paused",warming:"Listening for audio…",estimating:"Estimating BPM…",insufficient:"No live BPM reading yet",waiting:"Waiting for the current playback buffer…",unavailable:"Estimate temporarily unavailable"}[currentLiveStatus]}</dd></div>{/if}

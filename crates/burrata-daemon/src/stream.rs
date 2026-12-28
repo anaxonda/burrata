@@ -1085,6 +1085,7 @@ async fn source_stamp(service: &Arc<DaemonService>, id: &str, public_only: bool)
             quality,
             store.playback_settings().ok()?,
             store.user_chosen_playback_source(&id).ok()?,
+            store.ai_match_record(&id).ok()?["rejected"],
             sessions,
             track.map(|t| serde_json::json!([
                 t.provider,
@@ -1868,6 +1869,7 @@ async fn plan_uncached(
         );
     }
     let attempts = Arc::new(Mutex::new(Vec::new()));
+    let owners_own = owner && !guest && !public_only;
     let resolved = tokio::time::timeout(
         budget.unwrap_or(RESOLVE_TIMEOUT),
         burrata_providers::playback_sources::resolve_for_stream(
@@ -1879,6 +1881,7 @@ async fn plan_uncached(
                 .then(|| format!("daemon-stream:{id}")),
             attempts.clone(),
             public_only,
+            owners_own,
             // It ends by itself shortly before it is stopped, and then says why.
             budget.map(|budget| budget.saturating_sub(Duration::from_secs(3))),
         ),
