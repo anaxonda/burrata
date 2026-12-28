@@ -61,8 +61,6 @@ pub fn pick(radio: &Track, rows: &[Track]) -> Result<Track, String> {
 
 /// Same policy against one provider's rows (MusicBrainz first, Deezer as the no-account fallback).
 pub fn pick_from(radio: &Track, rows: &[Track], provider: &str) -> Result<Track, String> {
-    let wanted_title = normalize(&radio.title);
-    let wanted_artist = normalize(&radio.artist);
     let wanted_album = radio
         .album
         .as_deref()
@@ -70,10 +68,8 @@ pub fn pick_from(radio: &Track, rows: &[Track], provider: &str) -> Result<Track,
     let (mut matches, other_versions): (Vec<&Track>, Vec<&Track>) = rows
         .iter()
         .filter(|row| {
-            row.provider == provider
-                && row.provenance["catalog"]["verified"] == true
-                && normalize(&row.title) == wanted_title
-                && credit_names(row).contains(&wanted_artist)
+            same_song(radio, row, provider)
+                && !another_isrc(radio, row)
                 && match (radio.duration_seconds, row.duration_seconds) {
                     (Some(a), Some(b)) => (a - b).abs() <= 3.0,
                     _ => true,
@@ -126,6 +122,36 @@ pub fn pick_from(radio: &Track, rows: &[Track], provider: &str) -> Result<Track,
     }
 }
 
+/// A verified row of `provider` with the station's artist and title.
+fn same_song(radio: &Track, row: &Track, provider: &str) -> bool {
+    row.provider == provider
+        && row.provenance["catalog"]["verified"] == true
+        && normalize(&row.title) == normalize(&radio.title)
+        && credit_names(row).contains(&normalize(&radio.artist))
+}
+
+/// Every ISRC a row is known by.
+fn isrcs(row: &Track) -> BTreeSet<String> {
+    row.provenance["catalog"]["isrcs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(row.isrc.as_deref())
+        .filter_map(recording_identity::normalize_isrc)
+        .collect()
+}
+
+/// The station's ISRC names another recording than this row. A row without one is only unknown.
+fn another_isrc(radio: &Track, row: &Track) -> bool {
+    let wanted = radio
+        .isrc
+        .as_deref()
+        .and_then(recording_identity::normalize_isrc);
+    let known = isrcs(row);
+    wanted.is_some_and(|isrc| !known.is_empty() && !known.contains(&isrc))
+}
+
 /// All release titles of a MusicBrainz row during one lookup: its album is only the first of them.
 const RELEASES: &str = "radioReleaseTitles";
 
@@ -145,7 +171,7 @@ fn with_releases(result: &crate::discovery::DiscoveryResult) -> Option<Track> {
 }
 
 /// What the station said beyond artist and title that a catalog row agrees with.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct StationEvidence {
     isrc: bool,
     album: bool,
@@ -159,12 +185,11 @@ impl StationEvidence {
             .filter_map(Value::as_str)
             .chain(row.album.as_deref());
         Self {
-            isrc: radio.isrc.as_deref().is_some_and(|isrc| {
-                row.isrc.as_deref() == Some(isrc)
-                    || row.provenance["catalog"]["isrcs"]
-                        .as_array()
-                        .is_some_and(|codes| codes.iter().any(|code| code == isrc))
-            }),
+            isrc: radio
+                .isrc
+                .as_deref()
+                .and_then(recording_identity::normalize_isrc)
+                .is_some_and(|isrc| isrcs(row).contains(&isrc)),
             album: !wanted.is_empty() && albums.any(|album| normalize(album) == wanted),
         }
     }
@@ -183,6 +208,42 @@ fn station_has_evidence(radio: &Track) -> bool {
             .is_some_and(|album| !normalize(album).is_empty())
 }
 
+/// The note says outright that this is another performance or a reworked one. "original", "stereo",
+/// "mono", "mix" or a year alone may describe the very recording the station played.
+fn another_performance(note: &str) -> bool {
+    let note = normalize(note);
+    let said = |word: &str| format!(" {note} ").contains(&format!(" {word} "));
+    [
+        "live",
+        "concert",
+        "acoustic",
+        "unplugged",
+        "demo",
+        "rehearsal",
+        "session",
+        "sessions",
+        "re recorded",
+        "re recording",
+        "rerecorded",
+        "rerecording",
+        "new recording",
+        "remix",
+        "remixed",
+        "dub",
+        "instrumental",
+        "karaoke",
+        "acapella",
+        "acappella",
+        "a cappella",
+        "a capella",
+        "cover",
+        "sped up",
+        "slowed",
+    ]
+    .iter()
+    .any(|word| said(word))
+}
+
 /// Other recordings of the same song were left out because of their version note. A saved song is
 /// merged into `row`, so it has to agree with what the station said, and none of the others may
 /// agree better. Without such evidence every note has to name another performance ("live, 2002"):
@@ -194,10 +255,7 @@ fn outranks_other_versions(radio: &Track, row: &Track, others: &[&Track]) -> boo
     }
     others.iter().all(|other| {
         let theirs = StationEvidence::of(radio, other);
-        let another_performance = other.version.as_deref().is_some_and(|note| {
-            let kind = recording_identity::version_categories(note);
-            kind.performance || kind.mix || kind.cover
-        });
+        let another_performance = other.version.as_deref().is_some_and(another_performance);
         let better = own.isrc && !theirs.isrc || own.album && !theirs.album;
         let worse = theirs.isrc && !own.isrc || theirs.album && !own.album;
         !worse && (better || another_performance)
@@ -246,6 +304,13 @@ pub fn mark_unverified(candidate: &mut Candidate) {
         *metadata = json!({});
     }
     metadata[PLAYBACK_ONLY_KEY] = json!(true);
+}
+
+pub fn is_playback_only(candidate: &Candidate) -> bool {
+    candidate
+        .source_metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata[PLAYBACK_ONLY_KEY] == true)
 }
 
 /// "2017 Remastered Version" and "2017 Remaster" are one label; years stay distinct.
@@ -577,6 +642,7 @@ fn pick_playback_lead<'a>(
             && row
                 .duration_seconds
                 .is_some_and(|d| d.is_finite() && d > 30.0 && d <= 86_400.0)
+            && !another_isrc(radio, row)
             && (!station_album || same_album(radio, row))
             && matching_artist(radio, row, &row_names(row), act, provider != "deezer").is_some()
             && !found.iter().any(|seen| seen.provider_id == row.provider_id)
@@ -627,8 +693,11 @@ fn lead_request(radio: &Track, row: &Track, names: &[String], act: Option<&str>)
 }
 
 /// The performers of Deezer's own page for `row`, or nothing when it is another recording.
-fn deezer_performers(row: &Track, body: &Value) -> Option<Vec<String>> {
+fn deezer_performers(radio: &Track, row: &Track, body: &Value) -> Option<Vec<String>> {
+    let mut page = row.clone();
+    page.isrc = body["isrc"].as_str().map(str::to_owned).or(page.isrc);
     if body["id"].as_u64()?.to_string() != row.provider_id
+        || another_isrc(radio, &page)
         || (body["duration"].as_f64()? - row.duration_seconds?).abs() > 1.0
     {
         return None;
@@ -691,6 +760,7 @@ pub(crate) async fn resolve_for_playback(
         Resolution::NotNeeded => return None,
         Resolution::Unresolved(_) => {}
     }
+    let station_isrc_known = isrc_is_listed(radio, &pages);
     for (provider, rows) in &pages {
         let mut act = None;
         let mut found = pick_playback_lead(radio, rows, provider, None);
@@ -707,11 +777,15 @@ pub(crate) async fn resolve_for_playback(
         let Some(row) = found else {
             continue;
         };
+        if station_isrc_known && !StationEvidence::of(radio, row).isrc {
+            continue;
+        }
         let names = if *provider == "deezer" {
             let deadline = tokio::time::Instant::now() + source_timeout;
             let path = format!("/track/{}", row.provider_id);
             let page = crate::isrc_crosswalk::fetch_path(&path, &[], deadline).await;
-            page.ok().and_then(|body| deezer_performers(row, &body))
+            page.ok()
+                .and_then(|body| deezer_performers(radio, row, &body))
         } else {
             Some(row_names(row))
         };
@@ -724,19 +798,56 @@ pub(crate) async fn resolve_for_playback(
     None
 }
 
-/// [`pick_from`] for the next catalog. When the one before found several recordings, this one's
-/// answer has to agree with the album or ISRC the station gave.
-fn pick_after(
-    radio: &Track,
-    rows: &[Track],
-    provider: &str,
-    ambiguous: bool,
-) -> Result<Track, String> {
-    let found = pick_from(radio, rows, provider)?;
-    if ambiguous && station_has_evidence(radio) && !StationEvidence::of(radio, &found).any() {
-        return Err(SEVERAL_MATCHES.into());
+/// A catalog listed the station's own ISRC for this song: a row without that ISRC is not it.
+fn isrc_is_listed(radio: &Track, pages: &[(&'static str, Vec<Track>)]) -> bool {
+    let title = |track: &Track| search_fold(&parse_recording_text(&track.title).base_title);
+    let wanted = title(radio);
+    pages
+        .iter()
+        .flat_map(|(_, rows)| rows)
+        .any(|row| title(row) == wanted && StationEvidence::of(radio, row).isrc)
+}
+
+/// The answers of the catalogs asked so far. A later one may not hide what an earlier one left open.
+#[derive(Default)]
+pub struct CatalogAnswers {
+    reason: Option<String>,
+    /// What the recordings between which an earlier catalog could not decide agree with.
+    open: Option<StationEvidence>,
+}
+
+impl CatalogAnswers {
+    /// [`pick_from`] for the next catalog. After a catalog with several recordings, this answer has
+    /// to agree with the station at least as well as the best of those did.
+    pub fn next(&mut self, radio: &Track, rows: &[Track], provider: &str) -> Option<Track> {
+        let settled = |row: &Track| {
+            let own = StationEvidence::of(radio, row);
+            self.open
+                .is_none_or(|open| own.isrc || own.album && !open.isrc)
+        };
+        let reason = match pick_from(radio, rows, provider) {
+            Ok(row) if settled(&row) => return Some(row),
+            Ok(_) => SEVERAL_MATCHES.to_owned(),
+            Err(reason) => reason,
+        };
+        if reason == SEVERAL_MATCHES {
+            let open = self.open.get_or_insert_with(StationEvidence::default);
+            for row in rows.iter().filter(|row| same_song(radio, row, provider)) {
+                let evidence = StationEvidence::of(radio, row);
+                open.isrc |= evidence.isrc;
+                open.album |= evidence.album;
+            }
+        }
+        // A catalog without the song does not settle which of several recordings it is.
+        if self.reason.as_deref() != Some(SEVERAL_MATCHES) {
+            self.reason = Some(reason);
+        }
+        None
     }
-    Ok(found)
+
+    pub fn reason(&self) -> &str {
+        self.reason.as_deref().unwrap_or(NO_MATCH)
+    }
 }
 
 /// Strict lookup. The rows each catalog returned are left in `seen`.
@@ -757,7 +868,7 @@ async fn look_up(
     if radio.artist.trim().is_empty() || radio.title.trim().is_empty() {
         return Resolution::Unresolved("The station gave no artist or title".into());
     }
-    let mut last = String::from(NO_MATCH);
+    let mut answers = CatalogAnswers::default();
     let mut unreachable = false;
     for (source, query) in [
         (
@@ -796,25 +907,20 @@ async fn look_up(
             unreachable = true;
             continue;
         }
-        match pick_after(radio, &rows, source, last == SEVERAL_MATCHES) {
-            Ok(catalog) => {
-                let linked = link_back(radio, catalog);
-                return match store.cache_track(&linked) {
-                    Ok(saved) => Resolution::Resolved(Box::new(saved)),
-                    Err(error) => Resolution::Unresolved(error),
-                };
-            }
-            // A catalog without the song does not settle which of several recordings it is.
-            Err(reason) if last != SEVERAL_MATCHES => last = reason,
-            Err(_) => {}
+        if let Some(catalog) = answers.next(radio, &rows, source) {
+            let linked = link_back(radio, catalog);
+            return match store.cache_track(&linked) {
+                Ok(saved) => Resolution::Resolved(Box::new(saved)),
+                Err(error) => Resolution::Unresolved(error),
+            };
         }
         seen.push((source, rows));
     }
     // "No match" and "several" are only answers once every catalog was asked.
-    if unreachable && (last == NO_MATCH || last == SEVERAL_MATCHES) {
-        last = "The catalog could not be reached".into();
+    if unreachable {
+        return Resolution::Unresolved("The catalog could not be reached".into());
     }
-    Resolution::Unresolved(last)
+    Resolution::Unresolved(answers.reason().to_owned())
 }
 
 #[cfg(test)]
@@ -949,9 +1055,12 @@ mod tests {
         assert!(lead(&song, rows, "deezer", &["Marina Herlop", "Adri GOOR"]).is_some());
         assert!(lead(&song, rows, "deezer", &["Marina Herlop"]).is_none());
         let page = |id: u64, seconds: u64| json!({"id":id,"duration":seconds,"contributors":[{"name":"Marina Herlop"},{"name":"Adri GOOR"}]});
-        assert_eq!(deezer_performers(&row, &page(7, 218)).unwrap().len(), 2);
-        assert!(deezer_performers(&row, &page(8, 218)).is_none());
-        assert!(deezer_performers(&row, &page(7, 300)).is_none());
+        assert_eq!(
+            deezer_performers(&song, &row, &page(7, 218)).unwrap().len(),
+            2
+        );
+        assert!(deezer_performers(&song, &row, &page(8, 218)).is_none());
+        assert!(deezer_performers(&song, &row, &page(7, 300)).is_none());
         // Two recordings with different codes are not one answer.
         let other = deezer(
             "8",
@@ -1138,14 +1247,15 @@ mod tests {
         reissued.version = original.version.clone();
         assert_eq!(pick_id(&song, &[reissued, later.clone()]), several);
         // Alone it is no match, but the next catalog still has to agree with the album.
-        assert_eq!(pick_id(&song, &[original]), several);
+        assert_eq!(pick_id(&song, &[original.clone()]), several);
         assert_eq!(pick_id(&bare, &[live.clone()]), Err(NO_MATCH.into()));
         // An identifier only the left-out row has.
         let mut coded = song.clone();
         coded.isrc = Some("GBAAA8500001".into());
-        let mut exact = live;
+        let mut exact = live.clone();
         exact.isrc = coded.isrc.clone();
-        assert_eq!(pick_id(&coded, &[exact, on_album]), several);
+        let coded_rows = [exact, on_album];
+        assert_eq!(pick_id(&coded, &coded_rows), several);
         // The next catalog may not settle it with a recording from another album.
         let second = |album| {
             [deezer(
@@ -1157,8 +1267,112 @@ mod tests {
                 "GBAAA0500001",
             )]
         };
-        assert!(pick_after(&song, &second("Second Album"), "deezer", true).is_err());
-        assert!(pick_after(&song, &second("First Album"), "deezer", true).is_ok());
+        let first_rows = [live.clone(), later.clone()];
+        let after = |song: &Track, first: &[Track], rows: &[Track]| {
+            let mut answers = CatalogAnswers::default();
+            assert!(answers.next(song, first, "musicbrainz").is_none());
+            let found = answers.next(song, rows, "deezer").map(|t| t.provider_id);
+            assert!(found.is_some() || answers.reason() == SEVERAL_MATCHES);
+            found
+        };
+        assert_eq!(after(&song, &first_rows, &second("Second Album")), None);
+        let settled = after(&song, &first_rows, &second("First Album"));
+        assert_eq!(settled.as_deref(), Some("5"));
+        // Nor when the station gave nothing to check it against.
+        let bare_rows = [original.clone(), later.clone()];
+        assert_eq!(after(&bare, &bare_rows, &second("First Album")), None);
+        // The station's ISRC stays open until a row with that ISRC answers.
+        assert_eq!(after(&coded, &coded_rows, &second("First Album")), None);
+        let mut uncoded = second("First Album");
+        uncoded[0].isrc = None;
+        assert_eq!(after(&coded, &coded_rows, &uncoded), None);
+        let mut right = second("First Album");
+        right[0].isrc = Some("GB-AAA-85-00001".into());
+        assert_eq!(
+            after(&coded, &coded_rows, &right).as_deref(),
+            Some("5"),
+            "one code in another notation"
+        );
+    }
+
+    #[test]
+    fn a_row_with_another_isrc_is_never_used() {
+        let mut song = radio("The Band", "The Song", Some("First Album"));
+        song.isrc = Some("GBAAA8500001".into());
+        let other = "GBAAA0500001";
+        for provider in ["musicbrainz", "deezer"] {
+            let row = |id: &str, isrc: Option<&str>| {
+                let mut row = deezer(id, "The Band", "The Song", "First Album", 200.0, other);
+                row.provider = provider.into();
+                row.isrc = isrc.map(str::to_owned);
+                row
+            };
+            let names = &["The Band"][..];
+            let wrong = [row("1", Some(other))];
+            assert_eq!(
+                pick_from(&song, &wrong, provider),
+                Err(NO_MATCH.to_owned()),
+                "{provider}"
+            );
+            assert!(lead(&song, &wrong, provider, names).is_none());
+            let mut listed = [row("2", None)];
+            listed[0].provenance["catalog"]["isrcs"] = json!([other]);
+            assert!(pick_from(&song, &listed, provider).is_err());
+            assert!(lead(&song, &listed, provider, names).is_none());
+            listed[0].provenance["catalog"]["isrcs"] = json!([other, "GBAAA8500001"]);
+            assert!(pick_from(&song, &listed, provider).is_ok());
+            for isrc in [None, Some("GBAAA8500001")] {
+                let rows = [row("3", isrc)];
+                assert!(pick_from(&song, &rows, provider).is_ok());
+                assert!(lead(&song, &rows, provider, names).is_some());
+            }
+        }
+        // Deezer names the ISRC on the track's own page.
+        let mut row = deezer("7", "The Band", "The Song", "First Album", 200.0, other);
+        row.isrc = None;
+        let page = |isrc: &str| json!({"id":7,"duration":200,"isrc":isrc,"contributors":[{"name":"The Band"}]});
+        assert!(deezer_performers(&song, &row, &page("GBAAA8500001")).is_some());
+        assert!(deezer_performers(&song, &row, &page(other)).is_none());
+        // One catalog lists the station's ISRC for a live row: a lead without it is not the song.
+        let mut live = musicbrainz("l", &["The Band"], "The Song", "Live Album", 210.0);
+        live.isrc = song.isrc.clone();
+        assert!(isrc_is_listed(
+            &song,
+            &[("musicbrainz", vec![live.clone()])]
+        ));
+        live.title = "Another Song".into();
+        assert!(!isrc_is_listed(&song, &[("musicbrainz", vec![live])]));
+    }
+
+    #[test]
+    fn a_word_about_the_sound_is_not_another_performance() {
+        let song = radio("The Band", "The Song", None);
+        let row = |id: &str| musicbrainz(id, &["The Band"], "The Song", "An Album", 200.0);
+        for (note, another) in [
+            ("original stereo mix", false),
+            ("original mono version", false),
+            ("stereo", false),
+            ("mono", false),
+            ("mix", false),
+            ("2011 mix", false),
+            ("original 1985 recording", false),
+            ("live, 1990-05-01", true),
+            ("BBC session", true),
+            ("re-recorded", true),
+            ("Someone remix", true),
+            ("instrumental", true),
+            ("demo", true),
+        ] {
+            assert_eq!(another_performance(note), another, "{note}");
+            let rows = [disambiguated(row("noted"), note), row("plain")];
+            let found = pick(&song, &rows).map(|t| t.provider_id);
+            let expected = if another {
+                Ok("plain".to_owned())
+            } else {
+                Err(SEVERAL_MATCHES.to_owned())
+            };
+            assert_eq!(found, expected, "{note}");
+        }
     }
 
     #[test]

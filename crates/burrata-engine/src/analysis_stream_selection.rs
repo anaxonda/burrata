@@ -592,6 +592,9 @@ impl SelectedStreamAnalysisJobs {
         ) {
             return Err("Analysis no longer matches a verified stream recording".into());
         }
+        if analysis.resource.is_playback_only() {
+            return Err(UNPROVEN_SOURCE.into());
+        }
         let current = store
             .get_library_track(track_id)
             .map_err(|_| "Could not verify the saved recording")?
@@ -782,14 +785,19 @@ async fn analyze_one(
         result.error = Some("Resolved audio format changed; no analysis was cached".into());
         return result;
     }
-    let Some(resource) = crate::observed_analysis::resource_for_variant(
+    let Some(resource) = analysis_resource(
         &track,
-        Some(candidate),
+        candidate,
+        selected_candidate,
         resolved_variant.as_ref(),
     ) else {
         result.error = Some("Resolved provider does not support stable stream analysis".into());
         return result;
     };
+    if resource.is_playback_only() && !include_waveform {
+        result.error = Some(UNPROVEN_SOURCE.into());
+        return result;
+    }
     result.provider = Some(candidate.provider.clone());
     result.source_id = Some(candidate.id.clone());
     result.canonical_identity = match canonical_analysis_identity(&track, &resource) {
@@ -819,6 +827,12 @@ async fn analyze_one(
                 return result;
             }
         };
+        if result.verified_mapping_fingerprint == Some(None)
+            && resource.needs_verified_mapping(&track)
+        {
+            result.error = Some(UNPROVEN_SOURCE.into());
+            return result;
+        }
     }
     if resolved.station.is_some() || resolved.source.cenc.is_some() {
         result.error =
@@ -914,6 +928,25 @@ async fn analyze_one(
         Err(StreamDecodeError::Failed(message)) => result.error = Some(message),
     }
     result
+}
+
+const UNPROVEN_SOURCE: &str =
+    "This song is played from a source that is not proven to be the saved recording";
+
+/// The resource to measure. An active source is resolved again by its own id, which says nothing
+/// about how it was matched, so `selected` keeps its restriction.
+fn analysis_resource(
+    track: &Track,
+    resolved: &Candidate,
+    selected: Option<&Candidate>,
+    variant: Option<&crate::stream_analysis::StreamAudioVariant>,
+) -> Option<AnalysisResource> {
+    let mut resource =
+        crate::observed_analysis::resource_for_variant(track, Some(resolved), variant)?;
+    if let AnalysisResource::Stream { playback_only, .. } = &mut resource {
+        *playback_only |= selected.is_some_and(burrata_providers::radio_song::is_playback_only);
+    }
+    Some(resource)
 }
 
 fn active_youtube_resolver_track(track: &Track, candidate: &Candidate) -> Option<Track> {
@@ -1311,6 +1344,7 @@ mod tests {
                 provider: "youtube".into(),
                 source_identity_sha256: "a".repeat(64),
                 audio_variant_sha256: None,
+                playback_only: false,
             },
             duration_seconds: 180.0,
             scope: "wholeTrack".into(),
@@ -1355,6 +1389,7 @@ mod tests {
             provider: "youtube".into(),
             source_identity_sha256: "b".repeat(64),
             audio_variant_sha256: None,
+            playback_only: false,
         };
         assert_ne!(
             canonical_analysis_identity(&original, &other_performance).unwrap(),
@@ -1646,6 +1681,7 @@ mod tests {
                 provider: "youtube".into(),
                 source_identity_sha256: "c".repeat(64),
                 audio_variant_sha256: None,
+                playback_only: false,
             };
             let capture = match duration_precision {
                 StreamDurationPrecision::Exact => {
@@ -1993,6 +2029,142 @@ mod tests {
         assert!(!encoded.contains("private-hash"));
     }
 
+    fn saved_mapping(store: &Store, track: &Track) -> String {
+        let fingerprint = playback_sources::recording_identity_fingerprint(track).unwrap();
+        let url = "https://www.youtube.com/watch?v=abcdefghijk";
+        store
+            .save_verified_playback_source(&track.id, &fingerprint, "youtube", "abcdefghijk", url)
+            .unwrap();
+        store
+            .verified_playback_source_mapping_fingerprint(&track.id, &fingerprint, "youtube")
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_song_played_by_its_names_only_never_gets_a_saved_bpm_or_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.sqlite");
+        let store = Arc::new(crate::open_test_store(&path).unwrap());
+        let song = Track {
+            id: "spotify:0123456789012345678901".into(),
+            provider: "spotify".into(),
+            provider_id: "0123456789012345678901".into(),
+            title: "Red Dragonfly".into(),
+            artist: "Cho Yong Pil".into(),
+            duration_seconds: Some(180.0),
+            ..Track::default()
+        };
+        store.save_track(&song).unwrap();
+        let before = store.get_library_track(&song.id).unwrap().unwrap();
+        let saved = serde_json::to_value(&before).unwrap();
+        let proven = Candidate {
+            id: "youtube:abcdefghijk".into(),
+            provider: "youtube".into(),
+            ..Candidate::default()
+        };
+        let mut by_name = proven.clone();
+        burrata_providers::radio_song::mark_unverified(&mut by_name);
+        let resource = |resolved: &Candidate, selected: Option<&Candidate>| {
+            analysis_resource(&song, resolved, selected, None).unwrap()
+        };
+        // The restriction survives a handoff that resolves the active source by its id.
+        let marked = resource(&by_name, None);
+        assert!(marked.is_playback_only());
+        assert_eq!(resource(&proven, Some(&by_name)), marked);
+        let plain = resource(&proven, None);
+        assert!(!plain.is_playback_only());
+        assert_ne!(
+            marked.cache_identity().unwrap(),
+            plain.cache_identity().unwrap()
+        );
+
+        let selection = ApplyAnalysisSelection {
+            fields: [AnalysisMetric::Bpm, AnalysisMetric::Key]
+                .into_iter()
+                .collect(),
+            policies: Default::default(),
+        };
+        // `plain` is what a lost restriction would look like: no mapping before, none now.
+        for resource in [marked.clone(), plain.clone()] {
+            let mut record = analysis();
+            record.resource = resource.clone();
+            let identity = canonical_analysis_identity(&before, &resource).unwrap();
+            let refused = store.apply_stream_analyzed_track(
+                &song.id, &identity, "youtube", None, &record, &selection,
+            );
+            assert!(refused.unwrap_err().to_string().contains("not proven"));
+            let jobs = SelectedStreamAnalysisJobs::new();
+            let row = SelectedStreamAnalysisResult {
+                track_id: song.id.clone(),
+                recording_id: song.id.clone(),
+                status: "completed".into(),
+                provider: Some("youtube".into()),
+                source_id: Some(proven.id.clone()),
+                analysis: Some(record),
+                error: None,
+                cache_hit: false,
+                elapsed_ms: None,
+                canonical_identity: Some(identity),
+                verified_mapping_fingerprint: Some(None),
+            };
+            jobs.jobs.lock().unwrap().insert(
+                "job".into(),
+                JobEntry {
+                    snapshot: SelectedStreamAnalysisJob {
+                        job_id: "job".into(),
+                        state: "completed".into(),
+                        total: 1,
+                        completed: 1,
+                        results: vec![row],
+                    },
+                    cancel: watch::channel(false).0,
+                    fields: selection.fields.clone(),
+                    allow_metadata_apply: true,
+                },
+            );
+            let refused = jobs.apply(&store, "job", &song.id, &selection).await;
+            assert!(refused.unwrap_err().contains("not proven"));
+        }
+
+        // The measurement serves this session, and nothing of it is stored.
+        let observed = ObservedAnalysis::new(store.clone());
+        let mut record = analysis();
+        record.resource = marked.clone();
+        observed.cache_record(record.clone()).unwrap();
+        assert_eq!(observed.cached(&song, Some(&by_name)), Some(record.clone()));
+        assert_eq!(observed.cached(&song, Some(&proven)), None);
+        drop((observed, store));
+        let store = Arc::new(crate::open_test_store(&path).unwrap());
+        let reopened = store.get_library_track(&song.id).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&reopened).unwrap(), saved);
+        let restarted = ObservedAnalysis::new(store.clone());
+        assert_eq!(restarted.cached(&song, Some(&by_name)), None);
+
+        // The recording's own upload needs no mapping, and a mapped source still applies.
+        let own = Track {
+            provider: "youtube".into(),
+            provider_id: "abcdefghijk".into(),
+            ..song.clone()
+        };
+        assert!(!plain.needs_verified_mapping(&own));
+        assert!(plain.needs_verified_mapping(&song));
+        record.resource = plain.clone();
+        let identity = canonical_analysis_identity(&before, &plain).unwrap();
+        let mapping = saved_mapping(&store, &before);
+        let applied = store
+            .apply_stream_analyzed_track(
+                &song.id,
+                &identity,
+                "youtube",
+                Some(&mapping),
+                &record,
+                &selection,
+            )
+            .unwrap();
+        assert_eq!(applied.bpm, Some(124.0));
+    }
+
     #[test]
     fn stream_apply_keeps_imported_fields_unless_replace_is_selected() {
         let directory = tempfile::tempdir().unwrap();
@@ -2001,6 +2173,7 @@ mod tests {
         store.save_track(&current).unwrap();
         let record = analysis();
         let identity = canonical_analysis_identity(&current, &record.resource).unwrap();
+        let mapping = saved_mapping(&store, &current);
         let fill_missing = ApplyAnalysisSelection {
             fields: [AnalysisMetric::Bpm, AnalysisMetric::Key]
                 .into_iter()
@@ -2012,7 +2185,7 @@ mod tests {
                 &current.id,
                 &identity,
                 "youtube",
-                None,
+                Some(&mapping),
                 &record,
                 &fill_missing,
             )
@@ -2036,7 +2209,7 @@ mod tests {
                 &current.id,
                 &identity,
                 "youtube",
-                None,
+                Some(&mapping),
                 &record,
                 &replace_bpm,
             )
@@ -2053,7 +2226,7 @@ mod tests {
                 &current.id,
                 &identity,
                 "youtube",
-                None,
+                Some(&mapping),
                 &record,
                 &replace_bpm,
             )

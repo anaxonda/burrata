@@ -716,6 +716,56 @@ mod tests {
         assert_eq!(saved_unresolved(&store).len(), 1);
     }
 
+    /// The station's ISRC belongs to a recording the first catalog could not settle on; the second
+    /// catalog has one tidy match with another ISRC.
+    #[tokio::test]
+    async fn a_second_catalog_never_merges_a_recording_with_another_isrc() {
+        let mut song = saved_radio("Thick As Thieves", "Natalie Merchant");
+        song.album = Some("Ophelia".into());
+        song.isrc = Some("USEE19800001".into());
+        let (_dir, store) = store_with(&[&song]);
+        let mut live = recording("live", &song.title, &song.artist, "Live", 250.0);
+        live.version = Some("live, 1999-06-13".into());
+        live.isrc = song.isrc.clone();
+        let studio = recording("studio", &song.title, &song.artist, "Ophelia", 251.0);
+        let mut other = recording("7", &song.title, &song.artist, "Ophelia", 251.0);
+        other.id = "deezer:7".into();
+        other.provider = "deezer".into();
+        other.isrc = Some("USEE10500002".into());
+        store.cache_track(&other).unwrap();
+        let first = [live, studio];
+        let lock = tokio::sync::Mutex::new(());
+        let run = |second: Track, dry_run: bool| {
+            let (store, lock, first) = (&store, &lock, &first);
+            async move {
+                migrate_with(store, lock, dry_run, |track: Track| {
+                    let mut answers = burrata_providers::radio_song::CatalogAnswers::default();
+                    let found = answers
+                        .next(&track, first, "musicbrainz")
+                        .or_else(|| answers.next(&track, &[second.clone()], "deezer"));
+                    let answer = match found {
+                        Some(row) => Resolution::Resolved(Box::new(link_back(&track, row))),
+                        None => Resolution::Unresolved(answers.reason().to_owned()),
+                    };
+                    async move { answer }
+                })
+                .await
+            }
+        };
+        for dry_run in [true, false] {
+            let result = run(other.clone(), dry_run).await;
+            assert_eq!(result["migrated"], json!([]));
+            assert_eq!(result["wouldMigrate"], json!([]));
+            assert_eq!(result["needsSource"][0]["reason"], SEVERAL_MATCHES);
+        }
+        assert_eq!(saved_unresolved(&store).len(), 1);
+        // The same row with the station's ISRC settles it.
+        let mut right = other;
+        right.isrc = song.isrc.clone();
+        let result = run(right, true).await;
+        assert_eq!(result["wouldMigrate"][0]["to"], "deezer:7");
+    }
+
     #[tokio::test]
     async fn an_undo_before_the_first_merge_ends_the_run_too() {
         let song = saved_radio("Thick As Thieves", "Natalie Merchant");

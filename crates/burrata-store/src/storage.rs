@@ -9055,6 +9055,9 @@ impl Store {
             } if recording_id == track_id && provider == source_provider => {}
             _ => return Err("Analysis no longer matches a verified stream recording".into()),
         }
+        if analysis.resource.is_playback_only() {
+            return Err("This source is not proven to be the saved recording".into());
+        }
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let listing_raw: String = tx
@@ -9086,6 +9089,12 @@ impl Store {
         )?;
         if current_mapping_fingerprint.as_deref() != expected_mapping_fingerprint {
             return Err("Verified playback source mapping changed after analysis".into());
+        }
+        // Two missing mappings are equal but prove nothing.
+        if current_mapping_fingerprint.is_none()
+            && analysis.resource.needs_verified_mapping(&current)
+        {
+            return Err("This source is not proven to be the saved recording".into());
         }
         let updated = burrata_core::analysis_model::apply_analysis(&current, analysis, selection)
             .map_err(|error| error.to_string())?;

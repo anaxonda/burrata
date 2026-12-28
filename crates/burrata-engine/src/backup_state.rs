@@ -8820,6 +8820,7 @@ mod tests {
                 provider: "youtube".into(),
                 source_identity_sha256: "a".repeat(64),
                 audio_variant_sha256: None,
+                playback_only: false,
             },
             duration_seconds: 180.0,
             scope: "wholeTrack".into(),
