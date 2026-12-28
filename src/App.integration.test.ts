@@ -9401,6 +9401,33 @@ describe("saved recording navigation", () => {
     } finally { webDevice.active = null; }
   });
 
+  it("shows a web guest the linked source's top tracks without the host's link corrections", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const linked = { provider: "youtube-music", id: "UC-linked" };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_artist_overrides") throw new Error("The host has not shared that with you");
+      if (command === "catalog_artist_crosswalk") return [linked];
+      if (command === "get_artist_top_tracks") return { artist: linked, items: [{ ...savedTrack, title: "Linked Top Song" }], nextCursor: null, source: "YouTube Music", warnings: [] };
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      const row = [...document.querySelectorAll(".shared-track-list > li")].find(item => item.textContent?.includes("Saved Recording"))!;
+      row.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Visible Artist"]')!.click();
+      await settle();
+      webDevice.active = { player: {} as never, http: {} as never, guest: true };
+      mocks.call.mockClear();
+      await settle();
+      document.querySelector<HTMLButtonElement>(".artist-result")!.click();
+      await settle(); await settle();
+      await vi.waitFor(() => expect(document.querySelector(".top-tracks")?.textContent).toContain("Linked Top Song"));
+      expect(mocks.call).not.toHaveBeenCalledWith("get_artist_overrides", expect.anything());
+    } finally { webDevice.active = null; }
+  });
+
   it("saves to the device from a row's download arrow for a guest allowed to", async () => {
     artistProfileTopTracks = [savedTrack];
     const { webDevice } = await import("./lib/web-device.svelte");
