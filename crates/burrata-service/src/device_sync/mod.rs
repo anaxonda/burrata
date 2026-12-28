@@ -460,6 +460,8 @@ pub struct DeviceSyncService {
     progress: Mutex<BTreeMap<String, Progress>>,
     /// How long confirming a link waits for its first sync (milliseconds).
     first_sync_wait_ms: std::sync::atomic::AtomicU64,
+    /// The device that had the last beat turn; the next pass starts after it.
+    last_beat_turn: Mutex<Option<String>>,
     /// Pages one exchange moves at most (`MAX_ROUNDS`; fewer in tests).
     max_rounds: std::sync::atomic::AtomicUsize,
     /// Wakes the background loop (a sync that outlasted the wait for it).
@@ -835,6 +837,16 @@ where
     false
 }
 
+/// Start after the device that had the last turn, so that devices which do not answer
+/// use up the time of one pass only and not of every pass.
+fn start_after<T>(turns: &mut Vec<T>, last: Option<&str>, id: impl Fn(&T) -> &str) {
+    turns.sort_by(|a, b| id(a).cmp(id(b)));
+    if let Some(last) = last {
+        let next = turns.partition_point(|turn| id(turn) <= last);
+        turns.rotate_left(next % turns.len().max(1));
+    }
+}
+
 fn apply_beats(store: &Store, peer: &str, theirs: &Value) -> Result<(), String> {
     if theirs["items"].is_array() {
         store.beat_sync_apply(peer, theirs)?;
@@ -903,6 +915,7 @@ impl DeviceSyncService {
             progress: Mutex::new(BTreeMap::new()),
             wake: tokio::sync::Notify::new(),
             first_sync_wait_ms: std::sync::atomic::AtomicU64::new(FIRST_SYNC_WAIT_MS),
+            last_beat_turn: Mutex::new(None),
             max_rounds: std::sync::atomic::AtomicUsize::new(MAX_ROUNDS),
             gate: Arc::new(tokio::sync::Mutex::new(())),
         })
@@ -3392,8 +3405,13 @@ impl DeviceSyncService {
     /// Beats, after every device had its ordinary exchange: one page per device and
     /// round, until all are done or the time is up. Beats can be computed again, so a
     /// failure ends that device's turns without failing its sync.
-    async fn exchange_beats(&self, turns: Vec<BeatTurn>, budget: Duration) {
+    async fn exchange_beats(&self, mut turns: Vec<BeatTurn>, budget: Duration) {
+        let last = self.last_beat_turn.lock().ok().and_then(|l| l.clone());
+        start_after(&mut turns, last.as_deref(), |turn| &turn.link.peer_id);
         let waiting = take_turns(turns, budget, |mut turn| async move {
+            if let Ok(mut last) = self.last_beat_turn.lock() {
+                *last = Some(turn.link.peer_id.clone());
+            }
             match self.beat_turn(&mut turn).await {
                 Ok(more) => more.then_some(turn),
                 Err(error) => {
@@ -4484,5 +4502,38 @@ mod beat_turn_tests {
         let turns = vec![("stalled", 1), ("stalled", 1), ("one", 1)];
         assert!(take_turns(turns, budget, step).await);
         assert!(done.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn devices_that_stall_first_do_not_starve_the_others_over_several_passes() {
+        let done = std::sync::Mutex::new(Vec::new());
+        let last = std::sync::Mutex::new(None::<String>);
+        let mut waiting = Vec::new();
+        for pages_left in (1..=3).rev() {
+            let mut turns = vec![("a-stalled", 1), ("b-stalled", 1), ("c", pages_left)];
+            let start = last.lock().unwrap().clone();
+            start_after(&mut turns, start.as_deref(), |turn| turn.0);
+            let step = |(name, pages): (&'static str, u32)| {
+                let (done, last) = (&done, &last);
+                async move {
+                    *last.lock().unwrap() = Some(name.to_owned());
+                    if name.ends_with("stalled") {
+                        std::future::pending::<()>().await;
+                    }
+                    done.lock().unwrap().push(name);
+                    (pages > 1).then_some((name, pages - 1))
+                }
+            };
+            waiting.push(take_turns(turns, Duration::from_millis(200), step).await);
+        }
+        assert!(waiting[0], "the first pass never reaches the third device");
+        assert_eq!(*done.lock().unwrap(), ["c", "c"], "each later pass does");
+        // A device that is gone, or none at all, does not break the order.
+        let mut turns = vec!["d", "a"];
+        start_after(&mut turns, Some("b"), |turn| turn);
+        assert_eq!(turns, ["d", "a"]);
+        start_after(&mut turns, Some("z"), |turn| turn);
+        assert_eq!(turns, ["a", "d"]);
+        start_after(&mut Vec::<&str>::new(), Some("z"), |turn| turn);
     }
 }
