@@ -263,7 +263,7 @@ fn same_release_performers(track: &Track, candidate: &Candidate) -> Option<(Vec<
 
 /// The request with its performers named as `performers`. Every identifier stays, so evidence of
 /// another recording still refuses the candidate.
-fn with_performers(track: &Track, performers: &[String]) -> Track {
+pub(crate) fn with_performers(track: &Track, performers: &[String]) -> Track {
     let fold = burrata_core::recording_identity::artist_search_fold;
     let mut request = track.clone();
     request.artist = performers.join(", ");
