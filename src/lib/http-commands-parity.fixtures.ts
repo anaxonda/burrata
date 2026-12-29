@@ -176,6 +176,8 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   update_track_bookmark: { id: "b1", name: "Drop", note: "" },
   youtube_support_check: { channel: "stable" },
   youtube_support_diagnose: { url: "https://www.youtube.com/watch?v=abcdefghijk" },
+  burrata_update_status: {},
+  burrata_update: { action: "disable" },
   youtube_support_rollback: {},
   youtube_support_set_auto_update: { enabled: true },
   youtube_upload_dates: { videoIds: ["abcdefghijk"] },

@@ -365,6 +365,9 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   preview_backup_restore: adapted("preview_backup_restore", (a) => ({ previewId: a.previewId, ...((a.options as Record<string, unknown> | undefined) ?? {}) })),
   get_backup_job: resultOnly("get_backup_job", field("job")),
 
+  burrata_update_status: adapted("get_app_status", () => ({ detail: "summary" }), field("burrataUpdate")),
+  burrata_update: exact("burrata_update"),
+
   // --- YouTube support (owner) ---
   youtube_support_status: exact("get_youtube_support_status"),
   youtube_support_check: exact("check_youtube_support_update"),

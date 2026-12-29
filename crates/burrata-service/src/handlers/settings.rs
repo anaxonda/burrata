@@ -12,6 +12,7 @@ pub(super) const NAMES: &[&str] = &[
     "set_live_key_enabled",
     "set_download_layout",
     "set_playback_diagnostics_enabled",
+    "burrata_update",
     "update_settings",
     "list_library_entities",
     "list_track_files",
@@ -328,6 +329,20 @@ pub(super) fn call<'a>(
                     crate::shared::set_playback_diagnostics_enabled(&ctx.store, enabled)
                         .map_err(CommandError::failed)?
                 )
+            }
+            "burrata_update" => {
+                let action = a["action"]
+                    .as_str()
+                    .ok_or_else(|| CommandError::invalid_argument("Missing update action"))?;
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        name,
+                        json!({"action":action,"version":a["version"]}),
+                    ));
+                }
+                crate::app_update::change(&ctx.store, action, a["version"].as_str())
+                    .await
+                    .map_err(CommandError::failed)?
             }
             "update_settings" => {
                 let patch = a

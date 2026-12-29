@@ -115,6 +115,7 @@ const settings: Setting[] = [
   { category: "connections", label: "Browser companion", target: "browser-companion-title", keywords: "extension firefox chrome chromium import charts", appOnly: true },
   { category: "connections", label: "AI assistants (MCP)", target: "assistant-settings-title", keywords: "mcp assistant command automation", appOnly: true },
   { category: "connections", label: "Assistant permissions", target: "assistant-permissions-settings", keywords: "Allow downloads and audio analysis Allow playback and playlist changes Allow playback and library changes Allow library and settings management mcp assistant automation playback downloads allow", appOnly: true },
+  { category: "advanced", label: "Check for new Burrata versions", target: "burrata-update-setting", keywords: "about updates GitHub releases check now" },
   { category: "advanced", label: "YouTube playback (yt-dlp)", target: "release-setup-title", keywords: "youtube support unavailable denied audio playback diagnostics 403 update nightly" },
   { category: "advanced", label: "Playback reports", target: "playback-diagnostics-settings", keywords: "diagnostics debug export log errors trace" },
   { category: "advanced", label: "Bundled audio tools", target: "tool-setup-title", keywords: "included tools ffmpeg ffprobe yt-dlp ytdlp javascript runtime deno node dependency custom path" },

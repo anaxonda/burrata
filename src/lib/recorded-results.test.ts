@@ -28,6 +28,7 @@ const editedStation = { ...customStation, streamUrl: "https://stream.example.tes
 // Expected client values for the checked-in recordings, including empty lists and
 // projections that must not expose a native path or retain the server wrapper.
 const expected: Record<string, unknown> = {
+  burrata_update_status: { enabled: true, version: null, tag: null },
   get_autotag_jobs: [],
   get_analysis_status: [],
   list_track_bookmarks: [],

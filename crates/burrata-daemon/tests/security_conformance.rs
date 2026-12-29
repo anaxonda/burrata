@@ -159,6 +159,7 @@ const NETWORK_ROUTES: &[Row] = &[
         [401, 200, 200],
     ),
     ("GET", "/v1/tools", "/v1/tools", [401, 200, 200]),
+    // Release checks use burrata_update and get_app_status here. Neither is guest-visible.
     // device_sync_peer wait uses this authenticated call. It has no guest or events route.
     ("POST", "/v1/call", "/v1/call", [401, 200, 200]),
     ("GET", "/v1/commands", "/v1/commands", [401, 200, 200]),
@@ -557,6 +558,9 @@ async fn guest_dispatch_refuses_every_command_outside_the_guest_allowlist() {
     let net = net().await;
     let specs = burrata_service::catalog::registry();
     let mut leaks = Vec::new();
+    for name in ["get_app_status", "burrata_update"] {
+        assert!(!guest_allows(specs.lookup(name).unwrap()), "{name}");
+    }
     let (mut refused, mut allowed) = (0, 0);
     for permissioned in [false, true] {
         let mut token = mint_guest(&net, permissioned);

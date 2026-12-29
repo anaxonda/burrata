@@ -11,6 +11,7 @@
 pub mod analysis_jobs;
 pub mod android_youtube_host;
 pub mod app_status;
+pub mod app_update;
 pub mod args;
 pub mod artist_support;
 pub mod auth;

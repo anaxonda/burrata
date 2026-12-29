@@ -640,6 +640,7 @@ mod tests {
                 "restore_backup",
                 "rollback_youtube_support",
                 "set_youtube_support_auto_update",
+                "burrata_update",
                 "repair_soulseek_metadata",
                 "export_mp3",
                 "export_lyrics",
