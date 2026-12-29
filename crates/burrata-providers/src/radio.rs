@@ -1298,6 +1298,10 @@ pub fn radio_song_track(station: &RadioStation, metadata: &RadioTrackMetadata) -
         Sha256::digest(format!("{normalized_artist}\n{normalized_title}").as_bytes())
     );
     Track {
+        duration_seconds: metadata
+            .identifiers
+            .as_ref()
+            .and_then(crate::recognized_length::cached),
         id: format!("radio_song:{track_hash}"),
         provider: "radio_song".into(),
         provider_id: track_hash,

@@ -136,7 +136,8 @@ impl PlaybackStartupEvidence {
     /// Presentation only. Retry and queue policy must still use the original error.
     pub fn terminal_message(self, reason: &str, deadline_elapsed: bool) -> Option<&'static str> {
         use FailureCategory::*;
-        if !self.attempted
+        if reason == MONOCHROME_NO_MATCH
+            || !self.attempted
             || reason == YOUTUBE_PREMIERE_PENDING
             || reason == ONLY_PREVIEW
             || reason.starts_with(UNCONFIRMED_YOUTUBE)
@@ -274,6 +275,9 @@ fn http_status(message: &str) -> Option<u16> {
     }
     None
 }
+pub const MONOCHROME_NO_MATCH: &str =
+    "Monochrome needs you to sign in. No other source found a match.";
+
 /// Compatibility classifier for legacy string errors. Unknown errors never skip a recording.
 pub fn classify(reason: &str) -> PlaybackFailure {
     use FailureCategory::*;
@@ -321,7 +325,8 @@ pub fn classify(reason: &str) -> PlaybackFailure {
         "Audio results were found, but the saved recording has no duration and no source provided enough verified identity evidence. Open the catalog source or choose another source.",
     ].contains(&reason);
     let exact_verified_source_identity_mismatch = reason == "Verified source identity mismatch";
-    if exact_no_match
+    if reason == MONOCHROME_NO_MATCH
+        || exact_no_match
         || message == "no playable audio match was found"
         || message.starts_with("no playable audio match was found for ")
         || message.starts_with("no playable audio match was found.")

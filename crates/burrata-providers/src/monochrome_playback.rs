@@ -352,6 +352,27 @@ impl MonochromePlaybackService {
         }))
     }
 
+    async fn next_session(
+        &self,
+        failed: &PlaybackSession,
+        refreshed: &mut bool,
+    ) -> Result<PlaybackSession, MonochromePlaybackFailure> {
+        self.auth.session_rejected(&failed.session).await;
+        if !std::mem::replace(refreshed, true) {
+            if let Some(next) = self
+                .auth
+                .current_session()
+                .await
+                .filter(|next| next.session != failed.session)
+            {
+                return Ok(next);
+            }
+        }
+        Err(MonochromePlaybackFailure::Resolver(
+            ResolverFailure::Unauthorized,
+        ))
+    }
+
     /// Current monochrome.st protocol: find the catalog entry (shared match
     /// policy), ask `/v2/play/{id}?q=lossless` with the person's own session,
     /// and play the returned direct URL. Only a lossless result is used; the
@@ -396,29 +417,36 @@ impl MonochromePlaybackService {
             .timeout(std::time::Duration::from_secs(10))
             .build()
             .map_err(|_| MonochromePlaybackFailure::Relay)?;
-        let mut play = url::Url::parse(&session.origin)
-            .and_then(|base| base.join(&format!("/v2/play/{id}")))
-            .map_err(|_| MonochromePlaybackFailure::AuthFailed)?;
-        play.query_pairs_mut()
-            .append_pair("q", "lossless")
-            .append_pair("s", &session.session);
-        let response = bounded(deadline, cancel.clone(), async {
-            client
-                .get(play)
-                .header(reqwest::header::ACCEPT, "application/json")
-                .send()
-                .await
-        })
-        .await?
-        .map_err(|_| MonochromePlaybackFailure::Resolver(ResolverFailure::Transport))?;
+        let mut session = session.clone();
+        let mut refreshed = false;
+        let response = loop {
+            let mut play = url::Url::parse(&session.origin)
+                .and_then(|base| base.join(&format!("/v2/play/{id}")))
+                .map_err(|_| MonochromePlaybackFailure::AuthFailed)?;
+            play.query_pairs_mut()
+                .append_pair("q", "lossless")
+                .append_pair("s", &session.session);
+            let response = bounded(deadline, cancel.clone(), async {
+                client
+                    .get(play)
+                    .header(reqwest::header::ACCEPT, "application/json")
+                    .send()
+                    .await
+            })
+            .await?
+            .map_err(|_| MonochromePlaybackFailure::Resolver(ResolverFailure::Transport))?;
+            if response.status().as_u16() != 401 {
+                break response;
+            }
+            session = bounded(
+                deadline,
+                cancel.clone(),
+                self.next_session(&session, &mut refreshed),
+            )
+            .await??;
+        };
         match response.status().as_u16() {
             200..=299 => {}
-            401 => {
-                self.auth.session_rejected(&session.session).await;
-                return Err(MonochromePlaybackFailure::Resolver(
-                    ResolverFailure::Unauthorized,
-                ));
-            }
             404 => return Ok(None),
             429 => {
                 return Err(MonochromePlaybackFailure::Resolver(
@@ -528,6 +556,39 @@ mod tests {
             })),
             ..Candidate::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_rejected_session_can_be_replaced_only_once() {
+        struct Sessions(AtomicUsize);
+        #[async_trait::async_trait]
+        impl MonochromeAuthSource for Sessions {
+            async fn current_auth(&self) -> Result<Option<AuthConfig>, AuthSourceFailure> {
+                Ok(None)
+            }
+            async fn current_session(&self) -> Option<PlaybackSession> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(PlaybackSession {
+                    session: "second".into(),
+                    origin: "https://resolver.example".into(),
+                })
+            }
+        }
+        let auth = Arc::new(Sessions(AtomicUsize::new(0)));
+        let service = MonochromePlaybackService::new(
+            "https://resolver.example",
+            auth.clone(),
+            Arc::new(NeverRegister),
+        )
+        .unwrap();
+        let first = PlaybackSession {
+            session: "first".into(),
+            origin: "https://resolver.example".into(),
+        };
+        let mut refreshed = false;
+        let second = service.next_session(&first, &mut refreshed).await.unwrap();
+        assert!(service.next_session(&second, &mut refreshed).await.is_err());
+        assert_eq!(auth.0.load(Ordering::SeqCst), 1);
     }
 
     #[test]

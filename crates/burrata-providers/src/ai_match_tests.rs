@@ -625,7 +625,7 @@ fn a_missing_label_needs_both_names_and_at_most_two_seconds() {
     }
     let mut title_only = track.clone();
     title_only.album = None;
-    assert!(rules.fits(&store, &title_only, &make("Blue Paper Boat (Live)")));
+    assert!(!rules.fits(&store, &title_only, &make("Blue Paper Boat (Live)")));
     title_only.duration_seconds = None;
     assert!(!rules.fits(&store, &title_only, &make("Blue Paper Boat (Live)")));
     let mut edit = make("Blue Paper Boat (Radio Edit)");
@@ -657,7 +657,6 @@ fn a_missing_label_needs_both_names_and_at_most_two_seconds() {
         "8D",
         "Official Music Video",
         "Live",
-        "Album Version",
     ] {
         let other = make(&format!("Blue Paper Boat ({label})"));
         assert!(!rules.fits(&store, &track, &other), "{label}");
@@ -729,7 +728,7 @@ async fn a_missing_edit_cannot_hide_a_tribute_at_selection_or_playback() {
         let deadline = PlaybackDeadline::after(Duration::from_secs(20));
         let mut fixture = extraction(&fresh_track, deadline, 203.);
         let audio = &mut Arc::get_mut(&mut fixture).unwrap().audio;
-        audio.resolved_title = Some(choice.title.clone());
+        audio.resolved_title = Some("Dooyo (Album Version)".into());
         audio.resolved_provider_id = Some("WyKA8p7Vkyc".into());
         let mut metadata = credits;
         metadata["channel"] = json!(channel);
@@ -737,19 +736,32 @@ async fn a_missing_edit_cannot_hide_a_tribute_at_selection_or_playback() {
         let manager = playback_manager(&store, "https://ai.example/v1".into())
             .with_recovery_fixture_for_test(fixture);
         let (_stop, cancel) = watch::channel(false);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let output = events.clone();
+        let mut trace = SourceTrace::new(None, None, None);
+        trace.test_sink = Some(Arc::new(move |v| output.lock().unwrap().push(v)));
         let played = open(
             &store,
             &manager,
             &fresh_track,
             choice,
             cancel,
-            &SourceTrace::new(None, None, None),
+            &trace,
             deadline,
-            |fresh| judge.fitness.fits(&store, &fresh_track, fresh),
+            |fresh| judge.fitness.check(&store, &fresh_track, fresh),
         )
         .await;
         let record = store.ai_match_record(&fresh_track.id).unwrap();
         assert_eq!(played.is_some(), accepted, "{index}");
+        let events = events.lock().unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last["phase"], "ai_match_open");
+        if accepted {
+            assert_eq!(last["details"]["outcome"], "opened");
+        } else {
+            assert_eq!(last["details"]["outcome"], "refused_after_extraction");
+            assert!(last["details"]["refusalReason"].is_string());
+        }
         assert_eq!(record["match"].is_object(), accepted);
         if let Some(source) = played {
             assert!(is_ai_match(source.candidate.as_ref().unwrap()));
@@ -880,7 +892,9 @@ impl ChatCompletionTransport for FakeAi {
             .lock()
             .unwrap()
             .push(serde_json::from_slice(&body).unwrap());
-        tokio::time::sleep(self.wait).await;
+        if !self.wait.is_zero() {
+            tokio::time::sleep(self.wait).await;
+        }
         let answer = self
             .answers
             .lock()
@@ -914,6 +928,7 @@ pub(super) fn asker(store: &Arc<Store>, ai: Arc<FakeAi>, track: Track) -> Arc<As
         fitness: fitness(&track),
         normal_finished: Arc::new(AtomicBool::new(true)),
         still_next: None,
+        request_sent: Default::default(),
         sent: Default::default(),
         _asking: Asking::begin(&track.id).unwrap(),
         track,
@@ -1222,6 +1237,8 @@ async fn a_skip_stops_the_request_and_a_late_answer_is_kept_for_next_time() {
 #[derive(Default)]
 struct FakeSteps {
     dispatch: Option<Arc<Asker>>,
+    second_at: Option<Clock>,
+    opened: AtomicUsize,
     during_search: Option<Box<dyn Fn() + Send + Sync>>,
     found: Vec<Candidate>,
     found_after: Option<Clock>,
@@ -1245,6 +1262,11 @@ impl Steps for FakeSteps {
         self.found_after.is_none()
     }
     async fn ask(&self, uploads: Vec<Candidate>, names_count: bool) -> Option<Judged> {
+        if !names_count {
+            if let Some(at) = self.second_at {
+                tokio::time::sleep_until(at).await;
+            }
+        }
         if let Some(dispatch) = &self.dispatch {
             return Some(dispatch.ask(&uploads, names_count).await.unwrap());
         }
@@ -1265,6 +1287,7 @@ impl Steps for FakeSteps {
         self.nothing.store(true, Ordering::SeqCst);
     }
     async fn open(&self, choice: Candidate) -> Option<String> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
         Some(choice.id)
     }
 }
@@ -1273,6 +1296,7 @@ fn names() -> Judged {
     Judged {
         choice: None,
         names: vec![("파란 종이배".into(), "한서빈".into())],
+        ..Default::default()
     }
 }
 
@@ -1280,6 +1304,7 @@ fn picks(choice: Candidate) -> Judged {
     Judged {
         choice: Some(choice),
         names: vec![],
+        ..Default::default()
     }
 }
 
@@ -1472,7 +1497,9 @@ async fn a_recovered_ai_match_stays_marked() {
     store.save_settings(&settings).unwrap();
     let track = named("recovered");
     let deadline = PlaybackDeadline::after(Duration::from_secs(20));
-    let fixture = extraction(&track, deadline, 229.);
+    let mut fixture = extraction(&track, deadline, 229.);
+    Arc::get_mut(&mut fixture).unwrap().audio.source_metadata =
+        Some(json!({"channel":"Han Seo-Bin - Topic"}));
     let connections = Arc::new(crate::connections::ConnectionManager::with_keyring(
         store.clone(),
         crate::connections::MemoryCredentialStore::new(),
@@ -1502,6 +1529,9 @@ async fn a_recovered_ai_match_stays_marked() {
     store
         .remember_ai_match(&track.id, &playing.id, &json!({"id":playing.id}))
         .unwrap();
+    let mut wrong = playing.clone();
+    wrong.title = "Blue Paper Boat (Instrumental)".into();
+    assert!(!recovered_fits(&store, &track, &wrong, &settings).await);
     let again = recover().await.unwrap();
     let candidate = again.candidate.as_ref().unwrap();
     assert!(is_ai_match(candidate) && crate::radio_song::is_playback_only(candidate));
@@ -2153,4 +2183,161 @@ async fn soundcloud_hints_are_optional_and_dropped_before_uploads() {
     assert_eq!(data["uploads"].as_array().unwrap().len(), 60);
     assert!(data["uploads"][0].get("tags").is_none());
     assert!(data["uploads"][0].get("snippet").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn refusal_leaves_only_album_discovery_running() {
+    use crate::album_fallback::{self, AlbumFacts, AlbumLookup};
+    struct Pending(AtomicUsize, Arc<tokio::sync::Notify>);
+    impl AlbumLookup for Pending {
+        fn album_of(
+            &self,
+            _: Track,
+        ) -> futures_util::future::BoxFuture<'static, Result<Option<AlbumFacts>, String>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let done = self.1.clone();
+            Box::pin(async move {
+                done.notified().await;
+                Ok(None)
+            })
+        }
+    }
+    let (_dir, store) = store();
+    let track = named("album-timeout");
+    let ai = FakeAi::new(&[
+        r#"{"match":0,"title":"파란 종이배","artist":"한서빈"}"#,
+        r#"{"match":0}"#,
+    ]);
+    let start = Clock::now();
+    let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+    let steps = FakeSteps {
+        dispatch: Some(asker(&store, ai.clone(), track.clone())),
+        more: vec![right()],
+        second_at: Some(start + Duration::from_millis(9290)),
+        ..Default::default()
+    };
+    let result = beside(
+        after(9.175, Err(SOURCE_IDENTITY_REJECTED.to_owned())),
+        helps_with,
+        || help(&steps),
+        &AtomicBool::new(false),
+        after(3., ()),
+        start + Duration::from_secs(10),
+        deadline.instant(),
+    )
+    .await;
+    assert_eq!(result, Err(SOURCE_IDENTITY_REJECTED.to_owned()));
+    assert_eq!(ai.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(steps.opened.load(Ordering::SeqCst), 0);
+    let lookup = Arc::new(Pending(AtomicUsize::new(0), Default::default()));
+    assert!(
+        album_fallback::find(&store, lookup.clone(), &track, deadline.remaining())
+            .await
+            .is_none()
+    );
+    assert!(start.elapsed() <= Duration::from_millis(9790));
+    assert_eq!(lookup.0.load(Ordering::SeqCst), 1);
+    assert!(Arc::strong_count(&lookup.1) > 1);
+    lookup.1.notify_one();
+    tokio::task::yield_now().await;
+    assert!(album_fallback::known_album(&store, &track).is_some());
+}
+
+#[tokio::test]
+async fn closest_checked_upload_wins_even_if_the_model_picks_another() {
+    let (_dir, store) = store();
+    let mut track = named("closest");
+    track.version = Some("Radio Edit".into());
+    let judge = asker(&store, FakeAi::new(&[r#"{"match":1}"#]), track);
+    let far = upload(
+        "aaaaaaaaaaa",
+        "Blue Paper Boat (Album Version)",
+        "Han Seo-Bin - Topic",
+        230.,
+    );
+    let near = upload(
+        "bbbbbbbbbbb",
+        "Blue Paper Boat (Official Video)",
+        "Han Seo-Bin - Topic",
+        229.,
+    );
+    let mut bad = upload("ccccccccccc", &near.title, "Han Seo-Bin - Topic", 228.9);
+    bad.source_metadata = Some(json!({"artist":"Someone else"}));
+    let chosen = judge
+        .ask(&[far, near.clone(), bad], true)
+        .await
+        .unwrap()
+        .choice
+        .unwrap();
+    assert_eq!(chosen.id, near.id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn monochrome_401_keeps_other_sources_and_waiting_choices() {
+    let race = |fallback: Result<&'static str, String>| {
+        prefer_with_grace(
+            Box::pin(after(1., Err(MONOCHROME_UNAUTHORIZED.to_string()))),
+            Box::pin(after(2., fallback)),
+            Duration::from_secs(3),
+        )
+    };
+    assert_eq!(race(Ok("verified")).await, Ok("verified"));
+    assert_eq!(
+        race(Err(SOURCE_NO_RESULTS.into())).await,
+        Err(MONOCHROME_NO_MATCH.into())
+    );
+    assert!(!helps_with(MONOCHROME_UNAUTHORIZED));
+    let now = Clock::now();
+    let result = beside(
+        race(Err(SOURCE_IDENTITY_REJECTED.into())),
+        helps_with,
+        || after(0.5, Help::Chosen("checked")),
+        &AtomicBool::new(false),
+        after(0.1, ()),
+        now + Duration::from_secs(10),
+        now + Duration::from_secs(30),
+    )
+    .await;
+    assert_eq!(result, Ok("checked"));
+    assert_eq!(now.elapsed(), Duration::from_secs(2));
+    let trace = SourceTrace::new(None, None, None);
+    trace.note_source_failure("monochrome", MONOCHROME_UNAUTHORIZED, false);
+    assert!(trace.clone().monochrome_unavailable());
+}
+
+#[tokio::test]
+async fn answers_have_safe_distinct_reasons() {
+    let (_dir, store) = store();
+    for (i, (answer, outcome)) in [
+        ("not JSON", "malformed"),
+        (r#"{"match":0}"#, "zero"),
+        (r#"{"match":1}"#, "refused_before_open"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let judge = asker(&store, FakeAi::new(&[answer]), named(&format!("reason{i}")));
+        let mut bad = right();
+        bad.duration_seconds = None;
+        let judged = judge.ask(&[bad], true).await.unwrap();
+        assert_eq!(judged.outcome, outcome);
+        let trace = SourceTrace::new(None, None, None);
+        let safe=trace.payload("ai_match_answer","other",json!({"outcome":judged.outcome,
+            "refusalReason":judged.refusal,"found":1,"round":1,"stage":"answer","requestSent":true,"durationMs":15,"prompt":"private"}));
+        assert_eq!(safe["phase"], "ai_match_answer");
+        assert_eq!(safe["details"]["outcome"], outcome);
+        assert_eq!(safe["details"]["found"], 1);
+        if i == 2 {
+            assert_eq!(safe["details"]["refusalReason"], "length");
+        }
+        assert!(!safe.to_string().contains("private"));
+        let wait = trace.payload(
+            "album_wait",
+            "other",
+            json!({"cacheHit":false,"durationMs":500,"refusalReason":"private"}),
+        );
+        assert_eq!(wait["phase"], "album_wait");
+        assert_eq!(wait["details"]["cacheHit"], false);
+        assert!(!wait.to_string().contains("private"));
+    }
 }

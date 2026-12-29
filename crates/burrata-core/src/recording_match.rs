@@ -15,7 +15,7 @@ use serde_json::Value;
 mod beatport_release;
 pub use beatport_release::soundcloud_purchase_release_id;
 
-pub const EVALUATOR_VERSION: &str = "64";
+pub const EVALUATOR_VERSION: &str = "65";
 // Repeated whitespace is also a common uploader artist/title separator.
 const CAPTION_SEPARATORS: [&str; 8] = [" - ", " – ", " — ", " | ", "  ", "－", "｜", "："];
 
@@ -6428,7 +6428,18 @@ fn assess_prepared_inner(
         && !facts.conflicting_request_versions
         && !facts.conflicting_candidate_versions
         && (facts.extra_performers.is_empty() || facts.candidate_version_is_plain);
-    let hard_conflict = catalog_id_conflict
+    // The broad Flexible timing tolerance is for the same song. An unrequested
+    // remix needs its own length permission, just like a requested named mix.
+    let unrequested_variant = level == MatchLevel::Flexible
+        && requested_semantic.is_empty()
+        && !exact_recording_bound
+        && isrc != Comparison::Agree
+        && ((actual_kind == "instrumental" && target_runtime.is_none())
+            || (actual_kind == "remix"
+                && runtime == Comparison::Conflict
+                && !(options.allow_different_lengths && configured_length_alternative)));
+    let hard_conflict = unrequested_variant
+        || catalog_id_conflict
         || facts.full_album_content
         || facts.restricted
         || preview_too_short
@@ -11123,6 +11134,59 @@ mod tests {
         assert!(!known
             .reasons
             .contains(&MatchReason::DurationLimitUnavailable));
+    }
+
+    #[test]
+    fn an_unrequested_instrumental_or_long_remix_is_not_the_original() {
+        let options = FlexibleMatchingOptions {
+            allow_other_mixes: true,
+            allow_other_performances: true,
+            allow_unknown_length: true,
+            ..Default::default()
+        };
+        for (artist, title, length, caption, seconds, credits) in [
+            (
+                "Mogwai",
+                "Underground (feat. Iggy Pop)",
+                None,
+                "Mogwai, Iggy Pop - Underground (Instrumental)",
+                306.,
+                vec!["Mogwai", "Iggy Pop"],
+            ),
+            (
+                "Eric Prydz",
+                "Opus",
+                Some(247.),
+                "Eric Prydz - Opus (Pacheco & Dan K Remix)",
+                267.,
+                vec!["Eric Prydz"],
+            ),
+        ] {
+            let request = Track {
+                artist: artist.into(),
+                title: title.into(),
+                duration_seconds: length,
+                ..Track::default()
+            };
+            let upload = Candidate {
+                provider: "youtube".into(),
+                id: "youtube:aaaaaaaaaaa".into(),
+                title: caption.into(),
+                uploader: Some(format!("{artist} - Topic")),
+                duration_seconds: Some(seconds),
+                source_metadata: Some(
+                    json!({"provider":"youtube","track":caption.split_once(" - ").unwrap().1,
+                    "artist":credits.join(", "),"artists":credits,"artistCount":credits.len(),"duration":seconds,
+                    "sourceMetadataOrigin":"ytDlpFullInfo","resolvedProviderId":"aaaaaaaaaaa"}),
+                ),
+                ..Candidate::default()
+            };
+            for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+                let result =
+                    assess_with_options(&request, &upload, level, MatchStage::Resolved, &options);
+                assert_ne!(result.action, MatchAction::Accept, "{caption}: {result:?}");
+            }
+        }
     }
 
     #[test]
