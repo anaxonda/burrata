@@ -614,7 +614,17 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Build the daemon and the seeding example
-        run: cargo build --locked -p burrata-daemon --bins --examples
+        run: |
+          # Probe the same invocation Cargo uses. Remote cache startup can fail on DNS.
+          check_wrapper() {
+            if ! "$RUSTC_WRAPPER" rustc -vV; then
+              unset RUSTC_WRAPPER
+            fi
+          }
+          # Exercise the startup failure path without affecting the real build.
+          ( sccache() { return 2; }; check_wrapper; test -z "${RUSTC_WRAPPER:-}" )
+          check_wrapper
+          cargo build --locked -p burrata-daemon --bins --examples
       - name: Smoke test the daemon web UI in headless Chrome
         timeout-minutes: 5
         env:

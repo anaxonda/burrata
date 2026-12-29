@@ -41,11 +41,14 @@
     ...(sourceControls ? { libraryAccess: { savedLibrary: false, jellyfin: true, subsonic: true, playlists: { mode: "none" as const, playlists: [] } } } : {}),
   });
   /** Quick starting points for the defaults; the link's duration and code stay as set. */
+  const presetLibrary = (): Partial<Perms> => sourceControls
+    ? { libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } } }
+    : { library: { mode: "all", playlists: [] } };
   const presets = {
-    listenOnly: (): Perms => ({ ...minimal(), beats: true, libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } } }),
+    listenOnly: (): Perms => ({ ...minimal(), beats: true, ...presetLibrary() }),
     trustedFriend: (): Perms => ({
       ...minimal(), searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, saveToDevice: true, beats: true,
-      libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } },
+      ...presetLibrary(),
     }),
   };
 
@@ -182,8 +185,9 @@
     const access = accessFor(defaultsDraft);
     return (Object.keys(flags) as (keyof typeof flags)[]).every(key => defaultsDraft[key] === flags[key])
       && defaultsDraft.editPlaylists.mode === editPlaylists.mode
-      && access.savedLibrary === libraryAccess?.savedLibrary && access.jellyfin === libraryAccess?.jellyfin
-      && access.subsonic === libraryAccess?.subsonic && access.playlists.mode === libraryAccess?.playlists.mode;
+      && (!sourceControls ? defaultsDraft.library.mode === library.mode
+        : access.savedLibrary === libraryAccess?.savedLibrary && access.jellyfin === libraryAccess?.jellyfin
+        && access.subsonic === libraryAccess?.subsonic && access.playlists.mode === libraryAccess?.playlists.mode);
   }
   let defaultsChanged = $state(false);
   const duration = (p: Perms) => p.duration === "oneHour" ? "1 hour" : p.duration === "untilStopped" ? "Until stopped" : "Today";

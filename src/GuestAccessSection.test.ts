@@ -127,6 +127,26 @@ describe("GuestAccessSection", () => {
     expect(writes()[0]?.permissions).not.toHaveProperty("libraryAccess");
   });
 
+  it.each(["listen", "friend"])("tracks the %s preset through legacy library edits", async (name) => {
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    const preset = byId("guest-preset-" + name)!;
+    preset.click();
+    await settle();
+    const select = libraryGroup().querySelector("select")!;
+    expect(select.value).toBe("all");
+    expect(preset.getAttribute("aria-pressed")).toBe("true");
+    select.value = "none";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(preset.getAttribute("aria-pressed")).toBe("false");
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(writes()[0]?.permissions).toMatchObject({ library: none });
+    expect(writes()[0]?.permissions).not.toHaveProperty("libraryAccess");
+  });
+
   it("summarises hundreds of playlists and shares only what is ticked in the searchable picker", async () => {
     libraryAccessVersion = 1;
     collections = Array.from({ length: 120 }, (_, i) => ({ id: `p${i}`, name: `Playlist ${i}` }));

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
 use url::Url;
@@ -123,12 +123,30 @@ fn tidy_meanings(classes: Vec<WordClass>) -> Vec<WordClass> {
 #[derive(Clone)]
 struct CacheEntry {
     inserted: Instant,
-    value: LyricsTranslationResponse,
+    value: Result<LyricsTranslationResponse, String>,
 }
 
 fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+// Serialize only requests for the same song, including mixed whole-song
+// and legacy batch callers. Unrelated songs must not wait out a provider timeout.
+fn song_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    type Locks = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
+    static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(key.to_owned(), Arc::downgrade(&lock));
+    lock
 }
 
 fn endpoint(base_url: &str) -> Result<Url, String> {
@@ -431,14 +449,12 @@ pub async fn translate_current_chunk(
     if start >= end || end > lines.len() || end - start > 16 {
         return Err("Invalid lyric translation batch".into());
     }
-    if connection.provider == LyricsTranslationProvider::GoogleFree {
+    if matches!(
+        connection.provider,
+        LyricsTranslationProvider::GoogleFree | LyricsTranslationProvider::AiThenGoogle
+    ) {
         // Detect language from the whole song, not a short chorus-sized UI batch.
-        // Serialize the shared cache fill so concurrent display batches send one document.
-        static GOOGLE_DOCUMENT: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-        let _guard = GOOGLE_DOCUMENT
-            .get_or_init(|| tokio::sync::Mutex::new(()))
-            .lock()
-            .await;
+        // AI-first also needs one paid attempt across all display batches.
         let mut result =
             translate_current_document(connection, source_hash, lines, language).await?;
         result.lines = result.lines[start..end].to_vec();
@@ -591,13 +607,61 @@ async fn translate_validated_document(
         return Err("Translation is not fully configured in Connections".into());
     }
     let key = cache_key(&connection, &source_hash, &around);
+    let ai_first = connection.provider == LyricsTranslationProvider::AiThenGoogle;
+    let _guard = if ai_first || connection.provider == LyricsTranslationProvider::GoogleFree {
+        Some(song_lock(&key).lock_owned().await)
+    } else {
+        None
+    };
     if let Ok(mut entries) = cache().lock() {
-        entries.retain(|_, entry| entry.inserted.elapsed() < CACHE_TTL);
+        // Share a double failure for the translate_lyrics command window, not a full day.
+        entries.retain(|_, entry| {
+            entry.inserted.elapsed()
+                < if entry.value.is_err() {
+                    Duration::from_secs(120)
+                } else {
+                    CACHE_TTL
+                }
+        });
         if let Some(entry) = entries.get(&key) {
-            return Ok(entry.value.clone());
+            return entry.value.clone();
         }
     }
 
+    let result = translate_uncached(connection, source_hash, lines, around).await;
+    if result.is_ok() || ai_first {
+        cache_result(key, result.clone());
+    }
+    result
+}
+
+fn cache_result(key: String, value: Result<LyricsTranslationResponse, String>) {
+    if let Ok(mut entries) = cache().lock() {
+        if entries.len() >= CACHE_LIMIT {
+            if let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.inserted)
+                .map(|(key, _)| key.clone())
+            {
+                entries.remove(&oldest);
+            }
+        }
+        entries.insert(
+            key,
+            CacheEntry {
+                inserted: Instant::now(),
+                value,
+            },
+        );
+    }
+}
+
+async fn translate_uncached(
+    connection: LyricsTranslationConnection,
+    source_hash: String,
+    lines: Vec<lyrics::LyricsLine>,
+    around: Around<'_>,
+) -> Result<LyricsTranslationResponse, String> {
     let mut used_api = connection.provider == LyricsTranslationProvider::OpenaiCompatible;
     let mut fallback_used = false;
     let translated = match connection.provider {
@@ -673,24 +737,6 @@ async fn translate_validated_document(
         model: used_api.then(|| connection.model.clone()),
         fallback_used,
     };
-    if let Ok(mut entries) = cache().lock() {
-        if entries.len() >= CACHE_LIMIT {
-            if let Some(oldest) = entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.inserted)
-                .map(|(key, _)| key.clone())
-            {
-                entries.remove(&oldest);
-            }
-        }
-        entries.insert(
-            key,
-            CacheEntry {
-                inserted: Instant::now(),
-                value: result.clone(),
-            },
-        );
-    }
     Ok(result)
 }
 
@@ -780,6 +826,8 @@ async fn translate_openai(
     lines: &[lyrics::LyricsLine],
     around: &Around<'_>,
 ) -> Result<Translated, String> {
+    #[cfg(test)]
+    let _ = AI_CALLS.try_with(|calls| calls.set(calls.get() + 1));
     #[cfg(test)]
     if AI_HANGS
         .try_with(|calls| calls.set(calls.get() + 1))
@@ -948,6 +996,10 @@ fn parse_google_translation(value: &Value, source_lines: &[&str]) -> Result<Vec<
     Ok(lines)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static AI_CALLS: std::cell::Cell<usize>;
+}
 #[cfg(test)]
 tokio::task_local! {
     static AI_HANGS: std::cell::Cell<usize>;
@@ -1306,6 +1358,77 @@ mod tests {
             .scope(std::cell::Cell::new(0), async {
                 let done = GOOGLE_ANSWER.scope(google(), ask("de")).await.unwrap();
                 assert!(done.fallback_used && done.model.is_none());
+                assert_eq!(AI_HANGS.with(std::cell::Cell::get), 1);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn legacy_ai_first_batches_share_the_song_even_when_both_services_fail() {
+        let (hash, lines) = song(&["uno", "dos", "tres"]);
+        let (mut connection, server) = model(vec![answer(&lines), json!({}), json!({})]);
+        connection.provider = LyricsTranslationProvider::AiThenGoogle;
+        let batches = |target: &'static str| {
+            let mut request = connection.clone();
+            request.target_language = target.into();
+            let hash = hash.clone();
+            let lines = lines.clone();
+            async move {
+                let batch = |i| {
+                    translate_current_chunk(
+                        request.clone(),
+                        hash.clone(),
+                        lines.clone(),
+                        i,
+                        i + 1,
+                        Some("es"),
+                    )
+                };
+                let (first, second) = tokio::join!(batch(0), batch(1));
+                let third = batch(2).await;
+                for (i, result) in [first, second, third].into_iter().enumerate() {
+                    if target == "it" {
+                        assert_eq!(result.unwrap_err(), "Google failed");
+                    } else {
+                        let result = result.unwrap();
+                        assert_eq!(result.source_hash, hash);
+                        assert_eq!(result.lines.len(), 1);
+                        assert_eq!(result.lines[0].id, lines[i].id);
+                        assert_eq!(result.fallback_used, target != "fr");
+                    }
+                }
+            }
+        };
+        let google = || {
+            lines
+                .iter()
+                .map(|line| TranslatedLine {
+                    id: line.id.clone(),
+                    text: "translated".into(),
+                })
+                .collect()
+        };
+        AI_CALLS
+            .scope(std::cell::Cell::new(0), async {
+                GOOGLE_FAILS
+                    .scope(Some("unexpected Google request"), batches("fr"))
+                    .await;
+                assert_eq!(AI_CALLS.with(std::cell::Cell::get), 1);
+                GOOGLE_ANSWER.scope(google(), batches("en")).await;
+                assert_eq!(AI_CALLS.with(std::cell::Cell::get), 2);
+                GOOGLE_FAILS
+                    .scope(Some("Google failed"), batches("it"))
+                    .await;
+                assert_eq!(AI_CALLS.with(std::cell::Cell::get), 3);
+            })
+            .await;
+        for request in server.join().unwrap() {
+            assert_eq!(request["lines"].as_array().unwrap().len(), lines.len());
+        }
+        tokio::time::pause();
+        AI_HANGS
+            .scope(std::cell::Cell::new(0), async {
+                GOOGLE_ANSWER.scope(google(), batches("de")).await;
                 assert_eq!(AI_HANGS.with(std::cell::Cell::get), 1);
             })
             .await;
@@ -1695,7 +1818,7 @@ mod tests {
             cache_key(&connection, &hash, &Around::default()),
             CacheEntry {
                 inserted: Instant::now(),
-                value: response,
+                value: Ok(response),
             },
         );
         let result =
