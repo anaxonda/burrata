@@ -243,6 +243,7 @@ let downloadFallbackEnabled = false;
 let downloadFallbackSources = ["monochrome", "slskd", "youtube", "soundcloud"];
 let slskdConnectionEnabled = false;
 let discogsConnectionEnabled = false;
+let undoRows: Track[] | null = null;
 let playlistRemoved = false;
 let mockCollectionRows: Track[] | null = null;
 let deletedCollectionIds = new Set<string>();
@@ -636,6 +637,7 @@ beforeEach(() => {
   downloadFallbackSources = ["monochrome", "slskd", "youtube", "soundcloud"];
   slskdConnectionEnabled = false;
   discogsConnectionEnabled = false;
+  undoRows = null;
   playlistRemoved = false;
   mockCollectionRows = null;
   deletedCollectionIds = new Set();
@@ -1239,6 +1241,7 @@ beforeEach(() => {
         const entries = (args?.entries as { trackId: string; ordinal: number }[] | undefined) ?? [];
         const removed: unknown[] = [];
         if (mockCollectionRows && args?.playlistId === "collection-full") {
+          undoRows = mockCollectionRows;
           const seen = new Map<string, number>();
           mockCollectionRows = mockCollectionRows.filter(track => {
             const ordinal = seen.get(track.id) ?? 0;
@@ -1249,7 +1252,7 @@ beforeEach(() => {
           });
           playlistRemoved = mockCollectionRows.length === 0;
         } else if (!mockCollectionRows) playlistRemoved = true;
-        return { playlistId: args?.playlistId, removed };
+        return { playlistId: args?.playlistId, removed, undoToken: "batch-one" };
       }
       case "move_playlist_entry": {
         if (mockCollectionRows && ["collection-full","linked-working"].includes(String(args?.collectionId))) {
@@ -1275,7 +1278,8 @@ beforeEach(() => {
       case "add_to_collection": return undefined;
       case "append_playlist_entries":
         if (mockCollectionRows && args?.collectionId === "collection-full") {
-          mockCollectionRows.push(...(args.tracks as Track[]));
+          if ((args.undoTokens as string[])?.[0] === "batch-one") mockCollectionRows = undoRows;
+          else mockCollectionRows.push(...(args.tracks as Track[]));
           playlistRemoved = false;
         }
         return undefined;
@@ -4044,7 +4048,7 @@ describe("saved recording navigation", () => {
     const undo = [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(button => button.textContent === "Undo")!;
     undo.click(); await settle(); await settle();
     expect(mockCollectionRows.map(track => track.id)).toEqual([collectionTrack.id, collectionTrack.id, "last"]);
-    expect(mocks.call).toHaveBeenCalledWith("move_playlist_entry", { collectionId: "collection-full", from: 2, to: 1, trackId: collectionTrack.id });
+    expect(mocks.call).toHaveBeenCalledWith("append_playlist_entries", { collectionId: "collection-full", undoTokens: ["batch-one"] });
   });
 
   it.each(["bandcamp","youtube","local"])("uses the shared playlist header for %s collections", async provider => {

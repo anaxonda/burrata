@@ -7374,8 +7374,21 @@ async fn add_to_collection(
 async fn append_playlist_entries(
     state: State<'_, AppState>,
     collection_id: String,
-    tracks: Vec<Track>,
+    tracks: Option<Vec<Track>>,
+    undo_tokens: Option<Vec<String>>,
 ) -> Result<()> {
+    if let Some(tokens) = undo_tokens {
+        return shared_tool(
+            &state,
+            "append_playlist_entries",
+            serde_json::json!({
+                "collectionId":collection_id,"undoTokens":tokens,"tracks":tracks
+            }),
+        )
+        .await
+        .map(drop);
+    }
+    let tracks = tracks.ok_or("tracks must not be empty")?;
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
         burrata_service::shared::edit_collection_entries(

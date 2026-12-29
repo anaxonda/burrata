@@ -10915,22 +10915,26 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rows.sort((a, b) => (b.ordinal ?? 0) - (a.ordinal ?? 0));
     await removePlaylistRows(collectionId, rows, true);
   }
-  let playlistUndo = $state.raw<{ id: string; songs: Track[] } | null>(null);
+  let playlistUndo = $state.raw<{ id: string; songs: Track[]; undoTokens: string[] } | null>(null);
   async function undoPlaylistRemoval() {
     if (!playlistUndo) return;
-    const { id, songs } = playlistUndo;
+    const { id, songs, undoTokens } = playlistUndo;
     playlistUndo = null;
     setNotice("");
     await run(async () => {
-      const { total } = await call<LocalTrackPage<Track>>("list_tracks_page", { view: "collections", collectionId: id, offset: 0, limit: 1 });
       try {
-        for (let at = 0; at < songs.length; at += 500) {
-          await appendPlaylistItems({ collectionId: id, tracks: songs.slice(at, at + 500) });
-        }
-        // Moving the appended songs in stored order leaves each later song at its appended index.
-        for (const [index, song] of songs.entries()) {
-          const from = total + index, position = playlistPosition(song);
-          if (position && position - 1 < from) await call("move_playlist_entry", { collectionId: id, from, to: position - 1, trackId: song.id });
+        if (undoTokens.length) {
+          await call("append_playlist_entries", { collectionId: id, undoTokens });
+        } else {
+          const { total } = await call<LocalTrackPage<Track>>("list_tracks_page", { view: "collections", collectionId: id, offset: 0, limit: 1 });
+          for (let at = 0; at < songs.length; at += 500) {
+            await appendPlaylistItems({ collectionId: id, tracks: songs.slice(at, at + 500) });
+          }
+          // Moving the appended songs in stored order leaves each later song at its appended index.
+          for (const [index, song] of songs.entries()) {
+            const from = total + index, position = playlistPosition(song);
+            if (position && position - 1 < from) await call("move_playlist_entry", { collectionId: id, from, to: position - 1, trackId: song.id });
+          }
         }
       } finally {
         collections = await call<Collection[]>("list_collections");
@@ -10942,8 +10946,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function removePlaylistRows(targetId: string, rows: OccurrenceRow[], selection = false) {
     const targetContext = activeContext;
     await run(async () => {
-      const { currentId, removed, stopped, removedTracks } = await removeEntryBatches(targetId, rows, entries =>
-        call<{ playlistId: string; removed: unknown[] }>("remove_playlist_entries", { playlistId: targetId, entries }));
+      const { currentId, removed, stopped, removedTracks, undoTokens } = await removeEntryBatches(targetId, rows, entries =>
+        call<{ playlistId: string; removed: unknown[]; undoToken?: string }>("remove_playlist_entries", { playlistId: targetId, entries }));
       if (stopped && removed) error = "Not all entries were removed. Select the rest in the personal copy.";
       collections = await call<Collection[]>("list_collections");
       const stillCurrent = view === "collections" && collectionId === targetId && activeContext === targetContext;
@@ -10951,7 +10955,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       else if (stillCurrent) requestLocalPrefixRefresh(undefined, true);
       if (stillCurrent) { selectedLocalOccurrences = []; if (selection) localPlaylistSelectionMode = false; }
       if (removed) {
-        playlistUndo = { id: currentId, songs: removedTracks };
+        playlistUndo = undoTokens ? { id: currentId, songs: removedTracks, undoTokens } : null;
         setNotice(`Removed ${removed} ${removed === 1 ? "song" : "songs"} from the playlist.`, "transient", "playlistUndo");
       } else setNotice(currentId !== targetId ? "Select the entries in your personal copy." : "Those entries were already gone.");
     });

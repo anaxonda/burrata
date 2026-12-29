@@ -1,3 +1,4 @@
+import { isGuestCollection } from "./guest-collections";
 import { playlistPosition, storedPlaylistOrdinals } from "./source-position";
 import type { Track } from "./types";
 
@@ -43,13 +44,26 @@ export function entryToRemove(row: OccurrenceRow | undefined): { trackId: string
 /** Only the request that creates a copy can translate the original ids. */
 export async function removeEntryBatches(
   targetId: string, rows: OccurrenceRow[],
-  remove: (entries: NonNullable<ReturnType<typeof entryToRemove>>[]) => Promise<{ playlistId: string; removed: unknown[] }>,
+  remove: (entries: NonNullable<ReturnType<typeof entryToRemove>>[]) => Promise<{ playlistId: string; removed: unknown[]; undoToken?: string }>,
 ) {
+  // Guest removal receipts use positions in the current list. Delete from
+  // the end so earlier positions remain valid across batch boundaries.
+  if (isGuestCollection(targetId)) rows = [...rows].sort((a,b) => (playlistPosition(b.track) ?? 0) - (playlistPosition(a.track) ?? 0));
   const removedTracks: Track[] = [];
+  const undoTokens: string[] = [];
+  let canUndo = true;
   let currentId = targetId, stopped = false;
   for (let at = 0; at < rows.length; at += 500) {
     const batch = rows.slice(at, at + 500);
-    const result = await remove(batch.map(row => entryToRemove(row)!));
+    let result;
+    try {
+      result = await remove(batch.map(row => entryToRemove(row)!));
+    } catch (failure) {
+      if (removedTracks.length && (failure as { code?: string } | null)?.code === "CANCELLED") break;
+      throw failure;
+    }
+    if (result.undoToken) undoTokens.push(result.undoToken);
+    else if (result.removed.length && !isGuestCollection(targetId)) canUndo = false;
     // The server reports the entries it found. Guest playlists return zero-based positions.
     for (const value of result.removed) {
       const entry = value as { trackId: string; entryId?: string; ordinal?: number };
@@ -62,5 +76,5 @@ export async function removeEntryBatches(
     if (currentId !== targetId) { stopped = at + 500 < rows.length; break; }
   }
   removedTracks.sort((a, b) => (playlistPosition(a) ?? Infinity) - (playlistPosition(b) ?? Infinity));
-  return { currentId, removed: removedTracks.length, stopped, removedTracks };
+  return { currentId, removed: removedTracks.length, stopped, removedTracks, undoTokens: canUndo ? undoTokens : null };
 }

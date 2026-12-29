@@ -56,6 +56,14 @@ describe("selected playlist entries", () => {
     expect(result).toMatchObject({ currentId: "copy", removed: 500, stopped: true });
     expect(result.removedTracks).toEqual(picked.slice(0, 500).map(row => row.track));
   });
+  it("keeps the first removal receipt when the next confirmation is cancelled", async () => {
+    const picked = rows(Array.from({ length: 501 }, (_, i) => row(String(i), i + 1, String(i))));
+    const result = await removeEntryBatches("list", picked, async entries => {
+      if (entries.length === 1) throw Object.assign(new Error(), { code: "CANCELLED" });
+      return { playlistId: "list", removed: entries, undoToken: "first" };
+    });
+    expect(result).toMatchObject({ removed: 500, undoTokens: ["first"] });
+  });
   it("offers Undo only for confirmed removals, in stored order even for repeated songs", async () => {
     const picked = [before[2]!, before[1]!, before[0]!];
     for (const removed of [[entryToRemove(picked[0]), entryToRemove(picked[2])], [2, 0]]) {

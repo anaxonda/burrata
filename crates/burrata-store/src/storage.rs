@@ -7543,22 +7543,8 @@ impl Store {
             .map_err(err)?;
         }
         rows.insert(to, moved);
-        tx.execute(
-            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        tx.execute(
-            "DELETE FROM collection_members WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        for (position, row) in rows.iter().enumerate() {
-            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,row.listing_id,row.occurrence_id]).map_err(err)?;
-            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,row.listing_id]).map_err(err)?;
-        }
-        let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
-        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
+        rewrite_occurrences(&tx, collection_id, &rows)?;
+        sync_hierarchy_occurrences(&tx, collection_id, &rows)?;
         tx.commit().map_err(err)?;
         Ok(true)
     }
@@ -7572,36 +7558,116 @@ impl Store {
         collection_id: &str,
         occurrence_ids: &[String],
     ) -> Result<Vec<String>> {
+        self.remove_occurrences_with_undo(collection_id, occurrence_ids)
+            .map(|pair| pair.0)
+    }
+
+    pub fn remove_occurrences_with_undo(
+        &self,
+        collection_id: &str,
+        occurrence_ids: &[String],
+    ) -> Result<(Vec<String>, Option<String>)> {
         self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        let rows = ordered_occurrence_rows(&tx, collection_id)?;
+        let mut rows = ordered_occurrence_rows(&tx, collection_id)?;
+        // Removing a whole recording can leave gaps in SQL positions. Undo
+        // merges by index in the ordered list, not by those sparse keys.
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.position = index as i64;
+        }
         let wanted: std::collections::HashSet<&str> =
             occurrence_ids.iter().map(String::as_str).collect();
         let (removed, kept): (Vec<_>, Vec<_>) = rows
             .into_iter()
             .partition(|row| wanted.contains(row.occurrence_id.as_str()));
         if removed.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
+        rewrite_occurrences(&tx, collection_id, &kept)?;
+        let mut annotations = reconcile_occurrences(&tx, collection_id, &kept, HashMap::new())?;
+        let ids: Vec<_> = removed
+            .iter()
+            .map(|row| row.occurrence_id.clone())
+            .collect();
+        let entries: Vec<_> = removed
+            .into_iter()
+            .map(|row| {
+                let metadata = annotations.remove(&row.occurrence_id);
+                (row, metadata)
+            })
+            .collect();
+        // Only an opaque handle leaves the store. Bound the session-local history
+        // and expire handles even when the client never presses Undo.
+        let token = uuid::Uuid::new_v4().to_string();
+        prepare_removal_history(&tx)?;
         tx.execute(
-            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
-            [collection_id],
+            "INSERT INTO playlist_removals VALUES(?1,?2,?3,?4,unixepoch())",
+            params![
+                token,
+                collection_id,
+                occurrence_order(&kept),
+                encode(&entries)?
+            ],
         )
         .map_err(err)?;
-        tx.execute(
-            "DELETE FROM collection_members WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        for (position, row) in kept.iter().enumerate() {
-            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,row.listing_id,row.occurrence_id]).map_err(err)?;
-            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,row.listing_id]).map_err(err)?;
-        }
-        let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
-        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
+        tx.execute("DELETE FROM playlist_removals WHERE created < unixepoch()-600 OR rowid <= (SELECT max(rowid)-500 FROM playlist_removals)", []).map_err(err)?;
         tx.commit().map_err(err)?;
-        Ok(removed.into_iter().map(|row| row.occurrence_id).collect())
+        Ok((ids, Some(token)))
+    }
+
+    /// Undo the batches in reverse order, or leave the entire playlist unchanged.
+    pub fn restore_playlist_occurrences(
+        &self,
+        collection_id: &str,
+        tokens: &[String],
+    ) -> Result<usize> {
+        self.before_playlist_edit(collection_id)?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        prepare_removal_history(&tx)?;
+        let mut rows = ordered_occurrence_rows(&tx, collection_id)?;
+        let initial = rows.len();
+        let mut annotations = HashMap::new();
+        for token in tokens.iter().rev() {
+            let (order, data): (String, String) = tx
+                .query_row(
+                    "DELETE FROM playlist_removals
+                     WHERE token=?1 AND playlist=?2 AND created >= unixepoch()-600
+                     AND EXISTS(SELECT 1 FROM collections WHERE id=?2 AND deleted_at IS NULL)
+                     RETURNING remaining,entries",
+                    params![token, collection_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(err)?
+                .ok_or("Undo is no longer available.")?;
+            if occurrence_order(&rows) != order {
+                return Err("The playlist changed. Could not undo the removal.".into());
+            }
+            let entries: Vec<(OrderedPlaylistOccurrence, Option<serde_json::Value>)> =
+                decode(data)?;
+            // Each position is relative to the list just before this batch.
+            let mut merged = Vec::with_capacity(rows.len() + entries.len());
+            let mut remaining = rows.into_iter();
+            for (row, metadata) in entries {
+                let count = (row.position as usize).saturating_sub(merged.len());
+                merged.extend(remaining.by_ref().take(count));
+                if let Some(value) = metadata {
+                    annotations.insert(row.occurrence_id.clone(), value);
+                }
+                merged.push(row);
+            }
+            merged.extend(remaining);
+            rows = merged;
+        }
+        if rows.len() == initial {
+            return Err("Undo is no longer available.".into());
+        }
+        rewrite_occurrences(&tx, collection_id, &rows)?;
+        reconcile_occurrences(&tx, collection_id, &rows, annotations)?;
+        tx.commit().map_err(err)?;
+        Ok(rows.len() - initial)
     }
 
     /// Validate reviewed sources against existing rows before an import changes collection state.
@@ -12144,6 +12210,44 @@ fn update_captured_songs(
     Ok(songs)
 }
 
+fn prepare_removal_history(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS playlist_removals(token TEXT PRIMARY KEY, playlist TEXT, remaining TEXT, entries TEXT, created INTEGER)").map_err(err)
+}
+
+fn occurrence_order(rows: &[OrderedPlaylistOccurrence]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for row in rows {
+        for id in [&row.occurrence_id, &row.listing_id] {
+            hash.update(id.len().to_le_bytes());
+            hash.update(id.as_bytes());
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
+fn rewrite_occurrences(
+    tx: &Transaction<'_>,
+    collection_id: &str,
+    rows: &[OrderedPlaylistOccurrence],
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
+        [collection_id],
+    )
+    .map_err(err)?;
+    tx.execute(
+        "DELETE FROM collection_members WHERE collection_id=?1",
+        [collection_id],
+    )
+    .map_err(err)?;
+    for (position, row) in rows.iter().enumerate() {
+        tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,row.listing_id,row.occurrence_id]).map_err(err)?;
+        tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,row.listing_id]).map_err(err)?;
+    }
+    Ok(())
+}
+
 /// Reconcile the annotation overlay inside the same SQLite transaction as an
 /// ordered-entry edit. SQL remains the source of occurrence IDs/order/listings.
 fn sync_hierarchy_occurrences(
@@ -12151,6 +12255,16 @@ fn sync_hierarchy_occurrences(
     collection_id: &str,
     rows: &[OrderedPlaylistOccurrence],
 ) -> Result<()> {
+    reconcile_occurrences(tx, collection_id, rows, HashMap::new()).map(drop)
+}
+
+// Return the annotations that fell out of the ordered list for Undo.
+fn reconcile_occurrences(
+    tx: &Transaction<'_>,
+    collection_id: &str,
+    rows: &[OrderedPlaylistOccurrence],
+    restored: HashMap<String, serde_json::Value>,
+) -> Result<HashMap<String, serde_json::Value>> {
     let raw: Option<String> = tx
         .query_row(
             "SELECT value FROM settings WHERE key='playlistHierarchy.v1'",
@@ -12220,6 +12334,19 @@ fn sync_hierarchy_occurrences(
             Some((id, value))
         })
         .collect::<HashMap<_, _>>();
+    for (id, metadata) in restored {
+        if let Some(section) = metadata["sectionId"].as_str() {
+            if !playlist["sections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == section)
+            {
+                return Err("The playlist changed. Could not undo the removal.".into());
+            }
+        }
+        old.insert(id, metadata);
+    }
     let mut updated = Vec::with_capacity(rows.len());
     for row in rows {
         let mut value = old.remove(&row.occurrence_id).unwrap_or_else(|| serde_json::json!({"id":row.occurrence_id,"sectionId":null,"note":null,"cuePoints":[],"playbackRange":null}));
@@ -12232,7 +12359,7 @@ fn sync_hierarchy_occurrences(
         "INSERT INTO settings(key,value) VALUES('playlistHierarchy.v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         [encoded],
     ).map_err(err)?;
-    Ok(())
+    Ok(old)
 }
 
 fn validate_reviewed_portable_sources(

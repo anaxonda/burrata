@@ -646,12 +646,14 @@ async fn playlists_are_renamed_reordered_and_trimmed_on_a_headless_host() {
         "an own playlist is edited in place"
     );
     assert_eq!(order(), ["Song b", "Song c", "Song a"]);
-    h.full(
-        "remove_playlist_entries",
-        json!({"playlistId": list.id, "entries": [{"trackId": tracks[1].id, "ordinal": 0}]}),
-    )
-    .await
-    .unwrap();
+    let before = h.store().list_playlist_occurrences(&list.id).unwrap();
+    let removal = h
+        .full(
+            "remove_playlist_entries",
+            json!({"playlistId": list.id, "entries": [{"trackId": tracks[1].id, "ordinal": 0}]}),
+        )
+        .await
+        .unwrap();
     assert_eq!(order(), ["Song c", "Song a"]);
     // Both list readings of the interface name the same entries.
     let args = json!({"view": "collections", "collectionId": list.id, "limit": 10});
@@ -666,10 +668,35 @@ async fn playlists_are_renamed_reordered_and_trimmed_on_a_headless_host() {
         .iter()
         .all(|id| id.as_str().is_some_and(|id| !id.is_empty())));
     h.full(
-        "remove_from_collection",
-        json!({"collectionId": list.id, "trackIds": [tracks[0].id]}),
+        "append_playlist_entries",
+        json!({"collectionId": list.id, "undoTokens": [removal["undoToken"]]}),
     )
     .await
     .unwrap();
-    assert_eq!(order(), ["Song c"]);
+    assert_eq!(
+        h.store().list_playlist_occurrences(&list.id).unwrap(),
+        before
+    );
+    h.full(
+        "remove_from_collection",
+        json!({"collectionId": list.id, "trackIds": [tracks[1].id]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(order(), ["Song c", "Song a"]);
+    // SQL positions now start at one. The first song still belongs at the front.
+    let removal = h
+        .full(
+            "remove_playlist_entries",
+            json!({"playlistId":list.id,"entries":[{"trackId":tracks[2].id,"ordinal":0}]}),
+        )
+        .await
+        .unwrap();
+    h.full(
+        "append_playlist_entries",
+        json!({"collectionId": list.id, "undoTokens": [removal["undoToken"]]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(order(), ["Song c", "Song a"]);
 }

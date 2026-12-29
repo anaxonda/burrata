@@ -949,6 +949,23 @@ pub(super) fn call<'a>(
                     Some(id) => id,
                     None => crate::args::str_arg(&a, "playlistId", 300)?,
                 };
+                if name == "append_playlist_entries" && a.get("undoTokens").is_some() {
+                    if a.get("tracks").is_some()
+                        || a.get("trackIds").is_some()
+                        || super::GUEST_CATALOG.try_with(|_| ()).is_ok()
+                    {
+                        return Err(CommandError::invalid_argument(
+                            "Undo is unavailable for this request.",
+                        ));
+                    }
+                    let tokens = crate::args::string_array(&a, "undoTokens", 500)?;
+                    let _guard = ctx.mutations.lock().await;
+                    let restored =
+                        crate::shared::undo_playlist_removal(&ctx.store, &playlist_id, &tokens)
+                            .map_err(failed)?;
+                    ctx.notify_library();
+                    return Ok(json!({"playlistId":playlist_id,"restored":restored}));
+                }
                 let tracks: Vec<Track> = match a.get("tracks") {
                     Some(value) => parse(value)?,
                     None => {
