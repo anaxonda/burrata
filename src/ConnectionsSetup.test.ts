@@ -132,6 +132,30 @@ describe("ConnectionsSetup Soulseek shares", () => {
     expect(saveUpdate.sessionOnly).toBe(true);
   });
 
+  it.each([
+    ["googleFree", false, 0, 2, "only to Google"],
+    ["auto", false, 0, 3, "Google first"],
+    ["openaiCompatible", false, 1, 2, "only to your AI service"],
+    ["googleFree", true, 1, 3, "then to Google"],
+  ] as const)("loads and saves %s with aiFirst=%s", async (provider, aiFirst, primary, fallback, hint) => {
+    const settings = { ...status.settings, lyricsTranslation: { enabled: true, provider, aiFirst, baseUrl: "https://ai.example", model: "main", targetLanguage: "en" } };
+    let saved: any;
+    callMock.mockImplementation(async (command, args) => {
+      if (command === "save_connections") saved = args.update.settings.lyricsTranslation;
+      return { ...status, settings };
+    });
+    const target = render(); await settle();
+    const radios = target.querySelectorAll<HTMLInputElement>("#lyrics-translation-connection input[type=radio]");
+    expect(radios[primary].checked && radios[fallback].checked).toBe(true);
+    expect(target.textContent).toContain(hint);
+    expect(target.querySelector("#ai-artist-texts .setting-row-text")?.textContent).toContain("Automatically sending artist and song details to your AI service may cost money.");
+    expect(target.textContent?.includes("Enter an AI API key above.")).toBe(primary === 1 || fallback === 3);
+    radios[1 - primary].click(); await tick();
+    radios[primary].click(); await tick();
+    target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
+    expect(saved).toMatchObject({ provider, aiFirst });
+  });
+
   it("saves keyless Google translation without requiring or sending an API key", async () => {
     let saveUpdate: any;
     callMock.mockImplementation(async (command: string, args?: any) => {
@@ -142,8 +166,15 @@ describe("ConnectionsSetup Soulseek shares", () => {
       throw new Error(`Unexpected command ${command}`);
     });
     const target = render(); await settle();
-    const service = target.querySelector<HTMLSelectElement>('[aria-label="Lyrics translation service"]')!;
-    service.value = "googleFree"; service.dispatchEvent(new Event("change", { bubbles: true })); await tick();
+    const [google, ai, nothing, other] = target.querySelectorAll<HTMLInputElement>('#lyrics-translation-connection input[type=radio]');
+    expect(ai.checked && nothing.checked).toBe(true);
+    expect(target.textContent).toContain("Enter the AI API endpoint above.");
+    other.click(); await tick();
+    expect(other.parentElement?.textContent).toContain("Google Translate (free)");
+    google.click(); await tick();
+    expect(other.parentElement?.textContent).toContain("AI service (may cost money)");
+    nothing.click(); await tick();
+    expect(target.textContent).toContain("Lyrics go only to Google for free.");
     expect(target.querySelector('[aria-label="AI API key"]')).not.toBeNull();
     expect(target.querySelector('[aria-label="AI API endpoint"]')).not.toBeNull();
     target.querySelector<HTMLInputElement>('#lyrics-translation-connection input[type="checkbox"]')!.click();
@@ -165,7 +196,7 @@ describe("ConnectionsSetup Soulseek shares", () => {
     const target = render(); await settle(); await openSoulseek(target);
     const radios = () => [...target.querySelectorAll<HTMLInputElement>('input[name="soulseek-share-mode"]')];
     expect(radios().map(radio => radio.checked)).toEqual([true, false, false]);
-    expect(target.textContent).toContain("Nothing is shared.");
+    expect(target.textContent).toContain("Burrata sharing is off. Other shared folders may still be public.");
     expect(callMock).not.toHaveBeenCalledWith("set_soulseek_share", expect.anything());
     radios()[1]!.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     expect(callMock).toHaveBeenCalledWith("set_soulseek_share", { mode: "library" });

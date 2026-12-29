@@ -1379,7 +1379,7 @@ async fn e2e_serve() {
     host.stop().await;
 }
 
-/// Settings, Connections, Deleting and Full access need the encrypted listener: an owner's own
+/// Settings, Connections, Deleting and Allow all except deletion need the encrypted listener: an owner's own
 /// token is refused for every tool on the plain-HTTP listener, and an owner code cannot sign in there.
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_connections_deleting_and_full_access_are_refused_on_the_plain_listener() {

@@ -212,8 +212,8 @@
       {/if}
 {/snippet}
 {#snippet allowModel()}
-  {#if ai}<p>{ai.use === "fallback" ? "AI can translate them instead. When Google Translate fails, " : ""}{ai.use === "fallback" ? "the" : "The"} words you select and their lines go to {modelProvider(ai)}. This can cost money. You can change this in Settings.</p>
-  <button type="button" class="lookup-button" onclick={() => { lyricsLookup.allowModel(ai, true); void look(); }}>Translate with AI</button>{/if}
+  {#if ai}<p>Until you change this in Settings, selected words and their lines go to {modelProvider(ai)}{ai.use === "fallback" ? " if Google Translate fails" : ""} and may cost money.</p>
+  <button type="button" class="lookup-button" onclick={() => { lyricsLookup.allowModel(ai, true); void look(); }}>Allow AI for selected lyrics</button>{/if}
 {/snippet}
 {#snippet songChoice()}
   {#if known.length}<label class="song-language"><span>{inner ? "Word is in" : "Lyrics are in"}</span><select aria-label={inner ? "Language of the word" : "Language of the lyrics"} value={language ?? ""} onchange={event => { const code = event.currentTarget.value; if (code && inner) trail = [...trail.slice(0, -1), { ...inner, language: code }]; else if (code) onLanguage(code); }}>
@@ -322,6 +322,7 @@
   {#if request.kind === "word" && !inner && !choosing}
     {@const time = onSeek ? request.time : undefined}
     {@const explains = explain && !told && !explaining}
+    {#if explains}<small class="quiet">Sending this word and nearby lines to AI may cost money.</small>{/if}
     {#if explains || time !== undefined}<div class="lookup-tools">
       {#if explains}<button type="button" class="lookup-button" title="Your AI model explains the word in this line. It gets the word, the line and the lines beside it." onclick={() => void explainHere()}>Explain with AI</button>{/if}
       {#if time !== undefined}<button type="button" class="lookup-button" onclick={() => { onSeek?.(time); onClose(); }}><MenuIcon name="play" />Play from this line</button>{/if}
@@ -382,7 +383,7 @@
   .none { color: var(--context-menu-muted, var(--muted)); }
   /* The actions stay in view below what scrolls. */
   .lookup-window { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
-  .lookup-tools { display: flex; gap: 8px; padding: 8px; }
+  .lookup-tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; }
   .lookup-tools .lookup-button { display: inline-flex; align-items: center; gap: 6px; width: auto; margin: 0; padding: 4px 10px; font-size: 13px; white-space: nowrap; }
   .lookup-tools :global(svg) { width: 14px; height: 14px; flex: none; }
   .lookup-language { flex: none; width: auto; min-width: 0; margin: 0; padding: 2px 0; background: transparent; border: 0; box-shadow: none; color: var(--context-menu-muted, var(--muted)); font-size: 13px; font-weight: 400; white-space: nowrap; }
@@ -397,7 +398,7 @@
   :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .lookup .phrase-languages button.lookup-language) { display: block; min-height: 44px; margin: 0; padding: 0; line-height: 1.45; text-align: start; vertical-align: top; }
   .lookup .song-language { display: flex; flex-direction: row; justify-content: flex-start; margin: 0; align-items: center; gap: 10px; font-size: 13px; }
   .song-language select { width: auto; margin: 0; }
-  .lookup-button { justify-self: start; }
+  .lookup-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; justify-self: start; }
   .lookup-link { justify-self: start; padding: 4px 0; background: transparent; border: 0; color: var(--accent); }
   .lookup progress { width: 100%; accent-color: var(--accent); }
   .credit a { color: inherit; }

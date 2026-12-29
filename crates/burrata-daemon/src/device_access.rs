@@ -61,7 +61,7 @@ pub struct DevicePermissions {
 }
 
 impl DevicePermissions {
-    /// Everything this kind of device can hold, on except Deleting: the "Full access" preset for the owner's own devices.
+    /// Everything this kind of device can hold, on except Deleting: the "Allow all except deletion" preset for the owner's own devices.
     pub fn full(kind: DeviceType) -> Self {
         normalize(
             Self {
@@ -81,7 +81,7 @@ impl DevicePermissions {
                 sync_connections: true,
                 settings: true,
                 connections: true,
-                // Deleting is its own decision: "Full access" never includes it.
+                // Deleting is its own decision: "Allow all except deletion" never includes it.
                 delete: false,
             },
             kind,
@@ -196,10 +196,10 @@ pub fn from_tier(tier: Tier, kind: DeviceType, sync_allowed: bool) -> DevicePerm
     normalize(perms, kind)
 }
 
-/// A short summary for the devices list: "Full access", or the categories that are on.
+/// A short summary for the devices list: "Allow all except deletion", or the categories that are on.
 pub fn summary(perms: &DevicePermissions, kind: DeviceType) -> String {
     if perms == &DevicePermissions::full(kind) && kind != DeviceType::Server {
-        return "Full access".into();
+        return "Allow all except deletion".into();
     }
     let mut parts = Vec::new();
     if perms.shared.library.mode != Reach::None {
@@ -304,7 +304,7 @@ mod tests {
     fn the_tier_follows_the_switches_and_full_access_is_one_preset() {
         let full = DevicePermissions::full(DeviceType::App);
         assert_eq!(derive_tier(&full), Tier::Manage);
-        assert_eq!(summary(&full, DeviceType::App), "Full access");
+        assert_eq!(summary(&full, DeviceType::App), "Allow all except deletion");
         let mut some = DevicePermissions::default();
         some.shared.library = PlaylistAccess::all();
         assert_eq!(derive_tier(&some), Tier::Read);

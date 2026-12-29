@@ -7,8 +7,28 @@ import { createRawSnippet } from "svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import AutotagSetup from "./AutotagSetup.svelte";
 import SettingsDisclosure from "./SettingsDisclosure.svelte";
 import SettingsNavigation from "./SettingsNavigation.svelte";
+import { findSettings } from "./lib/settings-search";
+
+it.each([
+  ["Trusted friend", "devices-sharing-title"], ["Sync connections", "devices-sharing-title"],
+  ["Allow downloads and audio analysis", "assistant-permissions-settings"],
+  ["Daily copies", "backup-settings"], ["Free first · AI fallback", "lyrics-translation-connection"],
+  ["Ask AI when a song isn't found", "ai-matching-setting"], ["Time lyrics on radio", "radio-lyrics-timing-setting"],
+  ["Search suggestions", "search-suggestions-setting"], ["Use this server's Jellyfin key", "jellyfin-settings"],
+])("keeps the old search phrase %s", (query, target) => {
+  expect(findSettings(query, true).map(row => row.target)).toContain(target);
+});
+
+it("discloses online tagging and fingerprint sharing before enabling either", () => {
+  const target = document.createElement("div");
+  const instance = mount(AutotagSetup, { target });
+  expect(target.querySelector("#autotag-title small")?.textContent).toBe("Looks up missing details online and writes them into downloaded files.");
+  expect(target.querySelector("#autotag-shazam-setting small")?.textContent).toContain("sends an audio fingerprint to Shazam");
+  unmount(instance);
+});
 
 it("labels troubleshooting clearly while preserving the advanced category", () => {
   const target = document.createElement("div");

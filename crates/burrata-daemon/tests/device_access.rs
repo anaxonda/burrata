@@ -126,7 +126,7 @@ fn each_switch_decides_what_a_paired_device_may_call_end_to_end() {
     perms.connections = true;
     store.set_permissions(&info.id, perms.clone()).unwrap();
     assert!(may("connect_jellyfin") && !may("delete_track_file"));
-    // Deleting is its own switch, and Full access does not include it.
+    // Deleting is its own switch, and Allow all except deletion does not include it.
     store
         .set_permissions(&info.id, DevicePermissions::full(DeviceType::App))
         .unwrap();

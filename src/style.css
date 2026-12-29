@@ -2844,7 +2844,7 @@ body .shared-track-list .more-menu a:focus-visible {
 .settings-group > h2 + .setting-row, .settings-group > .settings-group-hint + .setting-row, .settings-group > header + .setting-row, .settings-disclosure-body > .setting-row:first-child { border-top:0; }
 .setting-row.indent { padding-left:16px; }
 .setting-row > .setting-row-main { display:contents; }
-.setting-row .setting-row-text { order:1; flex:0 1 auto; min-width:0; display:grid; gap:2px; }
+.setting-row .setting-row-text { overflow-wrap:anywhere; white-space:normal; order:1; flex:0 1 auto; min-width:0; display:grid; gap:2px; }
 .setting-row .setting-row-label { color:var(--text); font-size:var(--settings-text-size, .875rem); font-weight:500; line-height:1.35; }
 .setting-row .setting-row-text > small { color:var(--muted); font-size:var(--settings-hint-size, .75rem); line-height:1.4; }
 .setting-row > .setting-row-info { order:2; flex:none; display:inline-flex; align-items:center; }

@@ -21,6 +21,7 @@ describe("PlaylistEnrichmentSettings", () => {
     cleanup = () => unmount(instance);
     await settle();
     expect(call).toHaveBeenCalledWith("get_playlist_enrichment_status");
+    expect(document.querySelector(".setting-row-text")?.textContent).toContain("Looks up songs in public catalogs");
     expect(document.body.textContent).toContain("12 done · 300 remaining · 4 skipped");
     const toggle = document.querySelector<HTMLInputElement>('input[aria-label="Enrich playlist tracks"]')!;
     expect(toggle.checked).toBe(true);

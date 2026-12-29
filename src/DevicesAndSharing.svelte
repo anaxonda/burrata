@@ -309,7 +309,7 @@
       busy = false;
     }
   }
-  /** Change some of a device's switches (or give it Full access / nothing). */
+  /** Change some of a device's switches (or give it Allow all except deletion / nothing). */
   const setAccess = (row: DeviceRow, permissions: Record<string, unknown>, preset?: "full" | "none") =>
     row.client && run("update_paired_device", { deviceId: row.client.id, access: { ...(preset ? { preset } : {}), ...(Object.keys(permissions).length ? { permissions } : {}) } }, "Could not change what this device can do.");
   const setControl = (row: DeviceRow, on: boolean) => setAccess(row, { playback: on ? "full" : "none" });
@@ -811,7 +811,8 @@
       <div class="devices-added" role="group" aria-label={`${answerFor.name} was added`} data-testid="device-added">
         <p><strong>{answerFor.name}</strong> was added.</p>
         {#if syncFailure?.key === answerFor.key}<span class="settings-error" role="alert">{syncFailure.message}</span>{/if}
-        <label><input type="checkbox" bind:checked={askSync} disabled={!answerFor.syncSwitchable && !answerFor.peer} /> Sync library and connections</label>
+        <label><input type="checkbox" bind:checked={askSync} disabled={!answerFor.syncSwitchable && !answerFor.peer} /> Sync my library and sign-ins</label>
+        <small>Shares your library, history, selected settings and saved account access with this device.</small>
         <label><input type="checkbox" bind:checked={askControl} disabled={!answerFor.controlSwitchable} /> Allow it to control playback here</label>
         <button type="button" class="secondary" disabled={busy} onclick={() => void finishAdd()}>Done</button>
         <button type="button" class="primary" disabled={busy} data-testid="add-another" onclick={() => void finishAdd(true)}>Add another device</button>

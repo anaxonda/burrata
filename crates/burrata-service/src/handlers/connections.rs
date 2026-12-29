@@ -103,6 +103,13 @@ pub(crate) async fn save_connections_value(
     let mut after = before.clone();
     if let Some(patch) = a.get("settings") {
         merge_settings(&mut after, patch, "settings")?;
+        // A client that sends a legacy provider alone must never inherit
+        // a previous AI-first choice when it asks for free translation.
+        if let Some(lyrics) = patch.get("lyricsTranslation") {
+            if lyrics.get("provider").is_some() && lyrics.get("aiFirst").is_none() {
+                after["lyricsTranslation"]["aiFirst"] = json!(false);
+            }
+        }
     }
     let next: ConnectionSettings =
         serde_json::from_value(after).map_err(|e| invalid(e.to_string()))?;
@@ -310,6 +317,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cleared["slskdCredential"]["present"], false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn song_order_round_trips_and_a_legacy_free_choice_clears_paid_use() {
+        let (dir, manager, _) = manager();
+        for (choice, first) in [
+            (json!({"provider": "googleFree", "aiFirst": true}), true),
+            (json!({"targetLanguage": "fr"}), true),
+            (json!({"provider": "googleFree"}), false),
+        ] {
+            let args = json!({"update": {"settings": {"lyricsTranslation": choice}}});
+            let saved = save_connections_value(&manager, &args).await.unwrap();
+            assert_eq!(
+                saved["settings"]["lyricsTranslation"]["provider"],
+                "googleFree"
+            );
+            assert_eq!(saved["settings"]["lyricsTranslation"]["aiFirst"], first);
+            assert_eq!(
+                manager.settings().unwrap().lyrics_translation.ai_first,
+                first
+            );
+            assert!(manager
+                .lyrics_translation()
+                .unwrap()
+                .unwrap()
+                .api_key
+                .is_empty());
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

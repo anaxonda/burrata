@@ -120,7 +120,7 @@ async fn a_running_daemon_is_the_only_writer() {
         ("tablet", Tier::Manage)
     );
     let listed = run(args(&["list"])).await.unwrap().unwrap();
-    assert!(listed.contains("tablet") && listed.contains("Full access"));
+    assert!(listed.contains("tablet") && listed.contains("Allow all except deletion"));
     // Revoke through the daemon takes effect at once.
     run(args(&["revoke", &device.id])).await.unwrap().unwrap();
     assert!(daemon.devices.authenticate(&token).is_none());

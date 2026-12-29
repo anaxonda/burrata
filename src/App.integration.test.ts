@@ -8763,10 +8763,11 @@ describe("saved recording navigation", () => {
       search.dispatchEvent(new Event("input", { bubbles: true }));
       await settle();
       const result = document.querySelector<HTMLButtonElement>(".settings-search-results button")!;
-      expect(result.textContent).toMatch(/Search suggestions\s*General/);
+      expect(result.textContent).toMatch(/Online artist suggestions\s*General/);
       result.click();
       await settle();
-      const toggle = document.querySelector<HTMLInputElement>('[aria-label="Search suggestions"]')!;
+      const toggle = document.querySelector<HTMLInputElement>('[aria-label="Online artist suggestions"]')!;
+      expect(toggle.closest("label")?.textContent).toContain("Sends what you type to online music services before you press Search.");
       expect(document.activeElement).toBe(toggle);
       expect(toggle.checked).toBe(true);
       toggle.click();
@@ -10599,6 +10600,11 @@ describe("saved recording navigation", () => {
     await settle();
     eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:1,payload:{requestId:"settings-connections-draft",target:{kind:"view",view:"settings",settingsCategory:"connections"}}});
     await settle();
+    const permissions = document.querySelector("#assistant-permissions-settings")!;
+    expect(permissions.textContent).toContain("Allow playback and library changes");
+    expect(permissions.textContent).toContain("edit or delete playlists and remove saved stations");
+    expect(permissions.textContent).toContain("Allow library and settings management");
+    expect(permissions.textContent).toContain("request deletion of music files");
     const model = document.querySelector<HTMLInputElement>('[aria-label="AI model"]')!;
     model.value = "unsaved-model"; model.dispatchEvent(new Event("input", { bubbles: true }));
     const connectionReads = mocks.call.mock.calls.filter(([command]) => command === "get_connections").length;

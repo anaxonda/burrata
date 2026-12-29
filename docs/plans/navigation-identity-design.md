@@ -141,7 +141,7 @@ Each step uses **offline recorded fixtures only** (tests never hit the network; 
    - Clicking **Artist** opens the shared artist view for **Fulu Miziki** (not the Nyege Nyege Tapes label page); a distinct **Label: Nyege Nyege Tapes** link opens the Bandcamp label view with per-release artist attribution.
    - Clicking **Album** opens the exact Bandcamp release (or shared edition group pre-selecting the playable Bandcamp edition with `"Plays from Bandcamp"`).
 2. **Nipsey Hussle search suggestion → YouTube Music top tracks:**
-   - Typing `"Nipsey Hussle"` in Search suggestions returns a grouped suggestion carrying MusicBrainz + corroborated YouTube Music/Spotify badges (`chooseArtistSuggestion` passes all `linkedRefs`).
+   - Typing `"Nipsey Hussle"` in Online artist suggestions returns a grouped suggestion carrying MusicBrainz + corroborated YouTube Music/Spotify badges (`chooseArtistSuggestion` passes all `linkedRefs`).
    - Opening the shared artist view displays Spotify, Last.fm, **and** YouTube Music top tracks (via Tier 2 corroborated YTM resolve when MusicBrainz lacks the `music.youtube.com` channel relation), or a clear `"YouTube Music: not linked — Find"` / `"Possible match"` control if uncorroborated.
 3. **Spotify-origin artist with and without a MusicBrainz relation:**
    - *With MB relation (and with differing MB name):* opening from a Spotify playlist opens with **Spotify** top tracks first (zero layout reorder/jump), resolves MB via `/ws/2/url?resource=https://open.spotify.com/artist/<id>&inc=artist-rels`, and merges MusicBrainz, YouTube Music, Bandcamp, and Discogs sections with source chips (even when the MB artist name differs from Spotify's display name).

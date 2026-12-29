@@ -389,7 +389,7 @@ export interface ArtistLinkingSettings {
 }
 /** When AI may be asked; whatever is chosen, it is asked when the rules have refused everything. */
 export type AiMatchingAsk = "asNeeded" | "afterSeconds" | "onlyWhenNothingMatches";
-/** "Ask AI when a song isn't found". `askAfterSeconds` counts with `afterSeconds` only. */
+/** "Use AI to help find songs". `askAfterSeconds` counts with `afterSeconds` only. */
 export interface AiMatching { enabled: boolean; ask: AiMatchingAsk; askAfterSeconds: number; playAfterSeconds: number }
 
 export interface Settings {

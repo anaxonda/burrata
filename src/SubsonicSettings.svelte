@@ -62,7 +62,7 @@
         <input type="checkbox" class="setting-switch" role="switch" checked={status.visible} disabled={Boolean(busy)}
           onchange={event => changePreferences(event.currentTarget.checked, status!.allowFallback)} />
       </SettingRow>
-      <SettingRow label="Use as fallback source" info="When the server is unavailable, try another source for the same recording.">
+      <SettingRow label="Try other sources if this server fails" info="When the server is unavailable, try another source for the same recording.">
         <input type="checkbox" class="setting-switch" role="switch" checked={status.allowFallback} disabled={Boolean(busy)}
           onchange={event => changePreferences(status!.visible, event.currentTarget.checked)} />
       </SettingRow>
@@ -89,7 +89,8 @@
         <button class="primary" type="submit" disabled={Boolean(busy)}>Connect</button>
         {#if provider === "jellyfin" && status?.serverKeyAvailable}
           <button type="button" disabled={Boolean(busy)} onclick={() => void connectWithServerKey()}
-            title="Browse with the Jellyfin key saved on this server. Enter the server URL, and a user name to browse as (the first administrator otherwise).">Use this server's Jellyfin key</button>
+            title="Browse with the Jellyfin key saved on this server. Enter the server URL, and a user name to browse as (the first administrator otherwise).">Connect with the server’s key</button>
+          <small>Without a username, Burrata uses the first Jellyfin administrator’s library.</small>
         {/if}
       </div>
     </form>
@@ -101,6 +102,7 @@
 </details>
 
 <style>
+  .actions button { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
   .subsonic-settings { min-width: 0; padding: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
   .subsonic-settings > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; cursor: pointer; }
   .subsonic-settings h3 { margin: 0; font-size: 14px; }

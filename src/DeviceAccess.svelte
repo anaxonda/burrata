@@ -10,8 +10,8 @@
   const kindLabel = $derived(access.deviceType === "browser" ? "a web browser" : access.deviceType === "server" ? "a server" : "an app");
   const groups = $derived([
     { title: "Sync", show: access.available.syncLibrary || access.available.syncConnections, rows: [
-      { show: access.available.syncLibrary, label: "Sync my library", checked: Boolean(p.syncLibrary), set: (v: boolean) => ({ syncLibrary: v }) },
-      { show: access.available.syncConnections, label: "Sync connections", checked: Boolean(p.syncConnections), set: (v: boolean) => ({ syncConnections: v }) },
+      { show: access.available.syncLibrary, label: "Sync library, history and settings", checked: Boolean(p.syncLibrary), set: (v: boolean) => ({ syncLibrary: v }) },
+      { show: access.available.syncConnections, label: "Sync saved sign-ins and keys", hint: "Turning this off leaves existing copies on the device.", checked: Boolean(p.syncConnections), set: (v: boolean) => ({ syncConnections: v }) },
     ] },
     { title: "Downloads", show: access.available.downloads, rows: [
       { label: "Download on the server", checked: Boolean(p.downloadOnServer), set: (v: boolean) => ({ downloadOnServer: v }) },
@@ -21,7 +21,7 @@
       { show: access.available.connections, label: "Manage sign-ins and sources", checked: Boolean(p.connections), set: (v: boolean) => ({ connections: v }) },
     ] },
     { title: "Deleting", show: access.available.delete, rows: [
-      { label: "Delete things", checked: Boolean(p.delete), set: (v: boolean) => ({ delete: v }) },
+      { label: "Allow deleting files and library items", hint: "This device can request deletion of music files and library items when server management is on.", checked: Boolean(p.delete), set: (v: boolean) => ({ delete: v }) },
     ] },
   ]);
 </script>
@@ -42,9 +42,10 @@
 <div class="device-access" role="group" aria-label={`What ${name} may do`} data-testid="device-access">
   <div class="device-access-head">
     <strong>What {name} may do</strong>
-    <button type="button" class="secondary" disabled={busy} data-testid="access-full" onclick={() => onchange({}, "full")}>Full access</button>
+    <button type="button" class="secondary" disabled={busy} data-testid="access-full" onclick={() => onchange({}, "full")}>Allow all except deletion</button>
     <button type="button" class="secondary" disabled={busy} onclick={() => onchange({}, "none")}>Nothing</button>
   </div>
+  {#if access.available.syncConnections}<small>Allowing all includes saved sign-ins and keys.</small>{/if}
   {#if access.available.library}
     <fieldset data-testid="access-library">
       <legend>Library</legend>
@@ -63,6 +64,7 @@
       <legend>{group.title}</legend>
       {#each group.rows.filter((row) => !("show" in row) || row.show) as row (row.label)}
         <label><input type="checkbox" checked={row.checked} disabled={busy} onchange={(event) => onchange(row.set(event.currentTarget.checked))} /> {row.label}</label>
+        {#if "hint" in row}<small>{row.hint}</small>{/if}
       {/each}
     </fieldset>
   {/each}
@@ -72,6 +74,7 @@
 <style>
   .device-access { display: grid; gap: 0.4rem; }
   .device-access-head { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
-  fieldset { border: 1px solid var(--border, #444); border-radius: 8px; margin: 0; padding: 0.3rem 0.5rem; display: grid; gap: 0.2rem; }
+  .device-access-head button { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+  fieldset { min-width: 0; border: 1px solid var(--border, #444); border-radius: 8px; margin: 0; padding: 0.3rem 0.5rem; display: grid; gap: 0.2rem; }
   legend { font-size: 0.85rem; opacity: 0.8; }
 </style>

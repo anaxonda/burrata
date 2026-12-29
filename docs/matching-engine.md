@@ -501,7 +501,7 @@ After the ladder:
 
 ---
 
-## 10. "Ask AI when a song isn't found" (`playback_sources/ai_match`)
+## 10. "Use AI to help find songs" (`playback_sources/ai_match`)
 
 Off by default. The rules above always search first and a match they verify always wins until playback starts.
 

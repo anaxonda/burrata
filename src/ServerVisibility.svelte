@@ -171,7 +171,7 @@
           }} />
         <span>Allow ordinary guests on this network</span>
       </label>
-      <p class="settings-group-hint">Guests use a local IP link. No hostname or certificate needed.</p>
+      <p class="settings-group-hint">Guests can use the unencrypted local link even outside parties.</p>
     {/if}
     {#if vis.available.localNetwork}
       <p class="settings-group-hint">Reserve this device’s local address in your router to keep the Party link stable.</p>

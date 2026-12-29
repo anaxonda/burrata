@@ -64,6 +64,9 @@ describe("BackupRestore", () => {
     mountRestore({ inspectBackup: undefined, restoreBackup: undefined, chooseMediaRoot: undefined, loadSchedule: vi.fn().mockResolvedValue({ ...schedule, enabled: true, destinationSet: true, destinationName: "Backups" }), saveSchedule });
     await settle();
     expect(headings()).toEqual(["Create a backup", "Automatic backups"]);
+    for (const text of ["Daily backups to keep", "Weekly backups to keep", "Older automatic backups beyond these limits are deleted."]) {
+      expect(document.body.textContent).toContain(text);
+    }
     expect(document.querySelector(".schedule-row")?.textContent).toBe("Backups");
     expect(labels()).toEqual(["Back up now", "Save backup schedule"]);
     const save = [...document.querySelectorAll("button")].find(item => item.textContent === "Save backup schedule")!;
@@ -180,6 +183,8 @@ describe("BackupRestore", () => {
     const props = mountRestore({ allowReplace: true });
     await inspect();
     const replace = document.querySelector<HTMLInputElement>('input[name="restore-mode"][value="replace"]')!;
+    expect(replace.closest("label")?.textContent).toContain("Replace library, history and settings");
+    expect(replace.closest("label")?.textContent).toContain("playlists and saved queue");
     expect(replace.disabled).toBe(false);
     replace.click(); await settle();
     const commit = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Replace selected data")!;
@@ -434,6 +439,9 @@ describe("BackupRestore", () => {
     });
     [...document.querySelectorAll("button")].find(button => button.textContent?.includes("Import settings JSON"))!.click(); await settle();
     expect(document.querySelector('[aria-label="Settings import preview"]')?.textContent).toContain("Device paths will be skipped.");
+    expect(document.body.textContent).toContain("Playlist folders and sections");
+    expect(document.body.textContent).toContain("Waveform");
+    expect(document.body.textContent).not.toMatch(/playlistHierarchy\.v1|burrata\.waveform-enabled/);
     const appSettings = [...document.querySelectorAll("label")].find(label => label.textContent?.includes("Application settings"))!;
     appSettings.querySelector<HTMLInputElement>("input")!.click();
     const apply = [...document.querySelectorAll("button")].find(button => button.textContent?.includes("Apply selected settings"))!;

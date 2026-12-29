@@ -344,6 +344,7 @@ fn cache_key(
         LyricsTranslationProvider::OpenaiCompatible => b"openai".as_slice(),
         LyricsTranslationProvider::GoogleFree => b"google-free".as_slice(),
         LyricsTranslationProvider::Auto => b"auto-google-openai".as_slice(),
+        LyricsTranslationProvider::AiThenGoogle => b"openai-google".as_slice(),
     });
     for part in [
         source_hash,
@@ -488,7 +489,9 @@ impl AllowedModel {
         let when = match connection.provider {
             LyricsTranslationProvider::Auto => ModelUse::Fallback,
             LyricsTranslationProvider::OpenaiCompatible => ModelUse::Direct,
-            LyricsTranslationProvider::GoogleFree => return false,
+            LyricsTranslationProvider::GoogleFree | LyricsTranslationProvider::AiThenGoogle => {
+                return false
+            }
         };
         self.when == when
             && self.base_url.trim() == connection.base_url.trim()
@@ -555,7 +558,9 @@ fn free_only(
     mut connection: LyricsTranslationConnection,
 ) -> Result<LyricsTranslationConnection, String> {
     match connection.provider {
-        LyricsTranslationProvider::GoogleFree => {}
+        LyricsTranslationProvider::GoogleFree | LyricsTranslationProvider::AiThenGoogle => {
+            connection.provider = LyricsTranslationProvider::GoogleFree;
+        }
         LyricsTranslationProvider::Auto if cooling_down() => {
             return Err("Google Translate is temporarily unavailable; try again in a minute".into())
         }
@@ -621,15 +626,29 @@ async fn translate_validated_document(
             fallback_used = used_fallback;
             translated
         }
+        LyricsTranslationProvider::AiThenGoogle => {
+            // Never enter Auto or its cooldown. There is exactly one paid attempt.
+            let ai = async {
+                if connection.api_key.is_empty()
+                    || connection.base_url.trim().is_empty()
+                    || connection.model.trim().is_empty()
+                {
+                    return Err("AI service is not configured".to_owned());
+                }
+                translate_openai(&connection, &source_hash, &lines, &around).await
+            };
+            if let Ok(Ok(result)) = tokio::time::timeout(Duration::from_secs(45), ai).await {
+                used_api = true;
+                result
+            } else {
+                fallback_used = true;
+                google_only(&connection, &lines, &around).await?
+            }
+        }
         LyricsTranslationProvider::OpenaiCompatible => {
             translate_openai(&connection, &source_hash, &lines, &around).await?
         }
-        LyricsTranslationProvider::GoogleFree => tokio::time::timeout(
-            Duration::from_secs(45),
-            translate_google(&connection.target_language, &lines, &around),
-        )
-        .await
-        .map_err(|_| "Google Translate took too long; try again later")??,
+        LyricsTranslationProvider::GoogleFree => google_only(&connection, &lines, &around).await?,
     };
     let result = LyricsTranslationResponse {
         source_hash,
@@ -761,6 +780,13 @@ async fn translate_openai(
     lines: &[lyrics::LyricsLine],
     around: &Around<'_>,
 ) -> Result<Translated, String> {
+    #[cfg(test)]
+    if AI_HANGS
+        .try_with(|calls| calls.set(calls.get() + 1))
+        .is_ok()
+    {
+        return std::future::pending().await;
+    }
     let body = openai_body(connection, source_hash, lines, around)?;
     let payload: TranslationPayload = answer_json(connection, body).await?;
     if !around.meanings && !payload.meanings.is_empty() {
@@ -922,10 +948,32 @@ fn parse_google_translation(value: &Value, source_lines: &[&str]) -> Result<Vec<
     Ok(lines)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static AI_HANGS: std::cell::Cell<usize>;
+}
+#[cfg(test)]
+tokio::task_local! {
+    static GOOGLE_ANSWER: Vec<TranslatedLine>;
+}
+
 // What Google answers in a test: an error, or never anything.
 #[cfg(test)]
 tokio::task_local! {
     static GOOGLE_FAILS: Option<&'static str>;
+}
+
+async fn google_only(
+    connection: &LyricsTranslationConnection,
+    lines: &[lyrics::LyricsLine],
+    around: &Around<'_>,
+) -> Result<Translated, String> {
+    tokio::time::timeout(
+        Duration::from_secs(45),
+        translate_google(&connection.target_language, lines, around),
+    )
+    .await
+    .map_err(|_| "Google Translate took too long; try again later".to_owned())?
 }
 
 async fn translate_google(
@@ -933,6 +981,13 @@ async fn translate_google(
     lines: &[lyrics::LyricsLine],
     around: &Around<'_>,
 ) -> Result<Translated, String> {
+    #[cfg(test)]
+    if let Ok(lines) = GOOGLE_ANSWER.try_with(Clone::clone) {
+        return Ok(Translated {
+            lines,
+            meanings: Vec::new(),
+        });
+    }
     #[cfg(test)]
     if let Ok(failure) = GOOGLE_FAILS.try_with(|failure| *failure) {
         return match failure {
@@ -1216,6 +1271,44 @@ mod tests {
 
     fn answer(lines: &[lyrics::LyricsLine]) -> Value {
         json!({"lines": lines.iter().map(|line| json!({"id":line.id,"text":format!("<{}>", line.text)})).collect::<Vec<_>>()})
+    }
+
+    #[tokio::test]
+    async fn ai_first_stops_after_success_or_one_google_fallback() {
+        let (hash, lines) = song(&["una canción"]);
+        let (mut connection, server) = model(vec![answer(&lines), json!({}), json!({})]);
+        connection.provider = LyricsTranslationProvider::AiThenGoogle;
+        let ask = |target: &str| {
+            let mut request = connection.clone();
+            request.target_language = target.to_owned();
+            translate_current_document(request, hash.clone(), lines.clone(), None)
+        };
+        let google = || {
+            vec![TranslatedLine {
+                id: lines[0].id.clone(),
+                text: "a song".into(),
+            }]
+        };
+        let done = GOOGLE_FAILS
+            .scope(Some("unexpected Google request"), ask("fr"))
+            .await
+            .unwrap();
+        assert!(!done.fallback_used && done.model.is_some());
+        let done = GOOGLE_ANSWER.scope(google(), ask("en")).await.unwrap();
+        assert_eq!(done.provider, "googleFree");
+        assert!(done.fallback_used && done.model.is_none());
+        let failed = GOOGLE_FAILS.scope(Some("Google failed"), ask("it")).await;
+        assert_eq!(failed.unwrap_err(), "Google failed");
+        assert_eq!(server.join().unwrap().len(), 3);
+
+        tokio::time::pause();
+        AI_HANGS
+            .scope(std::cell::Cell::new(0), async {
+                let done = GOOGLE_ANSWER.scope(google(), ask("de")).await.unwrap();
+                assert!(done.fallback_used && done.model.is_none());
+                assert_eq!(AI_HANGS.with(std::cell::Cell::get), 1);
+            })
+            .await;
     }
 
     #[tokio::test]

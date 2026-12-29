@@ -41,7 +41,7 @@ Status: research only. **Not scheduled.** Nothing goes to Codex until the user a
   - when the origin is a label, show "Label: Nyege Nyege Tapes" as its own link.
 - The same goes for Monochrome and Soulseek or local files with tags: prefer the identifiers the track carries over a name search.
 
-### C. Search suggestions
+### C. Online artist suggestions
 - Run the suggestion lookup through the same identity resolver as A, or at least federate MusicBrainz, Spotify, YouTube Music, Bandcamp and Discogs, and **group duplicates into one suggestion** with provider badges.
 - Selecting a suggestion opens the shared view with all its refs as `linkedArtistRefs`.
 - Keep the disambiguation text, and add a small provider badge row so the user can see what will merge.

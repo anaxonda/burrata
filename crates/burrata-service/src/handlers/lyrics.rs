@@ -226,21 +226,16 @@ pub(super) fn call<'a>(
                     CommandError::failed("Current playback does not have translatable lyrics")
                 })?;
                 let manager = ctx.connections.clone();
-                let connection = tokio::task::spawn_blocking(move || {
-                    if use_fallback {
-                        manager.lyrics_translation_using_fallback()
-                    } else {
-                        manager.lyrics_translation()
-                    }
-                })
-                .await
-                .map_err(|_| CommandError::failed("The operation did not finish"))?
-                .map_err(failed)?
-                .ok_or_else(|| {
-                    CommandError::failed("Lyrics translation is disabled in Connections")
-                })?
-                .into_language(super::dictionaries::target_language(&a)?.as_deref())
-                .map_err(CommandError::invalid_argument)?;
+                let connection =
+                    tokio::task::spawn_blocking(move || manager.song_translation(use_fallback))
+                        .await
+                        .map_err(|_| CommandError::failed("The operation did not finish"))?
+                        .map_err(failed)?
+                        .ok_or_else(|| {
+                            CommandError::failed("Lyrics translation is disabled in Connections")
+                        })?
+                        .into_language(super::dictionaries::target_language(&a)?.as_deref())
+                        .map_err(CommandError::invalid_argument)?;
                 let response = match (start, end) {
                     (None, None) => {
                         lyrics_translation::translate_current_document(

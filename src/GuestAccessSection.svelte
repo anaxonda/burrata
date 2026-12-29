@@ -42,7 +42,7 @@
   });
   /** Quick starting points for the defaults; the link's duration and code stay as set. */
   const presets = {
-    listenOnly: (): Perms => ({ ...minimal(), saveToDevice: true, beats: true, libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } } }),
+    listenOnly: (): Perms => ({ ...minimal(), beats: true, libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } } }),
     trustedFriend: (): Perms => ({
       ...minimal(), searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, saveToDevice: true, beats: true,
       libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } },
@@ -175,6 +175,16 @@
     return () => { cancelled = true; };
   });
   let defaultsDraft = $state(minimal());
+  function matchesPreset(preset: Perms) {
+    // Link expiry and code are independent of the preset. Compare grants,
+    // including each source, without relying on key order in saved JSON.
+    const { duration, requireCode, library, libraryAccess, editPlaylists, ...flags } = preset;
+    const access = accessFor(defaultsDraft);
+    return (Object.keys(flags) as (keyof typeof flags)[]).every(key => defaultsDraft[key] === flags[key])
+      && defaultsDraft.editPlaylists.mode === editPlaylists.mode
+      && access.savedLibrary === libraryAccess?.savedLibrary && access.jellyfin === libraryAccess?.jellyfin
+      && access.subsonic === libraryAccess?.subsonic && access.playlists.mode === libraryAccess?.playlists.mode;
+  }
   let defaultsChanged = $state(false);
   const duration = (p: Perms) => p.duration === "oneHour" ? "1 hour" : p.duration === "untilStopped" ? "Until stopped" : "Today";
   const reachLabel = (r: Reach) => r.mode === "selected" ? r.playlists.length + " selected" : r.mode === "all" ? "All" : "Off";
@@ -383,8 +393,10 @@
     <p class="settings-group-hint">Guest access {admission ? "on" : "off"} · Defaults apply to new guests.</p>
     <div data-testid="guest-defaults">
       <div class="guest-presets" role="group" aria-label="Quick presets">
-        <button type="button" class="secondary" data-testid="guest-preset-listen" disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.listenOnly(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode }; defaultsChanged = true; }}>Listen only</button>
-        <button type="button" class="secondary" data-testid="guest-preset-friend" disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.trustedFriend(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode }; defaultsChanged = true; }}>Trusted friend</button>
+        <button type="button" class="secondary" data-testid="guest-preset-listen" aria-pressed={matchesPreset(presets.listenOnly())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.listenOnly(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode }; defaultsChanged = true; }}>Listen only</button>
+        <small>Guests can listen to saved music, server libraries and playlists without downloading.</small>
+        <button type="button" class="secondary" data-testid="guest-preset-friend" aria-pressed={matchesPreset(presets.trustedFriend())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.trustedFriend(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode }; defaultsChanged = true; }}>Downloads, playlists and parties</button>
+        <small>Guests can also download songs, search online, save playlists on your server and start a party.</small>
       </div>
       <fieldset disabled={saving || busy}>
         <details class="permission-group">
@@ -480,6 +492,9 @@
 {/if}
 
 <style>
+  .guest-presets { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+  .guest-presets button { justify-self: start; white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+  .guest-presets button[aria-pressed="true"] { border-color: var(--accent); }
   .permission-tabs { display: flex; gap: .5rem; }
   .permission-tabs button { flex: 1; min-height: 44px; }
   .permission-tabs [aria-pressed="true"] { color: var(--accent); border-color: currentColor; }

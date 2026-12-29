@@ -12,17 +12,19 @@ Layout, top to bottom:
    (`get_device_sync_status` peers), merged by name into one row each. Status reads "Syncing · Can control this",
    "Paired", "Offline", or, for a link with no pairing record on this computer, "Remote · Syncing" / "Remote · Offline".
    The row menu holds:
-   - *Sync library and connections* (`set_device_sync_access`, or `stop_device_sync` for a link-only device),
+   - *Sync my library and sign-ins* (`set_device_sync_access`, or `stop_device_sync` for a link-only device),
    - *Allow it to control playback here* (`update_paired_device` with `control`; only read-only and control devices),
    - *Rename* (`update_paired_device` with `name`),
    - *Remove* (asks first; `revoke_paired_device`, plus `start_device_sync` `removeDevice` for a link).
    Incoming and outgoing sync requests, group approvals and the hub suggestion appear above or below the list.
 3. **+ Add a device**: turns sharing on first, then shows the QR and the number together (`create_share_invite`) and a field
    for a number typed from another device (`start_device_sync` `pairPeer` with `code`). When a new device appears, one short
-   question follows (sync library and connections, allow control; control on and sync off by default: sync is always opt-in) and applies the answers.
+   question follows (sync my library and sign-ins, allow control; control on and sync off by default: sync is always opt-in) and applies the answers.
 4. **Party**: Start a party (turns sharing on first) / Guest QR and link / Show party screen (QR and now playing, for a TV) / End party.
 5. **Advanced** (collapsed): port, plain-HTTP guest links, address, fingerprint, status, guest limits and share library
    (party), connection results, sync trash, and adding by address.
+
+**Listen only** gives new guests access to saved music, Jellyfin, Subsonic and all playlists, with beats and no downloads. **Downloads, playlists and parties** adds saving songs to the device, online search, browser playlists, saving playlists on the server and starting a party. Choosing either preset preserves the link duration and code requirement. Current guests keep their grants.
 
 **Guest permissions → Guest link → Keep guest access open after restart** is off by default.
 When enabled, an open guest link remains open on the host's already enabled guest networks

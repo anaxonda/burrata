@@ -257,22 +257,35 @@ describe("GuestAccessSection", () => {
     expect(ensureSharing).not.toHaveBeenCalled();
   });
 
-  it("offers Listen only and Trusted friend presets that keep the link duration and code", async () => {
+  it("offers Listen only and Downloads, playlists and parties presets that keep the link duration and code", async () => {
+    libraryAccessVersion = 1;
+    const listen = {
+      library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none",
+      libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } },
+      browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false,
+      editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false,
+      spotify: "off", youtube: "off", duration: "oneHour", requireCode: true, canStartParty: false, beats: true,
+    };
+    policy = { ...listen, saveToDevice: true };
     await render({ running: true });
     byId("guest-permissions")!.click();
     await settle();
+    expect(byId("guest-preset-listen")!.getAttribute("aria-pressed")).toBe("false");
+    expect(byId("guest-preset-friend")!.getAttribute("aria-pressed")).toBe("false");
     byId("guest-preset-friend")!.click();
     await settle();
+    expect(byId("guest-preset-friend")!.getAttribute("aria-pressed")).toBe("true");
     byId("guest-defaults-save")!.click();
     await settle();
-    expect(writes()[0]).toMatchObject({ permissions: { searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, duration: "today", requireCode: false } });
+    expect(writes()[0]?.permissions).toEqual({ ...listen, searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, saveToDevice: true });
     byId("guest-permissions")!.click();
     await settle();
     byId("guest-preset-listen")!.click();
     await settle();
+    expect(byId("guest-preset-listen")!.getAttribute("aria-pressed")).toBe("true");
     byId("guest-defaults-save")!.click();
     await settle();
-    expect(writes()[writes().length - 1]).toMatchObject({ permissions: { searchOnline: false, browserPlaylists: false, savePlaylistsOnServer: false, canStartParty: false } });
+    expect(writes()[writes().length - 1]?.permissions).toEqual(listen);
   });
 
   it("starts with the new-guest default on the explicit QR action and reuses an active link without extending it", async () => {

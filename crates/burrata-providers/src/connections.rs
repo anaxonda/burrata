@@ -318,6 +318,9 @@ pub enum LyricsTranslationProvider {
     OpenaiCompatible,
     GoogleFree,
     Auto,
+    // Runtime only. Older readers must see GoogleFree, never an unknown provider.
+    #[serde(skip)]
+    AiThenGoogle,
 }
 
 /// What an AI request is for. All tasks share one connection; each may have its own model.
@@ -356,6 +359,10 @@ pub enum ArtistTexts {
 pub struct LyricsTranslationSettings {
     #[serde(default)]
     pub provider: LyricsTranslationProvider,
+    /// With GoogleFree only, try AI first for songs. Always serialize the
+    /// flag so save_connections can type-check patches against the defaults.
+    #[serde(default)]
+    pub ai_first: bool,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
@@ -393,6 +400,7 @@ impl Default for LyricsTranslationSettings {
     fn default() -> Self {
         Self {
             provider: LyricsTranslationProvider::Auto,
+            ai_first: false,
             enabled: true,
             base_url: "https://openrouter.ai/api/v1".into(),
             model: "openai/gpt-6-luna".into(),
@@ -543,7 +551,8 @@ impl ConnectionManager {
         let word_configured =
             ai_context_settings_available(&settings.lyrics_translation, AiTask::WordExplanations);
         let translation_credential_visible = settings.lyrics_translation.enabled
-            && settings.lyrics_translation.provider != LyricsTranslationProvider::GoogleFree;
+            && (settings.lyrics_translation.provider != LyricsTranslationProvider::GoogleFree
+                || settings.lyrics_translation.ai_first);
         let lyrics_credential =
             if context_configured || word_configured || translation_credential_visible {
                 self.credential_status("lyrics_translation")
@@ -566,6 +575,7 @@ impl ConnectionManager {
             acoustid_builtin_key_available: builtin_acoustid_key().is_some(),
             word_explanation_available: word_configured && lyrics_credential.present,
             phrase_model_available: translation_credential_visible
+                && settings.lyrics_translation.provider != LyricsTranslationProvider::GoogleFree
                 && lyrics_credential.present
                 && ai_context_settings_available(
                     &settings.lyrics_translation,
@@ -828,13 +838,25 @@ impl ConnectionManager {
     }
 
     pub fn lyrics_translation(&self) -> Result<Option<LyricsTranslationConnection>, String> {
-        self.lyrics_translation_with_provider(None)
+        self.lyrics_translation_with_provider(None, false)
     }
 
     pub fn lyrics_translation_using_fallback(
         &self,
     ) -> Result<Option<LyricsTranslationConnection>, String> {
-        self.lyrics_translation_with_provider(Some(LyricsTranslationProvider::OpenaiCompatible))
+        self.song_translation(true)
+    }
+
+    /// Only whole-song translation opts into AI first. Phrase and word requests
+    /// use lyrics_translation(), which sees the free provider alone.
+    pub fn song_translation(
+        &self,
+        fallback: bool,
+    ) -> Result<Option<LyricsTranslationConnection>, String> {
+        self.lyrics_translation_with_provider(
+            fallback.then_some(LyricsTranslationProvider::OpenaiCompatible),
+            true,
+        )
     }
 
     /// AI context explicitly reuses the configured endpoint/model/key regardless of
@@ -871,19 +893,31 @@ impl ConnectionManager {
     fn lyrics_translation_with_provider(
         &self,
         provider: Option<LyricsTranslationProvider>,
+        song: bool,
     ) -> Result<Option<LyricsTranslationConnection>, String> {
         let mut settings = self.settings()?.lyrics_translation;
-        if let Some(provider) = provider {
-            settings.provider = provider;
-        }
         if !settings.enabled {
             return Ok(None);
         }
-        settings.validate()?;
+        if song && settings.ai_first && settings.provider == LyricsTranslationProvider::GoogleFree {
+            // Manual fallback is Google only, even when an AI key is present.
+            settings.validate()?;
+            if provider.is_none() {
+                settings.provider = LyricsTranslationProvider::AiThenGoogle;
+            }
+        } else {
+            if let Some(provider) = provider {
+                settings.provider = provider;
+            }
+            settings.validate()?;
+        }
         let api_key = if settings.provider == LyricsTranslationProvider::GoogleFree {
             String::new()
         } else {
-            if settings.provider == LyricsTranslationProvider::Auto {
+            if matches!(
+                settings.provider,
+                LyricsTranslationProvider::Auto | LyricsTranslationProvider::AiThenGoogle
+            ) {
                 // An unavailable optional keyring must not prevent free translation.
                 self.credential("lyrics_translation")
                     .ok()
@@ -1022,7 +1056,7 @@ impl LyricsTranslationSettings {
                     "For Google Translate, use a language code such as en, fr, es, or pt-BR".into(),
                 );
             }
-            if self.provider == LyricsTranslationProvider::GoogleFree {
+            if self.provider == LyricsTranslationProvider::GoogleFree && !self.ai_first {
                 return Ok(());
             }
         }
@@ -1605,6 +1639,33 @@ mod tests {
             LyricsTranslationProvider::OpenaiCompatible
         );
         assert_eq!(fallback.api_key, "saved-fallback-test-key");
+        let mut settings = manager.settings().unwrap();
+        settings.lyrics_translation.ai_first = true;
+        let mut wire = serde_json::to_value(&settings.lyrics_translation).unwrap();
+        assert_eq!(wire["provider"], "googleFree");
+        assert_eq!(
+            wire.as_object_mut().unwrap().remove("aiFirst"),
+            Some(serde_json::json!(true))
+        );
+        // An older reader ignores the extra flag and can use only Google.
+        let old: LyricsTranslationSettings = serde_json::from_value(wire).unwrap();
+        assert!(!old.ai_first);
+        assert_eq!(old.provider, LyricsTranslationProvider::GoogleFree);
+        let status = manager
+            .update(ConnectionUpdate {
+                settings,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!status.phrase_model_available);
+        let song = manager.song_translation(false).unwrap().unwrap();
+        assert_eq!(song.provider, LyricsTranslationProvider::AiThenGoogle);
+        assert_eq!(song.api_key, "saved-fallback-test-key");
+        for free in [manager.lyrics_translation(), manager.song_translation(true)] {
+            let free = free.unwrap().unwrap();
+            assert_eq!(free.provider, LyricsTranslationProvider::GoogleFree);
+            assert!(free.api_key.is_empty());
+        }
         assert_eq!(
             manager.settings().unwrap().lyrics_translation.provider,
             LyricsTranslationProvider::GoogleFree

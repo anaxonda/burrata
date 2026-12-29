@@ -5,6 +5,14 @@ recordings, releases and credits work without credentials. Select the intended
 artist identity when names collide. Discogs results remain separate unless a
 provider supplies an explicit cross-link.
 
+## Lyrics translation
+
+Under **Settings → Connections → Lyrics translation**, choose **Translation service** and **If that fails, use**. Google Translate is free. Your AI service may charge for lyrics. Enter the endpoint, model and API key above the choices before using AI.
+
+Existing `auto` tries Google, then configured AI, and can skip Google during its cooldown. `googleFree` and `openaiCompatible` keep their single-service behavior. Older settings without a provider still use AI. For AI followed by Google, Burrata saves `googleFree` with an optional `aiFirst: true` flag. Older readers ignore the flag and use Google alone. Saving on an older device may drop the flag.
+
+With AI first and Google as fallback, the app sends the whole song once to AI. A failed request or a 45-second timeout goes straight to Google. A missing AI connection leaves Google available. This order applies only to songs. Word and phrase translation see the free provider. AI explanations still require their own action.
+
 ## Soulseek through slskd
 
 For this machine, use the [prepared Docker setup](../deploy/slskd/README.md).

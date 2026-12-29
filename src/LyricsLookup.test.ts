@@ -338,7 +338,7 @@ describe("looking up words in lyrics", () => {
       other.setItem(phraseModelsKey, "[]");
       await select(target.querySelector("[data-lyric-line]")!);
       expect(phrases()).toEqual([]);
-      expect(button(/^Translate with AI$/)).toBeDefined();
+      expect(button(/^Allow AI for selected lyrics$/)).toBeDefined();
       lyricsLookup.allowModel(FALLBACK, true);
       for (const storage of [other, localStorage]) {
         expect(JSON.parse(storage.getItem(phraseModelsKey)!)).toEqual([expect.stringContaining("fallback")]);
@@ -353,13 +353,13 @@ describe("looking up words in lyrics", () => {
     lyricsLookup.allowModel(DIRECT, false);
     await show({ wordLookup: { manage: true, translate: true, words: false, ai: DIRECT } });
     await select(document.querySelector("[data-lyric-line]")!);
-    expect(button(/^Translate with AI$/)).toBeDefined();
+    expect(button(/^Allow AI for selected lyrics$/)).toBeDefined();
     const frame = document.createElement("iframe");
     document.body.append(frame);
     frame.contentWindow!.localStorage.setItem(phraseModelsKey, grant);
     await settle();
     expect(phrases()).toEqual([]);
-    await click(button(/^Translate with AI$/));
+    await click(button(/^Allow AI for selected lyrics$/));
     expect(phrases()).toEqual([expect.objectContaining({ allowModel: DIRECT })]);
     expect(popup()!.textContent).toContain("I love you");
   });
@@ -370,7 +370,7 @@ describe("looking up words in lyrics", () => {
     window.getSelection()!.selectAllChildren(document.querySelector("[data-lyric-line]")!);
     document.dispatchEvent(new Event("selectionchange")); await rest(350); await settle();
     expect(asked()).toEqual([]);
-    await click(button(/^Translate with AI$/));
+    await click(button(/^Allow AI for selected lyrics$/));
     expect(popup()!.textContent).toContain("I love you");
     // Once agreed, the next phrase is translated at once.
     expect(phrases()).toEqual([expect.objectContaining({ allowModel: DIRECT })]);
@@ -385,14 +385,14 @@ describe("looking up words in lyrics", () => {
     expect(popup()!.querySelector("[role=alert]")!.textContent).toBe("Google Translate isn't available right now. Try again later.");
     await click(button(/^Retry$/));
     expect(phrases()[1]).not.toHaveProperty("allowModel");
-    await click(button(/^Translate with AI$/));
+    await click(button(/^Allow AI for selected lyrics$/));
     expect(phrases()).toHaveLength(3); expect(phrases()[2]).toHaveProperty("allowModel", FALLBACK);
     expect(popup()!.textContent).toContain("from the model");
     // Without an AI service there is nothing to allow.
     destroy!(); document.body.innerHTML = "";
     await show({ wordLookup: { manage: true, translate: true, explain: false, words: true, ai: null } });
     await select(document.querySelector("[data-lyric-line]")!);
-    expect(button(/^Retry$/)).toBeDefined(); expect(button(/^Translate with AI$/)).toBeUndefined();
+    expect(button(/^Retry$/)).toBeDefined(); expect(button(/^Allow AI for selected lyrics$/)).toBeUndefined();
   });
 
   it("asks again for another use, model or host, and when the host knows better", async () => {
@@ -407,8 +407,8 @@ describe("looking up words in lyrics", () => {
     expect(phrases()).toEqual([expect.objectContaining({ allowModel: FALLBACK })]);
     // Allowed for a failure of the free service: not for every phrase.
     await open(DIRECT);
-    expect(phrases()).toEqual([]); expect(button(/^Translate with AI$/)).toBeDefined();
-    expect(popup()!.textContent).toContain("go to OpenRouter (fixture). This can cost money.");
+    expect(phrases()).toEqual([]); expect(button(/^Allow AI for selected lyrics$/)).toBeDefined();
+    expect(popup()!.textContent).toContain("go to OpenRouter (fixture) and may cost money.");
     await open({ ...FALLBACK, model: "dearer" });
     expect(phrases()).toHaveLength(1); expect(phrases()[0]).not.toHaveProperty("allowModel");
     setLyricsHost("elsewhere"); await open(FALLBACK);
@@ -612,6 +612,7 @@ describe("looking up words in lyrics", () => {
     await click(word("sais"));
     const link = button(/^Google Translate$/);
     expect(link.closest(".credit")!.textContent).toContain("Wiktionary");
+    expect(popup()!.textContent).toContain("Sending this word and nearby lines to AI may cost money.");
     expect(popup()!.querySelector(".lookup-tools")!.textContent).toBe("Explain with AI Play from this line");
     await click(link);
     expect(popup()!.textContent).toContain("love, like");

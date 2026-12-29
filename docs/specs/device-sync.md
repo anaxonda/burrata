@@ -268,9 +268,9 @@ Instead of turning that on for every paired device, the owner can allow **one de
   downloads-only devices cannot hold it; the policy opens only the sync tools; the request is shown
   in the client list.
 
-The paired device's **Sync library** and **Sync connections** switches apply in both directions
+The paired device's **Sync library, history and settings** and **Sync saved sign-ins and keys** switches apply in both directions
 on its link, within the link's negotiated categories. Sync library covers library items, history,
-shared settings, and confirmed sources. Sync connections covers sealed provider connections.
+shared settings, and confirmed sources. Sync saved sign-ins and keys covers sealed provider connections.
 Membership records still travel on any link carrying an enabled category.
 
 Switching library sync off pauses those records while connection sync can continue. Turning it

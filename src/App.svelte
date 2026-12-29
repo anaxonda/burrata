@@ -205,7 +205,7 @@
   import { metadataCount } from "./lib/provider-counts";
   import { savedLocalPlaylistContext } from "./lib/download-playlist-context";
   import type { LyricsTranslationResult, LyricsSourceLine } from "./lib/lyrics-translation";
-  import { translateLyricsInChunks, type TranslationProgress } from "./lib/lyrics-translation-progress";
+  import { translateSongLyrics, type TranslationProgress } from "./lib/lyrics-translation-progress";
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
   import { showSpotifyLinkNote, soleExactArtistMatch } from "./lib/artist-fallback";
@@ -1181,9 +1181,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let lyricsTranslationEnabled = $state(false);
   let lyricsTranslationCredentialPresent = $state(false);
   /** Every translation is a paid request to an AI model. */
+  let lyricsAIThenGoogle = $state(false);
   let lyricsTranslationByModel = $state(false);
   let contextLookupConfigured = $state(false);
-  type LyricsTranslationStatus = { settings: { lyricsTranslation?: { targetLanguage?: string; secondLanguage?: string; lastLanguage?: string; enabled?: boolean; provider?: "openaiCompatible" | "googleFree" | "auto"; baseUrl?: string; model?: string; taskModels?: TaskModels; artistTexts?: "on" | "off" } }; lyricsTranslationCredential?: { present?: boolean }; wordExplanationAvailable?: boolean; phraseModelAvailable?: boolean; contextLookupAvailable?: boolean };
+  type LyricsTranslationStatus = { settings: { lyricsTranslation?: { targetLanguage?: string; secondLanguage?: string; lastLanguage?: string; enabled?: boolean; aiFirst?: boolean; provider?: "openaiCompatible" | "googleFree" | "auto"; baseUrl?: string; model?: string; taskModels?: TaskModels; artistTexts?: "on" | "off" } }; lyricsTranslationCredential?: { present?: boolean }; wordExplanationAvailable?: boolean; phraseModelAvailable?: boolean; contextLookupAvailable?: boolean };
   /** The AI model that may translate lyrics, always or after the free service failed. */
   let wordExplanationAvailable = $state(false);
   let lyricsTranslationModel = $state<PhraseModel | null>(null);
@@ -1192,6 +1193,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     setLyricsTranslationLanguages(settings);
     aiArtistTexts = settings?.artistTexts === "on";
     lyricsTranslationEnabled = settings?.enabled === true;
+    lyricsAIThenGoogle = provider === "googleFree" && settings?.aiFirst === true;
     lyricsTranslationByModel = provider === "openaiCompatible";
     lyricsTranslationCredentialPresent = provider === "googleFree" || provider === "auto" || status.lyricsTranslationCredential?.present === true;
     contextLookupConfigured = status.contextLookupAvailable === true;
@@ -1234,7 +1236,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function translateCurrentTrackLyrics(sourceHash: string, lines: LyricsSourceLine[], progress?: TranslationProgress, signal?:AbortSignal, options?:{useFallback?:boolean;targetLanguage?:string;sourceLanguage?:string}): Promise<LyricsTranslationResult> {
     const visibleTrack=currentVisibleLyricsTrack(), sourceLanguage=options?.sourceLanguage ?? songLanguage(lines.map(line=>line.text)), targetLanguage=options?.targetLanguage;
-    return translateLyricsInChunks(sourceHash,lines,(lineStart,lineEnd)=>call<LyricsTranslationResult>("translate_current_track_lyrics",{sourceHash,visibleTrack,lines,lineStart,lineEnd,useFallback:options?.useFallback,...(sourceLanguage?{sourceLanguage}:{}),...(targetLanguage?{targetLanguage}:{})}),progress,signal);
+    const request = (lineStart?: number, lineEnd?: number) => call<LyricsTranslationResult>("translate_current_track_lyrics",{sourceHash,visibleTrack,lines,lineStart,lineEnd,useFallback:options?.useFallback,...(sourceLanguage?{sourceLanguage}:{}),...(targetLanguage?{targetLanguage}:{})});
+    return translateSongLyrics(sourceHash, lines, lyricsAIThenGoogle, request, progress, signal);
   }
   let systemLight = $state(systemPrefersLight());
   // Follow the downloads running on the server (web UI and remote mode) so their import status is not missed while no panel is open.
@@ -13747,7 +13750,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <AnimationSetting />
           {#if !phone}<SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" role="switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>{/if}
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" role="switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
-          <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" role="switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
+          <SettingRow label="Online artist suggestions" hint="Sends what you type to online music services before you press Search."><input type="checkbox" class="setting-switch" role="switch" id="search-suggestions-setting" aria-label="Online artist suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
         </SettingsDisclosure>
         {:else if settingsCategory === "playback"}
         {@const mediaResource = currentStreamMediaResource()}
@@ -13824,8 +13827,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
           {/if}
           {#if desktop() && !capabilities().guest && !capabilities().browserAudio}
-          <SettingRow label="Time lyrics on radio" hint="Synced lyrics follow the song a station plays." infoLabel="About timed radio lyrics" info="While lyrics are open, Burrata sends a short sample of the station to Shazam about every 40 seconds to know the place in the song. Needs song recognition on radio (Playback). Songs without fitting synced lyrics keep plain text.">
-            <input type="checkbox" class="setting-switch" role="switch" id="radio-lyrics-timing-setting" aria-label="Time lyrics on radio" bind:checked={settings.radioLyricsTiming} onchange={()=>void saveSettingsFields(["radioLyricsTiming"],"Lyrics preference saved.")} />
+          <SettingRow label="Sync radio lyrics with Shazam" hint="While lyrics are open, sends a short radio sample to Shazam about every 40 seconds." infoLabel="About timed radio lyrics" info="Needs song recognition on radio (Playback). Songs without fitting synced lyrics keep plain text.">
+            <input type="checkbox" class="setting-switch" role="switch" id="radio-lyrics-timing-setting" aria-label="Sync radio lyrics with Shazam" bind:checked={settings.radioLyricsTiming} onchange={()=>void saveSettingsFields(["radioLyricsTiming"],"Lyrics preference saved.")} />
           </SettingRow>
           {/if}
           <LyricsLookupSettings manage={hostTools} ai={hostTools ? lyricsTranslationModel : null} />
@@ -13902,7 +13905,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </SettingsDisclosure>
         <SettingsDisclosure headingId="radio-settings-title" title="Radio">
           <ReleaseSetup category="playback" onSettingsChanged={()=>void call<Settings>("get_settings").then(value=>settings={...value,matchingLevel:value.matchingLevel??"balanced",playbackStartupTimeoutSeconds:value.playbackStartupTimeoutSeconds??20})}>
-            <SettingRow label="Check for a new song" infoLabel="About checking for a new song" info="How often Burrata listens while the song is unknown or due to end. A shorter time shows a new song sooner and sends more requests to Shazam. After five tries without a match it slows down to every 30 seconds."><SettingChoice id="radio-check-seconds-setting" label="Check for a new song" value={settings.radioCheckSeconds ?? 30} options={[{value:8,label:"Every 8 seconds"},{value:15,label:"Every 15 seconds"},{value:30,label:"Every 30 seconds"}]} onchange={(value)=>{settings.radioCheckSeconds=Number(value) as Settings["radioCheckSeconds"];void saveSettingsFields(["radioCheckSeconds"],"Song recognition saved.");}} /></SettingRow>
+            <SettingRow label="Check for a new song" hint="Shorter intervals send more requests to Shazam." infoLabel="About checking for a new song" info="How often Burrata listens while the song is unknown or due to end. After five tries without a match it slows down to every 30 seconds."><SettingChoice id="radio-check-seconds-setting" label="Check for a new song" value={settings.radioCheckSeconds ?? 30} options={[{value:8,label:"Every 8 seconds"},{value:15,label:"Every 15 seconds"},{value:30,label:"Every 30 seconds"}]} onchange={(value)=>{settings.radioCheckSeconds=Number(value) as Settings["radioCheckSeconds"];void saveSettingsFields(["radioCheckSeconds"],"Song recognition saved.");}} /></SettingRow>
             <SettingRow label="Pause after Shazam refuses" infoLabel="About the pause" info="If Shazam gets too many requests, automatic song recognition stops for this long, or longer if Shazam asks for it. If you identify a song yourself, Burrata sends Shazam one fingerprint during the pause or up to three otherwise."><SettingChoice id="recognition-pause-setting" label="Pause after Shazam refuses" value={settings.recognitionPauseMinutes ?? 5} options={[{value:1,label:"1 minute"},{value:5,label:"5 minutes"},{value:15,label:"15 minutes"},{value:30,label:"30 minutes"}]} onchange={(value)=>{settings.recognitionPauseMinutes=Number(value) as Settings["recognitionPauseMinutes"];void saveSettingsFields(["recognitionPauseMinutes"],"Song recognition saved.");}} /></SettingRow>
           </ReleaseSetup>
           <SettingRow label="Play radio stations on click" hint="Start playback when opening a station."><input type="checkbox" class="setting-switch" role="switch" id="radio-on-click-setting" aria-label="Play radio stations on click" bind:checked={settings.playRadioOnClick} onchange={()=>void saveSettingsFields(["playRadioOnClick"],"Radio playback preference saved.")} /></SettingRow>
@@ -14123,8 +14126,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <div class="settings-apps-assistants" data-group="apps-assistants">
         <ReleaseSetup category="connections" {browserStatus}>
           <div id="assistant-permissions-settings">
-            <SettingRow label="Allow playback and playlist changes"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.control} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
-            <SettingRow label="Allow downloads and audio analysis"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.manage} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow playback and library changes" hint="Assistants can control playback, edit or delete playlists and remove saved stations."><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.control} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow library and settings management" hint="Assistants can download and analyze music, change settings and request deletion of music files."><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.manage} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
             <SettingRow label="Allow agents to drive the UI"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.uiControl} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
           </div>
         </ReleaseSetup>

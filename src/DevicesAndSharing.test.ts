@@ -814,11 +814,11 @@ describe("Devices and Sharing", () => {
   });
 
   it.each([
-    ["Sync my library", "syncLibrary"],
-    ["Sync connections", "syncConnections"],
+    ["Sync library, history and settings", "syncLibrary"],
+    ["Sync saved sign-ins and keys", "syncConnections"],
   ])("changes only the selected sync switch — %s", async (label, key) => {
     const client = { id: "7", name: "Pixel", tier: "manage", guest: false, lastUsedAt: 1, connected: true,
-      access: access("app", "Full access", { syncLibrary: true, syncConnections: true }) };
+      access: access("app", "Allow all except deletion", { syncLibrary: true, syncConnections: true }) };
     standard({ get_network_share: () => ({ ...base, clients: [client] }) });
     const target = render();
     await settle();
@@ -835,18 +835,19 @@ describe("Devices and Sharing", () => {
   });
 
   it("a device shows its switches summary, not a level, and the menu has grouped switches only for what its kind can hold", async () => {
-    const app = { id: "7", name: "Pixel", tier: "manage", guest: false, lastUsedAt: 1, connected: true, access: access("app", "Full access") };
+    const app = { id: "7", name: "Pixel", tier: "manage", guest: false, lastUsedAt: 1, connected: true, access: access("app", "Allow all except deletion") };
     const browser = { id: "8", name: "Firefox on Android", tier: "manage", guest: false, lastUsedAt: 1, connected: true, access: access("browser", "Library · Playback") };
     standard({ get_network_share: () => ({ ...base, clients: [app, browser] }) });
     const target = render();
     await settle();
-    expect(text(rowOf(target, "Pixel").querySelector("[data-testid=device-status]"))).toBe("Full access");
+    expect(text(rowOf(target, "Pixel").querySelector("[data-testid=device-status]"))).toBe("Allow all except deletion");
     expect(text(rowOf(target, "Firefox on Android").querySelector("[data-testid=device-status]"))).toBe("Library · Playback");
     expect(target.textContent).not.toMatch(/\b(read|control|manage|admin) tier\b/i);
     click(menuItem(rowOf(target, "Pixel"), "Manage"));
     await settle();
     const groups = [...rowOf(target, "Pixel").querySelectorAll("fieldset legend")].map((l) => l.textContent);
     expect(groups).toEqual(["Library", "Playback", "Sync", "Downloads", "Settings and connections", "Deleting"]);
+    expect(rowOf(target, "Pixel").textContent).toContain("Allowing all includes saved sign-ins and keys.");
     // A web browser has no Sync group, only a line saying so; the switches write the shared permissions.
     click(menuItem(rowOf(target, "Firefox on Android"), "Manage"));
     await settle();
@@ -854,7 +855,8 @@ describe("Devices and Sharing", () => {
     browserRow.querySelector<HTMLDetailsElement>("details")!.open = true;
     expect([...browserRow.querySelectorAll("fieldset legend")].map((l) => l.textContent)).not.toContain("Sync");
     expect(browserRow.querySelector("[data-testid=access-no-sync]")).not.toBeNull();
-    click([...browserRow.querySelectorAll("label")].find((l) => l.textContent?.includes("Delete things"))!.querySelector("input"));
+    expect(browserRow.textContent).not.toContain("Allowing all includes saved sign-ins and keys.");
+    click([...browserRow.querySelectorAll("label")].find((l) => l.textContent?.includes("Allow deleting files and library items"))!.querySelector("input"));
     await settle();
     expect(calls.filter((c) => c.command === "update_paired_device").slice(-1)[0].args).toEqual({ deviceId: "8", access: { permissions: { delete: true } } });
     click(browserRow.querySelector("[data-testid=access-full]"));

@@ -1,5 +1,14 @@
 import { validateLyricsTranslation, type LyricsSourceLine, type LyricsTranslationResult } from "./lyrics-translation";
 export type TranslationProgress = (result: LyricsTranslationResult) => void;
+/** An AI-first song must have a single paid attempt across all display batches. */
+export function translateSongLyrics(
+  sourceHash: string, lines: LyricsSourceLine[], aiThenGoogle: boolean,
+  request: (start?: number, end?: number) => Promise<LyricsTranslationResult>,
+  progress?: TranslationProgress, signal?: AbortSignal,
+): Promise<LyricsTranslationResult> {
+  return aiThenGoogle ? request() : translateLyricsInChunks(sourceHash, lines, request, progress, signal);
+}
+
 export async function translateLyricsInChunks(sourceHash: string, lines: LyricsSourceLine[], request: (start:number,end:number)=>Promise<LyricsTranslationResult>, onProgress?:TranslationProgress, signal?:AbortSignal):Promise<LyricsTranslationResult> {
   if (!lines.length) throw new Error("No lyric lines to translate");
   const batches:{start:number;end:number}[]=[];

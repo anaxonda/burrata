@@ -317,7 +317,7 @@
 {/snippet}
 
 {#if !onboarding && category === "playback"}
-  <SettingRow id="radio-recognition-setting" label="Recognize songs on radio" infoLabel="About radio recognition" info="Burrata sends a short sample of the radio stream for identification. This uses network data and processing.">
+  <SettingRow id="radio-recognition-setting" label="Recognize songs on radio" hint="Sends short radio samples to Shazam to identify songs." infoLabel="About radio recognition" info="Recognition uses network data and processing.">
     <input type="checkbox" class="setting-switch" role="switch" checked={radioRecognition} disabled={busy || loading} onchange={(event) => void saveRecognition(event.currentTarget.checked)} />
   </SettingRow>
   {#if radioRecognition && setup?.recognizerAvailable === false}<p class="release-setup-note" id="radio-recognizer-missing">Song recognition is turned on, but the SongRec recognizer is not installed on the device that listens to the stream, so radio songs cannot be identified yet.</p>{/if}
@@ -372,7 +372,7 @@
         <h3 id="first-run-title">Choose your music folder</h3>
         <p>Burrata uses this folder for music you choose to download. You can skip this and set it later.</p>
         <div class="directory-row"><span title={musicDirectory || "No folder selected"}>{musicDirectory || "No folder selected"}</span><button disabled={busy} onclick={() => void chooseDirectory()}>Choose folder</button></div>
-        <SettingRow label="Enable radio track recognition"><input type="checkbox" class="setting-switch" role="switch" bind:checked={radioRecognition} /></SettingRow>
+        <SettingRow label="Recognize songs on radio" hint="Sends short radio samples to Shazam to identify songs."><input type="checkbox" class="setting-switch" role="switch" bind:checked={radioRecognition} /></SettingRow>
         <button class="primary" disabled={busy} onclick={() => void completeSetup()}>{busy ? "Saving…" : "Complete setup"}</button>
         <button class="quiet" disabled={busy} onclick={() => void completeSetup()}>Skip for now</button>
       </section>
@@ -386,8 +386,8 @@
 
     {/if}
     {#if category === "all"}<section class="tool-section" aria-labelledby="recognition-title">
-      <div class="section-heading"><h3 id="recognition-title">Radio recognition</h3><InfoPopover label="About radio recognition">Burrata sends a short sample of the radio stream for identification. This uses network data and processing.</InfoPopover></div>
-      <SettingRow label="Enable radio track recognition"><input type="checkbox" class="setting-switch" role="switch" checked={radioRecognition} disabled={busy} onchange={(event) => void saveRecognition(event.currentTarget.checked)} /></SettingRow>
+      <div class="section-heading"><h3 id="recognition-title">Radio recognition</h3><InfoPopover label="About radio recognition">Recognition uses network data and processing.</InfoPopover></div>
+      <SettingRow label="Recognize songs on radio" hint="Sends short radio samples to Shazam to identify songs."><input type="checkbox" class="setting-switch" role="switch" checked={radioRecognition} disabled={busy} onchange={(event) => void saveRecognition(event.currentTarget.checked)} /></SettingRow>
     </section>
 
     {/if}

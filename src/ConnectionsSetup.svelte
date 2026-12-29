@@ -6,8 +6,8 @@
   import SettingRow from "./SettingRow.svelte";
   import { onMount, onDestroy } from "svelte";
   import { call, desktop } from "./lib/api";
-  import { aiTasks, type TaskModels } from "./lib/ai-tasks";
-  interface LyricsTranslationConfig { provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string; taskModels?: TaskModels; artistTexts?: "on" | "off"; /** For songs in that language; none: the last one used. */ secondLanguage?: string; lastLanguage?: string }
+  import { aiTasks, translationModel, type TaskModels } from "./lib/ai-tasks";
+  interface LyricsTranslationConfig { aiFirst?: boolean; provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string; taskModels?: TaskModels; artistTexts?: "on" | "off"; /** For songs in that language; none: the last one used. */ secondLanguage?: string; lastLanguage?: string }
   interface Config { slskd: { enabled: boolean; baseUrl: string; downloadsPath: string; downloadSubfolder: string }; discogsEnabled: boolean; lastfmEnabled: boolean; acoustidEnabled?: boolean; lyricsTranslation?: LyricsTranslationConfig }
   interface Credential { present: boolean; sessionOnly: boolean; error?: string | null }
   interface Status { settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
@@ -30,7 +30,7 @@
     shareModeBusy = true; shareModeMessage = "";
     try {
       soulseekShare = await call<SoulseekShare>("set_soulseek_share", { mode });
-      shareModeMessage = mode === "off" ? "Sharing is off." : mode === "library" ? "Your library is shared with hard links; no extra disk space is used." : "Only the items you choose are shared.";
+      shareModeMessage = mode === "off" ? "" : mode === "library" ? "Your library is shared with hard links; no extra disk space is used." : "Only the items you choose are shared.";
     } catch (error) { shareModeMessage = `Could not change sharing: ${String(error)}`; }
     finally { shareModeBusy = false; }
   }
@@ -145,31 +145,55 @@
   function setTaskModel(key: keyof TaskModels, model: string) {
     config.lyricsTranslation!.taskModels = { ...config.lyricsTranslation!.taskModels, [key]: model };
   }
-  const aiConnected = $derived(status?.contextLookupAvailable === true);
+  const translation = $derived(config.lyricsTranslation!);
+  const aiFirst = $derived(translation.provider === "googleFree" && translation.aiFirst === true);
+  const primaryAI = $derived(aiFirst || (translation.provider ?? "openaiCompatible") === "openaiCompatible");
+  const fallback = $derived(aiFirst || translation.provider === "auto");
+  const google = "Google Translate (free)", ai = "AI service (may cost money)";
+  function chooseService(firstAI: boolean, useFallback: boolean) {
+    translation.provider = firstAI ? (useFallback ? "googleFree" : "openaiCompatible") : (useFallback ? "auto" : "googleFree");
+    translation.aiFirst = firstAI && useFallback;
+  }
+  const missingAI = $derived(!translation.baseUrl.trim() ? "Enter the AI API endpoint above."
+    : !translationModel(translation) ? "Enter an AI model above."
+    : clear.lyricsTranslation || !(lyricsTranslationKey.trim() || status?.lyricsTranslationCredential?.present) ? "Enter an AI API key above." : "");
   const failedChecks = $derived(checks.filter(check => !check.available));
 </script>
 
 <SettingsDisclosure class="connection-card" headingId="connections-title" title="Services &amp; API keys">
   <p class="settings-group-hint">Optional services for discovery, summaries and translation.</p>
   <details id="ai-connection"><summary>AI summaries &amp; translation · {credentialLabel(status?.lyricsTranslationCredential)}{config.lyricsTranslation?.enabled ? " · Translation on" : ""}</summary>
-    <div class="connection-intro"><p>One AI connection for song summaries, set context and lyrics translation.</p><InfoPopover label="About AI costs">Your AI provider may charge for use. Summaries work even when lyrics translation is off.</InfoPopover></div>
+    <div class="connection-intro"><p>Your AI service may charge for summaries, translations, word explanations, song matching and artist information.</p><InfoPopover label="About AI costs">Summaries work even when lyrics translation is off.</InfoPopover></div>
     <button type="button" onclick={() => { config.lyricsTranslation!.baseUrl = "https://openrouter.ai/api/v1"; config.lyricsTranslation!.model = "openai/gpt-6-luna"; }}>Use OpenRouter · GPT-6 Luna</button>
     <label>API endpoint<input aria-label="AI API endpoint" type="url" autocomplete="url" bind:value={config.lyricsTranslation!.baseUrl} placeholder="https://openrouter.ai/api/v1" /></label>
     <label>Model<input aria-label="AI model" type="text" autocomplete="off" bind:value={config.lyricsTranslation!.model} placeholder="openai/gpt-6-luna" /></label>
     <label>API key<input aria-label="AI API key" type="password" autocomplete="new-password" bind:value={lyricsTranslationKey} placeholder={status?.lyricsTranslationCredential?.present ? "Leave blank to keep saved key" : "Provider API key"} /></label>
     {#if status?.lyricsTranslationCredential?.present}<label class="check"><input type="checkbox" bind:checked={clear.lyricsTranslation} /> Remove saved AI key</label>{/if}
     <details id="ai-task-models"><summary>Models for other tasks{ownModels ? ` · ${ownModels} set` : ""}</summary>
+      <small>Prices can vary by model.</small>
       {#each aiTasks as task (task.key)}
         <label>{task.label}<input aria-label={`Model for ${task.label.toLowerCase()}`} type="text" autocomplete="off" maxlength="128" list={task.suggestions.length ? `ai-models-${task.key}` : undefined} value={config.lyricsTranslation!.taskModels?.[task.key] ?? ""} oninput={(event) => setTaskModel(task.key, event.currentTarget.value)} placeholder="Same as main model" /></label>
         {#if task.suggestions.length}<datalist id={`ai-models-${task.key}`}>{#each task.suggestions as model}<option value={model}></option>{/each}</datalist>{/if}
       {/each}
     </details>
-    <SettingRow id="ai-artist-texts" label="Write missing artist information with AI" hint={aiConnected ? "Only when no other source has any. Always labelled." : "Needs the AI connection above."} infoLabel="About AI artist information" info="Off until you switch it on. When Track info is open and no source describes the artist, the artist’s name and the song’s title, album, year, genre and label go to the AI service above. Its short text is marked as written by AI, can be wrong, is remembered on this device and used for nothing else. Guests never cause a request."><input type="checkbox" class="setting-switch" role="switch" aria-label="Write missing artist information with AI" checked={config.lyricsTranslation!.artistTexts === "on"} onchange={(event) => { config.lyricsTranslation!.artistTexts = event.currentTarget.checked ? "on" : "off"; }} /></SettingRow>
+    <SettingRow id="ai-artist-texts" label="Write missing artist information with AI" hint="Automatically sending artist and song details to your AI service may cost money." infoLabel="About AI artist information" info="Off until you switch it on. When Track info is open and no source describes the artist, the artist’s name and the song’s title, album, year, genre and label go to the AI service above. Its short text is marked as written by AI, can be wrong, is remembered on this device and used for nothing else. Guests never cause a request."><input type="checkbox" class="setting-switch" role="switch" aria-label="Write missing artist information with AI" checked={config.lyricsTranslation!.artistTexts === "on"} onchange={(event) => { config.lyricsTranslation!.artistTexts = event.currentTarget.checked ? "on" : "off"; }} /></SettingRow>
     <div id="lyrics-translation-connection" class="connection-subsection">
       <h3>Lyrics translation</h3>
       <SettingRow label="Translate lyrics"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.lyricsTranslation!.enabled} /></SettingRow>
-      <label>Service<select aria-label="Lyrics translation service" value={config.lyricsTranslation!.provider ?? "openaiCompatible"} onchange={(event) => { config.lyricsTranslation!.provider = event.currentTarget.value as "openaiCompatible" | "googleFree" | "auto"; }}><option value="auto">Free first · AI fallback</option><option value="googleFree">Google Translate · free</option><option value="openaiCompatible">AI · shared connection</option></select></label>
-      <small>{config.lyricsTranslation!.provider === "googleFree" ? "No API key required. The free service may be rate limited." : "Uses the AI connection above. Starts when you choose Show translation."}</small>
+      <fieldset class="service-choice">
+        <legend>Translation service</legend>
+        <label><input type="radio" name="translation-service" checked={!primaryAI} onchange={() => chooseService(false, fallback)} />{google}</label>
+        <label><input type="radio" name="translation-service" checked={primaryAI} onchange={() => chooseService(true, fallback)} />{ai}</label>
+      </fieldset>
+      <fieldset class="service-choice">
+        <legend>If that fails, use</legend>
+        <label><input type="radio" name="translation-fallback" checked={!fallback} onchange={() => chooseService(primaryAI, false)} />Nothing</label>
+        <label><input type="radio" name="translation-fallback" checked={fallback} onchange={() => chooseService(primaryAI, true)} />{primaryAI ? google : ai}</label>
+      </fieldset>
+      <small aria-live="polite">{primaryAI
+        ? fallback ? "Lyrics go to your AI service, which may cost money, then to Google if AI fails." : "Lyrics go only to your AI service, which may cost money."
+        : fallback ? "Lyrics go to Google first, then if needed to your AI service, which may cost money." : "Lyrics go only to Google for free."}
+        {#if (primaryAI || fallback) && missingAI}<strong>{missingAI}</strong>{/if}</small>
       <LanguagePicker label="Translate into" value={config.lyricsTranslation!.targetLanguage} onChange={language=>{config.lyricsTranslation!.targetLanguage=language;}} />
       <LanguagePicker label="Songs already in that language" value={config.lyricsTranslation!.secondLanguage ?? ""} extra={config.lyricsTranslation!.lastLanguage ? `Last used (${languageName(config.lyricsTranslation!.lastLanguage)})` : "Last used"} onChange={language=>{config.lyricsTranslation!.secondLanguage=language || undefined;}} />
     </div>
@@ -210,7 +234,7 @@
           {#each [["off", "Off"], ["library", "Whole library"], ["chosen", "Chosen items"]] as [value, label] (value)}
             <label><input type="radio" name="soulseek-share-mode" {value} checked={soulseekShare.mode === value} onchange={() => void chooseShareMode(value as SoulseekShare["mode"])} /> {label}</label>
           {/each}
-          <p class="share-setup-note">{soulseekShare.mode === "off" ? "Nothing is shared." : `${soulseekShare.linkedFiles} files shared${soulseekShare.mode === "chosen" ? ` (${soulseekShare.chosenTracks} chosen)` : ""}.`} {soulseekShare.guidance}</p>
+          <p class="share-setup-note">{soulseekShare.mode === "off" ? "Burrata sharing is off. Other shared folders may still be public." : `${soulseekShare.linkedFiles} files shared${soulseekShare.mode === "chosen" ? ` (${soulseekShare.chosenTracks} chosen)` : ""}.`} {soulseekShare.guidance}</p>
           {#if shareModeMessage}<p role="status" class="share-setup-note">{shareModeMessage}</p>{/if}
         </fieldset>
       {/if}
@@ -281,6 +305,9 @@
   .settings-group-hint { margin: 4px 0 0; font-size: 12px; }
   .connection-intro { display: flex; align-items: center; gap: 8px; }
   .connection-intro p { margin: 8px 0; font-size: 12px; }
+  .service-choice { min-width: 0; border: 0; padding: 0; margin: 12px 0; display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .service-choice legend { padding: 0 0 6px; }
+  .service-choice label { display: flex; align-items: center; margin: 0; overflow-wrap: anywhere; }
   .connection-subsection { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
   .connection-subsection h3 { margin: 0; font-size: 13px; }
   .slskd-download-details { padding: 10px 12px; }

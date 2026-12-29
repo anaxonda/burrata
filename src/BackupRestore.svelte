@@ -216,6 +216,41 @@
   let scheduleEstimate = $state<BackupMediaEstimate | null>(null);
   let estimating = $state(false);
   let settingsPreview = $state<SettingsImportPreview | null>(null);
+  const preferenceNames: Record<string, string> = {
+    "soulseekDownloadWatches.v1": "Soulseek download watches",
+    "playlistPreferences.v1": "Playlist preferences",
+    "playlistMirrorOptions.v1": "Playlist file copies",
+    "playlistHierarchy.v1": "Playlist folders and sections",
+    "playlistSync.v1": "Playlist sync",
+    "sidebarLayout.v1": "Sidebar layout",
+    "radioStations.v1": "Radio stations",
+    "hiddenRadioStations.v1": "Hidden radio stations",
+    "radioStationNames.v1": "Radio station names",
+    "radioHistory.v1": "Radio history",
+    "includeRadioSongsInPlaybackHistory.v1": "Radio songs in playback history",
+    "autotag.settings": "Automatic tagging",
+    "radioRecognitionEnabled.v1": "Radio song recognition",
+    "loudness.v1": "Volume normalization",
+    "streamAnalysisCache.v1": "Stream analysis results",
+    "playingTrackDetectionCache.v1": "Detected songs",
+    "playingTrackDetectionPolicy.v1": "Song detection settings",
+    "playlistHistoryMirror.v1": "Playlist history copies",
+    "backupSchedule.v1": "Backup schedule",
+    "albumSourceDecisions.v1": "Album source choices",
+    "burrata.discovery.search-scope.v2": "Search scope",
+    "burrata.discovery.sources.v1": "Search sources",
+    "burrata.discovery.continue-search.v1": "Continued search",
+    "burrata.discovery.search-history.v1": "Search history",
+    "burrata.soulseek.wishlist.v1": "Soulseek wishlist",
+    "burrata.queue-end-radio.v1": "Radio at the end of the queue",
+    "burrata.waveform-enabled.v1": "Waveform",
+    "burrata.stream-media-analysis-enabled.v1": "Stream analysis",
+    "burrata.layout.sidebar.v1": "Sidebar width",
+    "burrata.layout.info.v1": "Information panel width",
+    "burrata.lyrics-timing.v1": "Lyrics timing",
+    "burrata.layout.sidebar-collapsed.v1": "Collapsed sidebar",
+    "burrata.playlist.include-ytdlp-search.v1": "YouTube search links in playlist exports",
+  };
   let settingsSelection = $state<SettingsImportSelection>({ application: false, preferenceKeys: [], frontendPreferenceKeys: [] });
   let settingsBusy = $state(false);
   let summaryBusy = $state(false);
@@ -662,7 +697,7 @@
     <section class="backup-card" aria-labelledby="backup-schedule-title">
       <h3 id="backup-schedule-title">Automatic backups</h3>
       <p>Backups run while Burrata is open. After reopening, one overdue backup runs automatically.</p>
-      <small>Daily repeats every 24 hours; weekly every 7 days. The local time may shift with daylight saving. Retention applies only to app-owned automatic archives.</small>
+      <small>Daily repeats every 24 hours; weekly every 7 days. The local time may shift with daylight saving.</small>
       {#if chooseScheduleDestination}<small>Choose another drive or a synced folder to protect against losing this disk.</small>{/if}
       <label class="option"><input type="checkbox" bind:checked={schedule.enabled} disabled={scheduleBusy || busy} /><span>Enable automatic backups</span></label>
       <div class="schedule-row"><span>{schedule.destination || schedule.destinationName || "Choose a backup folder"}</span>{#if chooseScheduleDestination}<button type="button" disabled={scheduleBusy || busy} onclick={() => void pickScheduleDestination()}>Choose folder…</button>{/if}</div>
@@ -672,7 +707,8 @@
       {#if estimating}<small>Estimating automatic backup size…</small>{/if}
       {#if scheduleEstimate}<small>Scheduled {schedule.includeMedia ? "media-inclusive" : "metadata-only"} estimate: {formatBytes(scheduleEstimate.estimatedBytes)}{#if schedule.includeMedia} · {scheduleEstimate.eligibleMediaAssets} verified audio files · {scheduleEstimate.missingAssets} missing · {scheduleEstimate.changedAssets} changed and omitted · {scheduleEstimate.eligibleSidecars} lyrics sidecars ({formatBytes(scheduleEstimate.sidecarBytes)}) · {scheduleEstimate.missingSidecars} missing · {scheduleEstimate.changedSidecars} changed and omitted{/if}</small>{/if}
       {#if schedule.destinationAvailableBytes != null}<small>Backup folder space available: {formatBytes(schedule.destinationAvailableBytes)}{#if scheduleEstimate && schedule.destinationAvailableBytes < scheduleEstimate.estimatedBytes} · estimate exceeds available space{/if}</small>{/if}
-      <div class="schedule-grid"><label>Daily copies<input type="number" min="1" max="365" bind:value={schedule.retentionDaily} disabled={scheduleBusy || busy} /></label><label>Weekly copies<input type="number" min="1" max="104" bind:value={schedule.retentionWeekly} disabled={scheduleBusy || busy} /></label></div>
+      <div class="schedule-grid"><label>Daily backups to keep<input type="number" min="1" max="365" bind:value={schedule.retentionDaily} disabled={scheduleBusy || busy} /></label><label>Weekly backups to keep<input type="number" min="1" max="104" bind:value={schedule.retentionWeekly} disabled={scheduleBusy || busy} /></label></div>
+      <small>Older automatic backups beyond these limits are deleted.</small>
       {#if schedule.lastSuccessAt}<small>Last successful backup: {new Date(schedule.lastSuccessAt).toLocaleString()}</small>{/if}
       {#if schedule.lastArchiveBytes != null}<small>Last archive size: {formatBytes(schedule.lastArchiveBytes)}</small>{/if}
       {#if schedule.nextDueAt}<small>Next backup due: {new Date(schedule.nextDueAt).toLocaleString()}</small>{/if}
@@ -704,7 +740,7 @@
         <fieldset class="mode-choice" disabled={busy}>
           <legend>How should this backup be applied?</legend>
           <label class="option"><input type="radio" name="restore-mode" value="merge" bind:group={mode} onchange={() => void refreshRestoreSummary()} /><span><strong>Merge into current library</strong><small>Add the selected data using the reviewed conflict rules.</small></span></label>
-          <label class="option" class:unavailable={!allowReplace}><input type="radio" name="restore-mode" value="replace" bind:group={mode} onchange={() => void refreshRestoreSummary()} disabled={!allowReplace || !["library", "history", "settings", "playback"].every(value => selectedComponents.includes(value))} /><span><strong>Replace library</strong><small>{!allowReplace ? "Unavailable until safe replacement and rollback are supported." : !["library", "history", "settings", "playback"].every(value => selectedComponents.includes(value)) ? "Select all four data components to replace." : "Replace all data components after a verified recovery snapshot."}</small></span></label>
+          <label class="option" class:unavailable={!allowReplace}><input type="radio" name="restore-mode" value="replace" bind:group={mode} onchange={() => void refreshRestoreSummary()} disabled={!allowReplace || !["library", "history", "settings", "playback"].every(value => selectedComponents.includes(value))} /><span><strong>Replace library, history and settings</strong><small>{!allowReplace ? "Unavailable until safe replacement and rollback are supported." : !["library", "history", "settings", "playback"].every(value => selectedComponents.includes(value)) ? "Select all four data components to replace." : "After making a recovery copy, Burrata also replaces your playlists and saved queue."}</small></span></label>
         </fieldset>
         {#if mode === "replace" && allowReplace}
           <label class="option acknowledge"><input type="checkbox" bind:checked={replaceAcknowledged} /><span>I understand this replaces selected library data. A recovery snapshot will be created first.</span></label>
@@ -743,8 +779,8 @@
           <p>{settingsPreview.applicationFields.length} application fields · {settingsPreview.preferenceKeys.length} saved preferences · {settingsPreview.frontendPreferenceKeys.length} frontend preferences</p>
           {#if settingsPreview.excludedApplicationFields + settingsPreview.excludedPreferenceKeys + settingsPreview.excludedFrontendPreferenceKeys + settingsPreview.excludedAssetPathHints + settingsPreview.omittedCacheRows + settingsPreview.omittedJobs + settingsPreview.omittedPrivateSettings > 0}<p>{settingsPreview.excludedApplicationFields} device/unsupported application fields · {settingsPreview.excludedAssetPathHints} path hints · {settingsPreview.omittedPrivateSettings} private settings · {settingsPreview.omittedCacheRows} cache records · {settingsPreview.omittedJobs} jobs excluded</p>{/if}
           {#if settingsPreview.applicationFields.length}<label class="option"><input type="checkbox" bind:checked={settingsSelection.application} /><span><strong>Application settings</strong><small>{settingsPreview.applicationFields.join(", ")}</small></span></label>{/if}
-          {#each settingsPreview.preferenceKeys as key (key)}<label class="option"><input type="checkbox" checked={settingsSelection.preferenceKeys.includes(key)} onchange={event => settingsSelection = { ...settingsSelection, preferenceKeys: toggleKey(settingsSelection.preferenceKeys, key, event.currentTarget.checked) }} /><span>{key}</span></label>{/each}
-          {#each settingsPreview.frontendPreferenceKeys as key (key)}<label class="option"><input type="checkbox" checked={settingsSelection.frontendPreferenceKeys.includes(key)} onchange={event => settingsSelection = { ...settingsSelection, frontendPreferenceKeys: toggleKey(settingsSelection.frontendPreferenceKeys, key, event.currentTarget.checked) }} /><span>{key}</span></label>{/each}
+          {#each settingsPreview.preferenceKeys as key (key)}<label class="option"><input type="checkbox" checked={settingsSelection.preferenceKeys.includes(key)} onchange={event => settingsSelection = { ...settingsSelection, preferenceKeys: toggleKey(settingsSelection.preferenceKeys, key, event.currentTarget.checked) }} /><span>{preferenceNames[key] ?? "Other preference"}</span></label>{/each}
+          {#each settingsPreview.frontendPreferenceKeys as key (key)}<label class="option"><input type="checkbox" checked={settingsSelection.frontendPreferenceKeys.includes(key)} onchange={event => settingsSelection = { ...settingsSelection, frontendPreferenceKeys: toggleKey(settingsSelection.frontendPreferenceKeys, key, event.currentTarget.checked) }} /><span>{preferenceNames[key] ?? "Other preference"}</span></label>{/each}
           {#if settingsPreview.warnings.length}<ul class="warnings">{#each settingsPreview.warnings as warning}<li>{warning}</li>{/each}</ul>{/if}
           <div class="actions"><button type="button" disabled={settingsBusy} onclick={() => settingsPreview = null}>Cancel</button><button type="button" class="primary" disabled={settingsBusy || !settingsSelection.application && !settingsSelection.preferenceKeys.length && !settingsSelection.frontendPreferenceKeys.length} onclick={() => void applySettingsArchive()}>Apply selected settings</button></div>
         </section>
@@ -818,7 +854,7 @@
   .reset-destructive{color:var(--danger,#e48585)}
   .progress{display:grid;gap:7px;padding:12px;border-radius:8px;background:var(--surface-2);font-size:.85rem}.progress progress{width:100%;height:7px;accent-color:var(--accent)}
   .error{margin:0;padding:10px 12px;border-radius:7px;font-size:.86rem;line-height:1.45}.error{color:var(--danger,#e48585);background:color-mix(in srgb,var(--danger,#e48585) 10%,transparent)}
-  @media(max-width:520px){.mode-choice{grid-template-columns:1fr}.mode-choice legend{grid-column:auto}.actions{flex-wrap:wrap}.actions button{flex:1}}
+  @media(max-width:520px){.schedule-grid{grid-template-columns:minmax(0,1fr)}.mode-choice{grid-template-columns:1fr}.mode-choice legend{grid-column:auto}.actions{flex-wrap:wrap}.actions button{flex:1}}
   :global(.app-shell.phone) header p,:global(.app-shell.phone) .backup-card>p{font-size:var(--settings-hint-size,.75rem)}
   .progress,.error,.backup-restore>div{scroll-margin-block:170px}
 </style>

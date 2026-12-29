@@ -36,6 +36,8 @@ describe("ReleaseSetup", () => {
     });
     const target = render({ onboarding: true, onSettingsChanged: changed, onComplete: complete }); await settle();
     expect(target.textContent).toContain("Choose your music folder");
+    expect(target.textContent).toContain("Recognize songs on radio");
+    expect(target.textContent).toContain("Sends short radio samples to Shazam to identify songs.");
     expect(target.textContent).toContain("does not read cookies or logins");
     button(target, "Choose folder").click(); await settle();
     expect(target.textContent).toContain("/Music/Burrata");

@@ -52,6 +52,17 @@ it("offers discovered and selected read-only Strawberry seeds before a catalog i
   expect(onStatus).toHaveBeenCalledWith(connected);
 });
 
+it("warns before connecting as the first administrator with a saved Jellyfin key", async () => {
+  const { target, call } = render({ ...connected, endpoint: "", serverKeyAvailable: true }, connected, "jellyfin");
+  const endpoint = target.querySelector<HTMLInputElement>('input[type="url"]')!;
+  endpoint.value = connected.endpoint!;
+  endpoint.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(target.textContent).toContain("Without a username, Burrata uses the first Jellyfin administrator’s library.");
+  [...target.querySelectorAll("button")].find(b => b.textContent === "Connect with the server’s key")!.click();
+  await tick();
+  expect(call.mock.calls).toEqual([["connect_jellyfin", { endpoint: connected.endpoint, useConfiguredApiKey: true }]]);
+});
+
 it("connects Jellyfin without overriding backend visibility or fallback defaults", async () => {
   const { target, call, onStatus } = render(null, connected, "jellyfin");
   expect(target.querySelector("h3")?.textContent).toBe("Jellyfin");
@@ -70,6 +81,7 @@ it("connects Jellyfin without overriding backend visibility or fallback defaults
 it("routes Jellyfin catalog controls independently and omits Strawberry migration", async () => {
   const current = { ...connected, canSeed: true, strawberryFound: true };
   const { target, call, onStatus } = render(current, current, "jellyfin");
+  expect(target.textContent).toContain("Try other sources if this server fails");
   expect(target.textContent).toContain("Show Jellyfin in Library");
   expect(target.textContent).not.toContain("Strawberry");
   target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1].click();

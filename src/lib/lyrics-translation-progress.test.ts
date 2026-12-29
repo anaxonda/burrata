@@ -1,8 +1,14 @@
 import {expect,it,vi} from "vitest";
-import {translateLyricsInChunks} from "./lyrics-translation-progress";
+import {translateLyricsInChunks, translateSongLyrics} from "./lyrics-translation-progress";
 import {validateLyricsTranslationProgress} from "./lyrics-translation";
 const lines=Array.from({length:24},(_,i)=>({id:`line-${i}`,timeSeconds:i,text:`Synthetic ${i}`}));
 const result=(start:number,end:number)=>({sourceHash:"source",targetLanguage:"fr",lines:lines.slice(start,end).map(line=>({id:line.id,text:`French ${line.id}`}))});
+it("sends AI-first songs once, without any paid batches after Google takes over", async () => {
+  const done = { ...result(0, lines.length), provider: "googleFree", fallbackUsed: true };
+  const request = vi.fn(async () => done);
+  expect(await translateSongLyrics("source", lines, true, request)).toEqual(done);
+  expect(request.mock.calls).toEqual([[]]);
+});
 it("publishes the first batch before completion, bounds concurrency, and restores source order",async()=>{
  const waiting=new Map<number,()=>void>();let active=0,peak=0;
  const request=vi.fn((start:number,end:number)=>{active++;peak=Math.max(peak,active);return new Promise<ReturnType<typeof result>>(resolve=>waiting.set(start,()=>{active--;resolve(result(start,end));}));});
