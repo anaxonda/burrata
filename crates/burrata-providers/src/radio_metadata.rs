@@ -165,26 +165,28 @@ fn airing_names(a: (&str, &str), b: (&str, &str)) -> bool {
     // Join dotted initials only in artist credits. Keep ordinary word breaks in both fields.
     static INITIALS: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"\b(?:\p{L}\.\s*)+\p{L}\b").unwrap());
-    let artist_key = |s: &str| {
+    let joined_key = |s: &str| {
         key(&INITIALS.replace_all(s, |m: &regex::Captures<'_>| {
             m[0].replace(|c: char| c == '.' || c.is_whitespace(), "")
         }))
     };
+    // Dots can also stand for spaces, as in "B. B. King" and "B B King".
+    let artists_match = |x: &str, y: &str| key(x) == key(y) || joined_key(x) == joined_key(y);
     let title = |s: &str| key(&VERSION.replace_all(s, ""));
     if title(a.1) != title(b.1) {
         return false;
     }
-    if artist_key(a.0) == artist_key(b.0) {
+    if artists_match(a.0, b.0) {
         return true;
     }
     // A guest in the title may be listed as a second performer instead.
     let moved = |(artist, title): (&str, &str), artists: &str| {
         artists.rsplit_once(" & ").is_some_and(|(lead, guest)| {
-            artist_key(lead) == artist_key(artist)
+            artists_match(lead, artist)
                 && [artist, title].iter().any(|field| {
                     CREDIT
                         .captures_iter(field)
-                        .any(|credit| artist_key(&credit[1]) == artist_key(guest))
+                        .any(|credit| artists_match(&credit[1], guest))
                 })
         })
     };

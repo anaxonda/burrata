@@ -1071,6 +1071,8 @@ mod tests {
             ("REM", "R.E.M.", "Losing My Religion"),
             ("B. B. King", "B.B. King", "The Thrill Is Gone"),
             ("B.B. King", "B. B. King", "The Thrill Is Gone"),
+            ("B B King", "B. B. King", "The Thrill Is Gone"),
+            ("B. B. King", "B B King", "The Thrill Is Gone"),
         ] {
             let mut r = Replay::new();
             let mut old = track(tag, title);
