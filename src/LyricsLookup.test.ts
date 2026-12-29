@@ -612,7 +612,7 @@ describe("looking up words in lyrics", () => {
     await click(word("sais"));
     const link = button(/^Google Translate$/);
     expect(link.closest(".credit")!.textContent).toContain("Wiktionary");
-    expect(popup()!.textContent).toContain("Sending this word and nearby lines to AI may cost money.");
+    expect(popup()!.textContent).toContain("sends this word and nearby lines to your AI service and may cost money.");
     expect(popup()!.querySelector(".lookup-tools")!.textContent).toBe("Explain with AI Play from this line");
     await click(link);
     expect(popup()!.textContent).toContain("love, like");

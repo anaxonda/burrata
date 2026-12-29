@@ -317,12 +317,12 @@
         {/if}
       </p>{/if}
     {/if}
+    {#if request.kind === "word" && !inner && !choosing && explain && !told && !explaining}<p class="credit">“Explain with AI” sends this word and nearby lines to your AI service and may cost money.</p>{/if}
     {#if below}<div class="below"><button type="button" aria-label="Show more" title="Show more" onclick={() => box?.scrollBy({ top: box.clientHeight * .8, behavior: "smooth" })}>⌄</button></div>{/if}
   </div>
   {#if request.kind === "word" && !inner && !choosing}
     {@const time = onSeek ? request.time : undefined}
     {@const explains = explain && !told && !explaining}
-    {#if explains}<small class="quiet">Sending this word and nearby lines to AI may cost money.</small>{/if}
     {#if explains || time !== undefined}<div class="lookup-tools">
       {#if explains}<button type="button" class="lookup-button" title="Your AI model explains the word in this line. It gets the word, the line and the lines beside it." onclick={() => void explainHere()}>Explain with AI</button>{/if}
       {#if time !== undefined}<button type="button" class="lookup-button" onclick={() => { onSeek?.(time); onClose(); }}><MenuIcon name="play" />Play from this line</button>{/if}
@@ -383,7 +383,7 @@
   .none { color: var(--context-menu-muted, var(--muted)); }
   /* The actions stay in view below what scrolls. */
   .lookup-window { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
-  .lookup-tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; }
+  .lookup-tools { display: flex; gap: 8px; padding: 8px; }
   .lookup-tools .lookup-button { display: inline-flex; align-items: center; gap: 6px; width: auto; margin: 0; padding: 4px 10px; font-size: 13px; white-space: nowrap; }
   .lookup-tools :global(svg) { width: 14px; height: 14px; flex: none; }
   .lookup-language { flex: none; width: auto; min-width: 0; margin: 0; padding: 2px 0; background: transparent; border: 0; box-shadow: none; color: var(--context-menu-muted, var(--muted)); font-size: 13px; font-weight: 400; white-space: nowrap; }
