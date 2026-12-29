@@ -1627,7 +1627,12 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
   .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is([role="tabpanel"], .playback-queue-panel, .playing-info) { scroll-padding-bottom: var(--np-bar); }
   .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.playback-queue-panel, .lyrics-panel) { padding-bottom: calc(4px + var(--np-bar)); }
   .app-shell.phone.phone-np.np-expanded .phone-player-tabs .playing-info { padding-bottom: calc(18px + var(--np-bar)); }
-  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .lyrics-menu-content { max-height: calc(var(--np-tabs) - 104px); }
+  /* Anchor below the buttons even when notices make the sticky heading taller. */
+  .app-shell.phone.phone-np.np-expanded .phone-player-tabs .lyrics-menu-content {
+    top: min(100% + 4px, 56px);
+    max-height: calc(100dvh - var(--np-head) - 56px - var(--np-bar) - 8px);
+    overflow-y: auto;
+  }
   .app-shell.phone.phone-np.np-expanded > footer.player { background: none !important; /* over the !important gradient of NowPlayingView */ }
   .app-shell.phone.phone-np.np-expanded > footer.player::before {
     content: ""; display: block; position: absolute; z-index: -1; inset: 0; width: auto; height: auto; transform: none; animation: none; opacity: 1; background: var(--surface);

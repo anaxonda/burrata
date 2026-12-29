@@ -185,10 +185,13 @@ describe("LyricsPanel", () => {
   it("updates the next-cue countdown immediately even when a small shift keeps the same line highlighted",async()=>{
     const {target}=render({status:"synced",provider:"lrclib",sourceHash:"countdown-source",lines:[{id:"a",timeSeconds:10,text:"Current cue"},{id:"b",timeSeconds:20,text:"Next cue"}]},15);
     await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
-    expect(target.querySelector(".lyrics-timing-preview")?.textContent).toContain("5.0 s");
+    const group = target.querySelector('.lyrics-menu [role="group"][aria-label="Lyrics timing"]')!;
+    expect(group.querySelector("small + .lyrics-timing-stepper")?.previousElementSibling?.textContent).toBe("Lyrics timing");
+    expect(target.querySelector(".lyrics-menu")?.textContent).not.toContain("Next line in");
     target.querySelector<HTMLButtonElement>('[aria-label="Shift lyrics later by 0.1 seconds"]')!.click();await settle();
     expect(target.querySelector("p.active")?.textContent).toBe("Current cue");
-    expect(target.querySelector(".lyrics-timing-preview")?.textContent).toContain("5.1 s");
+    target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
+    expect(target.querySelector(".lyrics-timing-notice small")?.textContent).toBe("Next line in 5.1 s");
   });
   it("highlights a line later by the output delay, separate from the per-song timing offset",async()=>{
     const lines=[{id:"a",timeSeconds:10,text:"First"},{id:"b",timeSeconds:20,text:"Second"}];
@@ -279,13 +282,97 @@ describe("LyricsPanel", () => {
     expect(writableLyricsAsset(song, {...asset,path:"/music/another.flac"})).toBe(false);
   });
 
-  it.each([{}, {localPath:"/missing",localAvailability:"missing"}, {localPath:"/part", playbackRange:{startSeconds:1,endSeconds:10}}])("hides unusable actions for %o", async extra => {
-    const {target} = render({status:"synced",provider:"lrclib",sourceHash:"s",lines:[{timeSeconds:1,text:"Verse"}]},0,
-      {pinned:true,saveLyrics:vi.fn(),findLyrics:vi.fn(),translationEnabled:true,translationCredentialPresent:true,translateLyrics:vi.fn()}, {...track,...extra});
+  it.each([
+    {extra:{}, hash:"s", save:true, find:true, sync:true},
+    {extra:{localPath:"/missing",localAvailability:"missing"}, hash:undefined, save:false, find:true, sync:true},
+    {extra:{artist:""}, hash:"s", save:true, find:false, sync:true},
+    {extra:{localPath:"/part", playbackRange:{startSeconds:1,endSeconds:10}}, hash:"s", save:true, find:true, sync:false},
+  ])("checks each action with callbacks for $extra", async ({extra,hash,save,find,sync}) => {
+    const exportLyrics = vi.fn(async () => ({cancelled:false}));
+    const syncLyrics = vi.fn(async () => ({offsetSeconds:1}));
+    const findLyrics = vi.fn(async () => ({scopeId:"scope",status:"ok",candidates:[{id:"1",trackName:"Song",artistName:"Artist"}]}));
+    const result:CurrentTrackLyrics = {status:"synced",provider:"lrclib",sourceHash:hash,lines:[{timeSeconds:1,text:"Verse"}]};
+    const chooseLyrics = vi.fn(async () => result);
+    const {target} = render(result,0,{pinned:true,saveLyrics:vi.fn(),findLyrics,chooseLyrics,exportLyrics,syncLyrics,
+      translationEnabled:true,translationCredentialPresent:true,translateLyrics:vi.fn(),translationFallbackAvailable:true}, {...track,...extra});
     await settle();
     const menu = target.querySelector(".lyrics-menu")!;
     expect(menu.textContent).toContain("Copy lyrics");
-    expect(menu.textContent).not.toMatch(/Embed lyrics|Save lyrics as text|Retry with fallback|Other lyric results|Sync with audio/);
+    expect(menu.textContent).not.toMatch(/Embed lyrics|Retry with fallback/);
+    for (const [label,available,callback] of [["Save lyrics as text file",save,exportLyrics],["Sync with audio identification",sync,syncLyrics],["Other lyric results",find,findLyrics]] as const) {
+      const button = [...menu.querySelectorAll("button")].find(b => b.textContent === label);
+      expect(Boolean(button),label).toBe(available);
+      button?.click(); await settle();
+      expect(callback).toHaveBeenCalledTimes(Number(available));
+    }
+    target.querySelector<HTMLButtonElement>(".lyric-candidates article button")?.click(); await settle();
+    expect(chooseLyrics).toHaveBeenCalledTimes(Number(find));
+  });
+
+  it("isolates saved corrections and pending identification across a deferred result change", async () => {
+    const key = (hash:string) => JSON.stringify([track.provider,track.providerId,hash,0]);
+    lyricsTiming.set(key("old"), 2);
+    lyricsTiming.set(key("new"), -3);
+    let select!: (result:CurrentTrackLyrics) => void, identify!: (result:{offsetSeconds:number}) => void;
+    const result:CurrentTrackLyrics = {status:"synced",provider:"lrclib",sourceHash:"old",lines:[{timeSeconds:1,text:"Verse"}]};
+    const {target} = render(result,0,{pinned:true,
+      findLyrics:async () => ({scopeId:"scope",status:"ok",candidates:[{id:"1",trackName:"Song",artistName:"Artist"}]}),
+      chooseLyrics:() => new Promise(resolve => select = resolve),
+      syncLyrics:() => new Promise(resolve => identify = resolve)});
+    const click = async (selector:string) => { target.querySelector<HTMLButtonElement>(selector)!.click(); await settle(); };
+    await settle();
+    await click(".lyrics-sync button");
+    await click(".lyrics-other-results");
+    await click(".lyric-candidates article button");
+    expect(target.querySelector(".lyrics-timing")).toBeNull();
+    select({...result,sourceHash:"new"}); await settle();
+    identify({offsetSeconds:4}); await settle();
+    expect(target.querySelector(".lyrics-reset")?.textContent).toBe("+3.0 s");
+    await click(".lyrics-align-action");
+    await click(".lyrics-set-line");
+    await click(".lyrics-timing-notice button:last-child");
+    expect(lyricsTiming.get(key("new"))).toBe(-3);
+    expect(lyricsTiming.get(key("old"))).toBe(2);
+  });
+
+  it("discards identification that finishes after the song changes", async () => {
+    const target = document.createElement("div"); document.body.append(target);
+    let identify!: (result:{offsetSeconds:number}) => void;
+    const syncLyrics = () => new Promise<{offsetSeconds:number}>(resolve => identify = resolve);
+    const loadLyrics = vi.fn().mockResolvedValueOnce(timed("one","First")).mockResolvedValueOnce(timed("two","Second"));
+    const instance = mount(LyricsPanelScopeHarness, {target,props:{initialTrack:track, pinned:true, loadLyrics, syncLyrics}});
+    destroy = () => unmount(instance);
+    await settle();
+    target.querySelector<HTMLButtonElement>(".lyrics-sync button")!.click(); await settle();
+    instance.replaceTrack({...track,id:"next",providerId:"next"}); await settle();
+    identify({offsetSeconds:4}); await settle();
+    expect(target.textContent).toContain("Second");
+    expect(target.querySelector(".lyrics-reset")?.textContent).toBe("0.0 s");
+    expect(target.querySelector(".lyrics-sync button")).not.toBeNull();
+  });
+
+  it.each([-1,1])("refuses combined corrections past the limit but accepts exactly 30 seconds (sign %i)", async sign => {
+    lyricsTiming.set(JSON.stringify([track.provider,track.providerId,"limit",0]),29 * sign);
+    const syncLyrics = vi.fn().mockResolvedValueOnce({offsetSeconds:5 * sign}).mockResolvedValueOnce({offsetSeconds:sign});
+    const {target} = render({status:"synced",provider:"lrclib",sourceHash:"limit",lines:[{timeSeconds:1,text:"Verse"}]},0,{pinned:true,syncLyrics});
+    await settle();
+    const sync = async () => { target.querySelector<HTMLButtonElement>(".lyrics-sync button")!.click(); await settle(); };
+    await sync();
+    expect(target.querySelector(".lyrics-sync")?.textContent).toContain("Combined adjustment exceeds 30 seconds. Lyrics timing unchanged.");
+    expect(target.querySelector(".lyrics-reset")?.textContent).toContain("29.0 s");
+    await sync();
+    expect(target.querySelector(".lyrics-reset")?.textContent).toContain("30.0 s");
+    expect(target.querySelector(".lyrics-sync")?.textContent).toContain("Synced to the identified audio");
+  });
+
+  it("bounds the scrolling menu between the phone heading and player even with extra notices", async () => {
+    // @ts-expect-error Node types are outside the app tsconfig.
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync("src/phone-layout.css", "utf8");
+    const rule = css.split(".phone-player-tabs .lyrics-menu-content {")[1].split("}")[0];
+    expect(rule).toContain("top: min(100% + 4px, 56px)");
+    expect(rule).toContain("max-height: calc(100dvh - var(--np-head) - 56px - var(--np-bar) - 8px)");
+    expect(rule).toContain("overflow-y: auto");
   });
 
   it("aligns a chosen line against playback, source offset and audio anchor without changing source timestamps",async()=>{

@@ -152,6 +152,13 @@ describe("lyrics on radio", () => {
     view.target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click(); await settle();
     expect(view.target.querySelector(".lyrics-timing-notice")?.textContent).toContain("1 tap · −1.2 s");
     expect(localStorage.getItem("burrata.lyrics-timing.v1")).toBe(saved);
+    view.instance.replaceRadio(recording); await settle();
+    expect(view.target.querySelector(".lyrics-timing-notice")).toBeNull();
+    const space = new KeyboardEvent("keydown", {key:" ", code:"Space", cancelable:true});
+    window.dispatchEvent(space);
+    expect(space.defaultPrevented).toBe(false);
+    view.instance.replaceRadio({...recording,clock}); await settle();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
     view.instance.replaceRadio({...recording,clock,title:"Another"}); await settle();
     expect(view.target.querySelector(".lyrics-timing-notice")).toBeNull();
     expect(view.target.querySelector(".lyrics-reset")?.textContent).toBe("0.0 s");

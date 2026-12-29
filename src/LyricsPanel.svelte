@@ -114,7 +114,7 @@
   let loading = $state(false);
   let candidatePage = $state<LyricCandidates | null>(null);
   let candidatesOpen = $state(false);
-  let candidatesBusy = $state(false);
+  let candidatesBusy = $state<false | "search" | "select">(false);
   let candidateMessage = $state("");
   let candidateSort = $state<LyricResultSort>("match");
   const LYRIC_SORTS = [["match", "Best match"], ["duration", "Closest duration"], ["shortest", "Shortest first"], ["longest", "Longest first"]].map(([id, label]) => ({ id: id!, label: label!, fixed: true, group: "Order" }));
@@ -573,7 +573,7 @@
     if (reload) void tick().then(() => { if (!destroyed && scope === currentScope) void showLyrics(); });
   });
   $effect(() => {
-    const currentSyncScope = syncScope;
+    const currentSyncScope = JSON.stringify([scope, syncScope]);
     if (requestedSyncScope === currentSyncScope) return;
     requestedSyncScope = currentSyncScope;
     syncEpoch++;
@@ -611,6 +611,7 @@
     open = true;
     if (songLyrics || loading || unidentifiedRadio) return;
     const epoch = ++requestEpoch, expectedScope = scope, key = radioKey;
+    candidatesBusy = false;
     loadingKey = key;
     const current = () => epoch === requestEpoch && expectedScope === scope && key === radioKey && !destroyed;
     loading = true; failure = "";
@@ -721,29 +722,32 @@
     candidatesOpen = !candidatesOpen;
     if (!candidatesOpen || !findLyrics || candidatesBusy) return;
     const expected = scope, epoch = requestEpoch;
-    candidatesBusy = true; candidateMessage = "";
+    candidatesBusy = "search"; candidateMessage = "";
     try {
       const result = await findLyrics();
       if (scope !== expected || epoch !== requestEpoch) return;
       candidatePage = result;
       if (!result.candidates.length) candidateMessage = result.status === "providerUnavailable" ? "Lyric search is temporarily unavailable. Try again." : "No other lyric results found.";
     } catch (error) { if (scope === expected) candidateMessage = cleanErrorText(String(error)); }
-    finally { if (scope === expected) candidatesBusy = false; }
+    finally { if (scope === expected && epoch === requestEpoch) candidatesBusy = false; }
   }
   async function selectCandidate(id: string) {
     const page = candidatePage ?? (lyrics?.scopeId ? { scopeId: lyrics.scopeId, candidates: lyrics.candidates ?? [], status: "ok" } : null);
     if (!chooseLyrics || !page || candidatesBusy) return;
     const expected = scope, epoch = ++requestEpoch, key = radioKey;
+    finishTiming();
+    syncEpoch++;
+    syncing = false;
     pairAlternatingLines = false; sourceTranslationEnabled = true; showTranslation = false; saveMessage = "";
     clearTranslation();
-    candidatesBusy = true;
+    candidatesBusy = "select";
     try {
       const result = await chooseLyrics(page.scopeId, id);
       if (expected !== scope || epoch !== requestEpoch || key !== radioKey) return;
       radioTimedFor = result.status === "synced" ? key : "";
       songLyrics = result; candidatesOpen = false; pairAlternatingLines = result.status === "unsynced" && sourceHasAlternatingLanguages(result); sourceTranslationEnabled = sameTongue(target ?? translationLanguage,"en"); showTranslation = pairAlternatingLines && sourceTranslationEnabled; temporaryTimingOffset = 0; anchorOffset = null; syncMessage = "";
     } catch (error) { if (expected === scope) candidateMessage = String(error); }
-    finally { if (expected === scope) candidatesBusy = false; }
+    finally { if (expected === scope && epoch === requestEpoch) candidatesBusy = false; }
   }
   function closeFullscreen() { fullscreen = false; onFullscreenClose?.(); }
   $effect(() => {
@@ -761,7 +765,11 @@
       const result = await syncLyrics();
       if (epoch !== syncEpoch) return;
       if (result && Number.isFinite(result.offsetSeconds) && Math.abs(result.offsetSeconds) <= 30) {
-        anchorOffset = Math.max(-30 - timingOffset, Math.min(30 - timingOffset, result.offsetSeconds));
+        if (Math.abs(timingOffset + result.offsetSeconds) > 30) {
+          syncMessage = "Combined adjustment exceeds 30 seconds. Lyrics timing unchanged.";
+          return;
+        }
+        anchorOffset = result.offsetSeconds;
         syncMessage = `Synced to the identified audio (${delayText(anchorOffset)}).`;
       } else {
         syncMessage = "No matching timing anchor was available; lyrics were not shifted.";
@@ -835,7 +843,11 @@
     && track.localPath?.trim() && isTrackDownloaded(track));
   const canFindOthers = $derived(findLyrics && chooseLyrics && track.artist?.trim() && track.title?.trim()
     && !unidentifiedRadio && !loading && !timingFromLine && lyrics?.status !== "noCurrentTrack" && lyrics?.status !== "invalidRequest");
-  const canTime = $derived(readable && lyrics?.status === "synced" && !lyrics.selectionNotice && Number.isFinite(lyricsClock));
+  const canTime = $derived(candidatesBusy !== "select" && readable && lyrics?.status === "synced" && !lyrics.selectionNotice
+    && (!onRadio || Boolean(radio?.clock)) && Number.isFinite(lyricsClock));
+  $effect(() => {
+    if (timingFromLine && !canTime) finishTiming();
+  });
   const translationSetupMissing = $derived(!translationEnabled || !translationCredentialPresent || !translateLyrics);
   const canRetry = $derived(readable && translationFailed && !translating && !translationSetupMissing
     && showTranslation && target && lyrics?.sourceHash && translationSourceLines(lyrics) && !(pairAlternatingLines && sourceTranslationEnabled));
@@ -949,7 +961,8 @@
         </div>
         {#if !transcriptOpen}
           {#if canTime && !timingFromLine}
-            <div class="lyrics-timing" aria-label="Manual lyrics timing adjustment">
+            <div class="lyrics-timing" role="group" aria-label="Lyrics timing">
+              <small>Lyrics timing</small>
               <div class="lyrics-timing-stepper">
                 {#each [-1, -0.1, 0, 0.1, 1] as step}
                   {#if step === 0}
@@ -966,7 +979,6 @@
                 <button type="button" class="lyrics-align-action" onclick={beginLineTiming}>Tap along</button>
                 <InfoPopover label="Lyrics timing">Words highlighted before they are sung? Tap +. After? Tap −.</InfoPopover>
               </div>
-              <small class="lyrics-timing-preview">{#if nextTimedLine && typeof nextTimedLine.timeSeconds==="number"}Next line in {Math.max(0,nextTimedLine.timeSeconds-lyricsClock).toFixed(1)} s{:else if Number.isFinite(lyricsClock)}Last timed line{/if}</small>
               {#if timingKey && timingOffset!==0}<small>Remembered for this song and lyric source.</small>{/if}
             </div>
             {#if syncLyrics && !onRadio && !track.playbackRange}
@@ -1013,7 +1025,10 @@
     {#if open}
       {#if timingFromLine}
         <div class="lyrics-timing-notice">
-          <span role="status">{timingNotice || (taps.length ? `${taps.length} ${taps.length === 1 ? "tap" : "taps"} · ${delayText(correction)}` : "Tap each line when it starts")}</span>
+          <div>
+            <span role="status">{timingNotice || (taps.length ? `${taps.length} ${taps.length === 1 ? "tap" : "taps"} · ${delayText(correction)}` : "Tap each line when it starts")}</span>
+            <small class="lyrics-timing-preview">{#if nextTimedLine && typeof nextTimedLine.timeSeconds==="number"}Next line in {Math.max(0,nextTimedLine.timeSeconds-lyricsClock).toFixed(1)} s{:else if Number.isFinite(lyricsClock)}Last timed line{/if}</small>
+          </div>
           <button type="button" onclick={() => finishTiming()}>Done</button>
           <button type="button" onclick={() => finishTiming(true)}>Cancel</button>
         </div>
@@ -1046,7 +1061,7 @@
         <div class="candidate-sort"><SortMenu label="Sort lyric results" options={LYRIC_SORTS} field={candidateSort} dir="asc" defaultField="match" onchange={field => candidateSort = field as LyricResultSort} />{#if track.durationSeconds}<span>Playing {lyricRuntime(track.durationSeconds)}</span>{/if}</div>
         {#each displayedCandidates as candidate (candidate.id)}
           <article><strong>{candidate.trackName}</strong><p>{candidate.artistName}{#if candidate.albumName} · {candidate.albumName}{/if} · {lyricRuntime(candidate.durationSeconds)}{lyricDurationDifference(candidate.durationSeconds, track.durationSeconds) ? ` · ${lyricDurationDifference(candidate.durationSeconds, track.durationSeconds)}` : ""} · {candidate.hasSynced ? candidate.automaticMatch ? "Timed lyrics" : "Timed source · displayed as plain text" : "Plain lyrics"}</p><small>{candidate.explanation}</small>
-          <div><button type="button" disabled={candidatesBusy} onclick={() => void selectCandidate(candidate.id)}>Show these lyrics</button> <a href={candidate.sourceUrl} target="_blank" rel="noreferrer">LRCLIB source ↗︎</a></div></article>
+          <div><button type="button" disabled={Boolean(candidatesBusy)} onclick={() => void selectCandidate(candidate.id)}>Show these lyrics</button> <a href={candidate.sourceUrl} target="_blank" rel="noreferrer">LRCLIB source ↗︎</a></div></article>
         {/each}
       </div>
     {/if}
@@ -1151,6 +1166,7 @@
   .lyrics-scroll,.lyrics-unsynced{overflow-wrap:anywhere;touch-action:pan-y;min-width:0}
   .lyrics-unsynced{font-size:calc(1em * var(--lyrics-scale));max-height:min(42vh,420px);overflow:auto;white-space:pre-wrap;line-height:1.65;color:var(--text,#f0f4f1)}
   .lyrics-sync{display:grid;justify-items:start;gap:.35rem;padding:.7rem .15rem 0}.lyrics-sync small{max-width:42rem;color:var(--muted,#8f9c94);line-height:1.4}.lyrics-sync p{margin:0;color:var(--muted,#b5beb8);font-size:.85rem}
+  .lyrics-timing-preview{display:block;font-variant-numeric:tabular-nums}
   .lyrics-timing{display:grid;gap:.6rem;padding:.65rem .15rem 0;color:var(--muted,#b5beb8);font-size:.8rem}
   .lyrics-timing-stepper{display:grid;grid-template-columns:repeat(2,minmax(40px,1fr)) minmax(64px,1.5fr) repeat(2,minmax(40px,1fr));gap:2px;font-variant-numeric:tabular-nums}
   .lyrics-timing-stepper button{padding:0;white-space:nowrap;font-size:13px}
