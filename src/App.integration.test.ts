@@ -13802,6 +13802,22 @@ describe("native playback frontend", () => {
     providerNavigationSnapshots.clear();
   });
 
+  it("shows station artwork ahead of the track cover in the mini player", async () => {
+    const station = { id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false };
+    radioStationState = [station];
+    const track: Track = {
+      ...savedTrack, id: "radio:main", provider: "radio", providerId: station.id, artworkUrl: "https://img.test/track.jpg",
+      provenance: { stationId: station.id, sourceKind: "radio", radioStreamUrl: station.streamUrl },
+    };
+    const art = "data:image/png;base64,AQID";
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) =>
+      command === "resolve_radio_station_artwork_large" ? art : original(command, args));
+    mountNative(makeNativeSnapshot({ revision: 1, status: "playing", paused: false, trackId: track.id, track, queue: [track], currentIndex: 0 }));
+    await settle();
+    expect(document.querySelector("footer .mini-art img.station-art")?.getAttribute("src")).toBe(art);
+  });
+
   it("opens the current radio station without replacing Native metadata or restarting playback", async () => {
     radioStationState=[{id:"main",name:"Main Mix",streamUrl:"https://radio.example/main",sourceUrl:"https://radio.example",provider:"radio_paradise",isCustom:false}];
     const track:Track={...savedTrack,id:"radio:main",provider:"radio",providerId:"main",title:"Overnight selection",artist:"Radio Paradise",sourceUrl:"https://radio.example",provenance:{stationId:"main",sourceKind:"radio",radioStreamUrl:"https://radio.example/main"}};
@@ -14000,6 +14016,99 @@ describe("native playback frontend", () => {
         } },
       })],
     }) });
+  });
+
+  describe("playing cover recovery", () => {
+    const dead = "https://coverartarchive.org/release/00000000-0000-4000-8000-000000000001/front-250";
+    const found = "https://img.test/replacement.jpg";
+    const track = { ...savedTrack, provider: "musicbrainz", artworkUrl: dead };
+    const snapshot = (revision: number, song: Track = track) => makeNativeSnapshot({
+      revision, status: "playing", paused: false, trackId: song.id, track: song, queue: [song], currentIndex: 0,
+    });
+    const mini = ".mini-art img", hero = ".hero-art img", info = ".playing-info .track-hero img";
+    const image = (selector: string) => document.querySelector<HTMLImageElement>(selector)!;
+    const lookups = () => mocks.call.mock.calls.filter(([command]) => command === "lookup_recording_artwork");
+    function mockArtwork(result: string | Promise<string>) {
+      const original = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation(async (command, args) => {
+        if (command === "cache_artwork") throw new Error("uncached");
+        if (command === "lookup_recording_artwork") return result;
+        return original(command, args);
+      });
+    }
+    async function open(result: string | Promise<string>) {
+      mockArtwork(result);
+      mountNative(snapshot(1));
+      await settle();
+      document.querySelector<HTMLButtonElement>('[aria-label="Full-screen Now Playing"]')!.click();
+      await settle();
+      document.querySelector<HTMLButtonElement>('[aria-label="Show playing track information"]')!.click();
+      await settle();
+    }
+
+    it.each([hero, mini, info])("shares a replacement after an error in %s and stops if it fails", async selector => {
+      await open(found);
+      expect(lookups()).toHaveLength(0);
+      if (selector === hero) {
+        image(hero).dispatchEvent(new Event("error")); // large variant
+        await settle();
+        expect(lookups()).toHaveLength(0);
+      }
+      expect(image(selector).getAttribute("src")).toBe(dead);
+      image(selector).dispatchEvent(new Event("error"));
+      await settle();
+      for (const surface of [hero, mini, info]) expect(image(surface).getAttribute("src")).toBe(found);
+      image(selector).dispatchEvent(new Event("error"));
+      await settle();
+      emitNative(snapshot(2));
+      await settle();
+      for (const surface of [hero, mini, info]) expect(image(surface).classList.contains("generated-cover")).toBe(true);
+      expect(lookups()).toHaveLength(1);
+      window.dispatchEvent(new Event("online"));
+      await settle();
+      expect(image(mini).getAttribute("src")).toBe(dead);
+      expect(lookups()).toHaveLength(1);
+    });
+
+    it("shares the release group cover with the phone queue ahead of YouTube", async () => {
+      mocks.webPhone = true;
+      vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+      vi.stubGlobal("innerWidth", 390);
+      mockArtwork(found);
+      const releaseGroupId = "00000000-0000-4000-8000-000000000002";
+      const song = { ...track, provenance: { releaseGroupId } };
+      mountNative({ ...snapshot(1, song), candidate: youtubeCandidate(song) });
+      await settle();
+      document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
+      await settle();
+      document.getElementById("np-queue")!.click();
+      await settle();
+      const row = ".queue-list .row-art img";
+      expect(image(row).getAttribute("src")).toBe(dead);
+      image(row).dispatchEvent(new Event("error"));
+      await settle();
+      for (const surface of [row, mini]) expect(image(surface).getAttribute("src")).toBe(
+        `https://coverartarchive.org/release-group/${releaseGroupId}/front-250`);
+      expect(lookups()).toHaveLength(0);
+    });
+
+    it("ignores a late replacement and skips lookup for a working cover", async () => {
+      let resolve!: (url: string) => void;
+      await open(new Promise<string>(done => resolve = done));
+      image(mini).dispatchEvent(new Event("error"));
+      await settle();
+      emitNative(snapshot(2));
+      await settle();
+      expect(lookups()).toHaveLength(1);
+      const next = { ...secondTrack, artworkUrl: "https://img.test/working.jpg" };
+      emitNative(snapshot(3, next));
+      await settle();
+      image(mini).dispatchEvent(new Event("load"));
+      resolve(found);
+      await settle();
+      expect(image(mini).getAttribute("src")).toBe(next.artworkUrl);
+      expect(lookups()).toHaveLength(1);
+    });
   });
 
   it("preserves cached cover art through progress updates and accepts an upgraded native cache file", async () => {

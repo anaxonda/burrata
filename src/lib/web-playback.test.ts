@@ -31,7 +31,7 @@ function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; tr
   const fetchCalls: string[] = [];
   const signStream = vi.fn(async (id: string) => ({ url: `/v1/stream/${id}?dev=d&exp=1&sig=s`, downloadUrl: `/v1/stream/${id}/download?dev=d`, expiresInSeconds: 3600 }));
   const backend = new WebPlaybackBackend({
-    signStream, stationDetails: options.stationDetails,
+    signStream, stationDetails: options.stationDetails, artworkUrl: track => track.artworkUrl ?? null,
     createAudio: () => { const audio = new FakeAudio(); audios.push(audio); return audio as unknown as HTMLAudioElement; },
     fetch: (async (url: string, init?: RequestInit) => {
       fetchCalls.push(`${init?.method} ${url}`);
@@ -824,9 +824,14 @@ describe("WebPlaybackBackend", () => {
     await backend.command({ action: "play", tracks: [track("a", { album: "Album" }), track("b")], index: 0 });
     expect(session.metadata).toMatchObject({ title: "Title a", artist: "Artist", album: "Album" });
     expect(session.playbackState).toBe("playing");
+    backend.setMediaArtwork("a", "https://img.test/alternate.jpg");
+    await settle();
+    expect(session.metadata).toMatchObject({ artwork: [{ src: "https://img.test/alternate.jpg" }] });
+    expect(backend.snapshot().track?.artworkUrl).toBeFalsy();
     handlers.get("nexttrack")!();
     await settle();
     expect(backend.snapshot().trackId).toBe("b");
+    expect(session.metadata).toMatchObject({ artwork: [] });
     handlers.get("pause")!();
     expect(backend.snapshot().paused).toBe(true);
     expect(session.playbackState).toBe("paused");

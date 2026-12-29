@@ -3,6 +3,8 @@
   import { displayAlbum, trackDisplayVersion } from "./lib/track-display";
   import type { Snippet } from "svelte";
   import { playable } from "./lib/api";
+  import { getContext } from "svelte";
+  import { PLAYING_ARTWORK, type PlayingArtwork } from "./lib/playing-cover";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { partyArtworkSources, queueArtworkLookup, trackArtworkSources } from "./lib/catalog-artwork";
   import type { PartyTrack } from "./lib/party";
@@ -22,6 +24,7 @@
     selectLabel?: string;
     selectTestId?: string;
   } = $props();
+  const playingArtwork = getContext<PlayingArtwork | undefined>(PLAYING_ARTWORK);
 </script>
 
 {#snippet copy()}
@@ -44,7 +47,16 @@
   <button class="track-select" class:current onkeydown={playback.onKey} onclick={playback.onClick}
     title={[track.title, track.artist].filter(Boolean).join(" · ")}
     aria-label={current ? `${playback.buffering ? "Buffering" : playback.paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title}>
-    {#if phoneRow}{#if track.artworkUrl}<img class="row-art" src={playable(track.artworkUrl)} alt="" width="48" height="48" loading="lazy" />{:else}<span class="art row-art" aria-hidden="true"><ArtworkImage urls={trackArtworkSources(track as Track)} artworkLookup={queueArtworkLookup(track as Track)} /></span>{/if}{:else}<span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>{/if}
+    {#if phoneRow}
+      {@const cover = playingArtwork?.(track.id)}
+      {#if cover}
+        <span class="art row-art"><ArtworkImage urls={[cover.url]} onArtworkError={cover.onError} generated={track as Track} generatedText={false} /></span>
+      {:else if track.artworkUrl}
+        <img class="row-art" src={playable(track.artworkUrl)} alt="" width="48" height="48" loading="lazy" />
+      {:else}
+        <span class="art row-art"><ArtworkImage urls={trackArtworkSources(track as Track)} artworkLookup={queueArtworkLookup(track as Track)} /></span>
+      {/if}
+    {:else}<span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>{/if}
     {@render copy()}
     {@render actions?.()}
   </button>

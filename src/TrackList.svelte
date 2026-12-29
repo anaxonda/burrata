@@ -26,6 +26,7 @@
   import type { Track } from "./lib/types";
   import TrackMenu from "./TrackMenu.svelte";
   import BufferingSpinner from "./BufferingSpinner.svelte";
+  import { PLAYING_ARTWORK, type PlayingArtwork } from "./lib/playing-cover";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { trackArtworkSources, trackArtworkLookup } from "./lib/catalog-artwork";
   import { trackSource } from "./lib/source-link";
@@ -699,6 +700,7 @@
     const destination = fromPosition - 1 + (event.key === "ArrowUp" ? -1 : 1);
     void movePlaylistOccurrence(track, fromPosition, destination);
   }
+  const playingArtwork = getContext<PlayingArtwork | undefined>(PLAYING_ARTWORK);
   const displayLinkedCredit = getContext<((name: string, artist?: ArtistRef | null) => string) | undefined>(DISPLAY_LINKED_ARTIST_CREDIT);
   const openCreditArtist = getContext<((artist: ArtistRef) => void) | undefined>(OPEN_CREDIT_ARTIST);
   function openPerformer(track: Track, name: string) {
@@ -779,7 +781,8 @@
       </span>{/if}
     {/snippet}
     {#snippet artwork()}
-      <span class="artwork placeholder" aria-hidden="true"><ArtworkImage urls={trackArtworkSources(track)} artworkLookup={trackArtworkLookup(track)} /></span>
+      {@const cover = playingArtwork?.(track.id)}
+      <span class="artwork placeholder" aria-hidden="true"><ArtworkImage urls={cover ? [cover.url] : trackArtworkSources(track)} onArtworkError={cover?.onError} artworkLookup={cover ? undefined : trackArtworkLookup(track)} /></span>
     {/snippet}
     {@const availabilityLabel = trackAvailabilityLabel(track, Boolean(playingTrack && current && !buffering && !failed && (playingFromStream ?? (!playingTrack.localPath || playingTrack.localAvailability === "missing"))))}
     {@const rowSelectionKey = selectionKey(track, index)}

@@ -42,7 +42,7 @@
   import PlaylistOriginLine from "./PlaylistOriginLine.svelte";
   import type { PlaylistOrigin, PlaylistOriginTarget } from "./lib/playlist-origin";
   import { createArtworkDoubleTap, type ArtworkTransport, type SkipHint } from "./lib/artwork-double-tap";
-  let { onStation, radioLyrics, onRadioLyricsShown, sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, translationOthers, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, openTranslationSettings, translateLyrics, wordLookup = null, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAiTextSetting, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onArtworkTouchSettled, artworkClickTaps = false, onFavorite, embedded = false, details = true, extra, doubleTapSides, playlistOrigin = null, onOpenPlaylistOrigin }: {
+  let { artworkFailed = false, onArtworkError, onStation, radioLyrics, onRadioLyricsShown, sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, translationOthers, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, openTranslationSettings, translateLyrics, wordLookup = null, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAiTextSetting, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onArtworkTouchSettled, artworkClickTaps = false, onFavorite, embedded = false, details = true, extra, doubleTapSides, playlistOrigin = null, onOpenPlaylistOrigin }: {
     musicVideoVersion?: string;
     /** The playlist the playing entry was started from. */ playlistOrigin?: PlaylistOrigin | null; onOpenPlaylistOrigin?: (target: PlaylistOriginTarget) => void;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
@@ -54,6 +54,8 @@
     playbackIdentity?: string;
     beat?: { track?: Track | null; pulse: BeatStrength; ring: BeatStrength; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number } | null;
     onNoLyrics?: (none: boolean) => void; recordLabel?: "none" | "cover"; artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; /** The record also follows the beat position. */ spinLock?: SpinLock | null; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
+    artworkFailed?: boolean;
+    onArtworkError?: (url: string) => void;
     fallbackArtworkUrl?: string | null;
     /** Opens the Display menu (presets, background, cover, beat, layout); desktop corner button, phones use the ⋯ menu. */ onOpenDisplay?: (anchor: DOMRect) => void;
     track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number;
@@ -101,6 +103,7 @@
   let view: HTMLElement;
   let preferredReleaseCover = $state<{ scope: string; url: string } | null>(null);
   const releaseCoverUrls = $derived.by(() => {
+    if (artworkFailed) return [];
     const selected = sourceArtworkUrl || artworkUrl || artworkTrack.artworkUrl || fallbackArtworkUrl;
     if (selected && !/^https:\/\/(?:i\.ytimg\.com|img\.youtube\.com)\//i.test(selected)) return [];
     return verifiedReleaseCoverUrls(artworkTrack);
@@ -139,7 +142,7 @@
   });
   const pageHidden = $derived(pageVisibility.hidden);
   const discState = $derived(recordPlayState(playing, pageHidden));
-  const backdropUrl = $derived(artworkMode !== "set" && detectedArtworkUrl ? detectedArtworkUrl : highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl]).find(Boolean) ?? null);
+  const backdropUrl = $derived(artworkMode !== "set" && detectedArtworkUrl ? detectedArtworkUrl : highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkFailed ? null : artworkTrack.artworkUrl, fallbackArtworkUrl]).find(Boolean) ?? null);
   /** Pre-blurred ambient: the cover sampled once into a tiny smooth bitmap that the browser scales up, so no live blur filter runs on a screen-sized
    *  (and drifting) layer. Cross-origin covers the canvas cannot read fall back to the blurred image. */
   let backdropBlur = $state<string | null>(null);
@@ -314,7 +317,7 @@
     {#if record}<div class="record-shadow" aria-hidden="true"></div>{/if}
     <div class="hero-art" bind:this={discEl} class:record={record} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork} class:label-cover={record && recordLabel === "cover"} class:soft-face={Boolean(softCover)}>
       {#if showSetArtwork}
-        <ArtworkImage urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} generated={artworkTrack.provider === "radio" ? { title: artworkTrack.title, album: artworkTrack.title } : artworkTrack} logo={stationLogo} generatedText={false} label={record} />
+        <ArtworkImage {onArtworkError} urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkFailed ? null : artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={artworkFailed || verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} generated={artworkTrack.provider === "radio" ? { title: artworkTrack.title, album: artworkTrack.title } : artworkTrack} logo={stationLogo} generatedText={false} label={record} />
       {/if}
       {#if (artworkMode === "detected" || artworkMode === "both") && detectedArtworkUrl}
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />

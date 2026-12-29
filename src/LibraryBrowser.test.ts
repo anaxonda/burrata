@@ -545,7 +545,7 @@ describe('saved library views', () => {
     const artistProviderId = `${account}.YXJ0aXN0`;
     const albumProviderId = `${account}.YWxidW0`;
     const artistEntry: LibraryEntity = { ...artist, provider, providerId: artistProviderId, id: `artist:ref:${provider}:${artistProviderId}` };
-    const serverAlbum: LibraryEntity = { ...albumVersion(`album:ref:${provider}:${albumProviderId}`, 'Fixture Album', artistEntry.name, provider, '2021'), providerId: albumProviderId };
+    const serverAlbum: LibraryEntity = { ...albumVersion(`album:ref:${provider}:${albumProviderId}`, 'Fixture Album', artistEntry.name, provider, '2021'), providerId: albumProviderId, artworkUrl: 'https://img.test/dead.jpg' };
     const otherVersion = albumVersion('album:musicbrainz:fixture', serverAlbum.name, serverAlbum.artist, 'musicbrainz', '2021');
     const track: Track = { ...saved, provider, providerId: `${account}.track`, id: `${provider}:${account}.track`, album: serverAlbum.name, albumArtist: artistEntry.name, provenance: { serverArtistId: 'artist', serverAlbumId: 'album' } };
     const unrelated: Track = { ...track, providerId: `${account}.unrelated`, id: `${provider}:${account}.unrelated`, albumArtist: 'Different album artist' };
@@ -567,6 +567,8 @@ describe('saved library views', () => {
     const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entity: artistEntry }, call });
     await settle();
     expect(target.querySelector('.album-family')).not.toBeNull();
+    target.querySelector('.album-family .card-art img')!.dispatchEvent(new Event('error'));
+    await settle();
     expect(call.mock.calls.some(([command]) => command === 'list_library_entity_tracks')).toBe(false);
     for (const enter of intersects) enter();
     await vi.waitFor(() => {
