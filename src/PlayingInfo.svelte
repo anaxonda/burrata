@@ -10,7 +10,7 @@
   import { getContext, onMount } from "svelte";
   import { TRACK_BOOKMARKS, type TrackBookmarksContext } from "./lib/track-bookmark-context";
   import { SOURCE_OPENER, type SourceOpener } from "./lib/source-opening";
-  import { liveBpmLabel, bpmAlternativeHint, bpmNumber } from "./lib/live-bpm";
+  import { pairLabel, type TempoPair, liveBpmLabel, bpmAlternativeHint, bpmNumber } from "./lib/live-bpm";
   import { retimedBpm } from "./lib/beat-correction";
   import { classicalTrackDisplay, displayAlbum, trackDisplayVersion } from "./lib/track-display";
   import { metadataCount } from "./lib/provider-counts";
@@ -47,7 +47,7 @@ import { playingSourceNote } from "./lib/playing-source";
     const matches = field === "bpm" ? typeof value === "number" && track.bpm != null && Math.abs(value - track.bpm) <= 0.1
       : typeof value === "string" && track.key != null && value.trim().toLowerCase() === track.key.trim().toLowerCase();
     if (!matches || /failed|error|unavailable|no[_ -](?:confident[_ -])?estimate/i.test(String(analysis.status ?? ""))) return "";
-    return ` · estimated${field === "bpm" && typeof analysis.relatedTempoAlternativeBpm === "number" ? ` · alternative ${bpmNumber(analysis.relatedTempoAlternativeBpm, true)} BPM` : ""}`;
+    return ` · estimated${!pair && field === "bpm" && typeof analysis.relatedTempoAlternativeBpm === "number" ? ` · alternative ${bpmNumber(analysis.relatedTempoAlternativeBpm, true)} BPM` : ""}`;
   }
 
   let {
@@ -103,7 +103,7 @@ import { playingSourceNote } from "./lib/playing-source";
     stationName = "",
     stationUrl: suppliedStationUrl = "",
     liveBpm = null,
-    correctedBpm = null,
+    correctedBpm = null, pair = null, onUseTempo,
     liveKey = null,
     liveBpmStatus,
     liveKeyStatus = undefined,
@@ -181,6 +181,8 @@ import { playingSourceNote } from "./lib/playing-source";
     liveBpm?: LiveBpmEstimate | null;
     /** Tempo after a tapped beat correction changed the beat level; printed BPM follows it. */
     correctedBpm?: number | null;
+    pair?: TempoPair | null;
+    onUseTempo?: () => void;
     liveKey?: LiveKeyEstimate | null;
     liveBpmStatus?: "disabled" | "unsupported" | "paused" | "warming" | "estimating" | "insufficient" | "unavailable" | "waiting";
     liveBpmStatusReason?: string | null;
@@ -378,6 +380,8 @@ import { playingSourceNote } from "./lib/playing-source";
   const plays = $derived(metadataCount(track,candidate,["plays", "playCount", "play_count", "playcount"]));
   const formatCount = (value: number) => new Intl.NumberFormat().format(value);
   const currentLiveBpm = $derived(liveBpm?.trackId === track.id ? liveBpm : null);
+  const tempoHint = $derived(pair ? bpmAlternativeHint({ bpm: pair.bpm, relatedTempoAlternativeBpm: pair.other })
+    : currentLiveBpm ? bpmAlternativeHint(currentLiveBpm) : null);
   /** Replaces the live key, which hears only a short window. */
   const wholeSongKey = $derived(track.key ? "" : analysisEstimate?.key?.key ?? "");
   const currentLiveKey = $derived(liveKey?.trackId === track.id ? liveKey : null);
@@ -458,6 +462,13 @@ import { playingSourceNote } from "./lib/playing-source";
     };
   }
 </script>
+
+{#snippet tempo(single: string)}
+  {#if pair && onUseTempo && !webDevice.active?.guest}
+    <span class="tempo-pair">{bpmNumber(pair.bpm)} / <button type="button" aria-label={`Use ${bpmNumber(pair.other)} BPM`} onclick={onUseTempo}>{bpmNumber(pair.other)} BPM</button></span>
+  {:else if pair}<span class="tempo-pair">{pairLabel(pair)}</span>
+  {:else}{single}{/if}
+{/snippet}
 
 <div class="playing-info-backdrop" class:docked class:resizing style={`--info-panel-width:${Math.max(280, Math.min(420, panelWidth))}px`} role="presentation" onclick={(event) => { if (!docked && event.target === event.currentTarget) onClose(); }}>
   <aside
@@ -625,8 +636,8 @@ import { playingSourceNote } from "./lib/playing-source";
       {:else if candidate?.title}<div><dt>Audio source</dt><dd title={candidate.title}>{#if candidate.url && /^https:\/\//i.test(candidate.url)}<a class="playlist-membership-link" href={candidate.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, candidate!.url!)}>{candidate.title} ↗︎</a>{:else}{candidate.title}{/if}{#if copyableSourceUrl(candidate.url)}<button type="button" class="copy-source icon-button" aria-label="Copy audio source link" title="Copy audio source link" onclick={() => void copyAudioSource(copyableSourceUrl(candidate!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
       {#if unverifiedBy}<div class="album-match"><dt>Match</dt><dd data-testid="match-note">Matched by {unverifiedBy}, not verified{#if onRejectMatch && !aiDownload} <button type="button" class="playlist-membership-link" data-testid="reject-match" disabled={refusingSource} title={albumSource ? "Look for another source and never use this one for this album again" : "Look for another source and never use this upload for this song again"} onclick={() => void refuseSource()}>Not the right song</button>{/if}</dd></div>{/if}
       {#if candidate?.uploader}<div><dt>Uploader</dt><dd title={candidate.uploader}>{candidate.uploader}</dd></div>{/if}
-      {#if track.bpm}<div><dt>Tempo</dt><dd>{bpmNumber(retimedBpm(track.bpm, correctedBpm), true)} BPM{estimateNote(track, "bpm")}</dd></div>{:else if analysisEstimate?.bpm && Number.isFinite(analysisEstimate.bpm.bpm) && analysisEstimate.bpm.bpm > 0}<div><dt>Tempo</dt><dd>{bpmNumber(retimedBpm(analysisEstimate.bpm.bpm, correctedBpm), true)} BPM · estimated from audio</dd></div>{:else if analysisStatus}<div><dt>Tempo</dt><dd>{analysisStatusText()}</dd></div>{/if}
-      {#if currentLiveBpm || acceptedLastLiveBpm}<div class="live-bpm" title={currentLiveBpm ? `Approximate tempo estimated from ${currentLiveBpm.windowSeconds.toFixed(1)} seconds of current playback${bpmAlternativeHint(currentLiveBpm) ? `. ${bpmAlternativeHint(currentLiveBpm)}` : ""}` : undefined}><dt>{currentLiveBpm ? "Live BPM" : "Last BPM"}</dt><dd>{currentLiveBpm ? liveBpmLabel({ ...currentLiveBpm, bpm: retimedBpm(currentLiveBpm.bpm, correctedBpm) }) : `${bpmNumber(acceptedLastLiveBpm!.value, true)} BPM`}{#if acceptedLastLiveBpm}<small class="last-measurement">{lastMeasurementText(acceptedLastLiveBpm.measuredAt, acceptedLastLiveBpm.positionSeconds)}</small>{/if}</dd></div>{:else if currentLiveStatus && (playbackSettings || currentLiveStatus !== "disabled")}<div class="live-bpm" title={liveBpmStatusReason ?? undefined}><dt>Live BPM</dt><dd>{liveBpmStatusReason ? liveBpmStatusReason.slice(0, 160) : {disabled:"Disabled · enable in Settings → Playback",unsupported:"This source has no supported Web Audio PCM route",paused:"Paused",warming:"Listening for audio…",estimating:"Estimating BPM…",insufficient:"No live BPM reading yet",waiting:"Waiting for the current playback buffer…",unavailable:"Estimate temporarily unavailable"}[currentLiveStatus]}</dd></div>{/if}
+      {#if track.bpm}<div><dt>Tempo</dt><dd>{@render tempo(bpmNumber(retimedBpm(track.bpm, correctedBpm), true) + " BPM")}{estimateNote(track, "bpm")}</dd></div>{:else if analysisEstimate?.bpm && Number.isFinite(analysisEstimate.bpm.bpm) && analysisEstimate.bpm.bpm > 0}<div><dt>Tempo</dt><dd>{@render tempo(bpmNumber(retimedBpm(analysisEstimate.bpm.bpm, correctedBpm), true) + " BPM")} · estimated from audio</dd></div>{:else if analysisStatus}<div><dt>Tempo</dt><dd>{analysisStatusText()}</dd></div>{/if}
+      {#if currentLiveBpm || acceptedLastLiveBpm}<div class="live-bpm" title={currentLiveBpm ? `Approximate tempo estimated from ${currentLiveBpm.windowSeconds.toFixed(1)} seconds of current playback${tempoHint ? `. ${tempoHint}` : ""}` : undefined}><dt>{currentLiveBpm ? "Live BPM" : "Last BPM"}</dt><dd>{#if currentLiveBpm}{@render tempo(liveBpmLabel({ ...currentLiveBpm, bpm: retimedBpm(currentLiveBpm.bpm, correctedBpm) }))}{:else if acceptedLastLiveBpm}{bpmNumber(acceptedLastLiveBpm.value, true)} BPM<small class="last-measurement">{lastMeasurementText(acceptedLastLiveBpm.measuredAt, acceptedLastLiveBpm.positionSeconds)}</small>{/if}</dd></div>{:else if currentLiveStatus && (playbackSettings || currentLiveStatus !== "disabled")}<div class="live-bpm" title={liveBpmStatusReason ?? undefined}><dt>Live BPM</dt><dd>{liveBpmStatusReason ? liveBpmStatusReason.slice(0, 160) : {disabled:"Disabled · enable in Settings → Playback",unsupported:"This source has no supported Web Audio PCM route",paused:"Paused",warming:"Listening for audio…",estimating:"Estimating BPM…",insufficient:"No live BPM reading yet",waiting:"Waiting for the current playback buffer…",unavailable:"Estimate temporarily unavailable"}[currentLiveStatus]}</dd></div>{/if}
       {#if !wholeSongKey && (currentLiveKey || acceptedLastLiveKey)}<div class="live-bpm" title={currentLiveKey ? `Provisional key profile from ${currentLiveKey.windowSeconds.toFixed(1)} seconds of current playback. This does not change saved track metadata.` : undefined}><dt>{currentLiveKey ? "Live key" : "Last key"}</dt><dd>{currentLiveKey ? `${currentLiveKey.key} · recent window` : acceptedLastLiveKey!.value}{#if acceptedLastLiveKey}<small class="last-measurement">{lastMeasurementText(acceptedLastLiveKey.measuredAt, acceptedLastLiveKey.positionSeconds)}</small>{/if}</dd></div>{:else if !wholeSongKey && liveKeyStatusText()}<div class="live-bpm live-key-status"><dt>Live key</dt><dd>{liveKeyStatusText()}</dd></div>{/if}
       {#if track.key}<div><dt>Key</dt><dd>{track.key}{estimateNote(track, "key")}</dd></div>{:else if wholeSongKey}<div><dt>Key</dt><dd>{wholeSongKey} · estimated from audio</dd></div>{:else if !currentLiveKey && !acceptedLastLiveKey}<div><dt>Key</dt><dd>{analysisStatus ? analysisStatusText() : "Not analyzed"}</dd></div>{/if}
       {#if track.label}<div><dt>Label</dt><dd>{track.label}</dd></div>{/if}
@@ -722,6 +733,8 @@ import { playingSourceNote } from "./lib/playing-source";
   dl > div { display: flex; justify-content: space-between; gap: 10px; min-width: 0; padding: 8px 0; border-bottom: 1px solid var(--line); }
   dt { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
   dd { min-width: 0; margin: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+  dl > div:has(.tempo-pair) { grid-column: 1 / -1; align-items: center; }
+  .tempo-pair button { font: inherit; padding: 7px 3px; color: var(--accent); text-decoration: underline; cursor: pointer; }
   dd:has(.copy-source){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px;overflow:hidden}
   dd:has(.copy-source)>a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .album-match dd,.album-match button { white-space: normal; overflow-wrap: anywhere; text-align: right; }

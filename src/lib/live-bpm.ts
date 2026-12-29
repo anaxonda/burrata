@@ -48,3 +48,21 @@ export function bpmAlternativeHint(value: { bpm: number; relatedTempoAlternative
   const alternative = bpmOctaveAlternative(value);
   return alternative === null ? null : `Could also be felt as ${Math.round(alternative)} BPM (${alternative < value.bpm ? "half" : "double"} time)`;
 }
+
+export type TempoPair = { bpm: number; other: number };
+type TempoSource = { bpm?: number; relatedTempoAlternativeBpm?: number | null };
+
+/** Use the detector's octave choice, but derive both rounded numbers from the beat clock.
+ * Keep the choice through small drift and missing alternatives until the lock changes. */
+export function tempoPair(bpm: number, source?: TempoSource | null, previous?: TempoPair | null): TempoPair | null {
+  const supplied = bpmOctaveAlternative({ bpm, relatedTempoAlternativeBpm: source?.relatedTempoAlternativeBpm })
+    ?? bpmOctaveAlternative({ bpm, relatedTempoAlternativeBpm: source?.bpm });
+  const factor = supplied ? (supplied < bpm ? .5 : 2)
+    : previous && Math.abs(bpm / previous.bpm - 1) < .04 ? previous.other / previous.bpm
+    : bpm > 120 ? .5 : bpm < 80 ? 2 : null;
+  return factor ? { bpm, other: bpm * factor } : null;
+}
+
+export function pairLabel(pair: TempoPair, compact = false): string {
+  return `${bpmNumber(pair.bpm)} / ${bpmNumber(pair.other)}${compact ? "" : " BPM"}`;
+}
