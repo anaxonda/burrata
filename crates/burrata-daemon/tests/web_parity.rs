@@ -513,6 +513,11 @@ async fn radio_favorites_share_one_catalog_membership() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn radio_favorites_distinguish_recordings_after_catalog_refresh_and_restart() {
+    check_radio_favorites(true).await;
+    check_radio_favorites(false).await;
+}
+
+async fn check_radio_favorites(studio_has_isrc: bool) {
     use burrata_providers::radio::radio_song_track;
     use burrata_providers::radio_song::{CatalogAnswers, Resolution};
 
@@ -520,7 +525,7 @@ async fn radio_favorites_distinguish_recordings_after_catalog_refresh_and_restar
         "id":"fixture", "name":"Fixture", "sourceUrl":"", "streamUrl":""
     }))
     .unwrap();
-    let [(a, studio), (b, live)] = ["USABC1234567", "USABC1234568"].map(|code| {
+    let [(a, mut studio), (b, live)] = ["USABC1234567", "USABC1234568"].map(|code| {
         let metadata = serde_json::from_value(json!({
             "stationId":"fixture", "artist":"Fixture Artist", "title":"Fixture Song",
             "sourceUrl":"", "metadataConfidence":"high", "identifiers":{"isrc":code}
@@ -541,6 +546,9 @@ async fn radio_favorites_distinguish_recordings_after_catalog_refresh_and_restar
         (song, catalog)
     });
     assert_eq!(a.id, b.id);
+    if !studio_has_isrc {
+        studio.isrc = None;
+    }
     let mut h = Harness::start().await;
     for (song, catalog) in [(&a, &studio), (&b, &live)] {
         assert!(matches!(
@@ -556,6 +564,22 @@ async fn radio_favorites_distinguish_recordings_after_catalog_refresh_and_restar
             h.full("set_favorite", json!({"track":a,"value":true}))
                 .await
                 .unwrap();
+            // A later uncoded observation and a catalog refresh must retain A's evidence.
+            let mut alias = a.clone();
+            alias.provider_id = "another-broadcast".into();
+            alias.id = format!("radio_song:{}", alias.provider_id);
+            alias.isrc = None;
+            let store = &h.daemon.service.ctx.store;
+            assert!(matches!(
+                CatalogAnswers::default().adopt(
+                    store,
+                    &alias,
+                    &mut vec![studio.clone()],
+                    "musicbrainz"
+                ),
+                Some(Resolution::Resolved(_))
+            ));
+            store.cache_track(&studio).unwrap();
             let listed = h
                 .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
                 .await
@@ -594,6 +618,12 @@ async fn radio_favorites_distinguish_recordings_after_catalog_refresh_and_restar
             .store
             .radio_recording_links(false)
             .unwrap();
+        // A fresh search for B must reject A even if it is the only hit.
+        let mut hits = vec![studio.clone()];
+        assert!(CatalogAnswers::default()
+            .adopt(&h.daemon.service.ctx.store, &b, &mut hits, "musicbrainz")
+            .is_none());
+        assert!(hits.is_empty());
         assert_eq!(links.recording(&b), Some(&live.id));
         assert_eq!(links.recording(&a), Some(&studio.id));
         assert!(!links.by_id.contains_key(&a.id));

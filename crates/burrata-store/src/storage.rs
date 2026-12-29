@@ -4163,7 +4163,7 @@ impl Store {
                 apply_hydration_metadata(track, (false, row.get(3).map_err(err)?, manual))?.0
             };
             // As in recording_has_another_isrc, every listing with codes must agree.
-            let known = burrata_core::recording_identity::known_isrcs(&track);
+            let known = radio_listing_isrcs(&track);
             if !known.is_empty() {
                 codes
                     .entry(recording)
@@ -8093,9 +8093,13 @@ impl Store {
         song: &Track,
         listing: &str,
     ) -> Result<bool> {
-        if song.isrc.is_none() {
+        let Some(code) = song
+            .isrc
+            .as_deref()
+            .and_then(burrata_core::recording_identity::normalize_isrc)
+        else {
             return Ok(false);
-        }
+        };
         let mut statement = conn
             .prepare(
                 "SELECT metadata FROM catalog_listings WHERE recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?1)",
@@ -8108,7 +8112,12 @@ impl Store {
             .map_err(err)?;
         for raw in listings {
             let saved = hydrate(self.hooks.as_ref(), conn, decode(raw)?)?;
-            if burrata_core::recording_identity::another_isrc(song, &saved) {
+            let known = if song.provider == "radio_song" {
+                radio_listing_isrcs(&saved)
+            } else {
+                burrata_core::recording_identity::known_isrcs(&saved)
+            };
+            if !known.is_empty() && !known.contains(&code) {
                 return Ok(true);
             }
         }
@@ -12792,6 +12801,21 @@ fn unsorted_library_selection_token(
     format!("{:x}", digest.finalize())
 }
 
+// Recognition constrains radio matches when the listing lacks catalog codes.
+// Keep it separate from catalog identity and use it for every alias of this listing.
+fn radio_listing_isrcs(track: &Track) -> BTreeSet<String> {
+    let mut known = burrata_core::recording_identity::known_isrcs(track);
+    if known.is_empty() {
+        let observation = &track.provenance["radioObservation"];
+        known.extend(
+            radio_observation_ids(observation)
+                .filter_map(|id| observation["isrcByTrackId"][id].as_str())
+                .filter_map(burrata_core::recording_identity::normalize_isrc),
+        );
+    }
+    known
+}
+
 fn radio_observation_ids(observation: &serde_json::Value) -> impl Iterator<Item = &str> {
     std::iter::once(&observation["trackId"])
         .chain(
@@ -12869,6 +12893,13 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
                         .map(str::to_owned)
                         .collect();
                     observation["previousTrackIds"] = serde_json::json!(ids);
+                    if let Some(previous_codes) = previous["isrcByTrackId"].as_object() {
+                        let mut codes = previous_codes.clone();
+                        if let Some(incoming) = observation["isrcByTrackId"].as_object() {
+                            codes.extend(incoming.clone());
+                        }
+                        observation["isrcByTrackId"] = serde_json::Value::Object(codes);
+                    }
                 }
             }
             for names in [
