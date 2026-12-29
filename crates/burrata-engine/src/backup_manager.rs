@@ -4896,6 +4896,7 @@ mod tests {
 
     #[test]
     fn replace_preserves_current_machine_state_and_uses_portable_archive_data() {
+        use crate::storage::ai_match::SOULSEEK_QUESTIONS;
         let archive_dir = tempfile::tempdir().unwrap();
         let archive_store =
             crate::storage_open::open_store(&archive_dir.path().join("burrata.sqlite")).unwrap();
@@ -4919,6 +4920,15 @@ mod tests {
             .set_json_preference(
                 "connections",
                 &serde_json::json!({"discogsEnabled":true,"discogsToken":"archive-secret"}),
+            )
+            .unwrap();
+        archive_store.refuse_soulseek_file("other-device").unwrap();
+        archive_store
+            .set_provider_cache(
+                SOULSEEK_QUESTIONS,
+                "other-device",
+                &serde_json::Value::Null,
+                3600,
             )
             .unwrap();
         let archive_id = Uuid::new_v4();
@@ -4984,6 +4994,15 @@ mod tests {
         current_settings.download_audio_verification_enabled = true;
         current_settings.playback_diagnostics_enabled = true;
         current_settings.ai_matching.enabled = true;
+        current.refuse_soulseek_file("local-file").unwrap();
+        current
+            .set_provider_cache(
+                SOULSEEK_QUESTIONS,
+                "pending",
+                &serde_json::Value::Null,
+                3600,
+            )
+            .unwrap();
         current.save_settings(&current_settings).unwrap();
         assert_eq!(
             current
@@ -5060,6 +5079,20 @@ mod tests {
         drop(staged);
         let staged =
             crate::storage_open::open_store(&stage_dir.path().join("burrata.sqlite")).unwrap();
+        assert!(!staged.soulseek_file_refused("other-device").unwrap());
+        assert_eq!(
+            staged
+                .get_provider_cache(SOULSEEK_QUESTIONS, "other-device")
+                .unwrap(),
+            None
+        );
+        assert!(staged.soulseek_file_refused("local-file").unwrap());
+        assert_eq!(
+            staged
+                .get_provider_cache(SOULSEEK_QUESTIONS, "pending")
+                .unwrap(),
+            Some(serde_json::Value::Null)
+        );
         assert!(staged.is_guest_song("spotify:guest").unwrap());
 
         assert!(staged

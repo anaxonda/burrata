@@ -284,6 +284,8 @@ pub async fn resolve_source(
         }
     }
 
+    let mut unresolved = None;
+    let mut waiting_for_soulseek = false;
     for provider in providers {
         if ops.cancelled() {
             break;
@@ -343,31 +345,27 @@ pub async fn resolve_source(
                 ));
             }
         }
-        if provider == "slskd" && soulseek_album.is_none() && !ops.cancelled() {
-            if let Some(candidate) = ops
-                .soulseek_help(track, ranked)
-                .await
-                .filter(|c| !ops.cancelled() && is_usable_soulseek(c))
-            {
-                return Resolution {
-                    candidate: Some(candidate),
-                    failures,
-                    waiting_for_soulseek: false,
-                };
+        if provider == "slskd" {
+            if soulseek_album.is_none() {
+                unresolved = Some(ranked);
+            }
+            if wait_for_soulseek {
+                waiting_for_soulseek = true;
+                break;
             }
         }
-        if provider == "slskd" && wait_for_soulseek && !ops.cancelled() {
-            return Resolution {
-                candidate: None,
-                failures,
-                waiting_for_soulseek: true,
-            };
-        }
     }
+    let candidate = match unresolved {
+        Some(rows) if !ops.cancelled() => ops
+            .soulseek_help(track, rows)
+            .await
+            .filter(|c| !ops.cancelled() && is_usable_soulseek(c)),
+        _ => None,
+    };
     Resolution {
-        candidate: None,
+        waiting_for_soulseek: waiting_for_soulseek && candidate.is_none() && !ops.cancelled(),
+        candidate,
         failures,
-        waiting_for_soulseek: false,
     }
 }
 
@@ -780,6 +778,37 @@ mod tests {
                 if ordinary { "normal" } else { "suggested" }
             );
             assert_eq!(*fake.asked.lock().unwrap(), !ordinary);
+        }
+    }
+
+    #[tokio::test]
+    async fn accepted_fallback_precedes_soulseek_help_unless_waiting() {
+        for wait in [false, true] {
+            let mut fake = Fake::default();
+            let peer = candidate("slskd", "suggested", 0.);
+            fake.suggestion = Some(peer.clone());
+            fake.found.insert("slskd".into(), Ok(vec![peer]));
+            fake.verdicts.insert("suggested".into(), rejected());
+            fake.found.insert(
+                "youtube".into(),
+                Ok(vec![candidate("youtube", "normal", 1.)]),
+            );
+            fake.verdicts.insert("normal".into(), exact());
+            let result = resolve_source(
+                &fake,
+                &Track::default(),
+                &order(&["slskd", "youtube"]),
+                None,
+                None,
+                wait,
+            )
+            .await;
+            assert_eq!(
+                result.candidate.unwrap().id,
+                if wait { "suggested" } else { "normal" }
+            );
+            assert_eq!(*fake.asked.lock().unwrap(), wait);
+            assert!(!result.waiting_for_soulseek);
         }
     }
 

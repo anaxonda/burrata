@@ -9423,6 +9423,21 @@ fn refuse_playback_only(candidate: &Candidate) -> Result<(), String> {
     Ok(())
 }
 
+// A wait policy stops the ordinary sequence at Soulseek. Otherwise the
+// saved search can only be used after every configured provider has run.
+fn next_download_fallback(
+    providers: &mut impl Iterator<Item = String>,
+    unresolved: &mut Option<Vec<Candidate>>,
+    wait_for_soulseek: bool,
+) -> Option<(String, Option<Vec<Candidate>>)> {
+    if !wait_for_soulseek || unresolved.is_none() {
+        if let Some(provider) = providers.next() {
+            return Some((provider, None));
+        }
+    }
+    unresolved.take().map(|rows| ("slskd".into(), Some(rows)))
+}
+
 impl AcquisitionManager {
     pub fn new(
         host: Arc<dyn AcquisitionHost>,
@@ -12686,14 +12701,25 @@ impl AcquisitionManager {
         let mut failures = vec![
             serde_json::json!({"provider":original_provider,"candidateId":job.candidate.id,"error":first_error}),
         ];
-        for provider in providers {
+        let mut providers = providers.into_iter();
+        let mut unresolved = None;
+        while let Some((provider, saved_rows)) = next_download_fallback(
+            &mut providers,
+            &mut unresolved,
+            settings.soulseek_wait_for_source,
+        ) {
             if *rx.borrow() {
                 return Err("Cancelled".into());
             }
-            let ids = vec![provider.clone()];
-            let found = tokio::select! {
-                found = self.find_candidates(&expected, &ids, settings) => found,
-                _ = rx.changed() => return Err("Cancelled".into()),
+            let asking = saved_rows.is_some();
+            let found = if let Some(rows) = saved_rows {
+                Ok(rows)
+            } else {
+                let ids = vec![provider.clone()];
+                tokio::select! {
+                    found = self.find_candidates(&expected, &ids, settings) => found,
+                    _ = rx.changed() => return Err("Cancelled".into()),
+                }
             };
             let mut candidates = match found {
                 Ok(found) => found,
@@ -12779,6 +12805,10 @@ impl AcquisitionManager {
                         .action
                             == crate::recording_match::MatchAction::Accept
                 }) {
+                    if !asking {
+                        unresolved = Some(rows);
+                        continue;
+                    }
                     if let Some(choice) = soulseek_ai::automatic(
                         self,
                         &expected,
@@ -14863,6 +14893,33 @@ pub async fn download_direct(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unresolved_soulseek_fallback_keeps_the_search_until_normal_sources_run() {
+        for wait in [false, true] {
+            let mut providers = ["slskd".to_owned(), "youtube".to_owned()].into_iter();
+            let mut pending = None;
+            let (first, saved) =
+                next_download_fallback(&mut providers, &mut pending, wait).unwrap();
+            assert_eq!(first, "slskd");
+            assert!(saved.is_none());
+            pending = Some(vec![Candidate {
+                id: "peer-file".into(),
+                ..Default::default()
+            }]);
+            if !wait {
+                // A successful download here exits before any paid step.
+                let (second, saved) =
+                    next_download_fallback(&mut providers, &mut pending, wait).unwrap();
+                assert_eq!(second, "youtube");
+                assert!(saved.is_none());
+            }
+            let (last, saved) = next_download_fallback(&mut providers, &mut pending, wait).unwrap();
+            assert_eq!(last, "slskd");
+            assert_eq!(saved.unwrap()[0].id, "peer-file");
+            assert!(pending.is_none());
+        }
+    }
+
     #[test]
     fn first_accepted_stop_reason_survives_the_other_signal() {
         for host in [true, false] {

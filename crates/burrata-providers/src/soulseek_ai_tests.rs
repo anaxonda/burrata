@@ -199,11 +199,22 @@ async fn automatic_choice_is_bound_to_file_and_reused_after_restart() {
         .await
         .is_none());
     assert!(ai.sent.lock().unwrap().is_empty());
+    let mut rows: Vec<_> = (0..13)
+        .map(|i| {
+            let mut row = uncertain();
+            row.id = format!("file-{i}");
+            let CandidateSource::Soulseek { filename, .. } = row.source.as_mut().unwrap();
+            *filename = format!("Album/{i} Unknown.flac");
+            row.reasons.push("availability:free-upload-slot".into());
+            row
+        })
+        .collect();
     let mut chosen = search
-        .automatic(vec![uncertain()], &settings, false, &[])
+        .automatic(rows.clone(), &settings, false, &[])
         .await
         .unwrap();
     assert!(authorized(&store, &track, &chosen));
+    let selected = chosen.id.clone();
     let file = artifact(&track, &chosen);
     assert_ne!(file.id, track.id);
     assert_eq!(file.provenance["aiMatched"], true);
@@ -223,18 +234,41 @@ async fn automatic_choice_is_bound_to_file_and_reused_after_restart() {
         connection: &a.connection,
         transport: ai.as_ref(),
     };
+    rows.reverse();
+    for row in &mut rows {
+        row.reasons = vec!["availability:queued-remotely".into()];
+    }
     let chosen = search
-        .automatic(vec![uncertain()], &settings, false, &[])
+        .automatic(rows.clone(), &settings, false, &[])
         .await
         .unwrap();
+    assert_eq!(chosen.id, selected);
     assert!(check_file(&store, &track, &chosen, 229., &[]).is_ok());
     assert!(check_file(&store, &track, &chosen, 280., &[]).is_err());
     assert!(!authorized(&store, &track, &chosen));
     assert!(search
-        .automatic(vec![uncertain()], &settings, false, &[])
+        .automatic(rows.clone(), &settings, false, &[])
         .await
         .is_none());
-    assert_eq!(ai.sent.lock().unwrap().len(), 1);
+    // Same-device restore rebuilds the cache. Other eligible rows still exist,
+    // so losing the question would trigger another call despite the refusal.
+    let restored = crate::test_support::open_store(&dir.path().join("restored.sqlite")).unwrap();
+    restored.save_settings(&settings).unwrap();
+    store.carry_ai_limits_into(&restored).unwrap();
+    assert!(refused(&restored, &track, &chosen));
+    let restored_search = Search {
+        store: &restored,
+        ..search
+    };
+    assert!(restored_search
+        .automatic(rows, &settings, false, &[])
+        .await
+        .is_none());
+    let sent = ai.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    let data: Value =
+        serde_json::from_str(sent[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(data["files"].as_array().unwrap().len(), MAX_UPLOADS);
 }
 
 #[test]
@@ -260,7 +294,8 @@ fn embedded_contradictions_are_refused_before_retagging() {
 #[tokio::test]
 async fn automatic_job_stops_before_touching_an_existing_library_file() {
     let (dir, store) = store();
-    let track = named("already-downloaded");
+    let mut track = named("already-downloaded");
+    track.provider_id = "already-downloaded".into();
     let ai = FakeAi::new(&[r#"{"choice":1}"#]);
     let a = asker(&store, ai.clone(), track.clone());
     let settings = store.settings().unwrap();
