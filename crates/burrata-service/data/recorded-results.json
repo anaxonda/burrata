@@ -2,6 +2,15 @@
   "about": "Recorded shapes of shared-tool results that a client reshapes or reads strictly. The desktop guard (src-tauri/src/typed_decode_guard_tests.rs) decodes the typed ones into the desktop structs; src/lib/recorded-results.test.ts runs the rest through the web transport's result mappers. Five additional exact daemon replies were captured in isolated direct API replay of candidate 12fc59af; source receipt: .cache/evidence/linux-12fc59af/isolated-direct-api.json (private qualification evidence, empty offline profile). One more exact search_tracks reply was captured using only the library provider in a disposable loopback profile; source: .cache/evidence/linux-12fc59af/web-mapper-captures.json. Twelve more replies were captured from candidate 12fc59af in a loopback-only disposable profile using a generated WAV and local slskd fixture. The enqueue host name was replaced with fixture-host. The autotag approval was captured with a synthetic review record seeded in the disposable profile. The browser import queue reply was captured from the 12fc59af desktop package in a disposable offline profile and verified by polling the native messaging helper.",
   "results": {
     "analysis_status": {"hasMore": false, "items": [], "limit": 10, "offset": 0, "total": 0},
+    "get_app_status": {
+      "running": true,
+      "headless": true,
+      "playback": "idle",
+      "version": "0.1.68",
+      "commit": "beec70176",
+      "busy": false,
+      "burrataUpdate": {"enabled": true, "version": null, "tag": null}
+    },
     "get_autotag_status": {"hasMore": false, "items": [], "limit": 10, "offset": 0, "total": 0},
     "get_backup_job": {"job": null},
     "list_deleted_collections": {"items": [], "total": 0},
