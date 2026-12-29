@@ -66,7 +66,8 @@ export function lyricsPress(node: HTMLElement, options: LyricsPressOptions) {
   };
   // Cancel native panning from the second contact through the last lift.
   const pinch = (event: TouchEvent) => {
-    const [a, b] = event.touches;
+    // Touch.target stays at the original element, even when fingers move across words.
+    const [a, b] = Array.from(event.touches).filter(touch => touch.target instanceof Node && node.contains(touch.target));
     if (event.type === "touchstart" && b) cancelPress();
     if (pinchDistance === null && !b) return;
     event.preventDefault();

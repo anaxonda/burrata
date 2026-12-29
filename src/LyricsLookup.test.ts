@@ -76,7 +76,7 @@ describe("looking up words in lyrics", () => {
     const size = target.querySelector('[aria-label="Reset lyrics text size"]')!;
     const wheel = (ctrlKey: boolean) => node.dispatchEvent(new WheelEvent("wheel", { ctrlKey, deltaY: -1, bubbles: true, cancelable: true }));
     const touch = (type: string, ...xs: number[]) => node.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }),
-      { touches: xs.map(clientX => ({ clientX, clientY: 0 })) }));
+      { touches: xs.map(clientX => ({ target: node, clientX, clientY: 0 })) }));
     try {
       expect(wheel(false)).toBe(true);
       expect(wheel(true)).toBe(false);
@@ -105,6 +105,27 @@ describe("looking up words in lyrics", () => {
       if (enabled) expect(popup()).toBeTruthy();
       else expect(onSeek).toHaveBeenCalledWith(10);
     } finally { localStorage.removeItem("burrata.lyrics-text-size.v1"); }
+  });
+
+  it.each(["inside", "outside"])("ignores a finger outside lyrics when lifting %s first", async first => {
+    lyricsLookup.set(false);
+    const { target, onSeek } = await show();
+    const node = target.querySelector<HTMLElement>(".lyrics-seek-line")!;
+    const outside = { target, clientX: 0, clientY: 0 };
+    const inside = { target: node, clientX: 100, clientY: 0 };
+    const touch = (contact: typeof inside, type: string, ...touches: typeof inside[]) =>
+      contact.target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches }));
+    touch(outside, "touchstart", outside);
+    pointer(node, "down", { pointerType: "touch", pointerId: 2, isPrimary: false });
+    expect(touch(inside, "touchstart", outside, inside)).toBe(true);
+    inside.clientX = 150;
+    expect(touch(inside, "touchmove", outside, inside)).toBe(true);
+    const [a, b] = first === "inside" ? [inside, outside] : [outside, inside];
+    touch(a, "touchend", b);
+    touch(b, "touchend");
+    await press(node, 0, { pointerType: "touch" });
+    expect(target.querySelector('[aria-label="Reset lyrics text size"]')!.textContent).toBe("100%");
+    expect(onSeek).toHaveBeenCalledWith(10);
   });
 
   it("changes nothing while it is off, or where it is not offered", async () => {

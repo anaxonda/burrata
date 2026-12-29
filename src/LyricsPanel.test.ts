@@ -25,6 +25,39 @@ function render(result: CurrentTrackLyrics, absolutePosition = 0, extra: Record<
 }
 
 describe("LyricsPanel", () => {
+  it("multiplies the synced, plain and fullscreen font sizes by the selected scale", async () => {
+    // jsdom has no text layout. Check the declarations that consume the panel's scale.
+    const css = (await import("./LyricsPanel.svelte?raw")).default.split("<style>")[1].replace(/\s+/g, " ");
+    expect(css).toMatch(/\.lyrics-scroll p\s*\{[^}]*font-size:\s*calc\(1rem \* var\(--lyrics-scale\)\)/);
+    expect(css).toMatch(/\.lyrics-unsynced\s*\{[^}]*font-size:\s*calc\(1em \* var\(--lyrics-scale\)\)/);
+    expect(css).toMatch(/\.fullscreen \.lyrics-scroll,\s*\.fullscreen \.lyrics-unsynced\s*\{[^}]*font-size:\s*calc\(clamp\([^)]+\) \* var\(--lyrics-scale\)\)/);
+  });
+
+  it("keeps the start of a tall 200% cue below the sticky toolbar on a 320×568 phone", async () => {
+    const key = "burrata.lyrics-text-size.v1";
+    localStorage.setItem(key, "175");
+    try {
+      const { target } = render({ status: "synced", provider: "lrclib",
+        lines: [{ timeSeconds: 1, text: "A long wrapped lyric line ".repeat(12) }] }, 2, { inlineRequested: true });
+      target.setAttribute("role", "tabpanel");
+      target.style.scrollPaddingTop = "108px";
+      target.style.scrollPaddingBottom = "120px";
+      Object.defineProperties(target, { clientWidth: { value: 320 }, clientHeight: { value: 568 } });
+      await settle();
+      const heading = target.querySelector<HTMLElement>(".lyrics-heading")!;
+      const row = target.querySelector("p.active")!.parentElement!;
+      Object.defineProperty(heading, "offsetHeight", { value: 52 });
+      Object.defineProperty(row, "offsetHeight", { value: 480 });
+      row.getBoundingClientRect = () => new DOMRect(0, 700, 320, row.offsetHeight);
+      const scroll = vi.fn();
+      target.scrollTo = scroll;
+      target.querySelector<HTMLButtonElement>('[aria-label="Larger lyrics"]')!.click();
+      await settle();
+      expect(target.querySelector('[aria-label="Reset lyrics text size"]')!.textContent).toBe("200%");
+      expect(scroll).toHaveBeenCalledWith({ top: 700 - 108 - 52, behavior: "smooth" });
+    } finally { localStorage.removeItem(key); }
+  });
+
   it("steps through saved text sizes without closing the menu, restores and resets them", async () => {
     const key = "burrata.lyrics-text-size.v1";
     localStorage.setItem(key, "120");

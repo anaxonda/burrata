@@ -581,8 +581,11 @@
       const tab = inTab && container.closest<HTMLElement>('[role="tabpanel"]');
       if (tab) {
         const top = tab.scrollTop + line.getBoundingClientRect().top - tab.getBoundingClientRect().top;
-        // Bars lie over the ends of the tab (its scroll padding): the line goes into the part between them.
-        const style = getComputedStyle(tab), above = parseFloat(style.scrollPaddingTop) || 0, below = parseFloat(style.scrollPaddingBottom) || 0;
+        // The sticky lyrics toolbar sits below the bars covered by the tab's scroll padding.
+        const style = getComputedStyle(tab);
+        const toolbar = panel?.querySelector<HTMLElement>(".lyrics-heading")?.offsetHeight ?? 0;
+        const above = (parseFloat(style.scrollPaddingTop) || 0) + toolbar;
+        const below = parseFloat(style.scrollPaddingBottom) || 0;
         scrollByApp(tab, { top: Math.max(0, top - above - inset(tab.clientHeight - above - below)), behavior: "smooth" });
         return;
       }
