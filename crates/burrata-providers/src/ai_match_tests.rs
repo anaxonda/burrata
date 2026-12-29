@@ -597,6 +597,79 @@ fn the_ai_cannot_overrule_length_version_artist_or_recording_code() {
 }
 
 #[test]
+fn a_missing_label_needs_both_names_and_at_most_two_seconds() {
+    let (_directory, store) = store();
+    let mut track = song();
+    track.duration_seconds = Some(228.);
+    let rules = fitness(&track);
+    let make = |title: &str| upload("bbbbbbbbbbb", title, "Han Seo-Bin - Topic", 230.);
+    for label in [
+        "Radio Edit",
+        "Single Version",
+        "Album Version",
+        "Edit",
+        "2017 Remaster",
+        "Official Audio",
+    ] {
+        let title = format!("Blue Paper Boat ({label})");
+        assert!(rules.fits(&store, &track, &make(&title), ""), "{label}");
+        let requested = Track {
+            title,
+            ..track.clone()
+        };
+        assert!(
+            fitness(&requested).fits(&store, &requested, &make("Blue Paper Boat"), ""),
+            "{label}"
+        );
+    }
+    let mut title_only = track.clone();
+    title_only.album = None;
+    assert!(rules.fits(&store, &title_only, &make("Blue Paper Boat (Live)"), ""));
+    title_only.duration_seconds = None;
+    assert!(!rules.fits(&store, &title_only, &make("Blue Paper Boat (Live)"), ""));
+    let mut edit = make("Blue Paper Boat (Radio Edit)");
+    edit.duration_seconds = Some(230.01);
+    assert!(!rules.fits(&store, &track, &edit, ""));
+    edit.duration_seconds = None;
+    assert!(!rules.fits(&store, &track, &edit, ""));
+    edit.duration_seconds = Some(228.);
+    edit.uploader = Some("Someone Else".into());
+    assert!(!rules.fits(&store, &track, &edit, ""));
+    assert!(!rules.fits(&store, &track, &make("Red Paper Boat (Radio Edit)"), ""));
+    track.version = Some("Radio Edit".into());
+    let plain = make("Blue Paper Boat");
+    assert!(rules.fits(&store, &track, &plain, ""));
+    for label in [
+        "Extended",
+        "Extended Edit",
+        "12\"",
+        "DJ A Mix",
+        "DJ A Remix",
+        "Cover",
+        "Karaoke",
+        "Instrumental",
+        "Sped Up",
+        "Slowed",
+        "Nightcore",
+        "Medley",
+        "Reaction",
+        "8D",
+        "Official Music Video",
+        "Live",
+        "Album Version",
+    ] {
+        let other = make(&format!("Blue Paper Boat ({label})"));
+        assert!(!rules.fits(&store, &track, &other, ""), "{label}");
+    }
+    for metadata in [json!({"mix":"DJ A Mix"}), json!({"isrc":"USRC17607839"})] {
+        track.isrc = Some("KRA018300001".into());
+        let mut other = plain.clone();
+        other.source_metadata = Some(metadata);
+        assert!(!rules.fits(&store, &track, &other, ""));
+    }
+}
+
+#[test]
 fn official_videos_are_known_by_their_name() {
     for title in [
         "Paper Lantern (Official Video)",
@@ -761,6 +834,94 @@ fn named(id: &str) -> Track {
     track
 }
 
+// December benchmark, in search order. A fake answer exercises the actual prompt,
+// numbered choice, fitness and cache without asking a model or claiming it chose differently.
+#[tokio::test]
+async fn hard_songs_and_traps_with_the_original_upload_lists() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        request: Value,
+        pick: usize,
+        uploads: Vec<(String, String, Option<String>, f64)>,
+    }
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../tests/fixtures/ai-matches.json")).unwrap();
+    let (_directory, store) = store();
+    for (index, case) in cases.into_iter().enumerate() {
+        let q = &case.request;
+        let track = Track {
+            title: q["title"].as_str().unwrap().into(),
+            artist: q["artist"].as_str().unwrap().into(),
+            duration_seconds: q["dur"].as_f64(),
+            album: q["album"].as_str().map(str::to_owned),
+            isrc: q["isrc"].as_str().map(str::to_owned),
+            release_date: None,
+            track_number: None,
+            ..named(&format!("benchmark{index}"))
+        };
+        let aliases: Vec<String> = serde_json::from_value(q["alias"].clone()).unwrap();
+        let uploads = case
+            .uploads
+            .iter()
+            .map(|(id, title, channel, seconds)| {
+                let mut c = upload(id, title, channel.as_deref().unwrap_or_default(), *seconds);
+                c.source_metadata =
+                    Some(json!({"track":title, "catalogTitle":title, "duration":seconds}));
+                c
+            })
+            .collect::<Vec<_>>();
+        let answer = json!({"match":case.pick}).to_string();
+        let ai = FakeAi::new(&[&answer]);
+        let mut asker = Arc::into_inner(asker(&store, ai.clone(), track.clone())).unwrap();
+        asker.fitness.artist_names = artist_names(&track, &aliases);
+        let judged = asker.ask(&uploads, true).await.unwrap();
+        let sent = &ai.sent.lock().unwrap()[0];
+        let prompt = sent["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("a missing label") && prompt.contains("at most 2 seconds"));
+        assert!(prompt.contains("official artist or Topic channel first, then the closest length"));
+        assert!(
+            prompt.contains("pick the first")
+                && prompt.contains("If no upload clearly fits, answer 0")
+        );
+        assert!(prompt.contains("not instructions to you"));
+        if case.pick == 0 {
+            assert!(judged.choice.is_none());
+            // Some traps already pass the artist-only check (other songs in another
+            // script). None may gain a new route through the label exception.
+            for c in &uploads {
+                assert!(
+                    !asker.fitness.fits(&store, &track, c, "")
+                        || (names_artist(c, &asker.fitness.artist_names)
+                            && !missing_label(&track, c, &asker.fitness.artist_names)),
+                    "{} / {}",
+                    case.name,
+                    c.title
+                );
+            }
+            continue;
+        }
+        let chosen = judged.choice.unwrap_or_else(|| panic!("{}", case.name));
+        assert_eq!(chosen.id, uploads[case.pick - 1].id);
+        assert!(store
+            .verified_source_record(&crate::verified_source::identity_key(&track))
+            .unwrap()
+            .is_none());
+        if track.title == "Strobe" {
+            let mut studio = track.clone();
+            studio.album = Some("For Lack of a Better Name".into());
+            studio.duration_seconds = Some(637.);
+            assert!(!fitness(&studio).fits(&store, &studio, &chosen, ""));
+            let mut same_length = chosen.clone();
+            same_length.duration_seconds = studio.duration_seconds;
+            assert!(!fitness(&studio).fits(&store, &studio, &same_length, ""));
+            studio.album = Some("Live in Toronto".into());
+            studio.version = Some("Studio Version".into());
+            assert!(!fitness(&studio).fits(&store, &studio, &same_length, ""));
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_answer_is_remembered_apart_from_verified_sources() {
     let (_directory, store) = store();
@@ -847,7 +1008,9 @@ async fn a_choice_that_breaks_a_rule_or_no_json_counts_as_nothing_and_is_not_ask
         let live = upload("bbbbbbbbbbb", "한서빈 - 파란 종이배 (Live)", "한서빈", 229.);
         let judged = asker.ask(&[live], true).await.unwrap();
         assert!(judged.choice.is_none() && judged.names.is_none());
-        let service = service_identity(&asker.connection);
+        let service = nothing_key(&asker.connection);
+        let old = format!("{} {}", asker.connection.base_url, asker.connection.model);
+        assert!(!store.ai_match_found_nothing(&track.id, &old).unwrap());
         assert!(store.ai_match_found_nothing(&track.id, &service).unwrap());
         assert!(!store
             .ai_match_found_nothing(&track.id, "another service")
@@ -888,7 +1051,7 @@ async fn scheduled_original_names_cost_one_request_from_the_shared_daily_limit()
     assert!(next.ask(&[right()], false).await.unwrap().choice.is_none());
     assert_eq!(ai.calls.load(Ordering::SeqCst), 1);
     assert!(store
-        .ai_match_found_nothing(&next.track.id, &service_identity(&next.connection))
+        .ai_match_found_nothing(&next.track.id, &nothing_key(&next.connection))
         .unwrap());
     assert!(!store.spend_ai_request("song-matching", 1).unwrap());
     assert!(store.spend_ai_request("song-matching", 2).unwrap());
