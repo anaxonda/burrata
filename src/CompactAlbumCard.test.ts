@@ -45,6 +45,23 @@ describe("quiet grid card", () => {
     expect(target.querySelector(".quiet-meta")).toBeNull();
     expect(target.querySelector(".album-actions .primary")).toBeNull();
   });
+  it.each(["list", "grid"])("keeps controls separate from the phone %s card target", async layout => {
+    const onPlay = vi.fn(), onTitle = vi.fn(), onArtist = vi.fn(), onTracks = vi.fn();
+    const target = render({ layout, openArea: "card", onTitle, onArtist, onPlay, onTracks });
+    await tick();
+    expect(target.querySelector("button button")).toBeNull();
+    for (const selector of [".album-artist", ".primary, .cover-play", ".secondary", ".release-more"]) {
+      target.querySelector<HTMLButtonElement>(selector)!.click();
+    }
+    await tick();
+    expect(onPlay).toHaveBeenCalledOnce();
+    expect(onArtist).toHaveBeenCalledOnce();
+    expect(onTracks).toHaveBeenCalledOnce();
+    expect(document.querySelector("dialog.album-menu")).not.toBeNull();
+    expect(onTitle).not.toHaveBeenCalled();
+    target.querySelector<HTMLElement>(".album-copy")!.click();
+    expect(onTitle).toHaveBeenCalledOnce();
+  });
   it("the list layout keeps its buttons", async () => {
     const target = render({ layout: "list" });
     await tick();

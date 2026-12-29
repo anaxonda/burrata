@@ -9,7 +9,7 @@
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
 
   let {
-    title, artist, artwork, artworkLookup, layout, expanded, loading = false, playDisabled = false, playLabel = "Play album", playAccessibleName,
+    title, artist, artwork, artworkLookup, layout, expanded, openArea = "title", loading = false, playDisabled = false, playLabel = "Play album", playAccessibleName,
     class: className = "", quietMeta = "", sourceBadge = "", ownershipVisibility, metadata, actions, menuExtra, tracks, status, onPlay, onTracks, onTitle, onArtist,
   }: {
     title: string;
@@ -18,6 +18,7 @@
     artworkLookup?: ArtworkLookup;
     layout: "list" | "grid";
     expanded: boolean;
+    openArea?: "title" | "cover" | "card";
     loading?: boolean;
     playDisabled?: boolean;
     playLabel?: string;
@@ -56,17 +57,25 @@
     anchorRect = box ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom } : null;
     menuOpen = true;
   }
+  // Extend the title button's pointer target without adding a second focus stop.
+  function handleCardClick(event: MouseEvent) {
+    const target = event.target;
+    if (!(target instanceof Element) || target.closest("button, a, input, select, label, textarea, summary, dialog")) return;
+    if (target !== event.currentTarget && !target.closest(".album-head")) return;
+    if (openArea !== "card" && !target.closest(".card-cover") && !(openArea === "cover" && target.closest(".card-art"))) return;
+    (onTitle ?? onTracks)();
+  }
   function handleShortcut(event: KeyboardEvent) {
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openMenu(event);
   }
 </script>
 
-<article class={`compact-album-card ${className}`} class:grid={layout === "grid"} class:quiet class:expanded
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<article onclick={handleCardClick} class:whole={openArea === "card"} class:with-cover={openArea === "cover"} class={`compact-album-card ${className}`} class:grid={layout === "grid"} class:quiet class:expanded
   aria-busy={loading} use:observeOwnershipCard={ownershipVisibility} oncontextmenu={openMenu}>
   <div class="album-head">
     {#if quiet}
-      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div class="card-cover" onclick={event => { if (!(event.target as Element).closest("button")) (onTitle ?? onTracks)(); }}>
+      <div class="card-cover">
         <div class="card-art" aria-hidden="true"><ArtworkImage urls={artwork} {artworkLookup} /></div>
         {#if sourceBadge}<span class="source-badge">{sourceBadge}</span>{/if}
         <button class="cover-play" type="button" aria-label={playAccessibleName ?? `Play album ${title}`} title={playAccessibleName ?? `Play album ${title}`} disabled={playDisabled || loading} onclick={onPlay} onkeydown={handleShortcut}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>
@@ -116,6 +125,7 @@
   .quiet-actions:not(:focus-within) { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
   .quiet .quiet-meta { color:var(--muted); font-size:.78rem; }
   .album-head { position:relative; display:flex; flex-wrap:wrap; align-items:center; min-width:0; gap:.65rem; }
+  .whole .album-head, .with-cover .card-art { cursor:pointer; }
   .card-art { width:3.25rem; aspect-ratio:1; overflow:hidden; border-radius:6px; background:var(--raised); }
   .grid:not(.expanded) .card-art { flex:1 0 100%; width:100%; }
   .grid:not(.expanded) .album-copy { flex-basis:100%; }

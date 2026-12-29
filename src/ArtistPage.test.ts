@@ -1851,20 +1851,64 @@ describe("ArtistPage", () => {
     } finally { layout.mockRestore(); }
   });
 
+  it("keeps inline tracks on a phone when the release has no catalog ID", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    const ref = artist("inline-artist");
+    const album = release("", "Inline Album", "https://example.test/inline", "Album");
+    const onOpenAlbumPage = vi.fn();
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases", onOpenAlbumPage,
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])) });
+    await settle();
+    target.querySelector<HTMLElement>(".release-card .card-art")!.click();
+    await settle();
+    expect(onOpenAlbumPage).not.toHaveBeenCalled();
+    expect(target.querySelector(".album-title")?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("opens phone overview albums directly and stays in Overview", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    const ref = artist("overview-artist");
+    const album = release("one", "First Album", "https://musicbrainz.org/release/one", "Album");
+    const onOpenAlbumPage = vi.fn();
+    const target = render({ initialArtistRef: ref.artist, initialSection: "overview", onOpenAlbumPage,
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])) });
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Albums"] .overview-album')!.click();
+    await settle();
+    expect(onOpenAlbumPage).toHaveBeenCalledExactlyOnceWith(album, ref.artist);
+    expect(target.querySelector(".release-list")).toBeNull();
+  });
+
   it.each([false, true])("switches the discography between list and grid from the filter options (phone: %s)", async phone => {
     const layout = vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
     try {
       const ref = artist("layout-artist", "Layout Artist");
       const one = release("layout-one", "First Album", "https://musicbrainz.org/release/layout-one", "Album");
-      const target = render({ initialArtistRef: ref.artist, initialSection: "releases",
+      const onOpenAlbumPage = vi.fn();
+      const target = render({ initialArtistRef: ref.artist, initialSection: "releases", onOpenAlbumPage,
         getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [one])) });
       await settle();
       expect(target.querySelector(".release-list.discography-grid")).toBeNull();
+      target.querySelector<HTMLElement>(".release-card .card-art")!.click();
+      await settle();
+      const title = target.querySelector<HTMLButtonElement>(".album-title")!;
+      expect(title.getAttribute("aria-expanded")).toBe(phone ? null : "true");
+      title.click();
+      await settle();
+      expect(target.querySelector(".release-card.expanded")).toBeNull();
+      expect(onOpenAlbumPage).toHaveBeenCalledTimes(phone ? 2 : 0);
       target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Filter"]')!.click();
       await settle();
       [...target.querySelectorAll<HTMLButtonElement>('[aria-label="View"] [role="radio"]')].find(b => b.textContent === "Grid")!.click();
       await settle();
       expect(target.querySelector(".release-list.discography-grid")).not.toBeNull();
+      if (phone) {
+        for (const selector of [".card-cover", ".album-title", ".album-head", ".release-card"]) {
+          target.querySelector<HTMLElement>(selector)!.click();
+        }
+        expect(onOpenAlbumPage).toHaveBeenCalledTimes(6);
+        expect(onOpenAlbumPage).toHaveBeenLastCalledWith(one, ref.artist);
+      }
       [...target.querySelectorAll<HTMLButtonElement>('[aria-label="View"] [role="radio"]')].find(b => b.textContent === "List")!.click();
       await settle();
       expect(target.querySelector(".release-list.discography-grid")).toBeNull();
@@ -1910,7 +1954,9 @@ describe("ArtistPage", () => {
     expect(target.querySelector('[aria-label="Edition of Unique Album"]')).toBeNull();
   });
 
-  it("shows the primary discography while linked pages load and uses the chosen source’s exact artist and edition", async () => {
+  it.each([false, true])("shows the primary discography while linked pages load and uses the chosen source’s exact artist and edition (phone %s)", async phone => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
+    const onOpenAlbumPage = vi.fn();
     const primary = artist("linked-discography", "Linked Artist");
     const youtubeArtist = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
     const youtubeUrl = "https://music.youtube.com/browse/MPREb_linked_album";
@@ -1923,7 +1969,7 @@ describe("ArtistPage", () => {
     const getArtistReleases = vi.fn((_artist: ArtistRef) => new Promise<ArtistReleasePage>(resolve => { resolveYoutube = resolve; }));
     const getReleaseTracks = vi.fn(async () => []);
     const target = render({
-      initialArtistRef: primary.artist, initialSection: "releases", getArtistReleases, getReleaseTracks,
+      initialArtistRef: primary.artist, initialSection: "releases", getArtistReleases, getReleaseTracks, onOpenAlbumPage,
       getArtistProfile: async () => ({
         ...profile(primary, emptyReleasePage(primary.artist.id, [mbAlbum])),
         links: [
@@ -1949,7 +1995,8 @@ describe("ArtistPage", () => {
     await settle();
     target.querySelector<HTMLButtonElement>(".album-title")!.click();
     await settle();
-    expect(getReleaseTracks).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist, expect.any(AbortSignal));
+    if (phone) expect(onOpenAlbumPage).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist);
+    else expect(getReleaseTracks).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist, expect.any(AbortSignal));
   });
 
   it("continues edition proof batches and retries transient track failures", async () => {
