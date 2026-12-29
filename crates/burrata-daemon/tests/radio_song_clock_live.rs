@@ -51,8 +51,11 @@ async fn play(settings: Value) -> (burrata_daemon::RunningDaemon, tempfile::Temp
         )
         .await
         .unwrap();
-    let id = station["id"]
-        .as_str()
+    // The answer is the whole list with the new station in it.
+    let id = station["stations"]
+        .as_array()
+        .and_then(|all| all.iter().find(|one| one["isCustom"] == true))
+        .and_then(|one| one["id"].as_str())
         .unwrap_or_else(|| panic!("{station}"));
     target
         .call(token, "play_radio_station", json!({"stationId": id}))
