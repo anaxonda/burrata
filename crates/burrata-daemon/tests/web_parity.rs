@@ -420,6 +420,85 @@ async fn library_artist_save_round_trips_and_album_save_needs_saved_tracks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn radio_favorites_share_one_catalog_membership() {
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+
+    let h = Harness::start().await;
+    let store = &h.daemon.service.ctx.store;
+    let catalog = Track {
+        id: "musicbrainz:recording".into(),
+        provider: "musicbrainz".into(),
+        provider_id: "recording".into(),
+        title: "Fixture Song".into(),
+        artist: "Fixture Artist".into(),
+        provenance: json!({"catalog":{"verified":true}}),
+        ..Default::default()
+    };
+    let songs = ["one", "two"].map(|id| Track {
+        id: format!("radio_song:{id}"),
+        provider: "radio_song".into(),
+        provider_id: id.into(),
+        title: catalog.title.clone(),
+        artist: catalog.artist.clone(),
+        ..Default::default()
+    });
+    // Use the resolver's actual adoption path with offline catalog rows.
+    for song in &songs {
+        assert!(matches!(
+            CatalogAnswers::default().adopt(store, song, &mut vec![catalog.clone()], "musicbrainz"),
+            Some(Resolution::Resolved(_))
+        ));
+    }
+    store.cache_track(&catalog).unwrap();
+    for song in [&songs[0], &songs[0], &songs[1]] {
+        h.full("set_favorite", json!({"track":song,"value":true}))
+            .await
+            .unwrap();
+    }
+    let playlist = burrata_providers::playlist_preferences::load(store)
+        .unwrap()
+        .favorites_playlist_id;
+    let members = || store.list_tracks("collection", Some(&playlist)).unwrap();
+    assert_eq!(members().len(), 1);
+    assert_eq!(members()[0].id, catalog.id);
+    assert_eq!(
+        h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+        json!([catalog.id])
+    );
+    let listed = h
+        .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"], json!([catalog.id]));
+    assert_eq!(listed["total"], 1);
+    for song in &songs {
+        assert_eq!(listed["radioLinks"][song.id.as_str()], catalog.id);
+    }
+    h.full("set_favorite", json!({"track":songs[0],"value":false}))
+        .await
+        .unwrap();
+    assert!(members().is_empty());
+    assert_eq!(
+        h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+        json!([])
+    );
+    // A fallback like saved before the link existed must still be removable.
+    burrata_providers::playlist_preferences::set_favorite_membership(store, &songs[0], true)
+        .unwrap();
+    let fallback = h
+        .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+        .await
+        .unwrap();
+    assert_eq!(fallback["items"], json!([songs[0].id]));
+    assert_eq!(fallback["radioLinks"], json!({}));
+    h.full("set_favorite", json!({"track":songs[0],"value":false}))
+        .await
+        .unwrap();
+    assert!(members().is_empty());
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn radio_song_album_lookup_uses_the_visible_names() {
     let h = Harness::start().await;
     // The stored radio row lacks the album the listener sees; a name-only row was never stored.

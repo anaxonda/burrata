@@ -815,7 +815,14 @@ pub(super) fn call<'a>(
                 )
             }
             "list_favorite_track_ids" => {
-                to_json(ctx.store.list_favorite_track_ids().map_err(failed)?)
+                let ids = ctx.store.list_favorite_track_ids().map_err(failed)?;
+                if a["includeRadioLinks"] == true {
+                    let links = ctx.store.radio_recording_links(true).map_err(failed)?;
+                    return Ok(
+                        json!({"items": ids, "total": ids.len(), "hasMore": false, "radioLinks": links}),
+                    );
+                }
+                to_json(ids)
             }
             "get_library_entity" => {
                 let id = crate::args::str_arg(&a, "id", 300)?;
@@ -1296,7 +1303,19 @@ pub(super) fn call<'a>(
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("value must be a boolean"))?;
                 // A liked radio song is stored as its catalog recording so it plays on every device.
-                if value {
+                let linked = if track.provider == "radio_song" {
+                    // An unresolved like may still live on the radio track even after a later lookup.
+                    let links = ctx.store.radio_recording_links(!value).map_err(failed)?;
+                    match links.get(&track.id) {
+                        Some(id) => ctx.store.get_track(id).map_err(failed)?,
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(catalog) = linked {
+                    track = catalog;
+                } else if value {
                     if let crate::radio_song::Resolution::Resolved(catalog) =
                         crate::radio_song::resolve(
                             &ctx.store,

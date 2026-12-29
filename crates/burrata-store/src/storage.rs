@@ -1973,6 +1973,9 @@ impl Store {
         // a covering index every page request reads the whole table.
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS catalog_listings_library_cover ON catalog_listings(in_library,id,recording_id,sort_availability_revision,sort_availability_mask,sort_projection_revision,search_text);
+             CREATE INDEX IF NOT EXISTS catalog_radio_observations
+             ON catalog_listings(updated_at,id,recording_id,json_extract(metadata,'$.provenance.radioObservation'))
+             WHERE json_valid(metadata) AND json_extract(metadata,'$.provenance.radioObservation.trackId') IS NOT NULL;
              CREATE INDEX IF NOT EXISTS catalog_listings_dup_key ON catalog_listings(dup_key,dup_pref) WHERE dup_key IS NOT NULL AND dup_key<>'';",
         )
         .map_err(err)?;
@@ -4105,6 +4108,28 @@ impl Store {
             .map_err(err);
         ids
     }
+    /// Only visit linked listings, including observations saved before multiple IDs were kept.
+    pub fn radio_recording_links(&self, favorites_only: bool) -> Result<HashMap<String, String>> {
+        let conn = self.lock_read_connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT recording_id,json_extract(metadata,'$.provenance.radioObservation')
+             FROM catalog_listings INDEXED BY catalog_radio_observations
+             WHERE json_valid(metadata) AND json_extract(metadata,'$.provenance.radioObservation.trackId') IS NOT NULL
+             AND (NOT ?1 OR EXISTS (SELECT 1 FROM recordings r WHERE r.id=catalog_listings.recording_id AND r.favorite=1))
+             ORDER BY updated_at,id",
+        ).map_err(err)?;
+        let mut rows = stmt.query([favorites_only]).map_err(err)?;
+        let mut links = HashMap::new();
+        while let Some(row) = rows.next().map_err(err)? {
+            let recording: String = row.get(0).map_err(err)?;
+            let observation: serde_json::Value = decode(row.get(1).map_err(err)?)?;
+            for id in radio_observation_ids(&observation) {
+                links.insert(id.to_owned(), recording.clone());
+            }
+        }
+        Ok(links)
+    }
+
     pub fn library_entities_dirty(&self) -> Result<bool> {
         let conn = self.lock_connection()?;
         library::entities_dirty(&conn)
@@ -12690,6 +12715,18 @@ fn unsorted_library_selection_token(
     format!("{:x}", digest.finalize())
 }
 
+fn radio_observation_ids(observation: &serde_json::Value) -> impl Iterator<Item = &str> {
+    std::iter::once(&observation["trackId"])
+        .chain(
+            observation["previousTrackIds"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        )
+        .filter_map(serde_json::Value::as_str)
+        .filter(|id| id.starts_with("radio_song:"))
+}
+
 fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     if track.id.is_empty() || track.provider_id.is_empty() || track.provider.is_empty() {
         return Err("Track identity is missing".into());
@@ -12739,6 +12776,23 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
                 .or_insert_with(|| serde_json::json!({}));
             if !incoming_provenance.is_object() {
                 *incoming_provenance = serde_json::json!({});
+            }
+            // Catalog refreshes can omit the observation, or bring another radio ID for the same song.
+            if let Some(previous) = old
+                .get("provenance")
+                .and_then(|p| p.get("radioObservation"))
+            {
+                let observation = &mut incoming_provenance["radioObservation"];
+                if observation["trackId"].as_str().is_none() {
+                    *observation = previous.clone();
+                } else {
+                    let ids: std::collections::BTreeSet<_> = radio_observation_ids(previous)
+                        .chain(radio_observation_ids(observation))
+                        .filter(|id| Some(*id) != observation["trackId"].as_str())
+                        .map(str::to_owned)
+                        .collect();
+                    observation["previousTrackIds"] = serde_json::json!(ids);
+                }
             }
             for names in [
                 &["plays", "playCount", "play_count"][..],
