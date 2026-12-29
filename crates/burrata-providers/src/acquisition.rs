@@ -9143,6 +9143,18 @@ pub struct RecoveryAcquisitionFixture {
     pub extraction_started: tokio::sync::Notify,
 }
 
+#[cfg(test)]
+pub(crate) struct NativeRetryFixture {
+    pub ordinary: bool,
+    pub shared: bool,
+    pub soundcloud_delay: Duration,
+    pub extraction_delay: Duration,
+    pub upload: Candidate,
+    pub lookups: AtomicU64,
+    pub bandcamp_discoveries: AtomicU64,
+    pub searches: AtomicU64,
+}
+
 pub struct Inner {
     host: Arc<dyn AcquisitionHost>,
     events: Option<Arc<dyn EventSink>>,
@@ -11149,6 +11161,17 @@ impl AcquisitionManager {
         trace: Option<crate::trace_sink::TraceHandle>,
         observe_flat_batch: Option<Box<dyn FnOnce(Vec<Candidate>) + Send>>,
     ) -> Result<Vec<Candidate>, String> {
+        #[cfg(test)]
+        if let Some(fixture) = self.app_service::<NativeRetryFixture>() {
+            return fixture
+                .search(
+                    &self.inner.store,
+                    track,
+                    &provider_ids[0],
+                    trace.unwrap().verified_search_titles(),
+                )
+                .await;
+        }
         let search_track = track_for_playback_source_search(track);
         let edition_query = provider_ids
             .iter()
@@ -11709,6 +11732,15 @@ impl AcquisitionManager {
             );
             fixture.extractions.fetch_add(1, Ordering::SeqCst);
             fixture.extraction_started.notify_one();
+            #[cfg(test)]
+            if let Some(retry) = self.app_service::<NativeRetryFixture>() {
+                tokio::time::timeout_at(
+                    deadline.instant(),
+                    tokio::time::sleep(retry.extraction_delay),
+                )
+                .await
+                .map_err(|_| "Fixture extraction timed out".to_owned())?;
+            }
             if fixture.hold_extraction {
                 std::future::pending::<()>().await;
             }

@@ -1154,6 +1154,7 @@ fn explicit_recording_version(label: &str) -> bool {
             | "sped up"
             | "slowed"
             | "slowed + reverb"
+            | "slowed - reverb"
             | "slowed and reverb"
     ) || is_video_version(label)
         || localized_version_key(&crate::matching::normalize(label)).is_some()
