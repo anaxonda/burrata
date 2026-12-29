@@ -32,6 +32,19 @@ const median = (values: number[]) => {
   return n === 0 ? 0 : n % 2 ? s[(n - 1) / 2]! : (s[n / 2 - 1]! + s[n / 2]!) / 2;
 };
 
+function consistentTaps(raw: number[], maxDeviation: number) {
+  const m = median(raw);
+  const mad = median(raw.map((v) => Math.abs(v - m)));
+  const limit = Math.min(maxDeviation, Math.max(60, 3.5 * 1.4826 * mad));
+  return raw.filter((v) => Math.abs(v - m) <= limit);
+}
+
+/** Signed lyric offsets in seconds. Two widely separated taps have no majority yet. */
+export function lyricTapOffset(offsets: number[]): number {
+  const kept = consistentTaps(offsets.map(value => value * 1000), 1000);
+  return kept.length ? median(kept) / 1000 : offsets[0]!;
+}
+
 /**
  * `priorMs` is the delay already known for this output (measured, else reported by the system, else 0). A tap is matched to
  * the beat nearest to (tap - prior), so the answer is the deviation from the prior inside +-period/2 and a delay longer
@@ -41,10 +54,7 @@ export function estimateTapDelay(taps: number[], nearestBeat: (t: number) => num
   const total = taps.length;
   if (total < minKept || !(periodMs > 0)) return { ok: false, message: TAP_UNEVEN_MESSAGE, kept: 0, total };
   const raw = taps.map((t) => t - nearestBeat(t - priorMs) + TAP_ANTICIPATION_MS);
-  const m = median(raw);
-  const mad = median(raw.map((v) => Math.abs(v - m)));
-  const limit = Math.min(OUTLIER_PERIOD_FRACTION * periodMs, Math.max(60, 3.5 * 1.4826 * mad));
-  const kept = raw.filter((v) => Math.abs(v - m) <= limit);
+  const kept = consistentTaps(raw, OUTLIER_PERIOD_FRACTION * periodMs);
   if (kept.length < minKept) return { ok: false, message: TAP_UNEVEN_MESSAGE, kept: kept.length, total };
   const mean = kept.reduce((a, b) => a + b, 0) / kept.length;
   const spread = Math.sqrt(kept.reduce((a, b) => a + (b - mean) ** 2, 0) / kept.length);

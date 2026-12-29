@@ -76,6 +76,17 @@ describe("lyrics clock", () => {
     expect(onSeek).toHaveBeenCalledWith(10);
   });
 
+  it("measures taps between reports on the same delayed clock as the highlight", async () => {
+    const view = await render({ initialPosition: 9.9, initialPlaying: true, outputDelayMs: 200 });
+    await view.show();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
+    await advance(700);
+    expect(view.active()).toBe("Second");
+    view.target.querySelectorAll<HTMLButtonElement>(".lyrics-set-line")[1]!.click(); await settle();
+    expect(view.target.querySelector(".lyrics-timing-notice span")?.textContent).toBe("1 tap · +0.4 s");
+    expect(view.active()).toBe("Second");
+  });
+
   it("gives every lyrics view the same delay and clock", () => {
     for (const file of ["src/App.svelte", "src/NowPlayingView.svelte"]) {
       const tags = readFileSync(file, "utf8").split("<LyricsPanel ").slice(1).map((rest: string) => rest.slice(0, rest.indexOf("loadLyrics")));
@@ -145,18 +156,21 @@ describe("lyrics on radio", () => {
       const shift = () => view.target.querySelector(".lyrics-timing-stepper span")?.textContent;
       const click = async (selector: string) => { view.target.querySelector<HTMLButtonElement>(selector)!.click(); await settle(); };
       expect(shift()).toBe("0.0 s");
-      await click('[aria-label^="Shift lyrics earlier"]');
-      expect(shift()).toBe("0.1 s earlier");
+      await click('[aria-label="Shift lyrics earlier by 0.1 seconds"]');
+      expect(shift()).toBe("−0.1 s");
       expect(view.target.textContent).not.toContain("Remembered for this song");
       view.instance.replacePlaybackIdentity("other"); await settle();
       expect(shift()).toBe("0.0 s");
       await click(".lyrics-align-action");
       await click(".lyrics-set-line");
-      expect(shift()).toBe("1.0 s later");
+      await click(".lyrics-timing-notice button");
+      expect(shift()).toBe("+1.0 s");
       view.instance.replaceRadio({ ...recording, clock, shazamId: "another" }); await settle();
       expect(shift()).toBe("0.0 s");
-      await click('[aria-label^="Shift lyrics later"]');
+      await click('[aria-label="Shift lyrics later by 0.1 seconds"]');
       view.instance.replaceRadio(null); await settle();
+      expect(view.target.querySelector(".lyrics-timing")).toBeNull();
+      view.instance.replaceRadio({ ...recording, clock }); await settle();
       expect(shift()).toBe("0.0 s");
       expect(lyricsTiming.get(key)).toBe(2);
     } finally { lyricsTiming.clear(); }
@@ -167,18 +181,42 @@ describe("lyrics on radio", () => {
     const view = await render({ initialTrack: station, initialRadio: { ...recording, clock: { ...clock, speed: 1.02 } },
       initialPosition: position(7.995), outputDelayMs: 500 });
     await view.show();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
     expect(view.active()).toBeUndefined();
     expect(view.target.querySelector(".lyrics-timing-preview")?.textContent).toBe("Next line in 0.0 s");
     view.instance.replacePosition(position(8.045)); await settle();
     expect(view.active()).toBe("First");
     expect(view.target.querySelector(".lyrics-timing-preview")?.textContent).toBe("Next line in 1.9 s");
-    view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
     view.target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click(); await settle();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-timing-notice button")!.click(); await settle();
     expect(view.target.querySelector(".lyrics-timing-stepper span")?.textContent).toBe("0.0 s");
     view.instance.replacePosition(position(179.995)); await settle();
     expect(view.active()).toBe("Second");
     view.instance.replacePosition(position(180.005)); await settle();
     expect(view.active()).toBeUndefined();
+  });
+
+  it("only offers live timing with a clock and forgets taps when the radio song changes", async () => {
+    const loadLyrics = async () => ({...synced, sourceHash:"radio-taps"});
+    const view = await render({ onStation:true, initialRadio:recording, loadLyrics, initialPosition:500, outputDelayMs:200 });
+    await view.show();
+    expect(view.target.querySelector(".lyrics-timing")).toBeNull();
+    view.instance.replaceRadio({...recording,clock}); await settle();
+    const saved = localStorage.getItem("burrata.lyrics-timing.v1");
+    view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click(); await settle();
+    expect(view.target.querySelector(".lyrics-timing-notice")?.textContent).toContain("1 tap · −1.2 s");
+    expect(localStorage.getItem("burrata.lyrics-timing.v1")).toBe(saved);
+    view.instance.replaceRadio(recording); await settle();
+    expect(view.target.querySelector(".lyrics-timing-notice")).toBeNull();
+    const space = new KeyboardEvent("keydown", {key:" ", code:"Space", cancelable:true});
+    window.dispatchEvent(space);
+    expect(space.defaultPrevented).toBe(false);
+    view.instance.replaceRadio({...recording,clock}); await settle();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
+    view.instance.replaceRadio({...recording,clock,title:"Another"}); await settle();
+    expect(view.target.querySelector(".lyrics-timing-notice")).toBeNull();
+    expect(view.target.querySelector(".lyrics-reset")?.textContent).toBe("0.0 s");
   });
 
   it("times the song the desktop shows, which is no radio track by its provider", async () => {
