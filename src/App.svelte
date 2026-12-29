@@ -4491,7 +4491,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         localPrefixRefreshAll = false;
         if (count === 0) { localPageRequest++; await loadLocalPage(false, options); continue; }
         // The prefix refresh is a desktop-only read; a server connection reads the loaded pages again instead.
-        if (serverClient()) { await reloadLoadedPages(options); continue; }
+        const prefixLimit = 50_000;
+        if (serverClient() || count > prefixLimit) { await reloadLoadedPages(options); continue; }
         if (localPageReads.size) {
           carryLocalPrefixRefresh(updated, refreshAll);
           await Promise.allSettled([...localPageReads.values()].map(read => read.promise));
@@ -4506,7 +4507,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           const total = localPageTotal;
           let prefix = await readPrefix(count);
           // Rows added above must not push the last loaded (perhaps selected) ones out.
-          if (refreshAll && isCurrent() && Array.isArray(prefix?.rows) && prefix.total > total && prefix.rows.length === count) prefix = await readPrefix(count + prefix.total - total);
+          if (refreshAll && isCurrent() && Array.isArray(prefix?.rows) && prefix.total > total && prefix.rows.length === count) {
+            const wanted = count + prefix.total - total;
+            if (wanted > prefixLimit) { await reloadLoadedPages(options); continue; }
+            prefix = await readPrefix(wanted);
+          }
           if (revision !== localPrefixRefreshRevision) { carryLocalPrefixRefresh(updated, refreshAll); continue; }
           if (pageRequest !== localPageRequest) {
             carryLocalPrefixRefresh(updated, refreshAll);
@@ -7459,7 +7464,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Plays arrived that the loaded list does not show yet. */
   let historyStale = false;
   /** Another device's plays arrived: read the loaded plays again without moving the page. */
-  async function refreshHistoryRows() {
+  async function refreshHistoryRows(retry = true): Promise<void> {
     if (view !== "history") return;
     historyStale = true;
     // A running load, or the one that follows typing, reads them.
@@ -7467,10 +7472,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!historyItems.length) { await loadHistory(); return; }
     const request = ++historyRequest, wanted = historyItems.length, options = historySearchOptions();
     const rows: typeof historyItems = [];
+    const sessions = new Set<string>();
+    let firstTotal: number | undefined;
     let last: { items: typeof historyItems; total: number; hasMore: boolean };
     do {
       last = await call<typeof last>("search_playback_history", { options: { ...options, limit: 200, offset: rows.length } });
       if (request !== historyRequest || view !== "history") return;
+      firstTotal ??= last.total;
+      for (const item of last.items) sessions.add(item.sessionId);
+      // An insertion can shift the page boundary while the offset read is in flight.
+      if (firstTotal !== last.total || sessions.size !== rows.length + last.items.length) {
+        if (retry) await refreshHistoryRows(false);
+        return;
+      }
       rows.push(...last.items);
     } while (last.hasMore && last.items.length && rows.length < wanted);
     const { total, hasMore } = last;
@@ -10847,8 +10861,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!item) return;
     await run(async () => {
       await call("remove_playback_history_entry", { sessionId: item.sessionId });
+      historyRequest++;
+      const reload = historyBusy;
+      historyBusy = false;
       historyItems = historyItems.filter(row => row.sessionId !== item.sessionId);
       historyTotal = Math.max(0, historyTotal - 1);
+      if (reload) void loadHistory(!historyOptionsPending);
       setNotice("Removed from history.");
     });
   }

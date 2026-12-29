@@ -4921,24 +4921,37 @@ async fn relay_version(server: &Node, token: &str, old: bool) -> Relay {
         let (client, mut held) = (client.clone(), held.clone());
         let (holding, pages, seen) = (holding_tx.clone(), pages.clone(), seen.clone());
         async move {
-            let request: Value = serde_json::from_slice(&body).unwrap();
+            let mut request: Value = serde_json::from_slice(&body).unwrap();
             let op = request["arguments"]["op"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
             seen.lock().unwrap().push(op.clone());
-            let reply = client
-                .fetch("POST", "/v1/call", Some(body.to_vec()))
-                .await
-                .unwrap();
+            // 72201631 ignores unknown fields. Only pass what its handler understood.
+            let body = if old && op == "exchange_v4" {
+                request["arguments"]
+                    .as_object_mut()
+                    .unwrap()
+                    .retain(|key, _| {
+                        matches!(
+                            key.as_str(),
+                            "op" | "protocol" | "from" | "vv" | "ops" | "continue"
+                        )
+                    });
+                serde_json::to_vec(&request).unwrap()
+            } else {
+                body.to_vec()
+            };
+            let reply = client.fetch("POST", "/v1/call", Some(body)).await.unwrap();
             let mut value: Value = serde_json::from_slice(&reply.body).unwrap();
             if op == "exchange_v4" {
                 if old {
                     let result = value["structuredContent"]["result"]
                         .as_object_mut()
                         .unwrap();
-                    result.remove("wait");
-                    result.remove("at");
+                    result.retain(|key, _| {
+                        matches!(key.as_str(), "protocol" | "vv" | "ops" | "more")
+                    });
                 }
                 if *held.borrow() {
                     holding.send_modify(|n| *n += 1);
@@ -5644,9 +5657,82 @@ async fn old_v4_peer_without_wait_still_gets_local_edits() {
             }
         })
         .await;
+        let back = b.store().create_collection("From old device").unwrap().id;
+        a.sync().sync_now(None).await.unwrap();
+        assert!(a
+            .store()
+            .list_collections()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == back));
         let calls = proxy.asked.lock().unwrap();
         assert!(calls.iter().any(|op| op == "exchange_v4"));
-        assert!(!calls.iter().any(|op| op == "wait"));
+        assert!(
+            !calls
+                .iter()
+                .any(|op| matches!(op.as_str(), "wait" | "beats")),
+            "{calls:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_v4_initiator_exchanges_edits_in_one_ordinary_call() {
+    within(30, async {
+        let (old, server) = (node("Old", false).await, node("Server", true).await);
+        let from = old.sync().device_id().unwrap();
+        let to = server.sync().device_id().unwrap();
+        let (info, token) = server.daemon.devices.create("Old", Tier::Manage).unwrap();
+        let categories = cats(all());
+        server
+            .store()
+            .sync_peer_activate(&from, "Old", &categories, "responder")
+            .unwrap();
+        server
+            .store()
+            .sync_set_meta(&format!("link:{from}"), &info.id)
+            .unwrap();
+        let sent = old.store().create_collection("Sent").unwrap().id;
+        let back = server.store().create_collection("Back").unwrap().id;
+        let store = old.store();
+        store.sync_collect().unwrap();
+        let (ops, more) = store
+            .sync_ops_for_peer(&to, &Default::default(), &categories, 500)
+            .unwrap();
+        assert!(!more);
+        let mut vv = store.sync_vv_for(&to).unwrap();
+        vv.insert("@library-enabled".into(), "~1".into());
+        vv.insert("@connections-enabled".into(), "~1".into());
+        // 72201631 sends no "more" and reads only the ordinary v4 reply.
+        let reply = remote_client(&server, &token)
+            .call_tool(
+                "device_sync_peer",
+                json!({
+                    "op":"exchange_v4","protocol":4,"from":from,"vv":vv,"ops":ops,"continue":false
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply["protocol"], 4);
+        assert!(reply["vv"].is_object());
+        assert_eq!(reply["more"], false);
+        let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
+            serde_json::from_value(reply["ops"].clone()).unwrap();
+        store
+            .sync_apply_peer_with(&to, true, &incoming, &categories, false)
+            .unwrap();
+        assert!(server
+            .store()
+            .list_collections()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == sent));
+        assert!(store
+            .list_collections()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == back));
     })
     .await;
 }

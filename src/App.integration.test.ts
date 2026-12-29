@@ -4489,6 +4489,77 @@ describe("saved recording navigation", () => {
     await vi.waitFor(() => expect(document.querySelector(".desktop-track-list")!.textContent).toContain("Song new"), { timeout: 3_000 });
   });
 
+  it("pages through 50,000 synced additions above 200 loaded tracks", async () => {
+    savedChartTracks = Array.from({ length: 200 }, (_, n) => ({ ...savedTrack, id: `old-${n}` }));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const original = mocks.call.getMockImplementation()!;
+    const limits: number[] = [], offsets: number[] = [];
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_track_prefix") {
+        limits.push(Number(args?.limit));
+        return { total: 50200, rows: savedChartTracks.map(track => ({ listingId: track.id })) };
+      }
+      if (command === "list_tracks_page") {
+        const offset = Number(args?.offset);
+        offsets.push(offset);
+        // Stop at the final page to avoid rendering 50,200 rows in jsdom.
+        if (offset === 50000) return null;
+        return { total: 50200, tracks: savedChartTracks.map((track, i) => ({ ...track, id: `new-${offset + i}` })) };
+      }
+      return original(command, args);
+    });
+    eventHandlers.get("automation-library-changed")!({ event: "automation-library-changed", id: 1, payload: { source: "sync" } });
+    await settle();
+    expect(limits).toEqual([200]);
+    expect(offsets).toEqual(Array.from({ length: 251 }, (_, i) => i * 200));
+  });
+
+  it.each(["insertion", "removal"])("keeps a multi-page history refresh consistent during an %s", async change => {
+    const play = (n: number) => ({ id: `h${n}`, track: { ...savedTrack, id: `played-${n}`, title: `Played ${n}` }, provider: "youtube", sessionId: `s${n}`, playedAt: new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString() });
+    historyEntries = Array.from({ length: 400 }, (_, n) => play(n));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId: "open-history", target: { kind: "view", view: "history" } } });
+    await settle(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Show earlier plays"))!.click();
+    await settle();
+    const original = mocks.call.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const offsets: number[] = [];
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "remove_playback_history_entry") {
+        historyEntries = historyEntries.filter(row => row.sessionId !== args?.sessionId);
+        return;
+      }
+      const result = await original(command, args);
+      if (command === "search_playback_history") {
+        offsets.push((args?.options as { offset: number }).offset);
+        if (offsets.length === 1) await held;
+      }
+      return result;
+    });
+    eventHandlers.get("play-history-changed")!({ event: "play-history-changed", id: 2, payload: { source: "sync" } });
+    await settle();
+    expect(offsets).toEqual([0]);
+    if (change === "insertion") historyEntries.push(play(400));
+    else await chooseTrackAction("Remove from history", "Played 399");
+    release();
+    await settle(); await settle();
+    const page = document.querySelector(".history-page")!;
+    if (change === "insertion") {
+      expect(offsets).toEqual([0, 200, 0, 200]);
+      expect(page.textContent).toContain("Played 400");
+    } else {
+      expect(page.textContent).not.toContain("Played 399");
+      expect(page.textContent).toContain("Played 398");
+      expect(offsets).toEqual([0]);
+    }
+  });
+
   it("shows plays from another device in the open history without closing older pages", async () => {
     const play = (n: number) => ({ id: `h${n}`, track: { ...savedTrack, id: `played-${n}`, title: `Played ${n}` }, provider: "youtube", sessionId: `s${n}`, playedAt: new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString() });
     historyEntries = Array.from({ length: 250 }, (_, n) => play(n));

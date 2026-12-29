@@ -364,7 +364,11 @@ impl DeviceSyncService {
                     .sync_peers()
                     .is_ok_and(|ps| ps.iter().any(|p| p.state == "active"))
             {
-                let _ = on_store_gated(&self.store, gate, |s| s.sync_collect()).await;
+                let shown = self.shown.get().cloned();
+                let _ = on_store_gated(&self.store, gate, move |s| {
+                    collect_background(s, shown.as_deref())
+                })
+                .await;
             }
         }
     }
@@ -713,4 +717,65 @@ async fn two_stalled_permits_yield_to_the_oldest_waiter() {
         a.progress(true, false);
     }
     assert!(a.polling() && !b.polling());
+}
+
+fn collect_background(store: &Store, shown: Option<&ShownChanges>) -> Result<usize, String> {
+    store.sync_collect_with_changes(|change| {
+        if let Some(shown) = shown {
+            shown.note(change);
+        }
+    })
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn collection_after_deadline_refreshes_the_open_playlist() {
+    use burrata_core::models::Track;
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str| {
+        Store::open(
+            &dir.path().join(name),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap()
+    };
+    let sender = open("sender.sqlite");
+    let receiver = open("receiver.sqlite");
+    let id = sender.create_collection("Deferred").unwrap().id;
+    let track = Track {
+        id: "fixture:a".into(),
+        provider: "fixture".into(),
+        provider_id: "a".into(),
+        artist: "Artist".into(),
+        title: "Song".into(),
+        ..Track::default()
+    };
+    sender.replace_playlist_entries(&id, &[track]).unwrap();
+    sender.sync_collect().unwrap();
+    let categories = vec![CATEGORY_LIBRARY.to_owned()];
+    let (ops, _) = sender
+        .sync_ops_for(&BTreeMap::new(), &categories, 500)
+        .unwrap();
+    receiver
+        .sync_apply_page(
+            &sender.sync_device_id().unwrap(),
+            true,
+            &ops,
+            &categories,
+            true,
+            true,
+        )
+        .unwrap();
+    let bus = crate::events::EventBus::new(None);
+    let mut page = bus.subscribe(None, Default::default());
+    let shown = ShownChanges::new(bus.clone());
+    assert!(receiver.list_playlist_occurrences(&id).unwrap().is_empty());
+    tokio::time::sleep_until(receiver.sync_next_rebuild().unwrap().into()).await;
+    collect_background(&receiver, Some(&shown)).unwrap();
+    assert_eq!(receiver.list_playlist_occurrences(&id).unwrap().len(), 1);
+    assert_eq!(bus.last_seq(), 1);
+    assert!(
+        matches!(page.next().await, Some(crate::events::BusMessage::Event(event))
+        if event.name == "automation-library-changed" && event.payload["source"] == "sync")
+    );
 }
