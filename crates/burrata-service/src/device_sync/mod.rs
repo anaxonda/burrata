@@ -474,6 +474,8 @@ mod fast;
 pub use fast::mobile_state;
 
 pub struct DeviceSyncService {
+    // A gated store task can outlive the async request that started it.
+    service: std::sync::Weak<Self>,
     fast: fast::Fast,
     store: Arc<Store>,
     peers: Arc<dyn PeerDirectory>,
@@ -1012,7 +1014,8 @@ impl DeviceSyncService {
                 _ => false,
             }
         }));
-        Arc::new(Self {
+        Arc::new_cyclic(|service| Self {
+            service: service.clone(),
             fast: fast::Fast::new(),
             store,
             peers,
@@ -1701,6 +1704,20 @@ impl DeviceSyncService {
         let _ = self
             .store
             .sync_set_meta("admit_pending", &Value::Array(keep).to_string());
+    }
+
+    // Keep the service alive for removal checks inside the gated store task.
+    // Even a failed page may have committed before a final playlist rebuild failed.
+    fn removal_check(&self, ops: &[SyncOp], probe: bool) -> Option<Arc<Self>> {
+        if probe
+            || ops
+                .iter()
+                .any(|op| matches!(op.kind.as_str(), KIND_REMOVAL | KIND_DEVICE))
+        {
+            self.service.upgrade()
+        } else {
+            None
+        }
     }
 
     /// Make every removal final on this device, whichever device removed it:
@@ -2455,12 +2472,11 @@ impl DeviceSyncService {
             self.link(&id)
         })?;
         let sealed_in = ops.iter().any(|op| op.kind == KIND_SEALED && !op.deleted);
-        let membership_in = ops
-            .iter()
-            .any(|op| matches!(op.kind.as_str(), KIND_REMOVAL | KIND_DEVICE));
         let ops_in = ops.len();
         // Only the first page of a session needs a full local snapshot.
         let first = !a["continue"].as_bool().unwrap_or(false);
+        let removals = self.removal_check(&ops, first);
+        let publish = removals.is_some();
         // Membership and sealed sign-ins are written directly as sync records;
         // a Connections-only link never needs a local library snapshot.
         let collect = first && link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
@@ -2485,7 +2501,11 @@ impl DeviceSyncService {
                 &categories,
                 collect,
                 more_in,
-            )?;
+            );
+            if let Some(sync) = removals {
+                sync.apply_removals();
+            }
+            let outcome = outcome?;
             if let Some(shown) = &shown {
                 shown.note(outcome.shown);
             }
@@ -2514,9 +2534,8 @@ impl DeviceSyncService {
         }
         inline(|| self.note_skew(&id, outcome.skewed > 0));
         // Exchange begins with a permissions probe. Membership may arrive on any page.
-        if first || membership_in {
+        if publish {
             inline(|| {
-                self.apply_removals();
                 let _ = self.publish_device();
             });
             // sync_apply_with already collected local changes before merging.
@@ -3673,6 +3692,7 @@ impl DeviceSyncService {
             let more = more_out || more_in;
             // On the first page this side has not looked yet whether it has more to send.
             let known_more = more_in || (more_out && !first);
+            let removals = self.removal_check(&incoming, false);
             let (result, gate) = on_store_gated(&self.store, gate, move |s| {
                 step.step(s)?;
                 #[cfg(all(target_os = "android", debug_assertions))]
@@ -3684,7 +3704,11 @@ impl DeviceSyncService {
                     &categories,
                     false,
                     more_in,
-                )?;
+                );
+                if let Some(sync) = removals {
+                    sync.apply_removals();
+                }
+                let outcome = outcome?;
                 if let Some(shown) = &shown {
                     shown.note(outcome.shown);
                 }

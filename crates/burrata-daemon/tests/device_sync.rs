@@ -5390,31 +5390,126 @@ async fn a_held_batch_does_not_hold_the_other_exchange() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn queued_peer_collects_a_local_rename_before_merging_an_older_one() {
+// A restartable initiator without a background collector or scheduler.
+fn manual_initiator() -> (
+    Arc<StoredPeerDirectory>,
+    impl Fn() -> (Arc<burrata_store::storage::Store>, Arc<DeviceSyncService>),
+) {
     use burrata_daemon::sync_peers::CredentialSecrets;
     use burrata_service::device_sync::connections::NoConnections;
     use burrata_store::{hooks::NoopStoreHooks, storage::Store};
 
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryKeyring::default());
+    let directory = Arc::new(StoredPeerDirectory::new(dir.path(), keys.clone()));
+    let peers = directory.clone();
+    let open = move || {
+        let store = Arc::new(
+            Store::open(&dir.path().join("local.sqlite"), Arc::new(NoopStoreHooks)).unwrap(),
+        );
+        let sync = DeviceSyncService::new(
+            store.clone(),
+            peers.clone(),
+            Arc::new(CredentialSecrets(keys.clone())),
+            Arc::new(NoConnections),
+            "Local",
+            false,
+        );
+        (store, sync)
+    };
+    (directory, open)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn received_removal_stops_a_concurrent_upload_and_its_queued_resume() {
     within(60, async {
-        // No background collector on the initiator, as on a metered phone.
-        let dir = tempfile::tempdir().unwrap();
-        let keys = Arc::new(MemoryKeyring::default());
-        let directory = Arc::new(StoredPeerDirectory::new(dir.path(), keys.clone()));
-        let open = || {
-            let store = Arc::new(
-                Store::open(&dir.path().join("local.sqlite"), Arc::new(NoopStoreHooks)).unwrap(),
+        let (directory, open) = manual_initiator();
+        let (store, sync) = open();
+        let phone = node("Phone", false).await;
+        let owner = node("Owner", false).await;
+        let mut proxies = Vec::new();
+        for peer in [&phone, &owner] {
+            let (_, token) = peer.daemon.devices.create("Local", Tier::Manage).unwrap();
+            let proxy = relay(peer, &token).await;
+            directory
+                .add(&peer.name, &proxy.address, None, &token)
+                .unwrap();
+            join_service(&sync, peer, json!(["library"])).await;
+            proxies.push(proxy);
+        }
+        sync.sync_now(None).await.unwrap();
+        let id = phone.sync().device_id().unwrap();
+        let local = sync.device_id().unwrap();
+        owner.sync().remove_device(&id).await.unwrap();
+        assert!(!store.sync_device_removed(&id).unwrap());
+        let private = store.create_collection("Private").unwrap().id;
+        let before = store.sync_peer(&id).unwrap().unwrap().vv;
+        for proxy in &proxies {
+            proxy.asked.lock().unwrap().clear();
+            proxy.hold.send_replace(true);
+        }
+        let run = tokio::spawn({
+            let sync = sync.clone();
+            async move { sync.sync_now(None).await }
+        });
+        for proxy in &mut proxies {
+            proxy.holding.wait_for(|n| *n > 0).await.unwrap();
+        }
+        let receipts = phone.store().sync_vv_for(&local).unwrap();
+        {
+            let queued = sync.sync_now(Some(&id));
+            tokio::pin!(queued);
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            // Only the owner's reply can arrive. Release the phone as soon as
+            // the signed certificate commits, without waiting for enforcement.
+            proxies[1].hold.send_replace(false);
+            while store.sync_record("device_removal", &id).unwrap().is_none() {
+                tokio::task::yield_now().await;
+            }
+            proxies[0].hold.send_replace(false);
+            run.await.unwrap().unwrap();
+            let cancelled = queued.await.unwrap();
+            assert_eq!(
+                cancelled["peers"][0]["error"],
+                "Sync with this device was stopped."
             );
-            let sync = DeviceSyncService::new(
-                store.clone(),
-                directory.clone(),
-                Arc::new(CredentialSecrets(keys.clone())),
-                Arc::new(NoConnections),
-                "Local",
-                false,
-            );
-            (store, sync)
-        };
+        }
+        assert_eq!(
+            proxies[0]
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|op| op.as_str() == "exchange_v4")
+                .count(),
+            1
+        );
+        assert_eq!(phone.store().sync_vv_for(&local).unwrap(), receipts);
+        assert!(phone
+            .store()
+            .sync_record("playlist", &private)
+            .unwrap()
+            .is_none());
+        assert!(owner
+            .store()
+            .sync_record("playlist", &private)
+            .unwrap()
+            .is_some());
+        assert_eq!(store.sync_peer(&id).unwrap().unwrap().vv, before);
+        drop((store, sync));
+        let (store, _sync) = open();
+        assert!(store.sync_device_removed(&id).unwrap());
+        assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "stopped");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_peer_collects_a_local_rename_before_merging_an_older_one() {
+    use burrata_store::storage::Store;
+
+    within(60, async {
+        let (directory, open) = manual_initiator();
         let (store, sync) = open();
         let id = store.create_collection("Original").unwrap().id;
         let in_flight = store.create_collection("Second").unwrap().id;
