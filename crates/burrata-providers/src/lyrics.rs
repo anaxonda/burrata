@@ -1632,6 +1632,31 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricsLine> {
     if raw.len() > MAX_LYRICS_BYTES {
         return Vec::new();
     }
+    parse_timed_lines(raw)
+}
+
+pub(crate) fn pasted(text: &str) -> LyricsResponse {
+    let raw = text.trim_start_matches('\u{feff}');
+    let mut lines = parse_timed_lines(raw);
+    let synced = !lines.is_empty();
+    if !synced {
+        lines = parse_plain_lines(raw);
+    }
+    LyricsResponse {
+        provider: "pasted",
+        source_hash: Some(source_hash_for_lines(&lines)),
+        lines: Some(lines),
+        plain_lyrics: (!synced).then(|| raw.to_owned()),
+        source_offset_seconds: if synced {
+            lrc_offset(raw).ok().flatten()
+        } else {
+            None
+        },
+        ..response(if synced { "synced" } else { "unsynced" })
+    }
+}
+
+fn parse_timed_lines(raw: &str) -> Vec<LyricsLine> {
     let mut lines = Vec::new();
     let mut duplicate_ordinals: HashMap<(u64, String), usize> = HashMap::new();
     for raw_line in raw.lines().take(MAX_LINES) {

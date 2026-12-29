@@ -387,6 +387,7 @@ class MainActivity : TauriActivity() {
       }
       val result = try {
         when (method) {
+          "searchLyrics" -> bridge.searchLyrics(args.getString(0))
           "setBarsLight" -> { bridge.setBarsLight(args.getBoolean(0)); true }
           "keepScreenOn" -> { bridge.keepScreenOn(args.getBoolean(0)); true }
           "connectRemote" -> bridge.connectRemote(args.getString(0))
@@ -406,6 +407,14 @@ class MainActivity : TauriActivity() {
   }
 
   private inner class FolderBridge {
+    fun searchLyrics(query: String): Boolean {
+      if (query.length > 2048 || !query.endsWith(" lyrics")) return false
+      val uri = android.net.Uri.parse("https://www.google.com/search").buildUpon()
+        .appendQueryParameter("q", query).build()
+      startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
+      return true
+    }
+
     /** The page's theme: dark icons on the (transparent) bars for the light theme, light icons otherwise. */
     fun setBarsLight(light: Boolean) {
       runOnUiThread {

@@ -8458,11 +8458,12 @@ async fn select_current_track_lyric_candidate(
     visible_track: Option<serde_json::Value>,
     scope_id: String,
     candidate_id: String,
+    text: Option<String>,
 ) -> Result<serde_json::Value> {
     service_tool(
         &state,
         "select_lyric_candidate",
-        serde_json::json!({"visibleTrack": visible_track, "scopeId": scope_id, "candidateId": candidate_id}),
+        serde_json::json!({"visibleTrack": visible_track, "scopeId": scope_id, "candidateId": candidate_id, "text": text}),
     )
     .await
 }

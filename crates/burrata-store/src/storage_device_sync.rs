@@ -113,6 +113,7 @@ impl FlipWatch {
 
 const APPLY_CHUNK: usize = 50;
 
+const KIND_PASTED_LYRICS: &str = "pasted_lyrics";
 pub const KIND_SETTING: &str = "setting";
 pub const KIND_BOOKMARK: &str = "bookmark";
 pub const KIND_NOTE: &str = "note";
@@ -817,6 +818,7 @@ fn valid_kind(kind: &str) -> bool {
         return true;
     }
     LIBRARY_KINDS.contains(&kind)
+        || kind == KIND_PASTED_LYRICS
         || kind == KIND_PLAYBACK_SOURCE
         || kind == KIND_DEVICE
         || kind == KIND_SEALED
@@ -875,7 +877,7 @@ pub fn kind_allowed(kind: &str, categories: &[String]) -> bool {
         KIND_HISTORY => has(CATEGORY_HISTORY),
         KIND_SEALED => has(CATEGORY_CONNECTIONS),
         KIND_PLAYBACK_SOURCE => has(CATEGORY_SOURCES),
-        KIND_SETTING => has(CATEGORY_SETTINGS),
+        KIND_SETTING | KIND_PASTED_LYRICS => has(CATEGORY_SETTINGS),
         _ => has(CATEGORY_LIBRARY),
     }
 }
@@ -947,6 +949,23 @@ fn local_playlist_sources(conn: &Connection) -> Result<BTreeMap<String, String>>
     Ok(sources)
 }
 
+impl Store {
+    pub fn valid_pasted_lyrics(text: &str) -> bool {
+        text.len() <= 200 * 1024
+            && !text.trim().is_empty()
+            && !text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    }
+}
+
+fn lyric_scope(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Validation applied to every incoming op before it touches anything.
 pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
     if op.ancestors.len() + usize::from(op.base.is_some()) > MAX_LINEAGE_ORIGINS
@@ -967,6 +986,12 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
     match parse_hlc(&op.hlc) {
         Some((_, counter, _)) if counter <= MAX_HLC_COUNTER => {}
         _ => return Err("invalid clock".into()),
+    }
+    if op.kind == KIND_PASTED_LYRICS
+        && (!lyric_scope(&op.key)
+            || (!op.deleted && !op.payload.as_str().is_some_and(Store::valid_pasted_lyrics)))
+    {
+        return Err("Invalid pasted lyrics".into());
     }
     if op.kind == KIND_PLAYLIST_SECTION_ASSIGNMENT {
         let valid_key = op.key.split_once('/').is_some_and(|(playlist, entry)| {
@@ -3537,6 +3562,7 @@ fn pending_marker(kind: &str, key: &str, domain_kinds: &[&str]) -> Option<String
         KIND_SETTING
         | KIND_BOOKMARK
         | KIND_SAVED_TRACK
+        | KIND_PASTED_LYRICS
         | KIND_PLAYBACK_SOURCE
         | KIND_RADIO
         | KIND_SIDEBAR
@@ -3979,6 +4005,36 @@ impl Store {
             for row in rows {
                 let (id, payload) = row.map_err(err)?;
                 snap.put(KIND_BOOKMARK, id, payload);
+            }
+        }
+        // Only the user's text travels, never a cached provider response.
+        snap.kinds.insert(KIND_PASTED_LYRICS);
+        {
+            let conn = self.lock_read_connection()?;
+            let mut stmt = conn
+                .prepare("SELECT key,value FROM settings WHERE key GLOB 'lyrics.choice.v1.*'")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(err)?;
+            for row in rows {
+                let (key, raw) = row.map_err(err)?;
+                let Some(scope) = key
+                    .strip_prefix("lyrics.choice.v1.")
+                    .filter(|k| lyric_scope(k))
+                else {
+                    continue;
+                };
+                let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                if value["provider"] == "pasted"
+                    && value["text"]
+                        .as_str()
+                        .is_some_and(Self::valid_pasted_lyrics)
+                {
+                    snap.put(KIND_PASTED_LYRICS, scope.to_owned(), value["text"].clone());
+                }
             }
         }
         // radio stations
@@ -4990,6 +5046,16 @@ impl Store {
                     domain.apply(key, *dead, payload).is_ok(),
                 );
             }
+        }
+        for (_, key, dead, payload) in of(KIND_PASTED_LYRICS) {
+            let pref = format!("lyrics.choice.v1.{key}");
+            let applied = if *dead {
+                self.clear_json_preference_if_field_matches(&pref, "provider", "pasted")
+                    .map(|_| ())
+            } else {
+                self.set_json_preference(&pref, &json!({"provider":"pasted","text":payload}))
+            };
+            note(KIND_PASTED_LYRICS, key, applied.is_ok());
         }
         for (_, key, dead, payload) in of(KIND_RADIO) {
             note(
@@ -10834,6 +10900,25 @@ mod tests {
                 .unwrap()
                 .playlist_organization_changed
         );
+    }
+
+    #[test]
+    fn pasted_lyrics_follow_settings_sync_and_can_be_removed() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let key = format!("lyrics.choice.v1.{}", "a".repeat(64));
+        let choice = json!({"provider":"pasted","text":"[00:02]Example"});
+        a.set_json_preference(&key, &choice).unwrap();
+        assert!(!kind_allowed(
+            KIND_PASTED_LYRICS,
+            &[CATEGORY_LIBRARY.into()]
+        ));
+        settle(&a, &b);
+        assert_eq!(b.get_json_preference(&key).unwrap(), Some(choice));
+        b.clear_json_preference_if_field_matches(&key, "provider", "pasted")
+            .unwrap();
+        settle(&a, &b);
+        assert_eq!(a.get_json_preference(&key).unwrap(), Some(json!({})));
     }
 
     #[test]

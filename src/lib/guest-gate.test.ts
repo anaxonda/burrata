@@ -13,6 +13,17 @@ const jellyfinOnly: GuestSwitches = {
 };
 
 describe("guest library gate", () => {
+  it("never sends pasted lyrics to the host", async () => {
+    const fetchMock = vi.fn();
+    const http = new HttpTransport({ fetch: fetchMock, guest: true });
+    http.setGuestPermissions(jellyfinOnly);
+    await expect(http.call("select_current_track_lyric_candidate", {
+      visibleTrack: { trackName:"Song", artistName:"Band", durationSeconds:180 },
+      scopeId:"guest", candidateId:"paste", text:"Example"
+    })).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("refuses saved-library, playlist and collection reads the host did not share", () => {
     expect(refusedLocally("list_playlists", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("list_collections", {}, jellyfinOnly)).toBe(true);

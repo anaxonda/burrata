@@ -25,6 +25,72 @@ function render(result: CurrentTrackLyrics, absolutePosition = 0, extra: Record<
 }
 
 describe("LyricsPanel", () => {
+  it("pastes, edits and removes a song choice from the empty state and options", async () => {
+    const chooseLyrics = vi.fn(async (scopeId: string, id: string, text?: string) => id === "online"
+      ? {scopeId, status:"unsynced", provider:"lrclib", plainLyrics:"Online result"}
+      : {scopeId, status:"unsynced", provider:"pasted", pastedText:text, plainLyrics:text});
+    const {target} = render({status:"notFound",provider:"lrclib",scopeId:"song"},0,{inlineRequested:true,chooseLyrics});
+    await settle();
+    const button = (label:string) => [...target.querySelectorAll("button")].find(b=>b.textContent===label)!;
+    const paste = [...target.querySelectorAll("button")].filter(b=>b.textContent==="Paste lyrics");
+    expect(paste).toHaveLength(2);
+    paste[1].click(); await settle();
+    const input = target.querySelector("textarea")!;
+    const enter = async (value:string) => { input.value=value; input.dispatchEvent(new Event("input")); await tick(); };
+    await enter("é".repeat(102401));
+    expect(button("Save").disabled).toBe(true);
+    await enter("[00:02.20]Example");
+    expect(target.querySelector("dialog")?.textContent).toContain("synced");
+    await enter("<b>Example</b>");
+    expect(target.querySelector("dialog")?.textContent).toContain("plain");
+    button("Save").click(); await settle();
+    expect(chooseLyrics).toHaveBeenCalledWith("song","paste","<b>Example</b>");
+    expect(target.textContent).toContain("<b>Example</b>");
+    expect(target.querySelector("b")).toBeNull();
+    button("Paste lyrics").click(); await settle();
+    expect(target.querySelector("textarea")?.value).toBe("<b>Example</b>");
+    button("Cancel").click(); await settle();
+    button("Use online lyrics again").click(); await settle();
+    expect(chooseLyrics).toHaveBeenLastCalledWith("song","online");
+    expect(target.textContent).toContain("Online result");
+  });
+
+  it("opens the encoded search in the browser or the Android shell", async () => {
+    const invoke = vi.fn();
+    vi.stubGlobal("__TAURI__", {core:{invoke}});
+    try {
+      const {target} = render({status:"notFound",provider:"lrclib"},0,{inlineRequested:true},{...track,title:"A & B"});
+      await settle();
+      const buttons = [...target.querySelectorAll("button")].filter(b=>b.textContent==="Search the web");
+      expect(buttons).toHaveLength(2);
+      buttons[1].click();
+      expect(invoke).toHaveBeenCalledExactlyOnceWith("open_external_url",{url:"https://www.google.com/search?q=Synthetic%20Artist%20A%20%26%20B%20lyrics"});
+      const postMessage = vi.fn((message:string) => {
+        const {id} = JSON.parse(message);
+        port.onmessage?.({data:JSON.stringify({id,result:true})});
+      });
+      const port: import("./lib/android-bridge").AndroidPort = { postMessage };
+      vi.stubGlobal("BurrataAndroid",port);
+      buttons[0].click(); await settle();
+      expect(JSON.parse(postMessage.mock.calls[0][0])).toMatchObject({method:"searchLyrics",args:["Synthetic Artist A & B lyrics"]});
+      expect(invoke).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("offers paste for the radio song even before its length is known", async () => {
+    const station = {...track,provider:"radio",provenance:{radioMetadata:{title:track.title, artist:track.artist}}};
+    const {target} = render({status:"notFound",provider:"lrclib",scopeId:"recognised"},0,{inlineRequested:true,chooseLyrics:vi.fn()},station);
+    await settle();
+    expect(target.textContent).toContain("Paste lyrics");
+  });
+
+  it("hides paste on an unidentified station", async () => {
+    const {target} = render({status:"notFound",provider:"lrclib",scopeId:"station"},0,{inlineRequested:true,chooseLyrics:vi.fn()},
+      {...track,provider:"radio",provenance:{radioMetadata:null}});
+    await settle();
+    expect(target.textContent).toContain("No song identified yet");
+    expect(target.textContent).not.toContain("Paste lyrics");
+  });
   it("offers the setting, not a useless Retry, when translation is not set up", async () => {
     for (const openTranslationSettings of [vi.fn(), undefined]) {
       const { target } = render({ status: "unsynced", provider: "lrclib", sourceHash: "h", lines: [{ id: "a", timeSeconds: null, text: "Una línea" }] }, 0, { openTranslationSettings });

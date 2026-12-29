@@ -75,8 +75,8 @@ internal class BridgeRequests {
   }
 }
 
-// Deny new methods by default. Only display controls and deliberate exit are remote.
+// Deny new methods by default. Only display controls, lyric searches and deliberate exit are remote.
 internal fun remoteAllowed(method: String): Boolean = when (method) {
-  "setBarsLight", "keepScreenOn", "remoteInfo", "forgetRemote" -> true
+  "setBarsLight", "keepScreenOn", "remoteInfo", "forgetRemote", "searchLyrics" -> true
   else -> false
 }

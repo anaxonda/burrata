@@ -1,5 +1,8 @@
 <script lang="ts">
   import { copyText } from "./lib/copy-text";
+  import Dialog from "./Dialog.svelte";
+  import { pastedLyrics } from "./lib/pasted-lyrics";
+  import { androidCall, androidPort } from "./lib/android-bridge";
   import MenuIcon from "./MenuIcon.svelte";
   import { topModal } from "./lib/modal-stack";
   import { dismissDetails, escapeLayerInside } from "./lib/dismiss";
@@ -20,7 +23,7 @@
   import type { Track } from "./lib/types";
   import { call } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
-  import { lyricsPlaybackPosition } from "./lib/lyrics-request";
+  import { lyricsPlaybackPosition, visibleLyricsTrack } from "./lib/lyrics-request";
   import { radioRecordingKey, radioSongPosition, type RadioLyrics } from "./lib/radio-lyrics";
   import { projected, scheduleCue, type PositionSample } from "./lib/visual-time";
   import { validateLyricsTranslation, validateLyricsTranslationProgress, type LyricsTranslationResult } from "./lib/lyrics-translation";
@@ -30,7 +33,8 @@
   export type CurrentTrackLyrics = {
     scopeId?: string; candidates?: LyricCandidate[]; selectionNotice?: string;
     status: "synced" | "unsynced" | "instrumental" | "notFound" | "unmatched" | "unavailable" | "noCurrentTrack" | "invalidRequest" | "providerUnavailable";
-    provider: "lrclib" | "youtubeMusic" | "shazam" | "localLrc" | "embeddedLyrics" | "youtubeTranscript";
+    pastedText?: string;
+    provider: "pasted" | "lrclib" | "youtubeMusic" | "shazam" | "localLrc" | "embeddedLyrics" | "youtubeTranscript";
     sourceHash?: string;
     sourceOffsetSeconds?: number;
     match?: { trackName: string; artistName: string; albumName?: string | null; durationSeconds?: number | null; durationDeltaSeconds?: number | null };
@@ -42,7 +46,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean;targetLanguage?:string;sourceLanguage?:string}) => Promise<LyricsTranslationResult>;
-  let { onStation, radio, onRadioLyricsShown, sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", translationOthers = {}, changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings, wordLookup = null }: { /** A live station plays. Its recognized song looks like any other track. */ onStation?: boolean; /** The recognized radio song; undefined: nothing times lyrics on this radio song. */ radio?: RadioLyrics | null; /** Said again and again while radio lyrics are on screen and could be timed. */ onRadioLyricsShown?: () => void; sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; /** The main one. */ translationLanguage?: string; /** For songs that are in the main one. */ translationOthers?: { second?: string | null; last?: string | null }; /** Keeps the last one that was chosen for a song. */ changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void; /** Whether words can be looked up here, and what else this client may do with them. */ wordLookup?: { manage: boolean; translate: boolean; explain?: boolean; /** Words may go to the translation service by themselves: it is free. */ words?: boolean; ai?: PhraseModel | null; reload?: () => Promise<unknown> } | null } = $props();
+  let { onStation, radio, onRadioLyricsShown, sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", translationOthers = {}, changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings, wordLookup = null }: { /** A live station plays. Its recognized song looks like any other track. */ onStation?: boolean; /** The recognized radio song; undefined: nothing times lyrics on this radio song. */ radio?: RadioLyrics | null; /** Said again and again while radio lyrics are on screen and could be timed. */ onRadioLyricsShown?: () => void; sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string, text?: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; /** The main one. */ translationLanguage?: string; /** For songs that are in the main one. */ translationOthers?: { second?: string | null; last?: string | null }; /** Keeps the last one that was chosen for a song. */ changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void; /** Whether words can be looked up here, and what else this client may do with them. */ wordLookup?: { manage: boolean; translate: boolean; explain?: boolean; /** Words may go to the translation service by themselves: it is free. */ words?: boolean; ai?: PhraseModel | null; reload?: () => Promise<unknown> } | null } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -436,6 +440,7 @@
   });
   const onRadio = $derived(onStation || ["radio", "radioparadise", "internet-radio"].includes(track.provider));
   const unidentifiedRadio = $derived(onRadio && (track.provenance as {radioMetadata?: unknown} | null)?.radioMetadata === null);
+  const identifiedSong = $derived(!onRadio || track.provider === "radio_song" || visibleLyricsTrack(track)?.radio === true);
   const recordingScope = $derived([unidentifiedRadio, track.id, track.provider, track.providerId, track.sourceUrl, track.artist, track.assetId ?? "", track.localPath ?? "", track.title, track.version ?? "", track.album ?? ""].join("\0"));
   const scope = $derived(`${recordingScope}\0${track.durationSeconds ?? ""}\0${transcriptVideoId ?? ""}`);
   const timingMismatch = $derived(lyrics?.status === "synced" && lyrics?.match?.durationDeltaSeconds != null && Number.isFinite(lyrics.match.durationDeltaSeconds) && Math.abs(lyrics.match.durationDeltaSeconds) > 2);
@@ -543,6 +548,7 @@
     temporaryTimingOffset = 0;
     timingFromLine = false; timingNotice = "";
     loading = false;
+    editing = false; draft = ""; choiceError = "";
     songLyrics = null;
     transcript = null; transcriptOpen = false; transcriptBusy = false; transcriptMessage = "";
     pairAlternatingLines = false; sourceTranslationEnabled = true; showTranslation = false; saveMessage = "";
@@ -706,19 +712,45 @@
     } catch (error) { if (scope === expected) candidateMessage = cleanErrorText(String(error)); }
     finally { if (scope === expected) candidatesBusy = false; }
   }
-  async function selectCandidate(id: string) {
-    const page = candidatePage ?? (lyrics?.scopeId ? { scopeId: lyrics.scopeId, candidates: lyrics.candidates ?? [], status: "ok" } : null);
-    if (!chooseLyrics || !page || candidatesBusy) return;
+  let editing = $state(false);
+  let draft = $state("");
+  let choiceError = $state("");
+  const preview = $derived(editing ? pastedLyrics(draft) : null);
+  function closeEditor() {
+    if (candidatesBusy) return "kept";
+    editing = false;
+    draft = choiceError = "";
+  }
+  async function webSearch() {
+    if (optionsMenu) optionsMenu.open = false;
+    choiceError = "";
+    const query = [track.artist?.trim(), track.title.trim(), "lyrics"].filter(Boolean).join(" ");
+    try {
+      if (androidPort()) {
+        if (await androidCall("searchLyrics", [query]) !== true) throw new Error();
+      } else await call("open_external_url", { url: "https://www.google.com/search?q=" + encodeURIComponent(query) });
+    } catch { choiceError = "Could not open the browser."; }
+  }
+  async function selectCandidate(id: string, text?: string) {
+    const page = id === "paste" || id === "online" ? lyrics : candidatePage ?? lyrics;
+    if (!chooseLyrics || !page?.scopeId || candidatesBusy) return;
     const expected = scope, epoch = ++requestEpoch, key = radioKey;
     pairAlternatingLines = false; sourceTranslationEnabled = true; showTranslation = false; saveMessage = "";
     translationAbort?.abort(); translationEpoch++; translation = null; translating = false; translationMessage = "";
     candidatesBusy = true;
     try {
-      const result = await chooseLyrics(page.scopeId, id);
+      choiceError = "";
+      const result = text === undefined ? await chooseLyrics(page.scopeId, id) : await chooseLyrics(page.scopeId, id, text);
       if (expected !== scope || epoch !== requestEpoch || key !== radioKey) return;
+      editing = false; draft = "";
+      if (id === "paste" || id === "online") candidatePage = null;
       radioTimedFor = result.status === "synced" ? key : "";
       songLyrics = result; candidatesOpen = false; pairAlternatingLines = result.status === "unsynced" && sourceHasAlternatingLanguages(result); sourceTranslationEnabled = sameTongue(target ?? translationLanguage,"en"); showTranslation = pairAlternatingLines && sourceTranslationEnabled; temporaryTimingOffset = 0; anchorOffset = null; syncMessage = "";
-    } catch (error) { if (expected === scope) candidateMessage = String(error); }
+    } catch (error) {
+      if (expected !== scope) return;
+      if (id === "paste" || id === "online") choiceError = "Could not change lyrics. Try again.";
+      else candidateMessage = String(error);
+    }
     finally { if (expected === scope) candidatesBusy = false; }
   }
   function closeFullscreen() { fullscreen = false; onFullscreenClose?.(); }
@@ -867,6 +899,37 @@
 {/snippet}
 
 <svelte:window onkeydowncapture={fullscreenEscape} onkeydown={trapFullscreenTab} />
+{#snippet lyricActions(menu: boolean)}
+  {#if !unidentifiedRadio && track.title.trim()}
+    {#if chooseLyrics && identifiedSong && lyrics?.scopeId && (track.artist?.trim() || lyrics.scopeId !== "guest")}
+      <button type="button" class:dropdown-option={menu} disabled={candidatesBusy} onclick={() => {
+        if (optionsMenu) optionsMenu.open = false;
+        choiceError = ""; draft = lyrics?.pastedText ?? ""; editing = true;
+      }}>Paste lyrics</button>
+      {#if lyrics.pastedText}
+        <button type="button" class:dropdown-option={menu} disabled={candidatesBusy} onclick={() => {
+          if (optionsMenu) optionsMenu.open = false;
+          void selectCandidate("online");
+        }}>Use online lyrics again</button>
+      {/if}
+    {/if}
+    <button type="button" class:dropdown-option={menu} title="Send the artist and title to Google in your browser." onclick={webSearch}>Search the web</button>
+  {/if}
+{/snippet}
+
+{#if editing}
+  <Dialog title="Paste lyrics" subtitle={[track.artist, track.title].filter(Boolean).join(" · ")} onClose={closeEditor} closeDisabled={candidatesBusy}>
+    <p>{lyrics?.scopeId === "guest" ? "Saved only in this browser." : "Saved with this song and shared with devices that sync settings."}</p>
+    <textarea aria-label="Lyrics" rows="12" style="width:100%;box-sizing:border-box" bind:value={draft} disabled={candidatesBusy}></textarea>
+    <p role="status">{preview ? (preview.status === "synced" ? "synced" : "plain") : "Use plain text or LRC up to 200 KB."}</p>
+    {#if choiceError}<p role="alert">{choiceError}</p>{/if}
+    {#snippet footer()}
+      <button type="button" disabled={candidatesBusy} onclick={closeEditor}>Cancel</button>
+      <button type="button" class="primary" disabled={!preview || candidatesBusy} onclick={() => void selectCandidate("paste", draft)}>Save</button>
+    {/snippet}
+  </Dialog>
+{/if}
+
 <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
 <article class="lyrics-panel" class:fullscreen bind:this={panel} style:bottom={fullscreen ? `${Math.max(0,Number.isFinite(bottomInset)?bottomInset:0)}px` : undefined} tabindex={fullscreen ? -1 : undefined} role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen ? "true" : undefined} aria-owns={fullscreen ? playbackControlsId : undefined} aria-label={fullscreen ? "Fullscreen lyrics" : "Lyrics"} onkeydown={lyricsKeys}>
   <div class="lyrics-heading">{#if !inlineRequested && !pinned || transcriptOpen}<h2 title={lyrics?.provider === "shazam" ? "Lyrics from Shazam identification" : undefined}>{transcriptOpen ? "YouTube transcript" : "Lyrics"}</h2>{/if}<div class="lyrics-actions">
@@ -878,6 +941,7 @@
       <details use:dismissDetails class="lyrics-menu" bind:this={optionsMenu}><summary class="dropdown-trigger" aria-label="Lyrics options" title="Lyrics options"><MenuIcon name="more" /></summary><div class="lyrics-menu-content dropdown-menu">
     {#if transcriptVideoId}<button type="button" class="dropdown-option" disabled={transcriptBusy} onclick={() => { if (optionsMenu) optionsMenu.open = false; void toggleYoutubeTranscript(); }}>{transcriptOpen ? "Show song lyrics" : "Show YouTube transcript"}</button>{/if}
     {#if !transcriptOpen}
+    {@render lyricActions(true)}
     {#if findLyrics && !unidentifiedRadio}<button class="lyrics-other-results dropdown-option" type="button" aria-expanded={candidatesOpen} onclick={() => {if(optionsMenu)optionsMenu.open=false; void showCandidates();}}>Other lyric results</button>{/if}
     {#if lyrics?.match?.artistName}<small class="lyrics-source">Lyrics credit: {lyrics.match.artistName}{#if lyrics.match.albumName}{" · "}{lyrics.match.albumName}{/if} · {lyrics.provider === "lrclib" ? "LRCLIB" : lyrics.provider === "youtubeMusic" ? "YouTube Music" : lyrics.provider}</small>{/if}
     {#if lyrics?.selectionNotice}<p class="lyrics-status" role="status">{lyrics.selectionNotice}</p>{/if}
@@ -952,6 +1016,10 @@
           <div><button type="button" disabled={candidatesBusy} onclick={() => void selectCandidate(candidate.id)}>Show these lyrics</button> <a href={candidate.sourceUrl} target="_blank" rel="noreferrer">LRCLIB source ↗︎</a></div></article>
         {/each}
       </div>
+    {/if}
+    {#if choiceError && !editing}<p role="alert">{choiceError}</p>{/if}
+    {#if !loading && !transcriptOpen && !unidentifiedRadio && (timingMismatch || !["synced","unsynced"].includes(lyrics?.status ?? ""))}
+      <div class="lyrics-status">{@render lyricActions(false)}</div>
     {/if}
     {#if unidentifiedRadio}<p class="lyrics-status" role="status">No song identified yet</p>
     {:else if loading && !transcriptOpen}<p class="lyrics-status" role="status">Looking up lyrics for this track…</p>

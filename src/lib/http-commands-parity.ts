@@ -393,7 +393,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // --- lyrics: device playback supplies visibleTrack; omission follows daemon playback ---
   get_current_track_lyrics: adapted("get_lyrics", visibleTrack),
   search_current_track_lyric_candidates: adapted("search_lyric_candidates", visibleTrack),
-  select_current_track_lyric_candidate: adapted("select_lyric_candidate", (a) => ({ ...visibleTrack(a), scopeId: a.scopeId, candidateId: a.candidateId })),
+  select_current_track_lyric_candidate: adapted("select_lyric_candidate", (a) => ({ ...visibleTrack(a), scopeId: a.scopeId, candidateId: a.candidateId, text: a.text })),
   translate_current_track_lyrics: adapted("translate_lyrics", (a) => ({
     ...visibleTrack(a),
     sourceHash: a.sourceHash,

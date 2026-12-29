@@ -942,6 +942,12 @@ pub fn gate(
         return Err(not_shared(name));
     }
     if NAMED_TRACK_TOOLS.iter().any(|(tool, _)| *tool == name) {
+        if name == "select_lyric_candidate"
+            && (!args["text"].is_null()
+                || matches!(args["candidateId"].as_str(), Some("paste" | "online")))
+        {
+            return Err(not_shared(name));
+        }
         if !perms.search_online {
             return Err(not_shared(name));
         }
@@ -2109,6 +2115,10 @@ mod tests {
             ("get_remote_artist", json!({"artistId": "r"})),
             ("preview_artist_links", json!({})),
             ("get_lyrics", json!({})),
+            (
+                "select_lyric_candidate",
+                json!({"visibleTrack":lyrics["visibleTrack"],"scopeId":"guest","candidateId":"paste","text":"Example"}),
+            ),
             (
                 "select_lyric_candidate",
                 json!({"scopeId": "s", "candidateId": "1"}),

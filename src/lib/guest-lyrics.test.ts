@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
-import { guestLyricsChoice, rememberGuestLyrics } from "./guest-lyrics";
+import { guestLyricsChoice, rememberGuestLyrics, guestPaste, setGuestPaste } from "./guest-lyrics";
 
 describe("a guest's own lyrics choice", () => {
   beforeEach(() => localStorage.clear());
@@ -13,6 +13,18 @@ describe("a guest's own lyrics choice", () => {
     expect(guestLyricsChoice(localStorage, { ...song, artistName: "Other" })).toBeNull();
     rememberGuestLyrics(localStorage, song, "14");
     expect(guestLyricsChoice(localStorage, song)).toBe("14");
+  });
+
+  it("keeps a paste local and follows the recognised radio song across timing updates", () => {
+    const radio = { ...song, radio:true, durationSeconds:0 };
+    setGuestPaste(localStorage,radio,"[00:02][00:04]Example");
+    expect(guestLyricsChoice(localStorage,radio)).toBeNull();
+    expect(guestPaste(localStorage,{...radio,durationSeconds:200})?.lines?.map(l=>l.timeSeconds)).toEqual([2,4]);
+    expect(guestPaste(localStorage,{...radio,trackName:"Next"})).toBeNull();
+    setGuestPaste(localStorage,radio,"Example");
+    expect(guestPaste(localStorage,radio)?.plainLyrics).toBe("Example");
+    setGuestPaste(localStorage,radio);
+    expect(guestPaste(localStorage,radio)).toBeNull();
   });
 
   it("ignores songs without a name and damaged storage", () => {
