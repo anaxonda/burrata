@@ -230,7 +230,7 @@
   function jump(entryId: string) { onJump?.(entryId); window.setTimeout(() => void refresh(), 400); }
 </script>
 
-<div class="pl" class:standalone data-layout={layout} data-phone-landscape={layout === "phone" && width > height} data-empty={empty} role="region" aria-label="Party screen" data-testid="party-layer">
+<div class="pl" class:standalone class:withSheet={standalone && sheet && queue.length > 0} data-layout={layout} data-phone-landscape={layout === "phone" && width > height} data-empty={empty} role="region" aria-label="Party screen" data-testid="party-layer">
   <header class="pl-top" class:shown={controlsShown} bind:this={topEl}>
     {#if !playing || width > 390}
     <h3 class="pl-name" data-testid="kiosk-name">{name}{#if layout === "wide" && !showQr && party?.active}<span class="pl-guests-pin" data-testid="kiosk-guests-pin"> · {guestsText}</span>{/if}</h3>
@@ -410,6 +410,12 @@
   .pl-next-head { display: flex; align-items: center; justify-content: center; gap: .5rem; width: 100%; min-height: 44px; padding: 0 16px; border-radius: 14px 14px 0 0; border: 0; background: rgba(10,10,16,.72); backdrop-filter: blur(8px); color: #fff; font: inherit; font-weight: 600; text-shadow: none; cursor: pointer; }
   .pl-next.sheet { left: 0; right: 0; bottom: 0; top: auto; transform: none; width: auto; max-width: none; margin: 0 auto; text-align: left; }
   .pl[data-layout="stacked"] .pl-next.sheet, .pl[data-layout="phone"] .pl-next.sheet { left: 50%; transform: translateX(-50%); width: min(100vw, 34rem); bottom: 0; }
+  /* The sheet's own height includes votes and, when expanded, the scrolling list. */
+  .pl.withSheet { display: grid; grid-template-rows: minmax(0, 1fr) auto; padding: 0; }
+  .pl.withSheet .pl-now { grid-row: 1 / 2; bottom: 8px; }
+  .pl.withSheet:has(.pl-next.open) .pl-now :global(.artwork-stage) { min-height: 0; }
+  .pl.withSheet .pl-next.sheet { position: relative; grid-row: 2; left: auto; transform: none; }
+  .pl.withSheet .pl-next.sheet:not(.open) { padding-bottom: var(--sai-bottom); }
   .pl-next.sheet.open .pl-next-list { max-height: 42vh; background: rgba(10,10,16,.78); backdrop-filter: blur(8px); margin: 0; padding: 4px 8px calc(8px + var(--sai-bottom)); }
   .pl[data-layout="stacked"] .pl-next h3, .pl[data-layout="phone"] .pl-next h3 { display: block; }
   /* --- Join: a corner chip on narrow screens, expanding on tap; always below the header row --- */

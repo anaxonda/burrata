@@ -61,6 +61,10 @@ Guest occurrences retain guest provenance across parties, even after removal.
   reports playing for a running song. Roll back on failure. After a lost
   acknowledgement the browser checks its assignment before resuming.
 - No transfer between installs in this release.
+- Guest history, the guest M3U8 and the saved playlist list songs in the
+  order playback started, with who added each one. Include separate repeats.
+  Pausing, seeking and recovering the same play do not add another copy.
+  Omit songs that never started.
 
 ## Recovery
 

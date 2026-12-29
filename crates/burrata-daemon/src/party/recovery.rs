@@ -24,15 +24,29 @@ pub(super) fn rules<'de, D: Deserializer<'de>>(d: D) -> Result<PartySettings, D:
     Ok(rules)
 }
 
-pub(super) mod history {
-    use super::*;
-    pub fn serialize<S: Serializer>(v: &Arc<Mutex<LogState>>, s: S) -> Result<S::Ok, S::Error> {
-        v.lock()
-            .map_err(|_| serde::ser::Error::custom("party history unavailable"))?
-            .serialize(s)
+pub(super) fn history<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Logged>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum History {
+        Plays(Vec<Logged>),
+        Legacy {
+            log: Vec<Logged>,
+            index: HashMap<String, usize>,
+        },
     }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Mutex<LogState>>, D::Error> {
-        Ok(Arc::new(Mutex::new(LogState::deserialize(d)?)))
+    match History::deserialize(d)? {
+        History::Plays(rows) => Ok(rows),
+        History::Legacy { mut log, index } => {
+            for (entry, at) in index {
+                log.get_mut(at)
+                    .ok_or_else(|| serde::de::Error::custom("invalid party history"))?
+                    .entry_id = entry;
+            }
+            // Old guest rows were logged on addition, without evidence of a start.
+            // Keep engine observations and recover future attribution from items.
+            log.retain(|row| row.added_by.is_none());
+            Ok(log)
+        }
     }
 }
 pub(super) mod age {
@@ -173,11 +187,8 @@ impl Journal {
                 return None;
             }
         }
-        {
-            let log = a.log.lock().ok()?;
-            if log.log.len() > LOG_LIMIT || log.index.values().any(|i| *i >= log.log.len()) {
-                return None;
-            }
+        if a.log.len() > LOG_LIMIT {
+            return None;
         }
         if let Some(out) = &mut a.output {
             if !queue.is_empty()
@@ -251,7 +262,10 @@ impl Party {
     // save with the watcher and prevent a late start on the old service.
     pub(crate) fn retire(&self) {
         let mut state = self.lock();
-        if let Some(active) = state.take() {
+        if let Some(mut active) = state.take() {
+            if let Some(j) = self.recovery.get() {
+                active.observe_playing(&j.engine);
+            }
             let _ = self.checkpoint(&active);
         }
         let _ = self.retired.set(());
@@ -275,9 +289,6 @@ impl Party {
         let mut state = self.lock();
         *state = recovered;
         if let Some(j) = journal {
-            if let Some(a) = state.as_ref().filter(|a| a.output.is_none()) {
-                watch_playback(j.engine.clone(), &a.log);
-            }
             let _ = self.recovery.set(j);
             if let Some(a) = state.as_ref() {
                 let _ = self.checkpoint(a);
@@ -287,25 +298,32 @@ impl Party {
         }
         drop(state);
         self.revoke_orphans();
-        let Some(j) = self.recovery.get() else { return };
-        let mut changes = j.engine.subscribe();
+        let Some(engine) = ctx.playback.as_ref() else {
+            return;
+        };
+        let mut changes = engine.subscribe();
+        let engine = Arc::downgrade(engine);
         let party = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut last = None;
             while changes.changed().await.is_ok() {
                 let Some(p) = party.upgrade() else { break };
-                let state = p.lock();
+                let Some(engine) = engine.upgrade() else {
+                    break;
+                };
+                let mut state = p.lock();
                 if p.retired.get().is_some() {
                     break;
                 }
-                let Some(a) = state
-                    .as_ref()
-                    .filter(|a| a.output.is_none() && a.adding.is_none())
-                else {
+                let Some(a) = state.as_mut().filter(|a| a.output.is_none()) else {
                     continue;
                 };
-                let engine = &p.recovery.get().unwrap().engine;
-                let identity = engine.queue_position();
+                // Record before saving, including repeat-one with unchanged queue position.
+                a.observe_playing(&engine);
+                if a.adding.is_some() {
+                    continue;
+                }
+                let identity = (engine.queue_position(), a.log.len());
                 if last.as_ref() != Some(&identity) {
                     last = Some(identity);
                     let _ = p.checkpoint(a);
@@ -450,6 +468,30 @@ mod tests {
             .unwrap();
         assert_eq!(view["settings"]["hostControl"], "everyone");
         assert_eq!(view["revision"], 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn old_checkpoint_loads_without_promoting_guest_additions_to_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let j = p.recovery.get().unwrap();
+        let active = p.lock().take().unwrap();
+        let mut saved = json!([active, []]);
+        saved[0]["log"] = json!({
+            "log":[{"track_id":"t","artist":"Band","title":"Waiting","added_by":"Ann"}],
+            "index":{"entry":0},"earlier":[],"detached":false
+        });
+        let mut bytes = serde_json::to_vec(&saved).unwrap();
+        let tag = hmac::sign(&j.key, &bytes);
+        bytes.extend_from_slice(tag.as_ref());
+        fs::write(&j.path, bytes).unwrap();
+        let bound = p.bound().unwrap();
+        bound.web.invites.revoke_role(Role::Party);
+        let recovered = j.read(&host.service.ctx, bound).await.unwrap();
+        assert_eq!(recovered.id, active.id);
+        assert!(recovered.history().is_empty());
         host.shutdown().await;
     }
 

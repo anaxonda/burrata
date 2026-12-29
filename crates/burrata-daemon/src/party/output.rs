@@ -180,7 +180,6 @@ impl Active {
                 name: name.clone(),
             },
         );
-        self.remember(&entry, &track, Some(name.clone()));
         self.revision += 1;
         Ok(json!({"added":true,"entryId":entry,"addedBy":name,"title":track["title"]}))
     }
@@ -272,10 +271,16 @@ impl Party {
                     return Err(unavailable());
                 }
                 out.position = position;
+                if !out.paused {
+                    let track = out.rows[0]["track"].clone();
+                    a.played(entry, None, &track);
+                }
                 // Position samples don't invalidate a host editing settings.
                 return Ok(a.roles(actor));
             }
             "ended" if speaker && a.output.as_ref().and_then(Output::entry) == Some(entry) => {
+                let track = a.output.as_ref().unwrap().rows[0]["track"].clone();
+                a.played(entry, None, &track);
                 a.remove_remote(entry)?;
                 return Ok(a.roles(actor));
             }
@@ -420,10 +425,8 @@ impl Party {
         }
         a.output = None;
         a.commit_output();
-        if let Ok(mut log) = a.log.lock() {
-            log.detached = false;
-        }
-        watch_playback(engine.clone(), &a.log);
+        a.playing_session = None;
+        a.observe_playing(engine);
         Ok(a.roles(actor))
     }
 
@@ -480,9 +483,7 @@ impl Party {
                         out.rows
                             .push_back(json!({"entryId":key,"track":track,"addedBy":name}));
                     }
-                    if let Ok(mut log) = a.log.lock() {
-                        log.detached = true;
-                    }
+                    a.playing_session = None;
                     a.output = Some(out);
                     a.commit_output();
                     return Ok(a.roles(actor));
@@ -745,6 +746,12 @@ mod tests {
             p.lock().as_ref().unwrap().output.as_ref().unwrap().position,
             31.
         );
+        assert!(p.lock().as_ref().unwrap().history().is_empty());
+        action(&new, "report", 7).unwrap();
+        action(&new, "report", 7).unwrap();
+        let history = p.lock().as_ref().unwrap().history();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0]["id"], "first");
         action(&old, "move", 7).unwrap();
         p.bound().unwrap().devices.revoke_id(&old.id).unwrap();
         assert!(action(&old, "ready", 8).is_err());
@@ -800,7 +807,8 @@ mod tests {
         .unwrap();
         assert_eq!(engine(ctx).unwrap().queue_position(), before);
         assert!(p.starter_stream(&d, &track.id));
-        p.end(None, false).unwrap();
+        assert!(p.lock().as_ref().unwrap().history().is_empty());
+        assert!(p.end(Some(ctx), true).unwrap()["playlist"].is_null());
         assert!(devices.authenticate(&token).is_some());
         host.shutdown().await;
     }

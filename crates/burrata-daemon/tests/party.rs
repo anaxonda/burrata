@@ -801,6 +801,92 @@ async fn party_guests_and_links_survive_restart_until_owner_ends_it() {
 }
 
 #[tokio::test]
+async fn party_playlist_follows_native_starts_including_repeats() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let started = net
+        .owner(
+            &owner,
+            "party_start",
+            json!({
+                "autoStart":false, "shareLibrary":true, "allowPlayNext":true,
+                "queueLimit":5, "rateLimitSeconds":0
+            }),
+        )
+        .await;
+    let code = result(&started)["link"]["code"].as_str().unwrap();
+    let (_, _, ann) = net.join(code, "Ann", "client-ann").await;
+    let mut paper = Value::Null;
+    for name in ["Tin", "Copper", "Paper", "Lemon", "Waiting"] {
+        let id = seed(&source, source_dir.path(), name, false);
+        let (_, add) = net
+            .cookie_call(
+                &ann,
+                "party_add_to_queue",
+                json!({"trackId":id, "playNext":name == "Lemon"}),
+            )
+            .await;
+        let entry = &result(&add)["entryId"];
+        if name == "Paper" {
+            paper = entry.clone();
+        }
+    }
+    result(
+        &net.owner(&owner, "party_remove_queue_item", json!({"entryId":paper}))
+            .await,
+    );
+    let (_, idle) = net.cookie_call(&ann, "get_party_state", json!({})).await;
+    assert_eq!(result(&idle)["history"], json!([]));
+
+    let engine = source.service.ctx.playback.as_ref().unwrap();
+    let mut updates = engine.subscribe();
+    let mut expected = Vec::new();
+    for (index, name) in [(0, "Tin"), (1, "Lemon"), (2, "Copper"), (2, "Copper")] {
+        engine
+            .execute(json!({"action":"select","index":index}))
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            updates.wait_for(|v| v["status"] == "buffering"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        engine.report_output_started_for_tests().await;
+        expected.push(json!({"id":format!("local:{name}"),"title":format!("Fixture {name}"),"artist":"Fixture Artist","addedBy":"Ann"}));
+        let (_, state) = net.cookie_call(&ann, "get_party_state", json!({})).await;
+        assert_eq!(result(&state)["history"], json!(expected));
+    }
+    let end = net
+        .owner(&owner, "party_end", json!({"savePlaylist":true}))
+        .await;
+    let saved = &result(&end)["playlist"];
+    assert_eq!(saved["tracks"], json!(expected));
+    let rows = source
+        .service
+        .ctx
+        .store
+        .list_playlist_occurrences(saved["playlistId"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.listing_id.as_str())
+            .collect::<Vec<_>>(),
+        ["local:Tin", "local:Lemon", "local:Copper", "local:Copper"]
+    );
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test]
 async fn share_restart_pauses_playback_and_retired_watchers_cannot_undo_reclaim_or_block() {
     let source_dir = tempfile::tempdir().unwrap();
     let share_dir = tempfile::tempdir().unwrap();
@@ -855,6 +941,9 @@ async fn share_restart_pauses_playback_and_retired_watchers_cannot_undo_reclaim_
         http: client(share_dir.path()),
     };
     assert_eq!(engine.queue_position(), (entries, 0, "paused".to_owned()));
+    let recovered = net.owner(&owner, "get_party", json!({})).await;
+    assert_eq!(result(&recovered)["history"].as_array().unwrap().len(), 1);
+    assert_eq!(result(&recovered)["history"][0]["id"], id);
     let state = net
         .owner(&owner, "party_control", json!({"action":"state"}))
         .await;

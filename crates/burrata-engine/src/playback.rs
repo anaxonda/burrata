@@ -5650,6 +5650,23 @@ impl PlaybackService {
         (state.entries.clone(), state.index, state.status.clone())
     }
 
+    /// Read a new playing session and its display row under one lock. Repeats
+    /// start new sessions, while seeks and source recovery continue the old one.
+    pub fn party_playing(&self, previous: Option<&str>) -> Option<(String, String, Track)> {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.status != "playing"
+            || !state.output_ready
+            || previous == Some(state.session.as_str())
+        {
+            return None;
+        }
+        Some((
+            state.entries.get(state.index)?.clone(),
+            state.session.clone(),
+            state.display_track(state.track()?).into_owned(),
+        ))
+    }
+
     /// Occurrences and track identities for validating a party checkpoint.
     pub fn party_queue_identity(&self) -> Vec<(String, String)> {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());

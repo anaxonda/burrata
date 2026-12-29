@@ -163,6 +163,7 @@
   .actions { display: flex; position: sticky; bottom: 0; align-items: center; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 0.75rem 1rem; margin: 0 -1rem -1rem; background: var(--surface); }
   .actions small { margin-right: auto; color: var(--muted); }
   .party-panel label input[type="number"] { width: 5.5rem; }
+  .party-panel label input[placeholder="majority"] { width: 7rem; }
   ul { list-style: none; margin: 0; padding: 0; max-height: 8rem; overflow: auto; }
   li { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; align-items: center; gap: 0.4rem; padding: 0.1rem 0; }
   button { min-height: 44px; }

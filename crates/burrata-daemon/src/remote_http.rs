@@ -1207,6 +1207,11 @@ async fn gated_call(
     } else {
         dispatch.await
     };
+    let result = if device.is_party_guest() && call.name == "search_source" {
+        party_search_result(result)
+    } else {
+        result
+    };
     let mut result = result.map_err(|error| {
         if guest_perms.is_some()
             && crate::guest_access::catalog_browse_provider(&call.name).is_some()
@@ -1270,6 +1275,40 @@ async fn gated_call(
         }
     }
     Ok(result)
+}
+
+// A provider can fail the call or return partial results with a warning.
+fn party_search_result(mut result: Result<Value, CommandError>) -> Result<Value, CommandError> {
+    fn clean(message: &mut String) {
+        if message.to_ascii_lowercase().contains("yt-dlp") {
+            // Raw stderr can contain URLs and local paths.
+            use burrata_core::playback_failure::{
+                extractor_diagnostic_reason, safe_extractor_error,
+            };
+            eprintln!(
+                "burrata-daemon: party search yt-dlp: {} ({})",
+                safe_extractor_error(message),
+                extractor_diagnostic_reason(message)
+            );
+            *message = "Could not search this source".into();
+        }
+    }
+    match &mut result {
+        Err(error) => clean(&mut error.message),
+        Ok(page) => {
+            if let Some(Value::String(progress)) = page.get_mut("progress") {
+                clean(progress);
+            }
+            if let Some(warnings) = page.get_mut("warnings").and_then(Value::as_array_mut) {
+                for warning in warnings {
+                    if let Value::String(message) = warning {
+                        clean(message);
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 const GUEST_DOWNLOAD_TRACKS: usize = 100;
@@ -1681,6 +1720,19 @@ pub async fn call_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn party_search_hides_extractor_output_even_with_partial_results() {
+        let raw = "yt-dlp failed (exit 1): ERROR: [youtube] details";
+        let page = super::party_search_result(Ok(serde_json::json!({
+            "results":[{"title":"Tin"}], "warnings":[raw], "complete":false
+        })))
+        .unwrap();
+        assert_eq!(page["warnings"][0], "Could not search this source");
+        assert_eq!(page["results"][0]["title"], "Tin");
+        let error = super::party_search_result(Err(super::CommandError::failed(raw))).unwrap_err();
+        assert_eq!(error.message, "Could not search this source");
+    }
+
     #[test]
     fn a_local_song_reaches_a_guest_without_its_path_or_its_origin() {
         let mut reply = serde_json::json!({"queue":[{
