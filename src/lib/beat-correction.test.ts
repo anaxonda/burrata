@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fitBeatCorrection, gridBeatPosition, gridBeatTimeMs, parseBeatGrid, resolveBeatModel, tempoFactor, type BeatGrid } from "./beat-source";
-import { decideCorrection, delayConfirmed, fitTaps, BEAT_SET_MESSAGE, followLive, liveFix, liveFixForSong, liveGrid, rebaseLive, retimedBpm, savingRefused, TEMPO_REPLACED_MESSAGE } from "./beat-correction";
+import { octaveCorrection, decideCorrection, delayConfirmed, fitTaps, BEAT_SET_MESSAGE, followLive, liveFix, liveFixForSong, liveGrid, rebaseLive, retimedBpm, savingRefused, TEMPO_REPLACED_MESSAGE } from "./beat-correction";
 import { TAP_ANTICIPATION_MS, TAP_UNEVEN_MESSAGE } from "./tap-delay";
 import { trackWithBeatCorrection } from "./stream-grid";
 import type { Track } from "./types";
@@ -225,4 +225,15 @@ it("moves a printed BPM only to the corrected beat level", () => {
   expect(retimedBpm(128, 128.2)).toBe(128);
   expect(retimedBpm(174, 87)).toBe(87);
   expect(retimedBpm(64, null)).toBe(64);
+});
+
+it("saves half tempo after an earlier tap moves the first beat before zero", () => {
+  const analysis = { bpm: 120, beatGrid: { firstBeatMs: 50, beatDeltasMs: [500, 500, 500, 500] } };
+  const shown = parseBeatGrid({ bpmAnalysis: { ...analysis, beatCorrection: { referenceMs: 930, periodMs: 500 } } })!;
+  expect(shown.firstBeatMs).toBe(-70);
+  const beatCorrection = octaveCorrection(shown, 60);
+  expect(beatCorrection.referenceMs).toBe(930);
+  const reloaded = parseBeatGrid({ bpmAnalysis: { ...analysis, beatCorrection } })!;
+  expect(reloaded.bpm).toBe(60);
+  expect(reloaded.beatsMs).toEqual([-70, 930, 1930]);
 });

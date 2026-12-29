@@ -28,10 +28,10 @@
   import { formatSeekTime } from "./lib/seek-preview";
   import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, windowTrackTime, type GridZoom } from "./lib/beat-grid-seek";
 
-  let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, loading = false, loadingSlow = false, isLive = false, live = null, liveAtMs = 0, beatOff = false, showLiveBpm = true, pair = null, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+  let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, loading = false, loadingSlow = false, isLive = false, live = null, liveAtMs = 0, beatOff = false, showLiveBpm = true, taggedBpm = null, pair = null, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
     sample?: PositionSample; playbackIdentity?: string;
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
-    live?: LiveBpmEstimate | null; liveAtMs?: number; /** Beat detection is off: ignore saved grids too. */ beatOff?: boolean; /** "Show live BPM": whether a live tempo may be printed. */ showLiveBpm?: boolean; pair?: TempoPair | null; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
+    live?: LiveBpmEstimate | null; liveAtMs?: number; /** Beat detection is off: ignore saved grids too. */ beatOff?: boolean; /** "Show live BPM": whether a live tempo may be printed. */ showLiveBpm?: boolean; taggedBpm?: number | null; pair?: TempoPair | null; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
     bookmarks?: SeekBookmarkMarker[]; noteAnchors?: NoteAnchor[]; detections?: DetectedTrackObservation[]; detectionSourceOffset?: number; onBookmarkRequest?: (request: SeekBookmarkRequest) => void; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
     /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean;
     /** The song is being prepared or buffering: the slim line, or its place, shows it. */ loading?: boolean; /** Long enough to say so in words. */ loadingSlow?: boolean; pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
@@ -56,7 +56,7 @@
   let width = $state(0), height = $state(0);
   const bpmLabel = $derived(!model || model.source !== "grid" && !showLiveBpm ? ""
     : pair ? pairLabel(pair, width > 0 && width <= 360)
-    : `${Math.round(model.source === "grid" ? model.grid.bpm : model.live.bpm)} BPM`);
+    : `${Math.round(taggedBpm ?? (model.source === "grid" ? model.grid.bpm : model.live.bpm))} BPM`);
   const keyLabel = $derived(track.key ? formatKey(track.key, "camelot") : "");
   const bookmarkSecs = $derived(bookmarks.map(b => b.positionSeconds).filter(t => Number.isFinite(t)));
   const snapFn = $derived(snap && gridModel ? (t: number) => snapToBeat(t, gridModel.grid, duration) : undefined);
