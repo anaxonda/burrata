@@ -9,7 +9,7 @@ USAGE:
     burrata-daemon [--data-dir DIR] fingerprint                    (TLS certificate fingerprint)
     burrata-daemon [--data-dir DIR] tls status|set-dns-token|ca    (browser HTTPS setup)
     burrata-daemon [--data-dir DIR] manage status|enable|disable   (remote management, set on the server)
-    burrata-daemon [--data-dir DIR] pair [--ttl SECONDS]           (pair a browser: QR + short code)
+    burrata-daemon [--data-dir DIR] pair [--ttl SECONDS] [--json]           (pair a browser: QR + short code)
     burrata-daemon [--data-dir DIR] guest create [--ttl SECONDS] [--network-wide | --close-network-wide]
 
 OPTIONS:

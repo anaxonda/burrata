@@ -685,7 +685,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { coalesce } from "./lib/coalesce";
   import { choosePreviewCandidate, isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import { playlistPosition, withDetails } from "./lib/source-position";
-  import { consistentPlaylistRows, entryToRemove, keptSelection, occurrenceRows, removeEntryBatches } from "./lib/playlist-rows";
+  import { consistentPlaylistRows, entryToRemove, keptSelection, occurrenceRows, removeEntryBatches, type OccurrenceRow } from "./lib/playlist-rows";
   import PlaylistOriginLine from "./PlaylistOriginLine.svelte";
   import { playlistOrigin, rememberRemoteOrigins, type PlaylistOriginTarget, type RemoteOrigins } from "./lib/playlist-origin";
   import { openNoteEditor } from "./lib/note-editor";
@@ -857,7 +857,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "artistLookup" | "queueUndo" | "bookmarkAdded" | "beatCorrection" | "monochromeCheck" | "albumSources" | "albumSourceRefused" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "artistLookup" | "queueUndo" | "playlistUndo" | "bookmarkAdded" | "beatCorrection" | "monochromeCheck" | "albumSources" | "albumSourceRefused" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
   let albumMissingSearch = $state("");
@@ -3074,7 +3074,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await call("open_external_url", {url: active && settings.sourceOpenAtPosition ? sourcePositionUrl(url, positionTrack, positionAtOpen) : url});
   }
   setContext<SourceOpener>(SOURCE_OPENER, openTrackSource);
-  function focusPlaylistSearch(node: HTMLInputElement) { void tick().then(() => node.focus()); }
+  function focusInput(node: HTMLInputElement) { void tick().then(() => node.focus()); }
   type RecognitionTimingAnchor = { shazamMatchOffsetSeconds:number; capturedAudioStartPositionSeconds:number; capturedAudioDurationSeconds:number; sourceGeneration:number; seekSerial:number; trackId:string; entryId:string };
   type PlayingTrackIdentification = { trackId:string; title?:string|null; artist?:string|null; note?:string; timingAnchor?:RecognitionTimingAnchor|null };
   /** The server listens to its own player: a song that plays in this browser cannot be identified there. Radio has its own path. */
@@ -10951,23 +10951,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // The Downloads playlist is virtual and lists each file once, so removing the recording is exactly one entry.
     if (collectionId === DOWNLOADS_PLAYLIST_ID) { await removePlaylistRecordingOccurrences(track); return; }
     const row = track.playlistEntryId ? localOccurrenceRows.find(item => item.entryId === track.playlistEntryId) : localOccurrenceRows[absoluteIndex];
-    const entry = row?.track.id === track.id && row.track.playlistEntryId === track.playlistEntryId ? entryToRemove(row) : null;
     // Never widen to every copy of the recording when this exact entry cannot be resolved.
-    if (!entry) { setNotice("Could not tell which entry to remove. Nothing was removed; reload the playlist and try again."); return; }
-    const targetId = collectionId, targetContext = activeContext;
-    await run(async () => {
-      const result = await call<{ playlistId: string; removed: unknown[] }>("remove_playlist_entries", { playlistId: targetId, entries: [entry] });
-      collections = await call<Collection[]>("list_collections");
-      const stillCurrent = view === "collections" && collectionId === targetId && activeContext === targetContext;
-      if (stillCurrent && result.playlistId !== targetId) {
-        collectionId = result.playlistId;
-        activeContext = contextKey();
-        tracks = [];
-        localPageTotal = 0;
-      } else if (stillCurrent) requestLocalPrefixRefresh(undefined, true);
-      if (stillCurrent) selectedLocalOccurrences = [];
-      setNotice(result.removed.length ? "Removed from the playlist." : result.playlistId !== targetId ? "Select the entry in your personal copy." : "That entry was already gone.");
-    });
+    if (!row || row.track.id !== track.id || row.track.playlistEntryId !== track.playlistEntryId || !entryToRemove(row)) { setNotice("Could not tell which entry to remove. Nothing was removed; reload the playlist and try again."); return; }
+    await removePlaylistRows(collectionId, [row]);
   }
   /** Removes exactly the selected playlist entries (by occurrence key), leaving other copies of the same recording. */
   async function removePlaylistOccurrenceKeys(keys: string[]) {
@@ -10982,17 +10968,51 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     // Highest ordinal first: removing a later copy never shifts the ordinal of an earlier copy in a following chunk.
     rows.sort((a, b) => (b.ordinal ?? 0) - (a.ordinal ?? 0));
-    const targetId = collectionId, targetContext = activeContext;
+    await removePlaylistRows(collectionId, rows, true);
+  }
+  let playlistUndo = $state.raw<{ id: string; songs: Track[]; undoTokens: string[] } | null>(null);
+  async function undoPlaylistRemoval() {
+    if (!playlistUndo) return;
+    const { id, songs, undoTokens } = playlistUndo;
+    playlistUndo = null;
+    setNotice("");
     await run(async () => {
-      const { currentId, removed, stopped } = await removeEntryBatches(targetId, rows, entries =>
-        call<{ playlistId: string; removed: unknown[] }>("remove_playlist_entries", { playlistId: targetId, entries }));
+      try {
+        if (undoTokens.length) {
+          await call("append_playlist_entries", { collectionId: id, undoTokens });
+        } else {
+          const { total } = await call<LocalTrackPage<Track>>("list_tracks_page", { view: "collections", collectionId: id, offset: 0, limit: 1 });
+          for (let at = 0; at < songs.length; at += 500) {
+            await appendPlaylistItems({ collectionId: id, tracks: songs.slice(at, at + 500) });
+          }
+          // Moving the appended songs in stored order leaves each later song at its appended index.
+          for (const [index, song] of songs.entries()) {
+            const from = total + index, position = playlistPosition(song);
+            if (position && position - 1 < from) await call("move_playlist_entry", { collectionId: id, from, to: position - 1, trackId: song.id });
+          }
+        }
+      } finally {
+        collections = await call<Collection[]>("list_collections");
+        if (view === "collections" && collectionId === id) requestLocalPrefixRefresh(undefined, true);
+      }
+      setNotice("Restored to the playlist.");
+    });
+  }
+  async function removePlaylistRows(targetId: string, rows: OccurrenceRow[], selection = false) {
+    const targetContext = activeContext;
+    await run(async () => {
+      const { currentId, removed, stopped, removedTracks, undoTokens } = await removeEntryBatches(targetId, rows, entries =>
+        call<{ playlistId: string; removed: unknown[]; undoToken?: string }>("remove_playlist_entries", { playlistId: targetId, entries }));
       if (stopped && removed) error = "Not all entries were removed. Select the rest in the personal copy.";
       collections = await call<Collection[]>("list_collections");
       const stillCurrent = view === "collections" && collectionId === targetId && activeContext === targetContext;
       if (stillCurrent && currentId !== targetId) { collectionId = currentId; activeContext = contextKey(); tracks = []; localPageTotal = 0; }
       else if (stillCurrent) requestLocalPrefixRefresh(undefined, true);
-      if (stillCurrent) { selectedLocalOccurrences = []; localPlaylistSelectionMode = false; }
-      setNotice(removed ? `Removed ${removed} ${removed === 1 ? "entry" : "entries"} from the playlist.` : currentId !== targetId ? "Select the entries in your personal copy." : "Those entries were already gone.");
+      if (stillCurrent) { selectedLocalOccurrences = []; if (selection) localPlaylistSelectionMode = false; }
+      if (removed) {
+        playlistUndo = undoTokens ? { id: currentId, songs: removedTracks, undoTokens } : null;
+        setNotice(`Removed ${removed} ${removed === 1 ? "song" : "songs"} from the playlist.`, "transient", "playlistUndo");
+      } else setNotice(currentId !== targetId ? "Select the entries in your personal copy." : "Those entries were already gone.");
     });
   }
   async function removePlaylistRecordingOccurrences(track: Track) {
@@ -13458,6 +13478,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
           {#if noticeState.owner === "albumTimeout" && albumLookupRetry}<button type="button" onclick={() => { const retry = albumLookupRetry; setNotice(""); retry?.(); }}>Retry</button>{/if}
           {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
+          {#if noticeState.owner === "playlistUndo" && playlistUndo}<button type="button" onclick={() => void undoPlaylistRemoval()}>Undo</button>{/if}
           {#if noticeState.owner === "bookmarkAdded" && lastAddedBookmark}<button type="button" onclick={() => void undoAddedBookmark()}>Undo</button><button type="button" onclick={addNoteToAddedBookmark}>Add note</button>{/if}
           {#if noticeState.owner === "beatCorrection" && tapUndo}<button type="button" onclick={() => void undoBeatCorrection()}>Undo</button>{/if}
           {#if noticeState.owner === "monochromeCheck"}<button type="button" onclick={() => void call("open_monochrome_verification").catch(error => setNotice(String(error)))}>Open</button>{/if}
@@ -14846,7 +14867,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if playlistWriteError}<p role="alert">{playlistWriteError}</p>{/if}
         <label>Playlist name
           <input aria-label="Search playlist destinations" placeholder="Search or create a playlist"
-            bind:value={playlistDestinationQuery} oninput={() => playlistDestinationId = ""} use:focusPlaylistSearch
+            bind:value={playlistDestinationQuery} oninput={() => playlistDestinationId = ""} use:focusInput
             onkeydown={(event) => {
               if (event.key !== "ArrowDown") return;
               const choices = event.currentTarget.form?.querySelector("select");
@@ -15035,7 +15056,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     </dialog>
   {/if}
   {#if mergeDialogOpen}<dialog class="download-dialog merge-dialog" use:modalDialog={() => mergeDialogOpen = false} aria-label="Merge recordings" tabindex="-1"><form onsubmit={(event) => { event.preventDefault(); mergeDialogOpen = false; void mergeSelected(); }}><h2>Merge {checked.length} recordings</h2><p>Only merge copies of the same recording and version. The first selected recording is kept and the others are folded into it.</p><label class="merge-check"><input type="checkbox" bind:checked={mergeConfirmed} /> Same recording &amp; version</label><footer><button type="button" onclick={() => mergeDialogOpen = false}>Cancel</button><button class="primary" disabled={!mergeConfirmed || checked.length < 2}>Merge {checked.length}</button></footer></form></dialog>{/if}
-  {#if renameTarget}<Dialog class="playlist-picker-dialog" size="sm" label={`Rename ${renameTarget.kind}`} title={`Rename ${renameTarget.kind==="radio"?"station":"playlist"}`} onClose={()=>renameTarget=null}><form id="sidebar-rename-form" onsubmit={(event)=>{event.preventDefault();void saveSidebarRename();}}><label>Name<input aria-label="New name" maxlength="160" bind:value={sidebarRenameValue}/></label></form>{#snippet footer()}<button type="button" onclick={()=>renameTarget=null}>Cancel</button><button class="primary" form="sidebar-rename-form" disabled={!sidebarRenameValue.trim()}>Save</button>{/snippet}</Dialog>{/if}
+  {#if renameTarget}<Dialog class="playlist-picker-dialog" size="sm" label={`Rename ${renameTarget.kind}`} title={`Rename ${renameTarget.kind==="radio"?"station":"playlist"}`} onClose={()=>renameTarget=null}><form id="sidebar-rename-form" onsubmit={(event)=>{event.preventDefault();void saveSidebarRename();}}><label>Name<input aria-label="New name" use:focusInput maxlength="160" bind:value={sidebarRenameValue}/></label></form>{#snippet footer()}<button type="button" onclick={()=>renameTarget=null}>Cancel</button><button class="primary" form="sidebar-rename-form" disabled={!sidebarRenameValue.trim()}>Save</button>{/snippet}</Dialog>{/if}
   <ConfirmHost />
   {#if radioActions}{@const menu=radioActions}<PlaylistMenu onDelete={()=>void removeSidebarStation(menu.station)} kind="radio station" name={menu.station.name} anchor={menu.anchor} {playerHeight} onRename={()=>startSidebarRename("radio",menu.station.id,menu.station.name)} onOpen={()=>openRadioStation(menu.station)} onQueue={()=>queueArtistTracks([radioStationTrack(menu.station)],"append")} onOpenSource={()=>void openSourceToRefresh(menu.station.homepageUrl??menu.station.sourceUrl)} onClose={()=>radioActions=null}/>{/if}
   <!-- A small phone's one-row header has no creator line: the profile it linked to is opened from the menu. -->

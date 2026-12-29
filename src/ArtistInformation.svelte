@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "./information-section.css";
   import { untrack } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { call } from "./lib/api";
@@ -89,7 +90,7 @@
   function browse() { if (profile && onArtistRef) onArtistRef(profile.artist.artist); else onArtist(); }
 </script>
 {#snippet linked(segments: BiographySegment[])}{#each segments as segment}{#if segment.url || segment.artist || segment.artistName}<button class="biography-link" onclick={() => openLink(segment)} onauxclick={(event) => { if (event.button === 1 && segment.url) { event.preventDefault(); void call("open_external_url", { url: segment.url }); } }}>{segment.text}</button>{:else}{segment.text}{/if}{/each}{/snippet}
-<section bind:this={section} class="artist-information" class:compact aria-label="Artist information">
+<section bind:this={section} class="artist-information information-section" class:compact aria-label="Artist information">
   <h2>About the artist</h2>
   {#if profile?.imageUrl}<div class="portrait"><ArtworkImage urls={[profile.imageUrl]} /></div>{/if}
   <button class="artist-name" onclick={browse}>{profile?.artist.name ?? (track.artist || featuredArtist || "Find artist")}</button>
@@ -100,8 +101,7 @@
   <button class="browse" onclick={browse}>Browse artist</button>
 </section>
 <style>
-  .compact.artist-information{margin-top:26px}
   .ai-offer{display:block;text-align:left}
   .ai-note{display:block;color:var(--muted);font-size:12px;margin:6px 0 10px;overflow-wrap:anywhere}
-  h2{font-size:24px;margin:0 0 22px}.portrait{width:95px;height:95px;border-radius:50%;overflow:hidden;margin-bottom:22px}.artist-name{display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;border:0;padding:0;background:transparent;color:var(--text);text-align:left;font-size:20px;font-weight:700;cursor:pointer}p{white-space:pre-wrap;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}.clamped{display:-webkit-box;-webkit-line-clamp:4;line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}.subtle{background:transparent;border:0;color:var(--muted);padding:0;font-size:13px;cursor:pointer}.biography-link{display:inline;border:0;padding:0;background:transparent;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}.source{border:0;background:transparent;color:inherit;padding:0;font:inherit;cursor:pointer;text-decoration:underline}.attribution{display:block;margin-top:12px;color:var(--muted)}.browse{margin-top:18px;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px}.compact h2{font-size:15px;margin-bottom:12px}.compact .artist-name{font-size:14px}.compact .portrait{width:64px;height:64px;margin-bottom:12px}.compact p{font-size:12px}.compact .browse{font-size:12px}button:hover{text-decoration:underline}button:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+  .portrait{width:95px;height:95px;border-radius:50%;overflow:hidden;margin-bottom:22px}.artist-name{display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;border:0;padding:0;background:transparent;color:var(--text);text-align:left;font-size:20px;font-weight:700;cursor:pointer}.source{border:0;background:transparent;color:inherit;padding:0;font:inherit;cursor:pointer;text-decoration:underline}.attribution{display:block;margin-top:12px;color:var(--muted)}.browse{margin-top:18px;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px}.compact .artist-name{font-size:14px}.compact .portrait{width:64px;height:64px;margin-bottom:12px}.compact .browse{font-size:12px}
 </style>

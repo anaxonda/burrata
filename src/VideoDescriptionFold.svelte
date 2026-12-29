@@ -6,9 +6,11 @@
 </script>
 
 <script lang="ts">
+  import "./information-section.css";
   import VideoDescriptionText from "./VideoDescriptionText.svelte";
   // Keyed by video in the parent: another song starts closed, and leaving cancels a running read.
   let { videoId, text }: { videoId: string; text: string | null } = $props();
+  let expanded = $state(false), overflow = $state(false);
   let open = $state(false);
   let attempt = $state(0);
   let reply = $state<{ kind: string; text?: string } | null>(null);
@@ -22,14 +24,16 @@
   });
 </script>
 
-<details class="video-description-info" bind:open>
-  <summary>Video description</summary>
-  {#if shown !== null}<VideoDescriptionText text={shown} />
-  {:else if !reply}<p class="note" role="status">Loading the description…</p>
-  {:else if reply.kind === "missing"}<p class="note" role="status">This video has no description.</p>
-  {:else}<p class="note" role="status">The description could not be loaded. <button type="button" onclick={() => attempt++}>Try again</button></p>{/if}
-</details>
-
-<style>
-  .note { margin: 0; color: var(--muted); }
-</style>
+<section class="information-section compact video-description-info" aria-label="Video description">
+  <h2>Video description</h2>
+  {#if shown !== null}
+    <VideoDescriptionText text={shown} clamped={!expanded} onOverflow={value => overflow = value} />
+    {#if overflow || expanded}
+      <button type="button" class="subtle" aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Show more"}</button>
+    {/if}
+  {:else if !open}
+    <button type="button" class="subtle" onclick={() => open = true}>Show more</button>
+  {:else if !reply}<p role="status">Loading the description…</p>
+  {:else if reply.kind === "missing"}<p role="status">This video has no description.</p>
+  {:else}<p role="status">The description could not be loaded. <button class="subtle" type="button" onclick={() => attempt++}>Try again</button></p>{/if}
+</section>

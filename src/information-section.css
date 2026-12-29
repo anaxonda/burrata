@@ -1,0 +1,10 @@
+.information-section.compact{margin-top:26px}
+.information-section h2{font-size:24px;margin:0 0 22px}
+.information-section p{white-space:pre-wrap;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.information-section .clamped{display:-webkit-box;-webkit-line-clamp:4;line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.information-section .subtle{background:transparent;border:0;color:var(--muted);padding:0;font-size:13px;cursor:pointer}
+.information-section .biography-link{display:inline;border:0;padding:0;background:transparent;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}
+.information-section.compact h2{font-size:15px;margin-bottom:12px}
+.information-section.compact p{font-size:12px}
+.information-section button:hover{text-decoration:underline}
+.information-section button:focus-visible{outline:2px solid var(--accent);outline-offset:4px}

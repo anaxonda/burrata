@@ -243,6 +243,7 @@ let downloadFallbackEnabled = false;
 let downloadFallbackSources = ["monochrome", "slskd", "youtube", "soundcloud"];
 let slskdConnectionEnabled = false;
 let discogsConnectionEnabled = false;
+let undoRows: Track[] | null = null;
 let playlistRemoved = false;
 let mockCollectionRows: Track[] | null = null;
 let deletedCollectionIds = new Set<string>();
@@ -439,6 +440,7 @@ async function refreshSidebarBrowserImports() {
 }
 async function saveSidebarRename(name: string) {
   const input = document.querySelector<HTMLInputElement>('[aria-label="New name"]')!;
+  expect(document.activeElement).toBe(input);
   input.value = name;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await settle();
@@ -635,6 +637,7 @@ beforeEach(() => {
   downloadFallbackSources = ["monochrome", "slskd", "youtube", "soundcloud"];
   slskdConnectionEnabled = false;
   discogsConnectionEnabled = false;
+  undoRows = null;
   playlistRemoved = false;
   mockCollectionRows = null;
   deletedCollectionIds = new Set();
@@ -1238,6 +1241,7 @@ beforeEach(() => {
         const entries = (args?.entries as { trackId: string; ordinal: number }[] | undefined) ?? [];
         const removed: unknown[] = [];
         if (mockCollectionRows && args?.playlistId === "collection-full") {
+          undoRows = mockCollectionRows;
           const seen = new Map<string, number>();
           mockCollectionRows = mockCollectionRows.filter(track => {
             const ordinal = seen.get(track.id) ?? 0;
@@ -1248,7 +1252,7 @@ beforeEach(() => {
           });
           playlistRemoved = mockCollectionRows.length === 0;
         } else if (!mockCollectionRows) playlistRemoved = true;
-        return { playlistId: args?.playlistId, removed };
+        return { playlistId: args?.playlistId, removed, undoToken: "batch-one" };
       }
       case "move_playlist_entry": {
         if (mockCollectionRows && ["collection-full","linked-working"].includes(String(args?.collectionId))) {
@@ -1272,7 +1276,13 @@ beforeEach(() => {
       }
       case "create_collection": return { id: "collection-new", name: args?.name, trackCount: 0 };
       case "add_to_collection": return undefined;
-      case "append_playlist_entries": return undefined;
+      case "append_playlist_entries":
+        if (mockCollectionRows && args?.collectionId === "collection-full") {
+          if ((args.undoTokens as string[])?.[0] === "batch-one") mockCollectionRows = undoRows;
+          else mockCollectionRows.push(...(args.tracks as Track[]));
+          playlistRemoved = false;
+        }
+        return undefined;
       case "assess_download_candidate": {
         const candidate = args?.candidate as Candidate;
         return batchDowngradedCandidateIds.has(candidate.id) ? {action:"enrich",relationship:"unresolved"} : {action:"accept",relationship:"exact"};
@@ -4017,23 +4027,28 @@ describe("saved recording navigation", () => {
     mockCollectionRows = [
       { ...collectionTrack, provenance: { playlistPosition: 1 } },
       { ...collectionTrack, provenance: { playlistPosition: 2 } },
+      { ...collectionTrack, id: "last", title: "Last", provenance: { playlistPosition: 3 } },
     ];
-    automationTrackLookup = [collectionTrack];
+    automationTrackLookup = [collectionTrack, mockCollectionRows[2]!];
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
     collectionCard().click(); await settle();
     mocks.call.mockClear();
     const rows = [...document.querySelectorAll<HTMLElement>(".shared-track-list > li")];
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
     rows[1]!.querySelector<HTMLButtonElement>(".row-more")!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(item => item.textContent?.includes("Remove from playlist"))!.click(); await settle();
     document.querySelector<HTMLButtonElement>(".confirm-action")?.click(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("remove_playlist_entries", { playlistId: "collection-full", entries: [{ trackId: collectionTrack.id, ordinal: 1 }] });
     expect(mocks.call.mock.calls.some(([command]) => command === "remove_from_collection")).toBe(false);
     await settle(); await settle();
-    expect(mockCollectionRows).toHaveLength(1);
-    expect(document.querySelectorAll(".shared-track-list > li")).toHaveLength(1);
+    expect(mockCollectionRows).toHaveLength(2);
+    expect(document.querySelectorAll(".shared-track-list > li")).toHaveLength(2);
+    const undo = [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(button => button.textContent === "Undo")!;
+    undo.click(); await settle(); await settle();
+    expect(mockCollectionRows.map(track => track.id)).toEqual([collectionTrack.id, collectionTrack.id, "last"]);
+    expect(mocks.call).toHaveBeenCalledWith("append_playlist_entries", { collectionId: "collection-full", undoTokens: ["batch-one"] });
   });
 
   it.each(["bandcamp","youtube","local"])("uses the shared playlist header for %s collections", async provider => {

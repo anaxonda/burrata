@@ -471,17 +471,35 @@ pub fn remove_playlist_occurrence_entries(
             None => absent.push(row),
         }
     }
+    let mut undo = None;
     if !dry_run && !removed.is_empty() {
         let ids: Vec<String> = removed
             .iter()
             .filter_map(|row| row["occurrenceId"].as_str().map(str::to_owned))
             .collect();
-        store.remove_playlist_occurrences(&id, &ids)?;
+        undo = store.remove_occurrences_with_undo(&id, &ids)?.1;
         burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(
             store, &id,
         )?;
     }
-    Ok(json!({"playlistId":id,"removed":removed,"absent":absent}))
+    let mut result = json!({"playlistId":id,"removed":removed,"absent":absent});
+    if let Some(token) = undo {
+        result["undoToken"] = json!(token);
+    }
+    Ok(result)
+}
+
+pub(crate) fn undo_playlist_removal(
+    store: &Store,
+    id: &str,
+    tokens: &[String],
+) -> Result<usize, String> {
+    let _writer = store.try_library_write()?;
+    let restored = store.restore_playlist_occurrences(id, tokens)?;
+    burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(
+        store, id,
+    )?;
+    Ok(restored)
 }
 
 #[cfg(test)]
@@ -1239,6 +1257,53 @@ mod tests {
         assert_eq!(order(&store, &copy), ["b"]);
         assert_eq!(order(&store, &id), ["b", "a"]);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn undo_restores_annotated_duplicates_atomically_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let open = || burrata_engine::storage_open::open_store(&path).unwrap();
+        let store = open();
+        let id = playlist_of(&store, &["a", "b", "a"]);
+        let before = store.list_playlist_occurrences(&id).unwrap();
+        let input = serde_json::from_value(json!({
+            "name":"Imported",
+            "sections":[{"id":"s1","name":"First"},{"id":"s2","name":"Second"}],
+            "entries":[
+                {"sectionId":"s1","note":"first","cuePoints":[1.25],"playbackRange":{"startSeconds":1.0,"endSeconds":4.0}},
+                {},
+                {"sectionId":"s2","note":"second","cuePoints":[5.25],"playbackRange":{"startSeconds":5.0,"endSeconds":8.0}}
+            ]
+        })).unwrap();
+        burrata_engine::playlist_hierarchy::import_portable_metadata(&store, &id, &input).unwrap();
+        let hierarchy = burrata_engine::playlist_hierarchy::load(&store).unwrap();
+        let remove = |ordinal| {
+            let result = remove_playlist_occurrence_entries(
+                &store,
+                &id,
+                &[entry("a", ordinal)],
+                false,
+                editable,
+            )
+            .unwrap();
+            result["undoToken"].as_str().unwrap().to_owned()
+        };
+        let first = remove(0);
+        let second = remove(0);
+        assert!(undo_playlist_removal(&store, &id, &[first.clone()]).is_err());
+        assert!(undo_playlist_removal(&store, &id, &["invalid".into(), second.clone()]).is_err());
+        assert_eq!(order(&store, &id), ["b"]);
+        let tokens = [first, second];
+        assert_eq!(undo_playlist_removal(&store, &id, &tokens).unwrap(), 2);
+        assert!(undo_playlist_removal(&store, &id, &tokens).is_err());
+        drop(store);
+        let store = open();
+        assert_eq!(store.list_playlist_occurrences(&id).unwrap(), before);
+        assert_eq!(
+            burrata_engine::playlist_hierarchy::load(&store).unwrap(),
+            hierarchy
+        );
     }
 
     #[test]

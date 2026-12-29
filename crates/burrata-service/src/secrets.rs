@@ -39,12 +39,22 @@ fn at<'a>(value: &'a mut Value, path: &str) -> Option<&'a mut Value> {
 
 /// The string values the arguments hold in secret fields.
 pub fn secret_values(schema: &Value, arguments: &Value) -> Vec<String> {
-    let mut copy = arguments.clone();
-    secret_paths(schema)
-        .iter()
-        .filter_map(|path| at(&mut copy, path).and_then(|v| v.as_str().map(str::to_owned)))
-        .filter(|value| value.len() >= MIN_SCRUB_LEN)
-        .collect()
+    let mut secrets = Vec::new();
+    for path in secret_paths(schema) {
+        let Some(value) = path.split('.').try_fold(arguments, |v, key| v.get(key)) else {
+            continue;
+        };
+        let values = match value {
+            Value::Array(items) => items.as_slice(),
+            _ => std::slice::from_ref(value),
+        };
+        for text in values.iter().filter_map(Value::as_str) {
+            if text.len() >= MIN_SCRUB_LEN {
+                secrets.push(text.to_owned());
+            }
+        }
+    }
+    secrets
 }
 
 /// A copy of the arguments that is safe to log or record.
@@ -164,6 +174,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn playlist_undo_tokens_are_redacted_and_scrubbed_individually() {
+        let spec = crate::catalog::registry()
+            .lookup("append_playlist_entries")
+            .unwrap();
+        let args = json!({"playlistId": "mix", "undoTokens": ["undo-one", "undo-two"]});
+        assert_eq!(
+            redact_arguments(&spec.input_schema, &args),
+            json!({"playlistId": "mix", "undoTokens": REDACTED})
+        );
+        let secrets = secret_values(&spec.input_schema, &args);
+        let error = scrub_error(CommandError::failed("undo-one and undo-two"), &secrets);
+        assert_eq!(error.message, "[redacted] and [redacted]");
     }
 
     #[test]

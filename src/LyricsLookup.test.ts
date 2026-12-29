@@ -9,6 +9,7 @@ vi.mock("./lib/api", async original => ({ ...await original<object>(), call: (..
 import { createClassComponent } from "svelte/legacy";
 import { translationModel } from "./lib/ai-tasks";
 import LyricsLookupPopup from "./LyricsLookupPopup.svelte";
+import { handleHostBack, installBackStack, resetBackStackForTests } from "./lib/back-stack";
 import LyricsPanel from "./LyricsPanel.svelte";
 import LyricsLookupSettings from "./LyricsLookupSettings.svelte";
 import { lyricsLookup, phraseModelsKey, setLyricsHost, type PhraseModel } from "./lib/lyrics-lookup.svelte";
@@ -322,14 +323,13 @@ describe("looking up words in lyrics", () => {
     expect(popup()!.textContent).toContain("tu le sais / Non, rien");
     expect([...document.querySelectorAll(".asked")].map(node => node.textContent)).toEqual(["tu", "le", "sais", "Non", "rien"]);
     expect(popup()!.textContent).toContain("French to English · Machine translation by Google Translate");
-    // The popup is closed and the words are still selected: a click elsewhere only clears them.
+    // Closing a phrase also releases the selection.
     await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
     lyricsLookup.setClick("jump");
     await press(word("sais"), 0);
     expect(selection.isCollapsed).toBe(true);
     await rest(350); await settle();
-    expect(popup()).toBeNull(); expect(onSeek).not.toHaveBeenCalled(); expect(lookups()).toEqual([]);
-    await press(word("sais"), 0);
+    expect(popup()).toBeNull(); expect(lookups()).toEqual([]);
     expect(onSeek).toHaveBeenCalledWith(10);
   });
 
@@ -799,6 +799,41 @@ describe("looking up words in lyrics", () => {
       expect(popup()).toBeNull(); expect(document.querySelector(".held")).toBeNull();
     }
     expect(onSeek).not.toHaveBeenCalled();
+  });
+
+  it.each(["Close", "Back", "outside"])("jumps on the first tap after dismissing a held word with %s", async way => {
+    lyricsLookup.set(true); lyricsLookup.setClick("jump");
+    const { onSeek } = await show(), touch = { pointerType: "touch" };
+    pointer(word("tu"), "down", touch);
+    if (way === "Back") installBackStack({ canGoBack: () => false, goBack: vi.fn() });
+    // Native selection uses the text node. Replacing it with a new range can lose the handles.
+    const text = document.createTreeWalker(word("tu"), NodeFilter.SHOW_TEXT).nextNode()!;
+    window.getSelection()!.setBaseAndExtent(text, 0, text, 2);
+    await rest(500);
+    pointer(word("tu"), "cancel", touch); // browser takes over
+    document.dispatchEvent(new Event("selectionchange")); await rest(350); await settle();
+    expect(popup()).not.toBeNull();
+    expect(window.getSelection()!.anchorNode).toBe(text);
+    if (way === "Close") await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
+    else if (way === "Back") { handleHostBack(); resetBackStackForTests(); }
+    else pointer(document.body, "down", touch);
+    await settle();
+    expect(popup()).toBeNull();
+    expect(window.getSelection()!.isCollapsed).toBe(true);
+    await press(word("rien"), 0, touch);
+    expect(onSeek).toHaveBeenCalledWith(20);
+  });
+
+  it("keeps a phrase extended before the browser takes over the first hold", async () => {
+    lyricsLookup.set(true); lyricsLookup.setClick("jump");
+    await show();
+    pointer(word("tu"), "down", { pointerType: "touch" });
+    await rest(500);
+    window.getSelection()!.getRangeAt(0).setEndAfter(word("rien"));
+    pointer(word("tu"), "cancel", { pointerType: "touch" });
+    await settle();
+    expect(call).toHaveBeenCalledWith("translate_lyrics_phrase", expect.objectContaining({ text: "tu le sais\nNon, rien" }));
+    expect(lookups()).toEqual([]);
   });
 
   it("selects a word held with a finger, and translates once it is extended to a phrase", async () => {

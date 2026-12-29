@@ -33,6 +33,8 @@
     overscroll-behavior: contain; padding: 0.75rem; border: 1px solid var(--line); border-radius: 8px;
     background: var(--raised, #222); color: var(--text, #eee); box-shadow: 0 8px 24px #0006;
   }
+  .video-description-dialog :global(.video-description-text) { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .video-description-dialog :global(a) { color: var(--accent); text-decoration: underline; }
   header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
   header button { border: 0; background: transparent; color: var(--muted); font-size: 20px; cursor: pointer; }
 </style>

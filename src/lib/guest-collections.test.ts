@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { GuestCollections, isGuestCollection } from "./guest-collections";
 import { GuestPlaylists, MemoryBackend, parseGuestExport } from "./guest-playlists";
 import { HttpTransport } from "./http-transport";
-import { entryToRemove, occurrenceRows } from "./playlist-rows";
+import { entryToRemove, occurrenceRows, removeEntryBatches } from "./playlist-rows";
 import type { Track } from "./types";
 
 const track = (id: string) => ({ id, title: `T${id}`, artist: "A" }) as unknown as Track;
@@ -54,6 +54,19 @@ describe("browser playlists as ordinary collections", () => {
     await c.handle("remove_playlist_entries", { collectionId: made.id, positions: [2] });
     const after = (await c.handle("list_tracks_page", { collectionId: made.id })).value as { tracks: Track[] };
     expect(after.tracks.map(t => t.id)).toEqual(["1", "2"]);
+  });
+
+  it("restores all 501 guest songs after removal across two batches", async () => {
+    const c = make();
+    const { id } = (await c.handle("create_collection", { name: "Mine" })).value as { id: string };
+    const songs = Array.from({ length: 501 }, (_, i) => track(String(i)));
+    const list = async () => ((await c.handle("list_tracks_page", { collectionId: id })).value as { tracks: Track[] }).tracks;
+    await c.handle("append_playlist_entries", { collectionId: id, tracks: songs });
+    const result = await removeEntryBatches(id, occurrenceRows(await list(), true, true), async entries =>
+      (await c.handle("remove_playlist_entries", { playlistId: id, entries })).value as { playlistId: string; removed: number[] });
+    expect(await list()).toEqual([]);
+    await c.handle("append_playlist_entries", { collectionId: id, tracks: result.removedTracks });
+    expect((await list()).map(song => song.id)).toEqual(songs.map(song => song.id));
   });
 
   it("leaves host collections to the host", async () => {

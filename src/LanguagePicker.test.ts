@@ -11,6 +11,8 @@ describe("LanguagePicker",()=>{
     const target=document.createElement("div");document.body.append(target);const change=vi.fn(async()=>{});const app=mount(LanguagePicker,{target,props:{value:"en",onChange:change}});
     try {
       target.querySelector<HTMLButtonElement>('[aria-label="Translation language"]')!.click();await settle();
+      const twi = [...target.querySelectorAll('[role="option"]')].find(option => option.querySelector("small")?.textContent === "tw");
+      expect(twi?.querySelector("span")?.textContent).toBe("Twi");
       const input=target.querySelector<HTMLInputElement>('input')!;input.value="bulgar";input.dispatchEvent(new Event("input",{bubbles:true}));await settle();
       const choices=target.querySelectorAll<HTMLButtonElement>('[role="option"]');expect(choices).toHaveLength(1);expect(choices[0]!.textContent).toContain("Bulgarian");choices[0]!.click();await settle();expect(change).toHaveBeenCalledWith("bg");expect(target.querySelector('[role="listbox"]')).toBeNull();
     } finally {await unmount(app);target.remove();}

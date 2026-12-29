@@ -1,4 +1,5 @@
-import { storedPlaylistOrdinals } from "./source-position";
+import { isGuestCollection } from "./guest-collections";
+import { playlistPosition, storedPlaylistOrdinals } from "./source-position";
 import type { Track } from "./types";
 
 /** A row of the open list. `entryId` names one playlist entry for good; `ordinal` only as long as the list stays the same. */
@@ -43,14 +44,37 @@ export function entryToRemove(row: OccurrenceRow | undefined): { trackId: string
 /** Only the request that creates a copy can translate the original ids. */
 export async function removeEntryBatches(
   targetId: string, rows: OccurrenceRow[],
-  remove: (entries: NonNullable<ReturnType<typeof entryToRemove>>[]) => Promise<{ playlistId: string; removed: unknown[] }>,
+  remove: (entries: NonNullable<ReturnType<typeof entryToRemove>>[]) => Promise<{ playlistId: string; removed: unknown[]; undoToken?: string }>,
 ) {
-  let removed = 0;
+  // Guest removal receipts use positions in the current list. Delete from
+  // the end so earlier positions remain valid across batch boundaries.
+  if (isGuestCollection(targetId)) rows = [...rows].sort((a,b) => (playlistPosition(b.track) ?? 0) - (playlistPosition(a.track) ?? 0));
+  const removedTracks: Track[] = [];
+  const undoTokens: string[] = [];
+  let canUndo = true;
+  let currentId = targetId, stopped = false;
   for (let at = 0; at < rows.length; at += 500) {
-    const entries = rows.slice(at, at + 500).map(row => entryToRemove(row)!);
-    const result = await remove(entries);
-    removed += result.removed.length;
-    if (result.playlistId !== targetId) return { currentId: result.playlistId, removed, stopped: at + 500 < rows.length };
+    const batch = rows.slice(at, at + 500);
+    let result;
+    try {
+      result = await remove(batch.map(row => entryToRemove(row)!));
+    } catch (failure) {
+      if (removedTracks.length && (failure as { code?: string } | null)?.code === "CANCELLED") break;
+      throw failure;
+    }
+    if (result.undoToken) undoTokens.push(result.undoToken);
+    else if (result.removed.length && !isGuestCollection(targetId)) canUndo = false;
+    // The server reports the entries it found. Guest playlists return zero-based positions.
+    for (const value of result.removed) {
+      const entry = value as { trackId: string; entryId?: string; ordinal?: number };
+      const row = typeof value === "number"
+        ? batch.find(item => playlistPosition(item.track) === value + 1)
+        : batch.find(item => item.track.id === entry.trackId && (entry.entryId ? item.entryId === entry.entryId : item.ordinal === entry.ordinal));
+      if (row) removedTracks.push(row.track);
+    }
+    currentId = result.playlistId;
+    if (currentId !== targetId) { stopped = at + 500 < rows.length; break; }
   }
-  return { currentId: targetId, removed, stopped: false };
+  removedTracks.sort((a, b) => (playlistPosition(a) ?? Infinity) - (playlistPosition(b) ?? Infinity));
+  return { currentId, removed: removedTracks.length, stopped, removedTracks, undoTokens: canUndo ? undoTokens : null };
 }

@@ -643,6 +643,23 @@ async fn network_wide_guest_access_needs_no_code_while_open() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn pair_cli_json_returns_the_invitation_without_terminal_formatting() {
+    let w = web(false, false).await;
+    let dir = w._dir.path().to_path_buf();
+    let output = tokio::task::spawn_blocking(move || {
+        burrata_daemon::admin::run_web_command(&dir, "pair", &["--json".into()])
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let invitation: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(invitation["role"], "owner");
+    assert!(invitation["code"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(invitation["singleUse"], true);
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn guest_cli_opens_keeps_and_explicitly_closes_the_network_wide_window() {
     let w = web(false, false).await;
     let dir = w._dir.path().to_path_buf();

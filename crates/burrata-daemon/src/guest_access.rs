@@ -562,7 +562,10 @@ fn scoped_playlist_gate(
     args: &Value,
 ) -> Result<(), CommandError> {
     let refuse = || denied("Guests can only edit shared tracks in permitted playlists");
-    if args.get("idempotencyKey").is_some() || args.get("tracks").is_some() {
+    if args.get("idempotencyKey").is_some()
+        || args.get("tracks").is_some()
+        || args.get("undoTokens").is_some()
+    {
         return Err(refuse());
     }
     if name == "create_playlist" {
@@ -1603,6 +1606,7 @@ mod tests {
         assert!(ok(&p, append, json!({"collectionId":"p","trackIds":["a"]})));
         for args in [
             json!({"collectionId":"p","tracks":[],"trackIds":["a"]}),
+            json!({"collectionId":"p","undoTokens":["token"],"trackIds":["a"]}),
             json!({"collectionId":"p","playlistId":"q","trackIds":["a"]}),
             json!({"collectionId":"p","trackIds":[""]}),
             json!({"collectionId":"p","trackIds":vec!["a";501]}),

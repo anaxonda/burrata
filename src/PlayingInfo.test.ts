@@ -828,16 +828,36 @@ describe("PlayingInfo video description", () => {
     const target = render(video);
     await settle();
     const section = target.querySelector<HTMLElement>(".video-description-info");
-    expect(section?.querySelector("summary")?.textContent).toBe("Video description");
+    expect(section?.matches("section.information-section.compact")).toBe(true);
+    expect(section?.querySelector("h2")?.textContent).toBe("Video description");
     expect(section?.querySelector("p")?.textContent).toBe("Credits\nhttps://example.test/credits");
     expect(section?.querySelector("a")?.href).toBe("https://example.test/credits");
-    await open(target);
+    expect(section?.querySelector("button")).toBeNull();
     expect(callMock).not.toHaveBeenCalled();
   });
 
+  it("folds overflowing credits with the shared section controls and preserves timestamps and links", async () => {
+    const height = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(240);
+    try {
+      const target = render({ ...video, provenance: { youtubeDescription: "0:00 Intro\n1:20 Song\nCredits\nArtist\nhttps://example.test/credits" } });
+      await settle();
+      const fold = target.querySelector(".video-description-info")!;
+      const toggle = fold.querySelector<HTMLButtonElement>("button.subtle")!;
+      expect(toggle.textContent).toBe("Show more");
+      expect(fold.querySelector("p.clamped")).not.toBeNull();
+      toggle.click(); await settle();
+      expect(toggle.textContent).toBe("Show less");
+      expect(fold.querySelector("p.clamped")).toBeNull();
+      expect(fold.textContent).toContain("1:20 Song");
+      expect(fold.querySelector<HTMLAnchorElement>("a.biography-link")?.href).toBe("https://example.test/credits");
+      toggle.click(); await settle();
+      expect(fold.querySelector("p.clamped")).not.toBeNull();
+    } finally { height.mockRestore(); }
+  });
+
   async function open(target: HTMLElement) {
-    const fold = target.querySelector<HTMLDetailsElement>(".video-description-info")!;
-    fold.open = true; fold.dispatchEvent(new Event("toggle")); await settle();
+    const fold = target.querySelector<HTMLElement>(".video-description-info")!;
+    fold.querySelector("button")!.click(); await settle();
     return fold;
   }
   const descriptionCalls = () => callMock.mock.calls.filter(([command]) => command === "load_youtube_video_description");
@@ -853,7 +873,7 @@ describe("PlayingInfo video description", () => {
     let target = render({ ...video, providerId, provenance: {} });
     await settle();
     const fold = target.querySelector<HTMLDetailsElement>(".video-description-info")!;
-    expect(fold.open).toBe(false);
+    expect(fold.querySelector("button")?.textContent).toBe("Show more");
     expect(descriptionCalls()).toHaveLength(0);
     await open(target);
     expect(descriptionCalls()).toEqual([["load_youtube_video_description", { videoId: providerId, requestId: expect.any(String) }]]);
@@ -890,7 +910,7 @@ describe("PlayingInfo video description", () => {
     const { requestId } = descriptionCalls()[0]![1] as { requestId: string };
     props.track = { ...video, providerId: "FixtureTwo2", provenance: {} }; await settle();
     expect(callMock).toHaveBeenCalledWith("cancel_remote_read", { requestId });
-    expect(target.querySelector<HTMLDetailsElement>(".video-description-info")!.open).toBe(false);
+    expect(target.querySelector(".video-description-info button")?.textContent).toBe("Show more");
     expect(descriptionCalls()).toHaveLength(1);
   });
 
