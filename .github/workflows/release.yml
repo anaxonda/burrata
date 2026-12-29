@@ -395,7 +395,8 @@ jobs:
       - name: cargo test --workspace --locked
         if: needs.ci-gate.outputs.ci_full != 'true'
         shell: bash
-        timeout-minutes: 80
+        # Windows needs about 90 minutes for the whole suite.
+        timeout-minutes: 150
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
         env:
