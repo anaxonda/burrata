@@ -348,13 +348,29 @@
       const below = viewport.offsetTop + viewport.height - anchor.bottom - 12;
       const above = anchor.top - viewport.offsetTop - 12;
       const flip = below < 88 && above > below;
-      list.style.inset = flip ? "auto 0 calc(100% + 4px)" : "";
+      // A sticky form at the top of a scrolling pane clips an upward dropdown.
+      if (flip) {
+        if (typeof list.showPopover === "function" && !list.hasAttribute("popover")) {
+          list.setAttribute("popover", "manual");
+          list.showPopover();
+        }
+        list.style.position = "fixed";
+        list.style.width = `${anchor.width}px`;
+        list.style.inset = `auto auto ${window.innerHeight - anchor.top + 4}px ${anchor.left}px`;
+      } else {
+        list.removeAttribute("popover");
+        list.style.position = "";
+        list.style.width = "";
+        list.style.inset = "";
+      }
       list.style.maxHeight = `min(260px, 45vh, ${Math.max(0, flip ? above : below)}px)`;
     };
     fit();
+    document.addEventListener("scroll", fit, true);
     viewport.addEventListener("resize", fit);
     viewport.addEventListener("scroll", fit);
     return { destroy() {
+      document.removeEventListener("scroll", fit, true);
       viewport.removeEventListener("resize", fit);
       viewport.removeEventListener("scroll", fit);
     } };

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { errorText } from "./lib/party";
   import { copyText } from "./lib/copy-text";
   import SharingSheet from "./SharingSheet.svelte";
   import GuestAiPermission from "./GuestAiPermission.svelte";
@@ -155,7 +156,7 @@
       if (request === revision) {
         loaded = false;
         const code = (failure as { code?: string } | null)?.code ?? "";
-        const text = failure instanceof Error ? failure.message : typeof failure === "string" ? failure : "";
+        const text = errorText(failure, "").trim();
         loadFailure = text || "the server did not answer";
         // Only the server's own reason ("remote manage is off") adds anything; a paired device without manage
         // rights gets the plain sentence.
@@ -241,7 +242,11 @@
       if (!active) return;
       showLink = true;
       if (addressPending && !lanLink) { waitingForAddress = true; return; }
-      if (!(await refresh())) { error = `Could not load guest permissions: ${loadFailure || "the read failed"}.`; return; }
+      if (!(await refresh())) {
+        const reason = loadFailure || "the read failed";
+        error = `Could not load guest permissions: ${reason}${/[.!?]$/.test(reason) ? "" : "."}`;
+        return;
+      }
       if (!active || !showLink) return;
       if (!running) { error = "Could not start guest access: network visibility is off."; return; }
       if (admission) return;

@@ -50,9 +50,10 @@ const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="
 
 describe("GuestAccessSection", () => {
   it("shows a read-only note, not an error, when this device may not manage guests", async () => {
-    denial = { code: "REMOTE_FORBIDDEN", message: "remote manage is off on this server" };
+    denial = { code: "REMOTE_FORBIDDEN", message: "REMOTE_FORBIDDEN: remote manage is off on this server" };
     await render({ running: true });
     expect(byId("guest-read-only")?.textContent).toContain("remote manage is off on this server");
+    expect(byId("guest-read-only")?.textContent).not.toContain("REMOTE_FORBIDDEN");
     expect(byId("guest-start")).toBeNull();
     expect(byId("guest-permissions")).toBeNull();
   });
@@ -66,12 +67,13 @@ describe("GuestAccessSection", () => {
   });
 
   it("names the failing step when the read fails for another reason", async () => {
-    denial = { code: "FAILED", message: "The Burrata server answered HTTP 502." };
+    denial = { code: "FAILED", message: "OPERATION_FAILED: The Burrata server answered HTTP 502." };
     await render({ running: true });
     expect(byId("guest-read-only")).toBeNull();
     byId("guest-start")!.click();
     await settle();
     expect(document.body.textContent).toContain("Could not load guest permissions: The Burrata server answered HTTP 502.");
+    expect(document.body.textContent).not.toContain("502..");
   });
 
   it("does not report a failure when a newer read overtakes the invitation's read", async () => {

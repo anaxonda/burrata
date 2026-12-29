@@ -65,9 +65,9 @@ describe("federated artist suggestions", () => {
     vi.useFakeTimers();
     try {
       const search = createArtistSuggestionSearch();
-      const lookup = vi.fn(async () => {
+      const lookup = vi.fn(async (_term: string, signal: AbortSignal) => {
         if (mode === "failure") throw new Error("OPERATION_FAILED");
-        return new Promise<never>(() => {});
+        return new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject()));
       });
       const publish = vi.fn();
       const run = (term: string) => search(term, [
@@ -87,6 +87,35 @@ describe("federated artist suggestions", () => {
       await vi.advanceTimersByTimeAsync(1500);
       await retry;
       expect(lookup).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([0, 16_000])("backs off after cancellation and waits for the actual request (%i ms)", async delay => {
+    vi.useFakeTimers();
+    try {
+      const search = createArtistSuggestionSearch();
+      const controller = new AbortController();
+      let finish!: () => void;
+      const lookup = vi.fn(() => new Promise<never[]>(resolve => { finish = () => resolve([]); }));
+      const run = (term: string, signal = new AbortController().signal) =>
+        search(term, [{ provider: "musicbrainz", scope: "public", lookup }], signal, vi.fn());
+      const first = run("ab", controller.signal);
+      await vi.advanceTimersByTimeAsync(350);
+      controller.abort();
+      await first;
+      if (!delay) finish();
+      await vi.advanceTimersByTimeAsync(delay);
+      const next = run("abc");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      finish();
+      await next;
+      await vi.advanceTimersByTimeAsync(15_000);
+      const retry = run("abcd");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lookup).toHaveBeenCalledTimes(2);
+      finish();
+      await retry;
     } finally { vi.useRealTimers(); }
   });
 

@@ -594,6 +594,26 @@ describe("guest call limit", () => {
   const ok = () => Response.json({ structuredContent: { result: 1 } });
   const limited = () => Response.json({ isError: true, structuredContent: { error: { code: "RATE_LIMITED", message: "Guest request limit reached. Try again shortly." } } }, { status: 429 });
 
+  it("starts a submitted search while all suggestion slots are busy", async () => {
+    let release!: () => void;
+    const slow = new Promise<void>(resolve => { release = resolve; });
+    const sent: string[] = [];
+    const transport = new HttpTransport({ guest: true, fetch: async (_, init) => {
+      const { name } = JSON.parse(String(init?.body));
+      sent.push(name);
+      if (name === "catalog_artist_suggestions") await slow;
+      return ok();
+    } });
+    const typing = Array.from({ length: 5 }, () => transport.callTool("catalog_artist_suggestions", { provider: "bandcamp", query: "ab" }));
+    const submitted = transport.callTool("search_source", {});
+    await Promise.resolve();
+    const beforeRelease = sent.slice();
+    release();
+    await Promise.all([...typing, submitted]);
+    expect(beforeRelease.filter(name => name === "catalog_artist_suggestions")).toHaveLength(4);
+    expect(beforeRelease).toContain("search_source");
+  });
+
   it("keeps at most four guest calls in flight", async () => {
     let active = 0, peak = 0;
     const transport = new HttpTransport({ guest: true, fetch: async () => {

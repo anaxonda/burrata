@@ -1631,6 +1631,10 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
    and slides away while a finger scrolls down (lib/scroll-away). Only the bar moves: the scrolling box, its padding and
    the text in it stay as they are. A thin progress line remains. */
 @media not ((orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)) {
+  /* Keep pins and their touch targets inside the 44px seek row, clear of all three panels. */
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber .seek-control .bookmark-marker { top: 6px; }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber .seek-control .bookmark-cluster { top: 4px; }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-scrubber .bookmark-marker::after { inset: -4px -14px; }
   .app-shell.phone.phone-np.np-expanded .phone-player-tabs { height: auto; bottom: 0; }
   .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is([role="tabpanel"], .playback-queue-panel, .playing-info) { scroll-padding-bottom: var(--np-bar); }
   .app-shell.phone.phone-np.np-expanded .phone-player-tabs :is(.playback-queue-panel, .lyrics-panel) { padding-bottom: calc(4px + var(--np-bar)); }

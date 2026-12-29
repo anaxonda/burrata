@@ -227,8 +227,8 @@ export class HttpTransport implements Transport {
     return !this.visibleTools || this.visibleTools.has(tool);
   }
 
-  private guestActive = 0;
-  private guestWaiting: (() => void)[] = [];
+  private guestCalls = { active: 0, waiting: [] as (() => void)[] };
+  private suggestionCalls = { active: 0, waiting: [] as (() => void)[] };
 
   /**
    * Route the player commands and native-playback events to a browser player
@@ -617,7 +617,7 @@ export class HttpTransport implements Transport {
     const noArtist = this.guest && this.guestSwitches ? missingArtist(tool, args) : null;
     if (noArtist) throw new WebCallError(noArtist, "INVALID_ARGUMENT", 400);
     try {
-      return await (this.guest && !keepalive ? this.guestCall(() => this.send<T>(tool, args, {}, false, signal)) : this.send<T>(tool, args, {}, keepalive, signal));
+      return await (this.guest && !keepalive ? this.guestCall(tool, () => this.send<T>(tool, args, {}, false, signal)) : this.send<T>(tool, args, {}, keepalive, signal));
     } catch (failure) {
       const confirm = this.options.confirmDeletion;
       if (!confirm || !(failure instanceof WebCallError) || failure.code !== "CONFIRMATION_REQUIRED") throw failure;
@@ -642,18 +642,20 @@ export class HttpTransport implements Transport {
    * The server limits each guest's calls (a search alone asks eight sources at once): keep a few in
    * flight, and ask again after a short wait when one is turned away, which the server did not run.
    */
-  private async guestCall<T>(work: () => Promise<T>): Promise<T> {
+  private async guestCall<T>(tool: string, work: () => Promise<T>): Promise<T> {
+    const suggesting = tool === "catalog_artist_suggestions";
+    const slots = suggesting ? this.suggestionCalls : this.guestCalls;
     for (let attempt = 0; ; attempt++) {
-      if (this.guestActive < GUEST_CALL_SLOTS) this.guestActive++;
-      else await new Promise<void>((resolve) => this.guestWaiting.push(resolve));
+      if (slots.active < GUEST_CALL_SLOTS) slots.active++;
+      else await new Promise<void>((resolve) => slots.waiting.push(resolve));
       try {
         return await work();
       } catch (failure) {
-        if (!(failure instanceof WebCallError && failure.code === "RATE_LIMITED") || attempt >= GUEST_RETRY_DELAYS_MS.length) throw failure;
+        if (suggesting || !(failure instanceof WebCallError && failure.code === "RATE_LIMITED") || attempt >= GUEST_RETRY_DELAYS_MS.length) throw failure;
       } finally {
-        const next = this.guestWaiting.shift();
+        const next = slots.waiting.shift();
         if (next) next();
-        else this.guestActive--;
+        else slots.active--;
       }
       await new Promise((resolve) => setTimeout(resolve, GUEST_RETRY_DELAYS_MS[attempt]));
     }

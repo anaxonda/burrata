@@ -4,6 +4,9 @@ import { mount, unmount, tick } from "../node_modules/svelte/src/index-client.js
 import { afterEach, expect, it, vi } from "vitest";
 import { createClassComponent } from "svelte/legacy";
 import SeekSlider from "./SeekSlider.svelte";
+// @ts-expect-error Node types are outside the app tsconfig.
+import { readFileSync } from "node:fs";
+import * as phone from "./lib/phone.svelte";
 // @ts-expect-error Use Svelte browser runtime for lifecycle hooks.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 let instance: ReturnType<typeof mount>;
@@ -143,6 +146,33 @@ it("animates between playback reports ten times a second, without issuing seeks 
     expect(onSeek).not.toHaveBeenCalled();
   } finally { await unmount(instance); instance = undefined as never; frame.mockRestore(); vi.useRealTimers(); }
 });
+it.each([[320, 568], [390, 844]])("keeps pins below the panel on a %i×%i phone", async (width, height) => {
+  // jsdom does not evaluate media queries. Apply the portrait rules to the real slider.
+  const style = document.createElement("style");
+  const phoneCss: string = readFileSync("src/phone-layout.css", "utf8");
+  style.textContent = phoneCss.split("\n").filter(line => line.includes(".np-expanded > footer.player") && line.includes(".bookmark-")).join("\n");
+  document.body.append(style);
+  const shell = document.createElement("div");
+  shell.className = "app-shell phone phone-np np-expanded" + (width <= 340 ? " phone-small" : "");
+  shell.style.cssText = `width: ${width}px; height: ${height}px`;
+  shell.innerHTML = '<footer class="player"><div class="player-scrubber"></div></footer>';
+  document.body.append(shell);
+  const mobile = vi.spyOn(phone, "isPhone").mockReturnValue(true);
+  const lane = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(width - 100);
+  try {
+    const bookmarks = [10, 11, 80].map(t => ({ id: String(t), positionSeconds: t, name: "Pin", note: "" }));
+    instance = mount(SeekSlider, { target: shell.querySelector(".player-scrubber")!, props: { position: 0, duration: 100, disabled: false, onSeek: vi.fn(), bookmarks } });
+    await tick();
+    const pins = shell.querySelectorAll(".bookmark-marker");
+    expect(pins).toHaveLength(2);
+    for (const pin of pins) {
+      const top = parseFloat(getComputedStyle(pin).top);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(top + (pin.classList.contains("bookmark-cluster") ? 16 : 9)).toBeLessThanOrEqual(22);
+    }
+  } finally { mobile.mockRestore(); lane.mockRestore(); }
+});
+
 it("offers a bookmark at the right-clicked time and seeks from bookmark markers", async () => {
   const onSeek = vi.fn(), onBookmarkRequest = vi.fn();
   const bookmark = { id: "b1", positionSeconds: 40, name: "Drop", note: "big one" };

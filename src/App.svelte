@@ -669,7 +669,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { armPageBack, claimPageStep, handleHostBack, hasOpenLayer, installBackStack, installPageHistory, pageStep, pushLayer, syncPage, uninstallPageHistory } from "./lib/back-stack";
   import { encodeRouteHash, ownsHash, parseRouteHash, type HashTarget } from "./lib/route-hash";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
-  import { PlaybackQueue, QUEUE_SAVE_ERROR, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
+  import { PlaybackQueue, shuffleInPlace, QUEUE_SAVE_ERROR, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
   import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
   import { consumeStartupPlaybackControls, persistPlaybackControlsWhenOwned, playbackToggleAction } from "./lib/playback-controls";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
@@ -7483,13 +7483,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const revision = guestPermissionRevision;
     const list = await call<Track[]>("list_tracks", { view: "favorites" });
     if (revision !== guestPermissionRevision) return;
-    if (shuffle) for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!]; }
-    if (list.length) void startPreview(list[0]!, false, false, list, 0);
+    void playTrackList(list, shuffle);
   }
   function playHistoryList(shuffle: boolean) {
-    const list = displayedHistoryItems.map(item => item.track);
-    if (shuffle) for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!]; }
-    if (list.length) void startPreview(list[0]!, false, false, list, 0);
+    void playTrackList(displayedHistoryItems.map(item => item.track), shuffle);
+  }
+  async function playTrackList(tracks: Track[], shuffle: boolean) {
+    if (!tracks.length) return;
+    const order = shuffle ? [...tracks] : tracks;
+    if (shuffle) shuffleInPlace(order);
+    await startPreview(order[0]!, false, false, order, 0);
   }
   function historySearchOptions() {
     return {availability:historyDownloadAvailability,query:historyQuery,provider:historyProvider||null,stationId:historyStationId||null,from:historyFrom?new Date(`${historyFrom}T00:00:00`).toISOString():null,to:historyTo?new Date(`${historyTo}T23:59:59.999`).toISOString():null,sort:historySortField==="sourceOrder"&&historySortDirection==="asc"?"oldest":"newest",sortField:historySortField,direction:historySortDirection,minDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).minDurationSeconds ?? null,maxDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).maxDurationSeconds ?? null};
@@ -10052,11 +10055,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         await playOversized(items[0]);
         return;
       }
-      if (mode === "shuffle") {
-        const order = [...items];
-        for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
-        await startPreview(order[0]!, false, false, order, 0);
-      } else if (mode === "play") await startPreview(items[0]!, false, false, items, 0);
+      if (mode !== "queue") await playTrackList(items, mode === "shuffle");
       else await nativeCommand({ action: "queue", tracks: items, mode: "append", origin: "userQueued" });
     } catch (failure) {
       if (isCurrent()) error = String(failure);
@@ -13801,17 +13800,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </ActionMenu>
         {/if}
         {#if !hostTools}
-          {@const shared = collections.filter(item => !isGuestCollection(item.id))}
+          {@const shared = collections.filter(item => !isGuestCollection(item.id) && item.id !== "history" && item.id !== "favorites")}
           {@const own = page.browserPlaylists ? collections.filter(item => isGuestCollection(item.id)) : []}
+          {@const personal = page.personal ? [
+            { id: "history", name: sidebarLayout.names?.history ?? "History", glyph: "◷", meta: "" },
+            { id: "favorites", name: sidebarLayout.names?.favorites ?? "Liked Songs", glyph: "♥︎", meta: String(favoriteTrackIds.length) },
+          ].filter(entry => shows(entry.name)) : []}
           {#if page.browserPlaylists && !phone}<div class="guest-playlist-tools"><button type="button" class="guest-new-playlist" onclick={() => void createNewPlaylist()}>＋ New playlist</button><button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}><MenuIcon name="more" /></button></div>{/if}
           <div class="playlist-page-rows">
-            {#if page.personal}
-              {#each [{ id: "history", name: sidebarLayout.names?.history ?? "History", glyph: "◷", meta: "" }, { id: "favorites", name: sidebarLayout.names?.favorites ?? "Liked Songs", glyph: "♥︎", meta: String(favoriteTrackIds.length) }].filter(entry => shows(entry.name)) as entry (entry.id)}
-                <ListRow class="phone-playlist-row" title={entry.name} meta={entry.meta} onclick={() => void openPlaylist(entry.id)}>
-                  {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback={entry.glyph} /></span>{/snippet}
-                </ListRow>
-              {/each}
-            {/if}
+            {#each personal as entry (entry.id)}
+              <ListRow class="phone-playlist-row" title={entry.name} meta={entry.meta} onclick={() => void openPlaylist(entry.id)}>
+                {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback={entry.glyph} /></span>{/snippet}
+              </ListRow>
+            {/each}
             {#if shared.length && page.browserPlaylists}<h3 class="guest-playlist-group">Shared by the host</h3>{/if}
             {#each shared.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
             {#if page.browserPlaylists}
@@ -13821,7 +13822,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               {#if !own.length}<p class="playlists-page-empty">No playlists of your own yet.</p>{/if}
             {/if}
           </div>
-          {#if !collections.length && !page.browserPlaylists && !page.personal}<p class="playlists-page-empty" role="status">No playlists yet.</p>{:else if needle && !collections.some(item => shows(item.name)) && !(page.personal && [sidebarLayout.names?.history ?? "History", sidebarLayout.names?.favorites ?? "Liked Songs"].some(shows))}<p class="playlists-page-empty" role="status">No playlists match this filter.</p>{/if}
+          {#if !shared.length && !page.browserPlaylists && !page.personal}<p class="playlists-page-empty" role="status">No playlists yet.</p>{:else if needle && !personal.length && ![...shared, ...own].some(item => shows(item.name))}<p class="playlists-page-empty" role="status">No playlists match this filter.</p>{/if}
           {#if page.browserPlaylists}<input bind:this={guestImportInput} data-testid="guest-import" type="file" accept="application/json,.json" hidden onchange={event => { void importForGuest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />{/if}
         {:else}
         <div class="playlist-page-rows">
