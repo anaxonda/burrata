@@ -8,9 +8,10 @@
   import TrackFiles from "./TrackFiles.svelte";
 
   let {
-    candidates = [], selected = null, loading = false, onSelect,
+    soulseekSuggestion, candidates = [], selected = null, loading = false, onSelect,
     preferredProvider = "", providerOrder = [], selectedFormatId, soulseekStatus = "", existingFiles = [], preferredAssetId = null, onPreferred, onReplace, foldAfter = 0,
   }: {
+    soulseekSuggestion?: string;
     candidates?: Candidate[];
     selected?: Candidate | null;
     loading?: boolean;
@@ -49,7 +50,8 @@
   });
   const chips = $derived(sourceChips(filtered, [preferredProvider, ...providerOrder].filter(Boolean)));
   const visibleCandidates = $derived(filterBySources(filtered, chosenSources));
-  const best = $derived(bestCandidate(visibleCandidates));
+  const suggestion = $derived(visibleCandidates.find(row => row.provider === "slskd" && row.id === soulseekSuggestion));
+  const best = $derived(suggestion ?? bestCandidate(visibleCandidates));
   const groups = $derived(groupDownloadCandidates(visibleCandidates, { preferredProvider, providerOrder, sort, direction }));
   // The shared Sort & filter controls in their compact form; the list has no text field of its own.
   const YES_NO = (yes: string) => [{ id: "", label: "Any" }, { id: "yes", label: yes }];
@@ -111,7 +113,7 @@
         <span class="size">{candidateSizeLabel(candidate, isSelected(candidate) ? selectedFormatId : undefined)}</span>
       </span>
       <span class="badges">{#each candidateBadges(candidate) as badge (badge.label)}<span class={`badge ${badge.tone}`}>{badge.label}</span>{/each}</span>
-      {#if pinned}<span class="why">{whyBest(candidate)}</span>{/if}
+      {#if pinned && !suggestion}<span class="why">{whyBest(candidate)}</span>{/if}
     </span>
   </button>
 {/snippet}
@@ -130,8 +132,9 @@
   {#if candidates.length === 0 && !loading}<EmptyState tag="p" title="No sources found yet." />{:else if !visibleCandidates.length && !loading}<EmptyState tag="p" title="No sources match these filters." />{/if}
 
   {#if best}
-    <div class="best-pick" aria-label="Best match">
-      <span class="best-label">Best match</span>
+    {@const label = suggestion ? "AI suggestion" : "Best match"}
+    <div class="best-pick" aria-label={label}>
+      <span class="best-label">{label}</span>
       {@render row(best, true)}
     </div>
   {/if}

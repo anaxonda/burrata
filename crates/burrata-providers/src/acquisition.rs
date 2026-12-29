@@ -9297,7 +9297,7 @@ pub struct SoulseekAlbumAssignment {
     pub expected_tracks: usize,
 }
 
-fn slskd_manual_search_queries(track: &Track) -> Vec<String> {
+pub(crate) fn slskd_manual_search_queries(track: &Track) -> Vec<String> {
     let precise = [
         track.artist.as_str(),
         track.title.as_str(),
@@ -10315,12 +10315,21 @@ impl AcquisitionManager {
     pub async fn find_slskd_candidates_for_track_with_cancel(
         &self,
         track: &Track,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<Vec<Candidate>, String> {
+        self.find_soulseek_wordings(track, slskd_manual_search_queries(track), cancel)
+            .await
+    }
+
+    pub(crate) async fn find_soulseek_wordings(
+        &self,
+        track: &Track,
+        queries: Vec<String>,
         mut cancel: watch::Receiver<bool>,
     ) -> Result<Vec<Candidate>, String> {
         if *cancel.borrow() {
             return Err("Cancelled".into());
         }
-        let queries = slskd_manual_search_queries(track);
         if queries.is_empty() {
             return Ok(Vec::new());
         }
@@ -10348,6 +10357,19 @@ impl AcquisitionManager {
             }
         }
         Ok(Vec::new())
+    }
+
+    // The chooser can ask for a hint only against a completed search. Never
+    // run another normal search or mix AI search words into the shared cache.
+    pub(crate) fn cached_soulseek_files(
+        &self,
+        track: &Track,
+        settings: &Settings,
+    ) -> Option<Vec<Candidate>> {
+        let key = search_cache_key(track, &["slskd".into()], settings, 10);
+        let entries = self.inner.search_cache.entries.lock().ok()?;
+        let row = entries.get(&key)?;
+        (row.cached_at.elapsed() < SEARCH_CACHE_TTL).then(|| row.candidates.clone())
     }
 
     async fn find_slskd_candidates_for_query(

@@ -48,7 +48,7 @@ const settings: Setting[] = [
   { category: "playback", label: "Audio quality", target: "audio-quality-settings-title", keywords: "streaming quality best lossless high data saver hi-res bitrate mobile data fallback" },
   { category: "playback", label: "Streaming quality", target: "streaming-quality-setting", keywords: "hi-res best lossless cd quality high data saver 24-bit" },
   { category: "playback", label: "Recording matching", target: "recording-matching", keywords: "match identity strict exact balanced flexible remix live cover version alternatives" },
-  { category: "playback", label: "Use AI to help find songs", target: "ai-matching-setting", keywords: "Ask AI when a song isn't found start ai matching play an unconfirmed ai match after seconds fallback refused source original title translate openai openrouter" },
+  { category: "playback", label: "Use AI to help find songs", target: "ai-matching-setting", keywords: "Ask AI when a song isn't found start ai matching play an unconfirmed ai match after seconds fallback refused source soulseek file names download suggestion original title translate openai openrouter" },
   { category: "playback", label: "Crossfade songs", target: "crossfade-settings", keywords: "transitions fade length duration blend gapless" },
   { category: "playback", label: "Fade when skipping", target: "soft-next-setting", keywords: "transitions soft next skip track" },
   { category: "playback", label: "Fade when picking a song", target: "soft-track-selection-setting", keywords: "transitions soft track selection crossfade" },

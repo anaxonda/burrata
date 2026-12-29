@@ -402,21 +402,37 @@ fn parse_answer(text: &str, uploads: usize) -> Option<Answer> {
     })
 }
 
-fn body(connection: &LyricsTranslationConnection, question: &str) -> Value {
+#[path = "soulseek_ai.rs"]
+pub mod soulseek;
+
+async fn completion(
+    connection: &LyricsTranslationConnection,
+    prompt: &str,
+    question: &str,
+    transport: &dyn ChatCompletionTransport,
+) -> Result<Value, String> {
     let mut body = json!({
         "model": connection.model,
         // Room for models that think before they answer.
         "max_completion_tokens": 1200,
         "response_format": {"type":"json_object"},
         "messages": [
-            {"role":"system","content":PROMPT},
+            {"role":"system","content":prompt},
             {"role":"user","content":question}
         ]
     });
     if connection.skips_reasoning() {
         body["reasoning"] = json!({"effort":"none"});
     }
-    body
+    post_chat_completion_with_transport(
+        connection,
+        body,
+        MAX_REQUEST_BYTES,
+        MAX_RESPONSE_BYTES,
+        SERVICE,
+        transport,
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -893,20 +909,13 @@ impl Asker {
                 )
             })
         };
-        let envelope = post_chat_completion_with_transport(
-            &self.connection,
-            body(&self.connection, &question),
-            MAX_REQUEST_BYTES,
-            MAX_RESPONSE_BYTES,
-            SERVICE,
-            self.transport.as_ref(),
-        )
-        .await
-        .inspect_err(|_| {
-            if self.still_next.is_some() {
-                let _ = nothing(UNSURE_TTL);
-            }
-        })?;
+        let envelope = completion(&self.connection, PROMPT, &question, self.transport.as_ref())
+            .await
+            .inspect_err(|_| {
+                if self.still_next.is_some() {
+                    let _ = nothing(UNSURE_TTL);
+                }
+            })?;
         let answer = envelope["choices"][0]["message"]["content"]
             .as_str()
             .and_then(|text| parse_answer(text, uploads.len().min(MAX_UPLOADS)));

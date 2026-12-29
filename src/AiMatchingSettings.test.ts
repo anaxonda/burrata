@@ -26,6 +26,7 @@ it("takes a custom time by keyboard and shows every correction", async () => {
     expect(target.querySelector(".setting-row-text")?.textContent).toContain("Sending song details and search results to your AI service may cost money.");
     expect(target.textContent).toContain("ask once about the next song in the last 30 seconds if there’s no clear match");
     expect(target.textContent).toContain("Each request counts toward 50 a day.");
+    expect(target.querySelector(".setting-row-text")?.textContent).toContain("Burrata may send file names and album folder names to your AI service.");
     expect(field()).toBeNull();
     await choose("ai-matching-ask-setting", "Custom…");
     expect(document.activeElement).toBe(field());

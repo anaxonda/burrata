@@ -10,6 +10,7 @@ use crate::{
 };
 use burrata_core::models::{Candidate, DownloadRequest};
 use burrata_providers::acquisition::AcquisitionProvider;
+use burrata_providers::playback_sources::ai_match::soulseek;
 use serde_json::{json, Value};
 
 /// The `status` filter of `download_jobs`.
@@ -196,6 +197,25 @@ pub(super) fn call<'a>(
                     || a.get("trackId").and_then(Value::as_str).is_some();
                 if names_track {
                     let track = track_arg(&ctx.store, &a)?;
+                    if a["soulseekHelp"] == true {
+                        let mut items = json!([]);
+                        if providers == ["slskd"]
+                            && crate::dispatch::may_spend()
+                            && crate::device_sync::CALLER
+                                .try_with(|caller| caller.owner)
+                                .unwrap_or(true)
+                        {
+                            if let Some((rows, choice)) =
+                                soulseek::for_chooser(&ctx.acquisition, &track).await
+                            {
+                                items = json!(rows);
+                                if let Some(index) = choice {
+                                    items[index]["aiSuggestion"] = json!(true);
+                                }
+                            }
+                        }
+                        return Ok(json!({"items":items}));
+                    }
                     // The manager searches Soulseek through the configured slskd connection; the free
                     // function knows only the web providers.
                     let candidates = ctx
