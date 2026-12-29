@@ -164,6 +164,23 @@ pub mod test_support {
         Store::open(path, Arc::new(NoopStoreHooks)).map_err(|error| error.to_string())
     }
 
+    pub fn soulseek_recognition<T>(
+        store: &Store,
+        track: &crate::models::Track,
+        candidate: &crate::models::Candidate,
+        result: Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        crate::playback_sources::ai_match::soulseek::recognition(store, track, candidate, result)
+    }
+
+    pub fn soulseek_refused(
+        store: &Store,
+        track: &crate::models::Track,
+        candidate: &crate::models::Candidate,
+    ) -> bool {
+        crate::playback_sources::ai_match::soulseek::refused(store, track, candidate)
+    }
+
     /// Key analyzer stand-in for tests that never link LibKeyFinder: reports
     /// LibKeyFinder's SILENCE value, so no key is ever assigned.
     pub struct StubKeyAnalyzer;

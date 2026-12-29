@@ -382,7 +382,12 @@ async fn same_named_files_keep_their_peer_and_a_tribute_cannot_win() {
     let CandidateSource::Soulseek { username, .. } = other.source.as_mut().unwrap();
     *username = "other-peer".into();
     assert_eq!(search.pick(&[first.clone(), other.clone()]).await, Some(0));
-    assert_eq!(search.pick(&[other, first.clone()]).await, Some(1));
+    assert_eq!(search.pick(&[other.clone(), first.clone()]).await, Some(1));
+    // The same visible evidence cannot transfer a cached pick to another peer.
+    let mut replacement = first.clone();
+    let CandidateSource::Soulseek { username, .. } = replacement.source.as_mut().unwrap();
+    *username = "replacement-peer".into();
+    assert_eq!(search.pick(&[other, replacement]).await, None);
     let CandidateSource::Soulseek { filename, .. } = first.source.as_mut().unwrap();
     *filename = "Music/Han Seo-Bin Tribute/Album/Blue Paper Boat.flac".into();
     assert_eq!(search.pick(&[first]).await, None);
@@ -414,4 +419,98 @@ async fn escaped_long_filenames_fit_and_cannot_select_an_unsent_file() {
     let data: Value =
         serde_json::from_str(sent[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert!((13..60).contains(&data["files"].as_array().unwrap().len()));
+}
+
+#[tokio::test]
+async fn automatic_no_choice_survives_peer_churn_restart_and_restore() {
+    let (dir, original) = store();
+    let settings = original.settings().unwrap();
+    let ai = FakeAi::new(&[r#"{"choice":null}"#]);
+    let track = named("watch-tail");
+    let rows = |round: usize| {
+        (0..=MAX_UPLOADS)
+            .map(|i| {
+                let mut row = uncertain();
+                let CandidateSource::Soulseek {
+                    filename, username, ..
+                } = row.source.as_mut().unwrap();
+                let n = if i == MAX_UPLOADS { i + round } else { i };
+                *filename = format!("Album/{n} Unknown.flac");
+                *username = format!("peer-{n}-{}", if i == 0 && round > 1 { round } else { 0 });
+                row.id = username.clone();
+                row
+            })
+            .collect::<Vec<_>>()
+    };
+    {
+        let a = asker(&original, ai.clone(), track.clone());
+        let search = Search {
+            store: &original,
+            track: &track,
+            connection: &a.connection,
+            transport: ai.as_ref(),
+        };
+        for round in 0..2 {
+            assert!(search
+                .automatic(rows(round), &settings, false, &[])
+                .await
+                .is_none());
+        }
+    }
+    drop(original);
+    let reopened =
+        Arc::new(crate::test_support::open_store(&dir.path().join("ai.sqlite")).unwrap());
+    let a = asker(&reopened, ai.clone(), track.clone());
+    let restored = crate::test_support::open_store(&dir.path().join("restored.sqlite")).unwrap();
+    restored.save_settings(&settings).unwrap();
+    reopened.carry_ai_limits_into(&restored).unwrap();
+    for (round, store) in [(2, reopened.as_ref()), (3, &restored)] {
+        let search = Search {
+            store,
+            track: &track,
+            connection: &a.connection,
+            transport: ai.as_ref(),
+        };
+        assert!(search
+            .automatic(rows(round), &settings, false, &[])
+            .await
+            .is_none());
+    }
+    assert_eq!(ai.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn short_tribute_folders_block_suggestions_and_grants() {
+    let (_dir, store) = store();
+    let settings = store.settings().unwrap();
+    let ai = FakeAi::new(&[r#"{"choice":1}"#; 3]);
+    let a = asker(&store, ai.clone(), named("short-tribute"));
+    let search = Search {
+        store: &store,
+        track: &a.track,
+        connection: &a.connection,
+        transport: ai.as_ref(),
+    };
+    for (folder, allowed) in [
+        ("Han Seo-Bin Tribute", false),
+        ("Music/Tribute", false),
+        ("Han Seo-Bin", true),
+    ] {
+        let mut row = uncertain();
+        let CandidateSource::Soulseek { filename, .. } = row.source.as_mut().unwrap();
+        *filename = format!("{folder}/Blue Paper Boat.flac");
+        row.title = "Blue Paper Boat".into();
+        assert_eq!(
+            search.pick(std::slice::from_ref(&row)).await,
+            allowed.then_some(0)
+        );
+        let choice = search.automatic(vec![row], &settings, false, &[]).await;
+        assert_eq!(choice.is_some(), allowed);
+        if let Some(chosen) = choice {
+            assert!(authorized(&store, &a.track, &chosen));
+            check_file(&store, &a.track, &chosen, 229., &[]).unwrap();
+        }
+    }
+    assert_eq!(ai.sent.lock().unwrap().len(), 3);
+    assert!(store.list_assets().unwrap().is_empty());
 }

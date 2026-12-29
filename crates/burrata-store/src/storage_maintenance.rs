@@ -474,13 +474,14 @@ impl Store {
                 let victims: Vec<(String, String, u64)> = {
                     let mut stmt = tx
                         .prepare_cached(
-                            "SELECT namespace,key,length(CAST(payload AS BLOB)) FROM provider_cache WHERE namespace NOT LIKE 'library.%' ORDER BY expires_at=?1, expires_at LIMIT ?2",
+                            "SELECT namespace,key,length(CAST(payload AS BLOB)) FROM provider_cache WHERE namespace NOT LIKE 'library.%' AND namespace<>?3 ORDER BY expires_at=?1, expires_at LIMIT ?2",
                         )
                         .map_err(err)?;
                     let rows = stmt
-                        .query_map(params![PERMANENT, BATCH as i64], |row| {
-                            Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as u64))
-                        })
+                        .query_map(
+                            params![PERMANENT, BATCH as i64, super::ai_match::NOTHING],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as u64)),
+                        )
                         .map_err(err)?;
                     rows.collect::<std::result::Result<_, _>>().map_err(err)?
                 };

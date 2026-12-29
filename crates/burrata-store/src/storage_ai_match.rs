@@ -14,7 +14,7 @@ const GUEST_SONG_DAYS: i64 = 30;
 const STILL_QUEUED: &str =
     "EXISTS(SELECT 1 FROM settings WHERE settings.key='nativePlaybackQueue.v1'
     AND instr(settings.value,json_quote(provider_cache.key))>0)";
-const NOTHING: &str = "playback.ai-match-nothing.v1";
+pub(super) const NOTHING: &str = "playback.ai-match-nothing.v1";
 const NEXT_REQUESTS: &str = "library.ai-next-requests.v1";
 const REQUESTS: &str = "library.ai-requests.v1";
 pub const SOULSEEK_QUESTIONS: &str = "library.soulseek-questions.v1";
@@ -602,7 +602,16 @@ mod tests {
             - chrono::Utc::now().timestamp();
         assert!((7 * 86400 - 60..=7 * 86400).contains(&remaining));
         original.prune_provider_cache(1).unwrap();
-        assert!(!original.ai_match_found_nothing("t", "identity").unwrap());
+        assert!(original.ai_match_found_nothing("t", "identity").unwrap());
+        // Still exercise the independent scheduled marker if the foreground row is lost.
+        original
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "DELETE FROM provider_cache WHERE namespace=?1",
+                params![NOTHING],
+            )
+            .unwrap();
         drop(original);
         let reopened = Store::open(
             &dir.path().join("ai.sqlite"),
@@ -667,8 +676,7 @@ mod tests {
             .remember_ai_match_nothing("spotify:1", "x", 60)
             .unwrap();
         store.prune_provider_cache(1).unwrap();
-        // The prune did take what is only a cache.
-        assert!(!store.ai_match_found_nothing("spotify:1", "x").unwrap());
+        assert!(store.ai_match_found_nothing("spotify:1", "x").unwrap());
         drop(store);
         let store = Store::open(
             &directory.path().join("ai.sqlite"),

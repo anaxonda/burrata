@@ -339,6 +339,7 @@ async fn native_next_asks_once_only_while_authorized_and_skipping_still_asks() {
         ("prepared", ready, 1),
         ("prepared", AiUse::Ask, 1),
         ("skipped", skipped_to.ai_use(Arc::new(|_| false)), 2),
+        ("skipped", AiUse::Ask, 2),
     ] {
         let track = named(id);
         let (_stop, cancel) = watch::channel(false);
@@ -356,6 +357,9 @@ async fn native_next_asks_once_only_while_authorized_and_skipping_still_asks() {
         );
         assert!(matches!(allowing(ai, helped).await, Help::Nothing));
         assert_eq!(asked.load(Ordering::SeqCst), requests, "{id}");
+        if id == "skipped" {
+            store.prune_provider_cache(1).unwrap();
+        }
     }
 }
 
@@ -741,7 +745,7 @@ async fn a_missing_edit_cannot_hide_a_tribute_at_selection_or_playback() {
             cancel,
             &SourceTrace::new(None, None, None),
             deadline,
-            |fresh| judge.fitness.fits(&store, &fresh_track, fresh, ""),
+            |fresh| judge.fitness.fits(&store, &fresh_track, fresh),
         )
         .await;
         let record = store.ai_match_record(&fresh_track.id).unwrap();

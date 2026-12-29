@@ -66,6 +66,112 @@ mod acquisition_cases {
         }
     }
 
+    fn synthetic_wave(source: &Path) {
+        let samples = 60u32 * 8000;
+        let mut wave = Vec::with_capacity((44 + samples * 2) as usize);
+        wave.extend_from_slice(b"RIFF");
+        wave.extend_from_slice(&(36 + samples * 2).to_le_bytes());
+        wave.extend_from_slice(b"WAVEfmt ");
+        wave.extend_from_slice(&16u32.to_le_bytes());
+        wave.extend_from_slice(&1u16.to_le_bytes());
+        wave.extend_from_slice(&1u16.to_le_bytes());
+        wave.extend_from_slice(&8000u32.to_le_bytes());
+        wave.extend_from_slice(&16000u32.to_le_bytes());
+        wave.extend_from_slice(&2u16.to_le_bytes());
+        wave.extend_from_slice(&16u16.to_le_bytes());
+        wave.extend_from_slice(b"data");
+        wave.extend_from_slice(&(samples * 2).to_le_bytes());
+        for n in 0..samples {
+            wave.extend_from_slice(&(((n % 200) as i16 * 100) - 10_000).to_le_bytes());
+        }
+        std::fs::write(source, wave).unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_second_excerpt_preserves_only_explicit_soulseek_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.wav");
+        synthetic_wave(&path);
+        let db = dir.path().join("library.sqlite");
+        let store = test_support::open_store(&db).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.download_audio_verification_enabled = true;
+        settings.matching_level = crate::recording_match::MatchLevel::Balanced;
+        store.save_settings(&settings).unwrap();
+        let track = Track {
+            id: "catalog:synthetic".into(),
+            provider: "catalog".into(),
+            provider_id: "synthetic".into(),
+            artist: "Synthetic Artist".into(),
+            title: "Synthetic Song".into(),
+            duration_seconds: Some(60.),
+            isrc: Some("USABC2600001".into()),
+            ..Default::default()
+        };
+        let (_stop, cancel) = idle_cancel();
+        let row = |id: &str| Candidate {
+            provider: "slskd".into(),
+            id: id.into(),
+            ..Default::default()
+        };
+        for mode in ["conflict", "matching", "missing"] {
+            let (result, calls) = crate::staged_recognition::with_synthetic_recognition(
+                move |index| {
+                    if index == 1 || mode == "missing" {
+                        return Ok(None);
+                    }
+                    let (artist, title) = if mode == "conflict" {
+                        ("Other Singer", "Red Aeroplane")
+                    } else {
+                        ("Synthetic Artist", "Synthetic Song")
+                    };
+                    Ok(Some(crate::radio::RadioTrackMetadata {
+                        station_id: "synthetic".into(),
+                        artist: artist.into(),
+                        title: title.into(),
+                        identifiers: None,
+                        album: None,
+                        year: None,
+                        artwork_url: None,
+                        source_url: String::new(),
+                        observed_at: None,
+                        metadata_confidence: "synthetic".into(),
+                    }))
+                },
+                Box::pin(crate::staged_recognition::verify_staged_file(
+                    &store,
+                    &track,
+                    &track,
+                    &dir,
+                    &path,
+                    true,
+                    settings.matching_level,
+                    &cancel,
+                )),
+            )
+            .await;
+            assert_eq!(calls, if mode == "missing" { 1 } else { 2 });
+            let decision = test_support::soulseek_recognition(&store, &track, &row(mode), result);
+            if mode == "conflict" {
+                assert_eq!(
+                    decision.err().as_deref(),
+                    Some("Recognized audio did not establish the requested recording")
+                );
+            } else {
+                assert!(matches!(decision, Ok(None)));
+            }
+            assert!(store.list_assets().unwrap().is_empty());
+        }
+        drop(store);
+        let reopened = test_support::open_store(&db).unwrap();
+        for mode in ["conflict", "matching", "missing"] {
+            assert_eq!(
+                test_support::soulseek_refused(&reopened, &track, &row(mode)),
+                mode == "conflict"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn uncertain_acquisition_publishes_only_verified_bytes_and_cleans_failed_transfers() {
@@ -83,24 +189,7 @@ mod acquisition_cases {
         ] {
             let directory = tempfile::tempdir().unwrap();
             let source = directory.path().join("synthetic.wav");
-            let samples = 60u32 * 8000;
-            let mut wave = Vec::with_capacity((44 + samples * 2) as usize);
-            wave.extend_from_slice(b"RIFF");
-            wave.extend_from_slice(&(36 + samples * 2).to_le_bytes());
-            wave.extend_from_slice(b"WAVEfmt ");
-            wave.extend_from_slice(&16u32.to_le_bytes());
-            wave.extend_from_slice(&1u16.to_le_bytes());
-            wave.extend_from_slice(&1u16.to_le_bytes());
-            wave.extend_from_slice(&8000u32.to_le_bytes());
-            wave.extend_from_slice(&16000u32.to_le_bytes());
-            wave.extend_from_slice(&2u16.to_le_bytes());
-            wave.extend_from_slice(&16u16.to_le_bytes());
-            wave.extend_from_slice(b"data");
-            wave.extend_from_slice(&(samples * 2).to_le_bytes());
-            for n in 0..samples {
-                wave.extend_from_slice(&(((n % 200) as i16 * 100) - 10_000).to_le_bytes());
-            }
-            std::fs::write(&source, wave).unwrap();
+            synthetic_wave(&source);
             let metadata = serde_json::json!({"id":"12345","webpage_url":"https://soundcloud.com/synthetic/verification",
                 "title":"Synthetic Song","artist":if scenario == "strong" {Some("Synthetic Artist")} else {None},
                 "duration":60,"ext":"wav","formats":[{"format_id":"audio","ext":"wav","acodec":"pcm_s16le","vcodec":"none","abr":128,"asr":8000,"url":"https://soundcloud.com/synthetic/audio.wav"}]});

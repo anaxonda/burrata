@@ -163,7 +163,7 @@ pub fn verify_recognized_recording(
     measured_duration: f64,
     level: crate::recording_match::MatchLevel,
 ) -> Option<VerifiedRecognitionIdentity> {
-    use crate::recording_match::{MatchLevel, MatchRelationship, MatchStage};
+    use crate::recording_match::MatchRelationship;
     let link = recognized_identifier_link(store, requested, recognition)?;
     if !measured_duration.is_finite()
         || !(50.0..=86_400.0).contains(&measured_duration)
@@ -174,30 +174,14 @@ pub fn verify_recognized_recording(
     {
         return None;
     }
-    let observed = crate::models::Candidate {
-        id: "songrec:staged-recognition".into(),
-        provider: "songrec".into(),
-        title: recognition.title.clone(),
-        duration_seconds: Some(measured_duration),
-        source_metadata: Some(serde_json::json!({
-            "sourceMetadataOrigin":"songrecRecognition", "track":recognition.title,
-            "artist":recognition.artist, "isrc":recognition.agreeing_identifiers.isrc,
-        })),
-        ..Default::default()
-    };
-    // Flexible permits identified alternatives for ordinary selection, but an
-    // audio verification claim must establish the requested recording itself.
-    let verification_level = if level == MatchLevel::Flexible {
-        MatchLevel::Balanced
-    } else {
-        level
-    };
-    let assessment = crate::recording_match_context::assess(
+    let assessment = recognition_assessment(
         store,
         requested,
-        &observed,
-        verification_level,
-        MatchStage::Resolved,
+        &recognition.title,
+        &recognition.artist,
+        recognition.agreeing_identifiers.isrc.as_deref(),
+        measured_duration,
+        level,
     );
     let d = &assessment.dimensions;
     (assessment.action == MatchAction::Accept
@@ -212,6 +196,68 @@ pub fn verify_recognized_recording(
             .iter()
             .all(|value| *value != Comparison::Conflict))
     .then_some(VerifiedRecognitionIdentity { _link: link })
+}
+
+// One identification can contradict the request, but cannot prove a match.
+pub fn excerpt_conflicts(
+    store: &crate::storage::Store,
+    requested: &crate::models::Track,
+    excerpt: &crate::radio::RadioTrackMetadata,
+    duration: f64,
+    level: crate::recording_match::MatchLevel,
+) -> bool {
+    let isrc = excerpt
+        .identifiers
+        .as_ref()
+        .and_then(|ids| ids.isrc.as_deref());
+    let d = recognition_assessment(
+        store,
+        requested,
+        &excerpt.title,
+        &excerpt.artist,
+        isrc,
+        duration,
+        level,
+    )
+    .dimensions;
+    [d.title, d.artists, d.guests, d.version, d.isrc, d.work].contains(&Comparison::Conflict)
+}
+
+fn recognition_assessment(
+    store: &crate::storage::Store,
+    requested: &crate::models::Track,
+    title: &str,
+    artist: &str,
+    isrc: Option<&str>,
+    measured_duration: f64,
+    level: crate::recording_match::MatchLevel,
+) -> MatchAssessment {
+    use crate::recording_match::{MatchLevel, MatchStage};
+    let observed = crate::models::Candidate {
+        id: "songrec:staged-recognition".into(),
+        provider: "songrec".into(),
+        title: title.to_owned(),
+        duration_seconds: Some(measured_duration),
+        source_metadata: Some(serde_json::json!({
+            "sourceMetadataOrigin":"songrecRecognition", "track":title,
+            "artist":artist, "isrc":isrc,
+        })),
+        ..Default::default()
+    };
+    // Flexible permits identified alternatives for ordinary selection, but an
+    // audio verification claim must establish the requested recording itself.
+    let verification_level = if level == MatchLevel::Flexible {
+        MatchLevel::Balanced
+    } else {
+        level
+    };
+    crate::recording_match_context::assess(
+        store,
+        requested,
+        &observed,
+        verification_level,
+        MatchStage::Resolved,
+    )
 }
 
 #[cfg(test)]

@@ -105,26 +105,7 @@ impl Search<'_> {
         }
         // Asking serializes callers. Reserve before sending, including on timeout or crash.
         // Match a cached pick by file facts, never by a position in a later result set.
-        // The entire sorted outcome reserves the request, even beyond the prompt limit.
-        let mut outcome: Vec<_> = files.iter().map(|(fact, _)| fact).collect();
-        outcome.sort_unstable();
-        let key = digest(&json!([
-            service_identity(self.connection),
-            song_key(track),
-            prompt,
-            outcome
-        ]));
         let (facts, files): (Vec<String>, Vec<Value>) = files.into_iter().unzip();
-        if let Some(saved) = self.store.get_provider_cache(QUESTIONS, &key).ok()? {
-            return if prompt == WORDS {
-                Some(saved)
-            } else {
-                let index = facts
-                    .iter()
-                    .position(|f| Some(f.as_str()) == saved.as_str())?;
-                Some(json!({"choice":index+1}))
-            };
-        }
         let (count, request) = bounded_request(files.len().min(MAX_UPLOADS), |n| {
             let data = json!({"song":{"artist":clip(&track.artist,120),"title":clip(&track.title,160),
                 "version":some_text(track.version.as_deref(),80),"length":track.duration_seconds},"files":&files[..n]});
@@ -133,10 +114,45 @@ impl Search<'_> {
         if prompt == PICK && count == 0 {
             return None;
         }
+        // Peer identity belongs to the saved selection, not the paid question.
+        // Keep the old full-set lookup for reordering across the prompt cutoff.
+        let cache_key = |mut hashes: Vec<&str>| {
+            hashes.sort_unstable();
+            digest(&json!([
+                service_identity(self.connection),
+                song_key(track),
+                prompt,
+                hashes
+            ]))
+        };
+        let evidence: Vec<_> = files[..count].iter().map(digest).collect();
+        let key = cache_key(evidence.iter().map(String::as_str).collect());
+        let outcome_key = cache_key(facts.iter().map(String::as_str).collect());
+        for lookup in [&key, &outcome_key] {
+            if let Some(saved) = self.store.get_provider_cache(QUESTIONS, lookup).ok()? {
+                if prompt == WORDS {
+                    return Some(saved);
+                }
+                let index = facts
+                    .iter()
+                    .position(|f| Some(f.as_str()) == saved.as_str())?;
+                return Some(json!({"choice":index+1}));
+            }
+        }
+        let truncated = count < facts.len();
         let facts = &facts[..count];
-        self.store
-            .set_provider_cache(QUESTIONS, &key, &Value::Null, UNSURE_TTL)
-            .ok()?;
+        let save = |value: &Value, ttl| {
+            self.store
+                .set_provider_cache(QUESTIONS, &key, value, ttl)
+                .ok()?;
+            if truncated {
+                self.store
+                    .set_provider_cache(QUESTIONS, &outcome_key, value, ttl)
+                    .ok()?;
+            }
+            Some(())
+        };
+        save(&Value::Null, UNSURE_TTL)?;
         let response = post_chat_completion_with_transport(
             self.connection,
             request,
@@ -163,9 +179,7 @@ impl Search<'_> {
                 None => Value::Null,
             }
         };
-        self.store
-            .set_provider_cache(QUESTIONS, &key, &saved, NOTHING_TTL)
-            .ok()?;
+        save(&saved, NOTHING_TTL)?;
         Some(answer)
     }
 
@@ -247,9 +261,15 @@ impl Search<'_> {
         let row = &rows[chosen];
         let names = artist_names(self.track, &[]);
         let CandidateSource::Soulseek { filename, .. } = row.source.as_ref()?;
-        let stem = Path::new(filename.rsplit(['/', '\\']).next()?)
-            .file_stem()?
-            .to_str()?;
+        let mut parts = filename.rsplit(['/', '\\']);
+        let name = parts.next()?;
+        if parts
+            .next()
+            .is_some_and(|folder| unwanted_version(self.track, folder, &names))
+        {
+            return None;
+        }
+        let stem = Path::new(name).file_stem()?.to_str()?;
         let facts = crate::recording_filename::filename_observations(filename, stem);
         for field in ["normalizedTitle", "folderArtist", "folderAlbum"] {
             if facts[field]

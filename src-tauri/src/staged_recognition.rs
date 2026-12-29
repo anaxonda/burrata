@@ -186,6 +186,13 @@ pub(crate) async fn verify_staged_file(
             check(store, queued_consent, level, cancel)
         })
         .await?;
+        if first.iter().chain(second.iter()).any(|excerpt| {
+            crate::download_verification::excerpt_conflicts(
+                store, requested, excerpt, duration, level,
+            )
+        }) {
+            return Err("Recognized audio did not establish the requested recording".into());
+        }
         if second.is_none() {
             return Err("Second audio excerpt was not identified".into());
         }
