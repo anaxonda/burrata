@@ -6941,6 +6941,7 @@ impl Store {
         let tx = conn.transaction().map_err(err)?;
         if value && bare_radio_song(track) {
             // History may have cached a different performance under this name.
+            validate_track_identity(track)?;
             upsert_track(&tx, track, false)?;
         } else {
             ensure_track(&tx, track)?;
@@ -12794,10 +12795,15 @@ fn fill_import_evidence(
     Ok(())
 }
 
-fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
+fn validate_track_identity(track: &Track) -> Result<()> {
     if track.id != format!("{}:{}", track.provider, track.provider_id) {
         return Err("Invalid track identity".into());
     }
+    Ok(())
+}
+
+fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
+    validate_track_identity(track)?;
     let exists: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1)",

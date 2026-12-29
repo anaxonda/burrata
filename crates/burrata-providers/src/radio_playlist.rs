@@ -127,7 +127,13 @@ pub fn auto_add_played_radio_track(
     )?;
     // Set membership performs an atomic INSERT OR IGNORE by recording identity,
     // including for ordered playlists. Repeat recognition never creates repeats.
-    let track = crate::radio::radio_song_track(station, metadata);
+    let mut track = crate::radio::radio_song_track(station, metadata);
+    // Match coded favorite fallbacks. History keeps the bare ID for catalog lookup.
+    if let Some(code) = &track.isrc {
+        let suffix = format!("#{code}");
+        track.id.push_str(&suffix);
+        track.provider_id.push_str(&suffix);
+    }
     store.add_to_collection(&target.id, &[track])?;
     Ok(true)
 }
