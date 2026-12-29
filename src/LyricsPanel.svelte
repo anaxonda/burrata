@@ -263,7 +263,10 @@
     clearTranslation();
     // The lookup picker remembers the same language, but never requests the song.
     if (from === "lookup") {
-      if (showTranslation && !(pairAlternatingLines && sourceTranslationEnabled)) translationMessage = "Translation language changed. Retry translation.";
+      if (showTranslation && !(pairAlternatingLines && sourceTranslationEnabled)) {
+        translationFailed = true;
+        translationMessage = "Translation language changed. Retry translation.";
+      }
       return;
     }
     if (!lyricsTranslationChoice.on) return;
@@ -516,7 +519,8 @@
   const outputDelaySec = $derived(Number.isFinite(outputDelayMs) ? outputDelayMs / 1000 : 0);
   const liveTiming = $derived(onRadio && !transcriptOpen);
   const cueSpeed = $derived(liveTiming ? radio?.clock?.speed ?? 1 : 1);
-  const cueOffset = $derived((transcriptOpen ? 0 : timingOffset + (anchorOffset ?? 0) + sourceTimingOffset()) - (liveTiming ? 0 : outputDelaySec));
+  const exactCorrection = $derived(timingOffset + (anchorOffset ?? 0));
+  const cueOffset = $derived((transcriptOpen ? 0 : exactCorrection + sourceTimingOffset()) - (liveTiming ? 0 : outputDelaySec));
   // When playback supplies no timestamp, keep the same sample for taps and highlights between reports.
   const cueSample = $derived.by(() => {
     if (sample) return sample;
@@ -852,7 +856,7 @@
     return typeof offset==="number" && Number.isFinite(offset) && Math.abs(offset)<=300 ? offset : 0;
   }
   // A positive stored offset advances the cue clock, so the displayed delay has the opposite sign.
-  const correction = $derived(Math.round((timingOffset + (anchorOffset ?? 0)) * 10) / 10);
+  const correction = $derived(Math.round(exactCorrection * 10) / 10);
   function delayText(offset: number) {
     return `${offset < 0 ? "+" : offset > 0 ? "−" : ""}${Math.abs(offset).toFixed(1)} s`;
   }
@@ -892,7 +896,7 @@
     const lyricPosition = onRadio ? (radio?.clock ? radioSongPosition(radio.clock, position - outputDelaySec) : NaN) : lyricsPlaybackPosition(track, position) - outputDelaySec;
     const heard = lyricPosition + sourceTimingOffset();
     if (!Number.isFinite(heard)) return;
-    const distance = (line: { timeSeconds: number | null }) => Math.abs((line.timeSeconds ?? Infinity) - heard - correction);
+    const distance = (line: { timeSeconds: number | null }) => Math.abs((line.timeSeconds ?? Infinity) - (heard + exactCorrection));
     const line = index === undefined
       ? lyrics.lines.reduce((best, next) => distance(next) < distance(best) ? next : best)
       : lyrics.lines[index];
@@ -1066,7 +1070,7 @@
               <div class="lyrics-timing-stepper">
                 {#each [-1, -0.1, 0, 0.1, 1] as step}
                   {#if step === 0}
-                    <button type="button" class="lyrics-reset" aria-label={`Reset lyrics timing (${delayText(correction)})`} disabled={correction === 0} onclick={() => setTimingOffset(0)}><span aria-live="polite">{delayText(correction)}</span></button>
+                    <button type="button" class="lyrics-reset" aria-label={`Reset lyrics timing (${delayText(correction)})`} disabled={timingOffset === 0 && (anchorOffset ?? 0) === 0} onclick={() => setTimingOffset(0)}><span aria-live="polite">{delayText(correction)}</span></button>
                   {:else}
                     {@const amount = Math.abs(step)}
                     <button type="button" aria-label={`Shift lyrics ${step > 0 ? "later" : "earlier"} by ${amount} ${amount === 1 ? "second" : "seconds"}`}
