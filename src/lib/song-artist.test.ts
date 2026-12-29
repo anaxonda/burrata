@@ -41,6 +41,18 @@ it("uses the confirmed radio artist even if search fails", async () => {
   expect(await resolveSongArtist(song, { ...reads, search, radio: async () => second }, signal)).toEqual({ artist: second });
   expect(await resolveSongArtist(song, { ...reads, search }, signal)).toBeNull();
 });
+it("prefers a late recording over a release match and retains the release at the deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const resolve = (delay: number) => resolveSongArtist(song, { ...reads,
+      recording: () => new Promise<ArtistRef>(done => setTimeout(() => done(second), delay)),
+    }, signal);
+    const late = resolve(2100), expired = resolve(3100);
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(await late).toEqual({ artist: second });
+    expect(await expired).toEqual({ artist: first });
+  } finally { vi.useRealTimers(); }
+});
 it("falls back within three seconds when providers never answer", async () => {
   vi.useFakeTimers();
   try {
@@ -59,6 +71,9 @@ it("keeps a group intact and offers each credited performer separately", async (
   expect(await resolveSongArtist(pair, { ...reads, search: async () => page([]) }, signal)).toMatchObject({ choices: [{ name: "One" }, { name: "Two" }] });
   expect(performerChoices({ ...pair, provenance: { artistCredits: [{ name: "One", artist: first }, { name: "Two", artist: second }] } }, []))
     .toMatchObject([{ name: "One", id: "1" }, { name: "Two", id: "2" }]);
+});
+it("uses the catalog identity when the structured credit array is empty", () => {
+  expect(storedArtist({ ...song, provenance: { artistCredits: [], catalog: { artists: [{ name: song.artist, ...first }] } } }, [])).toEqual(first);
 });
 it.each(["local", "youtube", "jellyfin"])("uses stored %s credits", provider => {
   expect(storedArtist({ ...song, provider, provenance: { catalog: { artists: [{ name: song.artist, ...first }] } } }, [])).toEqual(first);

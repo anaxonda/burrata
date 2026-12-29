@@ -8185,7 +8185,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     leaveNowPlaying();
     artistLookup?.abort();
     if (!hostTools && !webDevice.allowed.search) return void await openGuestEntity(track, "artist");
-    if (hostTools && serverLibraryEntityId(track, "artist")) return openSubsonicTrackScope(track, "artist");
+    // Subsonic can scope by the cached song's artist name when the server omitted its ID.
+    if (hostTools && (serverLibraryEntityId(track, "artist")
+      || (track.provider === "subsonic" && track.providerId && mediaServerStatus("subsonic")?.visible))) {
+      return openSubsonicTrackScope(track, "artist");
+    }
     const nativeArtist = youtubeMusicArtist(track);
     if (nativeArtist) return discoverArtistRef(nativeArtist);
     const featuredArtist = youtubeFeaturedArtist(track);
@@ -8378,7 +8382,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     return browseArtistProvider(composer, "spotify");
   }
-  setContext<(artist: ArtistRef) => void>(OPEN_CREDIT_ARTIST, artist => void discoverArtistRef(artist));
+  setContext<(artist: ArtistRef) => void>(OPEN_CREDIT_ARTIST, artist => {
+    if (hostTools || webDevice.allowed.search) void discoverArtistRef(artist);
+  });
   async function discoverArtistRef(artist: ArtistRef, initialSection: typeof artistSection = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null, force = false) {
     leaveNowPlaying();
     // A proven-linked identity of the page already open is the same page: no new history entry.

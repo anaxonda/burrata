@@ -55,7 +55,9 @@ export async function resolveSongArtist(track: Track, reads: Reads, signal: Abor
   const name = track.artist.trim();
   const candidates: ArtistRef[] = [];
   let choices: ArtistChoice[] = [];
+  let bestAlternative: ArtistRef | null = null;
   function fallback(): Outcome {
+    if (bestAlternative) return { artist: bestAlternative };
     if (choices.length < 2) return null;
     return { choices: choices.map(choice => choice.detail && choices.some(other => other !== choice && other.detail === choice.detail)
       ? { ...choice, detail: choice.detail + " · " + choice.id } : choice) };
@@ -91,18 +93,18 @@ export async function resolveSongArtist(track: Track, reads: Reads, signal: Abor
     if (!ref) throw new Error();
     return ref;
   })).catch(() => null);
-  const resolve = async (): Promise<Outcome> => {
-    const ref = await withDeadline(evidence, Math.min(1900, budget), "").catch(() => null);
-    if (ref) return { artist: ref };
-    // If search is still pending, a late recording can still win before the deadline.
-    const match = await Promise.race([search, evidence.then(artist => artist ?? search)]);
-    if (match) return { artist: match };
-    if (choices.length < 2) {
+  // Keep the best fallback ready while recording evidence has the full deadline.
+  const alternatives = search.then(async match => {
+    if (match) bestAlternative = match;
+    else if (choices.length < 2) {
       const known = await library;
-      if (known && (!candidates.length || candidates.some(c => c.provider === known.provider && c.id === known.id))) return { artist: known };
+      if (known && (!candidates.length || candidates.some(c => c.provider === known.provider && c.id === known.id))) bestAlternative = known;
     }
-    const late = await evidence;
-    return late ? { artist: late } : fallback();
+    return fallback();
+  });
+  const resolve = async (): Promise<Outcome> => {
+    const ref = await evidence;
+    return ref ? { artist: ref } : alternatives;
   };
   const result = await withDeadline(resolve(), budget, "").catch(fallback);
   return signal.aborted ? null : result;
