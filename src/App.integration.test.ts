@@ -13802,6 +13802,22 @@ describe("native playback frontend", () => {
     providerNavigationSnapshots.clear();
   });
 
+  it("shows station artwork ahead of the track cover in the mini player", async () => {
+    const station = { id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false };
+    radioStationState = [station];
+    const track: Track = {
+      ...savedTrack, id: "radio:main", provider: "radio", providerId: station.id, artworkUrl: "https://img.test/track.jpg",
+      provenance: { stationId: station.id, sourceKind: "radio", radioStreamUrl: station.streamUrl },
+    };
+    const art = "data:image/png;base64,AQID";
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) =>
+      command === "resolve_radio_station_artwork_large" ? art : original(command, args));
+    mountNative(makeNativeSnapshot({ revision: 1, status: "playing", paused: false, trackId: track.id, track, queue: [track], currentIndex: 0 }));
+    await settle();
+    expect(document.querySelector("footer .mini-art img.station-art")?.getAttribute("src")).toBe(art);
+  });
+
   it("opens the current radio station without replacing Native metadata or restarting playback", async () => {
     radioStationState=[{id:"main",name:"Main Mix",streamUrl:"https://radio.example/main",sourceUrl:"https://radio.example",provider:"radio_paradise",isCustom:false}];
     const track:Track={...savedTrack,id:"radio:main",provider:"radio",providerId:"main",title:"Overnight selection",artist:"Radio Paradise",sourceUrl:"https://radio.example",provenance:{stationId:"main",sourceKind:"radio",radioStreamUrl:"https://radio.example/main"}};
