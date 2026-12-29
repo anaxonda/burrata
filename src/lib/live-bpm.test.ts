@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate, liveBpmLabel, bpmAlternativeHint, bpmNumber } from "./live-bpm";
+import { tempoPair, pairLabel, isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate, liveBpmLabel, bpmAlternativeHint, bpmNumber } from "./live-bpm";
 import type { LiveBpmEstimate, LiveKeyEstimate } from "./types";
 
 const owner = { generation: 8, seekSerial: 3, trackId: "song-a" };
@@ -50,4 +50,15 @@ describe("shown tempo number", () => {
     expect(bpmNumber(120, true)).toBe("120");
     expect(liveBpmLabel({ bpm: 119.99385593061558 })).toBe("120 BPM");
   });
+});
+
+it("holds the detected octave through dropouts and rounds from the beat rate", () => {
+  expect(pairLabel(tempoPair(146.2, { relatedTempoAlternativeBpm: 73.6 })!)).toBe("146 / 73 BPM");
+  expect(pairLabel(tempoPair(73)!, true)).toBe("73 / 146");
+  expect(tempoPair(100)).toBeNull();
+  expect(tempoPair(100, { relatedTempoAlternativeBpm: 150 })).toBeNull();
+  const pair = tempoPair(100, { relatedTempoAlternativeBpm: 200 });
+  expect(tempoPair(101, null, pair)?.other).toBe(202);
+  expect(tempoPair(119.9, null, tempoPair(120.1))?.other).toBe(59.95);
+  expect(tempoPair(90, null, pair)).toBeNull();
 });

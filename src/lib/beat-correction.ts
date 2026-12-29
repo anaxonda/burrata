@@ -74,6 +74,12 @@ export const savingRefused = (error: unknown) => {
 
 const TEMPO_WORDS = new Map([[2, "Now twice as fast"], [1 / 2, "Now half as fast"], [3, "Now three times as fast"], [1 / 3, "Now a third as fast"]]);
 
+/** Keep an existing beat in place, including any earlier phase adjustment. */
+export function octaveCorrection(grid: BeatGrid, targetBpm: number): BeatCorrection {
+  const referenceMs = grid.firstBeatMs;
+  return { referenceMs, periodMs: gridPeriodAt(grid, referenceMs) * (targetBpm < grid.bpm ? 2 : .5) };
+}
+
 export type BeatDecision = { kind: "save"; message: string } | { kind: "fits"; message: string };
 
 /** `shown` is the grid the views use now (maybe already corrected), `raw` the analysis itself, which a new correction replaces the old one on.

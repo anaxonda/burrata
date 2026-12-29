@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pairLabel, type TempoPair } from "./lib/live-bpm";
   /**
    * Now Playing "Timing & controls" sheet, opened from the ⋯ menu: everything that is not a display choice (output delay and visual delay,
    * what Pulse/Ring follow, party screen, settings link). The Display menu keeps display items only.
@@ -9,11 +10,12 @@
   import type { MenuAnchorRect } from "./lib/menu-geometry";
   import type { NpDisplayConfig } from "./lib/np-display";
 
-  let { config, anchorRect = null, latencyMs = 0, onLatency, outputDelay = null, beatInfo = null, onEnableBeatDetection, partyScreen, onChange, onMoreSettings, onClose }: {
+  let { config, anchorRect = null, latencyMs = 0, onLatency, outputDelay = null, beatInfo = null, pair = null, onEnableBeatDetection, partyScreen, onChange, onMoreSettings, onClose }: {
     config: NpDisplayConfig; anchorRect?: MenuAnchorRect | null;
     /** Visual delay in ms (positive = beat effects later), the same stored offset as Settings → Beat latency offset. */
     latencyMs?: number; onLatency?: (ms: number) => void;
     outputDelay?: ComponentProps<typeof OutputDelayControl> | null;
+    pair?: TempoPair | null;
     beatInfo?: { kind: "grid" | "tapped" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null; onEnableBeatDetection?: () => void;
     partyScreen?: { label: string; onOpen: () => void };
     onChange: (patch: Partial<NpDisplayConfig>) => void; onMoreSettings?: () => void; onClose: () => void;
@@ -35,8 +37,8 @@
             <p class="dm-beatinfo" role="status" data-kind={beatInfo.kind}>
               {#if beatInfo.kind === "grid"}{beatInfo.origin === "stream" ? "Analysed beat grid (from this stream)." : "Analysed beat grid."}
               {:else if beatInfo.kind === "tapped"}Following the beat you tapped.
-              {:else if beatInfo.kind === "live"}Following the live tempo{beatInfo.bpm ? ` (${Math.round(beatInfo.bpm)} BPM)` : ""}.
-              {:else if beatInfo.kind === "tempo"}Live tempo{beatInfo.bpm ? ` ${Math.round(beatInfo.bpm)} BPM` : ""}: the beat position is approximate, so effects stay subtle.
+              {:else if beatInfo.kind === "live"}Following the live tempo{beatInfo.bpm ? ` (${pair ? pairLabel(pair) : Math.round(beatInfo.bpm) + " BPM"})` : ""}.
+              {:else if beatInfo.kind === "tempo"}Live tempo{beatInfo.bpm ? ` ${pair ? pairLabel(pair) : Math.round(beatInfo.bpm) + " BPM"}` : ""}: the beat position is approximate, so effects stay subtle.
               {:else if beatInfo.kind === "analyzing"}No beat info for this track yet. Analyzing…
               {:else if beatInfo.kind === "off"}Beat detection is off.{#if onEnableBeatDetection} <button type="button" class="dm-link" onclick={onEnableBeatDetection}>Turn on</button>{/if}
               {:else}No beat info for this track, so Pulse and Ring have nothing to follow.{/if}

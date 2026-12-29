@@ -325,6 +325,16 @@ describe("PlayingInfo compact metadata", () => {
     expect(rows.some(row => /Live key|Last key/.test(row))).toBe(false);
   });
 
+  it("keeps the last measurement and its time separate from the saved tempo pair", async () => {
+    const target = render({ ...radioTrack, bpm: 146 }, {
+      pair: { bpm: 146, other: 73 }, liveBpmStatus: "paused",
+      lastLiveBpm: { value: 110, measuredAt: "2026-10-27T09:00:00Z", positionSeconds: 125 },
+    });
+    await settle();
+    expect(target.textContent).toContain("146 / 73 BPM");
+    expect(target.querySelector(".live-bpm dd")?.textContent).toMatch(/^110 BPM.*around 2:05/);
+  });
+
   it("shows accepted last-measured BPM and key as compact fallbacks without live placeholders", async () => {
     const target = render(radioTrack, {
       liveBpmStatus: "warming",
@@ -955,6 +965,14 @@ it("says NOW PLAYING only for the track in the player", async () => {
 describe("PlayingInfo for a browser guest", () => {
   const buttons = (target: HTMLElement) => Array.from(target.querySelectorAll(".actions button"), button => button.textContent?.trim());
   afterEach(() => { webDevice.me = null; webDevice.active = null; });
+  it("shows both beat levels without a correction button", async () => {
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    const target = render(radioTrack, { analysisEstimate: { bpm: { bpm: 73 } },
+      pair: { bpm: 73, other: 146 }, onUseTempo: vi.fn() });
+    await settle();
+    expect(target.querySelector("dl")?.textContent).toContain("73 / 146 BPM");
+    expect(target.querySelector('[aria-label="Use 146 BPM"]')).toBeNull();
+  });
   it("offers only what the host allows, as the song's menu does", async () => {
     webDevice.active = { player: {} as never, http: {} as never, guest: true };
     // Nothing is known about the guest's permissions yet: nothing is offered.

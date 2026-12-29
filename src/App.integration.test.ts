@@ -4779,6 +4779,11 @@ describe("saved recording navigation", () => {
     } });
     await settle(); await settle();
     expect(document.querySelector('input[aria-label="Analyze full streamed tracks in background"]')).not.toBeNull();
+    const toggle = document.querySelector<HTMLInputElement>("#dual-tempo-setting")!;
+    expect(toggle.checked).toBe(false);
+    onTestFinished(() => localStorage.removeItem("burrata.dual-tempo.v1"));
+    toggle.click(); await settle();
+    expect(localStorage.getItem("burrata.dual-tempo.v1")).toBe("1");
   });
 
   it("resolves selected saved streaming sources on demand and previews source identity before applying", async () => {
@@ -14798,7 +14803,7 @@ describe("native playback frontend", () => {
       const original = mocks.call.getMockImplementation()!;
       const delay = { deviceKey: "speakers", label: "Speakers", kind: "local", systemDelayMs: null as number | null, measuredDelayMs: measured, measuredAt: null, measuredMethod: "mic", manualAdjustMs: 0 };
       mocks.call.mockImplementation(async (command, args) => {
-        if (command === "get_output_delay") return { ...delay };
+        if (command === "get_output_delay") return extra?.(command) ?? { ...delay };
         if (command === "set_output_delay") return Object.assign(delay, args?.measuredDelayMs === undefined ? {} : { measuredDelayMs: args.measuredDelayMs, measuredMethod: args.method });
         if (command === "get_beat_correction") return { correction: null };
         if (command === "set_beat_correction") return {};
@@ -14834,6 +14839,68 @@ describe("native playback frontend", () => {
       }
       await settle(); await settle();
     }
+
+    it.each([true, false])("pairs live BPM only with a locked tempo (locked: %s)", async locked => {
+      localStorage.setItem("burrata.dual-tempo.v1", "1");
+      onTestFinished(() => localStorage.removeItem("burrata.dual-tempo.v1"));
+      const original = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation(async (command, args) => {
+        if (command === "get_settings") return { ...await original(command, args), liveBpmEnabled: true };
+        if (command === "get_live_playback_estimates") return { bpm: {
+          trackId: savedTrack.id, generation: 36, seekSerial: 0, bpm: 146, confidence: .8, windowSeconds: 12,
+          lastBeatAgoMs: locked ? 0 : null, beatPhaseConfidence: locked ? .7 : 0,
+        } };
+        return original(command, args);
+      });
+      mountNative(makeNativeSnapshot({ generation: 36, seekSerial: 0, status: "playing", paused: false,
+        track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, position: 10, duration: 240 }));
+      await settle();
+      document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click(); await settle();
+      expect(document.querySelector(".live-bpm dd")?.textContent).toContain(locked ? "146 / 73 BPM" : "146 BPM");
+      expect(Boolean(document.querySelector('[aria-label="Use 73 BPM"]'))).toBe(locked);
+    });
+
+    it("uses the other tempo from Track info and undoes it without changing the tag", async () => {
+      localStorage.setItem("burrata.dual-tempo.v1", "1");
+      onTestFinished(() => localStorage.removeItem("burrata.dual-tempo.v1"));
+      const original = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation(async (command, args) => command === "set_beat_correction" ? {} : original(command, args));
+      const track = { ...gridTrack, bpm: 146, provenance: { bpmAnalysis: {
+        bpm: 146, confidence: .9, relatedTempoAlternativeBpm: 73.6,
+        beatGrid: { firstBeatMs: 250, beatsPerBar: 4, sections: [{ startMs: 250, bpm: 146 }] },
+      } } };
+      mountNative(makeNativeSnapshot({ generation: 36, seekSerial: 0, status: "playing", paused: false,
+        track, trackId: track.id, queue: [track], currentIndex: 0, position: 10, duration: 240 }));
+      await settle();
+      document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click(); await settle();
+      const info = () => document.querySelector(".playing-info")?.textContent;
+      expect(info()).toContain("146 / 73 BPM");
+      document.querySelector<HTMLButtonElement>('[aria-label="Use 73 BPM"]')!.click(); await settle();
+      expect(sent("set_beat_correction")[0]?.periodMs).toBeCloseTo(60000 / 73);
+      expect(sent("set_beat_correction")[0]?.referenceMs).toBe(250);
+      expect(info()).toContain("73 / 146 BPM");
+      button("Undo")!.click(); await settle();
+      expect(sent("set_beat_correction")[1]?.remove).toBe(true);
+      expect(info()).toContain("146 / 73 BPM");
+      expect(track.bpm).toBe(146);
+    });
+
+    it("keeps a temporary tap session-only through a tempo change and Undo", async () => {
+      localStorage.setItem("burrata.dual-tempo.v1", "1");
+      onTestFinished(() => localStorage.removeItem("burrata.dual-tempo.v1"));
+      const track = { ...gridTrack, bpm: 120, provenance: { bpmAnalysis: { ...gridTrack.provenance.bpmAnalysis, relatedTempoAlternativeBpm: 60 } } };
+      const snapshot = await openTiming(track, null, command => command === "get_output_delay" ? { kind: "unknown" } : undefined);
+      button("Tap to the beat")!.click(); await settle();
+      await tapSong(snapshot, { delay: 0 });
+      expect(document.body.textContent).toContain("Beat moved by 0.12 s");
+      eventHandlers.get("automation-player-panel")!({ event: "automation-player-panel", id: 2, payload: { requestId: "tap-info", panel: "info" } });
+      await settle(); await settle();
+      document.querySelector<HTMLButtonElement>('[aria-label="Use 60 BPM"]')!.click(); await settle();
+      expect(document.querySelector(".playing-info")?.textContent).toContain("60 / 120 BPM");
+      button("Undo")!.click(); await settle();
+      expect(document.querySelector(".playing-info")?.textContent).toContain("120 / 60 BPM");
+      expect(sent("set_beat_correction")).toEqual([]);
+    });
 
     it("saves where the beat is for a song, offers Undo and Remove, and does not pause when the delay is known", async () => {
       const snapshot = await openTiming(gridTrack, 200);
