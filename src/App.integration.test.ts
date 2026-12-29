@@ -1247,7 +1247,7 @@ beforeEach(() => {
             const ordinal = seen.get(track.id) ?? 0;
             seen.set(track.id, ordinal + 1);
             const hit = entries.some(entry => entry.trackId === track.id && entry.ordinal === ordinal);
-            if (hit) removed.push({ trackId: track.id, ordinal });
+            if (hit) removed.push({ trackId: track.id, ordinal, occurrenceId: `entry-${ordinal}` });
             return !hit;
           });
           playlistRemoved = mockCollectionRows.length === 0;
@@ -1269,6 +1269,7 @@ beforeEach(() => {
         return undefined;
       }
       case "restore_collection": {
+        if (args?.removedSongs && args.entryIds) mockCollectionRows = undoRows;
         const collectionId = String(args?.collectionId);
         deletedCollectionIds.delete(collectionId);
         deletedCollectionRecords = deletedCollectionRecords.filter((item) => item.id !== collectionId);
@@ -2680,6 +2681,20 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "update_track")).toBe(false);
   });
 
+  it("restores removed songs from a saved online playlist menu", async () => {
+    delayedBrowserImports = Promise.resolve([{ ...latestImport, kind: "playlist" }]);
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await refreshSidebarBrowserImports();
+    const card = importedPlaylistCard("Latest Saved Import")!;
+    card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 180 }));
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".playlist-menu button")].find(button => menuActionText(button) === "Restore removed songs")!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("restore_collection", { collectionId: latestImport.collectionId, removedSongs: true });
+  });
+
   it("starts in Library without auto-opening a saved Spotify playlist", async () => {
     delayedBrowserImports = Promise.resolve([{ ...latestImport, provider: "spotify", kind: "playlist" }]);
     const instance = mount(App, { target: document.body });
@@ -2741,11 +2756,11 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("list_track_files_for_recordings", { recordingIds: [aliasTrack.id] });
   });
 
-  it("imports a supported public URL directly, saves it, and opens the returned snapshot", async () => {
+  it.each(["chart", "playlist"] as const)("imports a supported public %s URL and reveals the result", async kind => {
     const url = "https://www.shazam.com/charts/top-200/world";
     directBrowserImport = {
-      ...latestImport, id: "snapshot-direct-url", provider: "shazam", kind: "chart",
-      title: "Direct Shazam Import", sourceUrl: url, collectionId: "collection-direct-url",
+      ...latestImport, id: "snapshot-direct-url", provider: "shazam", kind,
+      title: "Direct Shazam Import", sourceUrl: url, collectionId: kind === "playlist" ? "collection-full" : "collection-direct-url",
     };
     delayedBrowserImports = Promise.resolve([directBrowserImport, latestImport]);
     const instance = mount(App, { target: document.body });
@@ -2765,6 +2780,11 @@ describe("saved recording navigation", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("apply_collection_import",{previewId:"preview-import"});
     expect(mocks.call).toHaveBeenCalledWith("list_browser_imports");
+    expect(document.querySelector("dialog.import-dialog")).toBeNull();
+    if (kind === "playlist") {
+      expect(document.querySelector("h1")?.textContent).toBe("Saved Collection");
+      return;
+    }
     expect(mocks.call).toHaveBeenCalledWith("load_browser_import", { id: "snapshot-direct-url" });
     expect(mocks.call.mock.calls.some(([command]) => command === "request_browser_import")).toBe(false);
     expect(document.body.textContent).toContain("Direct Shazam Import");
@@ -4022,8 +4042,8 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("remove_playlist_entries", { playlistId: "collection-full", entries: [{ trackId: collectionTrack.id, ordinal: 1 }] });
   });
 
-  it("removes only the chosen copy of a duplicated recording through the row menu", async () => {
-    delayedBrowserImports = Promise.resolve([]);
+  it.each([false, true])("removes only the chosen copy of a duplicated recording through the row menu (online %s)", async online => {
+    delayedBrowserImports = Promise.resolve(online ? [{ ...latestImport, kind: "playlist" }] : []);
     mockCollectionRows = [
       { ...collectionTrack, provenance: { playlistPosition: 1 } },
       { ...collectionTrack, provenance: { playlistPosition: 2 } },
@@ -4033,7 +4053,8 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    collectionCard().click(); await settle();
+    if (online) await refreshSidebarBrowserImports();
+    (online ? importedPlaylistCard("Latest Saved Import") : collectionCard())!.click(); await settle();
     mocks.call.mockClear();
     const rows = [...document.querySelectorAll<HTMLElement>(".shared-track-list > li")];
     expect(rows).toHaveLength(3);
@@ -4048,7 +4069,8 @@ describe("saved recording navigation", () => {
     const undo = [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(button => button.textContent === "Undo")!;
     undo.click(); await settle(); await settle();
     expect(mockCollectionRows.map(track => track.id)).toEqual([collectionTrack.id, collectionTrack.id, "last"]);
-    expect(mocks.call).toHaveBeenCalledWith("append_playlist_entries", { collectionId: "collection-full", undoTokens: ["batch-one"] });
+    if (online) expect(mocks.call).toHaveBeenCalledWith("restore_collection", { collectionId: latestImport.collectionId, removedSongs: true, entryIds: ["entry-1"] });
+    else expect(mocks.call).toHaveBeenCalledWith("append_playlist_entries", { collectionId: "collection-full", undoTokens: ["batch-one"] });
   });
 
   it.each(["bandcamp","youtube","local"])("uses the shared playlist header for %s collections", async provider => {

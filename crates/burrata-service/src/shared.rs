@@ -357,6 +357,13 @@ fn previewed_collection(store: &Store, collection_id: &str) -> Result<String, St
     )
 }
 
+/// A saved online playlist has editable membership and immutable capture snapshots.
+/// Continue to use any personal copy already created by an earlier edit.
+pub fn remove_in_place(store: &Store, id: &str) -> Result<bool, String> {
+    Ok(store.is_captured_playlist(id)?
+        && burrata_engine::playlist_sync::existing_editable_collection(store, id)?.is_none())
+}
+
 /// Removes tracks from a playlist. Tracks that are not in it are reported as
 /// absent rather than failing, so repeating a call is harmless. Returns
 /// `{playlistId, removed, absent}`; a dry run changes nothing.
@@ -368,7 +375,7 @@ pub fn remove_playlist_entries(
     resolve: impl FnOnce(&Store, &str) -> Result<String, String>,
 ) -> Result<Value, String> {
     let _library_write = store.try_library_write()?;
-    let id = if dry_run {
+    let id = if dry_run || remove_in_place(store, collection_id)? {
         previewed_collection(store, collection_id)?
     } else {
         resolve(store, collection_id)?
@@ -423,7 +430,7 @@ pub fn remove_playlist_occurrence_entries(
     ) -> Result<(String, std::collections::HashMap<String, String>), String>,
 ) -> Result<Value, String> {
     let _library_write = store.try_library_write()?;
-    let (id, copied) = if dry_run {
+    let (id, copied) = if dry_run || remove_in_place(store, collection_id)? {
         (
             previewed_collection(store, collection_id)?,
             Default::default(),

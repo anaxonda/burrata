@@ -50,6 +50,7 @@ export async function removeEntryBatches(
   // the end so earlier positions remain valid across batch boundaries.
   if (isGuestCollection(targetId)) rows = [...rows].sort((a,b) => (playlistPosition(b.track) ?? 0) - (playlistPosition(a.track) ?? 0));
   const removedTracks: Track[] = [];
+  const entryIds: string[] = [];
   const undoTokens: string[] = [];
   let canUndo = true;
   let currentId = targetId, stopped = false;
@@ -66,15 +67,29 @@ export async function removeEntryBatches(
     else if (result.removed.length && !isGuestCollection(targetId)) canUndo = false;
     // The server reports the entries it found. Guest playlists return zero-based positions.
     for (const value of result.removed) {
-      const entry = value as { trackId: string; entryId?: string; ordinal?: number };
+      const entry = value as { occurrenceId?: string; trackId: string; entryId?: string; ordinal?: number };
       const row = typeof value === "number"
         ? batch.find(item => playlistPosition(item.track) === value + 1)
         : batch.find(item => item.track.id === entry.trackId && (entry.entryId ? item.entryId === entry.entryId : item.ordinal === entry.ordinal));
-      if (row) removedTracks.push(row.track);
+      if (row) {
+        removedTracks.push(row.track);
+        if (entry.occurrenceId) entryIds.push(entry.occurrenceId);
+      }
     }
     currentId = result.playlistId;
     if (currentId !== targetId) { stopped = at + 500 < rows.length; break; }
   }
   removedTracks.sort((a, b) => (playlistPosition(a) ?? Infinity) - (playlistPosition(b) ?? Infinity));
-  return { currentId, removed: removedTracks.length, stopped, removedTracks, undoTokens: canUndo ? undoTokens : null };
+  return { currentId, removed: removedTracks.length, stopped, removedTracks, entryIds, undoTokens: canUndo ? undoTokens : null };
+}
+
+export async function restoreEntryBatches(ids: string[], restore: (batch: string[]) => Promise<unknown>) {
+  // Undo retries use the same array. Drop only batches the server confirmed.
+  let at = 0;
+  try {
+    for (; at < ids.length; at += 5000) await restore(ids.slice(at, at + 5000));
+  } catch (error) {
+    ids.splice(0, at);
+    throw error;
+  }
 }
