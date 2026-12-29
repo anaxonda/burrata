@@ -33,6 +33,10 @@ mod radio_delay {
     #[derive(Default)]
     pub(crate) struct Slots;
 }
+mod radio_song_clock {
+    #[derive(Default)]
+    pub(crate) struct Demand;
+}
 use burrata_core::playback_failure;
 use burrata_core::playback_policy;
 
