@@ -496,8 +496,9 @@
 {/if}
 
 <style>
-  .guest-presets { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+  .guest-presets { display: grid; gap: 6px; margin-bottom: 12px; grid-template-columns: minmax(0, 1fr); }
   .guest-presets button { justify-self: start; white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+  .guest-presets p, .guest-presets small { margin: 0 0 6px; color: var(--muted); }
   .guest-presets button[aria-pressed="true"] { border-color: var(--accent); }
   .permission-tabs { display: flex; gap: .5rem; }
   .permission-tabs button { flex: 1; min-height: 44px; }

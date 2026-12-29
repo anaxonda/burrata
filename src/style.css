@@ -2848,7 +2848,7 @@ body .shared-track-list .more-menu a:focus-visible {
 .setting-row .setting-row-label { color:var(--text); font-size:var(--settings-text-size, .875rem); font-weight:500; line-height:1.35; }
 .setting-row .setting-row-text > small { color:var(--muted); font-size:var(--settings-hint-size, .75rem); line-height:1.4; }
 .setting-row > .setting-row-info { order:2; flex:none; display:inline-flex; align-items:center; }
-.setting-row .setting-row-control { order:3; margin-left:auto; flex:0 0 auto; display:flex; align-items:center; justify-content:flex-end; gap:8px; min-width:0; max-width:min(220px, 50%); }
+.setting-row .setting-row-control { order:3; margin-left:auto; flex:0 0 auto; display:flex; align-items:center; justify-content:flex-end; gap:8px; min-width:0; max-width:min(260px, 50%); }
 .setting-row .setting-row-control > select, .setting-row .setting-row-control > input:not([type="checkbox"]) { width:220px; max-width:100%; margin:0; }
 .setting-row .setting-row-control > button { white-space:nowrap; }
 .setting-row.wide-control .setting-row-control { max-width:min(360px, 65%); }

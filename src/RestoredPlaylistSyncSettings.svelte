@@ -68,7 +68,7 @@
     <h3 id="restored-sync-review-title">Resume saving playlist files after restore</h3>
     <p>Saving playlist files is paused after restore. Review the current folder and saved files below before resuming. Restored playlists will save under this device’s current music folder.</p>
     <dl>
-      <div><dt>Current music folder</dt><dd>{review.currentMirrorDirectory ?? "No music folder is configured"}</dd></div>
+      <div><dt>Current music folder</dt><dd class:path={review.currentMirrorDirectory != null}>{review.currentMirrorDirectory ?? "No music folder is configured"}</dd></div>
       <div><dt>Saved playlist sources</dt><dd>{review.sourceCount}</dd></div>
       <div><dt>Saved playlist files</dt><dd>{review.mirrorCount}</dd></div>
       <div><dt>Protected existing copies</dt><dd>{review.protectedCopyCount}</dd></div>
@@ -98,5 +98,10 @@
 {/if}
 
 <style>
-  .restored-sync-review{display:grid;gap:10px;max-width:680px;padding:14px;border:1px solid var(--line);border-radius:9px;margin-top:12px}.restored-sync-review h3,.restored-sync-review p,.section-relink-review h4{margin:0}.restored-sync-review p,.restored-sync-review dt,.restored-sync-message{color:var(--muted);font-size:.88rem;line-height:1.45}.restored-sync-review dl{display:grid;gap:7px;margin:0}.restored-sync-review dl div{display:grid;grid-template-columns:minmax(145px,1fr) 2fr;gap:10px}.restored-sync-review dd{margin:0;overflow-wrap:anywhere}.section-relink-review{display:grid;gap:6px}.section-relink-review ul{display:grid;gap:6px;margin:0;padding-left:20px}.section-relink-review li{display:grid;gap:2px}.section-relink-name{font-weight:600}.section-relink-review code{overflow-wrap:anywhere;font-size:.82rem}.review-confirm{display:flex;align-items:flex-start;gap:8px}.restored-sync-review button{justify-self:start}
+  .restored-sync-review{display:grid;gap:10px;max-width:680px;padding:14px;border:1px solid var(--line);border-radius:9px;margin-top:12px}.restored-sync-review h3,.restored-sync-review p,.section-relink-review h4{margin:0}.restored-sync-review p,.restored-sync-review dt,.restored-sync-message{color:var(--muted);font-size:.88rem;line-height:1.45}.restored-sync-review dl{display:grid;gap:7px;margin:0}
+  .restored-sync-review dl div { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+  .restored-sync-review dt { flex: 1 1 145px; }
+  .restored-sync-review dd { flex: 2 1 210px; margin: 0; overflow-wrap: normal; }
+  .restored-sync-review dd.path { overflow-wrap: anywhere; }
+  .section-relink-review{display:grid;gap:6px}.section-relink-review ul{display:grid;gap:6px;margin:0;padding-left:20px}.section-relink-review li{display:grid;gap:2px}.section-relink-name{font-weight:600}.section-relink-review code{overflow-wrap:anywhere;font-size:.82rem}.review-confirm{display:flex;align-items:flex-start;gap:8px}.restored-sync-review button{justify-self:start}
 </style>

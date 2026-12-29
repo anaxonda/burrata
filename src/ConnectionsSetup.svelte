@@ -3,6 +3,7 @@
   import LanguagePicker from "./LanguagePicker.svelte";
   import { languageName } from "./lib/languages";
   import InfoPopover from "./InfoPopover.svelte";
+  import SettingChoice from "./SettingChoice.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onMount, onDestroy } from "svelte";
   import { call, desktop } from "./lib/api";
@@ -180,20 +181,20 @@
     <div id="lyrics-translation-connection" class="connection-subsection">
       <h3>Lyrics translation</h3>
       <SettingRow label="Translate lyrics"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.lyricsTranslation!.enabled} /></SettingRow>
-      <fieldset class="service-choice">
-        <legend>Translation service</legend>
-        <label><input type="radio" name="translation-service" checked={!primaryAI} onchange={() => chooseService(false, fallback)} />{google}</label>
-        <label><input type="radio" name="translation-service" checked={primaryAI} onchange={() => chooseService(true, fallback)} />{ai}</label>
-      </fieldset>
-      <fieldset class="service-choice">
-        <legend>If that fails, use</legend>
-        <label><input type="radio" name="translation-fallback" checked={!fallback} onchange={() => chooseService(primaryAI, false)} />Nothing</label>
-        <label><input type="radio" name="translation-fallback" checked={fallback} onchange={() => chooseService(primaryAI, true)} />{primaryAI ? google : ai}</label>
-      </fieldset>
+      <SettingRow label="Translation service">
+        <SettingChoice label="Translation service" value={primaryAI ? "ai" : "google"}
+          options={[{ value: "google", label: google }, { value: "ai", label: ai }]}
+          onchange={value => chooseService(value === "ai", fallback)} />
+      </SettingRow>
+      <SettingRow label="If that fails, use">
+        <SettingChoice label="If that fails, use" value={fallback ? "other" : "none"}
+          options={[{ value: "none", label: "Nothing" }, { value: "other", label: primaryAI ? google : ai }]}
+          onchange={value => chooseService(primaryAI, value === "other")} />
+      </SettingRow>
       <small aria-live="polite">{primaryAI
         ? fallback ? "Lyrics go to your AI service, which may cost money, then to Google if AI fails." : "Lyrics go only to your AI service, which may cost money."
         : fallback ? "Lyrics go to Google first, then if needed to your AI service, which may cost money." : "Lyrics go only to Google for free."}
-        {#if (primaryAI || fallback) && missingAI}<strong>{missingAI}</strong>{/if}</small>
+        {#if (primaryAI || fallback) && missingAI}<strong>AI is not connected. {missingAI}</strong>{/if}</small>
       <LanguagePicker label="Translate into" value={config.lyricsTranslation!.targetLanguage} onChange={language=>{config.lyricsTranslation!.targetLanguage=language;}} />
       <LanguagePicker label="Songs already in that language" value={config.lyricsTranslation!.secondLanguage ?? ""} extra={config.lyricsTranslation!.lastLanguage ? `Last used (${languageName(config.lyricsTranslation!.lastLanguage)})` : "Last used"} onChange={language=>{config.lyricsTranslation!.secondLanguage=language || undefined;}} />
     </div>
@@ -305,9 +306,8 @@
   .settings-group-hint { margin: 4px 0 0; font-size: 12px; }
   .connection-intro { display: flex; align-items: center; gap: 8px; }
   .connection-intro p { margin: 8px 0; font-size: 12px; }
-  .service-choice { min-width: 0; border: 0; padding: 0; margin: 12px 0; display: flex; flex-wrap: wrap; gap: 8px 16px; }
-  .service-choice legend { padding: 0 0 6px; }
-  .service-choice label { display: flex; align-items: center; margin: 0; overflow-wrap: anywhere; }
+  .connection-subsection > small { font-size: var(--settings-hint-size, .75rem); margin-top: 2px; }
+  .connection-subsection :global(.setting-row-control > .setting-choice) { white-space: normal; }
   .connection-subsection { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
   .connection-subsection h3 { margin: 0; font-size: 13px; }
   .slskd-download-details { padding: 10px 12px; }
@@ -318,7 +318,7 @@
   p, small { color: var(--muted); line-height: 1.5; }
   label { display: grid; gap: 6px; margin: 12px 0; }
   label.check { display: flex; align-items: center; }
-  input:not([type="checkbox"]) { width: 100%; min-width: 0; }
+  input:not([type="checkbox"], [type="radio"]) { width: 100%; min-width: 0; }
   small { display: block; margin: 12px 0; }
   .slskd-shares{margin:16px 0 8px;padding:12px;border:1px solid var(--line);border-radius:8px;background:color-mix(in srgb,var(--surface) 70%,transparent)}
   .slskd-shares h3{margin:0;font-size:14px}

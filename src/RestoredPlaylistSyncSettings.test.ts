@@ -11,6 +11,22 @@ afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); }
 
 describe("RestoredPlaylistSyncSettings", () => {
+  it.each([null, "/Music/" + "a".repeat(120)])("wraps the folder row and breaks only paths inside words (%s)", async currentMirrorDirectory => {
+    const call = vi.fn(async () => ({ currentMirrorDirectory, sourceCount: 1, mirrorCount: 1, protectedCopyCount: 0 }));
+    const style = document.createElement("style");
+    style.textContent = (await import("./RestoredPlaylistSyncSettings.svelte?raw")).default.split("<style>")[1].split("</style>")[0];
+    document.body.append(style);
+    const instance = mount(RestoredPlaylistSyncSettings, { target: document.body, props: { call, desktop: true } as never });
+    destroy = () => unmount(instance);
+    await settle();
+
+    const value = document.querySelector("dt + dd")!;
+    expect(value.textContent).toBe(currentMirrorDirectory ?? "No music folder is configured");
+    expect(getComputedStyle(value.parentElement!).flexWrap).toBe("wrap");
+    expect(getComputedStyle(value).flexBasis).toBe("210px");
+    expect(getComputedStyle(value).overflowWrap).toBe(currentMirrorDirectory ? "anywhere" : "normal");
+  });
+
   it("keeps restored sync paused until the reviewed destination is explicitly confirmed", async () => {
     const call = vi.fn(async (command: string) => {
       if (command === "preview_restored_playlist_sync") return {
