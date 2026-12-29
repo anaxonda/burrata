@@ -1420,13 +1420,13 @@ fn radio_song_occurrences(
             .map(|row| {
                 (
                     fold_song_text(row.4.as_deref().unwrap_or("")),
-                    fold_song_text(row.5.as_deref().unwrap_or("")),
+                    radio_title_key(row.5.as_deref().unwrap_or("")),
                 )
             });
     }
     if key.is_none() {
         key = match (song_artist, song_title) {
-            (Some(artist), Some(title)) => Some((fold_song_text(artist), fold_song_text(title))),
+            (Some(artist), Some(title)) => Some((fold_song_text(artist), radio_title_key(title))),
             _ => None,
         };
     }
@@ -1439,7 +1439,7 @@ fn radio_song_occurrences(
                 || key.as_ref().is_some_and(|(key_artist, key_title)| {
                     provider == "radio"
                         && fold_song_text(artist.as_deref().unwrap_or("")) == *key_artist
-                        && fold_song_text(title.as_deref().unwrap_or("")) == *key_title
+                        && radio_title_key(title.as_deref().unwrap_or("")) == *key_title
                 })
         })
         .map(|(session_id, played_at, ..)| TrackPlaybackOccurrence {
@@ -2865,7 +2865,25 @@ mod tests {
                 )
                 .unwrap());
         }
-        assert_eq!(history.list(10, 0).unwrap().len(), 2);
+        let entries = history.list(10, 0).unwrap();
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            let track = &entry.track;
+            for summary in [
+                history.track_library_summary(&store, &track.id).unwrap(),
+                history
+                    .track_library_summary_for_song(
+                        &store,
+                        "radio:s1",
+                        Some(&track.artist),
+                        Some(&track.title),
+                    )
+                    .unwrap(),
+            ] {
+                assert_eq!(summary.played_occurrences.len(), 1);
+                assert_eq!(summary.played_occurrences[0].session_id, entry.session_id);
+            }
+        }
     }
 
     #[test]

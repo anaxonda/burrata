@@ -164,9 +164,12 @@ fn airing_names(a: (&str, &str), b: (&str, &str)) -> bool {
     };
     // Join dotted initials only in artist credits. Keep ordinary word breaks in both fields.
     static INITIALS: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"\b(?:\p{L}\.)+\p{L}\b").unwrap());
-    let artist_key =
-        |s: &str| key(&INITIALS.replace_all(s, |m: &regex::Captures<'_>| m[0].replace('.', "")));
+        LazyLock::new(|| regex::Regex::new(r"\b(?:\p{L}\.\s*)+\p{L}\b").unwrap());
+    let artist_key = |s: &str| {
+        key(&INITIALS.replace_all(s, |m: &regex::Captures<'_>| {
+            m[0].replace(|c: char| c == '.' || c.is_whitespace(), "")
+        }))
+    };
     let title = |s: &str| key(&VERSION.replace_all(s, ""));
     if title(a.1) != title(b.1) {
         return false;

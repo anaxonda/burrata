@@ -1067,21 +1067,27 @@ mod tests {
 
     #[test]
     fn dotted_artist_initials_cannot_restore_the_outgoing_song() {
-        let mut r = Replay::new();
-        let mut old = track("REM", "Losing My Religion");
-        old.artwork_url = Some("old-cover".into());
-        let next = track("Artist", "B");
-        r.tag(0.0, &old);
-        r.tag(30.0, &next);
-        old.artist = "R.E.M.".into();
-        r.sample(29.0, 33.0, &old);
-        assert_eq!(r.song(), &next);
-        assert!(r.clock.to_json().is_null());
-        r.tag(34.0, &next);
-        assert_eq!(r.song(), &next);
-        assert!(r.song().artwork_url.is_none());
-        assert!(r.clock.to_json().is_null());
-        assert_eq!(r.transitions.occurrence, 2);
+        for (tag, recognized, title) in [
+            ("REM", "R.E.M.", "Losing My Religion"),
+            ("B. B. King", "B.B. King", "The Thrill Is Gone"),
+            ("B.B. King", "B. B. King", "The Thrill Is Gone"),
+        ] {
+            let mut r = Replay::new();
+            let mut old = track(tag, title);
+            old.artwork_url = Some("old-cover".into());
+            let next = track("Artist", "B");
+            r.tag(0.0, &old);
+            r.tag(30.0, &next);
+            old.artist = recognized.into();
+            r.sample(29.0, 33.0, &old);
+            assert_eq!(r.song(), &next);
+            assert!(r.clock.to_json().is_null());
+            r.tag(34.0, &next);
+            assert_eq!(r.song(), &next);
+            assert!(r.song().artwork_url.is_none());
+            assert!(r.clock.to_json().is_null());
+            assert_eq!(r.transitions.occurrence, 2);
+        }
     }
 
     #[test]
