@@ -31,8 +31,8 @@ pub use radio_metadata::{
     recognize_captured_sample_with_offset_cancellable, recognize_played_sample,
     recognize_played_sample_with_capture, recognize_played_samples_once,
     recognize_played_samples_progressively_manual, reconcile_played_radio_metadata,
-    record_played_radio_identification, same_radio_recording, settle_identification,
-    RadioStationDetails, SongRecRecognition,
+    record_played_radio_identification, same_radio_airing, same_radio_recording,
+    settle_identification, RadioStationDetails, SongRecRecognition,
 };
 
 pub use radio_metadata::safe_recognition_artwork_url;

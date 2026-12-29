@@ -43,8 +43,8 @@ pub struct Checks {
     title_changed: Option<f64>,
     /// Matches in a row whose place in the song did not fit.
     doubts: u32,
-    /// The sound came back after a pause or a gap.
-    resumed: bool,
+    /// Lyrics need a clean sample after a gap or an overlapping song.
+    need_clean_sample: bool,
 }
 
 impl Default for Checks {
@@ -61,7 +61,7 @@ impl Default for Checks {
             song: None,
             title_changed: None,
             doubts: 0,
-            resumed: false,
+            need_clean_sample: false,
         }
     }
 }
@@ -76,7 +76,7 @@ impl Checks {
         self.song = None;
         self.misses = 0;
         self.title_changed = None;
-        self.resumed = true;
+        self.need_clean_sample = true;
     }
 
     /// The station names another song.
@@ -88,7 +88,7 @@ impl Checks {
 
     pub fn tried(&mut self, now: f64) {
         self.last_try = Some(now);
-        self.resumed = false;
+        self.need_clean_sample = false;
         self.title_changed = None;
     }
 
@@ -126,6 +126,12 @@ impl Checks {
         {
             self.song = None;
         }
+    }
+
+    /// Use the normal miss window and ask for fresh lyrics at the next allowed opportunity.
+    pub fn crossfade(&mut self, now: f64) {
+        self.no_match(now);
+        self.need_clean_sample = true;
     }
 
     /// The service did not work: that says nothing about the song.
@@ -192,7 +198,7 @@ impl Checks {
     fn lyrics_due(&self, tried: f64) -> f64 {
         let soon = |due: f64| self.title_changed.map_or(due, |at| at + AFTER_END);
         match self.song {
-            None if self.resumed => tried + SPACING,
+            None if self.need_clean_sample => tried + SPACING,
             None if self.misses < 3 => soon(tried + 15.0),
             None => soon(tried + 90.0),
             Some(Known { at, matches, end }) => {

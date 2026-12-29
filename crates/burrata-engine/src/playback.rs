@@ -1631,7 +1631,7 @@ struct State {
     radio_history: Vec<Value>,
     radio_queue_history: Vec<Value>,
     radio_occurrence_id: Option<String>,
-    radio_metadata_identity: Option<(String, String)>,
+    radio_metadata_identity: Option<burrata_providers::radio::RadioTrackMetadata>,
     last_saved: Instant,
     last_local_storage_failure: Option<Value>,
     last_source_failure: Option<Value>,
@@ -10052,7 +10052,7 @@ impl PlaybackService {
         if !s.radio_now.is_null()
             && metadata
                 .as_ref()
-                .is_some_and(|m| !same_radio_song(&s.radio_now, m))
+                .is_some_and(|m| matching_radio_metadata(&s.radio_now, m).is_none())
         {
             let slots = &self.inner.output.tap().radio_delay;
             if let Some(delay) = slots.get(generation) {
@@ -10295,7 +10295,8 @@ impl PlaybackService {
         let already_current = metadata.as_ref().is_some_and(|identified| {
             let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             state.station.as_ref().is_some_and(|current| {
-                current.id == station.id && same_radio_song(&state.radio_now, identified)
+                current.id == station.id
+                    && matching_radio_metadata(&state.radio_now, identified).is_some()
             })
         });
         let mut history = if already_current {
@@ -11030,7 +11031,7 @@ fn radio_now_playing_snapshot_value(
 }
 fn update_radio_queue_occurrence(
     queue_history: &mut Vec<Value>,
-    current_identity: &mut Option<(String, String)>,
+    current_identity: &mut Option<burrata_providers::radio::RadioTrackMetadata>,
     current_occurrence_id: &mut Option<String>,
     session_id: &str,
     station: &RadioStation,
@@ -11039,8 +11040,13 @@ fn update_radio_queue_occurrence(
     let Some(metadata) = metadata.filter(|item| !item.title.trim().is_empty()) else {
         return current_occurrence_id.clone();
     };
-    let identity = (radio_name(&metadata.artist), radio_name(&metadata.title));
-    if current_identity.as_ref() == Some(&identity) {
+    if current_identity
+        .as_ref()
+        .is_some_and(|old| burrata_providers::radio::same_radio_airing(old, metadata))
+    {
+        if metadata.identifiers.is_some() {
+            *current_identity = Some(metadata.clone());
+        }
         return current_occurrence_id.clone();
     }
 
@@ -11059,7 +11065,7 @@ fn update_radio_queue_occurrence(
         }),
     );
     queue_history.truncate(100);
-    *current_identity = Some(identity);
+    *current_identity = Some(metadata.clone());
     *current_occurrence_id = Some(occurrence_id.clone());
     Some(occurrence_id)
 }
@@ -11190,14 +11196,9 @@ fn radio_now_for_event(
     metadata: &burrata_providers::radio::RadioTrackMetadata,
     occurrence_id: Option<&str>,
 ) -> Value {
-    let merged = if previous["occurrenceId"].as_str() == occurrence_id
-        && same_radio_song(previous, metadata)
-    {
-        serde_json::from_value::<burrata_providers::radio::RadioTrackMetadata>(
-            previous["metadata"].clone(),
-        )
-        .ok()
-        .map(|prev| merge_same_song_metadata(&prev, metadata))
+    let merged = if previous["occurrenceId"].as_str() == occurrence_id {
+        matching_radio_metadata(previous, metadata)
+            .map(|prev| merge_same_song_metadata(&prev, metadata))
     } else {
         None
     };
@@ -11211,8 +11212,10 @@ fn merge_same_song_metadata(
 ) -> burrata_providers::radio::RadioTrackMetadata {
     let blank = |v: &Option<String>| v.as_deref().is_none_or(|s| s.trim().is_empty());
     let mut merged = new.clone();
+    merged.artist.clone_from(&prev.artist);
+    merged.title.clone_from(&prev.title);
     let mut inherited = false;
-    if blank(&merged.artwork_url) && !blank(&prev.artwork_url) {
+    if !blank(&prev.artwork_url) && merged.artwork_url != prev.artwork_url {
         merged.artwork_url = prev.artwork_url.clone();
         inherited = true;
     }
@@ -11238,18 +11241,18 @@ fn merge_same_song_metadata(
     }
     merged
 }
-fn same_radio_song(
+fn matching_radio_metadata(
     current: &Value,
     identified: &burrata_providers::radio::RadioTrackMetadata,
-) -> bool {
-    let metadata = &current["metadata"];
-    metadata["stationId"].as_str() == Some(identified.station_id.as_str())
-        && current["artist"]
-            .as_str()
-            .is_some_and(|artist| radio_name(artist) == radio_name(&identified.artist))
-        && current["title"]
-            .as_str()
-            .is_some_and(|title| radio_name(title) == radio_name(&identified.title))
+) -> Option<burrata_providers::radio::RadioTrackMetadata> {
+    serde_json::from_value::<burrata_providers::radio::RadioTrackMetadata>(
+        current["metadata"].clone(),
+    )
+    .ok()
+    .filter(|shown| {
+        shown.station_id == identified.station_id
+            && burrata_providers::radio::same_radio_airing(shown, identified)
+    })
 }
 fn native_identification_matches(
     snapshot: &Value,
@@ -20489,6 +20492,60 @@ mod tests {
     }
 
     #[test]
+    fn an_airing_keeps_its_cover_until_a_conflicting_recording() {
+        let station = radio_test_station();
+        let mut song = radio_test_metadata("Current Song", Some("first"));
+        song.identifiers.get_or_insert_with(Default::default).isrc = Some("USAAA0000001".into());
+        let (mut rows, mut identity, mut occurrence) = (vec![], None, None);
+        let mut event = |prev: &Value, song: &burrata_providers::radio::RadioTrackMetadata| {
+            let id = update_radio_queue_occurrence(
+                &mut rows,
+                &mut identity,
+                &mut occurrence,
+                "session",
+                &station,
+                Some(song),
+            );
+            radio_now_for_event(prev, &station, song, id.as_deref())
+        };
+        let first = event(&Value::Null, &song);
+        song.artwork_url = Some("second".into());
+        let again = event(&first, &song);
+        assert_eq!(again["metadata"]["artworkUrl"], "first");
+        song.artwork_url = None;
+        song.identifiers.as_mut().unwrap().isrc = Some("USAAA0000002".into());
+        let next = event(&again, &song);
+        assert_ne!(again["occurrenceId"], next["occurrenceId"]);
+        assert!(next["metadata"]["artworkUrl"].is_null());
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn different_musical_keys_get_separate_queue_entries_and_covers() {
+        let station = radio_test_station();
+        let (mut rows, mut identity, mut occurrence) = (vec![], None, None);
+        let mut now = Value::Null;
+        for song in [
+            radio_test_metadata("Prelude in C Major", Some("first")),
+            radio_test_metadata("Prelude in C# Major", None),
+        ] {
+            let id = update_radio_queue_occurrence(
+                &mut rows,
+                &mut identity,
+                &mut occurrence,
+                "session",
+                &station,
+                Some(&song),
+            );
+            now = radio_now_for_event(&now, &station, &song, id.as_deref());
+        }
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0]["occurrenceId"], rows[1]["occurrenceId"]);
+        assert_eq!(now["title"], "Prelude in C# Major");
+        assert!(now["metadata"]["artworkUrl"].is_null());
+    }
+
+    #[test]
     fn new_radio_song_does_not_inherit_previous_cover() {
         let station = radio_test_station();
         let first = radio_now_for_event(
@@ -20832,26 +20889,20 @@ mod tests {
     }
     #[test]
     fn manual_radio_identification_matches_the_current_station_song() {
-        let metadata = burrata_providers::radio::RadioTrackMetadata {
-            identifiers: None,
-            station_id: "station-1".into(),
-            artist: "Artist Name".into(),
-            title: "Current Song".into(),
-            album: None,
-            year: None,
-            artwork_url: None,
-            source_url: String::new(),
-            observed_at: None,
-            metadata_confidence: "unknown".into(),
-        };
-        let current = json!({
-            "artist":" artist   name ",
-            "title":"CURRENT SONG",
-            "metadata":{"stationId":"station-1"}
-        });
-        assert!(same_radio_song(&current, &metadata));
-        let other_station = json!({"artist":"Artist Name","title":"Current Song","metadata":{"stationId":"station-2"}});
-        assert!(!same_radio_song(&other_station, &metadata));
+        let station = radio_test_station();
+        let mut tag = radio_test_metadata("CURRENT SONG", None);
+        tag.artist = " artist   name ".into();
+        let current = radio_now_for_event(&Value::Null, &station, &tag, Some("occ"));
+        let mut identified = radio_test_metadata("Current Song", None);
+        assert!(matching_radio_metadata(&current, &identified).is_some());
+        identified.title.push_str(" (LP Version)");
+        assert!(matching_radio_metadata(&current, &identified).is_some());
+        let published = radio_now_for_event(&current, &station, &identified, Some("occ"));
+        assert_eq!(published["artist"], current["artist"]);
+        assert_eq!(published["title"], current["title"]);
+        assert_eq!(published["track"]["id"], current["track"]["id"]);
+        identified.station_id = "station-2".into();
+        assert!(matching_radio_metadata(&current, &identified).is_none());
     }
 
     #[test]
