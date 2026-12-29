@@ -7,12 +7,20 @@ const signal = new AbortController().signal;
 function deps(search: Partial<Record<ArtistProvider, ArtistSearchResult[]>>, titles: Record<string, string[]> = {}): NameFallbackDeps {
   return {
     providers: ["musicbrainz", "youtube-music", "monochrome"],
+    musicbrainz: async () => search.musicbrainz ?? [],
     suggest: async provider => search[provider] ?? [],
     titles: async artist => titles[`${artist.provider}:${artist.id}`] ?? [],
   };
 }
 
 describe("resolveNameOnlyArtist", () => {
+  it("checks official homonyms even if only one typing suggestion matched", async () => {
+    const first = row("musicbrainz", "a", "Ruby Waters");
+    const d = deps({ musicbrainz: [first, row("musicbrainz", "b", "Ruby Waters")] });
+    d.providers = ["musicbrainz"];
+    d.suggest = async () => [first];
+    expect((await resolveNameOnlyArtist("Ruby Waters", null, d, signal)).status).toBe("ambiguous");
+  });
   it("accepts the lone exact-name YouTube Music artist (case and spacing normalised)", async () => {
     const result = await resolveNameOnlyArtist("Ruby Waters", "6 Feet Under", deps({ "youtube-music": [row("youtube-music", "UC1", "ruby  waters"), row("youtube-music", "UC2", "Ruby Waters Band")] }), signal);
     expect(result).toMatchObject({ status: "resolved", artist: { provider: "youtube-music", id: "UC1" }, linked: [] });
@@ -47,7 +55,7 @@ describe("resolveNameOnlyArtist", () => {
   });
   it("a failing provider does not block the others", async () => {
     const d = deps({ "youtube-music": [row("youtube-music", "UC", "Ruby Waters")] });
-    d.suggest = async provider => { if (provider === "musicbrainz") throw new Error("down"); return provider === "youtube-music" ? [row("youtube-music", "UC", "Ruby Waters")] : []; };
+    d.musicbrainz = async () => { throw new Error("down"); };
     expect((await resolveNameOnlyArtist("Ruby Waters", null, d, signal)).status).toBe("resolved");
   });
 });

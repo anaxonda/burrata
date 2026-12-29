@@ -319,7 +319,7 @@ where
             return Ok::<_, String>((rows, complete));
         }
         let page = service
-            .search_artists_for(
+            .search_artists_for_match(
                 "musicbrainz",
                 name,
                 1,

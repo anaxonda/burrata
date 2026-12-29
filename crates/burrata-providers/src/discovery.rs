@@ -697,6 +697,20 @@ fn library_search_page(
     let next = (offset.saturating_add(limit) < total).then(|| (page + 1).to_string());
     Ok((rows, next))
 }
+impl DiscoveryPage {
+    fn musicbrainz_part<T>(&mut self, result: Result<T, String>) -> Option<T> {
+        result
+            .map_err(|_| {
+                self.complete = false;
+                const WARNING: &str = "Some MusicBrainz results are unavailable. Try again later.";
+                if !self.warnings.iter().any(|w| w == WARNING) {
+                    self.warnings.push(WARNING.into());
+                }
+            })
+            .ok()
+    }
+}
+
 async fn search_musicbrainz_recordings(
     artists: &ArtistService,
     query: &str,
@@ -1611,84 +1625,92 @@ impl DiscoveryService {
             }
             "musicbrainz" => {
                 if kind_ok(&request, "artist") {
-                    let p = self
-                        .artists
-                        .search_artists_for(
-                            "musicbrainz",
-                            q,
-                            page,
-                            limit.min(25) as u32,
-                            &ArtistCredentials::default(),
-                        )
-                        .await?;
-                    for a in p
-                        .results
-                        .into_iter()
-                        .filter(|a| a.artist.provider == "musicbrainz")
-                    {
-                        let id = format!("musicbrainz:{}", a.artist.id);
-                        let links = self.artists.cached_catalog_artist_identity_links(&a.artist);
-                        let mut data = serde_json::to_value(&a).unwrap_or(Value::Null);
-                        if let Some(object) = data.as_object_mut() {
-                            object.insert("identityLinks".into(), serde_json::json!(links));
+                    if let Some(p) = out.musicbrainz_part(
+                        self.artists
+                            .search_artists_for(
+                                "musicbrainz",
+                                q,
+                                page,
+                                limit.min(25) as u32,
+                                &ArtistCredentials::default(),
+                            )
+                            .await,
+                    ) {
+                        for a in p
+                            .results
+                            .into_iter()
+                            .filter(|a| a.artist.provider == "musicbrainz")
+                        {
+                            let id = format!("musicbrainz:{}", a.artist.id);
+                            let links =
+                                self.artists.cached_catalog_artist_identity_links(&a.artist);
+                            let mut data = serde_json::to_value(&a).unwrap_or(Value::Null);
+                            if let Some(object) = data.as_object_mut() {
+                                object.insert("identityLinks".into(), serde_json::json!(links));
+                            }
+                            out.results.push(DiscoveryResult {
+                                id,
+                                kind: "artist".into(),
+                                source_id: source_id.into(),
+                                title: a.name.clone(),
+                                subtitle: a.disambiguation.clone(),
+                                url: Some(a.source_url.clone()),
+                                artwork_url: a.image_url.clone(),
+                                track: None,
+                                data,
+                            });
                         }
-                        out.results.push(DiscoveryResult {
-                            id,
-                            kind: "artist".into(),
-                            source_id: source_id.into(),
-                            title: a.name.clone(),
-                            subtitle: a.disambiguation.clone(),
-                            url: Some(a.source_url.clone()),
-                            artwork_url: a.image_url.clone(),
-                            track: None,
-                            data,
-                        });
+                        out.next_cursor = p.has_more.then(|| (page + 1).to_string());
+                        out.warnings.extend(p.warnings);
                     }
-                    out.next_cursor = p.has_more.then(|| (page + 1).to_string());
-                    out.warnings = p.warnings;
                 }
                 if kind_ok(&request, "track") {
-                    let (recordings, more) = search_musicbrainz_recordings(
-                        &self.artists,
-                        q,
-                        request.isrc.as_deref(),
-                        limit,
-                        page,
-                    )
-                    .await?;
-                    if more && out.next_cursor.is_none() {
-                        out.next_cursor = Some((page + 1).to_string());
+                    if let Some((recordings, more)) = out.musicbrainz_part(
+                        search_musicbrainz_recordings(
+                            &self.artists,
+                            q,
+                            request.isrc.as_deref(),
+                            limit,
+                            page,
+                        )
+                        .await,
+                    ) {
+                        if more && out.next_cursor.is_none() {
+                            out.next_cursor = Some((page + 1).to_string());
+                        }
+                        out.results
+                            .extend(recordings.into_iter().map(musicbrainz_recording_result));
                     }
-                    out.results
-                        .extend(recordings.into_iter().map(musicbrainz_recording_result));
                 }
                 if kind_ok(&request, "album") {
-                    let a = self
-                        .artists
-                        .search_albums_for("musicbrainz", q, page, &ArtistCredentials::default())
-                        .await?;
-                    for r in a
-                        .items
-                        .into_iter()
-                        .filter(|r| r.release.provider == "musicbrainz")
-                        .take(limit)
-                    {
-                        out.results.push(DiscoveryResult {
-                            id: format!("musicbrainz:{}", r.release.id),
-                            kind: "album".into(),
-                            source_id: source_id.into(),
-                            title: r.title.clone(),
-                            subtitle: r.credits.first().map(|c| c.name.clone()),
-                            url: Some(r.source_url.clone()),
-                            artwork_url: r.artwork_urls.first().cloned(),
-                            track: None,
-                            data: serde_json::to_value(r).unwrap_or(Value::Null),
-                        });
+                    if let Some(a) = out.musicbrainz_part(
+                        self.artists
+                            .discovery_albums(q, page, limit.min(25) as u32)
+                            .await,
+                    ) {
+                        for r in a
+                            .items
+                            .into_iter()
+                            .filter(|r| r.release.provider == "musicbrainz")
+                            .take(limit)
+                        {
+                            out.results.push(DiscoveryResult {
+                                id: format!("musicbrainz:{}", r.release.id),
+                                kind: "album".into(),
+                                source_id: source_id.into(),
+                                title: r.title.clone(),
+                                subtitle: r.credits.first().map(|c| c.name.clone()),
+                                url: Some(r.source_url.clone()),
+                                artwork_url: r.artwork_urls.first().cloned(),
+                                track: None,
+                                data: serde_json::to_value(r).unwrap_or(Value::Null),
+                            });
+                        }
+                        if out.next_cursor.is_none() {
+                            out.next_cursor = a.next_page.map(|n| n.to_string());
+                        }
+                        out.warnings.extend(a.warnings);
                     }
-                    if out.next_cursor.is_none() {
-                        out.next_cursor = a.next_page.map(|n| n.to_string());
-                    }
-                    out.warnings.extend(a.warnings);
                 }
             }
             "discogs" => {
@@ -2806,6 +2828,50 @@ mod tests {
             .progress
             .as_deref()
             .is_some_and(|progress| progress.contains("limited set of matches")));
+    }
+
+    #[tokio::test]
+    async fn overloaded_musicbrainz_preserves_other_kinds() {
+        use axum::{http::StatusCode, routing::get, Router};
+        let app = Router::new()
+            .route("/ws/2/artist", get(|| async { axum::Json(json!({"count":1,"artists":[{"id":"11111111-1111-4111-8111-111111111111","name":"Fixture"}]})) }))
+            .route("/ws/2/release-group", get(|| async { StatusCode::SERVICE_UNAVAILABLE }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let store =
+            Arc::new(crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap());
+        let connections = Arc::new(ConnectionManager::new(store.clone()));
+        let acquisition = Arc::new(
+            crate::acquisition::AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections.clone(),
+            ),
+        );
+        let mut artists = ArtistService::new(store.clone()).unwrap();
+        artists.use_artist_fixture_endpoints(&origin);
+        let service = DiscoveryService::new(Arc::new(artists), acquisition, store, connections);
+        let page = service
+            .search_source(
+                DiscoveryRequest {
+                    query: "Fixture".into(),
+                    source_ids: vec!["musicbrainz".into()],
+                    kinds: vec!["artist".into(), "album".into()],
+                    cursor: None,
+                    limit: Some(5),
+                    isrc: None,
+                    exact_video_url: false,
+                    uploaded: None,
+                },
+                "musicbrainz",
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.results.len(), 1);
+        assert_eq!(page.results[0].title, "Fixture");
+        assert!(!page.complete);
+        assert_eq!(page.warnings.len(), 1);
+        server.abort();
     }
 
     #[tokio::test]

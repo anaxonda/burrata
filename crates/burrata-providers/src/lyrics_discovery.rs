@@ -246,7 +246,7 @@ async fn discover_artist_names(
 ) -> Vec<String> {
     let lookup = async {
         let found = artists
-            .search_artists_for(
+            .search_artists_for_match(
                 "musicbrainz",
                 &request.artist_name,
                 1,

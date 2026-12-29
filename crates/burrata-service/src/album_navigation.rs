@@ -2673,7 +2673,7 @@ async fn resolve_from_catalogs(
         {
             if let Ok(artists) = state
                 .artists
-                .search_artists_for("musicbrainz", name, 1, 10, &credentials)
+                .search_artists_for_match("musicbrainz", name, 1, 10, &credentials)
                 .await
             {
                 exact = artists

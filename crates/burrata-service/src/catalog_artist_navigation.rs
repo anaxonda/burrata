@@ -242,7 +242,7 @@ async fn candidates(
             };
             let page = bounded(
                 "Catalog artist search",
-                state.artists.search_artists_for(
+                state.artists.search_artists_for_match(
                     provider,
                     query,
                     1,
@@ -268,9 +268,18 @@ pub async fn suggestions(
     provider: &str,
     query: &str,
 ) -> Result<Vec<Suggestion>, String> {
-    Ok(candidates(&NavigationSources::from(state), provider, query)
+    let rows = if provider == "musicbrainz" {
+        bounded(
+            "Catalog artist search",
+            state.artists.musicbrainz_suggestions(query),
+        )
         .await?
-        .0
+    } else {
+        candidates(&NavigationSources::from(state), provider, query)
+            .await?
+            .0
+    };
+    Ok(rows
         .into_iter()
         .take(5)
         .filter(|row| row.artist_type.as_deref() != Some("Label"))

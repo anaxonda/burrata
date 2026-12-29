@@ -22,7 +22,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 mod biography_links;
+mod catalog_search;
 pub use biography_links::BiographyArtistLink;
+use catalog_search::{Kind, Mode};
 
 const MUSICBRAINZ: &str = "https://musicbrainz.org/ws/2";
 const DISCOGS: &str = "https://api.discogs.com";
@@ -360,6 +362,7 @@ pub struct ArtistService {
     store: Arc<Store>,
     client: Client,
     endpoints: Endpoints,
+    search_backoff: Arc<std::sync::Mutex<catalog_search::Backoff>>,
     requests: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<[u8; 32], std::sync::Weak<tokio::sync::Mutex<()>>>,
@@ -381,6 +384,7 @@ impl ArtistService {
             store,
             client,
             requests: Arc::default(),
+            search_backoff: Arc::default(),
             endpoints: Endpoints {
                 musicbrainz: MUSICBRAINZ.into(),
                 #[cfg(test)]
@@ -451,7 +455,12 @@ impl ArtistService {
         ttl: u64,
         discogs_token: Option<&str>,
     ) -> Result<Value, String> {
-        let rate_target = if namespace.contains("musicbrainz") {
+        let rate_target = if matches!(
+            namespace,
+            "artists.search.musicbrainz" | MUSICBRAINZ_RELEASE_GROUP_SEARCH_CACHE
+        ) {
+            Some("musicbrainz-search")
+        } else if namespace.contains("musicbrainz") {
             Some("musicbrainz")
         } else if namespace.contains("discogs") {
             Some("discogs")
@@ -487,12 +496,13 @@ impl ArtistService {
         #[cfg(test)]
         crate::test_support::assert_loopback(&url);
         let mut last_status = None;
+        let retry = rate_target != Some("musicbrainz-search");
         for attempt in 0..3 {
             // Loopback fixtures must not spend their request budgets queued
             // behind unrelated tests sharing the production provider limits.
             #[cfg(not(test))]
             match rate_target {
-                Some("musicbrainz") => musicbrainz_rate_limit().await,
+                Some("musicbrainz" | "musicbrainz-search") => musicbrainz_rate_limit().await,
                 Some("discogs") => discogs_rate_limit().await,
                 _ => {}
             }
@@ -517,7 +527,7 @@ impl ArtistService {
                     } else {
                         "Provider connection failed; try again".into()
                     };
-                    if attempt == 0 && (error.is_timeout() || error.is_connect()) {
+                    if retry && attempt == 0 && (error.is_timeout() || error.is_connect()) {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         continue;
                     }
@@ -525,7 +535,7 @@ impl ArtistService {
                 }
             };
             let status = response.status();
-            if matches!(status.as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
+            if retry && matches!(status.as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
                 let retry_after = response
                     .headers()
                     .get(header::RETRY_AFTER)
@@ -656,89 +666,6 @@ impl ArtistService {
             )
             .await,
         )
-    }
-
-    async fn lidarr_artist_search(&self, query: &str, limit: u32) -> Option<Value> {
-        let cache_key = format!("{}:{limit}", query.to_lowercase());
-        let cached = self
-            .store
-            .get_provider_cache("artists.search.lidarr.artist.v1", &cache_key)
-            .ok()
-            .flatten();
-        let from_cache = cached.is_some();
-        let data = match cached {
-            Some(data) => data,
-            None => self
-                .lidarr_get(
-                    "search/artist",
-                    &[("query", query.to_owned()), ("limit", limit.to_string())],
-                )
-                .await
-                .ok()?,
-        };
-        let rows = data.as_array()?;
-        if rows.is_empty() || rows.len() > limit as usize {
-            return None;
-        }
-        let mut artists = Vec::with_capacity(rows.len());
-        for row in rows {
-            let artist = crate::lidarr_metadata::artist(row)?;
-            let id = artist["id"].as_str()?;
-            self.record_library_url_links("artist", "musicbrainz", id, &artist);
-            let _ = self.store.set_provider_cache(
-                "artists.catalog-identity.lidarr.v1",
-                id,
-                &artist,
-                PROFILE_TTL,
-            );
-            artists.push(artist);
-        }
-        if !from_cache {
-            let _ = self.store.set_provider_cache(
-                "artists.search.lidarr.artist.v1",
-                &cache_key,
-                &data,
-                SEARCH_TTL,
-            );
-        }
-        Some(json!({"count": artists.len(), "artists": artists, "lidarr": true}))
-    }
-
-    async fn lidarr_album_search(&self, query: &str, limit: u32) -> Option<Value> {
-        let cache_key = format!("{}:{limit}", query.to_lowercase());
-        let cached = self
-            .store
-            .get_provider_cache("artists.search.lidarr.album.v1", &cache_key)
-            .ok()
-            .flatten();
-        let from_cache = cached.is_some();
-        let data = match cached {
-            Some(data) => data,
-            None => self
-                .lidarr_get(
-                    "search/album",
-                    &[("query", query.to_owned()), ("limit", limit.to_string())],
-                )
-                .await
-                .ok()?,
-        };
-        let rows = data.as_array()?;
-        if rows.is_empty() || rows.len() > limit as usize {
-            return None;
-        }
-        let mut albums = Vec::with_capacity(rows.len());
-        for row in rows {
-            albums.push(crate::lidarr_metadata::album(row)?);
-        }
-        if !from_cache {
-            let _ = self.store.set_provider_cache(
-                "artists.search.lidarr.album.v1",
-                &cache_key,
-                &data,
-                SEARCH_TTL,
-            );
-        }
-        Some(json!({"count": albums.len(), "release-groups": albums, "lidarr": true}))
     }
 
     pub fn store(&self) -> &Store {
@@ -1142,7 +1069,8 @@ impl ArtistService {
         let mut more = false;
         let mut provider_succeeded = false;
         let (musicbrainz, discogs) = tokio::join!(
-            self.search_artists_for("musicbrainz", query, page, page_size, credentials),
+            // Artist Pages also use this aggregate for exact-name and alias decisions.
+            self.search_artists_for_match("musicbrainz", query, page, page_size, credentials),
             self.aggregate_discogs_search(
                 query,
                 "artist",
@@ -1197,6 +1125,16 @@ impl ArtistService {
         })
     }
 
+    pub async fn musicbrainz_suggestions(
+        &self,
+        query: &str,
+    ) -> Result<Vec<ArtistSearchResult>, String> {
+        Ok(self
+            .search_artists_for("musicbrainz", query, 1, 5, &ArtistCredentials::default())
+            .await?
+            .results)
+    }
+
     /// Search exactly one provider. Discovery source tabs use this API so a
     /// selected source never waits on, mixes with, or inherits errors from its
     /// sibling catalog. `search_artists` remains aggregated for Artist Pages.
@@ -1207,6 +1145,39 @@ impl ArtistService {
         page: u32,
         page_size: u32,
         credentials: &ArtistCredentials,
+    ) -> Result<ArtistSearchPage, String> {
+        self.artist_search(provider, query, page, page_size, credentials, Mode::Browse)
+            .await
+    }
+
+    /// Name matching requires the official aliases and disambiguation.
+    pub async fn search_artists_for_match(
+        &self,
+        provider: &str,
+        query: &str,
+        page: u32,
+        page_size: u32,
+        credentials: &ArtistCredentials,
+    ) -> Result<ArtistSearchPage, String> {
+        self.artist_search(
+            provider,
+            query,
+            page,
+            page_size,
+            credentials,
+            Mode::Complete,
+        )
+        .await
+    }
+
+    async fn artist_search(
+        &self,
+        provider: &str,
+        query: &str,
+        page: u32,
+        page_size: u32,
+        credentials: &ArtistCredentials,
+        mode: Mode,
     ) -> Result<ArtistSearchPage, String> {
         let query = query.trim();
         if query.is_empty() || query.chars().count() > 120 {
@@ -1245,42 +1216,9 @@ impl ArtistService {
         let cache_id = format!("{}:{page}:{page_size}", query.to_lowercase());
         let (mut results, total, has_more) = match provider {
             "musicbrainz" => {
-                let params = vec![
-                    ("query", musicbrainz_artist_query_with_aliases(query)),
-                    ("limit", page_size.to_string()),
-                    ("offset", offset.to_string()),
-                ];
-                let cached = self
-                    .store
-                    .get_provider_cache("artists.search.musicbrainz", &cache_id)?;
-                let data = if let Some(data) = cached {
-                    data
-                } else {
-                    let lidarr = if page == 1 {
-                        self.lidarr_artist_search(query, page_size + 1).await
-                    } else {
-                        None
-                    };
-                    match lidarr {
-                        Some(data)
-                            if data["artists"]
-                                .as_array()
-                                .is_some_and(|rows| rows.len() <= page_size as usize) =>
-                        {
-                            data
-                        }
-                        _ => {
-                            self.musicbrainz_json(
-                                "artist",
-                                &params,
-                                "artists.search.musicbrainz",
-                                &cache_id,
-                                SEARCH_TTL,
-                            )
-                            .await?
-                        }
-                    }
-                };
+                let data = self
+                    .catalog_page(Kind::Artist, query, page, page_size, mode)
+                    .await?;
                 let count = data["count"]
                     .as_u64()
                     .map(|n| n.min(u32::MAX as u64) as u32);
@@ -1288,15 +1226,10 @@ impl ArtistService {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .skip(if data["lidarr"] == true {
-                        offset as usize
-                    } else {
-                        0
-                    })
                     .take(page_size as usize)
                     .filter_map(parse_musicbrainz_artist)
                     .collect::<Vec<ArtistSearchResult>>();
-                let more = count.is_some_and(|n| offset + page_size < n);
+                let more = data["more"] == true || count.is_some_and(|n| offset + page_size < n);
                 (rows, count, more)
             }
             "discogs" => {
@@ -1423,8 +1356,12 @@ impl ArtistService {
                 query,
                 page,
                 credentials,
-                !candidate_mode,
-                candidate_mode
+                PAGE_SIZE,
+                if candidate_mode {
+                    Mode::Candidates
+                } else {
+                    Mode::Complete
+                }
             ),
             self.aggregate_discogs_search(
                 query,
@@ -1591,8 +1528,25 @@ impl ArtistService {
         page: u32,
         credentials: &ArtistCredentials,
     ) -> Result<AlbumSearchPage, String> {
-        self.search_albums_for_impl(provider, query, page, credentials, true, false)
+        self.search_albums_for_impl(provider, query, page, credentials, PAGE_SIZE, Mode::Browse)
             .await
+    }
+
+    pub(crate) async fn discovery_albums(
+        &self,
+        query: &str,
+        page: u32,
+        size: u32,
+    ) -> Result<AlbumSearchPage, String> {
+        self.search_albums_for_impl(
+            "musicbrainz",
+            query,
+            page,
+            &ArtistCredentials::default(),
+            size.clamp(1, PAGE_SIZE),
+            Mode::Browse,
+        )
+        .await
     }
 
     async fn search_albums_for_impl(
@@ -1601,8 +1555,8 @@ impl ArtistService {
         query: &str,
         page: u32,
         credentials: &ArtistCredentials,
-        require_complete: bool,
-        candidate_mode: bool,
+        size: u32,
+        mode: Mode,
     ) -> Result<AlbumSearchPage, String> {
         let query = query.trim();
         if query.is_empty() || query.chars().count() > 120 {
@@ -1629,63 +1583,26 @@ impl ArtistService {
                 ],
             });
         }
-        let offset = (page - 1) * PAGE_SIZE;
+        let offset = (page - 1) * size;
         let cache_key = format!("v2:{}:{page}", query.to_lowercase());
         let (items, has_more) = match provider {
             "musicbrainz" => {
-                let params = vec![
-                    ("query", musicbrainz_release_group_search_query(query)),
-                    ("limit", PAGE_SIZE.to_string()),
-                    ("offset", offset.to_string()),
-                ];
-                let cached = self
-                    .store
-                    .get_provider_cache(MUSICBRAINZ_RELEASE_GROUP_SEARCH_CACHE, &cache_key)?;
-                let data = if let Some(data) = cached {
-                    data
-                } else {
-                    let lidarr = if page == 1 && !require_complete {
-                        self.lidarr_album_search(query, PAGE_SIZE + 1).await
-                    } else {
-                        None
-                    };
-                    match lidarr {
-                        Some(data)
-                            if data["release-groups"]
-                                .as_array()
-                                .is_some_and(|rows| rows.len() <= PAGE_SIZE as usize) =>
-                        {
-                            data
-                        }
-                        _ => {
-                            self.musicbrainz_json(
-                                "release-group",
-                                &params,
-                                MUSICBRAINZ_RELEASE_GROUP_SEARCH_CACHE,
-                                &cache_key,
-                                SEARCH_TTL,
-                            )
-                            .await?
-                        }
-                    }
-                };
+                let data = self
+                    .catalog_page(Kind::Album, query, page, size, mode)
+                    .await?;
                 let count = data["count"].as_u64().unwrap_or(0) as u32;
                 let items = data["release-groups"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .skip(if data["lidarr"] == true {
-                        offset as usize
-                    } else {
-                        0
-                    })
-                    .take(PAGE_SIZE as usize)
+                    .take(size as usize)
                     .filter_map(parse_musicbrainz_release_group)
                     .collect::<Vec<ArtistReleaseRef>>();
                 (
                     items,
-                    (candidate_mode && data["lidarr"] == true)
-                        || offset.saturating_add(PAGE_SIZE) < count,
+                    (mode == Mode::Candidates && data["lidarr"] == true)
+                        || data["more"] == true
+                        || offset.saturating_add(size) < count,
                 )
             }
             "discogs" => {
@@ -8798,7 +8715,7 @@ impl crate::artist_artwork_chain::ArtworkSteps for ServiceArtworkSteps<'_> {
             }
             let page = self
                 .service
-                .search_artists_for(provider, name, 1, 10, self.credentials)
+                .search_artists_for_match(provider, name, 1, 10, self.credentials)
                 .await?;
             Ok(page
                 .results
@@ -9545,14 +9462,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(scoped.next_page, Some(2));
-        assert_eq!(lidarr_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(lidarr_calls.load(Ordering::SeqCst), 3);
         store.set_provider_cache("artists.search.musicbrainz", "artist:1:25", &json!({"count":1,"artists":[{"id":"00000000-0000-4000-8000-000000000012","name":"Artist"}]}), 3600).unwrap();
         let artists = service
             .search_artists_for("musicbrainz", "artist", 1, 25, &credentials)
             .await
             .unwrap();
         assert_eq!(artists.results.len(), 1);
-        assert_eq!(lidarr_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(lidarr_calls.load(Ordering::SeqCst), 3);
         server.abort();
     }
     use std::sync::atomic::{AtomicUsize, Ordering};
