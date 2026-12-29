@@ -81,6 +81,8 @@ const ZIP_POLL_MS = 1000;
 const ZIP_UNREACHABLE_MS = 60_000;
 
 export interface DeletionConfirmation {
+  playlistName?: string;
+  songCount?: number;
   tool: string;
   /** The server's dry-run preview of what would be deleted (shape varies by tool). */
   preview: unknown;
@@ -623,7 +625,15 @@ export class HttpTransport implements Transport {
       const preview = await this.send<{ requiresConfirmation?: boolean; confirmationToken?: string; preview?: unknown }>(
         tool, args, { dryRun: true });
       if (!preview?.requiresConfirmation || !preview.confirmationToken) throw failure;
-      if (!(await confirm({ tool, preview: preview.preview }))) throw new WebCallError("Nothing was deleted.", "CANCELLED");
+      const request: DeletionConfirmation = { tool, preview: preview.preview };
+      if (tool === "remove_playlist_entries" || tool === "remove_from_collection") {
+        const playlists = await this.call<Collection[]>("list_collections");
+        request.playlistName = playlists.find(item => item.id === (args.playlistId ?? args.collectionId))?.name;
+        const planned = (preview.preview as { planned?: { removed?: unknown[] } } | null)?.planned;
+        const songs = planned?.removed ?? args.entries ?? args.trackIds;
+        if (Array.isArray(songs)) request.songCount = songs.length;
+      }
+      if (!(await confirm(request))) throw new WebCallError("Nothing was deleted.", "CANCELLED");
       return this.send<T>(tool, args, { confirmationToken: preview.confirmationToken });
     }
   }

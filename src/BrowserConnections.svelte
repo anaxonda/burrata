@@ -161,6 +161,7 @@
       : "";
   }
   function connectionMessage(provider: Provider, detail: string) {
+    if (noSignInWindow && (detail === companionDisconnected || detail === "Not signed in")) return "";
     if (!/sign.?in|required|unauthenticated/i.test(detail)) return detail;
     if (nativeSession && managed?.mode === `native-login:${provider}`) {
       return `Finish signing in through Burrata’s ${providerName(provider)} sign-in window, then choose “I’ve signed in — continue.”`;
@@ -213,7 +214,7 @@
         {:else if pausedAccount}
           <p class="remote-account-hint">Resume provider access to browse this saved account.</p>
         {:else if noSignInWindow}
-          <p class="remote-account-hint">This device has no sign-in window. Sign in on a device that has one (the desktop or Android app), then sync it to this server.</p>
+          <p class="remote-account-hint">This server has no sign-in window. Sign in with the desktop or Android app, then share your sign-ins with this server under Settings → Connections → Devices &amp; Sharing.</p>
         {:else if nativeSession && activeNativeProvider && activeNativeProvider !== provider}
           <p class="remote-account-hint">Finish the {providerName(activeNativeProvider)} connection first.</p>
         {:else if !nativeSession || managed?.mode !== `native-login:${provider}`}

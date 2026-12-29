@@ -50,6 +50,7 @@ it("adjusts volume through the same callback", async () => {
   const h = setup(); await tick();
   trigger().click(); await tick();
   const slider = document.querySelector<HTMLInputElement>("input[aria-label=Volume]")!;
+  expect(parseInt(getComputedStyle(slider).minHeight)).toBeGreaterThanOrEqual(24);
   slider.value = "0.25"; slider.dispatchEvent(new Event("input", { bubbles: true }));
   expect(h.volume).toHaveBeenCalledWith(0.25);
 });

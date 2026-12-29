@@ -321,8 +321,12 @@
   function pressed(target: HTMLElement, other: boolean, page = false, cancelled = false) {
     const word = wordOf(target);
     // Beside the words there is nothing to look up.
-    if (word && lyricsAction(other, canSeekLyricLines) === "word") lookUp(word, page);
-    else if (!cancelled) { if (page) window.getSelection()?.removeAllRanges(); seekToLyricLine(lineTime(target)); }
+    if (word && lyricsAction(other, canSeekLyricLines) === "word") {
+      // The native selection may already span more than the held word at pointercancel.
+      const selected = page && window.getSelection()?.toString().trim();
+      if (selected && selected !== word.textContent?.trim()) selectedPhrase();
+      else lookUp(word, page);
+    } else if (!cancelled) { if (page) window.getSelection()?.removeAllRanges(); seekToLyricLine(lineTime(target)); }
   }
   const press: LyricsPressOptions = {
     enabled: () => lookupOn && !timingFromLine,
@@ -331,7 +335,8 @@
       const word = wordOf(target)!, looksUp = lyricsAction(true, canSeekLyricLines) === "word";
       (looksUp ? word : word.closest("[data-lyric-line]") ?? word).classList.toggle("held", on);
       // The browser puts its handles on the word, to make it a phrase.
-      if (on && touch && looksUp) window.getSelection()?.selectAllChildren(word);
+      const selection = window.getSelection();
+      if (on && touch && looksUp && selection?.isCollapsed) selection.selectAllChildren(word);
     },
     // Unless its handles were moved, the word that holding selected goes with it.
     dropped: target => { if (window.getSelection()?.toString().trim() === wordOf(target)?.textContent?.trim()) window.getSelection()?.removeAllRanges(); },
@@ -352,6 +357,14 @@
     wordCursor?.scrollIntoView?.({ block: "nearest" });
   }
   function leaveWords() { wordCursor?.classList.remove("word-cursor"); wordCursor = null; }
+  function closeLookup() {
+    const selection = window.getSelection();
+    if (lookup?.page && selection && panel?.contains(selection.anchorNode)) selection.removeAllRanges();
+    clearTimeout(selectionTimer);
+    phrase = "";
+    lookup = null;
+    raised = false;
+  }
   function selectedWords() {
     const selection = window.getSelection();
     if (!panel || !selection?.rangeCount || selection.isCollapsed) return null;
@@ -1007,7 +1020,7 @@
 {#if lookup}
   {@const wanted = lookup}
   {@const word = wanted.kind === "word" ? wanted.word : wanted.text}
-  <LyricsLookupPopup request={wanted} language={languageOf(word)} target={target} main={translationLanguage} last={translationOthers.last} onTarget={language => chooseTarget(language, "lookup")} onLanguage={language=>{chooseSource(scriptOf(word)??"other",language);}} manage={wordLookup?.manage} translate={wordLookup?.translate} explain={wordLookup?.explain} machineWords={wordLookup?.words} ai={wordLookup?.ai} reload={wordLookup?.reload} playerHeight={bottomInset} translationReady={!translationSetupMissing} {openTranslationSettings} onSeek={seekToLyricLine} onClose={()=>{lookup=null;raised=false;}} />
+  <LyricsLookupPopup request={wanted} language={languageOf(word)} target={target} main={translationLanguage} last={translationOthers.last} onTarget={language => chooseTarget(language, "lookup")} onLanguage={language=>{chooseSource(scriptOf(word)??"other",language);}} manage={wordLookup?.manage} translate={wordLookup?.translate} explain={wordLookup?.explain} machineWords={wordLookup?.words} ai={wordLookup?.ai} reload={wordLookup?.reload} playerHeight={bottomInset} translationReady={!translationSetupMissing} {openTranslationSettings} onSeek={seekToLyricLine} onClose={closeLookup} />
 {/if}
 
 <style>

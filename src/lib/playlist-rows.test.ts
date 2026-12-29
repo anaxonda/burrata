@@ -53,7 +53,15 @@ describe("selected playlist entries", () => {
       return { playlistId: "copy", removed: entries };
     });
     expect(sent).toEqual([picked.slice(0, 500).map(entryToRemove)]);
-    expect(result).toEqual({ currentId: "copy", removed: 500, stopped: true });
+    expect(result).toMatchObject({ currentId: "copy", removed: 500, stopped: true });
+    expect(result.removedTracks).toEqual(picked.slice(0, 500).map(row => row.track));
+  });
+  it("offers Undo only for confirmed removals, in stored order even for repeated songs", async () => {
+    const picked = [before[2]!, before[1]!, before[0]!];
+    for (const removed of [[entryToRemove(picked[0]), entryToRemove(picked[2])], [2, 0]]) {
+      const result = await removeEntryBatches("list", picked, async () => ({ playlistId: "list", removed }));
+      expect(result.removedTracks).toEqual([before[0]!.track, before[2]!.track]);
+    }
   });
   it("never share an id: details of one copy leave the other's alone", () => {
     const [one, two] = [row("a", 1, "one"), row("a", 2, "two")];

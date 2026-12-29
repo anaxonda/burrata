@@ -50,7 +50,7 @@
         {#if volume}
           <label class="player-overflow-volume sheet-row">
             <span class="player-overflow-icon" aria-hidden="true">◖))</span>
-            <input type="range" min="0" max="1" step="0.01" value={volume.value} disabled={volume.disabled} aria-label="Volume"
+            <input style:min-height="28px" type="range" min="0" max="1" step="0.01" value={volume.value} disabled={volume.disabled} aria-label="Volume"
               oninput={(event) => volume.onInput(Number(event.currentTarget.value))} />
           </label>
         {/if}

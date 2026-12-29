@@ -317,7 +317,7 @@ fn url_segment(text: &str) -> String {
 }
 
 pub const PAIR_HELP: &str = "USAGE:
-    burrata-daemon [--data-dir DIR] pair [--ttl SECONDS] [--name LABEL]
+    burrata-daemon [--data-dir DIR] pair [--ttl SECONDS] [--json] [--name LABEL]
     burrata-daemon [--data-dir DIR] guest create [--ttl SECONDS] [--network-wide | --close-network-wide]
 
 pair          print a QR code and a short code (single use, 5 minutes by default)
@@ -375,6 +375,7 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
             _ => return Err(PAIR_HELP.to_owned()),
         }
     }
+    let mut json_output = false;
     let mut ttl: Option<u64> = None;
     // None leaves an open guest window as it is; Some(false) closes it.
     let mut network_wide: Option<bool> = None;
@@ -395,6 +396,7 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
             "--close-network-wide" if role == "guest" && network_wide != Some(true) => {
                 network_wide = Some(false)
             }
+            "--json" if role == "owner" => json_output = true,
             "--name" if role == "owner" => name = args.next().cloned(),
             other => return Err(format!("unknown option {other:?}\n{PAIR_HELP}")),
         }
@@ -416,6 +418,9 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
         loopback_request(&base, &token, "POST", "/v1/web/invitations", Some(&body))?;
     if status != 200 {
         return Err(daemon_error(status, &reply));
+    }
+    if json_output {
+        return Ok(format!("{reply}\n"));
     }
     let display = reply["display"].as_str().unwrap_or_default();
     let minutes = reply["expiresInSeconds"].as_u64().unwrap_or(0) / 60;
