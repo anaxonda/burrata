@@ -68,6 +68,7 @@ fn same_topic_name(artist: &str, channel: &str) -> bool {
 }
 
 pub(super) fn comparison(
+    store: &Store,
     track: &Track,
     row: &Candidate,
     stage: MatchStage,
@@ -160,9 +161,19 @@ pub(super) fn comparison(
             return None;
         }
     } else if own && caption.ends_with(&format!(" {title}")) {
+        // The channel identifies the uploader, not the words before the song.
         let prefix = caption.strip_suffix(&format!(" {title}"))?;
         if crate::search_names::latin_only(prefix)? == crate::search_names::latin_only(&artist)?
             || crate::search_names::names_a_version(prefix)
+            || track.provenance["manualFields"]["artist"] == true
+            || track.provenance["manualFields"]["artistCredits"] == true
+            || !(crate::search_names::cached_track_artist_names(store, track, &track.artist)
+                .iter()
+                .any(|alias| normalize(&alias.name) == prefix)
+                || crate::native_names::cached(store, track)
+                    .artists
+                    .iter()
+                    .any(|alias| normalize(alias) == prefix))
         {
             return None;
         }
@@ -177,11 +188,23 @@ pub(super) fn comparison(
             request.title = base.to_owned();
         } else {
             let (other, subtitle) = group(&row.title)?;
+            // A repeated subtitle alone cannot identify either primary title.
+            fn numbers(text: &str) -> impl Iterator<Item = &str> {
+                text.split(|c: char| !c.is_numeric())
+                    .filter(|part| !part.is_empty())
+            }
             if label.chars().count() < 6
                 || normalize(subtitle) != label
                 || crate::search_names::names_a_version(&label)
                 || crate::search_names::latin_only(base)? == crate::search_names::latin_only(other)?
                 || crate::search_names::names_a_version(other)
+                || crate::search_names::names_a_version(base)
+                || numbers(base).ne(numbers(other))
+                || (ordinary.dimensions.isrc != Comparison::Agree
+                    && !crate::lyrics_aliases::contains_playback_title(
+                        crate::lyrics_aliases::cached_playback_titles(store, track).titles(),
+                        other,
+                    ))
             {
                 return None;
             }

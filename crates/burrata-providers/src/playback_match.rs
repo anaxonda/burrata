@@ -226,7 +226,7 @@ fn assessment_with_options(
     }
     if level != MatchLevel::Exact && result.action != MatchAction::Accept {
         if let Some((mut request, comparison)) =
-            caption::comparison(track, candidate, stage, &result)
+            caption::comparison(store, track, candidate, stage, &result)
         {
             if request.isrc.is_none() && track.provenance["manualFields"]["isrc"] != true {
                 request.isrc = known_isrc.map(str::to_owned);
@@ -2529,7 +2529,7 @@ mod tests {
                     213.,
                 ),
             ] {
-                let song = Track {
+                let mut song = Track {
                     id: format!("deezer:{id}"),
                     provider: "deezer".into(),
                     provider_id: id.into(),
@@ -2538,7 +2538,64 @@ mod tests {
                     duration_seconds: Some(wanted),
                     ..Track::default()
                 };
-                let info = upload(caption, channel, actual);
+                let mut info = upload(caption, channel, actual);
+                let rejected = |song: &Track, changed: &Value| {
+                    let flat = acquisition::flat_search_candidate(changed, "youtube");
+                    for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+                        let (gate, diagnostic) =
+                            evaluate_with_diagnostics(song, &[], &[], None, &flat, level, &store);
+                        assert!(!gate.accepted(), "{changed}: {diagnostic:?}");
+                        assert!(
+                            resolve(&store, song, &flat, changed, level).is_none(),
+                            "{changed}"
+                        );
+                    }
+                };
+                if artist == "Zohar Argov" {
+                    rejected(&song, &info);
+                    crate::native_names::remember_for_test(&store, &song, &[], &["זוהר ארגוב"]);
+                    for prefix in ["קאבר", "הופעה", "קריוקי", "אמן אחר"] {
+                        rejected(
+                            &song,
+                            &upload(&format!("{prefix} {title}"), channel, actual),
+                        );
+                    }
+                }
+                if artist == "Ink Waruntorn" {
+                    rejected(&song, &info);
+                    rejected(&song, &upload("Different Song (Insomnia)", channel, actual));
+                    song.isrc = Some("USABC2600001".into());
+                    info["isrc"] = json!("USABC2600001");
+                    let flat = acquisition::flat_search_candidate(&info, "youtube");
+                    let missing = upload(caption, channel, actual);
+                    assert!(
+                        resolve(&store, &song, &flat, &missing, MatchLevel::Balanced).is_none()
+                    );
+                    let mut numbered = info.clone();
+                    numbered["title"] = json!("Ngao Ngao 2 (Insomnia)");
+                    rejected(&song, &numbered);
+                }
+                if artist == "Kadim Al Sahir" {
+                    for marker in ["كوفر", "حفلة", "كاريوكي"] {
+                        rejected(
+                            &song,
+                            &upload(
+                                &caption.replace(" - ", &format!(" {marker} - ")),
+                                channel,
+                                actual,
+                            ),
+                        );
+                    }
+                }
+                if artist == "เบิร์ด ธงไชย" {
+                    for marker in ["คัฟเวอร์", "สด", "คาราโอเกะ"]
+                    {
+                        rejected(
+                            &song,
+                            &upload(&caption.replace("อัลบั้ม", marker), channel, actual),
+                        );
+                    }
+                }
                 let flat = acquisition::flat_search_candidate(&info, "youtube");
                 let level = MatchLevel::Balanced;
                 let (gate, diagnostic) =
@@ -2547,6 +2604,18 @@ mod tests {
                 let found = resolve(&store, &song, &flat, &info, level)
                     .unwrap_or_else(|| panic!("{title}"));
                 assert_eq!(found.title, caption);
+                if artist == "Zohar Argov" || artist == "Ink Waruntorn" {
+                    let changed = if artist == "Zohar Argov" {
+                        upload("קאבר הפרח בגני", channel, actual)
+                    } else {
+                        upload("Different Song (Insomnia)", channel, actual)
+                    };
+                    for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+                        assert!(evaluate(&song, &[], &[], None, &flat, level, &store).accepted());
+                        assert!(resolve(&store, &song, &flat, &info, level).is_some());
+                        assert!(resolve(&store, &song, &flat, &changed, level).is_none());
+                    }
+                }
                 for suffix in ["Cover", "Live", "Karaoke", "حفلة", "קריוקי", "คาราโอเกะ"]
                 {
                     let changed = upload(&format!("{caption} ({suffix})"), channel, actual);
@@ -2603,7 +2672,7 @@ mod tests {
             );
             let flat = acquisition::flat_search_candidate(&class, "youtube");
             let level = MatchLevel::Flexible;
-            let gate = |row| evaluate(&song, &[], &[], None, row, level, &store);
+            let gate = |row: &Candidate| evaluate(&song, &[], &[], None, row, level, &store);
             assert!(gate(&flat).accepted());
             let found = resolve(&store, &song, &flat, &class, level).unwrap();
             assert!(crate::radio_song::is_playback_only(&found));
@@ -2640,13 +2709,15 @@ mod tests {
             )
             .is_some());
             for marker in ["Zumba", "dance class", "workout", "choreography"] {
-                let exercise = Candidate {
-                    title: format!("Tudo Bom ({marker})"),
-                    ..flat.clone()
-                };
+                let mut info = class.clone();
+                info["title"] = json!(class["title"].as_str().unwrap().replace("ZUMBA", marker));
+                let exercise = acquisition::flat_search_candidate(&info, "youtube");
+                assert!(gate(&exercise).accepted(), "{marker}");
+                let found = resolve(&store, &song, &exercise, &info, level).unwrap();
+                assert!(crate::radio_song::is_playback_only(&found), "{marker}");
                 assert!(
                     priority(&song, &row, gate(&row), level)
-                        < priority(&song, &exercise, gate(&flat), level)
+                        < priority(&song, &exercise, gate(&exercise), level)
                 );
             }
         }
