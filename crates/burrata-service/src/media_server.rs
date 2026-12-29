@@ -1421,6 +1421,16 @@ impl Service {
         track: &Track,
         settings: &Settings,
     ) -> Result<ResolvedSource, String> {
+        self.resolve_with_metadata(track, settings)
+            .await
+            .map(|(source, _)| source)
+    }
+
+    async fn resolve_with_metadata(
+        &self,
+        track: &Track,
+        settings: &Settings,
+    ) -> Result<(ResolvedSource, Track), String> {
         let (account, id) = server_track_reference(self.protocol.provider(), track)
             .ok_or_else(|| format!("Invalid {} track reference", self.protocol.label()))?;
         let config = self.account_config()?;
@@ -1519,28 +1529,31 @@ impl Service {
                 self.protocol.label()
             )
         })?;
-        Ok(ResolvedSource {
-            origin: ResolvedSourceOrigin::MediaServer,
-            source: AudioSource {
-                input: format!("{base}/{}/{token}", self.protocol.bridge_route()),
-                ffmpeg: burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
-                headers: Vec::new(),
-                decoder_hint: Some(AudioSourceDecoderHint {
-                    mime_type: mime,
-                    codec: None,
-                    duration_seconds: song.duration,
-                    content_length,
-                    has_video: false,
-                    decode_policy: AudioSourceDecodePolicy::Automatic,
-                    decoder_fingerprint: None,
-                }),
-                cenc: None,
+        Ok((
+            ResolvedSource {
+                origin: ResolvedSourceOrigin::MediaServer,
+                source: AudioSource {
+                    input: format!("{base}/{}/{token}", self.protocol.bridge_route()),
+                    ffmpeg: burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
+                    headers: Vec::new(),
+                    decoder_hint: Some(AudioSourceDecoderHint {
+                        mime_type: mime,
+                        codec: None,
+                        duration_seconds: song.duration,
+                        content_length,
+                        has_video: false,
+                        decode_policy: AudioSourceDecodePolicy::Automatic,
+                        decoder_fingerprint: None,
+                    }),
+                    cenc: None,
+                },
+                quality: json!({"sourceKind":"stream","provider":self.protocol.provider(),"analysisSourceId":analysis_id}),
+                candidate: None,
+                station: None,
+                duration: song.duration,
             },
-            quality: json!({"sourceKind":"stream","provider":self.protocol.provider(),"analysisSourceId":analysis_id}),
-            candidate: None,
-            station: None,
-            duration: song.duration,
-        })
+            server_track(self.protocol.provider(), account, &song),
+        ))
     }
 }
 
@@ -2134,6 +2147,40 @@ mod tests {
                     ..Default::default()
                 },
             );
+            service
+                .with_cache(|conn| {
+                    subsonic_cache::replace(
+                        conn,
+                        &account,
+                        &[Song {
+                            id: ID.into(),
+                            title: "Title".into(),
+                            ..Default::default()
+                        }],
+                        false,
+                    )
+                })
+                .unwrap();
+            assert_eq!(service.matching_tracks("Title")[0].id, track.id);
+            let (matched, fresh) = service
+                .open_match(&track.id, &store.settings().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(fresh.id, track.id);
+            assert_eq!(matched.origin, ResolvedSourceOrigin::MediaServer);
+            let mut hidden = config.clone();
+            hidden.visible = false;
+            store
+                .set_json_preference(protocol.preference(), &json!(hidden))
+                .unwrap();
+            assert!(service.matching_tracks("Title").is_empty());
+            assert!(service
+                .open_match(&track.id, &store.settings().unwrap())
+                .await
+                .is_none());
+            store
+                .set_json_preference(protocol.preference(), &json!(config))
+                .unwrap();
             let lease = service
                 .resolve(&track, &store.settings().unwrap())
                 .await
@@ -2563,6 +2610,31 @@ impl burrata_providers::playback_sources_host::MediaServerPlayback for Service {
 
     fn pin_lease(&self, input: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
         self.pin_resolved_lease(input)
+    }
+
+    fn matching_tracks(&self, title: &str) -> Vec<Track> {
+        if title.trim().is_empty() || !self.account_config().is_ok_and(|c| c.visible) {
+            return Vec::new();
+        }
+        let query = title.trim().to_lowercase();
+        self.page(title, 0, 16, None)
+            .map(|page| {
+                page.tracks
+                    .into_iter()
+                    .filter(|row| row.title.to_lowercase().contains(&query))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    async fn open_match(&self, id: &str, settings: &Settings) -> Option<(ResolvedSource, Track)> {
+        let allowed = || self.account_config().is_ok_and(|c| c.visible);
+        if !allowed() {
+            return None;
+        }
+        let track = self.cached_track(id).ok()??;
+        let (source, fresh) = self.resolve_with_metadata(&track, settings).await.ok()?;
+        (allowed() && fresh.id == id).then_some((source, fresh))
     }
 
     fn fallback_track(&self, track: &Track) -> Option<Track> {

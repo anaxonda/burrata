@@ -73,9 +73,11 @@ impl Store {
         found: &Value,
     ) -> Result<()> {
         self.change_ai_match_record(track_id, |record| {
-            let rejected = record["rejected"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|id| id == candidate_id));
+            let rejected = ["rejected", "rejectedByUser"].iter().any(|field| {
+                record[*field]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == candidate_id))
+            });
             if !rejected {
                 record["match"] = found.clone();
             }
@@ -89,6 +91,9 @@ impl Store {
             if record["match"]["id"] == candidate_id {
                 record["match"] = Value::Null;
             }
+            if by_user && record["search"]["id"] == candidate_id {
+                record["search"] = Value::Null;
+            }
             for field in ["rejected", "rejectedByUser"] {
                 if field == "rejectedByUser" && !by_user {
                     continue;
@@ -96,10 +101,47 @@ impl Store {
                 let mut ids = record[field].as_array().cloned().unwrap_or_default();
                 ids.retain(|id| id != candidate_id);
                 ids.push(json!(candidate_id));
-                let extra = ids.len().saturating_sub(MAX_REJECTED);
+                let extra = if field == "rejected" {
+                    ids.len().saturating_sub(MAX_REJECTED)
+                } else {
+                    0
+                };
                 record[field] = json!(ids[extra..]);
             }
         })
+    }
+
+    /// One successful wording per track. Only the artist part can be reused across tracks.
+    pub fn remember_ai_search(
+        &self,
+        track_id: &str,
+        candidate_id: &str,
+        artist_key: Option<&str>,
+        title: &str,
+        artist: &str,
+        song: Option<&str>,
+    ) -> Result<()> {
+        if title.chars().count() > 200 || artist.chars().count() > 200 {
+            return Ok(());
+        }
+        self.change_ai_match_record(track_id, |record| {
+            if !record["rejectedByUser"].as_array().is_some_and(|ids|ids.iter().any(|id|id==candidate_id)) {
+                record["search"] = json!({"id":candidate_id,"artistKey":artist_key,"title":title,"artist":artist,"song":song});
+            }
+        })
+    }
+
+    pub fn ai_search_artist(&self, key: &str) -> Result<Option<String>> {
+        self.lock_read_connection()?
+            .query_row(
+                "SELECT json_extract(payload,'$.search.artist') FROM provider_cache
+             WHERE namespace=?1 AND json_extract(payload,'$.search.artistKey')=?2
+             ORDER BY rowid DESC LIMIT 1",
+                params![NAMESPACE, key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)
     }
 
     /// The AI service (`service`) already answered that nothing fits this song.
@@ -160,25 +202,30 @@ impl Store {
             .map_err(err)
     }
 
-    /// Keep this device's daily usage, per-song requests and guest songs across a restore.
+    /// Keep this device’s limits, cooldowns, listener refusals and guest songs across a restore.
     /// None of them travel with a backup.
     pub fn carry_ai_limits_into(&self, restored: &Store) -> Result<()> {
         let rows = {
             let conn = self.lock_read_connection()?;
             let mut statement = conn
                 .prepare(
-                    "SELECT namespace,key,payload,expires_at FROM provider_cache WHERE namespace IN (?1,?2,?3)",
+                    "SELECT namespace,key,payload,expires_at FROM provider_cache WHERE namespace IN (?1,?2,?3,?4)
+                     UNION ALL SELECT namespace,key,json_object('rejectedByUser',json_extract(payload,'$.rejectedByUser')),expires_at
+                     FROM provider_cache WHERE namespace=?5 AND json_array_length(payload,'$.rejectedByUser')>0",
                 )
                 .map_err(err)?;
             let rows = statement
-                .query_map(params![REQUESTS, GUEST_SONGS, NEXT_REQUESTS], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                })
+                .query_map(
+                    params![REQUESTS, GUEST_SONGS, NEXT_REQUESTS, NOTHING, NAMESPACE],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )
                 .map_err(err)?
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(err)?;
@@ -203,8 +250,7 @@ impl Store {
         Self::debit_ai_request(&conn, task, maximum)
     }
 
-    /// Recheck the saved opt-in and reserve the request in one transaction. A scheduled
-    /// request covers later playback too, even if the upload fails verification.
+    /// Callers without a recording identity cannot claim a foreground retry.
     /// None means no question is needed, Some(false) means the daily limit was reached.
     pub fn spend_ai_match_request(
         &self,
@@ -212,6 +258,17 @@ impl Store {
         service: &str,
         scheduled: bool,
         maximum: u32,
+    ) -> Result<Option<bool>> {
+        self.spend_ai_match_for_recording(track_id, service, scheduled, maximum, None)
+    }
+
+    pub fn spend_ai_match_for_recording(
+        &self,
+        track_id: &str,
+        service: &str,
+        scheduled: bool,
+        maximum: u32,
+        identity: Option<&str>,
     ) -> Result<Option<bool>> {
         use sha2::{Digest, Sha256};
         let key = format!("{:x}:{}", Sha256::digest(service.as_bytes()), track_id);
@@ -231,25 +288,47 @@ impl Store {
         if !ai.enabled || ai.validate().is_err() {
             return Ok(None);
         }
-        // Any previous request rules out scheduled spending. Only a scheduled request
-        // (payload 1) blocks foreground use, which can ask again after finding original names.
-        let asked: bool = tx
+        // A scheduled debit survives expiry of its refusal. Allow exactly one foreground
+        // debit for that recording after cooldown, including markers from older versions.
+        let previous: Option<String> = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2
-                 AND (?3 OR payload<>'0'))",
-                params![NEXT_REQUESTS, key, scheduled],
+                "SELECT payload FROM provider_cache WHERE namespace=?1 AND key=?2",
+                params![NEXT_REQUESTS, key],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(err)?;
-        if asked {
+        let retry = previous.as_deref().is_some_and(|value| value != "0");
+        if scheduled && previous.is_some() {
             return Ok(None);
         }
+        let marker = if retry {
+            let Some(identity) = identity else {
+                return Ok(None);
+            };
+            let marker = format!("retry:{:x}", Sha256::digest(identity.as_bytes()));
+            let cooling: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2
+                 AND expires_at>?3 AND json_extract(payload,'$.service')=?4)",
+                    params![NOTHING, track_id, chrono::Utc::now().to_rfc3339(), identity],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if cooling || previous.as_ref() == Some(&marker) {
+                return Ok(None);
+            }
+            marker
+        } else if scheduled {
+            "1".to_owned()
+        } else {
+            "0".to_owned()
+        };
         let spent = Self::debit_ai_request(&tx, "song-matching", maximum)?;
         if spent {
-            let marker = if scheduled { "1" } else { "0" };
             tx.execute(
                 "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(namespace,key) DO NOTHING",
+                 ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload",
                 params![NEXT_REQUESTS, key, marker, PERMANENT],
             )
             .map_err(err)?;
@@ -435,6 +514,50 @@ mod tests {
         assert_eq!(spend("b", true).unwrap(), Some(true));
         assert_eq!(spend("a", true).unwrap(), None);
         assert_eq!(spend("c", true).unwrap(), Some(false));
+    }
+
+    #[test]
+    fn scheduled_cooldown_and_one_retry_survive_restart_and_restore() {
+        let (dir, original) = store();
+        let mut settings = original.settings().unwrap();
+        settings.ai_matching.enabled = true;
+        original.save_settings(&settings).unwrap();
+        assert_eq!(
+            original.spend_ai_match_request("t", "s", true, 2).unwrap(),
+            Some(true)
+        );
+        original
+            .remember_ai_match_nothing("t", "identity", 86400)
+            .unwrap();
+        original
+            .reject_ai_match("t", "youtube:aaaaaaaaaaa", true)
+            .unwrap();
+        drop(original);
+        let reopened = Store::open(
+            &dir.path().join("ai.sqlite"),
+            std::sync::Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let (_dir, restored) = store();
+        restored.save_settings(&settings).unwrap();
+        reopened.carry_ai_limits_into(&restored).unwrap();
+        assert_eq!(
+            restored.ai_match_record("t").unwrap()["rejectedByUser"],
+            json!(["youtube:aaaaaaaaaaa"])
+        );
+        let ask = |scheduled| {
+            restored
+                .spend_ai_match_for_recording("t", "s", scheduled, 2, Some("identity"))
+                .unwrap()
+        };
+        assert_eq!(ask(false), None);
+        restored
+            .remember_ai_match_nothing("t", "identity", 0)
+            .unwrap();
+        assert_eq!(ask(true), None);
+        assert_eq!(ask(false), Some(true));
+        assert_eq!(ask(false), None);
+        assert!(!restored.spend_ai_request("song-matching", 2).unwrap());
     }
 
     #[test]

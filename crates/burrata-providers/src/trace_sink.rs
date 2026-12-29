@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration, time::Instant};
 
 pub trait SourceTraceSink: Send + Sync {
+    fn remember_bandcamp_result(&self, _candidate: Option<Candidate>) {}
     fn event(&self, phase: &'static str, provider: &str, details: Value);
     fn remember_fresh_exact_catalog_track(&self, original: &Track, fresh: Track) -> bool;
     fn remember_fresh_exact_alias_track(&self, original: &Track, hydrated: Track) -> bool;

@@ -674,6 +674,27 @@ pub fn proof_identity(
     (fallback_title.to_owned(), fallback_artist.to_owned())
 }
 
+/// Autocomplete has no duration. Only offer a row bound to the page we opened.
+pub(crate) fn matching_row(
+    candidate: &Candidate,
+    audio: &crate::acquisition::PreviewAudio,
+) -> Option<Candidate> {
+    if candidate.id.strip_prefix("bandcamp:")? != audio.resolved_provider_id.as_deref()? {
+        return None;
+    }
+    let artist = audio.source_metadata.as_ref()?["channel"].as_str()?.trim();
+    let title = fresh_bandcamp_title(audio, artist);
+    if artist.is_empty() || title.is_empty() {
+        return None;
+    }
+    Some(Candidate {
+        title: title.to_owned(),
+        uploader: Some(artist.to_owned()),
+        duration_seconds: Some(audio.duration_seconds?),
+        ..candidate.clone()
+    })
+}
+
 pub fn fresh_bandcamp_title<'a>(
     audio: &'a crate::acquisition::PreviewAudio,
     artist: &str,
@@ -905,6 +926,9 @@ pub async fn resolve_with_linked_album_lookup(
     }
     if candidates.is_empty() {
         candidates = discover(track, cancel.clone(), deadline).await?;
+        if candidates.is_empty() {
+            trace.remember_bandcamp_result(None);
+        }
     }
     for mut candidate in candidates.into_iter().take(2) {
         if failed
@@ -938,6 +962,9 @@ pub async fn resolve_with_linked_album_lookup(
             .and_then(|m| m["channel"].as_str())
             .unwrap_or_default();
         let fresh_title = fresh_bandcamp_title(&audio, artist);
+        if let Some(row) = matching_row(&candidate, &audio) {
+            trace.remember_bandcamp_result(Some(row));
+        }
         let mut fresh_linked = linked_proof
             .as_ref()
             .filter(|(id, _)| id == &candidate.id)
@@ -1564,6 +1591,24 @@ mod tests {
             expected_content_length: None,
             headers: vec![],
         }
+    }
+
+    #[test]
+    fn matching_needs_the_same_bandcamp_page_and_duration() {
+        let mut audio = preview_audio();
+        let candidate = Candidate {
+            id: "bandcamp:2065435071".into(),
+            provider: "bandcamp".into(),
+            ..Candidate::default()
+        };
+        let row = matching_row(&candidate, &audio).unwrap();
+        assert_eq!(row.title, "Nighttime in the Backyard");
+        assert_eq!(row.duration_seconds, Some(197.76));
+        audio.resolved_provider_id = Some("123".into());
+        assert!(matching_row(&candidate, &audio).is_none());
+        let mut audio = preview_audio();
+        audio.duration_seconds = None;
+        assert!(matching_row(&candidate, &audio).is_none());
     }
 
     #[test]

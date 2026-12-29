@@ -607,7 +607,8 @@ pub struct SourceTrace {
     /// and runtime agree, no conflict), in search order. Offered through
     /// "Play anyway" only when the candidate was never extracted.
     search_near_misses: std::sync::Arc<std::sync::Mutex<Vec<ResolvedRejection>>>,
-    /// Uploads this lookup's searches returned, in search order, for the AI fallback.
+    /// Source IDs and the alternate search that found them, local to this resolution.
+    ai_search_words: Arc<std::sync::Mutex<std::collections::HashMap<String, (String, String)>>>,
     found_uploads: std::sync::Arc<std::sync::Mutex<Vec<Candidate>>>,
     /// Told when the first search results hold nothing the rules could accept.
     nothing_fits: Arc<ai_match::NothingFits>,
@@ -630,6 +631,13 @@ pub struct ResolvedRejection {
 
 const MAX_RESOLVED_REJECTIONS: usize = 8;
 impl crate::trace_sink::SourceTraceSink for SourceTrace {
+    fn remember_bandcamp_result(&self, candidate: Option<Candidate>) {
+        if let Some(row) = candidate {
+            self.remember_found_uploads(&[row]);
+        } else {
+            self.nothing_fits.results_checked(false);
+        }
+    }
     fn event(&self, phase: &'static str, provider: &str, details: Value) {
         SourceTrace::event(self, phase, provider, details)
     }
@@ -769,6 +777,7 @@ impl SourceTrace {
             verified_search_titles: Vec::new(),
             resolved_rejections: Default::default(),
             search_near_misses: Default::default(),
+            ai_search_words: Default::default(),
             found_uploads: Default::default(),
             nothing_fits: Default::default(),
             isrc_crosswalk: None,
@@ -780,13 +789,17 @@ impl SourceTrace {
     }
 
     fn remember_found_uploads(&self, found: &[Candidate]) {
-        const MAX_FOUND_UPLOADS: usize = 60;
+        // Bound the per-resolution pool, leaving room to rank later providers too.
+        const MAX_FOUND_UPLOADS: usize = 4 * 60;
         let Ok(mut known) = self.found_uploads.lock() else {
             return;
         };
         for candidate in found {
             if known.len() < MAX_FOUND_UPLOADS
-                && matches!(candidate.provider.as_str(), "youtube" | "soundcloud")
+                && matches!(
+                    candidate.provider.as_str(),
+                    "youtube" | "soundcloud" | "bandcamp" | "monochrome"
+                )
                 && !known.iter().any(|row| row.id == candidate.id)
             {
                 known.push(candidate.clone());
@@ -9624,6 +9637,7 @@ async fn resolve_serial(
             trace.remember_found_uploads(&found);
             failures.had_results |= !found.is_empty();
             if found.is_empty() {
+                trace.nothing_fits.results_checked(false);
                 alias_pass
                     .empty_search
                     .store(true, std::sync::atomic::Ordering::Relaxed);

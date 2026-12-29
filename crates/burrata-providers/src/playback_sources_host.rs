@@ -31,6 +31,13 @@ pub trait MediaServerPlayback: Send + Sync {
     fn pin_lease(&self, _input: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
         None
     }
+    /// Local, account-scoped metadata only. Hosts without a catalog opt out.
+    fn matching_tracks(&self, _title: &str) -> Vec<Track> {
+        Vec::new()
+    }
+    async fn open_match(&self, _id: &str, _settings: &Settings) -> Option<(ResolvedSource, Track)> {
+        None
+    }
     fn fallback_track(&self, track: &Track) -> Option<Track>;
     async fn resolve(&self, track: &Track, settings: &Settings) -> Result<ResolvedSource, String>;
 }
