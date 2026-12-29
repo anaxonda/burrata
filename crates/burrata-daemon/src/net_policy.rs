@@ -285,6 +285,10 @@ impl NetPolicy {
             if !response.status().is_redirection() {
                 return Ok(response);
             }
+            // Only the original stream has public provenance.
+            if self.shared_station {
+                return Err(Refusal::Credentials);
+            }
             let location = response
                 .headers()
                 .get(reqwest::header::LOCATION)
@@ -460,7 +464,32 @@ mod tests {
         let host = policy(&[("station.test", &["93.184.216.34"])], &[]);
         let signed = url::Url::parse("https://station.test/live?token=test").unwrap();
         assert!(host.vet(&signed).await.is_ok());
-        assert!(host.shared_station().vet(&signed).await.is_err());
+        let shared = host.shared_station();
+        assert!(shared.vet(&signed).await.is_err());
+        let private = url::Url::parse("https://station.test/live/alice/pass123/42.mp3").unwrap();
+        assert!(shared.vet(&private).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shared_stream_does_not_follow_an_unverified_redirect() {
+        let (private, requests) =
+            server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".into()).await;
+        let (public, hits) = server(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://radio.example.org:{private}/alice\r\nContent-Length: 0\r\n\r\n"
+        )).await;
+        // Allow the loopback fixture so only the shared redirect rule can stop the request.
+        let mut fixture = policy(
+            &[("radio.example.org", &["127.0.0.1"])],
+            &["radio.example.org"],
+        );
+        fixture.shared_station = true;
+        let url = format!("http://radio.example.org:{public}/live");
+        assert_eq!(
+            fixture.get(&url, &[], None).await.err(),
+            Some(Refusal::Credentials)
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

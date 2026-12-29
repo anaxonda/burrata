@@ -182,7 +182,11 @@ this replaces it. To change one guest, include `guestId` and use that guest’s 
   Missing `spotify` defaults to `matching`. Explicit `off` stays off. Private playlist reads require separate grants.
 * `radioStations` takes `{"mode":"selected","stations":["main"]}` or mode `none` or `all`.
   Choose IDs from the owner’s `list_radio_stations`. Guests use the returned shared IDs for streaming,
-  `get_station_details` and `resolve_radio_station_artwork`. Private and signed streams are blocked.
+  `get_station_details` and `resolve_radio_station_artwork`. Only unchanged built-ins and verified
+  Radio Browser streams with a single path component or less qualify. The server remembers the last 200
+  directory results from non-guest searches and saves matching station IDs and addresses as fingerprints.
+  To verify an older station, find the same stream in a directory search and save it again. Custom, private
+  and signed links are excluded. Shared streams cannot redirect.
   Up to three guests can listen. The station supplies song tags. Guest requests never start recognition.
 * `removeSongs` defaults to false and also requires visibility and edit access.
   Use `burrata call remove_playlist_entries --json '{"playlistId":"example","entries":[{"trackId":"song","ordinal":0}]}'`.

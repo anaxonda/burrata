@@ -261,9 +261,15 @@ fn guest_access_tool(
                 Some(d) if d.is_party_guest() => json!({"kind": "party", "permissions": null}),
                 Some(d) if d.is_guest() => {
                     let info = devices.list()?.into_iter().find(|i| i.id == d.id);
+                    let permissions = devices.guest_permissions(&d.id).map(|mut p| {
+                        if p.radio_stations.mode != crate::guest_access::Reach::Selected {
+                            p.radio_stations.stations.clear();
+                        }
+                        p
+                    });
                     json!({"kind": "guest", "name": d.name,
                            "expiresAt": info.as_ref().and_then(|i| i.expires_at.map(|expires| expires.timestamp())),
-                           "permissions": devices.guest_permissions(&d.id)})
+                           "permissions": permissions})
                 }
                 Some(d) => {
                     let info = devices.list()?.into_iter().find(|i| i.id == d.id);

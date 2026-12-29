@@ -1188,6 +1188,112 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn guest_radio_refuses_subscription_paths_and_hides_inactive_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Scoped Guest", "web")
+        .await;
+    assert_eq!(status, 200);
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let id = result(&access)["guests"][0]["id"].as_str().unwrap();
+    let url = "https://radio.example.org/live/alice/pass123/42.mp3";
+    let saved = burrata_providers::radio::add_custom_radio_station(
+        "Subscription".into(),
+        url.into(),
+        &source.service.ctx.store,
+    )
+    .await
+    .unwrap();
+    let station = saved.iter().find(|s| s.stream_url == url).unwrap();
+    let selected = json!(["main", station.id]);
+    let shared = format!("shared:{}", station.id);
+    let track = format!("radio:{shared}");
+    for mode in ["selected", "all", "none"] {
+        result(
+            &net.owner(
+                &owner,
+                "set_guest_access",
+                json!({
+                    "guestId":id, "permissions":{"radioStations":{"mode":mode,"stations":selected}}
+                }),
+            )
+            .await,
+        );
+        let (_, me) = net
+            .cookie_call(&cookie, "get_my_permissions", json!({}))
+            .await;
+        let visible = &result(&me)["permissions"]["radioStations"];
+        assert_eq!(visible["mode"], mode);
+        assert_eq!(
+            visible["stations"],
+            if mode == "selected" {
+                selected.clone()
+            } else {
+                json!([])
+            }
+        );
+        let access = net.owner(&owner, "get_guest_access", json!({})).await;
+        assert_eq!(
+            result(&access)["guests"][0]["permissions"]["radioStations"]["stations"],
+            selected
+        );
+        if mode == "none" {
+            continue;
+        }
+        let (_, listing) = net
+            .cookie_call(&cookie, "list_radio_stations", json!({}))
+            .await;
+        let rows = result(&listing)["stations"].as_array().unwrap();
+        assert!(rows.iter().any(|row| row["id"] == "shared:main"));
+        assert!(rows.iter().all(|row| row["id"] != shared));
+        let (status, details) = net
+            .cookie_call(&cookie, "get_station_details", json!({"stationId":shared}))
+            .await;
+        assert!(refused(status, &details), "{details}");
+        assert!(!details.to_string().contains("pass123"));
+        let sign = net
+            .http
+            .post(net.url("/v1/stream/sign"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(&host))
+            .header("cookie", &cookie)
+            .json(&json!({"trackId":track,"probe":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sign.status().as_u16(), 403);
+        let play = net
+            .http
+            .get(net.url(&format!("/v1/stream/{track}")))
+            .header("origin", base(&host))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(play.status().as_u16(), 403);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn listening_guest_can_only_start_a_party_with_the_hosts_opt_in() {
     let dir = tempfile::tempdir().unwrap();
     let source = host_services(&dir.path().join("src")).await;

@@ -93,8 +93,10 @@ Subsonic are not part of a party. The party page reaches what is shared through 
   stay on the server. No profile, listening history, personalized recommendations or account writes.
   Guests share provider limits and cooldowns. Discogs and Last.fm each allow at most 12 guest requests a minute.
 * Never notes or radio history. Search online grants public directory access independently of saved stations.
-  Saved station links with credentials, query strings, fragments, suspected tokens or private addresses are excluded.
-  The proxy checks resolved destinations and redirects. Guests receive station names and IDs, station-announced
+  Share only exact built-in streams and saved Radio Browser addresses verified against the server’s directory
+  search results. Custom addresses, unverified edits, multi-segment stream paths, credentials, query strings,
+  fragments, suspected tokens and private addresses are excluded. The proxy checks resolved destinations
+  and refuses redirects for shared stations. Guests receive station names and IDs, station-announced
   tags and sanitized artwork. No guest recognition runs. At most three guests listen to radio, one stream each.
 * Guests have a separate conversion limit (default two, one per guest), apart from the host's two. Guests' converted files use at most half the disk
   budget; two yt-dlp listings at a time; server downloads: shared or public songs named by id

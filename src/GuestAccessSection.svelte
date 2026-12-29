@@ -330,7 +330,7 @@
       {/if}
     <PlaylistReach id={guestId ? undefined : "guest-radio-stations"} stations label="Your radio stations" scope={{ mode:radio.mode, playlists:radio.stations }} playlists={stations ?? []} loaded={!!stations}
       onUpdate={({mode, playlists}) => put({radioStations:{mode,stations:playlists}})} />
-    <p class="settings-group-hint">Stations with private addresses, sign-ins or tokens are hidden and won’t play for guests.</p>
+    <p class="settings-group-hint">Guests can play verified built-in and Radio Browser streams. Custom, changed, private and signed links are hidden. Redirects won’t play.</p>
     <details class="permission-group">
       <summary><span>Party<small>{p.canStartParty ? "Can start a Party" : "Can’t start a Party"}</small></span></summary>
       {@render flag("Can start a Party", "canStartParty")}

@@ -288,6 +288,7 @@ describe("GuestAccessSection", () => {
     await render({running:true});
     byId("guest-permissions")!.click();
     await settle();
+    expect(document.body.textContent).toContain("Custom, changed, private and signed links are hidden.");
     const select = [...document.querySelectorAll("select")].find(s=>s.closest("label")?.textContent?.includes("Your radio stations"))!;
     select.value="selected";
     select.dispatchEvent(new Event("change",{bubbles:true}));
