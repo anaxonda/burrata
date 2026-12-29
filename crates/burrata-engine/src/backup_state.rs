@@ -7738,6 +7738,82 @@ mod tests {
     }
 
     #[test]
+    fn removed_capture_entry_survives_library_restore_and_refresh() {
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("burrata.sqlite");
+        let store = crate::storage_open::open_store(&path).unwrap();
+        let snapshot: burrata_core::browser_import::BrowserSnapshot = serde_json::from_value(serde_json::json!({
+            "schemaVersion":1, "provider":"fixture", "kind":"playlist", "title":"Mix",
+            "sourceUrl":"https://example.test/mix", "capturedAt":"2026-12-26T00:00:00Z",
+            "complete":true, "expectedTotal":1, "entries":[{"providerId":"a","artist":"Artist","title":"Song","position":1}]
+        })).unwrap();
+        let mut chart = crate::models::Chart {
+            id: Uuid::new_v4().to_string(),
+            provider: snapshot.provider.clone(),
+            title: snapshot.title.clone(),
+            source_url: snapshot.source_url.clone(),
+            fetched_at: snapshot.captured_at.clone(),
+            tracks: vec![crate::models::Track {
+                id: "fixture:a".into(),
+                provider: "fixture".into(),
+                provider_id: "a".into(),
+                title: "Song".into(),
+                artist: "Artist".into(),
+                ..Default::default()
+            }],
+            stale: false,
+            warning: None,
+        };
+        let pid = store
+            .import_browser_chart(&chart, &snapshot)
+            .unwrap()
+            .collection_id;
+        store
+            .remove_from_collection(&pid, &["fixture:a".into()])
+            .unwrap();
+        drop(store);
+        sanitize_library_snapshot(&path, Uuid::new_v4()).unwrap();
+        for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+            let target = tempfile::tempdir().unwrap();
+            reconstruct_staged(
+                Some(&path),
+                None,
+                None,
+                None,
+                target.path(),
+                &RestoreStateOptions {
+                    mode,
+                    include_library: true,
+                    snapshot_id: Uuid::new_v4().to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let restored =
+                crate::storage_open::open_store(&target.path().join("burrata.sqlite")).unwrap();
+            chart.id = Uuid::new_v4().to_string();
+            assert_eq!(
+                restored
+                    .import_browser_chart(&chart, &snapshot)
+                    .unwrap()
+                    .collection_id,
+                pid
+            );
+            assert!(restored
+                .list_tracks("collection", Some(&pid))
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                restored
+                    .restore_captured_songs(&pid, None, false)
+                    .unwrap()
+                    .track_count,
+                1
+            );
+        }
+    }
+
+    #[test]
     fn guest_playlist_entries_stay_guest_entries_through_backup_restore() {
         let source = tempfile::tempdir().unwrap();
         let path = source.path().join("burrata.sqlite");

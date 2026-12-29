@@ -7576,6 +7576,7 @@ impl Store {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let rows = ordered_occurrence_rows(&tx, collection_id)?;
+        remember_source_entries(&tx, collection_id, &rows)?;
         let wanted: std::collections::HashSet<&str> =
             occurrence_ids.iter().map(String::as_str).collect();
         let (removed, kept): (Vec<_>, Vec<_>) = rows
@@ -7926,6 +7927,14 @@ impl Store {
             .map_err(err)?;
         if !exists {
             return Err("Collection not found".into());
+        }
+        if captured_playlist(&tx, collection_id)?.is_some() {
+            Self::ensure_playlist_occurrence_ids_in(&tx, collection_id)?;
+            remember_source_entries(
+                &tx,
+                collection_id,
+                &ordered_occurrence_rows(&tx, collection_id)?,
+            )?;
         }
         for track_id in track_ids {
             let recording_id: String = tx
@@ -8371,6 +8380,7 @@ impl Store {
             &saved.source_url,
             &saved.tracks,
             complete,
+            snapshot.kind == "playlist",
         )?;
         tx.execute("INSERT INTO chart_snapshots(id,provider,source_url,fetched_at,payload) VALUES(?1,?2,?3,?4,?5)",
             params![saved.id,saved.provider,saved.source_url,saved.fetched_at,encode(&saved)?]).map_err(err)?;
@@ -8502,6 +8512,56 @@ impl Store {
             .map_err(err)?;
         rows.map(|row| decode(row.map_err(err)?)).collect()
     }
+    pub fn is_captured_playlist(&self, id: &str) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        Ok(captured_playlist(&conn, id)?.is_some())
+    }
+
+    pub fn restore_captured_songs(
+        &self,
+        id: &str,
+        only: Option<&[String]>,
+        dry_run: bool,
+    ) -> Result<Collection> {
+        if !dry_run {
+            self.before_playlist_edit(id)?;
+        }
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let mut collection = self.active_collection(&tx, id)?;
+        let url = captured_playlist(&tx, id)?.ok_or("This playlist has no saved online source.")?;
+        if let SourceSongs::Slots(slots) = source_songs(&tx, &url)? {
+            let mut rows = ordered_occurrence_rows(&tx, id)?
+                .into_iter()
+                .map(|row| (row.listing_id, row.occurrence_id))
+                .collect::<Vec<_>>();
+            let mut present = rows
+                .iter()
+                .map(|(_, id)| id.clone())
+                .collect::<std::collections::HashSet<_>>();
+            let before = rows.len();
+            for slot in slots {
+                if only.is_some_and(|ids| !ids.contains(&slot.id))
+                    || !present.insert(slot.id.clone())
+                {
+                    continue;
+                }
+                rows.insert(slot.position.min(rows.len()), (slot.listing, slot.id));
+            }
+            collection.track_count = rows.len() as u32;
+            if !dry_run && rows.len() != before {
+                write_ordered_playlist_rows(
+                    &tx,
+                    id,
+                    rows.iter()
+                        .map(|(listing, occurrence)| (listing.as_str(), occurrence.as_str())),
+                )?;
+            }
+        }
+        tx.commit().map_err(err)?;
+        Ok(collection)
+    }
+
     pub fn is_browser_source_collection(&self, collection_id: &str) -> Result<bool> {
         self.lock_connection()?
             .query_row(
@@ -11793,12 +11853,33 @@ fn captured_songs(tx: &Transaction<'_>, tracks: &[Track]) -> Result<Vec<(String,
     Ok(songs)
 }
 
+fn captured_playlist(conn: &Connection, id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT source_url FROM browser_sources WHERE collection_id=?1 AND kind='playlist'",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(err)
+}
+
+// Entry deletions already travel through device sync. Keep the source occurrence
+// even when its entry is absent, so a later capture can distinguish it from a new copy.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SourceSlot {
+    id: String,
+    listing: String,
+    ordinal: usize,
+    position: usize,
+}
+
 const SOURCE_SONGS: &str = "sourceSongs";
 
 /// The songs of a captured playlist that its captures brought. All others were added by a person.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum SourceSongs {
+    Slots(Vec<SourceSlot>),
     /// The entries of an ordered playlist.
     Occurrences(std::collections::HashSet<String>),
     /// The members of another one, and how often each can be there.
@@ -11841,17 +11922,32 @@ fn remember_source_entries(
         .collect::<std::result::Result<Vec<(String, String)>, _>>()
         .map_err(err)?;
     for (source_url, snapshot_id) in sources {
-        let SourceSongs::Recordings(known) = source_songs(tx, &source_url)? else {
+        let known = source_songs(tx, &source_url)?;
+        if matches!(&known, SourceSongs::Slots(_)) {
             continue;
-        };
-        // The listing of a new entry has the id of its recording.
-        let songs = SourceSongs::Occurrences(
-            entries
-                .iter()
-                .filter(|entry| known.get(&entry.listing_id).is_some_and(|count| *count > 0))
-                .map(|entry| entry.occurrence_id.clone())
-                .collect(),
-        );
+        }
+        let mut ordinals = HashMap::<&str, usize>::new();
+        let mut slots = Vec::new();
+        for (position, entry) in entries.iter().enumerate() {
+            let ordinal = ordinals.entry(&entry.listing_id).or_default();
+            let source = match &known {
+                SourceSongs::Recordings(counts) => {
+                    *ordinal < counts.get(&entry.listing_id).copied().unwrap_or(0)
+                }
+                SourceSongs::Occurrences(ids) => ids.contains(&entry.occurrence_id),
+                SourceSongs::Slots(_) => false,
+            };
+            if source {
+                slots.push(SourceSlot {
+                    id: entry.occurrence_id.clone(),
+                    listing: entry.listing_id.clone(),
+                    ordinal: *ordinal,
+                    position,
+                });
+                *ordinal += 1;
+            }
+        }
+        let songs = SourceSongs::Slots(slots);
         tx.execute(
             "UPDATE browser_imports SET payload=json_set(payload,'$.'||?2,json(?3)) WHERE snapshot_id=?1",
             params![snapshot_id, SOURCE_SONGS, encode(&songs)?],
@@ -11963,6 +12059,7 @@ fn update_captured_songs(
     source_url: &str,
     tracks: &[Track],
     complete: bool,
+    playlist: bool,
 ) -> Result<SourceSongs> {
     let mut captured = captured_songs(tx, tracks)?;
     let ordered: bool = tx
@@ -11972,6 +12069,12 @@ fn update_captured_songs(
             |row| row.get(0),
         )
         .map_err(err)?;
+    let mut unique = std::collections::HashSet::new();
+    let ordered = ordered
+        || (playlist
+            && captured
+                .iter()
+                .any(|(_, listing)| !unique.insert(listing.clone())));
     if !ordered {
         // Members alone cannot repeat a song.
         let mut seen = std::collections::HashSet::new();
@@ -12019,7 +12122,20 @@ fn update_captured_songs(
         old.push(song);
     }
     let written_on = entries_written_on(tx, collection_id)?;
+    let mut removed = Vec::new();
     match source_songs(tx, source_url)? {
+        SourceSongs::Slots(slots) => {
+            let mut known = slots
+                .into_iter()
+                .map(|slot| (slot.id.clone(), slot))
+                .collect::<HashMap<_, _>>();
+            for song in &mut old {
+                song.from_source = known.remove(&song.occurrence).is_some();
+            }
+            if playlist {
+                removed.extend(known.into_values());
+            }
+        }
         SourceSongs::Occurrences(known) => {
             for song in &mut old {
                 song.from_source = known.contains(&song.occurrence);
@@ -12040,6 +12156,17 @@ fn update_captured_songs(
         }
     }
 
+    let hidden = removed
+        .iter()
+        .map(|slot| (slot.listing.as_str(), slot.ordinal))
+        .collect::<std::collections::HashSet<_>>();
+    let mut ordinals = HashMap::<String, usize>::new();
+    captured.retain(|(_, listing)| {
+        let ordinal = ordinals.entry(listing.clone()).or_default();
+        let keep = !hidden.contains(&(listing.as_str(), *ordinal));
+        *ordinal += 1;
+        keep
+    });
     // The place of each song in the capture. The songs from the source go first.
     let mut free = HashMap::<&str, std::collections::VecDeque<usize>>::new();
     for from_source in [true, false] {
@@ -12103,8 +12230,27 @@ fn update_captured_songs(
 
     let from_source = rows.iter().filter(|song| song.from_source);
     if ordered {
-        let songs =
-            SourceSongs::Occurrences(from_source.map(|song| song.occurrence.clone()).collect());
+        ordinals.clear();
+        let mut slots = Vec::new();
+        for (position, song) in rows.iter().enumerate().filter(|(_, song)| song.from_source) {
+            let Some(listing) = &song.listing else {
+                continue;
+            };
+            let ordinal = ordinals.entry(listing.clone()).or_default();
+            while hidden.contains(&(listing.as_str(), *ordinal)) {
+                *ordinal += 1;
+            }
+            slots.push(SourceSlot {
+                id: song.occurrence.clone(),
+                listing: listing.clone(),
+                ordinal: *ordinal,
+                position,
+            });
+            *ordinal += 1;
+        }
+        slots.extend(removed);
+        slots.sort_by_key(|slot| slot.position);
+        let songs = SourceSongs::Slots(slots);
         let unchanged =
             entries == before.len() && rows.iter().map(|song| &song.occurrence).eq(&before);
         if !unchanged {

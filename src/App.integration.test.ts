@@ -1243,7 +1243,7 @@ beforeEach(() => {
             const ordinal = seen.get(track.id) ?? 0;
             seen.set(track.id, ordinal + 1);
             const hit = entries.some(entry => entry.trackId === track.id && entry.ordinal === ordinal);
-            if (hit) removed.push({ trackId: track.id, ordinal });
+            if (hit) removed.push({ trackId: track.id, ordinal, occurrenceId: `entry-${ordinal}` });
             return !hit;
           });
           playlistRemoved = mockCollectionRows.length === 0;
@@ -2670,6 +2670,20 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "update_track")).toBe(false);
   });
 
+  it("restores removed songs from a saved online playlist menu", async () => {
+    delayedBrowserImports = Promise.resolve([{ ...latestImport, kind: "playlist" }]);
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await refreshSidebarBrowserImports();
+    const card = importedPlaylistCard("Latest Saved Import")!;
+    card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 180 }));
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".playlist-menu button")].find(button => menuActionText(button) === "Restore removed songs")!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("restore_collection", { collectionId: latestImport.collectionId, removedSongs: true });
+  });
+
   it("starts in Library without auto-opening a saved Spotify playlist", async () => {
     delayedBrowserImports = Promise.resolve([{ ...latestImport, provider: "spotify", kind: "playlist" }]);
     const instance = mount(App, { target: document.body });
@@ -4012,8 +4026,8 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("remove_playlist_entries", { playlistId: "collection-full", entries: [{ trackId: collectionTrack.id, ordinal: 1 }] });
   });
 
-  it("removes only the chosen copy of a duplicated recording through the row menu", async () => {
-    delayedBrowserImports = Promise.resolve([]);
+  it.each([false, true])("removes only the chosen copy of a duplicated recording through the row menu (online %s)", async online => {
+    delayedBrowserImports = Promise.resolve(online ? [{ ...latestImport, kind: "playlist" }] : []);
     mockCollectionRows = [
       { ...collectionTrack, provenance: { playlistPosition: 1 } },
       { ...collectionTrack, provenance: { playlistPosition: 2 } },
@@ -4022,7 +4036,8 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    collectionCard().click(); await settle();
+    if (online) await refreshSidebarBrowserImports();
+    (online ? importedPlaylistCard("Latest Saved Import") : collectionCard())!.click(); await settle();
     mocks.call.mockClear();
     const rows = [...document.querySelectorAll<HTMLElement>(".shared-track-list > li")];
     expect(rows).toHaveLength(2);
@@ -4034,6 +4049,11 @@ describe("saved recording navigation", () => {
     await settle(); await settle();
     expect(mockCollectionRows).toHaveLength(1);
     expect(document.querySelectorAll(".shared-track-list > li")).toHaveLength(1);
+    if (online) {
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Undo")!.click();
+      await settle();
+      expect(mocks.call).toHaveBeenCalledWith("restore_collection", { collectionId: latestImport.collectionId, removedSongs: true, entryIds: ["entry-1"] });
+    }
   });
 
   it.each(["bandcamp","youtube","local"])("uses the shared playlist header for %s collections", async provider => {

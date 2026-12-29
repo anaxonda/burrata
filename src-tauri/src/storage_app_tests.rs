@@ -1084,8 +1084,11 @@ mod storage_tests {
         let members = s
             .list_tracks("collection", Some(&again.collection_id))
             .unwrap();
-        assert_eq!(members.len(), 1);
-        assert!(members[0].favorite);
+        // The two positions of A survive. The merged alias B adds no third entry.
+        assert_eq!(members.len(), 2);
+        assert!(members
+            .iter()
+            .all(|track| track.id == primary && track.favorite));
         assert_eq!(s.recording_id(&format!("spotify:{b}")).unwrap(), primary);
         assert_eq!(
             s.load_browser_import(&first.id).unwrap().tracks[0].provenance["occurrencePositions"],

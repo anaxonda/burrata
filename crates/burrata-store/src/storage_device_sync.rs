@@ -10334,6 +10334,53 @@ mod tests {
     }
 
     #[test]
+    fn removed_source_occurrences_stay_removed_across_devices_and_refreshes() {
+        for position in [0, 2] {
+            let (dir, desktop) = open();
+            let (_other, phone) = open();
+            let pid = capture(&desktop, &["1", "2", "1"], true);
+            settle(&desktop, &phone);
+            let id = desktop.list_playlist_occurrences(&pid).unwrap()[position]
+                .occurrence_id
+                .clone();
+            let peer = phone.list_playlist_occurrences(&pid).unwrap()[position]
+                .occurrence_id
+                .clone();
+            phone.remove_playlist_occurrences(&pid, &[peer]).unwrap();
+            settle(&desktop, &phone);
+            let desktop = reopened(&dir, desktop);
+            capture(&desktop, &["1", "2", "1"], false);
+            capture(&desktop, &["1", "2", "1", "3"], true);
+            settle(&desktop, &phone);
+            let expected = if position == 0 {
+                songs(&["2", "1", "3"])
+            } else {
+                songs(&["1", "2", "3"])
+            };
+            assert_eq!(entry_titles(&desktop, &pid), expected);
+            assert_eq!(entry_titles(&phone, &pid), expected);
+            desktop
+                .restore_captured_songs(&pid, Some(&[id]), false)
+                .unwrap();
+            capture(&desktop, &["1", "2", "1", "3"], true);
+            settle(&desktop, &phone);
+            assert_eq!(entry_titles(&phone, &pid), songs(&["1", "2", "1", "3"]));
+        }
+    }
+
+    #[test]
+    fn removal_before_first_play_survives_recapture_until_restored() {
+        let (_dir, store) = open();
+        let pid = capture(&store, &["1", "2"], true);
+        store.remove_from_collection(&pid, &songs(&["1"])).unwrap();
+        capture(&store, &["2"], true);
+        capture(&store, &["1", "2", "3"], true);
+        assert_eq!(entry_titles(&store, &pid), songs(&["2", "3"]));
+        store.restore_captured_songs(&pid, None, false).unwrap();
+        assert_eq!(entry_titles(&store, &pid), songs(&["1", "2", "3"]));
+    }
+
+    #[test]
     fn repeats_in_the_source_come_and_go_with_it() {
         let (_da, a) = open();
         let (_db, b) = open();

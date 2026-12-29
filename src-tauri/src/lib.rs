@@ -1852,18 +1852,37 @@ fn playlist_watcher_running(state: State<'_, AppState>) -> bool {
 
 #[tauri::command]
 async fn sync_playlists(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     only_changes: Option<bool>,
 ) -> Result<playlist_sync::PlaylistSyncStatus> {
     let store = state.store.clone();
     let history = state.history.clone();
     tokio::task::spawn_blocking(move || {
-        let sync = if only_changes.unwrap_or(false) {
-            playlist_sync::sync_playlists_with_history
-        } else {
-            playlist_sync::force_sync_playlists_with_history
-        };
-        sync(&store, &store.settings()?, &history)
+        let settings = store.settings()?;
+        if only_changes.unwrap_or(false) {
+            return playlist_sync::sync_playlists_with_history(&store, &settings, &history);
+        }
+        use playlist_sync::DjChoice;
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+        playlist_sync::sync_interactive(&store, &settings, &history, &|name| match app
+            .dialog()
+            .message(format!(
+                "{name} may contain changes from another app. Replace it or save a separate copy?"
+            ))
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                "Replace".into(),
+                "Keep both".into(),
+                "Cancel".into(),
+            ))
+            .blocking_show_with_result()
+        {
+            MessageDialogResult::Yes => DjChoice::Replace,
+            MessageDialogResult::No => DjChoice::KeepBoth,
+            MessageDialogResult::Custom(label) if label == "Replace" => DjChoice::Replace,
+            MessageDialogResult::Custom(label) if label == "Keep both" => DjChoice::KeepBoth,
+            _ => DjChoice::Cancel,
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -7307,13 +7326,17 @@ async fn delete_collection(
 async fn restore_collection(
     state: State<'_, AppState>,
     collection_id: String,
+    removed_songs: Option<bool>,
+    entry_ids: Option<Vec<String>>,
 ) -> Result<Collection> {
-    service_typed(
-        &state,
-        "restore_collection",
-        serde_json::json!({"collectionId": collection_id}),
-    )
-    .await
+    let mut args = serde_json::json!({"collectionId": collection_id});
+    if removed_songs == Some(true) {
+        args["removedSongs"] = true.into();
+        if let Some(ids) = entry_ids {
+            args["entryIds"] = serde_json::json!(ids);
+        }
+    }
+    service_typed(&state, "restore_collection", args).await
 }
 #[tauri::command]
 async fn create_collection(state: State<'_, AppState>, name: String) -> Result<Collection> {
