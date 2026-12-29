@@ -14661,6 +14661,22 @@ describe("native playback frontend", () => {
       expect(button("Remove beat correction")).toBeUndefined();
     });
 
+    it("replaces a calculated tempo with steady taps until reset", async () => {
+      showRing();
+      const snapshot = await openTiming(gridTrack, 200);
+      button("Tap to the beat")!.click(); await settle();
+      await tapSong(snapshot, { slip: i => 100 * i });
+      const [saved] = sent("set_beat_correction");
+      expect(saved).toMatchObject({ track: { id: gridTrack.id }, periodMs: 600 });
+      expect(saved!.referenceMs % 600).toBe(120);
+      expect(document.body.textContent).toContain("Your taps replace the calculated tempo for this song.");
+      await openSheet();
+      expect(beatInfo()).toBe("Following the beat you tapped.");
+      button("Remove beat correction")!.click(); await settle();
+      expect(sent("set_beat_correction")[1]).toMatchObject({ remove: true });
+      expect(beatInfo()).toContain("Analysed beat grid");
+    });
+
     /** The guest page: a browser that may see beats but not save anything on the server. */
     async function asGuest() {
       const { webDevice } = await import("./lib/web-device.svelte");

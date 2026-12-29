@@ -594,9 +594,10 @@ The API lacks a reason for an unsupported route or a size limit. It also cannot 
 ## Word lookup in lyrics
 
 - `download_dictionary` runs until it is done or fails; no tool cancels it.
-- Browser guests can use only the dictionaries installed on the host.
-  `lookup_word_online` is denied to them, because the host's connection would
-  send what a guest types to Wiktionary.
+- Listening guests with Search online can use `lookup_word_online` when an installed
+  dictionary has no entry. The host sends the word to Wiktionary. See
+  [guest listening](specs/guest-listening.md#word-lookup-in-lyrics) for limits.
+
 ## Playlist entries (2026-12-28)
 
 - [api] Done: `ui_list_tracks_page` and `list_track_prefix` rows carry `playlistEntryId`, and `remove_playlist_entries` takes `entries:[{trackId, entryId}]`, so a changed list never makes it remove another copy. `get_playlist` and the automation-shaped `list_tracks_page` do not carry it yet, and `move_playlist_entry` still goes by position.

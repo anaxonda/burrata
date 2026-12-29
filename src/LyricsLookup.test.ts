@@ -223,9 +223,9 @@ describe("looking up words in lyrics", () => {
     installed = false; lyricsLookup.set(true);
     await show({ wordLookup: { manage: false, translate: false }, translateLyrics: null });
     await click(word("sais"));
-    expect(popup()!.textContent).toContain("The host has no French dictionary.");
+    expect(popup()!.textContent).toContain("to love");
     expect(button(/^Download/)).toBeUndefined();
-    expect(asked()).toEqual(["lookup_dictionary_word"]);
+    expect(asked()).toEqual(["lookup_dictionary_word", "lookup_word_online"]);
     await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
     window.getSelection()!.selectAllChildren(document.querySelector("[data-lyric-line]")!);
     document.dispatchEvent(new Event("selectionchange")); await new Promise(done => setTimeout(done, 300)); await settle();
@@ -883,6 +883,7 @@ describe("the setting", () => {
   it("has no dictionaries to manage for a guest", async () => {
     lyricsLookup.set(true);
     const target = await open(false);
+    expect(target.textContent).toContain("the server sends the word to Wiktionary");
     expect(target.querySelector("[aria-label='Dictionary to download'], button:not(details button)")).toBeNull();
     expect(call).not.toHaveBeenCalled();
   });

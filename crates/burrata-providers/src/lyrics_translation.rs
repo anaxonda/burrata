@@ -131,9 +131,9 @@ fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-// Serialize only requests for the same song, including mixed whole-song
+// Serialize requests for the same key, including mixed whole-song
 // and legacy batch callers. Unrelated songs must not wait out a provider timeout.
-fn song_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn request_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
     type Locks = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
     static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
     let mut locks = LOCKS
@@ -609,7 +609,7 @@ async fn translate_validated_document(
     let key = cache_key(&connection, &source_hash, &around);
     let ai_first = connection.provider == LyricsTranslationProvider::AiThenGoogle;
     let _guard = if ai_first || connection.provider == LyricsTranslationProvider::GoogleFree {
-        Some(song_lock(&key).lock_owned().await)
+        Some(request_lock(&key).lock_owned().await)
     } else {
         None
     };

@@ -13,6 +13,11 @@ const jellyfinOnly: GuestSwitches = {
 };
 
 describe("guest library gate", () => {
+  it("uses the lyrics permission for Wiktionary even for a word like spotify", () => {
+    const args = { language: "en", word: "spotify" };
+    expect(refusedLocally("lookup_word_online", args, jellyfinOnly)).toBe(false);
+    expect(refusedLocally("lookup_word_online", args, { ...jellyfinOnly, searchOnline: false })).toBe(true);
+  });
   it("refuses saved-library, playlist and collection reads the host did not share", () => {
     expect(refusedLocally("list_playlists", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("list_collections", {}, jellyfinOnly)).toBe(true);

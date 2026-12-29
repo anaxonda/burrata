@@ -1703,8 +1703,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   const tapBeatNote = $derived.by(() => !playingTrack ? "Play a song first." : paused ? "Start the song first." : !beatDetectionOn ? "Turn on beat detection first." : beatOnRadio && !tapBeats() ? "No beat found on this station yet." : "");
   const hasBeatCorrection = $derived.by(() => beatDetectionOn && (beatFix?.key === beatSongKey && (!beatOnRadio || Boolean(npBeatGrid.origin)) || npFixedLock?.key === beatLiveKey));
-  /** The corrected tempo, only where the correction changed the beat level (twice, half …). */
+  /** The tapped tempo or a changed beat level (twice, half …). */
   const correctedBpm = $derived.by(() => {
+    if (npBeatGrid.tapped) return parseBeatGrid(npBeatGrid.track?.provenance)?.bpm ?? null;
     const shown = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.track?.provenance)?.bpm : npFixedLock?.key === beatLiveKey ? npFixedLock.estimate.bpm : null;
     const raw = npBeatGrid.origin ? parseBeatGrid(npBeatGrid.raw?.provenance)?.bpm : npLocked?.estimate.bpm;
     return shown && raw && Math.abs(shown / raw - 1) > 0.2 ? shown : null;
@@ -1743,11 +1744,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (session.song !== tapOwner) { tapSongChanged(); return; }
     const beats = tapBeats(), key = beatSongKey;
     const fit = fitTaps(tapTimes, visualDelayMs);
-    // Only an analysis can overrule steady taps, not a song's live tempo.
-    const decision = !fit.ok || beatOnRadio && !beats ? null : decideCorrection(beats?.shown ?? null, beats?.live && !beatOnRadio ? null : beats?.raw ?? null, fit.correction);
-    if (!fit.ok || !decision || decision.kind === "mismatch") {
+    const decision = !fit.ok || beatOnRadio && !beats ? null : decideCorrection(beats?.shown ?? null, beats?.raw ?? null, fit.correction);
+    const radioFix = fit.ok && beatOnRadio && beats?.live ? liveFix({ bpm: npLocked!.estimate.bpm, atMs: npLocked!.atMs }, fit.correction) : null;
+    if (!fit.ok || !decision || beatOnRadio && beats?.live && !radioFix) {
       tapTimes = [];
-      tapSession = { ...session, count: 0, error: !fit.ok ? fit.message : decision?.message ?? "No beat found on this station yet" };
+      tapSession = { ...session, count: 0, error: !fit.ok ? fit.message : decision ? "Tap along with the station’s beat and try again." : "No beat found on this station yet" };
       return;
     }
     const track = beatAudioTrack;
@@ -1757,8 +1758,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     showTimingMenu = false;
     if (decision.kind === "fits") { setNotice(decision.message); return; }
     const correction = fit.correction;
-    if (beatOnRadio && beats?.live) {
-      const fix = liveFix({ bpm: npLocked!.estimate.bpm, atMs: npLocked!.atMs }, correction)!;
+    if (radioFix) {
+      const fix = radioFix;
       const previous = liveBeatFix;
       liveBeatFix = { key: beatLiveKey, fix, bpm: npLocked!.estimate.bpm, model: Boolean(npLocked!.estimate.modelGrid) }; applyLiveBeatFix();
       tapUndo = async () => { liveBeatFix = previous; applyLiveBeatFix(); };

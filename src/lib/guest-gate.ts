@@ -122,6 +122,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
     if (tool === "get_track" || tool === "get_tracks") return perms.searchOnline || sharesSaved || playlists.mode !== "none";
     return true;
   }
+  if (tool === "lookup_word_online") return perms.searchOnline;
   if (listed("SEARCH_TOOLS")) return perms.searchOnline || spotifySearch;
   if (listed("PLAYBACK_READ_TOOLS")) return perms.playback !== "none";
   if (listed("QUEUE_TOOLS") || listed("FULL_PLAYBACK_TOOLS")) return false;

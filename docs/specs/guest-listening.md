@@ -65,6 +65,19 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
 - Not built here (needs a certificate and name-resolution change): a link on the host's `.local` name. Links keep using the host's chain URL (fixed port, LAN address fallback).
 - Party still uses its own tool list for what is not a library read.
 
+## Word lookup in lyrics
+
+Listening guests may read installed dictionaries. Search online also allows
+`lookup_word_online`, like lyrics. The server sends only the word and its forms to
+English Wiktionary. Language choices stay the same. This grants no translation,
+AI, paid service or dictionary management. Party guests have no lookup.
+
+The server shares a one-day cache of pages and misses. In a rolling minute,
+allow four outgoing requests per guest and six across guests, including base
+words and retries. Stop guests after ten total requests including the owner's.
+The owner bypasses these limits. Everyone observes Wiktionary’s Retry-After.
+Cached pages remain available during a wait.
+
 ## What a party shares
 
 `PartySettings.libraryAccess` is the record guests have: saved music, and playlists None / Selected / All. Default:
@@ -117,7 +130,7 @@ check (`pageCapabilities().beats`); party guests never have it.
 
 * **With it on**, a listening guest gets the full Display menu and the beat views through the paired devices' path
   (`stream/sign` returns a `beatKey`, `get_stream_beats` polls it). Presets and display choices are kept in the
-  guest's browser only. Radio has no beat analysis. No key is computed, and taps and corrections stay host-only.
+  guest's browser only. Radio has no beat analysis. No key is computed. Guest taps stay in that browser.
 * **With it off** (or unknown), the Display menu holds only the choices that need no analysis (background, tint,
   square or record at a still or 33⅓ rpm turn, layout). No beat control is shown and no `beatKey` is issued.
 * **Same authorisation as the stream**: a ticket is issued only from a signed, probed link the guest was allowed,
@@ -125,7 +138,7 @@ check (`pageCapabilities().beats`); party guests never have it.
   applies to its beats from the next song loaded.
 * **Songs the host shares with this guest** (the check made for playing them, repeated before the store is read): the
   host's saved beats of exactly that audio answer the first poll. Such lookups read one file at a time, for at most 10 s;
-  a file that has not changed is not read again. Tapped beats and tempo edits stay host-only.
+  a file that has not changed is not read again. The host’s corrections stay private.
 * **Any other song: nothing of the host's is read.** The answer comes from an analysis of the audio the guest is served,
   or from the guests' cache: results computed for guests only, in memory (512 songs, 7 days, gone at a restart), keyed
   by source, encoding, duration and conversion, and only where the encoding is known. A public-source play therefore

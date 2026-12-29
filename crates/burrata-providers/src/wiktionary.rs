@@ -25,26 +25,19 @@ const MAX_TEXT: usize = 180;
 const RETRY_AFTER: Duration = Duration::from_millis(700);
 /// After "too many requests" nothing is asked for this long.
 const REST: Duration = Duration::from_secs(60);
-const MAX_REST: Duration = Duration::from_secs(10 * 60);
-const BUSY: &str = "Wiktionary asks to wait; try again in a minute";
+const BUSY: &str = "Wiktionary is busy. Try again shortly.";
 const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const CACHE_LIMIT: usize = 256;
 
-type Kept = HashMap<String, (Instant, Option<Found>)>;
-fn cache() -> &'static Mutex<Kept> {
-    static CACHE: OnceLock<Mutex<Kept>> = OnceLock::new();
-    CACHE.get_or_init(Mutex::default)
-}
-
 /// Forms of a base word, or meanings of the word itself.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Part {
     kind: String,
     base: Option<String>,
     texts: Vec<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Page {
     parts: Vec<Part>,
     examples: Vec<Example>,
@@ -283,9 +276,54 @@ fn titles(code: &str, word: &str, longer: &[String], starts_line: bool) -> Vec<S
     out
 }
 
+/// Count actual page requests, including base words and retries. Owners bypass
+/// guest limits, but recent owner activity reduces the room left for guests.
+#[derive(Default)]
+struct Traffic {
+    // Keep each page, including misses, so a retry can finish a long lookup.
+    kept: HashMap<String, (Instant, Option<Page>)>,
+    recent: Vec<(Instant, Option<String>)>,
+    resting: Option<Instant>,
+}
+
+impl Traffic {
+    fn admit(&mut self, guest: Option<&str>) -> Result<(), Trouble> {
+        let now = Instant::now();
+        if self.resting.is_some_and(|until| now < until) {
+            return Err(Trouble::Busy);
+        }
+        self.recent.retain(|(at, _)| now.duration_since(*at) < REST);
+        if let Some(id) = guest {
+            let guests = self.recent.iter().filter_map(|(_, who)| who.as_deref());
+            if self.recent.len() >= 10
+                || guests.clone().count() >= 6
+                || guests.filter(|who| *who == id).count() >= 4
+            {
+                return Err(Trouble::Busy);
+            }
+        }
+        if self.recent.len() == 10 {
+            self.recent.remove(0);
+        }
+        self.recent.push((now, guest.map(str::to_owned)));
+        Ok(())
+    }
+}
+
+fn retry_after(value: &str) -> Option<Duration> {
+    if let Ok(seconds) = value.trim().parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    Some(
+        (date.to_utc() - chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default(),
+    )
+}
+
 enum Trouble {
-    /// Too many requests; for how long, when it says so.
-    Busy(Option<Duration>),
+    Busy,
     Other(String),
 }
 impl<T: Into<String>> From<T> for Trouble {
@@ -297,43 +335,56 @@ impl<T: Into<String>> From<T> for Trouble {
 struct Source {
     client: Client,
     address: Url,
-    resting: &'static Mutex<Option<Instant>>,
+    traffic: &'static Mutex<Traffic>,
+    guest: Option<String>,
 }
 
 impl Source {
     /// `None` when there is no such page. A failure is tried once more, then told; it never
     /// counts as "no such page".
     async fn page(&self, title: &str, code: &str) -> Result<Option<Page>, String> {
+        let key = format!("{code}\0{title}");
+        if let Ok(mut traffic) = self.traffic.lock() {
+            traffic.kept.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
+            if let Some((_, page)) = traffic.kept.get(&key) {
+                return Ok(page.clone());
+            }
+        }
         let mut address = self.address.clone();
         address
             .path_segments_mut()
             .map_err(|()| "Invalid Wiktionary address")?
             .pop_if_empty()
             .push(&title.replace(' ', "_"));
-        if let Ok(resting) = self.resting.lock() {
-            if resting.is_some_and(|until| Instant::now() < until) {
-                return Err(BUSY.into());
-            }
-        }
         let mut answer = self.once(address.clone()).await;
         // Again once, unless it says that this is too soon.
-        if !matches!(&answer, Ok(_) | Err(Trouble::Busy(Some(_)))) {
+        if matches!(&answer, Err(Trouble::Other(_))) {
             tokio::time::sleep(RETRY_AFTER).await;
             answer = self.once(address).await;
         }
-        match answer {
-            Ok(value) => Ok(value.map(|value| parse(&value, code))),
-            Err(Trouble::Other(message)) => Err(message),
-            Err(Trouble::Busy(wait)) => {
-                if let Ok(mut resting) = self.resting.lock() {
-                    *resting = Some(Instant::now() + wait.unwrap_or(REST).min(MAX_REST));
+        let page = match answer {
+            Ok(value) => value.map(|value| parse(&value, code)),
+            Err(Trouble::Other(message)) => return Err(message),
+            Err(Trouble::Busy) => return Err(BUSY.into()),
+        };
+        if let Ok(mut traffic) = self.traffic.lock() {
+            let kept = &mut traffic.kept;
+            if kept.len() >= CACHE_LIMIT {
+                let oldest = kept.iter().min_by_key(|(_, (at, _))| *at);
+                if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
+                    kept.remove(&oldest);
                 }
-                Err(BUSY.into())
             }
+            kept.insert(key, (Instant::now(), page.clone()));
         }
+        Ok(page)
     }
 
     async fn once(&self, address: Url) -> Result<Option<Value>, Trouble> {
+        self.traffic
+            .lock()
+            .map_err(|_| Trouble::Busy)?
+            .admit(self.guest.as_deref())?;
         let mut response = self
             .client
             .get(address)
@@ -343,13 +394,17 @@ impl Source {
         match response.status() {
             StatusCode::OK => {}
             StatusCode::NOT_FOUND => return Ok(None),
-            StatusCode::TOO_MANY_REQUESTS => {
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
                 let wait = response
                     .headers()
                     .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok()?.trim().parse().ok())
-                    .map(Duration::from_secs);
-                return Err(Trouble::Busy(wait));
+                    .and_then(|value| retry_after(value.to_str().ok()?))
+                    .unwrap_or(REST);
+                let now = Instant::now();
+                let until = now.checked_add(wait).unwrap_or(now + REST);
+                let mut traffic = self.traffic.lock().map_err(|_| Trouble::Busy)?;
+                traffic.resting = traffic.resting.max(Some(until));
+                return Err(Trouble::Busy);
             }
             status => {
                 return Err(format!("Wiktionary returned HTTP {}", status.as_u16()).into());
@@ -460,16 +515,10 @@ pub async fn lookup(
     word: &str,
     longer: &[String],
     starts_line: bool,
+    guest: Option<String>,
 ) -> Result<Option<Found>, String> {
     let (code, name, _) = language(code).ok_or("Wiktionary is not asked in this language")?;
     let titles = titles(code, word, longer, starts_line);
-    let key = format!("{code}\0{}", titles.join("\0"));
-    if let Ok(mut kept) = cache().lock() {
-        kept.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
-        if let Some((_, found)) = kept.get(&key) {
-            return Ok(found.clone());
-        }
-    }
     // Kept, so that one connection serves a word and its base words.
     static CLIENT: OnceLock<Client> = OnceLock::new();
     let client = match CLIENT.get() {
@@ -479,23 +528,14 @@ pub async fn lookup(
             CLIENT.get_or_init(|| new).clone()
         }
     };
-    static RESTING: Mutex<Option<Instant>> = Mutex::new(None);
+    static TRAFFIC: OnceLock<Mutex<Traffic>> = OnceLock::new();
     let source = Source {
         client,
         address: Url::parse(SOURCE).expect("a constant address"),
-        resting: &RESTING,
+        traffic: TRAFFIC.get_or_init(Mutex::default),
+        guest,
     };
-    let found = source.find(code, name, titles).await?;
-    if let Ok(mut kept) = cache().lock() {
-        if kept.len() >= CACHE_LIMIT {
-            let oldest = kept.iter().min_by_key(|(_, (at, _))| *at);
-            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
-                kept.remove(&oldest);
-            }
-        }
-        kept.insert(key, (Instant::now(), found.clone()));
-    }
-    Ok(found)
+    source.find(code, name, titles).await
 }
 
 fn client() -> Result<Client, String> {
