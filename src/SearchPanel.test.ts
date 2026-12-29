@@ -7,6 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 const apiCall = vi.hoisted(() => vi.fn());
 vi.mock("./lib/api", () => ({ call: apiCall, desktop: () => true }));
 import SearchPanel from "./SearchPanel.svelte";
+import { createGuestArtistSuggestions } from "./lib/federated-artist-suggestions";
 import { chip, chooseSort, direction, durationInput, moreAction, moreSwitch, setDirection, sortRow, typeDuration } from "./test-list-controls";
 import * as phone from "./lib/phone.svelte";
 
@@ -230,6 +231,31 @@ describe("SearchPanel", () => {
     page.resolve({ complete: true, results: artists("discogs") });
     await settle();
     expect(lookups()).toHaveLength(4);
+  });
+
+  it("merges browser guest results after choosing a Deezer suggestion", async () => {
+    const sources = ["deezer", "monochrome"].map(id => ({ id, name: id, kinds: ["track"] }));
+    const suggest = createGuestArtistSuggestions(async <T,>(_command: string, args: Record<string, unknown>) =>
+      (args.provider === "deezer" ? [{ artist: { provider: "deezer", id: "1" }, name: "Fixture Band" }] : []) as T,
+      () => sources, () => ({ searchOnline: true, library: { mode: "none" }, playback: "none", browserPlaylists: true,
+        savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: true, downloadOnServer: false }));
+    const searchSource = vi.fn(async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => ({ complete: true, results: [
+      { id: sourceId, sourceId, kind: "track", title: "Song", track: { id: sourceId, provider: sourceId, providerId: sourceId,
+        title: "Song", artist: "Fixture Band", isrc: "USABC1234567", durationSeconds: 180, favorite: false } },
+    ] }));
+    const target = render({ initialSources: undefined, hideLibrary: true, availableSources: sources,
+      federatedArtistSuggestions: suggest, searchSource });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.focus();
+    input.value = "fix";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(target.querySelector("#artist-search-suggestions")?.textContent).toContain("Fixture Band"));
+    target.querySelector<HTMLButtonElement>("#artist-search-suggestions button")!.click();
+    await settle();
+    expect(searchSource).toHaveBeenCalledTimes(2);
+    expect(searchSource).toHaveBeenCalledWith(expect.objectContaining({ query: "Fixture Band" }));
+    expect(target.querySelectorAll(".compact-track")).toHaveLength(1);
   });
 
   it("merges proven party tracks using only injected searches", async () => {
@@ -839,6 +865,91 @@ describe("SearchPanel", () => {
     expect(rows[0]?.closest(".source-group")?.getAttribute("aria-label")).toBe("Albums results");
   });
 
+  async function groupResults(target: HTMLElement, by: "Source" | "None") {
+    const toggle = target.querySelector<HTMLButtonElement>(".list-header-options")!;
+    if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+    await settle();
+    chip(document, by)!.click();
+    await settle();
+    expect(Boolean(target.querySelector(".source-subgroup"))).toBe(by === "Source");
+  }
+
+  it("keeps artist proof completed while grouped by source", async () => {
+    const pending = deferred();
+    const id = "00000000-0000-4000-8000-000000000021";
+    const url = "https://music.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa";
+    apiCall.mockImplementation(command => command === "catalog_search_identity_links" ? pending.promise : Promise.resolve({}));
+    const target = render({ initialSources: undefined, query: "Band",
+      availableSources: ["musicbrainz", "youtube-music"].map(id => ({ id, name: id, kinds: ["artist", "track"] })),
+      searchSource: async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => ({ complete: true, results: [
+        { id: sourceId, sourceId, kind: "artist", title: "Band", url: sourceId === "musicbrainz" ? `https://musicbrainz.org/artist/${id}` : url,
+          data: { artist: { provider: sourceId, id: sourceId === "musicbrainz" ? id : "UCaaaaaaaaaaaaaaaaaaaaaa" } } },
+      ] }) });
+    await settle();
+    expect(apiCall).toHaveBeenCalledWith("catalog_search_identity_links", expect.anything());
+    await groupResults(target, "Source");
+    pending.resolve({ [`artist:musicbrainz:${id}`]: [url] });
+    await settle();
+    expect(target.querySelectorAll(".source-results article")).toHaveLength(2);
+    await groupResults(target, "None");
+    expect(target.querySelectorAll(".source-results article")).toHaveLength(1);
+  });
+
+  it("reuses verified playback through repeated source grouping changes", async () => {
+    const video = "0123456789a";
+    const command = "catalog_search_verified_playback_links";
+    apiCall.mockImplementation(name => Promise.resolve(name === command ? [video] : undefined));
+    const target = render({ initialSources: undefined, query: "Song",
+      availableSources: ["deezer", "youtube-music"].map(id => ({ id, name: id, kinds: ["track"] })),
+      searchSource: async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => ({ complete: true, results: [
+        { id: sourceId, sourceId, kind: "track", title: "Song", track: { id: sourceId, provider: sourceId, providerId: sourceId,
+          sourceUrl: sourceId === "deezer" ? "" : `https://www.youtube.com/watch?v=${video}`,
+          title: "Song", artist: "Artist", durationSeconds: 180, favorite: false } },
+      ] }) });
+    await settle();
+    await vi.waitFor(() => expect(target.querySelectorAll(".compact-track")).toHaveLength(1));
+    const checks = () => apiCall.mock.calls.filter(([name]) => name === command);
+    expect(checks()).toHaveLength(1);
+    for (let i = 0; i < 2; i++) {
+      await groupResults(target, "Source");
+      expect(target.querySelectorAll(".compact-track")).toHaveLength(2);
+      await groupResults(target, "None");
+      expect(target.querySelectorAll(".compact-track")).toHaveLength(1);
+    }
+    expect(checks()).toHaveLength(1);
+    window.dispatchEvent(new Event("library-changed"));
+    await settle();
+    expect(checks()).toHaveLength(2);
+  });
+
+  it("labels adjacent namesakes only after the pointer leaves an intervening artist", async () => {
+    const pending = deferred();
+    apiCall.mockResolvedValue({});
+    const target = render({ initialSources: undefined, query: "Alpha",
+      availableSources: ["bandcamp", "musicbrainz"].map(id => ({ id, name: id, kinds: ["artist"] })),
+      searchSource: ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => sourceId === "musicbrainz" ? pending.promise
+        : Promise.resolve({ complete: true, results: ["Alpha", "Beta"].map(title => ({ id: title, kind: "artist", sourceId, title })) }) });
+    await settle();
+    const results = target.querySelector(".source-results")!;
+    const rows = () => [...results.querySelectorAll("article")];
+    expect(rows()).toHaveLength(2);
+    rows()[1]!.dispatchEvent(new Event("pointermove", { bubbles: true }));
+    await settle();
+    pending.resolve({ complete: true, results: [{ id: "mb", kind: "artist", sourceId: "musicbrainz", title: "Alpha",
+      data: { artist: { provider: "musicbrainz", id: "mb" } } }] });
+    await settle();
+    expect(rows()).toHaveLength(3);
+    expect(rows()[1]!.textContent).toContain("Beta");
+    expect(results.querySelector(".possible-artist-label")).toBeNull();
+    results.dispatchEvent(new Event("pointerleave"));
+    await settle();
+    expect(results.querySelectorAll(".possible-artist-label")).toHaveLength(1);
+    expect(rows()[0]!.querySelector(".possible-artist-label")).not.toBeNull();
+    expect(rows()[0]!.textContent).toContain("musicbrainz");
+    expect(rows()[1]!.textContent).toContain("Alpha");
+    expect(rows()[2]!.textContent).toContain("Beta");
+  });
+
   it("groups unproven same-name artists under a muted label without merging them", async () => {
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
       mode: "online", sourceId: "custom", sourceIds: ["bandcamp", "musicbrainz"], merged: true,
@@ -980,13 +1091,13 @@ describe("SearchPanel", () => {
       providerId: mb, artist: "Artist", durationSeconds: 180, favorite: false, provenance: {} };
     const direct = { ...recording, title: "Direct video title", id: `youtube:${video}`, provider: "youtube", providerId: video, sourceUrl: youtubeUrl };
     const onPlay = vi.fn();
-    const onContext = vi.fn(), onDownload = vi.fn();
+    const onContext = vi.fn(), onDownload = vi.fn(), onDownloadTracks = vi.fn();
     apiCall.mockResolvedValue({});
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
       mode: "online", sourceId: "merged", sourceIds: ["musicbrainz", "youtube-music"],
     }));
     const target = render({
-      initialSources: undefined, query: "Artist title", onPlay, onContext, onDownload,
+      initialSources: undefined, query: "Artist title", onPlay, onContext, onDownload, onDownloadTracks, onPlaylistTracks: vi.fn(),
       availableSources: [
         { id: "musicbrainz", name: "MusicBrainz", kinds: ["track"] },
         { id: "youtube-music", name: "YouTube Music", kinds: ["track"] },
@@ -1008,6 +1119,12 @@ describe("SearchPanel", () => {
     track.closest("article")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     track.querySelector<HTMLButtonElement>('[aria-label="Download Catalog title"]')!.click();
     expect(onDownload).toHaveBeenCalledWith(direct);
+    (await moreAction(target, "Select tracks"))!.click();
+    await settle();
+    target.querySelector<HTMLInputElement>(".search-track-select input")!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>(".selection-bar .action-download")!.click();
+    expect(onDownloadTracks).toHaveBeenCalledWith([direct]);
     expect(onContext.mock.lastCall![0]).toEqual(direct);
     expect(onContext.mock.lastCall![2].trackForQueue()).toEqual(direct);
     const alternatives = onContext.mock.lastCall![2].catalogAlternatives;

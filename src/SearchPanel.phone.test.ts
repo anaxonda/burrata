@@ -138,15 +138,20 @@ it.each([[320, 568], [390, 844]])("previews merged blocks and sorts whole sectio
   vi.stubGlobal("innerWidth", width);
   vi.stubGlobal("innerHeight", height);
   const ids = ["bandcamp", "soundcloud"];
+  const onContext = vi.fn();
   const { target } = render({
+    onContext,
     initialSources: ids,
     availableSources: ids.map(id => ({ id, name: id, enabled: true, kinds: ["track", "album", "artist", "playlist", "set"] })),
     searchSource: async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => {
-      const dates = sourceId === ids[0] ? ["2022", null, "2019"] : ["20200503", "2024", "2021"];
+      const dates = sourceId === ids[0] ? ["2022", null, "2019"] : ["20200503", "2024", "2021", "2022"];
       const results = dates.map((date, index) => {
         const id = sourceId + String(index);
-        return { id, sourceId, kind: "track", title: id,
-          track: { id, provider: sourceId, providerId: id, sourceUrl: "", title: id, artist: "Artist", favorite: false,
+        const shared = date === "2022";
+        const title = shared ? "bandcamp0" : id;
+        const url = "https://fixture.bandcamp.com/track/night";
+        return { id, sourceId, kind: "track", title, identityLinks: id === "soundcloud3" ? [url] : [],
+          track: { id, provider: sourceId, providerId: id, sourceUrl: id === "bandcamp0" ? url : "", title, artist: "Artist", favorite: false,
             releaseDate: sourceId === ids[0] ? date : null, provenance: { sourceMetadata: { uploadDate: date } } } };
       });
       return { complete: true, results: [...results, ...["album", "artist", "playlist", "set"].map(kind =>
@@ -160,12 +165,16 @@ it.each([[320, 568], [390, 844]])("previews merged blocks and sorts whole sectio
   target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await settle();
   expect([...target.querySelectorAll(".source-group h3")].map(h => h.textContent)).toEqual(["Tracks", "Albums", "Artists", "Playlists", "Videos"]);
-  expect(target.querySelector("article[data-merged-row-key]")).not.toBeNull();
+  const sharedCards = () => [...target.querySelectorAll(".track-title")].filter(node => node.textContent?.trim() === "bandcamp0");
+  expect(sharedCards()).toHaveLength(1);
+  sharedCards()[0]!.closest("article")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  expect(onContext.mock.lastCall![2].catalogAlternatives.map((item: { label: string }) => item.label).sort()).toEqual(ids);
   const titles = () => [...target.querySelectorAll(".track-title")].map(node => node.textContent?.trim());
   expect(titles()).toHaveLength(5);
   target.querySelector<HTMLButtonElement>(".phone-see-all")!.click();
   await settle();
   expect(titles()).toHaveLength(6);
+  expect(sharedCards()).toHaveLength(1);
   // The second line of a phone row is artist and length only.
   expect(target.textContent).not.toMatch(/Uploaded|Released/);
   target.querySelector<HTMLButtonElement>(".sort-menu-button")!.click();

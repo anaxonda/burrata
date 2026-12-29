@@ -206,7 +206,12 @@ describe("PartyGuest", () => {
         if (args?.provider === "musicbrainz") throw new Error("OPERATION_FAILED");
         return args?.provider === "deezer" ? [{ artist: { provider: "deezer", id: "1" }, name: "Fixture Band" }] : [];
       },
-      search_source: () => ({ complete: true, results: [] }),
+      search_source: args => {
+        const source = (args!.sourceIds as string[])[0]!;
+        const song = row(source, "Fixture Song", source);
+        return { complete: true, results: ["deezer", "youtube-music"].includes(source)
+          ? [{ ...song, track: { ...song.track, isrc: "USABC1234567" } }] : [] };
+      },
     };
     const target = render({ name: "Ann" });
     await settle();
@@ -219,7 +224,10 @@ describe("PartyGuest", () => {
       ["monochrome", "deezer", "youtube-music", "bandcamp", "musicbrainz"]);
     target.querySelector<HTMLButtonElement>("#artist-search-suggestions button")!.click();
     await settle();
-    expect(calls.some(c => c.command === "search_source" && c.args?.query === "Fixture Band")).toBe(true);
+    const searched = calls.filter(c => c.command === "search_source" && c.args?.query === "Fixture Band");
+    expect(searched.flatMap(c => c.args!.sourceIds as string[])).toEqual(expect.arrayContaining(["deezer", "youtube-music"]));
+    expect(target.querySelectorAll(".compact-track")).toHaveLength(1);
+    expect(target.querySelector(".track-title")?.textContent).toContain("Fixture Song");
   });
 
   it("runs the shared search per source, so the first source's results show before the slow ones answer", async () => {
