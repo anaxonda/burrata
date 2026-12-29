@@ -52,13 +52,13 @@ ff="$(fetch ffmpeg "$(lock "d['ffmpeg']['source']['url']")" "$(lock "d['ffmpeg']
 # argument lists): decode of common local/stream audio and artwork, PCM/FLAC/MP3/Opus/AAC/Vorbis/png output,
 # lavfi test sources, file/pipe/http(s) I/O, and the loudnorm/pan/aformat/aresample/apad/asetpts/scale filters.
 # Also what libfpcalc.so (Chromaprint CLI over the same libav*) decodes with.
-FF_DECODERS="flac,mp3,mp3float,mp2,mp2float,aac,aac_latm,alac,vorbis,opus,libopus,wavpack,ape,wmav1,wmav2,wmapro,wmalossless,tta,ac3,eac3,png,mjpeg,bmp,gif,pcm_s8,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar"
+FF_DECODERS="flac,mp3,mp3float,mp2,mp2float,aac,aac_latm,alac,vorbis,opus,libopus,wavpack,ape,wmav1,wmav2,wmapro,wmalossless,tta,ac3,eac3,png,mjpeg,bmp,gif,webp,tiff,pcm_s8,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar"
 FF_ENCODERS="flac,libmp3lame,libopus,aac,vorbis,png,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le"
-FF_DEMUXERS="flac,mp3,aac,ac3,eac3,ogg,matroska,mov,wav,aiff,ape,wv,tta,asf,dsf,hls,mpegts,concat,image2,image2pipe,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,lavfi,data,w64,caf,mjpeg,png_pipe,jpeg_pipe,gif_pipe,bmp_pipe"
+FF_DEMUXERS="flac,mp3,aac,ac3,eac3,ogg,matroska,mov,wav,aiff,ape,wv,tta,asf,dsf,hls,mpegts,concat,image2,image2pipe,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,data,w64,caf,mjpeg,image_png_pipe,image_jpeg_pipe,image_webp_pipe,gif,image_gif_pipe,image_bmp_pipe,ico,image_tiff_pipe"
 FF_MUXERS="flac,mp3,ogg,opus,webm,mp4,ipod,adts,wav,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,null,hash,image2pipe,image2,matroska"
-FF_PARSERS="flac,mpegaudio,aac,aac_latm,opus,vorbis,ac3,png,mjpeg,gif"
+FF_PARSERS="flac,mpegaudio,aac,aac_latm,opus,vorbis,ac3,png,mjpeg,gif,bmp,webp"
 FF_PROTOCOLS="file,pipe,fd,http,https,tcp,udp,tls,crypto,data,cache,subfile,concat"
-FF_FILTERS="abuffer,abuffersink,buffer,buffersink,aresample,aformat,anull,anullsrc,anullsink,null,nullsink,nullsrc,sine,aevalsrc,amix,amerge,concat,atrim,trim,asetpts,setpts,apad,volume,pan,channelmap,channelsplit,loudnorm,ebur128,astats,volumedetect,silencedetect,scale,format,afifo,asplit,split,aloop"
+FF_FILTERS="aresample,aformat,anull,anullsrc,anullsink,null,nullsink,nullsrc,sine,aevalsrc,amix,amerge,concat,atrim,trim,asetpts,setpts,apad,volume,pan,channelmap,channelsplit,loudnorm,ebur128,astats,volumedetect,silencedetect,scale,format,asplit,split,aloop"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig" PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
 cfg=(--prefix="$work/ffinst" --enable-cross-compile --target-os=android --arch=aarch64 --cc="$CC" --cxx="$CXX"
   --ar="$AR" --ranlib="$RANLIB" --strip="$STRIP" --pkg-config=pkg-config --pkg-config-flags=--static
@@ -71,7 +71,20 @@ cfg=(--prefix="$work/ffinst" --enable-cross-compile --target-os=android --arch=a
   --enable-pic --disable-doc --disable-ffplay --disable-debug
   --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib -pie -Wl,-z,max-page-size=16384")
 ( cd "$work/ffmpeg" && ./configure "${cfg[@]}" >"$work/ffmpeg-configure.log" 2>&1 || { tail -30 "$work/ffmpeg-configure.log"; exit 1; }
-  grep -Eq "^License: (LGPL|nonfree)" ffbuild/config.log 2>/dev/null || true
+  # Configure silently ignores unknown names within a comma-separated list.
+  for option in "${cfg[@]}"; do
+    case "$option" in
+      --enable-*=*) kind="${option%%=*}"; kind="${kind#--enable-}" ;;
+      *) continue ;;
+    esac
+    IFS=, read -ra components <<< "${option#*=}"
+    for component in "${components[@]}"; do
+      if ! grep -Fxq "#define CONFIG_${component^^}_${kind^^} 1" config_components.h; then
+        echo "FFmpeg did not enable $kind: $component" >&2
+        exit 1
+      fi
+    done
+  done
   make -j"$jobs" ffmpeg ffprobe >/dev/null && make install >/dev/null && cp ffmpeg "$out/libffmpeg.so" && cp ffprobe "$out/libffprobe.so" )
 "$STRIP" --strip-unneeded "$out/libffmpeg.so" "$out/libffprobe.so"
 

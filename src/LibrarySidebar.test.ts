@@ -232,6 +232,40 @@ describe("LibrarySidebar provider presets", () => {
     expect(buttons[1].textContent).toContain("Broken Logo FM");
   });
 
+  it("recovers a failed favicon through the host without a homepage", async () => {
+    const call = vi.fn(async (command: string) => command === "resolve_radio_station_artwork" ? recoveredImage : []);
+    const target = render({ call, radioStations: [
+      { id: "know", name: "KNOW", faviconUrl: "http://www.mprnews.org/apple-touch-icon.png" },
+    ] });
+    await settle();
+    const row = target.querySelector(".radio-section .playlist-card")!;
+    row.querySelector("img")!.dispatchEvent(new Event("error"));
+    await settle();
+    expect(call).toHaveBeenCalledWith("resolve_radio_station_artwork", { stationId: "know" });
+    expect(row.querySelector("img")?.getAttribute("src")).toBe(recoveredImage);
+  });
+
+  it("tries a station's own icon while a sibling's homepage lookup is pending", async () => {
+    const pending = deferred<string | null>();
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "resolve_radio_station_artwork") return [];
+      return args?.stationId === "missing" ? pending.promise : recoveredImage;
+    });
+    const homepageUrl = "https://same.example/";
+    const target = render({ call, radioStations: [
+      { id: "missing", name: "Missing", homepageUrl },
+      { id: "explicit", name: "Explicit", homepageUrl, faviconUrl: "https://same.example/favicon.ico" },
+    ] });
+    await settle();
+    const rows = target.querySelectorAll(".radio-section .playlist-card");
+    rows[1].querySelector("img")!.dispatchEvent(new Event("error"));
+    await settle();
+    expect(rows[1].querySelector("img")?.getAttribute("src")).toBe(recoveredImage);
+    pending.resolve(null);
+    await settle();
+    expect(rows[0].querySelector("img")).toBeNull();
+  });
+
   it("recovers all four Radio Paradise built-ins from one shared homepage request", async () => {
     const northImage = "data:image/png;base64,bm9ydGg=";
     const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {

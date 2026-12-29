@@ -132,7 +132,7 @@
   }
   function stationArtworkHomepageKey(station: RadioStation): string | null {
     const homepage = station.homepageUrl?.trim();
-    if (!homepage) return null;
+    if (!homepage) return station.faviconUrl || station.favicon ? `station:${station.id}` : null;
     try {
       const url = new URL(homepage);
       if (!(["http:", "https:"].includes(url.protocol) && url.hostname && !url.username && !url.password)) return null;
@@ -163,8 +163,6 @@
     const cached = resolvedStationHomepages.get(homepageKey);
     if (cached) { applyStationArtwork(station, homepageKey, cached); return; }
     const sharedKey = `homepage:${homepageKey}`;
-    const activeShared = stationArtworkRequests.get(sharedKey);
-    if (explicitFailed && activeShared) { activeShared.targets.set(station.id, identity); return; }
     const shareByHomepage = !explicit;
     const requestKey = shareByHomepage ? sharedKey : `station:${identity}`;
     const active = stationArtworkRequests.get(requestKey);

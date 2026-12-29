@@ -38,10 +38,19 @@ describe("resolved station logos", () => {
     await Promise.resolve();
     expect(await resolveStationLogo("s2")).toBe("data:image/png;base64,BB");
   });
-  it("runs one lookup at a time", async () => {
-    let active = 0, peak = 0;
-    call.mockImplementation(() => { active++; peak = Math.max(peak, active); return new Promise(r => setTimeout(() => { active--; r("data:image/png;base64,AA"); }, 5)); });
-    await Promise.all(["a", "b", "c", "d", "e", "f"].map(resolveStationLogo));
-    expect(peak).toBeLessThanOrEqual(1);
+  it("keeps loading past a stalled station with at most two requests", async () => {
+    let release!: (image: null) => void;
+    const image = "data:image/png;base64,AA";
+    call.mockReturnValueOnce(new Promise(resolve => { release = resolve; }))
+      .mockRejectedValueOnce(new Error("offline")).mockResolvedValue(image);
+    const slow = resolveStationLogo("slow");
+    expect(resolveStationLogo("slow")).toBe(slow);
+    const failed = resolveStationLogo("failed");
+    const fast = resolveStationLogo("fast");
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(await failed).toBeNull();
+    expect(await fast).toBe(image);
+    release(null);
+    expect(await slow).toBeNull();
   });
 });
