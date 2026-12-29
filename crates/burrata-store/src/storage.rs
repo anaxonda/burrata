@@ -8192,6 +8192,7 @@ impl Store {
     fn may_merge_automatically_in(conn: &Connection, listing: &str) -> Result<bool> {
         conn.query_row(
             "SELECT l.recording_id=l.id AND r.manual_metadata='{}'
+                AND json_extract(l.metadata,'$.provenance.aiMatched') IS NOT 1
                 AND (SELECT COUNT(*) FROM catalog_listings o WHERE o.recording_id=r.id)=1
                 AND NOT EXISTS(SELECT 1 FROM json_each(COALESCE(json_extract(l.metadata,'$.provenance.manualFields'),'{}')) WHERE value=1)
              FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE l.id=?1",

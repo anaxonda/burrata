@@ -65,6 +65,17 @@ impl Store {
         Ok(())
     }
 
+    /// One permanent refusal per song and peer file. No peer locator leaves the device.
+    pub fn refuse_soulseek_file(&self, digest: &str) -> Result<()> {
+        self.change_ai_match_record(&format!("soulseek-refused:{digest}"), |record| {
+            record["refused"] = json!(true)
+        })
+    }
+
+    pub fn soulseek_file_refused(&self, digest: &str) -> Result<bool> {
+        Ok(self.ai_match_record(&format!("soulseek-refused:{digest}"))?["refused"] == true)
+    }
+
     /// Remember the AI's choice, unless that upload was rejected in the meantime.
     pub fn remember_ai_match(
         &self,

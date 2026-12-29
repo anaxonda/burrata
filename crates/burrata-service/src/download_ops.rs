@@ -882,7 +882,7 @@ impl DownloadService {
                     .tracks
                     .into_iter()
                     .map(|t| OpTrack {
-                        track: t.track,
+                        track: download_caller(t.track),
                         pick: t.pick,
                         state: track_state::PENDING,
                         job_id: None,
@@ -2355,6 +2355,21 @@ impl CtxSourceOps {
     }
 }
 
+/// Keep the caller's spending restrictions when the download moves to a worker.
+pub(crate) fn download_caller(mut track: Track) -> Track {
+    if !crate::dispatch::may_spend()
+        || !crate::device_sync::CALLER
+            .try_with(|caller| caller.owner)
+            .unwrap_or(true)
+    {
+        if !track.provenance.is_object() {
+            track.provenance = json!({});
+        }
+        track.provenance["guestDownload"] = json!(true);
+    }
+    track
+}
+
 /// Drop candidates uploaded by a user in `avoid`.
 fn without_uploaders(mut candidates: Vec<Candidate>, avoid: &[String]) -> Vec<Candidate> {
     candidates.retain(|c| {
@@ -2366,6 +2381,28 @@ fn without_uploaders(mut candidates: Vec<Candidate>, avoid: &[String]) -> Vec<Ca
 }
 
 impl SourceOps for CtxSourceOps {
+    fn soulseek_help<'a>(
+        &'a self,
+        track: &'a Track,
+        rows: Vec<Candidate>,
+    ) -> BoxFuture<'a, Option<Candidate>> {
+        Box::pin(async move {
+            burrata_providers::playback_sources::ai_match::soulseek::automatic(
+                &self.ctx.acquisition,
+                track,
+                rows,
+                &self.settings,
+                false,
+                self.avoid
+                    .get(&track.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                self.cancel.clone(),
+            )
+            .await
+        })
+    }
+
     fn find<'a>(
         &'a self,
         track: &'a Track,

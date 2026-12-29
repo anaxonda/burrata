@@ -40,8 +40,10 @@ async fn only_file_facts_are_sent_and_injected_commands_cannot_change_the_answer
         transport: ai.as_ref(),
     };
     let settings = store.settings().unwrap();
-    for expected in [None, None, Some(0)] {
-        assert_eq!(search.suggest(&[peer_file()], &settings).await, expected);
+    for (i, expected) in [None, None, Some(0)].into_iter().enumerate() {
+        let mut row = peer_file();
+        row.duration_seconds = Some(229. + i as f64);
+        assert_eq!(search.suggest(&[row], &settings).await, expected);
     }
     let sent = ai.sent.lock().unwrap();
     assert_eq!(sent.len(), 3);
@@ -70,7 +72,7 @@ async fn only_file_facts_are_sent_and_injected_commands_cannot_change_the_answer
 }
 
 #[tokio::test]
-async fn empty_search_tries_only_new_words_then_spends_the_last_shared_request() {
+async fn empty_search_tries_only_new_words_and_reuses_the_answer() {
     let (_dir, store) = store();
     let ai = FakeAi::new(&[
         r#"{"queries":["Han Seo-Bin Blue Paper Boat","한서빈 파란 종이배","https://invalid","舟","舟","船","fourth"]}"#,
@@ -84,11 +86,6 @@ async fn empty_search_tries_only_new_words_then_spends_the_last_shared_request()
         transport: ai.as_ref(),
     };
     let settings = store.settings().unwrap();
-    for _ in 0..DAILY_MAXIMUM - 2 {
-        assert!(store
-            .spend_ai_request("song-matching", DAILY_MAXIMUM)
-            .unwrap());
-    }
     let (rows, index) = search
         .run(vec![], &settings, |words| async move {
             assert_eq!(words, ["한서빈 파란 종이배", "舟", "船"]);
@@ -98,7 +95,7 @@ async fn empty_search_tries_only_new_words_then_spends_the_last_shared_request()
         .unwrap();
     assert_eq!(index, Some(0));
     assert_eq!(rows[0].title, "Unknown");
-    assert!(search.suggest(&rows, &settings).await.is_none());
+    assert_eq!(search.suggest(&rows, &settings).await, Some(0));
     assert_eq!(ai.sent.lock().unwrap().len(), 2);
     assert!(store.list_jobs().unwrap().is_empty());
 }
@@ -158,6 +155,163 @@ async fn a_file_accepted_by_the_download_rules_skips_ai() {
     };
     let rows = crate::slskd::candidates_from_responses(&[response], "search");
     assert_eq!(rows.len(), 1);
+    let normal = search
+        .automatic(rows.clone(), &settings, true, &[])
+        .await
+        .unwrap();
+    assert_eq!(normal.id, rows[0].id);
+    assert!(!is_ai_match(&normal));
     assert!(search.suggest(&rows, &settings).await.is_none());
     assert!(ai.sent.lock().unwrap().is_empty());
+}
+
+fn uncertain() -> Candidate {
+    let mut row = peer_file();
+    let CandidateSource::Soulseek { filename, .. } = row.source.as_mut().unwrap();
+    *filename = "Album/03 Unknown.flac".into();
+    row
+}
+
+#[tokio::test]
+async fn automatic_choice_is_bound_to_file_and_reused_after_restart() {
+    let (dir, store) = store();
+    let ai = FakeAi::new(&[r#"{"choice":1}"#]);
+    let track = named("restart");
+    let settings = store.settings().unwrap();
+    let a = asker(&store, ai.clone(), track.clone());
+    let search = Search {
+        store: &store,
+        track: &track,
+        connection: &a.connection,
+        transport: ai.as_ref(),
+    };
+    assert!(search
+        .automatic(vec![uncertain()], &settings, true, &[])
+        .await
+        .is_none());
+    assert!(search
+        .automatic(
+            vec![uncertain()],
+            &settings,
+            false,
+            &["private-peer".into()]
+        )
+        .await
+        .is_none());
+    assert!(ai.sent.lock().unwrap().is_empty());
+    let mut chosen = search
+        .automatic(vec![uncertain()], &settings, false, &[])
+        .await
+        .unwrap();
+    assert!(authorized(&store, &track, &chosen));
+    let file = artifact(&track, &chosen);
+    assert_ne!(file.id, track.id);
+    assert_eq!(file.provenance["aiMatched"], true);
+    assert!(file.isrc.is_none());
+    assert!(recording_identity_fingerprint(&file).is_none());
+    store.save_track(&file).unwrap();
+    assert!(!store.may_merge_automatically(&file.id).unwrap());
+    chosen.source = peer_file().source;
+    assert!(!authorized(&store, &track, &chosen));
+    drop(a);
+    drop(store);
+    let store = Arc::new(crate::test_support::open_store(&dir.path().join("ai.sqlite")).unwrap());
+    let a = asker(&store, ai.clone(), track.clone());
+    let search = Search {
+        store: &store,
+        track: &track,
+        connection: &a.connection,
+        transport: ai.as_ref(),
+    };
+    let chosen = search
+        .automatic(vec![uncertain()], &settings, false, &[])
+        .await
+        .unwrap();
+    assert!(check_file(&store, &track, &chosen, 229., &[]).is_ok());
+    assert!(check_file(&store, &track, &chosen, 280., &[]).is_err());
+    assert!(!authorized(&store, &track, &chosen));
+    assert!(search
+        .automatic(vec![uncertain()], &settings, false, &[])
+        .await
+        .is_none());
+    assert_eq!(ai.sent.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn embedded_contradictions_are_refused_before_retagging() {
+    use lofty::{
+        prelude::Accessor,
+        tag::{Tag, TagType},
+    };
+    let (_dir, store) = store();
+    for (title, artist) in [
+        ("Red Aeroplane", "Han Seo-Bin"),
+        ("Blue Paper Boat", "A Different Singer"),
+    ] {
+        let track = named(title);
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title(title.into());
+        tag.set_artist(artist.into());
+        assert!(check_file(&store, &track, &uncertain(), 229., &[tag]).is_err());
+        assert!(refused(&store, &track, &uncertain()));
+    }
+}
+
+#[tokio::test]
+async fn automatic_job_stops_before_touching_an_existing_library_file() {
+    let (dir, store) = store();
+    let track = named("already-downloaded");
+    let ai = FakeAi::new(&[r#"{"choice":1}"#]);
+    let a = asker(&store, ai.clone(), track.clone());
+    let settings = store.settings().unwrap();
+    let search = Search {
+        store: &store,
+        track: &track,
+        connection: &a.connection,
+        transport: ai.as_ref(),
+    };
+    let chosen = search
+        .automatic(vec![uncertain()], &settings, false, &[])
+        .await
+        .unwrap();
+    let path = dir.path().join("existing.flac");
+    std::fs::write(&path, b"existing audio").unwrap();
+    let asset: crate::models::LocalAsset = serde_json::from_value(json!({
+        "id":"saved","recordingId":track.id,"track":track,"path":path,"hash":"a".repeat(64),
+        "sourceCodec":"flac","finalCodec":"flac","processing":"original"
+    }))
+    .unwrap();
+    store.save_asset(&asset).unwrap();
+    let mut job: crate::models::DownloadJob = serde_json::from_value(json!({
+        "id":"auto","track":track,"candidate":chosen,"state":"queued","progress":0,
+        "createdAt":"","outputProfile":"source"
+    }))
+    .unwrap();
+    let manager = AcquisitionManager::new_for_playback_test(
+        store.clone(),
+        Arc::new(crate::connections::ConnectionManager::new(store.clone())),
+    );
+    let (_keep, cancel) = watch::channel(false);
+    assert_eq!(
+        manager
+            .acquire(&mut job, &settings, cancel)
+            .await
+            .unwrap_err(),
+        "This song already has a library file."
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"existing audio");
+    assert_eq!(store.list_assets().unwrap().len(), 1);
+}
+
+#[test]
+fn identification_may_be_missing_but_never_contradict_the_song() {
+    let (_dir, store) = store();
+    let track = named("recognition");
+    let row = uncertain();
+    let check = |why: &str| recognition::<()>(&store, &track, &row, Err(why.to_owned()));
+    assert_eq!(check("First audio excerpt was not identified"), Ok(None));
+    assert!(check("Cancelled").is_err());
+    assert!(!refused(&store, &track, &row));
+    assert!(check("Recognized audio did not establish the requested recording").is_err());
+    assert!(refused(&store, &track, &row));
 }

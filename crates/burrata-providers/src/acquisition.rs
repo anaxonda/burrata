@@ -1,5 +1,6 @@
 //! Subprocess acquisition stays in Rust; only explicit queue requests download media.
 use crate::acquisition_host::AcquisitionHost;
+use crate::playback_sources::ai_match::{self, soulseek as soulseek_ai};
 pub use crate::playback_util::parse_content_range;
 pub use crate::preview_audio::{PreviewAudio, ProviderSessionStamp};
 use crate::{
@@ -1375,6 +1376,9 @@ pub fn ffmpeg_location(configured: &str) -> Option<String> {
 }
 
 pub fn is_preserved_source(asset: &LocalAsset, candidate: &Candidate) -> bool {
+    if asset.track.provenance["aiMatched"] == true {
+        return false;
+    }
     let same_source = if candidate.provider == "slskd" {
         asset.track.provenance["acquisition"]["id"].as_str() == Some(candidate.id.as_str())
     } else {
@@ -12216,6 +12220,9 @@ impl AcquisitionManager {
         // A chooser selection is job-local authority. Bind it to the actual
         // selected source so a queued request cannot authorize another result.
         snapshot_user_selected_source(&mut request.track, &request.candidate);
+        if self.withholds_host_accounts() || crate::storage::is_guest_call() {
+            request.track.provenance["guestDownload"] = serde_json::json!(true);
+        }
         // A newly requested job is distinct from any previous completed or
         // interrupted verification carried in a saved track's provenance.
         if let Some(provenance) = request.track.provenance.as_object_mut() {
@@ -12411,6 +12418,9 @@ impl AcquisitionManager {
     async fn prepare_retry(&self, job_id: &str, settings: Settings) -> Result<DownloadJob, String> {
         let library_write = self.inner.store.try_library_write()?;
         let mut job = self.inner.store.get_job(job_id)?;
+        if soulseek_ai::refused(&self.inner.store, &job.track, &job.candidate) {
+            return Err(soulseek_ai::REFUSAL.into());
+        }
         let prior = job.clone();
         self.detach_from_ended_request(&mut job)?;
         if !crate::verification_staging::legacy_inventory(
@@ -12585,10 +12595,12 @@ impl AcquisitionManager {
                     }
                 }
                 self.emit_progress(&job);
-                self.autotag_download(&asset);
+                if asset.track.provenance["aiMatched"] != true {
+                    self.autotag_download(&asset);
+                    self.remember_lossless_upgrade(&job, &asset, &settings)
+                        .await;
+                }
                 self.inner.host.queue_analysis(vec![asset.id.clone()]);
-                self.remember_lossless_upgrade(&job, &asset, &settings)
-                    .await;
             }
             Err(e) => {
                 job.state = if e == "Waiting for Soulseek" {
@@ -12721,8 +12733,12 @@ impl AcquisitionManager {
                     delta,
                 )
             });
+            let peer_rows = (provider == "slskd"
+                && job.disposition == ReplacementDisposition::Keep
+                && settings.ai_matching.enabled)
+                .then(|| candidates.clone());
             let mut attempted = false;
-            let candidates = candidates
+            let mut candidates = candidates
                 .into_iter()
                 .filter_map(|candidate| {
                     if candidate.provider != provider {
@@ -12745,6 +12761,39 @@ impl AcquisitionManager {
                 })
                 .take(2)
                 .collect::<Vec<_>>();
+            if let Some(rows) = peer_rows {
+                let mut policy = settings.clone();
+                policy.matching_level = matching_level;
+                let require_lossless = lossless && !settings.download_fallback_allow_lossy;
+                if !candidates.iter().any(|row| {
+                    row.permission != "restricted"
+                        && (!require_lossless || row.formats.iter().any(|f| f.lossless))
+                        && crate::recording_match_context::assess_with_context(
+                            &self.inner.store,
+                            &expected,
+                            row,
+                            matching_level,
+                            crate::recording_match::MatchStage::Resolved,
+                            &mut assessment_context,
+                        )
+                        .action
+                            == crate::recording_match::MatchAction::Accept
+                }) {
+                    if let Some(choice) = soulseek_ai::automatic(
+                        self,
+                        &expected,
+                        rows,
+                        &policy,
+                        require_lossless,
+                        &[],
+                        rx.clone(),
+                    )
+                    .await
+                    {
+                        candidates = vec![choice];
+                    }
+                }
+            }
             for candidate in candidates {
                 let mut candidate = if provider == "slskd" {
                     candidate
@@ -12768,7 +12817,9 @@ impl AcquisitionManager {
                     crate::recording_match::MatchStage::Resolved,
                     &mut assessment_context,
                 );
-                if assessment.action != crate::recording_match::MatchAction::Accept {
+                if assessment.action != crate::recording_match::MatchAction::Accept
+                    && !soulseek_ai::authorized(&self.inner.store, &expected, &candidate)
+                {
                     failures.push(serde_json::json!({
                         "provider": provider,
                         "candidateId": candidate.id,
@@ -12861,6 +12912,18 @@ impl AcquisitionManager {
         if *rx.borrow() {
             return Err("Cancelled".into());
         }
+        let ai = job.candidate.provider == "slskd" && ai_match::is_ai_match(&job.candidate);
+        if soulseek_ai::refused(&self.inner.store, &job.track, &job.candidate)
+            || (ai
+                && (self.withholds_host_accounts()
+                    || job.track.provenance["guestDownload"] == true
+                    || job.track.provenance["downloadAudioVerificationAttempted"] == true
+                    || job.disposition != ReplacementDisposition::Keep
+                    || job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+                    || !soulseek_ai::authorized(&self.inner.store, &job.track, &job.candidate)))
+        {
+            return Err(soulseek_ai::REFUSAL.into());
+        }
         let mut admission = download_admission(
             &job.candidate.provider,
             &self.inner.slots,
@@ -12869,13 +12932,23 @@ impl AcquisitionManager {
         )
         .await?;
         let requested_recording_id = self.inner.store.recording_id(&job.track.id)?;
-        let preserved_assets = self
+        let preserved_assets: Vec<_> = self
             .inner
             .store
             .list_assets()?
             .into_iter()
             .filter(|asset| Path::new(&asset.path).is_file())
             .collect();
+        if ai {
+            let id = soulseek_ai::artifact(&job.track, &job.candidate).id;
+            if preserved_assets.iter().any(|asset| {
+                asset.recording_id == requested_recording_id
+                    || asset.track.id == id
+                    || is_preserved_source(asset, &job.candidate)
+            }) {
+                return Err("This song already has a library file.".into());
+            }
+        }
         if let Some(existing) =
             select_preserved_source_asset(preserved_assets, &requested_recording_id, &job.candidate)
         {
@@ -13083,19 +13156,31 @@ impl AcquisitionManager {
             ),
         );
         let explicitly_selected = explicit_download_source(&job.track, &job.candidate);
-        let needs_verification = !bandcamp_exact
-            && !explicitly_selected
-            && crate::download_verification::needs_staged_verification(
-                &job.track,
-                &job.candidate,
-                &selected_assessment,
-                &self.inner.store.settings()?,
-                job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty()),
-            );
+        let needs_verification = (ai
+            && job.track.provenance["downloadAudioVerificationEnabled"] == true
+            && self
+                .inner
+                .store
+                .settings()?
+                .download_audio_verification_enabled
+            && job
+                .track
+                .duration_seconds
+                .is_some_and(|d| (50.0..=86400.).contains(&d)))
+            || !bandcamp_exact
+                && !explicitly_selected
+                && crate::download_verification::needs_staged_verification(
+                    &job.track,
+                    &job.candidate,
+                    &selected_assessment,
+                    &self.inner.store.settings()?,
+                    job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty()),
+                );
         if !bandcamp_exact
             && selected_assessment.action != crate::recording_match::MatchAction::Accept
             && !explicitly_selected
             && !needs_verification
+            && !ai
         {
             return Err(
                 "The selected source did not meet the automatic recording match policy".into(),
@@ -13404,24 +13489,37 @@ impl AcquisitionManager {
         admission
             .begin_processing(&self.inner.slots, &mut rx)
             .await?;
+        if ai {
+            soulseek_ai::inspect(
+                &self.inner.store,
+                &job.track,
+                &job.candidate,
+                &path,
+                settings,
+            )
+            .await?;
+        }
         let staged_recognition = if let Some(owned) = owned_verification_staging.as_ref() {
             // Persist before any fingerprint submission. A crash must never
             // replay identification automatically, even if it lost the result.
             job.track.provenance["downloadAudioVerificationAttempted"] = serde_json::json!(true);
             self.update(job)?;
-            Some(
-                Box::pin(self.inner.host.verify_staged_file(
-                    &self.inner.store,
-                    &job.track,
-                    &job.track,
-                    owned,
-                    &path,
-                    true,
-                    download_matching_level(&job.track),
-                    &rx,
-                ))
-                .await?,
-            )
+            let result = Box::pin(self.inner.host.verify_staged_file(
+                &self.inner.store,
+                &job.track,
+                &job.track,
+                owned,
+                &path,
+                true,
+                download_matching_level(&job.track),
+                &rx,
+            ))
+            .await;
+            if ai {
+                soulseek_ai::recognition(&self.inner.store, &job.track, &job.candidate, result)?
+            } else {
+                Some(result?)
+            }
         } else {
             None
         };
@@ -13478,11 +13576,19 @@ impl AcquisitionManager {
             None
         };
         if let Some(recognition) = staged_recognition.as_ref() {
-            recognition
+            let checked = recognition
                 .recheck(&self.inner.store, &job.track, &job.track, &path, true, &rx)
-                .await?;
-            job.track.provenance["actualSourceVerification"] =
-                serde_json::json!("audio_verified_staged");
+                .await;
+            if ai {
+                soulseek_ai::recognition(&self.inner.store, &job.track, &job.candidate, checked)?;
+            } else {
+                checked?;
+                job.track.provenance["actualSourceVerification"] =
+                    serde_json::json!("audio_verified_staged");
+            }
+        }
+        if ai && !soulseek_ai::authorized(&self.inner.store, &job.track, &job.candidate) {
+            return Err(soulseek_ai::REFUSAL.into());
         }
         // Make the cancellation boundary atomic with cancel(): after publication starts,
         // cancel rechecks durable state under this same lock. Keep the reservation until commit.
@@ -13662,16 +13768,20 @@ impl AcquisitionManager {
             == crate::recording_match::MatchRelationship::Alternative
             || (explicitly_selected
                 && selected_assessment.action != crate::recording_match::MatchAction::Accept);
-        let artifact_track = artifact_track_for_match(
-            &job.track,
-            &job.candidate,
-            selected_assessment.relationship,
-            separate_source_identity,
-        )?;
-        let artifact_track = if separate_source_identity {
-            retain_explicit_catalog_credit(&job.track, &job.candidate, artifact_track)
+        let artifact_track = if ai {
+            soulseek_ai::artifact(&job.track, &job.candidate)
         } else {
-            artifact_track
+            let artifact_track = artifact_track_for_match(
+                &job.track,
+                &job.candidate,
+                selected_assessment.relationship,
+                separate_source_identity,
+            )?;
+            if separate_source_identity {
+                retain_explicit_catalog_credit(&job.track, &job.candidate, artifact_track)
+            } else {
+                artifact_track
+            }
         };
         let mut source = media::finalize_download_with_lyrics(
             &path,

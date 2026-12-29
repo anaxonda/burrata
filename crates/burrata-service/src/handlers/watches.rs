@@ -76,7 +76,8 @@ pub(super) fn call<'a>(
                         ))
                     }
                 };
-                let track = crate::tracks::track_arg(&ctx.store, &a)?;
+                let track =
+                    crate::download_ops::download_caller(crate::tracks::track_arg(&ctx.store, &a)?);
                 let track_id = track.id.clone();
                 let request = DownloadWatchRequest {
                     track,
