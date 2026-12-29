@@ -289,3 +289,43 @@ async fn rollback_update_and_diagnose_guards() {
     }
     h.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn burrata_update_preference_controls_status_and_manual_checks() {
+    let h = Harness::start().await;
+    let disable = json!({"action":"disable"});
+    assert!(h
+        .read_only("burrata_update", disable.clone())
+        .await
+        .is_err());
+    assert_eq!(
+        h.dry("burrata_update", disable.clone()).await.unwrap()["dryRun"],
+        true
+    );
+    assert_eq!(
+        h.full("get_app_status", json!({})).await.unwrap()["burrataUpdate"]["enabled"],
+        true
+    );
+    h.full("burrata_update", disable).await.unwrap();
+    let off = json!({"enabled":false,"tag":null,"version":null});
+    // Exercise the real manual path without allowing a GitHub request.
+    let path = h
+        .store()
+        .data_directory()
+        .unwrap()
+        .join("burrata-update.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["manual"] = json!(chrono::Utc::now().timestamp_millis());
+    std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(h
+        .full("burrata_update", json!({"action":"check"}))
+        .await
+        .is_err());
+    assert_eq!(
+        h.full("get_app_status", json!({"detail":"summary"}))
+            .await
+            .unwrap()["burrataUpdate"],
+        off
+    );
+    h.daemon.shutdown().await;
+}

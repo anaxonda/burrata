@@ -206,6 +206,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("browser-companion-title", "connections"),
     ("assistant-settings-title", "connections"),
     ("assistant-permissions-settings", "connections"),
+    ("burrata-update-setting", "advanced"),
     ("release-setup-title", "advanced"),
     ("playback-diagnostics-settings", "advanced"),
     ("tool-setup-title", "advanced"),
@@ -5025,6 +5026,7 @@ impl AutomationService {
             downloads,
             analyses,
         );
+        status["burrataUpdate"] = burrata_service::app_update::status(&self.store);
         burrata_service::app_status::add_build_and_busy(
             &mut status,
             &info.app_version,
@@ -5058,6 +5060,7 @@ impl AutomationService {
             downloads,
             analyses,
         );
+        summary["burrataUpdate"] = burrata_service::app_update::status(&self.store);
         burrata_service::app_status::add_build_and_busy(
             &mut summary,
             &info.app_version,

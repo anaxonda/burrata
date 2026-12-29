@@ -387,6 +387,14 @@ describe("web parity adapters", () => {
     expect(result).toEqual({ files: [{ relativePath: "a.flac", path: "a.flac" }, { relativePath: "b/c.flac", path: "b/c.flac" }] });
   });
 
+  it("reads the connected server notice without comparing the web client version", () => {
+    const mapping = toolFor("burrata_update_status")!;
+    expect(mapping.tool).toBe("get_app_status");
+    expect(mapping.args!({})).toEqual({detail:"summary"});
+    const notice = {enabled:true,version:"0.1.69",tag:"v0.1.69"};
+    expect(mapping.result!({version:"0.1.68",burrataUpdate:notice})).toEqual(notice);
+  });
+
   it("keeps destructive local-only tools off the web", () => {
     for (const command of ["factory_reset", "reset_application_settings", "clear_playback_history", "restore_backup", "set_network_share"]) {
       expect(supportsOnWeb(command), command).toBe(false);

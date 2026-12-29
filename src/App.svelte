@@ -270,6 +270,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore } from "./lib/guest-playlists";
   import { trackArtworkSources } from "./lib/catalog-artwork";
   import GuestSettings from "./GuestSettings.svelte";
+  import BurrataUpdate from "./BurrataUpdate.svelte";
   // A guest keeps its theme in this browser; the host never stores it.
   // Until the guest picks one it follows this device's system theme, not the host's setting.
   $effect(() => { if (!webDevice.active?.guest) return; let saved: string | null = null; try { saved = localStorage.getItem("burrata.guest.theme"); } catch { /* storage unavailable */ } settings.theme = saved === "dark" || saved === "light" ? saved : "system"; });
@@ -14293,6 +14294,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingsDisclosure>
         </SettingsAdvanced>
         {:else if settingsCategory === "advanced"}
+        <BurrataUpdate />
         <ReleaseSetup category="advanced" onSettingsChanged={()=>void call<Settings>("get_settings").then(value=>settings={...value,matchingLevel:value.matchingLevel??"balanced",playbackStartupTimeoutSeconds:value.playbackStartupTimeoutSeconds??20})}/>
         <div id="playback-diagnostics-settings"><LazyView loader={loadPlaybackDiagnosticsSettings} label="playback diagnostics settings" componentProps={{ call, enabled: settings.playbackDiagnosticsEnabled === true, onEnabledChange: savePlaybackDiagnosticsEnabled }} /></div>
         <ToolSetup {settings} {dependencies} onChange={(value)=>(settings=value)} onCheck={()=>void refreshToolDependencies()} onSave={()=>void saveSettingsFields(["ytDlpPath","ffmpegPath","ffprobePath","jsRuntimePath"],"Tool paths saved.")} checking={busy>0} />

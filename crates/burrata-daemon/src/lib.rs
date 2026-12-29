@@ -714,6 +714,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     if let Some(engine) = &playback {
         engine.start_youtube_display_resolver(discovery.clone());
     }
+    tokio::spawn(burrata_service::app_update::schedule(Arc::downgrade(
+        &store,
+    )));
     // Managed yt-dlp: the daemon updates it on its own (stable channel, with
     // checksums, a compatibility probe and rollback) while idle. The packaged
     // yt-dlp, Node and BgUtils token provider are used when they sit next to

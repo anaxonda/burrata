@@ -104,6 +104,10 @@
       "reason": "",
       "status": "supported"
     },
+    "burrata_update": {
+      "reason": "",
+      "status": "supported"
+    },
     "cancel_directory_scan": {
       "reason": "",
       "status": "supported"

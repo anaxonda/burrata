@@ -344,6 +344,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "capture_main_ui",
     "check_dependencies",
     "check_library_files",
+    "get_app_status",
     "check_youtube_support_update",
     "diagnose_youtube_support",
     "download_jobs",
@@ -727,7 +728,12 @@ mod tests {
         let locked = RemotePolicy {
             remote_manage: false,
         };
-        for tool in ["update_settings", "link_server", "save_library_connectors"] {
+        for tool in [
+            "update_settings",
+            "link_server",
+            "save_library_connectors",
+            "burrata_update",
+        ] {
             // An owner (manage-tier) device may; a control device and a guest may not.
             assert!(
                 open.check_device(&device(Tier::Manage), spec(tool)).is_ok(),
@@ -994,7 +1000,6 @@ mod tests {
         "browse_remote_artist_tracks",
         "browse_youtube_channel_videos",
         "count_assets",
-        "get_app_status",
         "get_my_permissions",
         // Reads what is remembered and never has a text written: see
         // `only_an_owners_device_has_an_artist_text_written`.
@@ -1087,7 +1092,6 @@ mod tests {
     /// with every switch on (host-private state or data the guest UI never needs). Each is
     /// reachable through no permission; keeping them here makes that a decision, not drift.
     const INTENTIONALLY_DENIED: &[&str] = &[
-        "get_app_status",
         "get_changes",
         "get_live_bpm",
         "get_live_playback_estimates",
@@ -1296,6 +1300,11 @@ mod tests {
         let mut party = legacy.clone();
         party.name = format!("{}test", crate::tokens::PARTY_GUEST_PREFIX);
         let owner = device(Tier::Manage);
+        for name in ["get_app_status", "burrata_update"] {
+            let spec = registry.lookup(name).unwrap();
+            assert!(policy.check_device(&legacy, spec).is_err());
+            assert!(policy.check_device(&party, spec).is_err());
+        }
         for name in ["pause_playback", "queue_tracks", "get_stream_beats"] {
             let spec = registry.lookup(name).unwrap();
             assert!(policy.check_device(&legacy, spec).is_err(), "{name}");
