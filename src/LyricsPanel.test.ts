@@ -4,6 +4,7 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import { answerConfirm, confirmState } from "./lib/confirm.svelte";
 import { webRadioTrack } from "./lib/radio-song-identity";
 import LyricsPanelScopeHarness from "./LyricsPanelScopeHarness.svelte";
 import { chooseSort } from "./test-list-controls";
@@ -51,7 +52,35 @@ describe("LyricsPanel", () => {
     expect(target.querySelector("textarea")?.value).toBe("<b>Example</b>");
     button("Cancel").click(); await settle();
     button("Use online lyrics again").click(); await settle();
+    expect(chooseLyrics).toHaveBeenCalledOnce();
+    expect(confirmState.current?.confirmLabel).toBe("Delete and use online lyrics");
+    answerConfirm(true); await settle();
     expect(chooseLyrics).toHaveBeenLastCalledWith("song","online");
+    expect(target.textContent).toContain("Online result");
+  });
+
+  it.each(["song", "guest"])("asks before replacing a %s paste with another result", async scopeId => {
+    const chooseLyrics = vi.fn(async () => ({scopeId, status:"unsynced", provider:"lrclib", plainLyrics:"Online result"}));
+    const findLyrics = async () => ({scopeId:"results", status:"ok", candidates:[
+      {id:"42", trackName:"Song", artistName:"Artist", durationSeconds:180, sourceUrl:"https://example.test"}
+    ]});
+    const {target} = render({scopeId, status:"unsynced", provider:"pasted", pastedText:"My words", plainLyrics:"My words"},
+      0, {inlineRequested:true, chooseLyrics, findLyrics});
+    await settle();
+    const button = (label:string) => [...target.querySelectorAll("button")].find(b=>b.textContent===label)!;
+    button("Other lyric results").click(); await settle();
+    button("Show these lyrics").click(); await settle();
+    expect(chooseLyrics).not.toHaveBeenCalled();
+    expect(confirmState.current?.message).toContain(scopeId === "guest" ? "this browser" : "devices that sync settings");
+    answerConfirm(false); await settle();
+    expect(chooseLyrics).not.toHaveBeenCalled();
+    expect(target.textContent).toContain("My words");
+    button("Paste lyrics").click(); await settle();
+    expect(target.querySelector("textarea")?.value).toBe("My words");
+    button("Cancel").click(); await settle();
+    button("Show these lyrics").click(); await settle();
+    answerConfirm(true); await settle();
+    expect(chooseLyrics).toHaveBeenCalledExactlyOnceWith("results", "42");
     expect(target.textContent).toContain("Online result");
   });
 

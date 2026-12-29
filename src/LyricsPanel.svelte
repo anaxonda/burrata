@@ -1,5 +1,6 @@
 <script lang="ts">
   import { copyText } from "./lib/copy-text";
+  import { confirmDialog } from "./lib/confirm.svelte";
   import Dialog from "./Dialog.svelte";
   import { pastedLyrics } from "./lib/pasted-lyrics";
   import { androidCall, androidPort } from "./lib/android-bridge";
@@ -734,6 +735,16 @@
   async function selectCandidate(id: string, text?: string) {
     const page = id === "paste" || id === "online" ? lyrics : candidatePage ?? lyrics;
     if (!chooseLyrics || !page?.scopeId || candidatesBusy) return;
+    if (id !== "paste" && songLyrics?.pastedText) {
+      const original = songLyrics, before = requestEpoch;
+      const message = original.scopeId === "guest"
+        ? "This deletes your pasted lyrics for this song from this browser."
+        : "This deletes your pasted lyrics for this song here and on devices that sync settings.";
+      if (!await confirmDialog(message, {
+        title: "Delete pasted lyrics?", confirmLabel: "Delete and use online lyrics", danger: true
+      })) return;
+      if (destroyed || before !== requestEpoch || songLyrics !== original || candidatesBusy) return;
+    }
     const expected = scope, epoch = ++requestEpoch, key = radioKey;
     pairAlternatingLines = false; sourceTranslationEnabled = true; showTranslation = false; saveMessage = "";
     translationAbort?.abort(); translationEpoch++; translation = null; translating = false; translationMessage = "";
@@ -1024,7 +1035,7 @@
     {#if unidentifiedRadio}<p class="lyrics-status" role="status">No song identified yet</p>
     {:else if loading && !transcriptOpen}<p class="lyrics-status" role="status">Looking up lyrics for this track…</p>
     {:else if failure && !transcriptOpen}<p class="lyrics-error" role="alert">Could not load lyrics: {failure} <button type="button" onclick={retry}>Retry</button></p>
-    {:else if (candidatePage?.candidates.length ?? lyrics?.candidates?.length ?? 0) > 0 && !lyrics?.lines?.length}<p class="lyrics-status" role="status">Choose a lyric result above. The exact recording has not been confirmed.</p>
+    {:else if (candidatePage?.candidates.length ?? lyrics?.candidates?.length ?? 0) > 0 && !lyrics?.lines?.length && !(lyrics?.status === "unsynced" && lyrics.plainLyrics)}<p class="lyrics-status" role="status">Choose a lyric result above. The exact recording has not been confirmed.</p>
     {:else if timingMismatch || lyrics?.status === "unmatched"}<p class="lyrics-status" role="status">A lyrics result did not match this recording's title, performers, or duration. It is not displayed.</p>
     {:else if lyrics?.status === "instrumental"}<p class="lyrics-status" role="status">This recording is marked instrumental.</p>
     {:else if lyrics?.status === "notFound"}<p class="lyrics-status" role="status">No lyrics were found for this track.</p>

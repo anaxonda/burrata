@@ -2,7 +2,9 @@
  * The browser remembers a public candidate ID or private pasted text. Only IDs may leave it.
  */
 import { pastedLyrics } from "./pasted-lyrics";
-const PASTE = "paste:";
+// Older tabs send any value in KEY to the host as a candidate ID.
+// Store each paste separately so candidate history eviction cannot remove it.
+const PRIVATE_PREFIX = "burrata.guest.pastedLyrics.";
 const KEY = "burrata.guest.lyrics";
 const LIMIT = 200;
 
@@ -24,29 +26,31 @@ function read(storage: Storage): [string, string][] {
 export function guestLyricsChoice(storage: Storage, song: NamedSong | null | undefined): string | null {
   const key = songKey(song);
   const choice = key && read(storage).find(([saved]) => saved === key)?.[1];
-  return choice && !choice.startsWith(PASTE) ? choice : null;
+  return choice && !choice.startsWith("paste:") ? choice : null;
 }
 
 export function guestPaste(storage: Storage, song: NamedSong | undefined) {
-  const choice = read(storage).find(([saved]) => saved === songKey(song))?.[1];
-  return choice?.startsWith(PASTE) ? pastedLyrics(choice.slice(PASTE.length)) : null;
+  const key = songKey(song);
+  if (!key) return null;
+  try {
+    const text = storage.getItem(PRIVATE_PREFIX + key);
+    return text ? pastedLyrics(text) : null;
+  } catch { return null; }
 }
 
 export function setGuestPaste(storage: Storage, song: NamedSong | undefined, text?: string) {
   const key = songKey(song);
   if (!key || (text !== undefined && !pastedLyrics(text))) throw new Error("Invalid lyrics");
-  saveChoice(storage, key, text === undefined ? undefined : PASTE + text);
-}
-
-function saveChoice(storage: Storage, key: string, choice?: string) {
-  const rows = read(storage).filter(([saved]) => saved !== key);
-  if (choice !== undefined) rows.unshift([key, choice]);
-  storage.setItem(KEY, JSON.stringify(rows.slice(0, LIMIT)));
+  if (text === undefined) storage.removeItem(PRIVATE_PREFIX + key);
+  else storage.setItem(PRIVATE_PREFIX + key, text);
 }
 
 export function rememberGuestLyrics(storage: Storage, song: NamedSong | null | undefined, id: string): void {
   const key = songKey(song);
-  if (!key) return;
-  try { saveChoice(storage, key, id); }
-  catch { /* Storage unavailable: the choice lasts until the song changes. */ }
+  if (!key || id.startsWith("paste:")) return;
+  try {
+    const rows = read(storage).filter(([saved]) => saved !== key);
+    storage.setItem(KEY, JSON.stringify([[key, id], ...rows].slice(0, LIMIT)));
+    storage.removeItem(PRIVATE_PREFIX + key);
+  } catch { /* Storage unavailable: the choice lasts until the song changes. */ }
 }
