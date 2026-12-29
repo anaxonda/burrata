@@ -3664,8 +3664,12 @@ fn exchange_dj_xml(staged: &Path, target: &Path) -> std::io::Result<PathBuf> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let from = CString::new(staged.as_os_str().as_bytes())?;
     let to = CString::new(target.as_os_str().as_bytes())?;
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    if DJ_EXCHANGE_UNAVAILABLE.with(|flag| flag.replace(false)) {
+        return Err(std::io::Error::from_raw_os_error(libc::ENOSYS));
+    }
     // SAFETY: both paths are live, NUL-terminated strings for the duration of the call.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     let result = unsafe {
         libc::renameat2(
             libc::AT_FDCWD,
@@ -3673,6 +3677,18 @@ fn exchange_dj_xml(staged: &Path, target: &Path) -> std::io::Result<PathBuf> {
             libc::AT_FDCWD,
             to.as_ptr(),
             libc::RENAME_EXCHANGE,
+        )
+    };
+    // Android 10 lacks the API 30 renameat2 wrapper. Use the kernel ABI directly.
+    #[cfg(target_os = "android")]
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_EXCHANGE as libc::c_uint,
         )
     };
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -3725,6 +3741,8 @@ fn exchange_dj_xml(_: &Path, _: &Path) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 thread_local! {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    static DJ_EXCHANGE_UNAVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DJ_DIGEST_OPEN: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
@@ -3852,6 +3870,10 @@ fn write_dj_xml(
                     Ok(file) => file,
                     Err(error) => {
                         let _ = fs::remove_file(staged);
+                        #[cfg(any(target_os = "linux", target_os = "android"))]
+                        if error.raw_os_error() == Some(libc::ENOSYS) {
+                            return Err(std::io::ErrorKind::AlreadyExists.into());
+                        }
                         if matches!(
                             error.kind(),
                             std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
@@ -13291,6 +13313,17 @@ mod tests {
         sync_playlists(&store, &settings).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), edited);
         assert_eq!(fs::read_to_string(&alternate).unwrap(), original);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            fs::remove_file(&alternate).unwrap();
+            DJ_EXCHANGE_UNAVAILABLE.with(|flag| flag.set(true));
+            let fallback =
+                sync_with_prompt(&store, &settings, None, true, Some(&|_| DjChoice::Replace))
+                    .unwrap();
+            assert!(fallback.warnings[0].contains("Library (2).xml"));
+            assert_eq!(fs::read_to_string(&target).unwrap(), edited);
+            assert_eq!(fs::read_to_string(&alternate).unwrap(), original);
+        }
         sync_with_prompt(&store, &settings, None, true, Some(&|_| DjChoice::Replace)).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), original);
         fs::write(&target, &edited).unwrap();

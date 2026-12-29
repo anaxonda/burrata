@@ -51,6 +51,18 @@ describe("selected playlist entries", () => {
     await restoreEntryBatches(ids, async batch => sent.push(batch));
     expect(sent).toEqual([ids.slice(0, 5000), ids.slice(5000)]);
   });
+  it("retries only outstanding entries after the second Undo batch fails", async () => {
+    const ids = Array.from({ length: 5001 }, (_, i) => String(i));
+    const sent: string[][] = [];
+    const restore = async (batch: string[]) => {
+      sent.push(batch);
+      if (sent.length === 2) throw new Error("interrupted");
+    };
+    await expect(restoreEntryBatches(ids, restore)).rejects.toThrow("interrupted");
+    await restoreEntryBatches(ids, restore);
+    expect(sent.map(batch => batch.length)).toEqual([5000, 1, 1]);
+    expect(sent[2]).toEqual(["5000"]);
+  });
   it("never sends the remaining batch by ordinal to a personal copy", async () => {
     const picked = rows(Array.from({ length: 501 }, (_, i) => row("a", i + 1, String(i))));
     const sent: unknown[][] = [];

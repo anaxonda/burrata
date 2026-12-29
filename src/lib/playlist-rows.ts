@@ -56,5 +56,12 @@ export async function removeEntryBatches(
 }
 
 export async function restoreEntryBatches(ids: string[], restore: (batch: string[]) => Promise<unknown>) {
-  for (let at = 0; at < ids.length; at += 5000) await restore(ids.slice(at, at + 5000));
+  // Undo retries use the same array. Drop only batches the server confirmed.
+  let at = 0;
+  try {
+    for (; at < ids.length; at += 5000) await restore(ids.slice(at, at + 5000));
+  } catch (error) {
+    ids.splice(0, at);
+    throw error;
+  }
 }
