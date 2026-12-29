@@ -21,7 +21,7 @@ beforeEach(() => {
   window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as never;
   apiCall.mockResolvedValue({});
 });
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; storage.clear(); apiCall.mockReset(); window.matchMedia = realMatchMedia; });
+afterEach(() => { vi.unstubAllGlobals(); destroy?.(); destroy = undefined; document.body.innerHTML = ""; storage.clear(); apiCall.mockReset(); window.matchMedia = realMatchMedia; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); }
 function render(props: Record<string, unknown> = {}) {
   const target = document.createElement("div"); document.body.append(target);
@@ -134,11 +134,13 @@ describe("SearchPanel on a phone", () => {
   });
 });
 
-it("groups providers before previewing and sorts whole sections with undated rows last", async () => {
+it.each([[320, 568], [390, 844]])("previews merged blocks and sorts whole sections at %ix%i", async (width, height) => {
+  vi.stubGlobal("innerWidth", width);
+  vi.stubGlobal("innerHeight", height);
   const ids = ["bandcamp", "soundcloud"];
   const { target } = render({
     initialSources: ids,
-    availableSources: ids.map(id => ({ id, name: id, enabled: true, kinds: ["track", "album", "artist", "set"] })),
+    availableSources: ids.map(id => ({ id, name: id, enabled: true, kinds: ["track", "album", "artist", "playlist", "set"] })),
     searchSource: async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => {
       const dates = sourceId === ids[0] ? ["2022", null, "2019"] : ["20200503", "2024", "2021"];
       const results = dates.map((date, index) => {
@@ -147,7 +149,7 @@ it("groups providers before previewing and sorts whole sections with undated row
           track: { id, provider: sourceId, providerId: id, sourceUrl: "", title: id, artist: "Artist", favorite: false,
             releaseDate: sourceId === ids[0] ? date : null, provenance: { sourceMetadata: { uploadDate: date } } } };
       });
-      return { complete: true, results: [...results, ...["album", "artist", "set"].map(kind =>
+      return { complete: true, results: [...results, ...["album", "artist", "playlist", "set"].map(kind =>
         ({ sourceId, kind, title: sourceId + kind, id: sourceId + kind, data: { releaseDate: dates[0], credits: [] } }))] };
     },
   });
@@ -157,7 +159,8 @@ it("groups providers before previewing and sorts whole sections with undated row
   input.dispatchEvent(new Event("input", { bubbles: true }));
   target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await settle();
-  expect([...target.querySelectorAll(".source-group h3")].map(h => h.textContent)).toEqual(["Tracks", "Albums", "Artists", "Videos"]);
+  expect([...target.querySelectorAll(".source-group h3")].map(h => h.textContent)).toEqual(["Tracks", "Albums", "Artists", "Playlists", "Videos"]);
+  expect(target.querySelector("article[data-merged-row-key]")).not.toBeNull();
   const titles = () => [...target.querySelectorAll(".track-title")].map(node => node.textContent?.trim());
   expect(titles()).toHaveLength(5);
   target.querySelector<HTMLButtonElement>(".phone-see-all")!.click();

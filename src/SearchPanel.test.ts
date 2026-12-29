@@ -138,6 +138,115 @@ async function chooseSources(target: ParentNode, ids: string[]) {
 }
 
 describe("SearchPanel", () => {
+  const scopeKey = "burrata.discovery.search-scope.v2";
+  const artistSources = ["deezer", "musicbrainz"].map(id => ({ id, name: id, kinds: ["artist"] }));
+  const fred = { id: "123", kind: "artist", title: "Fred again..", sourceId: "deezer", url: "https://www.deezer.com/artist/123" };
+  const mbid = "00000000-0000-4000-8000-000000000031";
+  const mbFred = { ...fred, id: `musicbrainz:${mbid}`, sourceId: "musicbrainz", url: `https://musicbrainz.org/artist/${mbid}`,
+    data: { artist: { provider: "musicbrainz", id: mbid } } };
+  const lookups = () => apiCall.mock.calls.filter(([command]) => command === "catalog_search_identity_links");
+
+  it.each(["new", "all", "custom"])("defaults %s preferences to merged and remembers explicit off after remount", async sourceId => {
+    if (sourceId !== "new") storage.set(scopeKey, JSON.stringify({ mode: "online", sourceId, sourceIds: artistSources.map(s => s.id) }));
+    const mountSearch = async () => {
+      const target = render({ initialSources: undefined, availableSources: artistSources });
+      await settle();
+      return target.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')!;
+    };
+    const toggle = await mountSearch();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    toggle.click(); await settle();
+    expect(JSON.parse(storage.get(scopeKey)!)).toMatchObject({ merged: false });
+    await destroy?.();
+    expect((await mountSearch()).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it.each(["cached", "late", "failed", "unproven"])("shows immediate guest results with %s MusicBrainz proof", async mode => {
+    const page = deferred(), links = deferred();
+    apiCall.mockImplementation(command => command === "catalog_search_identity_links" ? links.promise : Promise.resolve({}));
+    const target = render({ initialSources: undefined, hideLibrary: true, query: "fred again", availableSources: artistSources,
+      searchSource: ({ sourceIds }: { sourceIds: string[] }) => sourceIds[0] === "musicbrainz" ? page.promise : Promise.resolve({ complete: true, results: [fred] }) });
+    await settle();
+    const cards = () => [...target.querySelectorAll(".source-results article")];
+    const first = cards()[0]!;
+    expect(first.textContent).toContain(fred.title);
+    if (mode === "failed") page.reject(new Error("Unavailable"));
+    else page.resolve({ complete: true, results: [{ ...mbFred, data: { ...mbFred.data, identityLinks: mode === "cached" ? [fred.url] : [] } }] });
+    await settle();
+    if (mode === "failed" || mode === "cached") expect(lookups()).toHaveLength(0);
+    else {
+      expect(lookups()).toHaveLength(1);
+      expect(cards()).toHaveLength(2);
+      expect(cards()[0]!.textContent).toContain("Possibly the same artist");
+      const lead = cards()[0];
+      links.resolve(mode === "late" ? { [`artist:musicbrainz:${mbid}`]: [fred.url] } : {});
+      await settle();
+      expect(cards()[0]).toBe(lead);
+    }
+    expect(cards()).toHaveLength(mode === "unproven" ? 2 : 1);
+    if (mode === "cached" || mode === "late") expect(cards()[0]!.textContent).toContain("2 sources");
+  });
+
+  it.each(["scroll", "page scroll", "pointermove"])("keeps displayed order on %s when a better match arrives", async event => {
+    const page = deferred();
+    const target = render({ initialSources: undefined, query: "fred again", availableSources: artistSources,
+      searchSource: ({ sourceIds }: { sourceIds: string[] }) => sourceIds[0] === "musicbrainz" ? page.promise
+        : Promise.resolve({ complete: true, results: [{ ...fred, title: "Fred again archive" }] }) });
+    await settle();
+    const first = target.querySelector(".source-results article")!;
+    if (event === "page scroll") window.dispatchEvent(new Event("scroll"));
+    else target.querySelector(event === "scroll" ? ".search-content" : ".source-results")!.dispatchEvent(new Event(event, { bubbles: true }));
+    await settle();
+    page.resolve({ complete: true, results: [mbFred] });
+    await settle();
+    expect(target.querySelectorAll(".source-results article")).toHaveLength(2);
+    expect(target.querySelector(".source-results article")).toBe(first);
+  });
+
+  it.each(["all", "merged", "deezer"])("honors automation source %s with saved source grouping", async sourceId => {
+    groupedBySource();
+    const target = render({ initialSources: undefined, availableSources: artistSources,
+      automationSearch: { requestId: "scope", sourceId, query: "fred again", kind: "artists" },
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({ complete: true, results: sourceIds[0] === "musicbrainz"
+        ? [{ ...mbFred, data: { ...mbFred.data, identityLinks: [fred.url] } }] : [fred] }) });
+    await settle();
+    expect(target.querySelectorAll(".source-results article")).toHaveLength(sourceId === "all" ? 2 : 1);
+    expect(Boolean(target.querySelector("[data-merged-row-key]"))).toBe(sourceId === "merged");
+    expect(target.querySelector('[aria-label="Merged catalogs"]')?.hasAttribute("disabled")).toBe(sourceId === "all");
+    expect(lookups()).toHaveLength(0);
+  });
+
+  it("limits artist nominations to four across staggered provider replies", async () => {
+    const page = deferred();
+    apiCall.mockResolvedValue({});
+    const artists = (sourceId: string) => Array.from({ length: 6 }, (_, i) => ({
+      id: String(i), sourceId, kind: "artist", title: `Fred ${i}`, data: { artist: { provider: sourceId, id: String(i) } },
+    }));
+    render({ initialSources: undefined, query: "Fred 5", availableSources: [...artistSources, { id: "discogs", name: "Discogs", kinds: ["artist"] }],
+      searchSource: async ({ sourceIds: [id] }: { sourceIds: string[] }) => id === "discogs" ? page.promise : { complete: true, results: artists(id) } });
+    await settle();
+    expect(lookups()).toHaveLength(4);
+    expect(lookups()[0]![1].artists[0].name).toBe("Fred 5");
+    page.resolve({ complete: true, results: artists("discogs") });
+    await settle();
+    expect(lookups()).toHaveLength(4);
+  });
+
+  it("merges proven party tracks using only injected searches", async () => {
+    const onQueue = vi.fn();
+    const target = render({ initialSources: undefined, guest: true, query: "Song", onQueue,
+      availableSources: ["deezer", "youtube-music"].map(id => ({ id, name: id, kinds: ["track"] })),
+      searchSource: async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => ({ complete: true, results: [
+        { id: sourceId, sourceId, kind: "track", title: "Song", track: { id: sourceId, provider: sourceId, providerId: sourceId,
+          title: "Song", artist: "Artist", isrc: "USABC1234567", durationSeconds: 180, favorite: false } },
+      ] }) });
+    await settle();
+    expect(target.querySelectorAll(".compact-track")).toHaveLength(1);
+    target.querySelector<HTMLButtonElement>(".track-title")!.click();
+    expect(onQueue).toHaveBeenCalledTimes(1);
+    expect(apiCall).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["Αλκηστισ", "Άλκηστις", true],
     ["Ελκα", "Έλκα", true],
@@ -871,13 +980,13 @@ describe("SearchPanel", () => {
       providerId: mb, artist: "Artist", durationSeconds: 180, favorite: false, provenance: {} };
     const direct = { ...recording, title: "Direct video title", id: `youtube:${video}`, provider: "youtube", providerId: video, sourceUrl: youtubeUrl };
     const onPlay = vi.fn();
-    const onContext = vi.fn();
+    const onContext = vi.fn(), onDownload = vi.fn();
     apiCall.mockResolvedValue({});
     storage.set("burrata.discovery.search-scope.v2", JSON.stringify({
       mode: "online", sourceId: "merged", sourceIds: ["musicbrainz", "youtube-music"],
     }));
     const target = render({
-      initialSources: undefined, query: "Artist title", onPlay, onContext,
+      initialSources: undefined, query: "Artist title", onPlay, onContext, onDownload,
       availableSources: [
         { id: "musicbrainz", name: "MusicBrainz", kinds: ["track"] },
         { id: "youtube-music", name: "YouTube Music", kinds: ["track"] },
@@ -897,6 +1006,10 @@ describe("SearchPanel", () => {
     expect(onPlay).toHaveBeenLastCalledWith(expect.objectContaining({ id: direct.id }));
     expect(target.querySelector(".catalog-alternatives")).toBeNull();
     track.closest("article")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    track.querySelector<HTMLButtonElement>('[aria-label="Download Catalog title"]')!.click();
+    expect(onDownload).toHaveBeenCalledWith(direct);
+    expect(onContext.mock.lastCall![0]).toEqual(direct);
+    expect(onContext.mock.lastCall![2].trackForQueue()).toEqual(direct);
     const alternatives = onContext.mock.lastCall![2].catalogAlternatives;
     alternatives.find((item: { label: string }) => item.label === "YouTube Music").play();
     expect(onPlay).toHaveBeenLastCalledWith(expect.objectContaining({ id: direct.id, providerId: video, provenance: expect.objectContaining({ userSelectedSource: true }) }));
@@ -967,7 +1080,7 @@ describe("SearchPanel", () => {
     expect(searchSource).toHaveBeenCalledTimes(calls + 3);
     expect([...picker.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].some(input=>input.checked)).toBe(false);
     expect(sourceChoice(target)).toBe("custom");
-    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({mode:"online",sourceId:"custom",sourceIds:[]});
+    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({mode:"online",merged:true,sourceId:"custom",sourceIds:[]});
     picker.querySelector<HTMLInputElement>('[data-source-id="bandcamp"]')!.click(); await settle();
     expect(searchButton.disabled).toBe(false);
     expect(sourceChoice(target)).toBe("bandcamp");
@@ -998,7 +1111,7 @@ describe("SearchPanel", () => {
     sourceAction(picker,"Clear").click(); await settle();
     document.body.dispatchEvent(new Event("pointerdown",{bubbles:true}));await settle();
     expect(document.querySelector('[aria-label="Choose online sources"]')).toBeNull();
-    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({mode:"online",sourceId:"custom",sourceIds:[]});
+    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({mode:"online",merged:true,sourceId:"custom",sourceIds:[]});
 
     destroy?.();
     searchSource.mockClear();
@@ -1055,7 +1168,7 @@ describe("SearchPanel", () => {
     sourceAction(picker,"Select all").click();await settle();
     expect(sourceChoice(target)).toBe("all");
     expect(sourceToggle(target).textContent).toContain("All sources");
-    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({mode:"online",sourceId:"all"});
+    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({mode:"online",merged:true,sourceId:"all"});
     const calls=searchSource.mock.calls.length;
     sourceAction(picker,"Select all").click();await settle();
     expect(searchSource).toHaveBeenCalledTimes(calls);
@@ -1700,7 +1813,8 @@ describe("SearchPanel", () => {
     expect(onAddRemotePlaylist).not.toHaveBeenCalled();
   });
 
-  it("keeps the inspected occurrence when an earlier provider finishes or appends search results", async () => {
+  it.each([true, false])("keeps the inspected occurrence when an earlier provider finishes or appends search results (merged=%s)", async merged => {
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "all", merged }));
     const track = { id: "track", provider: "musicbrainz", providerId: "recording", sourceUrl: "https://musicbrainz.org/recording/recording", title: "Song", artist: "Artist", favorite: false, provenance: {} };
     const duplicate = { ...track, provenance: { remoteEntryId: "second-occurrence" } };
     const discogs = { ...track, id: "first-discogs", provider: "discogs", providerId: "release", sourceUrl: "", title: "Earlier provider" };
@@ -1737,12 +1851,13 @@ describe("SearchPanel", () => {
     firstDiscogsPage.resolve({ sourceId: "discogs", complete: false, nextCursor: "page-two", results: [row(discogs, "discogs", "discogs-one")] });
     await settle();
     expect(instance.playAutomationSearchResult(initial.revision, occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "dispatched" });
-    expect(onPlay).toHaveBeenLastCalledWith(duplicate, [discogs, track, duplicate], 2);
+    const order = merged ? [track, duplicate, discogs] : [discogs, track, duplicate];
+    expect(onPlay).toHaveBeenLastCalledWith(duplicate, order, order.indexOf(duplicate));
 
     target.querySelector<HTMLButtonElement>(".more-results")!.click();
     await settle();
     expect(instance.playAutomationSearchResult(initial.revision, occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status: "dispatched" });
-    expect(onPlay).toHaveBeenLastCalledWith(duplicate, [discogs, track, duplicate, later], 2);
+    expect(onPlay).toHaveBeenLastCalledWith(duplicate, [...order, later], order.indexOf(duplicate));
   });
   it.each([
     { minimum: "", status: "dispatched", plays: 1 },
@@ -3001,7 +3116,7 @@ describe("SearchPanel", () => {
     const picker = await openSources(target);
     expect([...picker.querySelectorAll<HTMLInputElement>("input[data-source-id]")].map(input => input.dataset.sourceId)).toEqual(["musicbrainz", "discogs"]);
     sourceToggle(target).click(); await settle();
-    expect(storage.get("burrata.discovery.search-scope.v2")).toBe(JSON.stringify({ mode: "online", sourceId: "all" }));
+    expect(storage.get("burrata.discovery.search-scope.v2")).toBe(JSON.stringify({ mode: "online", sourceId: "all", merged: true }));
   });
 
   it("uses startup-restored discovery preferences when browser storage rolls back", async () => {
@@ -3015,7 +3130,7 @@ describe("SearchPanel", () => {
     ] });
     await settle();
     expect(sourceChoice(target)).toBe("youtube");
-    expect(storage.get("burrata.discovery.search-scope.v2")).toBe(importedScope);
+    expect(storage.get("burrata.discovery.search-scope.v2")).toBe(JSON.stringify({ mode: "online", sourceId: "youtube", merged: true }));
   });
 
   it("defaults to all enabled supported online sources", async () => {
@@ -3083,7 +3198,7 @@ describe("SearchPanel", () => {
       expect(sourceToggle(target).textContent).toContain(name);
       expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ sourceIds: [sourceId] }));
       expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({
-        mode: "online", sourceId,
+        mode: "online", sourceId, merged: true,
       });
     },
   );
@@ -3121,7 +3236,7 @@ describe("SearchPanel", () => {
     await chooseSources(target, ["youtube"]);
     await settle();
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ query: "artist title", sourceIds: ["youtube"] }));
-    expect(storage.get("burrata.discovery.search-scope.v2")).toBe(JSON.stringify({ mode: "online", sourceId: "youtube" }));
+    expect(storage.get("burrata.discovery.search-scope.v2")).toBe(JSON.stringify({ mode: "online", sourceId: "youtube", merged: true }));
     [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Artists")!.click();
     await settle();
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ sourceIds: ["youtube"] }));
@@ -3541,7 +3656,7 @@ it("pages merged results through one sentinel and waits for each provider before
     const target = render({ initialSources: ids, searchSource,
       availableSources: ids.map(id => ({ id, name: id, enabled: true, kinds: ["track"] })) });
     await settle();
-    target.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')!.click();
+    expect(target.querySelector('[aria-label="Merged catalogs"]')?.getAttribute("aria-pressed")).toBe("true");
     await settle();
     const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
     input.value = "example";
