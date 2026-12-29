@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("./lib/api", () => ({ call: mocks.call }));
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import { headerDock } from "./lib/header-dock.svelte";
 import RadioView from "./RadioView.svelte";
 import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
 
@@ -77,6 +78,54 @@ describe("RadioView for a guest", () => {
 });
 
 describe("RadioView", () => {
+  it("docks station history at the scroll edge and returns it on narrow panes and scroll back", async () => {
+    mocks.call.mockImplementation(async (command: string) => command === "get_radio_stations" ? stations : { items: [], total: 0 });
+    const main = document.createElement("main");
+    document.body.append(main);
+    let width = 900;
+    Object.defineProperty(main, "clientWidth", { get: () => width });
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) {}
+      observe(node: Element) { if (node === main) resize = this.callback; }
+      disconnect() {}
+    });
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
+    headerDock.host = true;
+    const instance = mount(RadioView, { target: main, props: { onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: stations, selectedStationId: "main" } });
+    try {
+      const page = main.querySelector<HTMLElement>(".radio-page")!;
+      page.style.overflowY = "auto";
+      await tick();
+      const toolbar = page.querySelector<HTMLElement>(".station-history-toolbar")!;
+      toolbar.style.position = "sticky";
+      const field = toolbar.querySelector<HTMLElement>(".list-header")!;
+      Object.defineProperty(field, "offsetHeight", { value: 44 });
+      await tick();
+      const scroll = async (top: number) => {
+        page.scrollTop = top;
+        page.dispatchEvent(new Event("scroll"));
+        await tick();
+      };
+      await scroll(420);
+      expect(headerDock.content).toBeTruthy();
+      expect(toolbar.querySelector<HTMLElement>(".list-header-spacer")?.style.height).toBe("44px");
+      width = 540;
+      resize(); await tick();
+      expect(toolbar.querySelector('[aria-label="Search station history"]')).toBeTruthy();
+      width = 900;
+      resize(); await tick();
+      expect(headerDock.content).toBeTruthy();
+      await scroll(0);
+      expect(headerDock.content).toBeNull();
+      expect(toolbar.querySelector('[aria-label="Search station history"]')).toBeTruthy();
+    } finally {
+      await unmount(instance);
+      headerDock.host = false;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("replaces failed radio artwork and resets the station image when its source changes", async () => {
     const artworkStations: RadioStation[] = [
       { ...stations[0]!, faviconUrl: "https://images.example/invalid" },
@@ -815,7 +864,7 @@ it("keeps the station history card inside a 390 px phone page (CSS contract: wra
   expect(css).toMatch(/\.radio-page \.radio-playlist-capture label \{[^}]*min-width:0/);
   expect(css).toMatch(/\.radio-page \.radio-playlist-capture label > span \{[^}]*overflow-wrap:anywhere/);
   expect(css).toMatch(/\.radio-page \.radio-playlist-capture select \{[^}]*min-width:0[^}]*max-width:100%/);
-  expect(css).toMatch(/\.station-history-toolbar \{ margin-inline: 0; padding-inline: 0; --sticky-bleed: var\(--radio-inset\); \}/);
+  expect(css).toContain(".history { --list-bar-bg: var(--surface); }");
   // One compact row for the option; the hint is a single short line.
   expect(source).toContain("<span>Add identified songs to a playlist</span>");
   expect(source).not.toContain("Automatically add identified songs I hear");

@@ -525,6 +525,8 @@ footer.player .player-artwork-options.cover-context { position: fixed; left: var
     inset 2px 0 0 color-mix(in srgb, var(--line) 38%, var(--accent) 62%),
     -8px 0 24px #0002;
 }
+/* The desktop filter sits above the scrolling rows and can share the panel tint. */
+.app-shell .player-panel-host .playback-queue-panel > .list-header { background: inherit; }
 .app-shell .player-panel-host .playing-info,
 .app-shell .player-panel-host .playback-queue-panel {
   background: color-mix(in srgb, var(--surface) 92%, var(--accent) 8%);

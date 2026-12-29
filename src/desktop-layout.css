@@ -246,7 +246,7 @@
   .app-shell > main > header:not(.playlist-header) .navigation-controls { flex:0 0 auto; }
   .app-shell > main > header:not(.playlist-header) > div:nth-child(2) { flex:1 1 80px; min-width:0; }
   .app-shell > main > header:not(.playlist-header) h1 { min-width:0; white-space:nowrap; overflow-wrap:normal; overflow:hidden; text-overflow:ellipsis; line-height:1.15; }
-  .app-shell > main > header:not(.playlist-header) .header-actions { flex:1 1 100%; min-width:0; flex-wrap:wrap; justify-content:flex-start; }
+  .app-shell > main > header:not(.playlist-header) .header-actions { flex:0 0 auto; min-width:0; flex-wrap:wrap; justify-content:flex-start; }
 }
 .playlist-header .playlist-action-scope { color:var(--muted); font-size:12px; }
 .library-source-filter {
@@ -413,8 +413,6 @@ section .sticky-toolbar.compact-track-filter-bar {
   align-items: center;
   gap: 6px;
   min-height: 40px;
-  /* The scroll container pads its content by --sticky-bleed and sticky offsets are measured inside that padding: offset by it so the opaque bar sticks flush under the header with nothing visible above it. */
-  top: calc(-1 * var(--sticky-bleed, 0px));
   padding-block: 3px;
   background: var(--panel, var(--surface));
 }

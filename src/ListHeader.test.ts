@@ -116,8 +116,9 @@ describe("every selection surface uses the shared SelectionBar", () => {
 describe("playlist search scroll origin", () => {
   it("includes both banner and search heights in virtual row offsets", () => {
     const app = source("App");
-    expect(app).toContain("scrollTop - (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0)");
-    expect(app).toContain("index * rowHeight + (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0)");
+    expect(app).toContain("(playlistHeroVisible ? playlistIntroHeight : 0) + trackFilterHeight");
+    expect(app).toContain("scrollTop - trackRowsStart");
+    expect(app).toContain("index * rowHeight + trackRowsStart");
     expect(app).toContain("if (top < seen + stickyHeight) setOffsetWithin(table, top - stickyHeight)");
     expect(app).toContain('bind:offsetHeight={playlistSearchHeight}');
   });

@@ -272,8 +272,9 @@
 
 <style>
   .downloads-list { width: 100%; box-sizing: border-box; display: grid; gap: 8px; padding: 8px 12px; align-content: start; flex: none; }
-  /* `main` is overflow:hidden, so the page must own its scroll (it did not on Android, where nothing else scrolls it). */
-  :global(main:has(> .downloads-list)) { overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
+  /* Keep the desktop dock outside the scroller. On phones the header scrolls away with the page. */
+  :global(.app-shell:not(.phone)) .downloads-list { flex: 1; min-height: 0; overflow-y: auto; padding-block-start: 0; }
+  :global(.app-shell.phone > main:has(> .downloads-list)) { overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
   .download-list-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   :global(.download-list-count) { flex: 1; }
   .download-list-note { color: var(--muted); font-size: 12px; margin: 0; }
