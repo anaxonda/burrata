@@ -99,6 +99,7 @@ pub fn is_guest_tool(name: &str) -> bool {
 /// [`LIBRARY_READ_TOOLS`]) is refused to party guests, so a new tool is denied
 /// until someone decides. The `party_guest_policy` test pins the whole set.
 pub const PARTY_GUEST_TOOLS: &[&str] = &[
+    "catalog_artist_suggestions",
     "get_artist_discography",
     "get_artist_top_tracks",
     "get_capabilities",
@@ -130,6 +131,11 @@ pub const GUEST_SEARCH_SOURCES: &[&str] = &[
     "bandcamp",
     "monochrome",
 ];
+
+pub(crate) fn guest_suggestion_provider(provider: &str) -> bool {
+    GUEST_SEARCH_SOURCES.contains(&provider)
+        && burrata_service::catalog_artist_navigation::public_suggestion_provider(provider)
+}
 
 /// The argument rules for a party guest's `search_source`: explicit,
 /// allowed sources only, and no Soulseek session polling by `searchId`.

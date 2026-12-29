@@ -198,6 +198,29 @@ describe("PartyGuest", () => {
     expect(target.querySelector("[data-testid=party-queue] button, [data-testid=party-queue] [draggable]")).toBeNull();
   });
 
+  it("suggests public artists and searches tracks when a party guest taps a suggestion", async () => {
+    handlers = {
+      get_party_state: () => base,
+      catalog_artist_suggestions: args => {
+        if (args?.provider === "musicbrainz") throw new Error("OPERATION_FAILED");
+        return args?.provider === "deezer" ? [{ artist: { provider: "deezer", id: "1" }, name: "Fixture Band" }] : [];
+      },
+      search_source: () => ({ complete: true, results: [] }),
+    };
+    const target = render({ name: "Ann" });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.focus();
+    input.value = "fix";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(target.querySelector("#artist-search-suggestions")?.textContent).toContain("Fixture Band"));
+    expect(calls.filter(c => c.command !== "get_party_state").map(c => c.args?.provider)).toEqual(
+      ["monochrome", "deezer", "youtube-music", "bandcamp", "musicbrainz"]);
+    target.querySelector<HTMLButtonElement>("#artist-search-suggestions button")!.click();
+    await settle();
+    expect(calls.some(c => c.command === "search_source" && c.args?.query === "Fixture Band")).toBe(true);
+  });
+
   it("runs the shared search per source, so the first source's results show before the slow ones answer", async () => {
     const slow = { resolve: (_page: unknown) => {} };
     handlers = {

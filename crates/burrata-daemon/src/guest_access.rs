@@ -822,10 +822,9 @@ pub fn gate(
         };
     }
     if name == "catalog_artist_suggestions" {
-        // MusicBrainz is public; Spotify is the host's sign-in and needs its own choice.
         let provider = args.get("provider").and_then(Value::as_str).unwrap_or("");
         return match provider {
-            "musicbrainz" if perms.search_online => Ok(()),
+            id if perms.search_online && crate::party::guest_suggestion_provider(id) => Ok(()),
             "spotify" if perms.spotify >= SpotifyAccess::Matching => Ok(()),
             _ => Err(denied("Guests cannot search that source")),
         };
@@ -1816,6 +1815,33 @@ mod tests {
             json!({"trackId": "youtube:abcdefghijk"})
         ));
         assert!(!crate::party::PARTY_GUEST_TOOLS.contains(&"load_youtube_video_description"));
+    }
+
+    #[test]
+    fn suggestions_require_online_search_and_a_public_navigation_source() {
+        let mut p = GuestPermissions::default();
+        for provider in crate::party::GUEST_SEARCH_SOURCES
+            .iter()
+            .copied()
+            .chain(["spotify", "library", "unknown"])
+        {
+            let args = json!({"provider":provider,"query":"test"});
+            p.search_online = false;
+            assert!(
+                !ok(&p, "catalog_artist_suggestions", args.clone()),
+                "{provider}"
+            );
+            p.search_online = true;
+            let public = matches!(
+                provider,
+                "musicbrainz" | "deezer" | "youtube-music" | "bandcamp" | "monochrome"
+            );
+            assert_eq!(
+                ok(&p, "catalog_artist_suggestions", args),
+                public,
+                "{provider}"
+            );
+        }
     }
 
     #[test]

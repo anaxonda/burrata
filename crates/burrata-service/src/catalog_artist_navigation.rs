@@ -91,6 +91,11 @@ pub struct ArtistLinkPreview {
 /// Providers that can be read and decided on but never persisted as a saved link.
 const READ_ONLY_TARGETS: &[&str] = &["deezer"];
 
+/// Suggestions through these navigation sources need neither an account nor a key.
+pub fn public_suggestion_provider(provider: &str) -> bool {
+    target_provider(provider) && !matches!(provider, "spotify" | "discogs")
+}
+
 fn target_provider(provider: &str) -> bool {
     PROVIDERS.contains(&provider) || READ_ONLY_TARGETS.contains(&provider)
 }

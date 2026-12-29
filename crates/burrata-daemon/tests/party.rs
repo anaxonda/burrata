@@ -347,6 +347,22 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     assert_eq!(body["displayName"], "Ann");
     assert_eq!(body["role"], "guest");
     assert_eq!(body["party"], true);
+    // An empty query reaches validation without contacting a provider.
+    for (provider, expected) in [
+        ("deezer", "INVALID_ARGUMENT"),
+        ("bandcamp", "INVALID_ARGUMENT"),
+        ("spotify", "TOKEN_SCOPE_DENIED"),
+        ("discogs", "TOKEN_SCOPE_DENIED"),
+    ] {
+        let (_, body) = net
+            .cookie_call(
+                &ann,
+                "catalog_artist_suggestions",
+                json!({"provider":provider,"query":""}),
+            )
+            .await;
+        assert_eq!(error_code(&body), expected, "{provider}: {body}");
+    }
     // Guest search: per-source `search_source` is open for public sources only.
     for (label, args) in [
         (

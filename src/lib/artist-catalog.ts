@@ -8,7 +8,7 @@ const artistPaths: Record<Exclude<ArtistProvider, "bandcamp">, [origin: string, 
   "youtube-music": ["https://music.youtube.com", "/channel/"],
 };
 
-export function artistCatalogKey(artist: ArtistRef): string {
+export function artistCatalogKey(artist: { provider: string; id: string }): string {
   return `${artist.provider}:${artist.id}`;
 }
 

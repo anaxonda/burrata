@@ -22,6 +22,15 @@ plain switches, and the server enforces every one. A guest starts with nothing.
 | Time limit | 1 hour, Today, Until stopped | Session lifetime |
 | Require a code | on/off | A guest can join only with the typed or followed code (default: off, the open link works). Enforced by the host; see "Admission and the code" |
 
+With Search online, typing sends the search text to public catalogs for artist suggestions.
+Listening and party guests use the public sources allowed by `search_source` that support
+`catalog_artist_suggestions` without a key or account. Deezer supports suggestions even though
+its regular search returns tracks only. iTunes has no artist suggestion lookup. Discogs needs
+the host's key. Only listening guests with Spotify matching or higher can get Spotify suggestions.
+Each source shows results as they arrive. After a failure or a 1.5-second timeout, the client
+pauses MusicBrainz suggestions for 15 seconds. The list fits above the phone keyboard.
+Choosing an artist at a party or a Deezer suggestion searches for the artist by name.
+
 Never for a guest, whatever the switches say: deleting, settings, sign-ins (the credential itself), history, notes,
 bookmarks, other guests, device pairing, sharing, and anything that needs a confirmation.
 
