@@ -7,7 +7,7 @@ use rusqlite::{
     functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{
@@ -299,6 +299,26 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
         });
     }
     Ok(())
+}
+
+#[derive(Default)]
+pub struct RadioRecordingLinks {
+    pub by_id: HashMap<String, String>,
+    // An empty entry means listings have codes but no unambiguous match.
+    pub by_isrc: HashMap<String, HashMap<String, String>>,
+}
+
+impl RadioRecordingLinks {
+    pub fn recording(&self, song: &Track) -> Option<&String> {
+        let code = song
+            .isrc
+            .as_deref()
+            .and_then(burrata_core::recording_identity::normalize_isrc);
+        match code {
+            Some(code) => self.by_isrc.get(&song.id)?.get(&code),
+            None => self.by_id.get(&song.id),
+        }
+    }
 }
 
 pub struct Store {
@@ -1388,6 +1408,21 @@ fn verified_source_mapping_fingerprint_tx(
 }
 
 impl Store {
+    /// Only the background workers build the partial index. Opening an older
+    /// database must not parse every listing. Reads also work before it exists.
+    pub fn background_catalog_batch(&self, limit: usize) -> Result<usize> {
+        let updated = self.backfill_sort_availability_batch(limit)?;
+        if updated == 0 {
+            let _permit = self.try_library_write()?;
+            self.lock_connection()?.execute_batch(
+                "CREATE INDEX IF NOT EXISTS catalog_radio_observations
+                 ON catalog_listings(recording_id)
+                 WHERE json_valid(metadata) AND json_extract(metadata,'$.provenance.radioObservation.trackId') IS NOT NULL;",
+            ).map_err(err)?;
+        }
+        Ok(updated)
+    }
+
     /// Recompute a bounded batch of cached sort-field masks for listings that
     /// have no local assets or exactly one local asset. Asset-free rows cache
     /// the exact raw-plus-manual JSON used by SQL sorting; single-asset rows
@@ -4167,6 +4202,124 @@ impl Store {
             .map_err(err);
         ids
     }
+    /// Inspect only recordings with a saved observation. Resolve ambiguity before
+    /// filtering favorites so an unliked alternative cannot make a match look unique.
+    pub fn radio_recording_links(&self, favorites_only: bool) -> Result<RadioRecordingLinks> {
+        let conn = self.lock_read_connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT l.recording_id,l.metadata,r.favorite,r.disposition,r.manual_metadata
+             FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
+             WHERE l.recording_id IN (
+               SELECT recording_id FROM catalog_listings
+               WHERE json_valid(metadata) AND json_extract(metadata,'$.provenance.radioObservation.trackId') IS NOT NULL
+             )",
+        ).map_err(err)?;
+        let mut rows = stmt.query([]).map_err(err)?;
+        let mut candidates = HashMap::<String, BTreeSet<String>>::new();
+        let mut uncoded = HashMap::<String, BTreeSet<String>>::new();
+        let mut codes = HashMap::<String, BTreeSet<String>>::new();
+        let mut liked = BTreeSet::new();
+        while let Some(row) = rows.next().map_err(err)? {
+            let recording: String = row.get(0).map_err(err)?;
+            let track: Track = decode(row.get(1).map_err(err)?)?;
+            let observation = &track.provenance["radioObservation"];
+            for id in radio_observation_ids(observation) {
+                if observation["isrcByTrackId"][id].is_null() {
+                    uncoded
+                        .entry(id.to_owned())
+                        .or_default()
+                        .insert(recording.clone());
+                }
+                candidates
+                    .entry(id.to_owned())
+                    .or_default()
+                    .insert(recording.clone());
+            }
+            if row.get::<_, bool>(2).map_err(err)? {
+                liked.insert(recording.clone());
+            }
+            let manual: String = row.get(4).map_err(err)?;
+            let track = if manual == "{}" {
+                track
+            } else {
+                apply_hydration_metadata(track, (false, row.get(3).map_err(err)?, manual))?.0
+            };
+            // As in recording_has_another_isrc, every listing with codes must agree.
+            let known = radio_listing_isrcs(&track);
+            if !known.is_empty() {
+                codes
+                    .entry(recording)
+                    .and_modify(|common| common.retain(|code| known.contains(code)))
+                    .or_insert(known);
+            }
+        }
+        let mut links = RadioRecordingLinks::default();
+        let include = |id: &String| !favorites_only || liked.contains(id);
+        for (radio, ids) in candidates {
+            if !ids.iter().any(include) {
+                continue;
+            }
+            // A second, coded recording must not hide a prior station-only like.
+            let station = uncoded.get(&radio).unwrap_or(&ids);
+            if station.len() == 1 {
+                let id = station.first().unwrap();
+                if include(id) {
+                    links.by_id.insert(radio.clone(), id.clone());
+                }
+            }
+            let mut matches = HashMap::<String, Option<String>>::new();
+            for id in ids {
+                if let Some(known) = codes.get(&id) {
+                    links.by_isrc.entry(radio.clone()).or_default();
+                    for code in known {
+                        matches
+                            .entry(code.clone())
+                            .and_modify(|found| *found = None)
+                            .or_insert_with(|| Some(id.clone()));
+                    }
+                }
+            }
+            for (code, id) in matches {
+                if let Some(id) = id.filter(include) {
+                    links
+                        .by_isrc
+                        .entry(radio.clone())
+                        .or_default()
+                        .insert(code, id);
+                }
+            }
+        }
+        // Pre-existing radio favorites have no suffix. Only their own code
+        // can match them, and a resolved catalog link takes precedence.
+        let mut legacy = conn
+            .prepare(
+                "SELECT l.id,json_extract(l.metadata,'$.isrc') FROM catalog_listings l
+             JOIN recordings r ON r.id=l.id WHERE l.id GLOB 'radio_song:*'
+             AND instr(l.id,'#')=0 AND r.favorite=1",
+            )
+            .map_err(err)?;
+        let mut rows = legacy.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let id: String = row.get(0).map_err(err)?;
+            let raw: Option<String> = row.get(1).map_err(err)?;
+            if let Some(code) = raw
+                .as_deref()
+                .and_then(burrata_core::recording_identity::normalize_isrc)
+            {
+                links
+                    .by_isrc
+                    .entry(id.clone())
+                    .or_default()
+                    .entry(code)
+                    .or_insert(id);
+            } else if !uncoded.contains_key(&id) {
+                // A bare station favorite is independent of a coded-only link.
+                links.by_id.remove(&id);
+            }
+        }
+        Ok(links)
+    }
+
     pub fn library_entities_dirty(&self) -> Result<bool> {
         let conn = self.lock_connection()?;
         library::entities_dirty(&conn)
@@ -6848,7 +7001,13 @@ impl Store {
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        ensure_track(&tx, track)?;
+        if value && bare_radio_song(track) {
+            // History may have cached a different performance under this name.
+            validate_track_identity(track)?;
+            upsert_track(&tx, track, false)?;
+        } else {
+            ensure_track(&tx, track)?;
+        }
         if value {
             promote_track(&tx, &track.id)?;
         }
@@ -8092,9 +8251,13 @@ impl Store {
         song: &Track,
         listing: &str,
     ) -> Result<bool> {
-        if song.isrc.is_none() {
+        let Some(code) = song
+            .isrc
+            .as_deref()
+            .and_then(burrata_core::recording_identity::normalize_isrc)
+        else {
             return Ok(false);
-        }
+        };
         let mut statement = conn
             .prepare(
                 "SELECT metadata FROM catalog_listings WHERE recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?1)",
@@ -8107,7 +8270,12 @@ impl Store {
             .map_err(err)?;
         for raw in listings {
             let saved = hydrate(self.hooks.as_ref(), conn, decode(raw)?)?;
-            if burrata_core::recording_identity::another_isrc(song, &saved) {
+            let known = if song.provider == "radio_song" {
+                radio_listing_isrcs(&saved)
+            } else {
+                burrata_core::recording_identity::known_isrcs(&saved)
+            };
+            if !known.is_empty() && !known.contains(&code) {
                 return Ok(true);
             }
         }
@@ -13124,10 +13292,15 @@ fn fill_import_evidence(
     Ok(())
 }
 
-fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
+fn validate_track_identity(track: &Track) -> Result<()> {
     if track.id != format!("{}:{}", track.provider, track.provider_id) {
         return Err("Invalid track identity".into());
     }
+    Ok(())
+}
+
+fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
+    validate_track_identity(track)?;
     let exists: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1)",
@@ -13187,6 +13360,37 @@ fn unsorted_library_selection_token(
     format!("{:x}", digest.finalize())
 }
 
+// Recognition constrains radio matches when the listing lacks catalog codes.
+// Keep it separate from catalog identity and use it for every alias of this listing.
+fn radio_listing_isrcs(track: &Track) -> BTreeSet<String> {
+    let mut known = burrata_core::recording_identity::known_isrcs(track);
+    if known.is_empty() {
+        let observation = &track.provenance["radioObservation"];
+        known.extend(
+            radio_observation_ids(observation)
+                .filter_map(|id| observation["isrcByTrackId"][id].as_str())
+                .filter_map(burrata_core::recording_identity::normalize_isrc),
+        );
+    }
+    known
+}
+
+fn radio_observation_ids(observation: &serde_json::Value) -> impl Iterator<Item = &str> {
+    std::iter::once(&observation["trackId"])
+        .chain(
+            observation["previousTrackIds"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        )
+        .filter_map(serde_json::Value::as_str)
+        .filter(|id| id.starts_with("radio_song:"))
+}
+
+fn bare_radio_song(track: &Track) -> bool {
+    track.provider == "radio_song" && !track.provider_id.contains('#')
+}
+
 fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     if track.id.is_empty() || track.provider_id.is_empty() || track.provider.is_empty() {
         return Err("Track identity is missing".into());
@@ -13216,6 +13420,22 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     if let Some(old) = old {
         let mut old: serde_json::Value = decode(old)?;
+        if bare_radio_song(track) && old["isrc"] != metadata["isrc"] {
+            // The bare ID hashes only artist and title. A favorite owns its
+            // original observation, including the absence of a recording code.
+            let favorite: bool = conn
+                .query_row(
+                    "SELECT favorite FROM recordings WHERE id=?1",
+                    [&track.id],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if favorite {
+                return Ok(());
+            }
+            // Do not merge a previous broadcast's code into an uncoded song.
+            old["isrc"] = serde_json::Value::Null;
+        }
         repair_legacy_youtube_caption(&mut old);
         burrata_core::import_evidence::merge_evidence(&old, &mut metadata);
         burrata_core::metadata_normalization::preserve_structured_youtube_search_fields(
@@ -13236,6 +13456,30 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
                 .or_insert_with(|| serde_json::json!({}));
             if !incoming_provenance.is_object() {
                 *incoming_provenance = serde_json::json!({});
+            }
+            // Catalog refreshes can omit the observation, or bring another radio ID for the same song.
+            if let Some(previous) = old
+                .get("provenance")
+                .and_then(|p| p.get("radioObservation"))
+            {
+                let observation = &mut incoming_provenance["radioObservation"];
+                if observation["trackId"].as_str().is_none() {
+                    *observation = previous.clone();
+                } else {
+                    let ids: std::collections::BTreeSet<_> = radio_observation_ids(previous)
+                        .chain(radio_observation_ids(observation))
+                        .filter(|id| Some(*id) != observation["trackId"].as_str())
+                        .map(str::to_owned)
+                        .collect();
+                    observation["previousTrackIds"] = serde_json::json!(ids);
+                    if let Some(previous_codes) = previous["isrcByTrackId"].as_object() {
+                        let mut codes = previous_codes.clone();
+                        if let Some(incoming) = observation["isrcByTrackId"].as_object() {
+                            codes.extend(incoming.clone());
+                        }
+                        observation["isrcByTrackId"] = serde_json::Value::Object(codes);
+                    }
+                }
             }
             for names in [
                 &["plays", "playCount", "play_count"][..],
@@ -26856,6 +27100,36 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(store.list_favorite_track_ids().unwrap(), expected);
         assert_eq!(expected, vec![favorite.id]);
+    }
+
+    #[test]
+    fn radio_index_waits_for_background_work_on_upgrade() {
+        let (dir, store) = db();
+        let mut song = track("linked", "");
+        song.provenance = serde_json::json!({"radioObservation":{"trackId":"radio_song:x"}});
+        store.save_track(&song).unwrap();
+        store.set_favorite(&song, true).unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute_batch("DROP INDEX IF EXISTS catalog_radio_observations")
+            .unwrap();
+        drop(store);
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
+        for ready in [false, true] {
+            if ready {
+                while store.background_catalog_batch(250).unwrap() != 0 {}
+            }
+            let exists: bool = store.lock_connection().unwrap().query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='catalog_radio_observations')",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(exists, ready);
+            assert_eq!(
+                store.radio_recording_links(true).unwrap().by_id["radio_song:x"],
+                song.id
+            );
+        }
     }
 
     #[test]

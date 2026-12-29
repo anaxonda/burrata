@@ -3771,8 +3771,7 @@ impl SortAvailabilityBackfill {
 
             let store = self.store.clone();
             let result =
-                tokio::task::spawn_blocking(move || store.backfill_sort_availability_batch(250))
-                    .await;
+                tokio::task::spawn_blocking(move || store.background_catalog_batch(250)).await;
             let updated = match result {
                 Ok(Ok(updated)) => updated,
                 // A failed batch is left pending. A later explicit first-page
@@ -6088,8 +6087,16 @@ mod playback_metadata_tests {
     }
 }
 #[tauri::command]
-async fn list_favorite_track_ids(state: State<'_, AppState>) -> Result<Vec<String>> {
-    service_typed(&state, "list_favorite_track_ids", serde_json::json!({})).await
+async fn list_favorite_track_ids(
+    state: State<'_, AppState>,
+    include_radio_links: Option<bool>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "list_favorite_track_ids",
+        serde_json::json!({"includeRadioLinks": include_radio_links.unwrap_or(false)}),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_tracks(

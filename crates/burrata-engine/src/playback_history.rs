@@ -2524,6 +2524,68 @@ mod tests {
     }
 
     #[test]
+    fn coded_radio_capture_survives_a_same_name_favorite_in_either_order() {
+        use burrata_providers::radio::{get_radio_stations_saved, set_radio_playlist_option};
+
+        for favorite_first in [true, false] {
+            let (dir, history, store) = dedupe_fixture();
+            let station = get_radio_stations_saved(&store).unwrap().remove(0);
+            let target = set_radio_playlist_option(&store, &station.id, true, None)
+                .unwrap()
+                .collection_id
+                .unwrap();
+            let mut metadata = dedupe_metadata(&station, "Fixture artist", "Fixture title");
+            if favorite_first {
+                // Legacy coded favorites were saved under the bare observation ID.
+                metadata
+                    .identifiers
+                    .get_or_insert_with(Default::default)
+                    .isrc = Some("USABC1234567".into());
+            }
+            let favorite = radio_song_track(&station, &metadata);
+            if favorite_first {
+                store.set_favorite(&favorite, true).unwrap();
+            } else {
+                // Exercise ordered playlist capture as well as ordinary membership.
+                store.replace_playlist_entries(&target, &[]).unwrap();
+            }
+            metadata
+                .identifiers
+                .get_or_insert_with(Default::default)
+                .isrc = Some("USABC1234568".into());
+            assert!(history
+                .record_radio_occurrence(
+                    &store,
+                    "session",
+                    "one",
+                    "2026-10-21T06:00:00Z",
+                    &station,
+                    &metadata,
+                )
+                .unwrap());
+            if !favorite_first {
+                store.set_favorite(&favorite, true).unwrap();
+            }
+            drop(store);
+            let store = crate::open_test_store(&dir.path().join("library.sqlite")).unwrap();
+            let liked = store.list_tracks("favorites", None).unwrap();
+            assert_eq!(liked.len(), 1);
+            assert_eq!(liked[0].id, favorite.id);
+            assert_eq!(liked[0].isrc, favorite.isrc);
+            let check_capture = || {
+                let tracks = store.list_tracks("collection", Some(&target)).unwrap();
+                assert_eq!(tracks.len(), 1);
+                assert_eq!(tracks[0].isrc.as_deref(), Some("USABC1234568"));
+                assert_eq!(tracks[0].id, format!("{}#USABC1234568", favorite.id));
+            };
+            check_capture();
+            store.set_favorite(&favorite, false).unwrap();
+            assert!(store.list_favorite_track_ids().unwrap().is_empty());
+            check_capture();
+        }
+    }
+
+    #[test]
     fn radio_song_history_obeys_default_on_setting_and_dedupes_per_occurrence() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap();

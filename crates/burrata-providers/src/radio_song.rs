@@ -260,6 +260,13 @@ pub fn link_back(radio: &Track, mut catalog: Track) -> Track {
         "observedAt": radio.provenance["radioObservedAt"],
         "confidence": radio.provenance["radioMetadataConfidence"],
     });
+    if let Some(code) = radio
+        .isrc
+        .as_deref()
+        .and_then(recording_identity::normalize_isrc)
+    {
+        catalog.provenance["radioObservation"]["isrcByTrackId"][radio.id.as_str()] = json!(code);
+    }
     catalog
 }
 

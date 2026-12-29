@@ -462,10 +462,9 @@ impl SortBackfillInner {
         loop {
             self.requested.store(false, Ordering::SeqCst);
             let store = self.store.clone();
-            let updated =
-                tokio::task::spawn_blocking(move || store.backfill_sort_availability_batch(250))
-                    .await
-                    .map_err(|error| error.to_string())??;
+            let updated = tokio::task::spawn_blocking(move || store.background_catalog_batch(250))
+                .await
+                .map_err(|error| error.to_string())??;
             done += updated;
             if updated == 0 && !self.requested.load(Ordering::SeqCst) {
                 break;

@@ -767,6 +767,32 @@ it.each(["offline recognition", "native track", "recognition on a native track"]
   },
 );
 
+it("keeps the ISRC of each radio history favorite with the same artist and title", async () => {
+  const history = ["USABC1234567", "USABC1234568"].map((isrc, index) => ({
+    stationId: "main", artist: "Fixture Artist", title: "Heard Song", sourceUrl: "", metadataConfidence: "station",
+    identifiers: { isrc }, observedAt: `2026-10-12T10:0${index}:00Z`,
+  }));
+  const providerId = "a".repeat(64);
+  mocks.call.mockImplementation(async (command: string, args?: { metadata?: RadioTrackMetadata }) => {
+    if (command === "get_radio_playlist_option") return { enabled: false, collectionId: null };
+    if (command === "list_radio_playlist_targets") return [];
+    if (command === "get_station_details") return { stationId: "main", history, historyAvailable: true };
+    if (command === "search_playback_history") return { items: [], total: 0 };
+    if (command === "get_radio_song_track") return {
+      ...args!.metadata, id: `radio_song:${providerId}`, providerId, provider: "radio_song",
+      isrc: args!.metadata!.identifiers?.isrc, favorite: false, provenance: { sourceKind: "radioSong" },
+    };
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const onFavoriteTrack = vi.fn();
+  const instance = mount(RadioView, { target: document.body, props: { savedStations: stations, selectedStationId: "main", onPlayStation: vi.fn(), onArtist: vi.fn(), onFavoriteTrack } });
+  cleanup = () => unmount(instance);
+  const hearts = () => document.querySelectorAll<HTMLButtonElement>(".history button.favorite");
+  await vi.waitFor(() => expect(hearts()).toHaveLength(2));
+  hearts().forEach(heart => heart.click());
+  await vi.waitFor(() => expect(onFavoriteTrack.mock.calls.map(([track]) => track.isrc).sort()).toEqual(["USABC1234567", "USABC1234568"]));
+});
+
 it.each([false, true])("updates an unhydrated radio favorite before lookup completes (clicked twice: %s)", async (clickedTwice) => {
   const metadata = {stationId: "main", artist: "Fixture Artist", title: "Heard Song", sourceUrl: "", metadataConfidence: "station"};
   const providerId = "a".repeat(64);

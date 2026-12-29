@@ -10221,7 +10221,7 @@ describe("saved recording navigation", () => {
 
     expect(favoriteTrackIds.has(savedTrack.id)).toBe(true);
     expect(mocks.call).toHaveBeenCalledWith("set_favorite", { track: expect.objectContaining({ id: savedTrack.id }), value: true });
-    expect(mocks.call).toHaveBeenCalledWith("list_favorite_track_ids");
+    expect(mocks.call).toHaveBeenCalledWith("list_favorite_track_ids", { includeRadioLinks: true });
   });
 
   it("offers recording lookup for a radio history track without an album link", async () => {
@@ -14872,12 +14872,31 @@ describe("native playback frontend", () => {
     expectNoPlaybackStart();
   });
 
-  it("favorites the canonical current native radio song and keeps it favorited through a stale snapshot", async () => {
+  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link", "legacy fallback"])("shares the radio heart with the catalog recording (%s)", async scenario => {
     const original = mocks.call.getMockImplementation()!;
     let finishFavorite!: () => void;
     const favoriteWrite = new Promise<void>(resolve => { finishFavorite = resolve; });
     mocks.call.mockImplementation(async (command, args) => {
-      if (command === "set_favorite") await favoriteWrite;
+      if (command === "set_favorite") {
+        await favoriteWrite;
+        if (args?.value) favoriteTrackIds.add(catalogId);
+        else favoriteTrackIds.delete(catalogId);
+        linked = Boolean(args?.value);
+        return;
+      }
+      if (command === "list_favorite_track_ids") {
+        const items = [...favoriteTrackIds];
+        const radioLinks: Record<string, string> = linked ? { [otherRadioTrack.id]: catalogId } : {};
+        const byCode: Record<string, string> = {};
+        if (linked) byCode.USABC1234567 = catalogId;
+        if (scenario === "different ISRC" || scenario === "legacy fallback") byCode.USABC1234568 = studioId;
+        if (!linked && conflict && scenario !== "legacy fallback") radioLinks[currentRadioTrack.id] = studioId;
+        if (linked && !conflict) radioLinks[currentRadioTrack.id] = catalogId;
+        return args?.includeRadioLinks ? { items, radioLinks, radioLinksByIsrc: {
+          ...(Object.keys(byCode).length ? { [currentRadioTrack.id]: byCode } : {}),
+          ...(linked ? { [otherRadioTrack.id]: { USABC1234567: catalogId } } : {}),
+        } } : items;
+      }
       return original(command, args);
     });
     const stationTrack: Track = {
@@ -14889,6 +14908,15 @@ describe("native playback frontend", () => {
       title: "Identified Song", artist: "Identified Artist", sourceUrl: "", isrc: "USABC1234567",
       provenance: {sourceKind: "radioSong", radioStationId: "station-1", recognitionIdentifiers: {isrc: "US-ABC-12-34567"}},
     };
+    const catalogId = "musicbrainz:recording";
+    const otherHash = "b".repeat(64);
+    const otherRadioTrack = { ...currentRadioTrack, id: `radio_song:${otherHash}`, providerId: otherHash, title: "Earlier broadcast" };
+    historyEntries = [{ id: "prior", track: otherRadioTrack, provider: "radio", sessionId: "prior", playedAt: "2026-10-12T10:00:00Z" }];
+    const conflict = scenario === "different ISRC" || scenario === "uncoded link" || scenario === "legacy fallback";
+    const studioId = scenario === "legacy fallback" ? currentRadioTrack.id : "musicbrainz:studio";
+    if (conflict) favoriteTrackIds.add(studioId);
+    let linked = scenario === "already liked";
+    if (linked) favoriteTrackIds.add(catalogId);
     savedChartTracks = [savedTrack, currentRadioTrack];
     radioStationState = [{ id: "station-1", name: "Test Station", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
     const snapshot = makeNativeSnapshot({
@@ -14905,20 +14933,33 @@ describe("native playback frontend", () => {
 
     expect(document.querySelector(".radio-status-copy")?.textContent).toBe("Test Station");
     expect(document.querySelector('.radio-section [aria-current="true"]')?.textContent).toContain("Test Station");
-    const addFavorite = document.querySelector<HTMLButtonElement>('[aria-label="Add playing track to favorites"]')!;
-    expect(addFavorite.disabled).toBe(false);
-    addFavorite.click();
-    await tick();
-    expect(addFavorite.getAttribute("aria-pressed")).toBe("true");
-    expect(favoriteTrackIds.has(currentRadioTrack.id)).toBe(false);
-    finishFavorite();
-    await settle();
-    expect(mocks.call).toHaveBeenCalledWith("set_favorite", {
-      track: expect.objectContaining({ id: currentRadioTrack.id, provider: "radio_song", providerId: nativeRadioSongHash, sourceUrl: "", isrc: "USABC1234567", provenance: expect.objectContaining({sourceKind: "radioSong", recognitionIdentifiers: {isrc: "US-ABC-12-34567"}}) }),
-      value: true,
-    });
-    expect(favoriteTrackIds.has(currentRadioTrack.id)).toBe(true);
-
+    if (linked) finishFavorite();
+    else {
+      const addFavorite = document.querySelector<HTMLButtonElement>('[aria-label="Add playing track to favorites"]')!;
+      expect(addFavorite.disabled).toBe(false);
+      addFavorite.click();
+      await tick();
+      expect(addFavorite.getAttribute("aria-pressed")).toBe("true");
+      expect(favoriteTrackIds.has(currentRadioTrack.id)).toBe(scenario === "legacy fallback");
+      if (scenario === "undo during lookup") {
+        addFavorite.click();
+        await tick();
+        expect(mocks.call.mock.calls.filter(([name]) => name === "set_favorite")).toHaveLength(1);
+      }
+      finishFavorite();
+      await settle();
+      expect(mocks.call).toHaveBeenCalledWith("set_favorite", {
+        track: expect.objectContaining({ id: currentRadioTrack.id, provider: "radio_song", providerId: nativeRadioSongHash, sourceUrl: "", isrc: "USABC1234567", provenance: expect.objectContaining({sourceKind: "radioSong", recognitionIdentifiers: {isrc: "US-ABC-12-34567"}}) }),
+        value: true,
+      });
+      if (scenario === "undo during lookup") {
+        expect(mocks.call.mock.calls.filter(([name]) => name === "set_favorite").map(([, args]) => args?.value)).toEqual([true, false]);
+        expect(favoriteTrackIds.has(catalogId)).toBe(false);
+        expect(addFavorite.getAttribute("aria-pressed")).toBe("false");
+        return;
+      }
+      expect([...favoriteTrackIds]).toEqual(conflict ? [studioId, catalogId] : [catalogId]);
+    }
     emitNative({
       ...snapshot,
       revision: 51,
@@ -14927,8 +14968,19 @@ describe("native playback frontend", () => {
     });
     await settle();
     const removeFavorite = document.querySelector<HTMLButtonElement>('[aria-label="Remove playing track from favorites"]')!;
+    eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId: "radio-history", target: { kind: "view", view: "radio" } } });
+    await settle();
+    const historyHeart = document.querySelector<HTMLButtonElement>('[aria-label="Remove Earlier broadcast from favorites"]');
+    expect(historyHeart?.getAttribute("aria-pressed")).toBe("true");
+    expect(removeFavorite).toBeTruthy();
     expect(removeFavorite.disabled).toBe(false);
     expect(removeFavorite.getAttribute("aria-pressed")).toBe("true");
+    removeFavorite.click();
+    await settle();
+    expect(favoriteTrackIds.has(catalogId)).toBe(false);
+    expect(removeFavorite.getAttribute("aria-pressed")).toBe("false");
+    if (conflict) expect([...favoriteTrackIds]).toEqual([studioId]);
+    expect(document.querySelector('[aria-label="Add Earlier broadcast to favorites"]')).toBeTruthy();
   });
 
   it.each(["radio_song:", "radio_song:radio_song:canonical-song"])(

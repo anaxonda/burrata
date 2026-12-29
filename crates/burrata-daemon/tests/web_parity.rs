@@ -14,7 +14,10 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::start_in(tempfile::tempdir().unwrap()).await
+    }
+
+    async fn start_in(dir: tempfile::TempDir) -> Self {
         let mut config = DaemonConfig::new(dir.path().join("data"));
         config.use_memory_credentials();
         config.start_playback = false;
@@ -75,6 +78,18 @@ impl Harness {
     async fn full(&self, name: &str, arguments: Value) -> Result<Value, String> {
         let token = self.daemon.tokens.full.clone();
         self.call_with(&token, name, arguments).await
+    }
+
+    async fn favorite(&self, song: &Track, value: bool) {
+        self.full("set_favorite", json!({"track":song,"value":value}))
+            .await
+            .unwrap();
+    }
+
+    async fn radio_favorites(&self) -> Value {
+        self.full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+            .await
+            .unwrap()
     }
 
     async fn read_only(&self, name: &str, arguments: Value) -> Result<Value, String> {
@@ -460,6 +475,420 @@ async fn library_artist_save_round_trips_and_album_save_needs_saved_tracks() {
         .unwrap_err(),
         "NOT_FOUND"
     );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_favorites_share_one_catalog_membership() {
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+
+    let h = Harness::start().await;
+    let store = &h.daemon.service.ctx.store;
+    let catalog = Track {
+        id: "musicbrainz:recording".into(),
+        provider: "musicbrainz".into(),
+        provider_id: "recording".into(),
+        title: "Fixture Song".into(),
+        artist: "Fixture Artist".into(),
+        provenance: json!({"catalog":{"verified":true}}),
+        ..Default::default()
+    };
+    let songs = ["one", "two"].map(|id| Track {
+        id: format!("radio_song:{id}"),
+        provider: "radio_song".into(),
+        provider_id: id.into(),
+        title: catalog.title.clone(),
+        artist: catalog.artist.clone(),
+        ..Default::default()
+    });
+    // Use the resolver's actual adoption path with offline catalog rows.
+    for song in &songs {
+        assert!(matches!(
+            CatalogAnswers::default().adopt(store, song, &mut vec![catalog.clone()], "musicbrainz"),
+            Some(Resolution::Resolved(_))
+        ));
+    }
+    store.cache_track(&catalog).unwrap();
+    for song in [&songs[0], &songs[0], &songs[1]] {
+        h.full("set_favorite", json!({"track":song,"value":true}))
+            .await
+            .unwrap();
+    }
+    let playlist = burrata_providers::playlist_preferences::load(store)
+        .unwrap()
+        .favorites_playlist_id;
+    let members = || store.list_tracks("collection", Some(&playlist)).unwrap();
+    assert_eq!(members().len(), 1);
+    assert_eq!(members()[0].id, catalog.id);
+    assert_eq!(
+        h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+        json!([catalog.id])
+    );
+    let listed = h
+        .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"], json!([catalog.id]));
+    assert_eq!(listed["total"], 1);
+    for song in &songs {
+        assert_eq!(listed["radioLinks"][song.id.as_str()], catalog.id);
+    }
+    h.full("set_favorite", json!({"track":songs[0],"value":false}))
+        .await
+        .unwrap();
+    assert!(members().is_empty());
+    assert_eq!(
+        h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+        json!([])
+    );
+    // A fallback like saved before the link existed must still be removable.
+    burrata_providers::playlist_preferences::set_favorite_membership(store, &songs[0], true)
+        .unwrap();
+    let fallback = h
+        .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+        .await
+        .unwrap();
+    assert_eq!(fallback["items"], json!([songs[0].id]));
+    assert_eq!(fallback["radioLinks"], json!({}));
+    h.full("set_favorite", json!({"track":songs[0],"value":false}))
+        .await
+        .unwrap();
+    assert!(members().is_empty());
+    // When both representations were liked, one click must clear both.
+    burrata_providers::playlist_preferences::set_favorite_membership(store, &songs[0], true)
+        .unwrap();
+    burrata_providers::playlist_preferences::set_favorite_membership(store, &catalog, true)
+        .unwrap();
+    assert_eq!(members().len(), 2);
+    h.full("set_favorite", json!({"track":songs[0],"value":false}))
+        .await
+        .unwrap();
+    assert!(members().is_empty());
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_favorites_distinguish_recordings_after_catalog_refresh_and_restart() {
+    check_radio_favorites(true, false).await;
+    check_radio_favorites(false, false).await;
+    check_radio_favorites(false, true).await;
+}
+
+fn radio_versions() -> [(Track, Track); 2] {
+    use burrata_providers::radio::radio_song_track;
+
+    let station = serde_json::from_value(json!({
+        "id":"fixture", "name":"Fixture", "sourceUrl":"", "streamUrl":""
+    }))
+    .unwrap();
+    ["USABC1234567", "USABC1234568"].map(|code| {
+        let metadata = serde_json::from_value(json!({
+            "stationId":"fixture", "artist":"Fixture Artist", "title":"Fixture Song",
+            "sourceUrl":"", "metadataConfidence":"high", "identifiers":{"isrc":code}
+        }))
+        .unwrap();
+        let song = radio_song_track(&station, &metadata);
+        assert_eq!(song.isrc.as_deref(), Some(code));
+        let catalog = Track {
+            id: format!("musicbrainz:{code}"),
+            provider: "musicbrainz".into(),
+            provider_id: code.into(),
+            title: song.title.clone(),
+            artist: song.artist.clone(),
+            isrc: song.isrc.clone(),
+            provenance: json!({"catalog":{"verified":true}}),
+            ..Default::default()
+        };
+        (song, catalog)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_likes_keep_uncoded_and_recognized_versions_separate() {
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+    std::env::set_var("BURRATA_NO_RADIO_RESOLUTION", "1");
+    let [(mut station, mut studio), (b, live)] = radio_versions();
+    station.isrc = None;
+    station.provenance["recognitionIdentifiers"] = json!({});
+    studio.isrc = None;
+    let fallback = format!("{}#USABC1234568", b.id);
+    for station_first in [true, false] {
+        let mut h = Harness::start().await;
+        for uncoded in [station_first, !station_first] {
+            let song = if uncoded {
+                assert!(matches!(
+                    CatalogAnswers::default().adopt(
+                        &h.daemon.service.ctx.store,
+                        &station,
+                        &mut vec![studio.clone()],
+                        "musicbrainz"
+                    ),
+                    Some(Resolution::Resolved(_))
+                ));
+                &station
+            } else {
+                &b
+            };
+            h.favorite(song, true).await;
+        }
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let list = h.radio_favorites().await;
+        assert_eq!(list["total"], 2);
+        assert!(list["items"].as_array().unwrap().contains(&json!(fallback)));
+        assert_eq!(list["radioLinks"][station.id.as_str()], studio.id);
+        assert!(list["radioLinksByIsrc"][b.id.as_str()]["USABC1234568"].is_null());
+        h.favorite(&b, false).await;
+        assert_eq!(h.radio_favorites().await["items"], json!([studio.id]));
+
+        // Supply the ordinary search's competing rows offline, in both orders.
+        let mut hits = vec![studio.clone(), live.clone()];
+        if !station_first {
+            hits.reverse();
+        }
+        assert!(matches!(CatalogAnswers::default().adopt(
+            &h.daemon.service.ctx.store, &b, &mut hits, "musicbrainz"
+        ), Some(Resolution::Resolved(saved)) if saved.id == live.id));
+        h.favorite(&b, true).await;
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let list = h.radio_favorites().await;
+        assert_eq!(list["total"], 2);
+        assert_eq!(list["radioLinks"][station.id.as_str()], studio.id);
+        assert_eq!(
+            list["radioLinksByIsrc"][b.id.as_str()]["USABC1234568"],
+            live.id
+        );
+        let (remove, keep) = if station_first {
+            (&b, &studio)
+        } else {
+            (&station, &live)
+        };
+        h.favorite(remove, false).await;
+        assert_eq!(h.radio_favorites().await["items"], json!([keep.id]));
+        h.daemon.shutdown().await;
+    }
+
+    // A bare station favorite must remain removable after a coded lookup.
+    let h = Harness::start().await;
+    h.favorite(&station, true).await;
+    assert!(matches!(
+        CatalogAnswers::default().adopt(
+            &h.daemon.service.ctx.store,
+            &b,
+            &mut vec![live.clone()],
+            "musicbrainz"
+        ),
+        Some(Resolution::Resolved(_))
+    ));
+    h.favorite(&b, true).await;
+    h.favorite(&station, false).await;
+    assert_eq!(h.radio_favorites().await["items"], json!([live.id]));
+    h.daemon.shutdown().await;
+
+    let [(a, _), (b, _)] = radio_versions();
+    // History caches the same bare ID before or after the favorite is saved.
+    for original in [&station, &a] {
+        let mut h = Harness::start().await;
+        h.daemon.service.ctx.store.cache_track(&b).unwrap();
+        if original.isrc.is_some() {
+            // Older versions saved coded favorites without a suffix.
+            burrata_providers::playlist_preferences::set_favorite_membership(
+                &h.daemon.service.ctx.store,
+                original,
+                true,
+            )
+            .unwrap();
+        } else {
+            h.favorite(original, true).await;
+        }
+        let store = &h.daemon.service.ctx.store;
+        let saved = store.get_track(&original.id).unwrap().unwrap();
+        assert_eq!(saved.isrc, original.isrc);
+        store.cache_track(&b).unwrap();
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let list = h.radio_favorites().await;
+        let codes = &list["radioLinksByIsrc"][b.id.as_str()];
+        assert!(codes["USABC1234568"].is_null());
+        if original.isrc.is_some() {
+            assert_eq!(codes["USABC1234567"], original.id);
+        }
+        h.favorite(&b, false).await;
+        assert_eq!(h.radio_favorites().await["items"], json!([original.id]));
+        let store = &h.daemon.service.ctx.store;
+        let saved = store.get_track(&original.id).unwrap().unwrap();
+        assert_eq!(saved.isrc, original.isrc);
+        h.favorite(original, false).await;
+        assert_eq!(h.radio_favorites().await["total"], 0);
+        h.daemon.shutdown().await;
+    }
+
+    // Two unresolved songs, including a favorite saved with the old bare ID.
+    for legacy in [true, false] {
+        let mut h = Harness::start().await;
+        if legacy {
+            burrata_providers::playlist_preferences::set_favorite_membership(
+                &h.daemon.service.ctx.store,
+                &a,
+                true,
+            )
+            .unwrap();
+        } else {
+            h.favorite(&a, true).await;
+        }
+        h.favorite(&b, false).await;
+        h.favorite(&b, true).await;
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let listed = h.radio_favorites().await;
+        assert_eq!(listed["total"], 2);
+        if legacy {
+            assert_eq!(
+                listed["radioLinksByIsrc"][a.id.as_str()]["USABC1234567"],
+                a.id
+            );
+        }
+        h.favorite(&a, false).await;
+        assert_eq!(
+            h.radio_favorites().await["items"],
+            json!([format!("{}#USABC1234568", b.id)])
+        );
+        h.daemon.shutdown().await;
+    }
+}
+
+async fn check_radio_favorites(studio_has_isrc: bool, uncoded_first: bool) {
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+    let [(a, mut studio), (b, live)] = radio_versions();
+    assert_eq!(a.id, b.id);
+    if !studio_has_isrc {
+        studio.isrc = None;
+    }
+    let mut h = Harness::start().await;
+    let mut first = a.clone();
+    if uncoded_first {
+        first.isrc = None;
+        first.provenance["recognitionIdentifiers"] = json!({});
+    }
+    for (song, catalog) in [(&first, &studio), (&b, &live)] {
+        assert!(matches!(
+            CatalogAnswers::default().adopt(
+                &h.daemon.service.ctx.store,
+                song,
+                &mut vec![catalog.clone()],
+                "musicbrainz"
+            ),
+            Some(Resolution::Resolved(_))
+        ));
+        if catalog.id == studio.id {
+            if uncoded_first {
+                h.full("set_favorite", json!({"track":first,"value":true}))
+                    .await
+                    .unwrap();
+                h.full("set_favorite", json!({"track":b,"value":false}))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+                    json!([studio.id])
+                );
+                // Only a real catalog answer may add recognition evidence to A.
+                assert!(matches!(
+                    CatalogAnswers::default().adopt(
+                        &h.daemon.service.ctx.store,
+                        &a,
+                        &mut vec![studio.clone()],
+                        "musicbrainz"
+                    ),
+                    Some(Resolution::Resolved(_))
+                ));
+            }
+            h.full("set_favorite", json!({"track":a,"value":true}))
+                .await
+                .unwrap();
+            // A later uncoded observation and a catalog refresh must retain A's evidence.
+            let mut alias = a.clone();
+            alias.provider_id = "another-broadcast".into();
+            alias.id = format!("radio_song:{}", alias.provider_id);
+            alias.isrc = None;
+            let store = &h.daemon.service.ctx.store;
+            assert!(matches!(
+                CatalogAnswers::default().adopt(
+                    store,
+                    &alias,
+                    &mut vec![studio.clone()],
+                    "musicbrainz"
+                ),
+                Some(Resolution::Resolved(_))
+            ));
+            store.cache_track(&studio).unwrap();
+            let listed = h
+                .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+                .await
+                .unwrap();
+            let codes = &listed["radioLinksByIsrc"][a.id.as_str()];
+            assert_eq!(codes["USABC1234567"], studio.id);
+            assert!(codes["USABC1234568"].is_null());
+            assert!(h
+                .daemon
+                .service
+                .ctx
+                .store
+                .radio_recording_links(false)
+                .unwrap()
+                .recording(&b)
+                .is_none());
+            h.full("set_favorite", json!({"track":b,"value":false}))
+                .await
+                .unwrap();
+            assert_eq!(
+                h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+                json!([studio.id])
+            );
+        }
+    }
+    for reopen in [false, true] {
+        if reopen {
+            h.daemon.service.ctx.store.cache_track(&studio).unwrap();
+            h.daemon.shutdown().await;
+            h = Harness::start_in(h._dir).await;
+        }
+        let links = h
+            .daemon
+            .service
+            .ctx
+            .store
+            .radio_recording_links(false)
+            .unwrap();
+        // A fresh search for B must reject A even if it is the only hit.
+        let mut hits = vec![studio.clone()];
+        assert!(CatalogAnswers::default()
+            .adopt(&h.daemon.service.ctx.store, &b, &mut hits, "musicbrainz")
+            .is_none());
+        assert!(hits.is_empty());
+        assert_eq!(links.recording(&b), Some(&live.id));
+        assert_eq!(links.recording(&a), Some(&studio.id));
+        assert!(!links.by_id.contains_key(&a.id));
+        h.full("set_favorite", json!({"track":b,"value":true}))
+            .await
+            .unwrap();
+        let listed = h
+            .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+            .await
+            .unwrap();
+        assert_eq!(listed["total"], 2);
+        let codes = &listed["radioLinksByIsrc"][a.id.as_str()];
+        assert_eq!(codes["USABC1234567"], studio.id);
+        assert_eq!(codes["USABC1234568"], live.id);
+        h.full("set_favorite", json!({"track":b,"value":false}))
+            .await
+            .unwrap();
+        assert_eq!(
+            h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+            json!([studio.id])
+        );
+    }
     h.daemon.shutdown().await;
 }
 

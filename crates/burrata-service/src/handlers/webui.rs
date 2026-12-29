@@ -815,7 +815,14 @@ pub(super) fn call<'a>(
                 )
             }
             "list_favorite_track_ids" => {
-                to_json(ctx.store.list_favorite_track_ids().map_err(failed)?)
+                let ids = ctx.store.list_favorite_track_ids().map_err(failed)?;
+                if a["includeRadioLinks"] == true {
+                    let links = ctx.store.radio_recording_links(true).map_err(failed)?;
+                    return Ok(
+                        json!({"items": ids, "total": ids.len(), "hasMore": false, "radioLinks": links.by_id, "radioLinksByIsrc": links.by_isrc}),
+                    );
+                }
+                to_json(ids)
             }
             "get_library_entity" => {
                 let id = crate::args::str_arg(&a, "id", 300)?;
@@ -1313,7 +1320,65 @@ pub(super) fn call<'a>(
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("value must be a boolean"))?;
                 // A liked radio song is stored as its catalog recording so it plays on every device.
-                if value {
+                let mut fallback = None;
+                let mut linked = None;
+                let mut fallback_suffix = None;
+                if track.provider == "radio_song" {
+                    let store = &ctx.store;
+                    let links = store.radio_recording_links(!value).map_err(failed)?;
+                    if let Some(id) = links.recording(&track) {
+                        if !store
+                            .recording_has_another_isrc(&track, id)
+                            .map_err(failed)?
+                        {
+                            linked = store.get_track(id).map_err(failed)?;
+                        }
+                    }
+                    // A cached name match cannot stand in for a catalog search.
+                    // Keep the original observation ID for lookup and link_back.
+                    let code = track
+                        .isrc
+                        .as_deref()
+                        .and_then(burrata_core::recording_identity::normalize_isrc);
+                    fallback_suffix = code
+                        .as_ref()
+                        .map(|code| format!("#{code}"))
+                        .filter(|suffix| !track.id.ends_with(suffix.as_str()));
+                    // A fallback like can coexist with the later catalog like.
+                    if !value {
+                        let fallback_id = format!(
+                            "{}{}",
+                            track.id,
+                            fallback_suffix.as_deref().unwrap_or_default()
+                        );
+                        fallback = store
+                            .get_track(&fallback_id)
+                            .map_err(failed)?
+                            .filter(|saved| saved.favorite);
+                        // Older coded favorites used the bare station ID.
+                        if fallback.is_none()
+                            && fallback_suffix.is_some()
+                            && linked.as_ref().is_some_and(|row| row.id != track.id)
+                        {
+                            fallback =
+                                store.get_track(&track.id).map_err(failed)?.filter(|saved| {
+                                    saved.favorite
+                                        && saved.isrc.as_deref().and_then(
+                                            burrata_core::recording_identity::normalize_isrc,
+                                        ) == code
+                                });
+                        }
+                        if linked.is_none() {
+                            let Some(saved) = fallback.take() else {
+                                return Ok(Value::Null);
+                            };
+                            track = saved;
+                        }
+                    }
+                }
+                if let Some(catalog) = linked {
+                    track = catalog;
+                } else if value {
                     if let crate::radio_song::Resolution::Resolved(catalog) =
                         crate::radio_song::resolve(
                             &ctx.store,
@@ -1325,6 +1390,9 @@ pub(super) fn call<'a>(
                         .await
                     {
                         track = *catalog;
+                    } else if let Some(suffix) = fallback_suffix {
+                        track.id.push_str(&suffix);
+                        track.provider_id.push_str(&suffix);
                     }
                 }
                 let _guard = ctx.mutations.lock().await;
@@ -1335,6 +1403,11 @@ pub(super) fn call<'a>(
                     burrata_providers::playlist_preferences::set_favorite_membership(
                         &store, &track, value,
                     )?;
+                    if let Some(fallback) = fallback {
+                        burrata_providers::playlist_preferences::set_favorite_membership(
+                            &store, &fallback, false,
+                        )?;
+                    }
                     if value {
                         burrata_providers::source_preparation::schedule(acquisition, vec![track]);
                     }
