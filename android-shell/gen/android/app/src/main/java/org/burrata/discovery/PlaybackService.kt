@@ -12,7 +12,6 @@ import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -48,12 +47,12 @@ class PlaybackService : Service() {
   private var pausedByFocusLoss = false
   private var ducked = false
   private var volumeBeforeDuck = 1.0
-  private var lastTrackId: String? = null
+  private lateinit var artwork: PlaybackArtwork
+  private var durationMs = 0L
+  @Volatile private var display: PlaybackDisplay? = null
   private var lastEntryId: String? = null
   private var duckedTo = -1.0
   private var lastStatus = ""
-  private var title = ""
-  private var artist = ""
   /** Nothing plays and nothing is loading to play. */
   private var paused = true
   @Volatile private var playingNow = false
@@ -87,6 +86,13 @@ class PlaybackService : Service() {
     )
     thread = HandlerThread("burrata-playback").also { it.start() }
     handler = Handler(thread.looper)
+    artwork = PlaybackArtwork(File(filesDir, "data/artwork"), handler, ::fillAsset) { image ->
+      display = display?.copy(cover = image)
+      try {
+        publishMetadata()
+        notifications.notify(NOTIFICATION_ID, buildNotification())
+      } catch (_: Exception) {}
+    }
     session = MediaSession(this, "Burrata").apply {
       setCallback(object : MediaSession.Callback() {
         override fun onPlay() = user("resume")
@@ -140,6 +146,8 @@ class PlaybackService : Service() {
   override fun onDestroy() {
     // Without an activity nothing else holds this process: end it so no idle daemon lingers.
     if (!MainActivity.alive) { Handler(Looper.getMainLooper()).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 500) }
+    artwork.close()
+    display = null
     handler.removeCallbacksAndMessages(null)
     thread.quitSafely()
     try { unregisterReceiver(noisy) } catch (_: Exception) {}
@@ -152,8 +160,8 @@ class PlaybackService : Service() {
 
   // ---- daemon API (loopback, bearer token from the discovery file) ----
 
-  private fun discovery(): Pair<String, String>? {
-    val f = File(filesDir, "data/automation.json")
+  private fun discovery(readOnly: Boolean = false): Pair<String, String>? {
+    val f = File(filesDir, if (readOnly) "data/automation-read.json" else "data/automation.json")
     if (!f.isFile) return null
     // Only a discovery file written by THIS process generation is trusted: after process death
     // the old file names a dead port (possibly now owned by something else) and its bearer
@@ -165,6 +173,25 @@ class PlaybackService : Service() {
     // The discovery file's url carries a path ("/automation"); the API lives at the origin.
     val u = URL(j.getString("url"))
     return "${u.protocol}://${u.host}:${u.port}" to j.getString("token")
+  }
+
+  // Same registered-asset reader as the page, including granted folders. The read-only
+  // listener credential cannot fill an online URL. Never follow redirects with it.
+  private fun fillAsset(key: String) {
+    val (base, token) = discovery(readOnly = true) ?: return
+    val url = URL("$base/v1/assets/artwork?key=${android.net.Uri.encode(key)}")
+    if (url.protocol != "http" || url.host !in setOf("127.0.0.1", "[::1]", "::1")) return
+    val conn = url.openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
+    try {
+      conn.instanceFollowRedirects = false
+      conn.connectTimeout = 2000
+      conn.readTimeout = 8000
+      conn.setRequestProperty("Authorization", "Bearer $token")
+      // The cache write finishes before the daemon sends headers.
+      conn.responseCode
+    } finally {
+      conn.disconnect()
+    }
   }
 
   private fun call(name: String, args: JSONObject = JSONObject()): JSONObject? {
@@ -247,10 +274,8 @@ class PlaybackService : Service() {
     }
     paused = !playing
     hasTrack = track != null
-    title = track?.optString("title", "") ?: ""
-    artist = track?.optString("artist", "") ?: ""
     val positionMs = (snap.optDouble("position", 0.0) * 1000).toLong()
-    val durationMs = (snap.optDouble("duration", 0.0) * 1000).toLong()
+    durationMs = (snap.optDouble("duration", 0.0) * 1000).toLong()
     if (!paused) lastActive = System.currentTimeMillis()
     // Sharing on the network or a running download also keeps this foreground service (and so the
     // process) alive; checked every ~10 s.
@@ -261,15 +286,12 @@ class PlaybackService : Service() {
     }
     if (busy) lastActive = nowMs
 
-    if (trackId != lastTrackId) {
-      lastTrackId = trackId
-      session.setMetadata(
-        MediaMetadata.Builder()
-          .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-          .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-          .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
-          .build()
-      )
+    val song = PlayingSong.from(snap)
+    val changed = artwork.change(song)
+    if (changed) {
+      // Drop the previous bitmap immediately. Android may still hold it, so let GC reclaim it.
+      display = PlaybackDisplay(song)
+      publishMetadata()
     }
     playingNow = playing
     val state = when {
@@ -303,8 +325,8 @@ class PlaybackService : Service() {
     if (Build.VERSION.SDK_INT >= 29 && foregroundTypes != ForegroundTypes.wanted(playing, busy && !dataSyncRefused)) {
       startAsForeground(buildNotification())
     }
-    val key = "$status|$trackId|$paused|$title"
-    if (key != lastStatus) {
+    val key = "$status|$trackId|$paused"
+    if (changed || key != lastStatus) {
       lastStatus = key
       notifications.notify(NOTIFICATION_ID, buildNotification())
     }
@@ -370,7 +392,15 @@ class PlaybackService : Service() {
     return Notification.Action.Builder(Icon.createWithResource(this, icon), label, pi).build()
   }
 
+  private fun publishMetadata() {
+    val item = display ?: return
+    session.setMetadata(item.metadata(durationMs))
+  }
+
   private fun buildNotification(): Notification {
+    val item = display
+    val title = item?.song?.title.orEmpty()
+    val artist = item?.song?.artist.orEmpty()
     val open = PendingIntent.getActivity(
       this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -384,6 +414,7 @@ class PlaybackService : Service() {
       .setOngoing(!paused)
       .setVisibility(Notification.VISIBILITY_PUBLIC)
       .setCategory(Notification.CATEGORY_TRANSPORT)
+    item?.applyCover(b)
     if (hasTrack) {
       b.addAction(action("Previous", android.R.drawable.ic_media_previous, ACTION_PREVIOUS))
       b.addAction(

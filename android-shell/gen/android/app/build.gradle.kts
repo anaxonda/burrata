@@ -21,6 +21,7 @@ android {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "org.burrata.discovery"
         minSdk = 29
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
