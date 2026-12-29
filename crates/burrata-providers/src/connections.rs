@@ -11,6 +11,8 @@ use std::{
 
 const KEYRING_SERVICE: &str = "burrata";
 const SETTINGS_KEY: &str = "connections";
+const AI_KEY: &str = "lyrics_translation";
+const SYNCED_AI_URL: &str = "synced_ai_url";
 const SESSION_ONLY_KEY: &str = "connections_session_only";
 const CREDENTIAL_ERROR_TTL: Duration = Duration::from_secs(30);
 const APPLICATION_CREDENTIALS: &[&str] = &[
@@ -323,6 +325,27 @@ pub enum LyricsTranslationProvider {
     AiThenGoogle,
 }
 
+/// Only service identity travels. No feature flags, language preferences or limits.
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AiService {
+    provider: LyricsTranslationProvider,
+    base_url: String,
+    model: String,
+    task_models: TaskModels,
+}
+
+impl From<&LyricsTranslationSettings> for AiService {
+    fn from(s: &LyricsTranslationSettings) -> Self {
+        Self {
+            provider: s.provider,
+            base_url: s.base_url.clone(),
+            model: s.model.clone(),
+            task_models: s.task_models.clone(),
+        }
+    }
+}
+
 /// What an AI request is for. All tasks share one connection; each may have its own model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiTask {
@@ -496,6 +519,7 @@ pub struct ConnectionStatus {
 /// explicit user choice and live only in this process.
 pub struct ConnectionManager {
     store: Arc<Store>,
+    ai_lock: Mutex<()>,
     session: Mutex<HashMap<String, String>>,
     keyring: Arc<dyn CredentialStore>,
     credential_errors: Mutex<HashMap<&'static str, CredentialErrorState>>,
@@ -512,6 +536,7 @@ impl ConnectionManager {
     pub fn new(store: Arc<Store>) -> Self {
         Self {
             store,
+            ai_lock: Mutex::new(()),
             session: Mutex::new(HashMap::new()),
             // This crate's own tests never see the real keyring.
             keyring: if cfg!(test) {
@@ -528,6 +553,7 @@ impl ConnectionManager {
     pub fn with_keyring(store: Arc<Store>, keyring: Arc<dyn CredentialStore>) -> Self {
         Self {
             store,
+            ai_lock: Mutex::new(()),
             session: Mutex::new(HashMap::new()),
             keyring,
             credential_errors: Mutex::new(HashMap::new()),
@@ -587,8 +613,113 @@ impl ConnectionManager {
         })
     }
 
+    fn ai_credential(
+        &self,
+        settings: &LyricsTranslationSettings,
+    ) -> Result<Option<String>, String> {
+        if self
+            .store
+            .get_json_preference(SYNCED_AI_URL)?
+            .is_some_and(|url| url != settings.base_url.as_str())
+        {
+            return Ok(None);
+        }
+        self.credential(AI_KEY)
+    }
+
+    pub fn export_ai_key(&self) -> Result<Option<(String, serde_json::Value)>, String> {
+        let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        let settings = self.settings()?.lyrics_translation;
+        let Some(secret) = self
+            .ai_credential(&settings)?
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        let config = serde_json::to_value(AiService::from(&settings)).map_err(|e| e.to_string())?;
+        Ok(Some((secret, config)))
+    }
+
+    pub fn import_ai_key(
+        &self,
+        secret: &str,
+        config: &serde_json::Value,
+    ) -> Result<&'static str, String> {
+        let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        let mut settings = self.settings()?;
+        let ai = &mut settings.lyrics_translation;
+        if AiService::from(&*ai) != AiService::from(&LyricsTranslationSettings::default())
+            || self.credential(AI_KEY)?.is_some_and(|s| !s.is_empty())
+        {
+            return Ok("kept-existing");
+        }
+        let Ok(service) = serde_json::from_value::<AiService>(config.clone()) else {
+            return Ok("unsupported");
+        };
+        if secret.trim().is_empty()
+            || secret.len() > 4096
+            || secret.chars().any(char::is_control)
+            || service.base_url.trim().is_empty()
+        {
+            return Ok("rejected");
+        }
+        ai.enabled = false;
+        ai.ai_first = false;
+        ai.artist_texts = ArtistTexts::Off;
+        ai.base_url = service.base_url;
+        ai.model = service.model;
+        ai.task_models = service.task_models;
+        // GoogleFree normally skips endpoint validation, but this key is
+        // also used by other tasks regardless of the translation provider.
+        ai.provider = LyricsTranslationProvider::OpenaiCompatible;
+        if ai.validate().is_err() {
+            return Ok("rejected");
+        }
+        ai.provider = service.provider;
+        let url = serde_json::Value::String(ai.base_url.clone());
+        let value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+        // Stage the key behind the durable keyring suppression used for session
+        // credentials. A crash or failed rollback cannot expose it to the old URL.
+        let previous = self
+            .store
+            .get_json_preference(SESSION_ONLY_KEY)?
+            .unwrap_or_else(|| serde_json::json!([]));
+        let mut suppressed = previous.clone();
+        let list = suppressed
+            .as_array_mut()
+            .ok_or("Invalid credential settings")?;
+        list.retain(|v| v.as_str() != Some(AI_KEY));
+        self.set_session_only_provider(AI_KEY, true)?;
+        let result = self.keyring.set(AI_KEY, secret).and_then(|()| {
+            self.store.activate_synced_ai(&[
+                (SETTINGS_KEY.into(), value),
+                (SESSION_ONLY_KEY.into(), suppressed),
+                (SYNCED_AI_URL.into(), url),
+            ])
+        });
+        if let Err(error) = result {
+            if self.keyring.delete(AI_KEY).is_ok() {
+                self.store
+                    .set_json_preference(SESSION_ONLY_KEY, &previous)?;
+            }
+            return Err(error);
+        }
+        self.invalidate_credential_errors(Some(AI_KEY));
+        connections_changed_for(&self.store);
+        Ok("copied")
+    }
+
     pub fn update(&self, update: ConnectionUpdate) -> Result<ConnectionStatus, String> {
+        let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
         update.settings.validate_lyrics_translation()?;
+        if update.lyrics_translation_api_key.is_none()
+            && self
+                .store
+                .get_json_preference(SYNCED_AI_URL)?
+                .is_some_and(|url| url != update.settings.lyrics_translation.base_url.as_str())
+        {
+            return Err("Remove the synced AI key before changing the service address.".into());
+        }
         for (provider, value) in [
             ("slskd", update.slskd_api_key),
             ("discogs", update.discogs_token),
@@ -597,7 +728,7 @@ impl ConnectionManager {
             ("lyrics_translation", update.lyrics_translation_api_key),
         ] {
             if let Some(value) = value {
-                self.set_credential(&provider, &value, update.session_only)?;
+                self.save_credential(provider, &value, update.session_only)?;
             }
         }
         self.store.set_json_preference(
@@ -679,10 +810,24 @@ impl ConnectionManager {
         secret: &str,
         session_only: bool,
     ) -> Result<(), String> {
+        let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        self.save_credential(provider, secret, session_only)
+    }
+
+    fn save_credential(
+        &self,
+        provider: &str,
+        secret: &str,
+        session_only: bool,
+    ) -> Result<(), String> {
         let username = credential_name(provider)?;
         self.invalidate_credential_errors(Some(username));
         let result = self.write_credential(provider, username, secret, session_only);
         self.invalidate_credential_errors(Some(username));
+        if result.is_ok() && provider == AI_KEY {
+            self.store
+                .change_json_preferences(&[], &[SYNCED_AI_URL.into()])?;
+        }
         if result.is_ok() && !session_only {
             connections_changed_for(&self.store);
         }
@@ -862,22 +1007,49 @@ impl ConnectionManager {
     /// AI context explicitly reuses the configured endpoint/model/key regardless of
     /// the lyrics translation enabled switch or its selected provider.
     pub fn media_context_connection(&self) -> Result<LyricsTranslationConnection, String> {
-        self.ai_connection(AiTask::Information)
+        self.ai_request(AiTask::Information, true)
+    }
+
+    /// Only the explicit “Explain with AI” action uses this path.
+    pub fn explain_word_connection(&self) -> Result<LyricsTranslationConnection, String> {
+        self.ai_request(AiTask::WordExplanations, true)
     }
 
     /// The one AI connection with the model chosen for `task`.
     pub fn ai_connection(&self, task: AiTask) -> Result<LyricsTranslationConnection, String> {
+        self.ai_request(task, false)
+    }
+
+    fn ai_request(
+        &self,
+        task: AiTask,
+        explicit: bool,
+    ) -> Result<LyricsTranslationConnection, String> {
+        let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
         let settings = self
             .settings()
             .map_err(|_| "[settings_unavailable] Could not read AI context settings")?
             .lyrics_translation;
+        // A queued match (including look-ahead) can still have a policy
+        // captured before import. Recheck local consent with the key locked.
+        if !explicit && self.store.json_preference_exists(SYNCED_AI_URL)? {
+            let enabled = match task {
+                AiTask::SongMatching => self.store.settings()?.ai_matching.enabled,
+                AiTask::Information => settings.artist_texts == ArtistTexts::On,
+                AiTask::WordExplanations => false,
+                AiTask::LyricsTranslation => settings.enabled,
+            };
+            if !enabled {
+                return Err("[not_configured] This AI feature is off".into());
+            }
+        }
         if !ai_context_settings_available(&settings, task) {
             return Err(
                 "[not_configured] Set an HTTPS API endpoint and model in Connections for AI context lookup".into(),
             );
         }
         let api_key = self
-            .credential("lyrics_translation")
+            .ai_credential(&settings)
             .map_err(|_| "[settings_unavailable] Could not read AI credentials")?
             .filter(|value| !value.trim().is_empty())
             .ok_or("[not_configured] Add an API key in Connections for AI context lookup")?;
@@ -895,6 +1067,7 @@ impl ConnectionManager {
         provider: Option<LyricsTranslationProvider>,
         song: bool,
     ) -> Result<Option<LyricsTranslationConnection>, String> {
+        let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
         let mut settings = self.settings()?.lyrics_translation;
         if !settings.enabled {
             return Ok(None);
@@ -919,12 +1092,12 @@ impl ConnectionManager {
                 LyricsTranslationProvider::Auto | LyricsTranslationProvider::AiThenGoogle
             ) {
                 // An unavailable optional keyring must not prevent free translation.
-                self.credential("lyrics_translation")
+                self.ai_credential(&settings)
                     .ok()
                     .flatten()
                     .unwrap_or_default()
             } else {
-                self.credential("lyrics_translation")?
+                self.ai_credential(&settings)?
                     .ok_or("Enter a translation API key in Connections")?
             }
         };

@@ -188,6 +188,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("soulseek-policy-settings", "downloads"),
     ("guest-resume", "connections"),
     ("devices-sharing-title", "connections"),
+    ("sync-ai-key", "connections"),
     ("remote-account-title", "connections"),
     ("subsonic-settings", "connections"),
     ("jellyfin-settings", "connections"),

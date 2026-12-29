@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 #[derive(Clone, PartialEq)]
 pub struct ConnItem {
-    /// `slskd`, `discogs`, `lastfm`, `acoustid`, `lidarr`, `spotify`, `jellyfin`, `navidrome`.
+    /// Connection identifier, including `lyrics_translation` for the shared AI service.
     pub provider: String,
     pub secret: String,
     /// Non-secret settings (server URL, user name).
@@ -94,6 +94,29 @@ pub trait SignInHost: Send + Sync {
     fn has(&self, provider: &str) -> bool;
     /// Sign in on this device with the item (may call the server).
     fn store(&self, item: ConnItem) -> BoxFuture<'_, Result<(), String>>;
+}
+
+pub(super) const AI: &str = "lyrics_translation";
+
+pub(super) const AI_SWITCH: &str = "sync_ai_key";
+
+pub(super) fn ai_enabled(store: &Store) -> bool {
+    store.sync_meta(AI_SWITCH).ok().flatten().as_deref() == Some("1")
+}
+
+pub(super) fn shares_ai(store: &Store) -> bool {
+    ai_enabled(store)
+        && store
+            .sync_meta("connections_enabled")
+            .is_ok_and(|v| v.as_deref() != Some("0"))
+}
+
+pub(super) fn standard_providers() -> Vec<String> {
+    KEYED
+        .into_iter()
+        .chain(["lidarr", "jellyfin", "navidrome", "spotify", "youtube"])
+        .map(str::to_owned)
+        .collect()
 }
 
 const KEYED: [&str; 4] = ["slskd", "discogs", "lastfm", "acoustid"];
@@ -263,6 +286,15 @@ impl ConnectionsHost for BuiltinConnections {
         Box::pin(async move {
             let mut out = Vec::new();
             let settings = self.manager.settings().ok();
+            if shares_ai(&self.store) {
+                if let Ok(Some((secret, config))) = self.manager.export_ai_key() {
+                    out.push(ConnItem {
+                        provider: AI.into(),
+                        secret,
+                        settings: config,
+                    });
+                }
+            }
             for provider in KEYED {
                 if let Some(secret) = self.credential(provider) {
                     let extra = match (provider, &settings) {
@@ -297,6 +329,12 @@ impl ConnectionsHost for BuiltinConnections {
         let device = device_name.to_owned();
         Box::pin(async move {
             match item.provider.as_str() {
+                AI if !shares_ai(&self.store) => "skipped".into(),
+                AI => self
+                    .manager
+                    .import_ai_key(&item.secret, &item.settings)
+                    .unwrap_or("failed")
+                    .into(),
                 p @ ("slskd" | "discogs" | "lastfm" | "acoustid" | "lidarr") => {
                     self.import_key(p, &item, force).unwrap_or("failed").into()
                 }

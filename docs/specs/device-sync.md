@@ -214,7 +214,7 @@ Validation of every op: known kind, key <= 512 B, payload <= 256 KiB, parseable 
 origin, setting keys re-checked against the allow-list **on apply**, category agreed.
 The local user tools (manage scope, owner only) are `start_device_sync` (`dryRun`; actions
 `request`, `confirm`, `accept`, `decline`, `syncNow`, `sendConnections` (seal again), `useConnections`,
-`setConnections`, `removeDevice`, `restore`), `get_device_sync_status`, `stop_device_sync`.
+`setConnections`, `setAiKey`, `removeDevice`, `restore`), `get_device_sync_status`, `stop_device_sync`.
 Status: peers (hub flag, state, categories, last sync, pending changes, conflicts), "synced via",
 group id, known devices, Trash, incoming request with code, connection outcomes. No tokens or keys.
 
@@ -308,6 +308,17 @@ its last receipt on that link, including records that arrived through another de
 - **Per-device switch.** `setConnections {enabled}` (local) turns the Connections category off or
   on for this device. Off: nothing is sealed for it or from it and nothing received is opened
   (`connectionsEnabled` in the status); the other categories are unaffected.
+- **Sync AI key** (`setAiKey {enabled}`, local only, status `syncAiKey`) defaults off on each
+  device, including after updates. Both devices need it and Connections enabled. Turning either
+  off leaves existing copies. The signed provider list must explicitly name `lyrics_translation`.
+  Older devices advertising all connections do not receive it. Hubs also need `useConnections`
+  and the sender's `allowHub` grant. Guest and party sessions cannot participate.
+  Only the key, provider, validated base URL, main model and per-task models travel sealed.
+  Unknown providers and invalid addresses are refused. An existing key or changed service
+  configuration is kept. The staged key stays inaccessible until the service settings and
+  local consent changes commit together. Translation, AI first, automatic artist information
+  and song matching (including look-ahead) start off. Ask AI and Explain with AI require
+  an explicit request. Languages, limits, usage and consent stay local.
 - Secrets exist in plaintext only in the sealing/opening moment inside the process. They are never in
   `sync_records`, status, tool results, events, audit, or logs; `ConnItem` has a redacted `Debug`.
 
@@ -347,7 +358,7 @@ encrypted file on a server. No secret is a plaintext file. The peer list is repl
 a damaged list is reported and never overwritten or read as empty. A device is paired to another with the
 `pairPeer` action (address, code, optional fingerprint), the same on every host.
 
-Sign-ins. `BuiltinConnections` covers slskd, Discogs, Last.fm, AcoustID and Lidarr everywhere. The
+Sign-ins. `BuiltinConnections` covers slskd, Discogs, Last.fm, AcoustID, Lidarr and the optional AI key everywhere. The
 desktop adds `DesktopSignIns` (Jellyfin and Navidrome through the app's own sign-in services, whose
 password lives in the system keyring). The app stores a password, not a token, so those items travel
 marked `secretKind: password` and are copied with a note; the Jellyfin API-key route (section 7) is
@@ -383,7 +394,7 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
 - Sealed secrets are signed by the sender and opened only when the sender is trusted. The `forced`
   overwrite is gone: an existing sign-in is never replaced. The Jellyfin endpoint must be an
   http(s) URL without credentials.
-- Pairing steps (`accept`, `confirm`, `pairPeer`, `removeDevice`, `useConnections`, `setConnections`,
+- Pairing steps (`accept`, `confirm`, `pairPeer`, `removeDevice`, `useConnections`, `setConnections`, `setAiKey`,
   `sendConnections`, `restore`) and the pairing code in status need a person at the device: the
   device's own browser/app session or an admin token minted on it. A remote bearer manage token
   gets a refusal and never sees the code.
@@ -461,8 +472,8 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
   a hub. Hub admission (`join_grant`) needs a device pinned as a hub.
 - **A hub receives sealed secrets only for providers the owner allowed here.** `allowHub` (local
   only; peer + providers; CLI `sync allow-hub <hub> <provider>...`) stores `hubgrant:<id>` on the
-  sealing device. The `receivesConnections` and `connectionProviders` of a hub's own record are
-  ignored; by default a hub gets nothing. YouTube can be granted like any other connection. An empty list withdraws it.
+  sealing device. A hub's own record cannot grant access. For the AI key its signed opt-in is
+  also required. By default a hub gets nothing. YouTube can be granted like any other connection. An empty list withdraws it.
 - **A pinned identity is replaced only by the owner.** A known device id that arrives with other
   keys or another hub role (its key store was reset, or its database was copied) is never pinned by
   pairing, automatic joining or a hub admission. The status marks the request `identityChanged`,

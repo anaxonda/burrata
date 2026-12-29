@@ -374,6 +374,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_imported_key_does_not_start_artist_requests() {
+        let (_dir, store, manager) = setup(None, ArtistTexts::On);
+        let mut settings = manager.settings().unwrap();
+        settings.lyrics_translation.task_models = Default::default();
+        manager
+            .update(ConnectionUpdate {
+                settings,
+                ..Default::default()
+            })
+            .unwrap();
+        let config = json!({"provider":"auto","baseUrl":"https://example.test","model":"info","taskModels":{}});
+        assert_eq!(manager.import_ai_key("fixture", &config).unwrap(), "copied");
+        let ai = FakeAi {
+            answer: NOTE,
+            sent: Mutex::default(),
+        };
+        assert_eq!(
+            write(&store, &manager, &song(), &ai).await.unwrap(),
+            ArtistText::default()
+        );
+        assert!(ai.sent.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn a_text_remembered_without_names_still_shows() {
         let (_directory, store, _manager) = setup(None, ArtistTexts::On);

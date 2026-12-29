@@ -333,6 +333,17 @@ async fn a_guest_joins_and_adds_a_track_over_plain_http_and_nothing_else_is_reac
     assert_eq!(result(&state)["queueTotal"], 1, "{state}");
 
     // What the guest may not do: owner tools are refused by the party gate.
+    let (_, denied) = guest
+        .call(
+            &cookie,
+            "start_device_sync",
+            json!({"action":"setAiKey","enabled":true}),
+        )
+        .await;
+    assert!(
+        ["TOKEN_SCOPE_DENIED", "REMOTE_FORBIDDEN"].contains(&error_code(&denied).as_str()),
+        "{denied}"
+    );
     for tool in [
         "get_network_share",
         "create_share_invite",
