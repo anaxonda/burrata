@@ -4423,7 +4423,13 @@ async fn sync_by_a_shared_name_never_resumes_a_stopped_link() {
 
     let error = desktop.sync().sync_now(Some("Phone")).await.unwrap_err();
     assert!(error.message.contains("more than one"), "{}", error.message);
-    assert_eq!(desktop.store().sync_peers().unwrap(), before);
+    // The active link may still finish its own first exchange here; the stopped one may not move.
+    let now = desktop.store().sync_peers().unwrap();
+    assert_eq!(now.len(), before.len());
+    assert_eq!(
+        now.iter().find(|p| p.peer_id == stopped),
+        before.iter().find(|p| p.peer_id == stopped)
+    );
 
     let report = desktop.sync().sync_now(Some(&active)).await.unwrap();
     assert_eq!(report["peers"].as_array().unwrap().len(), 1, "{report}");
