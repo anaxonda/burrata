@@ -1,6 +1,8 @@
 <script lang="ts">
   import { copyText } from "./lib/copy-text";
   import SharingSheet from "./SharingSheet.svelte";
+  import GuestAiPermission from "./GuestAiPermission.svelte";
+  import SettingChoice from "./SettingChoice.svelte";
   import PartyPanel from "./PartyPanel.svelte";
   import LibraryPermissions from "./LibraryPermissions.svelte";
   import PlaylistReach from "./PlaylistReach.svelte";
@@ -18,6 +20,7 @@
   type Reach = { mode: "none" | "selected" | "all"; playlists: string[] };
   type LibraryAccess = import("./lib/party").PartyLibraryAccess;
   type Perms = {
+    aiMatching: boolean; dailyAiRequests?: number | null;
     libraryAccess?: LibraryAccess;
     library: Reach; searchOnline: boolean; playback: "none" | "queue" | "full";
     browserPlaylists: boolean; savePlaylistsOnServer: boolean; exportPlaylists: boolean;
@@ -31,7 +34,7 @@
     library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none",
     browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false,
     editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false,
-    spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false, beats: false,
+    aiMatching: true, spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false, beats: false,
   });
 
   /** What a new guest gets before the host saves a policy (the server applies the same default). */
@@ -97,6 +100,7 @@
   const libraryLabel = $derived(librarySummary(saved));
 
   function closePermissions() {
+    custom = false;
     partyDirty = false;
     editingParty = false;
     permissionsOpen = false;
@@ -189,6 +193,24 @@
         : access.savedLibrary === libraryAccess?.savedLibrary && access.jellyfin === libraryAccess?.jellyfin
         && access.subsonic === libraryAccess?.subsonic && access.playlists.mode === libraryAccess?.playlists.mode);
   }
+  const limits = [10, 25, 50, 100];
+  const options = [{ value: "none", label: "No limit" }, ...limits.map(value => ({ value, label: String(value) })), { value: "custom", label: "Custom…" }];
+  let custom = $state(false);
+  let amount = $state<HTMLInputElement>();
+  const maximum = $derived(defaultsDraft.dailyAiRequests);
+  const limitChoice = $derived(custom ? "custom" : maximum == null ? "none" : limits.includes(maximum) ? maximum : "custom");
+  function setLimit(value: number | null) {
+    defaultsDraft = { ...defaultsDraft, dailyAiRequests: value };
+    defaultsChanged = true;
+  }
+  async function chooseLimit(value: string) {
+    custom = value === "custom";
+    if (!custom) return setLimit(value === "none" ? null : Number(value));
+    await tick();
+    amount?.focus();
+    amount?.select();
+  }
+
   let defaultsChanged = $state(false);
   const duration = (p: Perms) => p.duration === "oneHour" ? "1 hour" : p.duration === "untilStopped" ? "Until stopped" : "Today";
   const reachLabel = (r: Reach) => r.mode === "selected" ? r.playlists.length + " selected" : r.mode === "all" ? "All" : "Off";
@@ -324,6 +346,24 @@
           <option value="off">Off</option><option value="playlists">Also my YouTube playlists</option>
         </select></label>
     </details>
+    <div class="permission-group">
+      <GuestAiPermission checked={p.aiMatching} onchange={(aiMatching) => put({ aiMatching })} />
+      {#if !guestId}
+        <div class="setting-row">
+          <span>Most AI requests a day</span>
+          <SettingChoice id="guest-ai-limit" label="Most AI requests a day" value={limitChoice} {options} onchange={chooseLimit} />
+          {#if limitChoice === "custom"}
+            <input bind:this={amount} aria-label="Most AI requests a day" type="number" min="1" max="4294967295" step="1" inputmode="numeric" value={maximum ?? ""}
+              onchange={(e) => {
+                const field = e.currentTarget;
+                if (field.value && field.reportValidity()) setLimit(field.valueAsNumber);
+                else field.value = String(maximum ?? "");
+              }} />
+          {/if}
+        </div>
+        <p class="settings-group-hint">All guests share this limit, including party guests. It resets at midnight UTC.</p>
+      {/if}
+    </div>
     <div class="permission-group beats-row">
       {@render flag("Beats and visualizations", "beats")}
       <p class="settings-group-hint">Beat effects and BPM for songs they play in their browser. Your server analyses one guest song at a time.</p>
@@ -356,7 +396,7 @@
 {:else}
 <div class="sharing-actions">
   <button type="button" class="primary" data-testid="guest-start" aria-describedby="guest-invite-hint" disabled={busy || opening || saving} onclick={() => void invite()}>Guest QR &amp; link</button>
-  <button type="button" class="secondary" data-testid="guest-permissions" aria-label="Guest permissions" disabled={opening} onclick={() => { error = ""; permissionsOpen = true; }}>Permissions</button>
+  <button type="button" class="secondary" id="guest-permissions" data-testid="guest-permissions" aria-label="Guest permissions" disabled={opening} onclick={() => { error = ""; permissionsOpen = true; }}>Permissions</button>
 </div>
 {#if resumeAfterRestart !== undefined}
   <label class="guest-resume" id="guest-resume"><span>Keep guest access open after restart</span><input type="checkbox" data-testid="guest-resume" aria-describedby="guest-resume-hint" checked={resumeAfterRestart} disabled={saving || busy} onchange={(e) => {
@@ -397,9 +437,9 @@
     <p class="settings-group-hint">Guest access {admission ? "on" : "off"} · Defaults apply to new guests.</p>
     <div data-testid="guest-defaults">
       <div class="guest-presets" role="group" aria-label="Quick presets">
-        <button type="button" class="secondary" data-testid="guest-preset-listen" aria-pressed={matchesPreset(presets.listenOnly())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.listenOnly(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode }; defaultsChanged = true; }}>Listen only</button>
+        <button type="button" class="secondary" data-testid="guest-preset-listen" aria-pressed={matchesPreset(presets.listenOnly())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.listenOnly(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode, dailyAiRequests: maximum }; defaultsChanged = true; }}>Listen only</button>
         <small>Guests can listen to saved music, server libraries and playlists without downloading.</small>
-        <button type="button" class="secondary" data-testid="guest-preset-friend" aria-pressed={matchesPreset(presets.trustedFriend())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.trustedFriend(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode }; defaultsChanged = true; }}>Downloads, playlists and parties</button>
+        <button type="button" class="secondary" data-testid="guest-preset-friend" aria-pressed={matchesPreset(presets.trustedFriend())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.trustedFriend(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode, dailyAiRequests: maximum }; defaultsChanged = true; }}>Downloads, playlists and parties</button>
         <small>Guests can also download songs, search online, save playlists on your server and start a party.</small>
       </div>
       <fieldset disabled={saving || busy}>

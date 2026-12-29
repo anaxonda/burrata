@@ -1818,6 +1818,10 @@ impl ShareManager {
         }
     }
 
+    pub(crate) fn sharing_active(&self) -> bool {
+        self.current.read().is_ok_and(|inner| inner.is_some())
+    }
+
     fn guest_enabled(&self) -> bool {
         self.saved()["guestHttp"]["enabled"]
             .as_bool()

@@ -551,6 +551,10 @@ impl TokenStore {
             }
         };
         let secret = random_hex(2);
+        let guest = guest.map(|mut p| {
+            p.daily_ai_requests = None;
+            p
+        });
         let record = Record {
             paused: false,
             party_only: false,
@@ -948,6 +952,8 @@ impl TokenStore {
         if !guest_name(&record.name) || record.name.starts_with(PARTY_GUEST_PREFIX) {
             return Err("only a guest session has permission switches".into());
         }
+        let mut permissions = permissions;
+        permissions.daily_ai_requests = None;
         if record.guest.as_ref() != Some(&permissions) {
             record.revision += 1;
             self.revoked.send_modify(|g| *g += 1);

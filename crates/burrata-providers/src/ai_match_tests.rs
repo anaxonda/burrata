@@ -206,7 +206,7 @@ async fn cancelling_or_another_failure_never_asks() {
 // --- who may ask ----------------------------------------------------------------------------
 
 #[tokio::test]
-async fn only_the_owners_playback_with_the_setting_on_may_ask() {
+async fn only_authorized_playback_with_the_setting_on_may_ask() {
     let mut settings = Settings::default();
     assert!(!settings.ai_matching.enabled);
     let track = song();
@@ -217,7 +217,7 @@ async fn only_the_owners_playback_with_the_setting_on_may_ask() {
     assert!(!may(&track, &settings).await);
     settings.ai_matching.enabled = true;
     assert!(may(&track, &settings).await);
-    // A guest's, a public or a background lookup.
+    // An unscoped lookup.
     assert!(!eligible(&track, false, &[], &settings));
     let owner = |selected: bool, failed: Vec<FailedPlaybackCandidate>| {
         let (track, settings) = (track.clone(), settings.clone());
@@ -314,6 +314,208 @@ async fn album_recheck_never_spends_a_request() {
     tokio::time::resume();
     finished.await.unwrap();
     assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn guest_stream_uses_the_server_connection_and_remembers_refusals_across_public_stores() {
+    let (_dir, server) = store();
+    let (address, asked) = service(json!({"match":0})).await;
+    let manager = Arc::new(playback_manager(&server, address));
+    let permitted = Arc::new(AtomicBool::new(true));
+    let live = permitted.clone();
+    server.set_guest_ai_gate(Arc::new(move |device, _, _| {
+        (device == "listener" && live.load(Ordering::SeqCst)).then_some(2)
+    }));
+    let settings = server.settings().unwrap();
+    for (id, purpose, withdraw, count) in [
+        ("guest-a", Purpose::GuestWithoutAsking, false, 0),
+        ("guest-a", Purpose::GuestListens, false, 1),
+        ("guest-a", Purpose::GuestListens, false, 1),
+        ("guest-b", Purpose::GuestListens, true, 1),
+        ("guest-b", Purpose::GuestListens, false, 2),
+        ("guest-c", Purpose::GuestListens, false, 2),
+    ] {
+        let (_public_dir, public) = store();
+        let isolated = playback_manager(&public, "http://127.0.0.1:1/v1".into());
+        let track = named(id);
+        let trace = SourceTrace::new(None, None, None);
+        let (_stop, cancel) = watch::channel(false);
+        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+        let finished = Arc::new(AtomicBool::new(false));
+        permitted.store(true, Ordering::SeqCst);
+        let lookup = ask_for_playback(
+            &public,
+            &isolated,
+            &track,
+            &settings,
+            cancel,
+            &trace,
+            deadline,
+            deadline.instant(),
+            finished.clone(),
+        );
+        let finish_search = async {
+            tokio::task::yield_now().await;
+            permitted.store(!withdraw, Ordering::SeqCst);
+            finished.store(true, Ordering::SeqCst);
+        };
+        let (help, ()) = tokio::join!(
+            guest_stream("listener".into(), manager.clone(), purpose.scope(lookup)),
+            finish_search
+        );
+        assert!(matches!(help, Help::Nothing));
+        assert_eq!(asked.load(Ordering::SeqCst), count, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn public_replay_respects_album_refusals_and_keeps_failed_extractions_on_the_server() {
+    let (_dir, server) = store();
+    let track = named("guest-replay");
+    let manager = Arc::new(playback_manager(&server, "https://ai.example/v1".into()));
+    let ai = FakeAi::new(&[r#"{"match":1}"#]);
+    server.set_guest_ai_gate(Arc::new(|_, _, _| Some(1)));
+    let mut judge = asker(&server, ai, track.clone());
+    Arc::get_mut(&mut judge).unwrap().listener = Some("listener".into());
+    assert!(judge.ask(&[right()], true).await.unwrap().choice.is_some());
+    drop(judge);
+    crate::album_fallback::remember_for_test(&server, &track, "aaaaaaaaaaa");
+    crate::album_fallback::decide(&server, &track, "test-list", "refuse").unwrap();
+
+    // The refused playlist blocks replay. Once cleared, the real duration
+    // contradicts the choice. A third, fresh resolver must skip that upload.
+    for attempt in 0..3 {
+        if attempt == 1 {
+            crate::album_fallback::decide(&server, &track, "test-list", "clear").unwrap();
+        }
+        let (_public_dir, public) = store();
+        let mut settings = public.settings().unwrap();
+        settings.yt_dlp_path = "/unused-recovery-fixture".into();
+        public.save_settings(&settings).unwrap();
+        crate::native_names::remember_for_test(&public, &track, &[], &["한서빈"]);
+        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+        let fixture = extraction(&track, deadline, 500.);
+        let isolated = playback_manager(&public, "https://ai.example/v1".into())
+            .with_recovery_fixture_for_test(fixture.clone());
+        let trace = SourceTrace::new(None, None, None);
+        let (_stop, cancel) = watch::channel(false);
+        let lookup = ask_for_playback(
+            &public,
+            &isolated,
+            &track,
+            &settings,
+            cancel,
+            &trace,
+            deadline,
+            deadline.instant(),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let result = guest_stream(
+            "listener".into(),
+            manager.clone(),
+            allowing(AiUse::Remembered, lookup),
+        )
+        .await;
+        assert!(matches!(result, Help::Nothing));
+        assert_eq!(fixture.extractions.load(Ordering::SeqCst) > 0, attempt == 1);
+    }
+    assert_eq!(
+        server
+            .ai_match_record(&decision_key(&track, Some("listener")))
+            .unwrap()["rejected"],
+        json!([right().id])
+    );
+}
+
+#[tokio::test]
+async fn guest_refuses_fresh_metadata_then_plays_closest_without_changing_owner_choice() {
+    let (_dir, server) = store();
+    let track = named("guest-closest");
+    let channel = "Han Seo-Bin - Topic";
+    let stale = upload("aaaaaaaaaaa", &track.title, channel, 229.);
+    let far = upload("bbbbbbbbbbb", &track.title, channel, 230.);
+    let near = upload("ccccccccccc", &track.title, channel, 229.);
+    // The host already has a playable choice and has ruled out the guest's best upload.
+    asker(&server, FakeAi::new(&[r#"{"match":1}"#]), track.clone())
+        .ask(std::slice::from_ref(&far), true)
+        .await
+        .unwrap()
+        .choice
+        .unwrap();
+    server.reject_ai_match(&track.id, &near.id, true).unwrap();
+    let owner = server.ai_match_record(&track.id).unwrap();
+    // Rank puts the exact-length decoy first on the first play and the closer
+    // upload first on retry. The model always picks the second result.
+    let decoy = upload("ddddddddddd", "Another song", channel, 228.9);
+    let (address, asked) = service(json!({"match":2})).await;
+    let manager = Arc::new(playback_manager(&server, address));
+    server.set_guest_ai_gate(Arc::new(|device, _, _| (device == "listener").then_some(2)));
+    let key = decision_key(&track, Some("listener"));
+
+    for attempt in 0..3 {
+        // An immediate retry cannot spend again. Then simulate expiry of the cooldown.
+        if attempt == 2 {
+            server
+                .remember_ai_match_nothing(&track.id, "expired", 0)
+                .unwrap();
+        }
+        let (_public_dir, public) = store();
+        let mut settings = public.settings().unwrap();
+        settings.yt_dlp_path = "/unused-recovery-fixture".into();
+        settings.preferred_streaming_source = "youtube".into();
+        public.save_settings(&settings).unwrap();
+        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+        let mut fixture = extraction(&track, deadline, if attempt == 0 { 500. } else { 229. });
+        let audio = &mut Arc::get_mut(&mut fixture).unwrap().audio;
+        audio.resolved_title = Some(track.title.clone());
+        audio.source_metadata = Some(json!({"channel":channel}));
+        if attempt != 0 {
+            audio.resolved_provider_id = Some("ccccccccccc".into());
+        }
+        let isolated = playback_manager(&public, "http://127.0.0.1:1/v1".into())
+            .with_recovery_fixture_for_test(fixture);
+        let trace = SourceTrace::new(None, None, None);
+        trace.remember_found_uploads(std::slice::from_ref(&stale));
+        if attempt == 0 {
+            trace.remember_found_uploads(std::slice::from_ref(&decoy));
+        } else {
+            trace.remember_found_uploads(&[far.clone(), near.clone()]);
+        }
+        let (_stop, cancel) = watch::channel(false);
+        let lookup = ask_for_playback(
+            &public,
+            &isolated,
+            &track,
+            &settings,
+            cancel,
+            &trace,
+            deadline,
+            deadline.instant(),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let result = guest_stream(
+            "listener".into(),
+            manager.clone(),
+            Purpose::GuestListens.scope(lookup),
+        )
+        .await;
+        let record = server.ai_match_record(&key).unwrap();
+        assert_eq!(record["rejected"], json!([stale.id]));
+        assert_eq!(server.ai_match_record(&track.id).unwrap(), owner);
+        if attempt == 2 {
+            let Help::Chosen(source) = result else {
+                panic!("expected the closest upload")
+            };
+            let candidate = source.candidate.unwrap();
+            assert!(is_ai_match(&candidate));
+            assert_eq!(candidate.id, near.id);
+            assert_eq!(record["match"]["id"], near.id);
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+        } else {
+            assert!(matches!(result, Help::Nothing));
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+    }
 }
 
 #[tokio::test]
@@ -742,6 +944,7 @@ async fn a_missing_edit_cannot_hide_a_tribute_at_selection_or_playback() {
         trace.test_sink = Some(Arc::new(move |v| output.lock().unwrap().push(v)));
         let played = open(
             &store,
+            &store,
             &manager,
             &fresh_track,
             choice,
@@ -913,6 +1116,8 @@ impl ChatCompletionTransport for FakeAi {
 
 pub(super) fn asker(store: &Arc<Store>, ai: Arc<FakeAi>, track: Track) -> Arc<Asker> {
     Arc::new(Asker {
+        listener: None,
+        catalog: store.clone(),
         store: store.clone(),
         connection: LyricsTranslationConnection {
             provider: crate::connections::LyricsTranslationProvider::OpenaiCompatible,
@@ -2367,6 +2572,7 @@ async fn closer_live_upload_never_replaces_the_studio_pick_on_open_or_replay() {
         .with_recovery_fixture_for_test(fixture);
     let (_stop, cancel) = watch::channel(false);
     let source = open(
+        &store,
         &store,
         &manager,
         &track,

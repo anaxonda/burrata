@@ -103,7 +103,7 @@ pub enum GuestDuration {
 }
 
 /// One guest's switches. The default is the minimal guest.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "GuestPermissions", rename_all = "camelCase", default)]
 pub struct GuestPermissions {
     #[serde(getter = "GuestPermissions::legacy_library_projection")]
@@ -135,6 +135,35 @@ pub struct GuestPermissions {
     /// Beat views and BPM for the songs the guest plays in its browser. The
     /// host analyses the audio it serves; its saved analysis is never used.
     pub beats: bool,
+    pub ai_matching: bool,
+    /// Read only from the host policy, never from an individual grant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_ai_requests: Option<u32>,
+}
+
+impl Default for GuestPermissions {
+    fn default() -> Self {
+        Self {
+            library: Default::default(),
+            library_access: None,
+            search_online: false,
+            playback: PlaybackAccess::None,
+            can_start_party: false,
+            browser_playlists: false,
+            save_playlists_on_server: false,
+            export_playlists: false,
+            edit_playlists: Default::default(),
+            save_to_device: false,
+            download_on_server: false,
+            spotify: SpotifyAccess::Off,
+            youtube: YoutubeAccess::Off,
+            duration: GuestDuration::Today,
+            require_code: false,
+            beats: false,
+            ai_matching: true,
+            daily_ai_requests: None,
+        }
+    }
 }
 
 fn deserialize_library_access<'de, D: serde::Deserializer<'de>>(
@@ -162,8 +191,8 @@ impl<'de> Deserialize<'de> for GuestPermissions {
 impl GuestPermissions {
     /// What a NEW guest gets when the host has not saved a guest policy: search online, the host's
     /// media-server libraries (they only matter when connected), playlists kept in the guest's own
-    /// browser, songs saved to their device, and beats; everything else off, for "Today", without a code. `Default` stays the minimal guest:
-    /// it is what fields missing from an already stored policy fall back to.
+    /// browser, songs saved to their device, AI matching and beats. `Default` stays the minimal guest.
+    /// Missing switches default off except AI matching, which follows the server.
     pub fn new_guest_default() -> Self {
         Self {
             search_online: true,
@@ -1137,6 +1166,8 @@ mod tests {
             !stored.search_online && !stored.browser_playlists && stored.library_access.is_none()
         );
         assert!(!stored.save_to_device && !stored.beats);
+        assert!(stored.ai_matching && p.ai_matching);
+        assert_eq!(stored.daily_ai_requests, None);
     }
 
     use super::*;

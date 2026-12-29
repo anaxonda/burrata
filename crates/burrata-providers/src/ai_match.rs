@@ -44,19 +44,46 @@ pub type StillNext = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 /// What a lookup may use the AI for.
 #[derive(Clone)]
 pub enum AiUse {
-    /// A guest's or public lookup, a download, or work in the background.
+    /// A public lookup, a download, or work in the background.
     Nothing,
     /// The owner's next song is made ready: what the AI chose earlier plays, but it is asked
     /// nothing. The song may never be played, and a request costs money.
     Remembered,
     /// Scheduled native playback, subject to a final check before spending.
     Next(StillNext),
-    /// The owner plays the song.
+    /// Foreground playback. The server checks the listener again before sending.
     Ask,
 }
 
 tokio::task_local! {
     static AI_USE: AiUse;
+    static GUEST: (String, Arc<AcquisitionManager>);
+}
+
+/// Only the matching connection and decision ledger cross into a public resolver.
+/// All catalog searches and source opens keep using the isolated manager.
+pub async fn guest_stream<F: Future>(
+    device: String,
+    server: Arc<AcquisitionManager>,
+    lookup: F,
+) -> F::Output {
+    GUEST.scope((device, server), lookup).await
+}
+
+fn guest() -> Option<(String, Arc<AcquisitionManager>)> {
+    GUEST.try_with(Clone::clone).ok()
+}
+
+// Choices and failed uploads belong to the listener. Billing and refusal cooldowns
+// still use the real song ID, so changing listeners cannot buy another request.
+fn decision_key(track: &Track, listener: Option<&str>) -> String {
+    match listener {
+        None => track.id.clone(),
+        Some(device) => format!(
+            "guest-ai:{:x}",
+            Sha256::digest(json!([device, track.id]).to_string())
+        ),
+    }
 }
 
 /// Says what `lookup` may use the AI for. Without this it may use nothing.
@@ -115,9 +142,13 @@ pub(super) fn without_rejected(
     track: &Track,
     failed: &[FailedPlaybackCandidate],
 ) -> Vec<FailedPlaybackCandidate> {
+    let guest = guest();
+    let server = guest.as_ref().map(|(_, manager)| manager.store());
+    let store = server.as_deref().unwrap_or(store);
+    let key = decision_key(track, guest.as_ref().map(|(device, _)| device.as_str()));
     let (record, of_album) = run_store_on_blocking_worker(|| {
         (
-            store.ai_match_record(&track.id).unwrap_or_default(),
+            store.ai_match_record(&key).unwrap_or_default(),
             crate::album_fallback::refused_videos(store, track),
         )
     });
@@ -1244,6 +1275,8 @@ pub(super) struct Judged {
 /// Everything one song's questions need. Owned, so an answer that comes too late for this play can
 /// still be remembered.
 struct Asker {
+    listener: Option<String>,
+    catalog: Arc<Store>,
     store: Arc<Store>,
     connection: LyricsTranslationConnection,
     transport: Arc<dyn ChatCompletionTransport>,
@@ -1312,12 +1345,6 @@ impl Asker {
             });
         };
         let uploads = &uploads[..count];
-        if run_store_on_blocking_worker(|| self.store.is_guest_song(&self.track.id))? {
-            return Ok(Judged {
-                outcome: "debit_refused",
-                ..Default::default()
-            });
-        }
         if let Some(still_next) = &self.still_next {
             if !names_count || !still_next(&self.track.id) {
                 return Ok(Judged {
@@ -1327,11 +1354,12 @@ impl Asker {
             }
         }
         if !run_store_on_blocking_worker(|| {
-            self.store.spend_ai_match_for_recording(
+            self.store.spend_playback_match(
                 &self.track.id,
                 &service,
                 self.still_next.is_some(),
-                Some(&identity),
+                Some((&identity, &nothing_key(&self.connection, &self.track))),
+                self.listener.as_deref(),
             )
         })? {
             return Ok(Judged {
@@ -1377,7 +1405,7 @@ impl Asker {
         let checked = answer.choice.map(|index| {
             run_store_on_blocking_worker(|| {
                 let picked = &uploads[index];
-                self.fitness.check(&self.store, &self.track, picked)?;
+                self.fitness.check(&self.catalog, &self.track, picked)?;
                 let distance = |row: &Candidate| {
                     (row.duration_seconds.unwrap_or(f64::INFINITY)
                         - self.track.duration_seconds.unwrap_or_default())
@@ -1394,7 +1422,7 @@ impl Asker {
                             || (same_structured_title(&row.title, &picked.title)
                                 && missing_label(&self.track, row, &self.fitness.artist_names)
                                 && missing_label(&self.track, picked, &self.fitness.artist_names)))
-                        && self.fitness.fits(&self.store, &self.track, row)
+                        && self.fitness.fits(&self.catalog, &self.track, row)
                     {
                         best = row;
                     }
@@ -1415,7 +1443,7 @@ impl Asker {
             };
             run_store_on_blocking_worker(|| {
                 self.store.remember_ai_match(
-                    &self.track.id,
+                    &decision_key(&self.track, self.listener.as_deref()),
                     &upload.id,
                     &json!({
                         "id": upload.id, "provider": upload.provider, "url": upload.url,
@@ -1690,7 +1718,7 @@ struct Playback<'a> {
 
 impl Playback<'_> {
     fn local(&self, title: &str) -> Vec<Candidate> {
-        if !servers_allowed(self.track, self.settings) {
+        if self.asker.listener.is_some() || !servers_allowed(self.track, self.settings) {
             return Vec::new();
         }
         run_store_on_blocking_worker(|| {
@@ -1832,11 +1860,12 @@ impl Steps for Playback<'_> {
         }
         let mut uploads = uploads;
         // Settings may have changed while a parallel search was running.
-        let settings = store_settings_blocking(self.store).ok()?;
+        let settings = store_settings_blocking(&self.asker.store).ok()?;
         let enabled = providers(self.track, &settings);
         uploads.retain(|row| {
             if is_server(&row.provider) {
-                servers_allowed(self.track, &settings)
+                self.asker.listener.is_none()
+                    && servers_allowed(self.track, &settings)
                     && run_store_on_blocking_worker(|| {
                         let Some(id) = row
                             .source_metadata
@@ -1969,7 +1998,7 @@ impl Steps for Playback<'_> {
 
     fn nothing(&self) {
         let service = nothing_key(&self.asker.connection, self.track);
-        let _ = self.store.remember_ai_match_refusal(
+        let _ = self.asker.store.remember_ai_match_refusal(
             &self.track.id,
             &service,
             &billing_identity(&self.asker.connection, self.track),
@@ -1984,6 +2013,7 @@ impl Steps for Playback<'_> {
     async fn open(&self, choice: Candidate) -> Option<ResolvedSource> {
         open(
             self.store,
+            &self.asker.store,
             self.acquisition,
             self.track,
             choice,
@@ -2000,6 +2030,7 @@ impl Steps for Playback<'_> {
 #[allow(clippy::too_many_arguments)]
 async fn open(
     store: &Store,
+    decisions: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
     choice: Candidate,
@@ -2012,6 +2043,7 @@ async fn open(
     if choice.provider == "monochrome" && trace.monochrome_unavailable() {
         return None;
     }
+    let listener = guest().map(|(device, _)| device);
     let mut refusal = None;
     let result = async {
         let id = choice.id.clone();
@@ -2030,7 +2062,7 @@ async fn open(
         };
         let settings = store_settings_blocking(store).ok()?;
         if is_server(&choice.provider) {
-            if !servers_allowed(track, &settings) {
+            if listener.is_some() || !servers_allowed(track, &settings) {
                 return None;
             }
             let local_id = choice.source_metadata.as_ref()?["serverTrack"].as_str()?;
@@ -2078,7 +2110,8 @@ async fn open(
         fresh.duration_seconds = source.duration.or(fresh.duration_seconds);
         if !fresh_fits(&fresh) {
             // The upload is not what the search said it was.
-            let _ = store.reject_ai_match(&track.id, &id, false);
+            let _ =
+                decisions.reject_ai_match(&decision_key(track, listener.as_deref()), &id, false);
             return None;
         }
         mark(candidate);
@@ -2177,20 +2210,21 @@ pub(super) async fn resolve(
     bypass_local: bool,
 ) -> Result<ResolvedSource, String> {
     let mut scoped = trace.clone();
-    if selected.is_none() && !bypass_local && track.asset_id.is_none() && track.local_path.is_none()
+    if selected.is_none()
+        && (!bypass_local || guest().is_some())
+        && track.asset_id.is_none()
+        && track.local_path.is_none()
     {
         scoped.radio_length = crate::recognized_length::lookup(track);
     }
     let trace = &scoped;
     let settings = store_settings_blocking(store)
         .ok()
-        .filter(|settings| !bypass_local && eligible(track, selected.is_some(), failed, settings))
-        // A guest's song never spends the host's AI requests.
-        .filter(|_| {
-            run_store_on_blocking_worker(|| user_chosen_candidate(store, track).is_none())
-                && run_store_on_blocking_worker(|| store.is_guest_song(&track.id))
-                    .is_ok_and(|guest| !guest)
-        });
+        .filter(|settings| {
+            (!bypass_local || guest().is_some())
+                && eligible(track, selected.is_some(), failed, settings)
+        })
+        .filter(|_| run_store_on_blocking_worker(|| user_chosen_candidate(store, track).is_none()));
     // An explicitly chosen source stays the listener's own choice.
     let failed = if selected.is_some() {
         failed.to_vec()
@@ -2287,11 +2321,17 @@ pub(super) async fn resolve(
                 .ok()
                 .and_then(|map| map.get(&c.id).cloned());
             if let Some((title, artist)) = words {
+                let guest = guest();
+                let server = guest.as_ref().map(|(_, manager)| manager.store());
+                let decisions = server.as_deref().unwrap_or(store);
+                let key = decision_key(track, guest.as_ref().map(|(device, _)| device.as_str()));
+                // Never pool a guest's search words with the owner's artist aliases.
+                let search_artist = artist_key(track).filter(|_| guest.is_none());
                 let _ = run_store_on_blocking_worker(|| {
-                    store.remember_ai_search(
-                        &track.id,
+                    decisions.remember_ai_search(
+                        &key,
                         &c.id,
-                        artist_key(track).as_deref(),
+                        search_artist.as_deref(),
                         &title,
                         &artist,
                         recording_identity_fingerprint(track).as_deref(),
@@ -2305,6 +2345,7 @@ pub(super) async fn resolve(
 
 fn playback_fitness(
     store: &Store,
+    decisions: &Store,
     track: &Track,
     record: &Value,
     settings: &Settings,
@@ -2325,7 +2366,7 @@ fn playback_fitness(
             .flatten()
             .filter_map(|id| id.as_str().map(str::to_owned))
             .chain(run_store_on_blocking_worker(|| {
-                crate::album_fallback::refused_videos(store, track)
+                crate::album_fallback::refused_videos(decisions, track)
             }))
             .collect(),
         matching_level: settings.matching_level,
@@ -2346,7 +2387,7 @@ pub(super) async fn recovered_fits(
     let Ok(record) = run_store_on_blocking_worker(|| store.ai_match_record(&track.id)) else {
         return false;
     };
-    let (fitness, _, _) = playback_fitness(store, &track, &record, settings);
+    let (fitness, _, _) = playback_fitness(store, store, &track, &record, settings);
     record["match"]["id"] == candidate.id
         && run_store_on_blocking_worker(|| fitness.fits(store, &track, candidate))
 }
@@ -2386,9 +2427,16 @@ async fn ask_for_playback(
             None => tokio::time::sleep(Duration::from_millis(100)).await,
         }
     };
-    let record = run_store_on_blocking_worker(|| store.ai_match_record(&track.id))
-        .unwrap_or_else(|_| json!({}));
-    let (fitness, titles, artists) = playback_fitness(store, track, &record, settings);
+    let guest = guest();
+    let matching = guest
+        .as_ref()
+        .map_or(acquisition, |(_, manager)| manager.as_ref());
+    let decisions = matching.store();
+    let listener = guest.as_ref().map(|(device, _)| device.as_str());
+    let record =
+        run_store_on_blocking_worker(|| decisions.ai_match_record(&decision_key(track, listener)))
+            .unwrap_or_else(|_| json!({}));
+    let (fitness, titles, artists) = playback_fitness(store, &decisions, track, &record, settings);
     let mut known = Vec::new();
     for index in 0..titles.len().max(artists.len()).min(3) {
         known.push((
@@ -2405,13 +2453,14 @@ async fn ask_for_playback(
         ));
     }
     let saved = &record["search"];
-    if saved["artistKey"].as_str() == artist_key(track).as_deref()
+    let search_artist = artist_key(track).filter(|_| listener.is_none());
+    if saved["artistKey"].as_str() == search_artist.as_deref()
         && saved["song"].as_str() == recording_identity_fingerprint(track).as_deref()
     {
         if let (Some(t), Some(a)) = (saved["title"].as_str(), saved["artist"].as_str()) {
             known.push((t.to_owned(), a.to_owned()));
         }
-    } else if let Some(a) = artist_key(track).and_then(|key| {
+    } else if let Some(a) = search_artist.and_then(|key| {
         run_store_on_blocking_worker(|| store.ai_search_artist(&key))
             .ok()
             .flatten()
@@ -2431,6 +2480,7 @@ async fn ask_for_playback(
         own.monochrome_unavailable = trace.monochrome_unavailable.clone();
         if let Some(source) = open(
             store,
+            &decisions,
             acquisition,
             track,
             choice,
@@ -2449,15 +2499,18 @@ async fn ask_for_playback(
         AiUse::Next(check) => Some(check),
         AiUse::Nothing | AiUse::Remembered => return Help::Nothing,
     };
-    let Ok(connection) = run_store_on_blocking_worker(|| {
-        acquisition
-            .connections()
-            .ai_connection(AiTask::SongMatching)
-    }) else {
+    if !run_store_on_blocking_worker(|| {
+        decisions.may_ask_for_playback(&track.id, listener, still_next.is_some())
+    }) {
+        return Help::Nothing;
+    }
+    let Ok(connection) =
+        run_store_on_blocking_worker(|| matching.connections().ai_connection(AiTask::SongMatching))
+    else {
         return Help::Nothing;
     };
     if run_store_on_blocking_worker(|| {
-        store.ai_match_found_nothing(&track.id, &nothing_key(&connection, track))
+        decisions.ai_match_found_nothing(&track.id, &nothing_key(&connection, track))
     })
     .unwrap_or(true)
     {
@@ -2476,7 +2529,9 @@ async fn ask_for_playback(
         until,
         normal_finished: normal_finished.clone(),
         asker: Arc::new(Asker {
-            store: acquisition.store(),
+            catalog: acquisition.store(),
+            store: decisions,
+            listener: guest.map(|(device, _)| device),
             connection,
             transport: Arc::new(ReqwestChatCompletionTransport),
             track: track.clone(),

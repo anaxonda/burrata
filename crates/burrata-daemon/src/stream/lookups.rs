@@ -175,6 +175,10 @@ impl<T: Clone + Send + Sync + 'static> Lookups<T> {
         }
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
     /// Stop everything; the server is ending.
     pub(super) fn close(&self) {
         let mut state = self.lock();

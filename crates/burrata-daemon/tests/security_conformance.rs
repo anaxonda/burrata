@@ -220,6 +220,7 @@ const NETWORK_ROUTES: &[Row] = &[
     ),
     (
         "POST",
+        // A listening probe may use server AI matching after song and guest authorization.
         "/v1/stream/sign",
         "/v1/stream/sign",
         [401, 400, 400],

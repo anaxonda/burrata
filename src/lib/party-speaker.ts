@@ -1,4 +1,5 @@
 import { createSilentTrack } from "./silent-track";
+import type { SignedStream } from "./web-playback";
 import type { PartyItem, PauseControl } from "./party";
 
 export interface PartyRoles {
@@ -17,14 +18,15 @@ type Command = (args: Record<string, unknown>) => Promise<PartyRoles>;
 export class PartySpeaker {
   private audio?: HTMLAudioElement;
   private entry?: string;
+  private aiMatched = false;
   private stopped = false;
   private unlock?: Promise<void>;
   private busy = false;
   private deadline?: ReturnType<typeof setTimeout>;
   constructor(
     private send: Command,
-    private sign: (id: string) => Promise<{ url: string }>,
-    private changed: (state: PartyRoles) => void,
+    private sign: (id: string, options: { probe: true; preload: boolean }) => Promise<Pick<SignedStream, "url" | "info" | "probeError">>,
+    private changed: (state: PartyRoles, aiMatched: boolean) => void,
     /** `gone`: not in the party any more (it ended, or this browser was removed). */
     private failed: (gone?: boolean) => void,
     private create = () => new Audio(),
@@ -62,7 +64,7 @@ export class PartySpeaker {
     if (!state.output.prepare || state.isSpeaker || this.busy) return;
     this.stop();
     try {
-      this.changed(await this.send({ action: "cancel", partyId: state.partyId, revision: state.revision }));
+      this.changed(await this.send({ action: "cancel", partyId: state.partyId, revision: state.revision }), false);
     } catch {
       this.failed();
     }
@@ -97,7 +99,7 @@ export class PartySpeaker {
       state = await this.send({ action: "state" });
       if (this.stopped) return;
       const item = state.playback?.nowPlaying;
-      this.changed(state);
+      this.changed(state, !!item && this.entry === item.entryId && this.aiMatched);
       if (!item) { this.stop(); return; }
       if (tap && !state.isSpeaker && !state.output.prepare) {
         await command("move");
@@ -119,13 +121,21 @@ export class PartySpeaker {
         const audio = this.audio ??= this.create();
         audio.muted = true;
         audio.pause();
-        const { url } = await this.sign(item.track.id);
+        // A paused queue can change before anyone presses Play.
+        if (item.paused && !state.output.prepare && !(tap && state.isHost)) return;
+        // The previous song's watchdog must not discard the muted element during a long probe.
+        clearTimeout(this.deadline);
+        this.entry = undefined;
+        const { url, info, probeError } = await this.sign(item.track.id, { probe: true, preload: state.output.prepare });
+        if (probeError) throw probeError;
         if (this.stopped) return;
         audio.src = url;
         audio.currentTime = item.position ?? 0;
         if (!item.paused || state.output.prepare) await audio.play();
-        this.entry = item.entryId;
         if (this.stopped) return;
+        this.entry = item.entryId;
+        this.aiMatched = info?.unverified?.sourceMetadata.aiMatched === true;
+        this.changed(state, this.aiMatched);
         if (state.output.prepare) {
           state = await command("ready");
           if (this.stopped) return;

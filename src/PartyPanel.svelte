@@ -1,4 +1,5 @@
 <script lang="ts">
+  import GuestAiPermission from "./GuestAiPermission.svelte";
   import LibraryPermissions from "./LibraryPermissions.svelte";
   import { confirmBlockGuest } from "./lib/party-confirm";
   import { shareablePlaylists } from "./lib/shareable-playlists";
@@ -67,6 +68,7 @@
     {#if !saveRules}
     <details class="permission-group">
       <summary><span>Search<small>{summary}</small></span></summary>
+      <GuestAiPermission checked={settings.aiMatching ?? true} onchange={(value) => patch.aiMatching = value} />
       <LibraryPermissions {favorites} party {access} {playlists} loaded={playlistsLoaded} update={updateAccess} />
       <p class="party-hint">Guests always search online catalogs. They can also find and add what you share here.</p>
     </details>

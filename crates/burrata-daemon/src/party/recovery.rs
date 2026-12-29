@@ -9,10 +9,13 @@ use std::{fs, path::PathBuf};
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-// Only the separate saved-defaults reader permits missing keys. Resuming
-// a party must never fill a damaged permission record with defaults.
+// Only aiMatching may be absent in a pre-matching checkpoint. Keep rejecting
+// incomplete permission records for all other fields.
 pub(super) fn rules<'de, D: Deserializer<'de>>(d: D) -> Result<PartySettings, D::Error> {
-    let value = Value::deserialize(d)?;
+    let mut value = Value::deserialize(d)?;
+    if let Some(object) = value.as_object_mut() {
+        object.entry("aiMatching").or_insert(json!(true));
+    }
     let mut rules = PartySettings::default();
     let patch = value
         .as_object()
@@ -135,7 +138,9 @@ impl Journal {
         let (mut a, queue): (Active, Vec<(String, String)>) = serde_json::from_slice(body).ok()?;
         let now = now_unix();
         let left = a.code_expires_at.checked_sub(now)?;
-        if a.rules.library_access != load_settings(ctx).ok()?.library_access
+        let defaults = load_settings(ctx).ok()?;
+        a.rules.ai_matching = defaults.ai_matching;
+        if a.rules.library_access != defaults.library_access
             || a.started_at > now
             || uuid::Uuid::parse_str(&a.id).is_err()
             || a.items.values().any(|i| {
@@ -479,6 +484,16 @@ mod tests {
         let j = p.recovery.get().unwrap();
         let active = p.lock().take().unwrap();
         let mut saved = json!([active, []]);
+        saved[0]["rules"]
+            .as_object_mut()
+            .unwrap()
+            .remove("aiMatching");
+        let mut damaged = saved[0].clone();
+        damaged["rules"]
+            .as_object_mut()
+            .unwrap()
+            .remove("libraryAccess");
+        assert!(serde_json::from_value::<Active>(damaged).is_err());
         saved[0]["log"] = json!({
             "log":[{"track_id":"t","artist":"Band","title":"Waiting","added_by":"Ann"}],
             "index":{"entry":0},"earlier":[],"detached":false
@@ -491,6 +506,7 @@ mod tests {
         bound.web.invites.revoke_role(Role::Party);
         let recovered = j.read(&host.service.ctx, bound).await.unwrap();
         assert_eq!(recovered.id, active.id);
+        assert!(recovered.rules.ai_matching);
         assert!(recovered.history().is_empty());
         host.shutdown().await;
     }
@@ -612,12 +628,20 @@ mod starter_tests {
         let host = start().await.unwrap();
         let p = &host.service.party;
         let (device, token) = start_guest_party(&host).await;
+        let devices = &p.bound().unwrap().devices;
+        let mut grant = devices.guest_permissions(&device.id).unwrap();
+        grant.ai_matching = false;
+        devices
+            .set_guest_permissions(&device.id, grant.clone())
+            .unwrap();
         let ctx = &host.service.ctx;
         let track = Track {
             id: "deezer:123".into(),
             provider: "deezer".into(),
             provider_id: "123".into(),
             title: "Song".into(),
+            artist: "Artist".into(),
+            duration_seconds: Some(180.),
             ..Default::default()
         };
         ctx.store.cache_track(&track).unwrap();
@@ -644,7 +668,7 @@ mod starter_tests {
         let ctx = &host.service.ctx;
         let view = CALLER
             .scope(
-                session,
+                session.clone(),
                 p.tool(ctx, "party_control", &json!({"action":"state"})),
             )
             .await
@@ -654,6 +678,45 @@ mod starter_tests {
         assert_eq!(view["playback"]["nowPlaying"]["track"]["id"], track.id);
         assert_eq!(view["playback"]["status"], "paused");
         assert!(engine(ctx).unwrap().queue_position().0.is_empty());
+        let mut settings = ctx.store.settings().unwrap();
+        settings.ai_matching.enabled = true;
+        ctx.store.save_settings(&settings).unwrap();
+        assert!(ctx.store.is_guest_song(&track.id).unwrap());
+        assert!(!ctx
+            .store
+            .may_ask_for_playback(&track.id, Some(&device.id), false));
+        let transfer = |action: &str, revision: &Value| {
+            json!({
+                "action":action, "target":"server", "partyId":view["partyId"],
+                "revision":revision, "entryId":view["playback"]["nowPlaying"]["entryId"]
+            })
+        };
+        let moved = p
+            .tool(ctx, "party_control", &transfer("move", &view["revision"]))
+            .await
+            .unwrap();
+        CALLER
+            .scope(
+                session,
+                p.tool(
+                    ctx,
+                    "party_control",
+                    &transfer("released", &moved["revision"]),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(p.host_view(ctx).unwrap()["roles"]["speaker"], "server");
+        assert!(!ctx.store.may_ask_for_playback(&track.id, None, false));
+        assert!(!ctx
+            .store
+            .spend_playback_match(&track.id, "test", false, None, None)
+            .unwrap());
+        assert!(ctx.store.spend_ai_request("guest-match", 1).unwrap());
+        // The same queued song becomes eligible only when the owner restores the grant.
+        grant.ai_matching = true;
+        b.devices.set_guest_permissions(&device.id, grant).unwrap();
+        assert!(ctx.store.may_ask_for_playback(&track.id, None, false));
         p.lock()
             .as_mut()
             .unwrap()
@@ -664,6 +727,7 @@ mod starter_tests {
         assert_eq!(p.guest_count(), 0);
         assert!(p.touch(&device.id));
         assert_eq!(p.guest_count(), 1);
+
         p.end(None, false).unwrap();
         assert!(b.devices.authenticate(&token).is_none());
         host.shutdown().await;

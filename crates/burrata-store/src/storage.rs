@@ -299,6 +299,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
 pub struct Store {
     entity_presence: Mutex<HashMap<String, library::PresenceSlot>>,
     play_stats: play_stats::PlayStatsState,
+    guest_ai: std::sync::RwLock<Option<ai_match::GuestAiGate>>,
     playback_settings: std::sync::RwLock<Option<Settings>>,
     pub playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
     change_feed: Mutex<crate::change_feed::Ring>,
@@ -811,6 +812,7 @@ tokio::task_local! {
 /// What of the host's library a guest's search may find; the default is nothing.
 #[derive(Debug, Clone, Default)]
 pub struct GuestSearchScope {
+    pub device_id: String,
     pub saved: bool,
     /// Ids of the shared playlists.
     pub playlists: Vec<String>,
@@ -2087,6 +2089,7 @@ impl Store {
             wal_path,
             entity_presence: Default::default(),
             play_stats: Default::default(),
+            guest_ai: Default::default(),
             playback_settings: std::sync::RwLock::new(None),
             playlist_incremental: Mutex::new(crate::playlist_incremental::Cache::default()),
             change_feed: Mutex::new(crate::change_feed::Ring::default()),
