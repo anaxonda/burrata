@@ -4263,7 +4263,12 @@ fn editable_collection(
     store: &Store,
     collection_id: &str,
 ) -> Result<(String, Option<String>, HashMap<String, String>)> {
+    let guest_removal =
+        burrata_store::storage::guest_search_scope().is_some_and(|g| g.removal_access.is_some());
     if let Some(existing) = existing_editable_collection(store, collection_id)? {
+        if guest_removal {
+            return Err("Choose the editable playlist.".into());
+        }
         return Ok((existing, None, HashMap::new()));
     }
     let mut state = read_state(store)?;
@@ -4275,6 +4280,9 @@ fn editable_collection(
     let is_browser = store.is_browser_source_collection(collection_id)?;
     if binding_path.is_none() && !is_browser {
         return Ok((collection_id.to_owned(), None, HashMap::new()));
+    }
+    if guest_removal {
+        return Err("Choose the editable playlist.".into());
     }
     let existing_copy = binding_path
         .as_ref()

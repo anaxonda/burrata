@@ -403,8 +403,8 @@ impl Jobs {
     /// from the guests' own cache or, for a song still shared with this guest,
     /// from the host's saved beats.
     pub(crate) async fn guest_answer(&self, arguments: &Value, store: &Arc<Store>) {
-        let Ok(Some(device)) = crate::party::CALLER
-            .try_with(|d| (d.is_guest() && !d.is_party_guest()).then(|| d.id.clone()))
+        let Ok(Some(device)) =
+            crate::party::CALLER.try_with(|d| d.is_guest().then(|| d.id.clone()))
         else {
             return;
         };
@@ -653,7 +653,7 @@ impl Jobs {
         let device = match crate::party::CALLER.try_with(Clone::clone) {
             Ok(d) if allowed(&d) => d.id,
             // The guest gate checked the switch; the ticket checks it again.
-            Ok(d) if d.is_guest() && !d.is_party_guest() => d.id,
+            Ok(d) if d.is_guest() => d.id,
             Err(_) if principal == Principal::Full => super::LOOPBACK_DEVICE.to_owned(),
             _ => {
                 return Err(CommandError::new(
@@ -2165,7 +2165,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn party_guests_are_refused() {
+    async fn party_guests_need_a_real_ticket() {
         let (_dir, store) = test_store();
         let jobs = Arc::new(Jobs::default());
         let party = crate::tokens::Device {
@@ -2183,7 +2183,7 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert_eq!(refused.code, burrata_service::ErrorCode::TokenScopeDenied);
+        assert_eq!(refused.code, burrata_service::ErrorCode::NotFound);
     }
 
     #[test]

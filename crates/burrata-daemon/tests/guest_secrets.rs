@@ -74,5 +74,25 @@ async fn a_guest_call_carries_no_catalog_key_even_on_another_thread() {
         json!(here),
         "the call did not move threads"
     );
+    let grant = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let live = grant.clone();
+    let scope = GuestSearchScope {
+        catalog_access: Some(std::sync::Arc::new(move || {
+            live.load(std::sync::atomic::Ordering::Acquire)
+        })),
+        ..Default::default()
+    };
+    GUEST_CALLER
+        .scope(scope, async {
+            for allowed in [true, false] {
+                grant.store(allowed, std::sync::atomic::Ordering::Release);
+                let result = run_off_workers(probe, ctx, "probe", json!({}))
+                    .await
+                    .unwrap();
+                assert_eq!(result["discogs"], allowed);
+                assert_eq!(result["lastfm"], allowed);
+            }
+        })
+        .await;
     daemon.shutdown().await;
 }

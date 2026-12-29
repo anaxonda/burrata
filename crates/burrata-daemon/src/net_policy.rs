@@ -113,6 +113,7 @@ pub struct NetPolicy {
     catalog: Option<url::Origin>,
     /// Also refuse this machine's own networks, whose devices can have public addresses.
     public_only: bool,
+    shared_station: bool,
     networks: fn() -> Option<Vec<own_networks::Network>>,
 }
 
@@ -142,6 +143,7 @@ impl NetPolicy {
             station: None,
             catalog: None,
             public_only: false,
+            shared_station: false,
             networks: own_networks::read,
         }
     }
@@ -166,6 +168,11 @@ impl NetPolicy {
 
     /// Public addresses outside this machine's own networks only, without the owner's trusted
     /// hosts: for an address the owner neither typed nor saved.
+    pub(crate) fn shared_station(mut self) -> Self {
+        self.shared_station = true;
+        self.public_only()
+    }
+
     pub(crate) fn public_only(mut self) -> Self {
         self.trusted_hosts.clear();
         self.station = None;
@@ -193,6 +200,9 @@ impl NetPolicy {
 
     /// Vet one URL and return the addresses a connection may use.
     pub async fn vet(&self, url: &url::Url) -> Result<Vec<SocketAddr>, Refusal> {
+        if self.shared_station && !burrata_providers::radio::guest_url(url.as_str()) {
+            return Err(Refusal::Credentials);
+        }
         let addresses = self.vet_destination(url).await?;
         if self.public_only && self.near(&addresses) {
             return Err(Refusal::Destination);
@@ -274,6 +284,10 @@ impl NetPolicy {
             let response = request.send().await.map_err(|_| Refusal::Upstream)?;
             if !response.status().is_redirection() {
                 return Ok(response);
+            }
+            // Only the original stream has public provenance.
+            if self.shared_station {
+                return Err(Refusal::Credentials);
             }
             let location = response
                 .headers()
@@ -443,6 +457,39 @@ mod tests {
             let other = url::Url::parse("http://192.168.0.99:8787/").unwrap();
             assert!(station.vet(&other).await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn shared_station_redirects_must_also_be_unsigned() {
+        let host = policy(&[("station.test", &["93.184.216.34"])], &[]);
+        let signed = url::Url::parse("https://station.test/live?token=test").unwrap();
+        assert!(host.vet(&signed).await.is_ok());
+        let shared = host.shared_station();
+        assert!(shared.vet(&signed).await.is_err());
+        let private = url::Url::parse("https://station.test/live/alice/pass123/42.mp3").unwrap();
+        assert!(shared.vet(&private).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shared_stream_does_not_follow_an_unverified_redirect() {
+        let (private, requests) =
+            server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".into()).await;
+        let (public, hits) = server(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://radio.example.org:{private}/alice\r\nContent-Length: 0\r\n\r\n"
+        )).await;
+        // Allow the loopback fixture so only the shared redirect rule can stop the request.
+        let mut fixture = policy(
+            &[("radio.example.org", &["127.0.0.1"])],
+            &["radio.example.org"],
+        );
+        fixture.shared_station = true;
+        let url = format!("http://radio.example.org:{public}/live");
+        assert_eq!(
+            fixture.get(&url, &[], None).await.err(),
+            Some(Refusal::Credentials)
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

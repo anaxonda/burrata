@@ -30,6 +30,7 @@ describe("pageCapabilities", () => {
     expect(lists.editsPlaylist("b")).toBe(false);
   });
   it("offers Radio only while the host allows online search", () => {
+    expect(pageCapabilities(true, guest({radioStations:{mode:"all"}})).views).toContain("radio");
     expect(pageCapabilities(true, guest({ searchOnline: true })).views).toEqual(["playlists", "history", "radio"]);
     // With nothing to listen to there is no history or likes entry either; the owner always has both.
     expect(pageCapabilities(true, guest({})).views).toEqual([]);
@@ -37,11 +38,12 @@ describe("pageCapabilities", () => {
     expect(pageCapabilities(false, null).personal).toBe(true);
     expect(pageCapabilities(true, guest({ searchOnline: false, libraryAccess: { savedLibrary: true } })).views).not.toContain("radio");
   });
-  it("gives beats to a guest only with the host's switch, and never to a party guest", () => {
+  it("gives beats to a guest only with the host's switch, and follows the party setting", () => {
     expect(pageCapabilities(false, null).beats).toBe(true);
     expect(pageCapabilities(true, null).beats).toBe(false);
     expect(pageCapabilities(true, guest({ searchOnline: true })).beats).toBe(false);
     expect(pageCapabilities(true, guest({ beats: true })).beats).toBe(true);
+    expect(partyCapabilities({ beats: true }, "direct").beats).toBe(true);
     expect(partyCapabilities({ shareLibrary: true }, "direct").beats).toBe(false);
   });
 });

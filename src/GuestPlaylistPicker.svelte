@@ -5,9 +5,9 @@
   import ListHeader from "./ListHeader.svelte";
   import { matchesListFilter } from "./lib/list-filter";
 
-  let { label, verb, playlists, loaded, selected, onToggle }: {
+  let { stations = false, label, verb, playlists, loaded, selected, onToggle }: {
     /** The permission this list belongs to, e.g. "Share playlists". */
-    label: string;
+    stations?: boolean; label: string;
     /** "shared" or "editable": completes "3 of 120 …". */
     verb: string;
     playlists: { id: string; name: string }[];
@@ -18,11 +18,12 @@
     onToggle: (id: string) => void;
   } = $props();
 
+  const noun = $derived(stations ? "station" : "playlist");
   let open = $state(false);
   let query = $state("");
   const picked = $derived(new Set(selected));
   const names = $derived(new Map(playlists.map((list) => [list.id, list.name])));
-  const chosen = $derived(selected.map((id) => ({ id, name: names.get(id) ?? (loaded ? "Deleted playlist" : "Playlist") })));
+  const chosen = $derived(selected.map((id) => ({ id, name: names.get(id) ?? (loaded ? `Deleted ${noun}` : stations ? "Station" : "Playlist") })));
   const shown = $derived(playlists.filter((list) => matchesListFilter(query, list.name)));
   const available = $derived(playlists.filter((list) => picked.has(list.id)));
   const summary = $derived(!loaded ? `${selected.length} ${verb}` : `${available.length} of ${playlists.length} ${verb}`);
@@ -33,30 +34,30 @@
     <span class="playlist-reach-count">{summary}</span>
     {#if chosen.length}<small>{chosen.map((list) => list.name).join(", ")}</small>{/if}
   </span>
-  <button type="button" class="secondary" aria-haspopup="dialog" aria-label={`Choose playlists: ${label}`} onclick={() => { query = ""; open = true; }}>Choose</button>
+  <button type="button" class="secondary" aria-haspopup="dialog" aria-label={`Choose ${noun}s: ${label}`} onclick={() => { query = ""; open = true; }}>Choose</button>
 </div>
 {#if open}
   <SharingSheet title={label} onclose={() => (open = false)}>
     <div class="playlist-picker" data-testid="playlist-picker">
       <p class="playlist-picker-count" role="status">{summary}</p>
       {#if chosen.length}
-        <ul class="playlist-chosen" aria-label="Chosen playlists">
+        <ul class="playlist-chosen" aria-label={`Chosen ${noun}s`}>
           {#each chosen as list (list.id)}
             <li><button type="button" aria-label={`Remove ${list.name}`} onclick={() => onToggle(list.id)}><span>{list.name}</span><span aria-hidden="true">✕</span></button></li>
           {/each}
         </ul>
       {/if}
       {#if playlists.length}
-        <ListHeader bind:value={query} listName="playlists" noun="playlist" resultCount={shown.length} totalCount={playlists.length} />
+        <ListHeader bind:value={query} listName={noun + "s"} {noun} resultCount={shown.length} totalCount={playlists.length} />
         <div class="playlist-options">
           {#each shown as list (list.id)}
             <label><input type="checkbox" checked={picked.has(list.id)} onchange={() => onToggle(list.id)} /> <span>{list.name}</span></label>
           {:else}
-            <p class="settings-group-hint">No playlists match.</p>
+            <p class="settings-group-hint">No {noun}s match.</p>
           {/each}
         </div>
       {:else}
-        <p class="settings-group-hint">{loaded ? "No playlists yet." : "Loading playlists…"}</p>
+        <p class="settings-group-hint">{loaded ? `No ${noun}s yet.` : `Loading ${noun}s…`}</p>
       {/if}
     </div>
     {#snippet footer()}<button type="button" class="primary" onclick={() => (open = false)}>Done</button>{/snippet}

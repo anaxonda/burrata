@@ -584,6 +584,10 @@ async fn guest_dispatch_refuses_every_command_outside_the_guest_allowlist() {
             if guest_allows(spec) {
                 // Allowed by policy: the guest is still held to its switches.
                 allowed += 1;
+                // The existing tools route is also the only guest entry for saved stations.
+                if name == "list_radio_stations" && permissioned && !policy_denied(status, &body) {
+                    leaks.push(format!("unshared radio stations: {status} {body}"));
+                }
                 let library = matches!(
                     name.as_str(),
                     "list_tracks_page" | "search_library" | "list_playlists"

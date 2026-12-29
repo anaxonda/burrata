@@ -448,7 +448,7 @@ pub fn remove_playlist_occurrence_entries(
     let mut removed = Vec::new();
     let mut absent = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         let track_id = &entry.track_id;
         let found = match (&entry.entry_id, entry.ordinal) {
             (Some(wanted), _) => occurrences
@@ -472,6 +472,10 @@ pub fn remove_playlist_occurrence_entries(
         }
         match found {
             Some(place) => {
+                // Guest replies omit track ids. Refer back to the submitted row.
+                if burrata_store::storage::is_guest_call() {
+                    row["requestIndex"] = json!(index);
+                }
                 row["occurrenceId"] = json!(occurrences[place].occurrence_id);
                 removed.push(row);
             }
@@ -1264,6 +1268,90 @@ mod tests {
         assert_eq!(order(&store, &copy), ["b"]);
         assert_eq!(order(&store, &id), ["b", "a"]);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn guest_undo_uses_the_same_annotated_batches_and_checks_access_at_commit() {
+        use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            burrata_engine::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let id = playlist_of(&store, &["a", "b", "a"]);
+        let before = store.list_playlist_occurrences(&id).unwrap();
+        let input = serde_json::from_value(json!({
+            "name":"Imported","sections":[],"entries":[{"note":"first"},{},{"note":"second"}]
+        }))
+        .unwrap();
+        burrata_engine::playlist_hierarchy::import_portable_metadata(&store, &id, &input).unwrap();
+        let hierarchy = burrata_engine::playlist_hierarchy::load(&store).unwrap();
+        let guest = |name: &str, removal_token: Option<String>, allowed: bool| GuestSearchScope {
+            device_id: name.into(),
+            removal_token,
+            removal_access: Some(std::sync::Arc::new(|| true)),
+            removal_commit: Some(std::sync::Arc::new(move |tx| {
+                if !allowed {
+                    return Err("revoked".into());
+                }
+                tx.commit().map_err(|e| e.to_string())
+            })),
+            ..Default::default()
+        };
+        let remove =
+            || remove_playlist_occurrence_entries(&store, &id, &[entry("a", 0)], false, editable);
+        assert!(GUEST_CALLER
+            .scope(guest("one", None, false), async { remove() })
+            .await
+            .is_err());
+        assert_eq!(store.list_playlist_occurrences(&id).unwrap(), before);
+        let first = GUEST_CALLER
+            .scope(guest("one", None, true), async { remove() })
+            .await
+            .unwrap();
+        let token = first["undoToken"].as_str().unwrap().to_owned();
+        let second = GUEST_CALLER
+            .scope(guest("one", Some(token.clone()), true), async { remove() })
+            .await
+            .unwrap();
+        assert_eq!(order(&store, &id), ["b"]);
+        for scope in [
+            guest("two", None, true),
+            guest("one", Some(token), true),
+            guest("one", None, false),
+        ] {
+            assert!(GUEST_CALLER
+                .scope(scope, async { store.undo_guest_removal(&id, false) })
+                .await
+                .is_err());
+            assert_eq!(order(&store, &id), ["b"]);
+        }
+        store.undo_guest_removal(&id, true).unwrap();
+        assert_eq!(order(&store, &id), ["b"]);
+        GUEST_CALLER
+            .scope(
+                guest(
+                    "one",
+                    Some(second["undoToken"].as_str().unwrap().into()),
+                    true,
+                ),
+                async { store.undo_guest_removal(&id, false) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.list_playlist_occurrences(&id).unwrap(), before);
+        assert_eq!(
+            burrata_engine::playlist_hierarchy::load(&store).unwrap(),
+            hierarchy
+        );
+        assert!(store.guest_removal_playlist().is_none());
+
+        protect(&store, &id);
+        let count = store.list_collections().unwrap().len();
+        assert!(GUEST_CALLER
+            .scope(guest("one", None, true), async { remove() })
+            .await
+            .is_err());
+        assert_eq!(store.list_collections().unwrap().len(), count);
+        assert_eq!(store.list_playlist_occurrences(&id).unwrap(), before);
     }
 
     #[test]

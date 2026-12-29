@@ -31,6 +31,7 @@ vi.mock("./lib/api", () => ({
       if (args?.admission === "start") admission = { expiresAt: null, code: null };
       if (args?.admission === "stop") admission = null;
     }
+    if (command === "get_radio_stations") return [{id:"main",name:"Main Mix"}];
     if (command === "list_collections") return collections;
     return {};
   },
@@ -285,6 +286,32 @@ describe("GuestAccessSection", () => {
     expect(toggle("guest-defaults").checked).toBe(true);
   });
 
+  it("saves the chosen station, removal grant and server conversion limit", async () => {
+    await render({running:true});
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(document.body.textContent).toContain("Custom, changed, private and signed links are hidden.");
+    const select = [...document.querySelectorAll("select")].find(s=>s.closest("label")?.textContent?.includes("Your radio stations"))!;
+    select.value="selected";
+    select.dispatchEvent(new Event("change",{bubbles:true}));
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Choose stations: Your radio stations"]')!.click();
+    await settle();
+    document.querySelector<HTMLInputElement>(".playlist-options input")!.click();
+    await settle();
+    [...document.querySelectorAll("label")].find(l=>l.textContent?.trim()==="Remove songs")!.querySelector("input")!.click();
+    document.querySelector<HTMLButtonElement>("#guest-conversions")!.click();
+    await settle();
+    [...document.querySelectorAll("button")].find(b=>b.textContent?.includes("Custom…"))!.click();
+    await settle();
+    const field=document.querySelector<HTMLInputElement>('input[aria-label="Songs converted at once for guests"]')!;
+    field.value="1";
+    field.dispatchEvent(new Event("change",{bubbles:true}));
+    await settle();
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(writes()[0]?.permissions).toMatchObject({radioStations:{mode:"selected",stations:["main"]},removeSongs:true,guestConversions:1});
+  });
   it("keeps a typed shared daily limit when choosing a preset", async () => {
     await render({ running: true });
     byId("guest-permissions")!.click();
@@ -324,7 +351,7 @@ describe("GuestAccessSection", () => {
       libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } },
       browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false,
       editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false,
-      spotify: "off", youtube: "off", duration: "oneHour", requireCode: true, canStartParty: false, beats: true, aiMatching: true,
+      spotify: "matching", connectedServices: true, removeSongs: false, youtube: "off", duration: "oneHour", requireCode: true, canStartParty: false, beats: true, aiMatching: true,
     };
     policy = { ...listen, saveToDevice: true };
     await render({ running: true });
@@ -337,7 +364,7 @@ describe("GuestAccessSection", () => {
     expect(byId("guest-preset-friend")!.getAttribute("aria-pressed")).toBe("true");
     byId("guest-defaults-save")!.click();
     await settle();
-    expect(writes()[0]?.permissions).toEqual({ ...listen, searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, saveToDevice: true });
+    expect(writes()[0]?.permissions).toEqual({ ...listen, radioStations:{mode:"all",stations:[]}, searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, saveToDevice: true });
     byId("guest-permissions")!.click();
     await settle();
     byId("guest-preset-listen")!.click();
@@ -354,7 +381,7 @@ describe("GuestAccessSection", () => {
     byId("guest-start")!.click();
     await settle();
     const set = calls.find((c) => c.command === "set_guest_access");
-    expect(set?.args).toMatchObject({ admission: "start", permissions: { duration: "today", requireCode: false, searchOnline: true, browserPlaylists: true, playback: "none", library: { mode: "none" }, spotify: "off", youtube: "off", savePlaylistsOnServer: false, canStartParty: false } });
+    expect(set?.args).toMatchObject({ admission: "start", permissions: { duration: "today", requireCode: false, searchOnline: true, browserPlaylists: true, playback: "none", library: { mode: "none" }, spotify: "matching", connectedServices: true, removeSongs: false, youtube: "off", savePlaylistsOnServer: false, canStartParty: false } });
     expect(document.querySelector("dialog .guest-qr svg")).not.toBeNull();
     expect(document.querySelector("dialog a")?.textContent).toBe("https://burrata.example/#guest");
     expect(document.querySelector("dialog")?.textContent).toContain("Copy link");

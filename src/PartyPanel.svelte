@@ -68,6 +68,7 @@
     {#if !saveRules}
     <details class="permission-group">
       <summary><span>Search<small>{summary}</small></span></summary>
+      <label>Beats and visualizations<input id="party-beats" type="checkbox" checked={settings.beats === true} onchange={(e) => patch.beats = e.currentTarget.checked} /></label>
       <GuestAiPermission checked={settings.aiMatching ?? true} onchange={(value) => patch.aiMatching = value} />
       <LibraryPermissions {favorites} party {access} {playlists} loaded={playlistsLoaded} update={updateAccess} />
       <p class="party-hint">Guests always search online catalogs. They can also find and add what you share here.</p>

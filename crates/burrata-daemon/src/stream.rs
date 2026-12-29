@@ -102,6 +102,16 @@ use tokio_util::io::ReaderStream;
 pub const MAX_TRANSCODES: usize = 2;
 /// Converters at once for guests, apart from the host's and one each.
 pub const GUEST_TRANSCODES: usize = 2;
+pub fn conversion_max() -> usize {
+    std::thread::available_parallelism()
+        .map_or(GUEST_TRANSCODES, usize::from)
+        .clamp(GUEST_TRANSCODES, 32)
+}
+
+struct Capacity {
+    current: usize,
+    target: usize,
+}
 /// Stations guests listen to at once, one each. They never end, so they take no song's converter.
 const GUEST_STATIONS: usize = 3;
 /// How long a station the directory does not know is not asked for again.
@@ -145,7 +155,8 @@ impl StreamLimits {
                 None => (&self.transcodes, None),
             };
             Some(Slot {
-                _slot: pool.clone().acquire_owned().await.ok()?,
+                _slot: Some(pool.clone().acquire_owned().await.ok()?),
+                capacity: guest.map(|_| self.capacity.clone()),
                 _each: one,
             })
         };
@@ -155,6 +166,19 @@ impl StreamLimits {
             Duration::ZERO
         };
         tokio::time::timeout(limit, take).await.ok().flatten()
+    }
+
+    // Retire busy slots as their songs finish. Never replace the pool under waiters.
+    fn resize_guest_pool(&self, target: usize) {
+        let mut size = self.capacity.lock().unwrap_or_else(|e| e.into_inner());
+        size.target = target;
+        if target > size.current {
+            self.guest_transcodes.add_permits(target - size.current);
+            size.current = target;
+        } else if size.current > target {
+            let remove = size.current - target;
+            size.current -= self.guest_transcodes.forget_permits(remove);
+        }
     }
 
     fn one_each(&self, id: &str) -> Arc<Semaphore> {
@@ -169,8 +193,9 @@ impl StreamLimits {
     fn station_converter(&self, guest: &str) -> Option<Slot> {
         let each = self.one_each(&format!("station {guest}"));
         Some(Slot {
+            capacity: None,
             _each: Some(each.try_acquire_owned().ok()?),
-            _slot: self.guest_stations.clone().try_acquire_owned().ok()?,
+            _slot: Some(self.guest_stations.clone().try_acquire_owned().ok()?),
         })
     }
 
@@ -226,9 +251,11 @@ pub type Authorizer = Arc<dyn Fn(&HeaderMap) -> Option<Caller> + Send + Sync>;
 
 /// Shared limits and helpers, owned by the [`DaemonService`].
 pub struct StreamLimits {
+    guest_devices: std::sync::OnceLock<std::sync::Weak<crate::tokens::TokenStore>>,
     pub(crate) beats: Arc<web_beats::Jobs>,
     transcodes: Arc<Semaphore>,
     guest_transcodes: Arc<Semaphore>,
+    capacity: Arc<Mutex<Capacity>>,
     guest_stations: Arc<Semaphore>,
     /// The one converter for songs of zip files, so that none of them takes a player's.
     zip_transcodes: Arc<Semaphore>,
@@ -291,6 +318,11 @@ impl StreamLimits {
         Self {
             transcodes: Arc::new(Semaphore::new(transcodes)),
             guest_transcodes: Arc::new(Semaphore::new(GUEST_TRANSCODES)),
+            guest_devices: Default::default(),
+            capacity: Arc::new(Mutex::new(Capacity {
+                current: GUEST_TRANSCODES,
+                target: GUEST_TRANSCODES,
+            })),
             guest_stations: Arc::new(Semaphore::new(GUEST_STATIONS)),
             zip_transcodes: Arc::new(Semaphore::new(1)),
             guest_each: Mutex::default(),
@@ -1392,12 +1424,25 @@ pub(crate) async fn authorize_guest_stream(
     };
     // A station of the public directory is the same for every guest, whether the host saved it or not.
     if crate::guest_access::may_stream_station(&perms, id, download) {
+        if let Some(shared) = id.strip_prefix("radio:shared:") {
+            let rows = burrata_providers::radio::shared_stations(&ctx.store)
+                .map_err(|_| Refused::NotAllowed)?;
+            if !rows
+                .iter()
+                .any(|s| s.id.strip_prefix("shared:") == Some(shared))
+            {
+                return Err(Refused::NotAllowed);
+            }
+        }
         return guest_online_budget(&device.id, signing)
             .then(|| StreamGrant {
                 track: Some(directory_station_track(id)),
                 public_only: true,
             })
             .ok_or(Refused::NotAllowed);
+    }
+    if id.starts_with("radio:") {
+        return Err(Refused::NotAllowed);
     }
     // Apply legacy playlist selections at sign time too. Signing must not
     // resolve an arbitrary private listing before serve-time authorization.
@@ -1555,6 +1600,7 @@ pub(crate) fn install_guest_ai_gate(
 ) {
     let weak = Arc::downgrade(service);
     let devices = Arc::downgrade(devices);
+    let _ = service.stream.guest_devices.set(devices.clone());
     service
         .ctx
         .store
@@ -1680,6 +1726,10 @@ async fn kept_plan(
     public_only: bool,
     guest_listener: Option<&str>,
 ) -> Option<(Track, Plan)> {
+    // A shared station can change address without changing its id.
+    if id.starts_with("radio:shared:") {
+        return None;
+    }
     let hit = service.stream.cached_plan(key)?;
     // Ordinary matches also exclude uploads this listener marked as the wrong song.
     if hit.plan.candidate.is_some() && hit.guest_listener.as_deref() != guest_listener {
@@ -1821,6 +1871,7 @@ async fn plan_for(
                 entitled_track,
                 public_only,
                 guest,
+                listener.clone(),
                 budget,
                 purpose,
             ));
@@ -2137,6 +2188,7 @@ async fn plan_uncached(
     entitled_track: Option<Track>,
     public_only: bool,
     guest: bool,
+    listener: Option<String>,
     budget: Option<Duration>,
     purpose: Purpose,
 ) -> Result<(Track, Plan), PlanError> {
@@ -2181,9 +2233,18 @@ async fn plan_uncached(
     } else {
         None
     };
-    if let Some(station_id) = crate::guest_access::directory_station(id).filter(|_| public_only) {
-        // The address comes from the directory's own answer, never from the guest.
-        let station = service.stream.directory_station(station_id).await?;
+    if public_only
+        && (crate::guest_access::directory_station(id).is_some() || id.starts_with("radio:shared:"))
+    {
+        let station = if let Some(station_id) = crate::guest_access::directory_station(id) {
+            service.stream.directory_station(station_id).await?
+        } else {
+            burrata_providers::radio::shared_stations(&ctx.store)
+                .map_err(|_| unavailable())?
+                .into_iter()
+                .find(|s| Some(s.id.as_str()) == id.strip_prefix("radio:"))
+                .ok_or_else(unavailable)?
+        };
         let settings = ctx.store.playback_settings().map_err(|_| unavailable())?;
         let ffmpeg = burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg");
         let plan = directory_station_plan(&service.stream.policy, station, ffmpeg);
@@ -2202,13 +2263,30 @@ async fn plan_uncached(
     } else {
         None
     };
-    // A song the host shared is found for a guest without the host's Spotify sign-in.
+    // Keep private libraries and account operations outside the public resolver.
     let shared = guest.then(|| ctx.acquisition.without_host_accounts());
     let (resolver_store, acquisition) = match (&isolated, &shared) {
         (Some(public), _) => (public.store.as_ref(), &public.acquisition),
         (None, Some(shared)) => (ctx.store.as_ref(), shared),
         (None, None) => (ctx.store.as_ref(), ctx.acquisition.as_ref()),
     };
+    let catalog = listener
+        .filter(|_| guest && matches!(purpose, Purpose::GuestListens | Purpose::GuestWithoutAsking))
+        .and_then(|id| {
+            let devices = service.stream.guest_devices.get()?.upgrade()?;
+            let revision = devices.transfer_revision(&id)?;
+            let grant = devices.listening_guest_permissions(&id)??;
+            let spotify = (grant.spotify >= crate::guest_access::SpotifyAccess::Matching)
+                .then(|| ctx.remote_playlists.clone())
+                .flatten();
+            Some(acquisition.with_guest_catalog(
+                ctx.connections.clone(),
+                spotify,
+                grant.connected_services,
+                Arc::new(move || devices.transfer_revision(&id) == Some(revision)),
+            ))
+        });
+    let acquisition = catalog.as_ref().unwrap_or(acquisition);
     #[cfg(test)]
     if public_only {
         if let Some(kept) = service.stream.cached_plan(&format!("fixture:{id}")) {
@@ -2483,7 +2561,11 @@ fn directory_station_plan(
         origin: Origin::Http(Remote::Web {
             url: station.stream_url,
             headers: Vec::new(),
-            policy: policy.clone().public_only(),
+            policy: if station.id.starts_with("shared:") {
+                policy.clone().shared_station()
+            } else {
+                policy.clone().public_only()
+            },
             radio: true,
             hls: false,
             renew: None,
@@ -2734,6 +2816,17 @@ async fn serve_authorized(
     download: bool,
 ) -> Response<Body> {
     let service = state.service;
+    if caller.device.as_ref().is_some_and(|d| d.is_guest()) {
+        let target = state
+            .signer
+            .devices
+            .guest_policy()
+            .and_then(|p| p.guest_conversions)
+            .unwrap_or(GUEST_TRANSCODES);
+        service
+            .stream
+            .resize_guest_pool(target.clamp(1, conversion_max()));
+    }
     if let Err(wait) = service.stream.admit(&caller.key) {
         let mut response = error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -3284,8 +3377,23 @@ type FileGuard = Arc<dyn std::any::Any + Send + Sync>;
 
 /// A converter slot, from the host's pool or the guests'.
 struct Slot {
-    _slot: OwnedSemaphorePermit,
+    _slot: Option<OwnedSemaphorePermit>,
+    capacity: Option<Arc<Mutex<Capacity>>>,
     _each: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(capacity) = &self.capacity {
+            let mut size = capacity.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = self._slot.take() {
+                if size.current > size.target {
+                    size.current -= 1;
+                    slot.forget();
+                }
+            }
+        }
+    }
 }
 
 impl<S: Stream + Unpin> Stream for Guarded<S> {
@@ -4145,6 +4253,7 @@ mod tests {
                 Option<Track>,
                 bool,
                 bool,
+                Option<String>,
                 Option<Duration>,
                 Purpose,
             ) -> F,
@@ -4487,6 +4596,12 @@ mod guest_slot_tests {
         let second = limits.converter(Some("ben"), false).await;
         assert!(second.is_some());
         assert!(limits.converter(Some("cat"), false).await.is_none());
+        limits.resize_guest_pool(1);
+        drop(first);
+        assert!(limits.converter(Some("cat"), false).await.is_none());
+        limits.resize_guest_pool(2);
+        let third = limits.converter(Some("cat"), false).await;
+        assert!(third.is_some());
         let host = limits.converter(None, false).await;
         let other = limits.converter(None, false).await;
         assert!(host.is_some() && other.is_some());

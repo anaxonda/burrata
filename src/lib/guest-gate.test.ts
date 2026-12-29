@@ -104,6 +104,24 @@ describe("guest library gate", () => {
     expect(refusedLocally("get_stream_beats", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("get_stream_beats", {}, { ...jellyfinOnly, beats: true })).toBe(false);
   });
+  it("checks view, edit and removal separately, including revocation", () => {
+    const list = {mode:"selected" as const, playlists:["p"]};
+    const granted = {...jellyfinOnly, libraryAccess:{...jellyfinOnly.libraryAccess, playlists:list},editPlaylists:list, removeSongs:true};
+    const args = {playlistId:"p", entries:[{trackId:"x",ordinal:0}]};
+    expect(refusedLocally("remove_playlist_entries",args,granted)).toBe(false);
+    for (const change of [{removeSongs:false},{editPlaylists:{...list,playlists:[]}},{libraryAccess:jellyfinOnly.libraryAccess}])
+      expect(refusedLocally("remove_playlist_entries",args,{...granted,...change})).toBe(true);
+  });
+  it("loads tags and artwork for public and shared stations only", () => {
+    const granted={...jellyfinOnly, searchOnline:false,radioStations:{mode:"selected" as const,stations:["main"]}};
+    expect(refusedLocally("list_radio_stations",{},granted)).toBe(false);
+    for (const tool of ["get_station_details","resolve_radio_station_artwork"]) {
+      expect(refusedLocally(tool,{stationId:"rb:960e57c5-0601-11e8-ae97-52543be04c81"},jellyfinOnly)).toBe(false);
+      expect(refusedLocally(tool,{stationId:"shared:main"},granted)).toBe(false);
+      expect(refusedLocally(tool,{stationId:"shared:rock"},granted)).toBe(true);
+      expect(refusedLocally(tool,{stationId:"shared:main"},jellyfinOnly)).toBe(true);
+    }
+  });
   it("searches the public station directory with Search online, and asks nothing of the host's radio", () => {
     expect(refusedLocally("search_radio_stations", { query: "jazz", country: null, tag: null, limit: 20 }, jellyfinOnly)).toBe(false);
     expect(refusedLocally("search_radio_stations", { query: "jazz" }, { ...jellyfinOnly, searchOnline: false })).toBe(true);

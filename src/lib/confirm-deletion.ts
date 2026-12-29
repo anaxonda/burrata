@@ -47,7 +47,7 @@ export function confirmDeletion(request: DeletionConfirmation, doc: Document = d
     const count = request.songCount;
     const songs = count == null ? "these songs" : count === 1 ? "1 song" : `${count} songs`;
     const playlist = request.playlistName ? `“${request.playlistName}”` : "this playlist";
-    const question = removal ? `Remove ${songs} from ${playlist}?` : questions[request.tool] ?? "Confirm this change?";
+    const question = request.undoGuestRemoval ? `Restore songs to ${playlist}?` : removal ? `Remove ${songs} from ${playlist}?` : questions[request.tool] ?? "Confirm this change?";
     dialog.setAttribute("aria-label", question);
     dialog.style.cssText = "max-width:min(420px,calc(100vw - 32px));padding:16px;border:1px solid var(--line,#454a50);border-radius:12px;background:var(--surface,#17191c);color:var(--text,#eef5f0)";
     const title = doc.createElement("h2");
@@ -66,7 +66,7 @@ export function confirmDeletion(request: DeletionConfirmation, doc: Document = d
     cancel.textContent = "Cancel";
     const confirm = doc.createElement("button");
     confirm.type = "button";
-    confirm.textContent = removal ? "Remove" : question.startsWith("Delete ") ? "Delete" : "Continue";
+    confirm.textContent = request.undoGuestRemoval ? "Restore" : removal ? "Remove" : question.startsWith("Delete ") ? "Delete" : "Continue";
     confirm.className = "destructive";
     const finish = (value: boolean) => { dialog.close(); dialog.remove(); resolve(value); };
     cancel.onclick = () => finish(false);

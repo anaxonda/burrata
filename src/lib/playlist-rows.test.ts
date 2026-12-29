@@ -45,6 +45,17 @@ describe("selected playlist entries", () => {
     expect(consistentPlaylistRows(fresh)).toBe(true);
     expect(removes(rows(fresh))).toEqual([{ trackId: "a", entryId: "two" }]);
   });
+  it("links guest batches and counts only the rows reported without track ids", async () => {
+    const selected = rows(Array.from({ length: 501 }, (_, i) => row("a", i + 1, String(i))));
+    const sent: (string | undefined)[] = [];
+    const result = await removeEntryBatches("shared", selected, async (entries, previous) => {
+      sent.push(previous);
+      return { playlistId: "shared", removed: [{ requestIndex: entries.length - 1 }], undoToken: String(sent.length) };
+    });
+    expect(sent).toEqual([undefined, "1"]);
+    expect(result.removedTracks).toEqual([selected[499]!.track, selected[500]!.track]);
+    expect(result.undoTokens).toEqual(["1", "2"]);
+  });
   it("restores all 5,001 selected entries within the request limit", async () => {
     const ids = Array.from({ length: 5001 }, (_, i) => String(i));
     const sent: string[][] = [];

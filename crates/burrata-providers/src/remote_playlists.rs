@@ -2591,6 +2591,9 @@ impl RemotePlaylistService {
     }
 
     pub async fn navigation_artist_search(&self, query: &str) -> Result<Vec<RemoteSpotifyArtist>> {
+        if burrata_store::storage::is_guest_call() && !self.guest_lookup_turn() {
+            return Err(format!("RATE_LIMITED: {SPOTIFY_RATE_LIMITED_MESSAGE}"));
+        }
         if let Some(error) = spotify_catalog_rate_limit_remaining().map(spotify_rate_limited_error)
         {
             return Err(error);

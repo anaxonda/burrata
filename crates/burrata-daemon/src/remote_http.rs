@@ -416,7 +416,10 @@ async fn check_guest_playlist_edit(
     if eligible.is_empty() {
         return Err(playlist_write_denied());
     }
-    if call.name == "move_playlist_entry" {
+    if matches!(
+        call.name.as_str(),
+        "move_playlist_entry" | "remove_playlist_entries"
+    ) {
         return Ok(());
     }
     let ids = args["trackIds"]
@@ -704,8 +707,9 @@ async fn gated_call(
     }
     let mut preview_needed = false;
     // A party guest's library reads are a listening guest's, under the record the party shares.
-    let party_reads =
-        device.is_party_guest() && crate::party::PARTY_LIBRARY_TOOLS.contains(&call.name.as_str());
+    let party_reads = device.is_party_guest()
+        && (call.name == "get_stream_beats"
+            || crate::party::PARTY_LIBRARY_TOOLS.contains(&call.name.as_str()));
     if party_reads {
         crate::party::check_library_access(
             &crate::party::current_settings(&state.service.ctx),
@@ -714,9 +718,11 @@ async fn gated_call(
         )?;
     }
     let party_perms = || {
-        crate::guest_access::GuestPermissions::party_preset(
+        let mut perms = crate::guest_access::GuestPermissions::party_preset(
             &crate::party::current_settings(&state.service.ctx).library_access,
-        )
+        );
+        perms.beats = state.service.party.beats_allowed(&device.id);
+        perms
     };
     // A browser guest is held to exactly its switches (deny by default).
     let guest_perms = if device.is_guest() && !device.is_party_guest() {
@@ -746,15 +752,20 @@ async fn gated_call(
                 } else {
                     crate::guest_access::gate(perms, spec, &call.arguments)?;
                 }
-                // A guest never deletes: nothing that needs a confirmation is reachable.
-                match state.policy.check(Tier::Control, spec)? {
-                    Verdict::Allow => Verdict::Allow,
-                    _ => {
-                        eprintln!("burrata-daemon: guest tool refused: {}", spec.name);
-                        return Err(CommandError::new(
-                            ErrorCode::TokenScopeDenied,
-                            "The host has not shared this with guests",
-                        ));
+                // Only individual playlist occurrences passed the gate. The ordinary
+                // remote deletion policy still applies to all other callers.
+                if spec.name == "remove_playlist_entries" {
+                    Verdict::Allow
+                } else {
+                    match state.policy.check(Tier::Control, spec)? {
+                        Verdict::Allow => Verdict::Allow,
+                        _ => {
+                            eprintln!("burrata-daemon: guest tool refused: {}", spec.name);
+                            return Err(CommandError::new(
+                                ErrorCode::TokenScopeDenied,
+                                "The host has not shared this with guests",
+                            ));
+                        }
                     }
                 }
             }
@@ -965,7 +976,8 @@ async fn gated_call(
         };
     }
     let scoped_write = guest_perms.as_ref().filter(|perms| {
-        perms.has_explicit_library_access() && crate::guest_access::playlist_write(&call.name)
+        (perms.has_explicit_library_access() || call.name == "remove_playlist_entries")
+            && crate::guest_access::playlist_write(&call.name)
     });
     if let Some(perms) = scoped_write {
         // Cached create results can re-grant an old playlist after revocation.
@@ -1162,12 +1174,51 @@ async fn gated_call(
             None => dispatch.await,
         }
     };
-    // Marks the whole call as a guest's: no host account, key, note or station is used.
+    // Only public catalog operations receive a live credential grant.
     let guest_caller = if device.is_guest() || device.is_party_guest() {
         let mut scope = burrata_store::storage::GuestSearchScope {
             device_id: device.id.clone(),
             ..Default::default()
         };
+        if let Some(p) = guest_perms.as_ref() {
+            scope.radio_all = p.radio_stations.mode == crate::guest_access::Reach::All;
+            if p.radio_stations.mode == crate::guest_access::Reach::Selected {
+                scope.radio_ids = p.radio_stations.stations.clone();
+            }
+        }
+        let removal = call.name == "remove_playlist_entries";
+        if !device.is_party_guest()
+            && (removal
+                || (crate::guest_access::connected_catalog(&call.name)
+                    && guest_perms.as_ref().is_some_and(|p| p.connected_services)))
+        {
+            let devices = state.devices.clone();
+            let id = device.id.clone();
+            let revision = devices.transfer_revision(&id);
+            if devices.guest_permissions(&id).as_ref() != guest_perms.as_ref() {
+                return Err(CommandError::new(
+                    ErrorCode::TokenScopeDenied,
+                    "The host has not shared this with guests",
+                ));
+            }
+            let live =
+                Arc::new(move || revision.is_some() && devices.transfer_revision(&id) == revision);
+            if removal {
+                scope.removal_access = Some(live);
+                scope.removal_token = call.arguments["undoToken"].as_str().map(str::to_owned);
+                let devices = state.devices.clone();
+                let id = device.id.clone();
+                let expected = guest_perms.clone().ok_or_else(playlist_write_denied)?;
+                scope.removal_commit = Some(Arc::new(move |tx| {
+                    let _guard = devices
+                        .guest_commit_guard(&id, &expected)
+                        .ok_or("The host has not shared this with guests")?;
+                    tx.commit().map_err(|error| error.to_string())
+                }));
+            } else {
+                scope.catalog_access = Some(live);
+            }
+        }
         if device.is_party_guest() && call.name == "search_source" {
             let ctx = &state.service.ctx;
             let settings = crate::party::current_settings(ctx);
@@ -1228,6 +1279,20 @@ async fn gated_call(
             error
         }
     })?;
+    if !device.is_party_guest()
+        && guest_perms.is_some()
+        && (crate::guest_access::connected_catalog(&call.name)
+            || matches!(
+                call.name.as_str(),
+                "list_radio_stations" | "get_station_details" | "resolve_radio_station_artwork"
+            ))
+        && state.devices.guest_permissions(&device.id).as_ref() != guest_perms.as_ref()
+    {
+        return Err(CommandError::new(
+            ErrorCode::TokenScopeDenied,
+            "The host has not shared this with guests",
+        ));
+    }
     if call.name == "get_my_permissions" {
         result["partyAvailable"] = json!(state.service.ctx.playback.is_some());
         if device.is_guest() && !device.is_party_guest() {
@@ -1263,7 +1328,12 @@ async fn gated_call(
     if device.is_guest() {
         project_guest_page_fields(&call.name, &mut result);
     }
-    if device.is_guest() && call.name == "move_playlist_entry" {
+    if device.is_guest()
+        && matches!(
+            call.name.as_str(),
+            "move_playlist_entry" | "remove_playlist_entries"
+        )
+    {
         remove_keys(&mut result, &["trackId"]);
     }
     if guest_perms.is_some() && call.name == "download_on_server" {
@@ -1449,7 +1519,12 @@ fn project_guest_page_fields(tool: &str, result: &mut Value) {
 fn project_scoped_guest_library_response(tool: &str, result: &mut Value) {
     fn public_playlist(row: &mut Value) {
         if let Some(object) = row.as_object_mut() {
-            object.retain(|key, _| matches!(key.as_str(), "id" | "name" | "trackCount"));
+            object.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "id" | "name" | "trackCount" | "canUndoGuestRemoval"
+                )
+            });
         }
     }
 

@@ -26,7 +26,7 @@ export const GUEST_TOOL_LISTS = {
   QUEUE_TOOLS: ["queue_tracks", "play_tracks_queued"],
   FULL_PLAYBACK_TOOLS: ["playback_command", "pause_playback", "resume_playback", "seek_playback", "play_tracks", "play_search_result", "play_chapter", "restore_queue"],
   PLAYBACK_READ_TOOLS: ["playback_state", "get_playback_snapshot"],
-  PLAYLIST_EDIT_TOOLS: ["add_tracks_to_playlist", "append_playlist_entries", "move_playlist_entry"],
+  PLAYLIST_EDIT_TOOLS: ["add_tracks_to_playlist", "append_playlist_entries", "move_playlist_entry", "remove_playlist_entries"],
   EXPORT_TOOLS: ["preview_portable_playlist_export", "render_portable_playlist_export"],
   ACCOUNT_PLAYLIST_TOOLS: ["list_remote_playlists", "get_remote_playlist", "search_remote_playlists"],
   SERVER_DOWNLOAD_TOOLS: ["download_on_server"],
@@ -94,6 +94,13 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   const spotifySearch = spotify === "search" || spotify === "playlists";
 
   if (listed("BASELINE") || listed("OPEN_TOOLS")) return true;
+  const radio = perms.radioStations;
+  if (tool === "list_radio_stations") return !!radio && radio.mode !== "none";
+  if (tool === "get_station_details" || tool === "resolve_radio_station_artwork") {
+    const id = String(args.stationId ?? "");
+    if (id.startsWith("shared:")) return radio?.mode === "all" || (radio?.mode === "selected" && radio.stations.includes(id.slice(7)));
+    return perms.searchOnline && (id.startsWith("rb:") || (tool === "get_station_details" && ["main","mellow","rock","global","the-north"].includes(id)));
+  }
   if (tool === "get_stream_beats") return perms.beats === true;
   if (tool === "browse_jellyfin") return access.jellyfin === true && Boolean(perms.libraryAccess);
   if (tool === "browse_subsonic") return access.subsonic === true && Boolean(perms.libraryAccess);
@@ -129,6 +136,11 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   if (listed("QUEUE_TOOLS") || listed("FULL_PLAYBACK_TOOLS")) return false;
   if (tool === "create_playlist") return perms.savePlaylistsOnServer;
   // A save adds its one batch to the playlist it has just reserved, which no edit grant covers yet.
+  if (tool === "remove_playlist_entries") {
+    const edit = perms.editPlaylists;
+    return perms.removeSongs === true && covers(args.playlistId) && !("trackIds" in args) && (args.undoGuestRemoval === true ? !("entries" in args) : Array.isArray(args.entries) && args.entries.length > 0 && args.entries.length <= 500) && typeof args.playlistId === "string"
+      && (edit?.mode === "all" || edit?.mode === "selected" && edit.playlists?.includes(args.playlistId) === true);
+  }
   if (listed("PLAYLIST_EDIT_TOOLS")) return perms.editPlaylists?.mode !== "none" || (tool === "add_tracks_to_playlist" && perms.savePlaylistsOnServer);
   if (listed("EXPORT_TOOLS")) return perms.exportPlaylists;
   if (listed("SERVER_DOWNLOAD_TOOLS")) return perms.downloadOnServer;

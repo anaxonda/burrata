@@ -9,11 +9,12 @@ use std::{fs, path::PathBuf};
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-// Only aiMatching may be absent in a pre-matching checkpoint. Keep rejecting
+// Older checkpoints may omit aiMatching and beats. Keep rejecting
 // incomplete permission records for all other fields.
 pub(super) fn rules<'de, D: Deserializer<'de>>(d: D) -> Result<PartySettings, D::Error> {
     let mut value = Value::deserialize(d)?;
     if let Some(object) = value.as_object_mut() {
+        object.entry("beats").or_insert(json!(false));
         object.entry("aiMatching").or_insert(json!(true));
     }
     let mut rules = PartySettings::default();
@@ -138,8 +139,16 @@ impl Journal {
         let (mut a, queue): (Active, Vec<(String, String)>) = serde_json::from_slice(body).ok()?;
         let now = now_unix();
         let left = a.code_expires_at.checked_sub(now)?;
-        let defaults = load_settings(ctx).ok()?;
+        let defaults = load_with_beats(
+            ctx,
+            b.devices
+                .guest_policy()
+                .unwrap_or_else(crate::guest_access::GuestPermissions::new_guest_default)
+                .beats,
+        )
+        .ok()?;
         a.rules.ai_matching = defaults.ai_matching;
+        a.rules.beats = defaults.beats;
         if a.rules.library_access != defaults.library_access
             || a.started_at > now
             || uuid::Uuid::parse_str(&a.id).is_err()
@@ -488,6 +497,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("aiMatching");
+        saved[0]["rules"].as_object_mut().unwrap().remove("beats");
         let mut damaged = saved[0].clone();
         damaged["rules"]
             .as_object_mut()

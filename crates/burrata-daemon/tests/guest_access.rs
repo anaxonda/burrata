@@ -1142,6 +1142,160 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
     // The cached conversion is no way around the revocation.
     assert_eq!(safari(converted).await.unwrap().status(), 403);
     assert_eq!(sign(&shared).await.unwrap().status().as_u16(), 403);
+    let remove = json!({"playlistId":playlist,"entries":[{"trackId":shared,"ordinal":0}]});
+    let undo = json!({"playlistId":playlist,"undoGuestRemoval":true});
+    for enabled in [false, true, false] {
+        result(&net.owner(&owner,"set_guest_access",json!({"guestId":id,"permissions":{
+            "removeSongs":enabled,"editPlaylists":{"mode":"all"},"libraryAccess":{"playlists":{"mode":"all"}},
+            "radioStations":{"mode":if enabled {"selected"}else{"none"},"stations":["main"]}
+        }})).await);
+        let (status, stations) = net
+            .cookie_call(&cookie, "list_radio_stations", json!({}))
+            .await;
+        assert_eq!(refused(status, &stations), !enabled, "{stations}");
+        if enabled {
+            let rows = result(&stations)["stations"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["id"], "shared:main");
+            assert_eq!(rows[0]["streamUrl"], "");
+        }
+        let (status, removed) = net
+            .cookie_call(&cookie, "remove_playlist_entries", remove.clone())
+            .await;
+        assert_eq!(refused(status, &removed), !enabled, "{removed}");
+        if enabled {
+            assert_eq!(result(&removed)["removed"].as_array().unwrap().len(), 1);
+            assert_eq!(result(&removed)["removed"][0]["requestIndex"], 0);
+            assert!(result(&removed)["removed"][0].get("trackId").is_none());
+            let mut receipt = undo.clone();
+            receipt["undoToken"] = result(&removed)["undoToken"].clone();
+            assert!(receipt["undoToken"].is_string());
+            let (_, restored) = net
+                .cookie_call(&cookie, "remove_playlist_entries", receipt)
+                .await;
+            assert_eq!(result(&restored)["restored"], true);
+            let (_, again) = net
+                .cookie_call(&cookie, "remove_playlist_entries", remove.clone())
+                .await;
+            assert_eq!(result(&again)["removed"].as_array().unwrap().len(), 1);
+        }
+    }
+    let (status, body) = net
+        .cookie_call(&cookie, "remove_playlist_entries", undo)
+        .await;
+    assert!(refused(status, &body));
+    let store = &source.service.ctx.store;
+    store.undo_guest_removal(playlist, false).unwrap();
+    assert_eq!(
+        store.list_playlist_occurrences(playlist).unwrap()[0].listing_id,
+        shared
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guest_radio_refuses_subscription_paths_and_hides_inactive_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Scoped Guest", "web")
+        .await;
+    assert_eq!(status, 200);
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let id = result(&access)["guests"][0]["id"].as_str().unwrap();
+    let url = "https://radio.example.org/live/alice/pass123/42.mp3";
+    let saved = burrata_providers::radio::add_custom_radio_station(
+        "Subscription".into(),
+        url.into(),
+        &source.service.ctx.store,
+    )
+    .await
+    .unwrap();
+    let station = saved.iter().find(|s| s.stream_url == url).unwrap();
+    let selected = json!(["main", station.id]);
+    let shared = format!("shared:{}", station.id);
+    let track = format!("radio:{shared}");
+    for mode in ["selected", "all", "none"] {
+        result(
+            &net.owner(
+                &owner,
+                "set_guest_access",
+                json!({
+                    "guestId":id, "permissions":{"radioStations":{"mode":mode,"stations":selected}}
+                }),
+            )
+            .await,
+        );
+        let (_, me) = net
+            .cookie_call(&cookie, "get_my_permissions", json!({}))
+            .await;
+        let visible = &result(&me)["permissions"]["radioStations"];
+        assert_eq!(visible["mode"], mode);
+        assert_eq!(
+            visible["stations"],
+            if mode == "selected" {
+                selected.clone()
+            } else {
+                json!([])
+            }
+        );
+        let access = net.owner(&owner, "get_guest_access", json!({})).await;
+        assert_eq!(
+            result(&access)["guests"][0]["permissions"]["radioStations"]["stations"],
+            selected
+        );
+        if mode == "none" {
+            continue;
+        }
+        let (_, listing) = net
+            .cookie_call(&cookie, "list_radio_stations", json!({}))
+            .await;
+        let rows = result(&listing)["stations"].as_array().unwrap();
+        assert!(rows.iter().any(|row| row["id"] == "shared:main"));
+        assert!(rows.iter().all(|row| row["id"] != shared));
+        let (status, details) = net
+            .cookie_call(&cookie, "get_station_details", json!({"stationId":shared}))
+            .await;
+        assert!(refused(status, &details), "{details}");
+        assert!(!details.to_string().contains("pass123"));
+        let sign = net
+            .http
+            .post(net.url("/v1/stream/sign"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(&host))
+            .header("cookie", &cookie)
+            .json(&json!({"trackId":track,"probe":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sign.status().as_u16(), 403);
+        let play = net
+            .http
+            .get(net.url(&format!("/v1/stream/{track}")))
+            .header("origin", base(&host))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(play.status().as_u16(), 403);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

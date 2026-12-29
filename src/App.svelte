@@ -10341,7 +10341,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const displayedWorkspaceTabs = $derived(workspaceTabs.map(tab => tab.id === activeWorkspaceTab
     ? { ...tab, label: activeWorkspaceLabel } : tab));
 
-  const mayRemoveHere = $derived(hostTools || (view === "collections" && page.browserPlaylists && isGuestCollection(collectionId ?? "")));
+  const mayRemoveHere = $derived(hostTools || (view === "collections" && (isGuestCollection(collectionId ?? "") ? page.browserPlaylists :
+    webDevice.me?.permissions?.removeSongs === true && page.editsPlaylist(collectionId ?? "") && collectionId !== DOWNLOADS_PLAYLIST_ID)));
   const mayReorderHere = $derived(mayRemoveHere || (view === "collections" && page.editsPlaylist(collectionId ?? "")));
   const playlistDestinationName = $derived(playlistDestinationQuery.trim());
   const playlistDestinationSearch = $derived(searchFold(playlistDestinationName));
@@ -10778,13 +10779,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const station = playingRadioStation;
     // Resolved whenever a station plays: full screen uses it as the cover and the
     // mini player falls back to it when the listed favicon fails.
-    if (!station || capabilities().guest) return;
+    if (!station) return;
     if (untrack(() => radioLargeArtwork?.stationId === station.id)) return;
     const stationId = station.id;
     radioLargeArtwork = { stationId, url: null };
     // A larger image when the station has one, else its regular logo (both resolved by the host, so a
     // plain-http logo still shows); the player draws a placeholder only when neither exists.
-    void call<string | null>("resolve_radio_station_artwork_large", { stationId })
+    void (capabilities().guest ? resolveStationLogo(stationId) : call<string | null>("resolve_radio_station_artwork_large", { stationId }))
       .then(url => (typeof url === "string" && url.startsWith("data:image/") ? url : resolveStationLogo(stationId)))
       .catch(() => resolveStationLogo(stationId))
       .then(url => {
@@ -11018,15 +11019,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     });
   }
   let playlistUndo = $state.raw<{ id: string; songs: Track[]; undoTokens: string[]; entryIds?: string[] } | null>(null);
-  async function undoPlaylistRemoval() {
-    if (!playlistUndo) return;
-    const { id, songs, undoTokens, entryIds } = playlistUndo;
+  async function undoPlaylistRemoval(guestPlaylistId?: string) {
+    const pending = guestPlaylistId ? { id: guestPlaylistId, songs: [], undoTokens: [], entryIds: undefined } : playlistUndo;
+    if (!pending) return;
+    const { id, songs, undoTokens, entryIds } = pending;
     if (entryIds) return restoreRemovedSongs(id, entryIds);
     playlistUndo = null;
     setNotice("");
     await run(async () => {
       try {
-        if (undoTokens.length) {
+        if (guestPlaylistId || (!hostTools && !isGuestCollection(id))) {
+          await call("remove_playlist_entries", { playlistId: id, undoGuestRemoval: true, undoToken: undoTokens[undoTokens.length - 1] });
+        } else if (undoTokens.length) {
           await call("append_playlist_entries", { collectionId: id, undoTokens });
         } else {
           const { total } = await call<LocalTrackPage<Track>>("list_tracks_page", { view: "collections", collectionId: id, offset: 0, limit: 1 });
@@ -11049,8 +11053,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function removePlaylistRows(targetId: string, rows: OccurrenceRow[], selection = false) {
     const targetContext = activeContext;
     await run(async () => {
-      const { currentId, removed, stopped, removedTracks, undoTokens, entryIds } = await removeEntryBatches(targetId, rows, entries =>
-        call<{ playlistId: string; removed: unknown[]; undoToken?: string }>("remove_playlist_entries", { playlistId: targetId, entries }));
+      const { currentId, removed, stopped, removedTracks, undoTokens, entryIds } = await removeEntryBatches(targetId, rows, (entries, previous) =>
+        call<{ playlistId: string; removed: unknown[]; undoToken?: string }>("remove_playlist_entries", { playlistId: targetId, entries, ...(!hostTools && previous ? { undoToken: previous } : {}) }));
       if (stopped && removed) error = "Not all entries were removed. Select the rest in the personal copy.";
       collections = await call<Collection[]>("list_collections");
       const stillCurrent = view === "collections" && collectionId === targetId && activeContext === targetContext;
@@ -11058,7 +11062,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       else if (stillCurrent) requestLocalPrefixRefresh(undefined, true);
       if (stillCurrent) { selectedLocalOccurrences = []; if (selection) localPlaylistSelectionMode = false; }
       if (removed) {
-        playlistUndo = currentId === targetId && savedOnlinePlaylist(targetId) && entryIds.length === removed
+        playlistUndo = hostTools && currentId === targetId && savedOnlinePlaylist(targetId) && entryIds.length === removed
           ? { id: currentId, songs: [], undoTokens: [], entryIds }
           : undoTokens ? { id: currentId, songs: removedTracks, undoTokens } : null;
         setNotice(`Removed ${removed} ${removed === 1 ? "song" : "songs"} from the playlist.`, "transient", "playlistUndo");
@@ -11489,8 +11493,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (category === "connections") connectionsVisited = true;
     if (!targetId) return;
     await tick();
+    const permissionTarget = ["guest-radio-stations","guest-remove-songs","guest-connected-services","guest-conversions","party-beats"].includes(targetId);
     // The sharing controls are drawn once the server has answered.
-    for (let wait = 0; category === "connections" && wait < 12 && !document.getElementById(targetId); wait++) await new Promise(done => setTimeout(done, 50));
+    for (let wait = 0; category === "connections" && wait < 12 && !document.getElementById(targetId); wait++) {
+      if (permissionTarget && !document.getElementById("party-permissions-tab")) document.getElementById("guest-permissions")?.click();
+      if (targetId === "party-beats") document.getElementById("party-permissions-tab")?.click();
+      await new Promise(done => setTimeout(done, 50));
+    }
     if (view !== "settings" || settingsCategory !== category) return;
     const target = document.getElementById(targetId);
     if (!target?.closest(".settings")) { setNotice("That setting is not available here right now. It may depend on another option or on this screen size."); return; }
@@ -12590,9 +12599,23 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onDownloadChapter: (parent: Track, candidate: Candidate, chapter: Chapter) => void downloadChapter(parent, candidate, chapter),
     onInfoChapter: (parent: Track, candidate: Candidate, chapter: Chapter) => { const virtual = virtualChapterTrack(parent, candidate, chapter); if (virtual) searchMoreInfo(virtual, candidate, chapter.title); },
   });
+  $effect(() => {
+    if (hostTools) return;
+    const share = webDevice.me?.permissions?.radioStations;
+    const mode = share?.mode;
+    let cancelled = false;
+    const update = (rows: RadioStation[]) => {
+      if (!cancelled) untrack(() => {
+        radioStations = [...rows, ...radioStations.filter(s => !s.id.startsWith("shared:"))];
+      });
+    };
+    if (mode && mode !== "none") void call<RadioStation[]>("get_radio_stations").then(update).catch(() => update([]));
+    else update([]);
+    return () => { cancelled = true; };
+  });
   const radioViewProps = $derived({
     directory: hostTools ? undefined : {
-      search: stationSearch, onOpen: openRadioStation,
+      canSearch: webDevice.me?.permissions?.searchOnline, search: stationSearch, onOpen: openRadioStation,
       onSearch: (search: StationSearchState) => {
         const found = search.found ?? [];
         stationSearch = search;
@@ -14438,6 +14461,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <button class="danger" disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
           {/if}
           {@const savedCount = currentCollection?.trackCount ?? 0}
+          {#if mayRemoveHere && currentCollection?.canUndoGuestRemoval}
+            <button type="button" onclick={() => collectionId && void undoPlaylistRemoval(collectionId)}>Undo song removal</button>
+          {/if}
           <span class="playlist-action-scope">All {savedCount} saved tracks · filters ignored</span>
           <button onclick={openPlaylistImport}>Import tracks</button>
           {#if renamingPlaylist}<input aria-label="Playlist name" bind:value={renamePlaylistName} onkeydown={(event)=>{if(event.key==="Enter")void renameCurrentPlaylist();if(event.key==="Escape")renamingPlaylist=false;}} /><button onclick={()=>void renameCurrentPlaylist()}>Save name</button>{/if}
@@ -14527,6 +14553,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if playlistHeroVisible && !playlistOneRow}<p class="playlist-summary">{playlistHeroSummary}</p>{/if}
         {#if view === "collections" && collectionId}
           {@const savedCount = currentCollection?.trackCount ?? 0}
+          {#if mayRemoveHere && currentCollection?.canUndoGuestRemoval}
+            <button type="button" onclick={() => collectionId && void undoPlaylistRemoval(collectionId)}>Undo song removal</button>
+          {/if}
           <CollectionActions name={pageHeading} disabled={savedCount === 0 || playlistPlaybackAction !== null} busy={playlistPlaybackAction === "play"}
             playTitle={`Play all ${savedCount} saved tracks in playlist order, ignoring filters`}
             onPlay={() => void playCurrentPlaylist("play")} onShuffle={playlistOneRow ? undefined : () => void playCurrentPlaylist("shuffle")}>

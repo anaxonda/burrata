@@ -171,8 +171,9 @@ export function webBeatKey(entryId: string | null | undefined) {
   return (entryId && activeBackend?.beatKey(entryId)) || null;
 }
 
-export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurate", receive: (result: BeatReply) => void) {
-  const send = activeBackend?.beatSender();
+export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurate", receive: (result: BeatReply) => void, sender?: WebPlaybackDeps["streamBeats"]) {
+  const backend = sender ? null : activeBackend;
+  const send = sender ?? backend?.beatSender();
   if (!send) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let clientId = "";
@@ -181,8 +182,7 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
   let pending = 0;
   let gaveUp = false;
   // Asking again is worth it only after a seek, or once the browser holds the whole song.
-  const backend = activeBackend!;
-  const audio = backend.currentAudioElement();
+  const audio = backend?.currentAudioElement();
   const whole = () => {
     const loaded = audio?.buffered;
     return !!audio && !!loaded && loaded.length === 1 && loaded.start(0) < 1 && loaded.end(0) >= audio.duration - 1;
@@ -220,7 +220,7 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
     if (id !== clientId) return;
     if (refused) {
       // The ticket expired or made room for newer ones: the song itself can go on.
-      const fresh = await activeBackend?.refreshBeatKey(key);
+      const fresh = await backend?.refreshBeatKey(key);
       if (id !== clientId) return;
       if (fresh) {
         key = fresh;
@@ -241,13 +241,13 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
     else if (!clientId && !done && !gaveUp) { pending = 0; void poll(clientId = randomUuid()); }
   }
   document.addEventListener("visibilitychange", visibility);
-  backend.onSeek = restart;
+  if (backend) backend.onSeek = restart;
   audio?.addEventListener("progress", progress);
   audio?.addEventListener("suspend", progress);
   visibility();
   return () => {
     document.removeEventListener("visibilitychange", visibility);
-    if (backend.onSeek === restart) backend.onSeek = null;
+    if (backend?.onSeek === restart) backend.onSeek = null;
     audio?.removeEventListener?.("progress", progress);
     audio?.removeEventListener?.("suspend", progress);
     stop();

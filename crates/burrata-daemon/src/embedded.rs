@@ -177,9 +177,18 @@ fn guest_resume_preference(arguments: &Value) -> Result<Option<bool>, String> {
 fn parse_guest_permissions(arguments: &Value) -> Result<Option<GuestPermissions>, String> {
     match arguments.get("permissions") {
         Some(Value::Null) => Ok(None),
-        Some(value) => serde_json::from_value(value.clone())
-            .map(Some)
-            .map_err(|error| format!("invalid permissions: {error}")),
+        Some(value) => {
+            let p: GuestPermissions = serde_json::from_value(value.clone())
+                .map_err(|error| format!("invalid permissions: {error}"))?;
+            if let Some(n) = p.guest_conversions {
+                if arguments.get("guestId").is_some()
+                    || !(1..=crate::stream::conversion_max()).contains(&n)
+                {
+                    return Err("Choose a guest conversion limit within the server’s range in guest defaults.".into());
+                }
+            }
+            Ok(Some(p))
+        }
         None => Err("permissions is required (null clears the policy)".into()),
     }
 }
@@ -206,6 +215,7 @@ pub fn offline_guest_defaults(
             "policy": devices.guest_policy(), "guests": [],
             "link": null, "qrSvg": null, "admission": null,
             "resumeAfterRestart": devices.guest_resume_enabled(),
+            "conversionMax":crate::stream::conversion_max(),
             "libraryAccessVersion": GUEST_LIBRARY_ACCESS_VERSION,
         }));
     }
@@ -251,9 +261,15 @@ fn guest_access_tool(
                 Some(d) if d.is_party_guest() => json!({"kind": "party", "permissions": null}),
                 Some(d) if d.is_guest() => {
                     let info = devices.list()?.into_iter().find(|i| i.id == d.id);
+                    let permissions = devices.guest_permissions(&d.id).map(|mut p| {
+                        if p.radio_stations.mode != crate::guest_access::Reach::Selected {
+                            p.radio_stations.stations.clear();
+                        }
+                        p
+                    });
                     json!({"kind": "guest", "name": d.name,
                            "expiresAt": info.as_ref().and_then(|i| i.expires_at.map(|expires| expires.timestamp())),
-                           "permissions": devices.guest_permissions(&d.id)})
+                           "permissions": permissions})
                 }
                 Some(d) => {
                     let info = devices.list()?.into_iter().find(|i| i.id == d.id);
@@ -286,7 +302,8 @@ fn guest_access_tool(
             let lan_qr = lan_link.as_deref().and_then(|link| qr_svg(link).ok());
             Ok(json!({
                 "policy": devices.guest_policy(),
-                "libraryAccessVersion": GUEST_LIBRARY_ACCESS_VERSION,
+                "conversionMax":crate::stream::conversion_max(),
+            "libraryAccessVersion": GUEST_LIBRARY_ACCESS_VERSION,
                 "guests": guests,
                 "link": link,
                 "qrSvg": qr,
@@ -2287,11 +2304,14 @@ mod listening_tests {
         let initial = get();
         assert_eq!(
             initial,
-            json!({"policy": null, "guests": [], "link": null, "qrSvg": null, "admission": null, "libraryAccessVersion": 1, "resumeAfterRestart": false})
+            json!({"policy": null, "guests": [], "link": null, "qrSvg": null, "admission": null, "libraryAccessVersion": 1, "conversionMax":crate::stream::conversion_max(), "resumeAfterRestart": false})
         );
 
         let token_file = data.join(tokens::TOKENS_FILE);
         let original = std::fs::read(&token_file).unwrap();
+        for n in [0, crate::stream::conversion_max() + 1] {
+            assert!(set(json!({"permissions":{"guestConversions":n}})).is_err());
+        }
         let dry_run = set(json!({"permissions": policy, "dryRun": true})).unwrap();
         assert_eq!(dry_run["wouldSet"]["permissions"]["requireCode"], true);
         assert!(set(json!({"permissions": policy, "admission": "start"})).is_err());
@@ -2303,6 +2323,8 @@ mod listening_tests {
         assert!(set(json!({"permissions": policy})).is_err());
         drop(running_lease);
 
+        set(json!({"permissions":{"guestConversions":1}})).unwrap();
+        assert_eq!(get()["policy"]["guestConversions"], 1);
         let saved = set(json!({"permissions": policy})).unwrap();
         assert_eq!(saved["policy"]["requireCode"], true);
         assert_eq!(get()["policy"], saved["policy"]);

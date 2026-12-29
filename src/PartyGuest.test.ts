@@ -21,7 +21,8 @@ vi.mock("./lib/api", () => ({
     return handler(inner);
   },
 }));
-vi.mock("./lib/transport", () => ({ transport: () => ({ assetUrl: (key: string) => `/asset/${key}`, capabilities: () => ({ web }) }) }));
+const signStream = vi.fn(async () => ({info:{beatKey:"ticket"}}));
+vi.mock("./lib/transport", () => ({ transport: () => ({ signStream, assetUrl: (key: string) => `/asset/${key}`, capabilities: () => ({ web }) }) }));
 import PartyGuest from "./PartyGuest.svelte";
 import { chooseSort } from "./test-list-controls";
 import { pushLayer } from "./lib/back-stack";
@@ -76,6 +77,16 @@ async function openRowMenu(title: string) {
 }
 
 describe("PartyGuest", () => {
+  it.each([false,true])("only leases beats for a visible party song with permission %s",async beats=>{
+    signStream.mockClear();
+    handlers={get_party_state:()=>({...base,settings:{...base.settings,beats}}),get_stream_beats:()=>({done:true})};
+    const target=render();
+    await settle();
+    expect(signStream).not.toHaveBeenCalled();
+    await openTab(target,NOW);
+    expect(signStream).toHaveBeenCalledTimes(beats ? 1 : 0);
+    expect(calls.some(c=>c.command==="get_stream_beats" && c.args?.key==="ticket")).toBe(beats);
+  });
   it("never claims a song from the display name", async () => {
     handlers = { get_party_state: () => ({ ...base, queue: [{ ...base.queue[0], own: false }] }) };
     const target = render();

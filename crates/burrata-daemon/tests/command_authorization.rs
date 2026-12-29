@@ -239,6 +239,23 @@ async fn guests_and_party_guests_are_refused_every_higher_scope_tool() {
         .unwrap_or_else(|| panic!("{started}"))
         .to_owned();
     let mut party = join(&host, &http, Role::Party, Some(code.clone())).await;
+    // The party inherits beats on. The call reaches dry-run validation until the host turns it off.
+    let (_, beats) = cookie_call(&http, &host, &party, "get_stream_beats", json!({})).await;
+    assert_eq!(
+        beats["structuredContent"]["error"]["code"], "UNSUPPORTED",
+        "{beats}"
+    );
+    let changed = owner_call(
+        &http,
+        &host,
+        &owner,
+        "set_party_settings",
+        json!({"beats":false}),
+    )
+    .await;
+    assert_eq!(changed["isError"], false, "{changed}");
+    let (status, beats) = cookie_call(&http, &host, &party, "get_stream_beats", json!({})).await;
+    assert!(denied(status, &beats), "{beats}");
     let mut guest = guest;
 
     let party_tools: Vec<&str> = burrata_daemon::party::PARTY_GUEST_TOOLS.to_vec();

@@ -20,10 +20,14 @@ pub async fn resolve_station_artwork(
     station_id: String,
     store: &Store,
 ) -> Result<Option<String>, String> {
-    let station = get_radio_stations_saved(store)?
-        .into_iter()
-        .find(|s| s.id == station_id)
-        .ok_or("Radio station no longer exists")?;
+    let station = if burrata_store::storage::is_guest_call() {
+        super::guest_station(&station_id, store).await?
+    } else {
+        get_radio_stations_saved(store)?
+            .into_iter()
+            .find(|s| s.id == station_id)
+            .ok_or("Radio station no longer exists")?
+    };
     let key = stable_url_hash(
         &json!([
             station.id,
@@ -94,23 +98,28 @@ async fn find_thumbnail<F: std::future::Future<Output = Result<ArtworkResponse, 
         }
         None
     };
-    // Reserve time for the station's own icon even when its website stalls.
-    let page_budget = if favicon.is_some() { 8 } else { 15 };
-    if let Ok(Some(image)) = tokio::time::timeout(Duration::from_secs(page_budget), from_page).await
-    {
-        return (Some(image), true);
-    }
-    let fallback = async {
+    let from_icon = async {
         let url = validate_stream_url(&unescape_html_ampersands(favicon?)).ok()?;
         thumbnail_response(fetch(url, ArtworkResource::StationIcon).await).await
     };
-    (
-        tokio::time::timeout(Duration::from_secs(7), fallback)
-            .await
-            .ok()
-            .flatten(),
-        false,
-    )
+    // A guest normally already has a directory icon. Avoid a homepage lookup
+    // when it works. Only website discoveries may populate the site cache.
+    let icon_first = burrata_store::storage::is_guest_call();
+    let page_budget = if favicon.is_some() { 8 } else { 15 };
+    let page = || tokio::time::timeout(Duration::from_secs(page_budget), from_page);
+    let icon = || tokio::time::timeout(Duration::from_secs(7), from_icon);
+    if icon_first {
+        if let Ok(Some(image)) = icon().await {
+            return (Some(image), false);
+        }
+        let image = page().await.ok().flatten();
+        let shared = image.is_some();
+        (image, shared)
+    } else if let Ok(Some(image)) = page().await {
+        (Some(image), true)
+    } else {
+        (icon().await.ok().flatten(), false)
+    }
 }
 
 async fn thumbnail_response(response: Result<ArtworkResponse, String>) -> Option<String> {
@@ -1230,6 +1239,31 @@ mod tests {
             cached_logo(&store, "other", Some("site")).unwrap(),
             CachedLogo::Miss
         ));
+    }
+
+    #[tokio::test]
+    async fn guest_uses_the_station_icon_without_contacting_the_homepage() {
+        let (image, shared) = burrata_store::storage::GUEST_CALLER
+            .scope(
+                Default::default(),
+                find_thumbnail(
+                    Some("https://site.test/"),
+                    Some("http://site.test/icon.png"),
+                    |url, resource| async move {
+                        assert!(matches!(resource, ArtworkResource::StationIcon));
+                        let mut headers = reqwest::header::HeaderMap::new();
+                        headers.insert(reqwest::header::CONTENT_TYPE, "image/png".parse().unwrap());
+                        Ok((
+                            url,
+                            headers,
+                            include_bytes!("../../../extension/icons/burrata-16.png").to_vec(),
+                        ))
+                    },
+                ),
+            )
+            .await;
+        assert!(!shared);
+        assert!(image.unwrap().starts_with("data:image/png;base64,iVBOR"));
     }
 
     #[tokio::test]

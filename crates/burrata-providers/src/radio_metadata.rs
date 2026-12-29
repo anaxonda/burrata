@@ -477,6 +477,33 @@ pub async fn get_public_station_details(station_id: String) -> Result<RadioStati
     describe_station(station_id, station, Vec::new()).await
 }
 
+pub async fn guest_station_details(
+    id: String,
+    store: &Store,
+) -> Result<RadioStationDetails, String> {
+    if !id.starts_with("shared:") && !super::is_directory_station_id(&id) {
+        return get_public_station_details(id).await;
+    }
+    static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _slot = READS
+        .try_acquire()
+        .map_err(|_| "Station metadata is busy")?;
+    let mut station = super::guest_station(&id, store).await?;
+    if let Some(original) = id.strip_prefix("shared:") {
+        station.id = original.to_owned();
+    }
+    station.homepage_url = None;
+    station.source_url.clear();
+    let mut details = describe_station(id.clone(), station, Vec::new()).await?;
+    details.stream_url.clear();
+    details.note.clear();
+    if let Some(track) = &mut details.now_playing {
+        track.station_id = id;
+        track.source_url.clear();
+    }
+    Ok(details)
+}
+
 async fn describe_station(
     station_id: String,
     station: RadioStation,
@@ -749,7 +776,17 @@ fn clean_description(value: &str) -> Option<String> {
 
 async fn fetch_icy_track(station: &RadioStation) -> Result<Option<RadioTrackMetadata>, String> {
     let url = super::validate_stream_url(&station.stream_url)?;
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder();
+    if burrata_store::storage::is_guest_call() {
+        let mut addresses = crate::net_safety::resolve_public_addresses(&url).await?;
+        for addr in &mut addresses {
+            addr.set_port(url.port_or_known_default().ok_or("Missing port")?);
+        }
+        client = client
+            .no_proxy()
+            .resolve_to_addrs(url.host_str().ok_or("Missing host")?, &addresses);
+    }
+    let client = client
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
