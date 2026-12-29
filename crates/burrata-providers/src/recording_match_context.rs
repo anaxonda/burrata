@@ -144,8 +144,23 @@ fn same_release_performers(track: &Track, candidate: &Candidate) -> Option<(Vec<
     if manual["artist"] == true || manual["artistCredits"] == true || manual["title"] == true {
         return None;
     }
-    if !same_album(track, candidate) {
-        return None;
+    let metadata = candidate.source_metadata.as_ref()?;
+    // Full Topic extraction keeps the release corroborated by the generated
+    // description under topicAlbum. Never substitute a search catalog album.
+    let topic_release = !same_album(track, candidate);
+    if topic_release {
+        let album = crate::matching::normalize(track.album.as_deref()?);
+        if !metadata["album"].is_null()
+            || candidate.provider != "youtube"
+            || metadata["provider"] != "youtube"
+            || metadata["identityMetadataUncertain"] == true
+            || metadata["sourceMetadataOrigin"] != "ytDlpFullInfo"
+            || metadata["resolvedProviderId"].as_str()? != candidate.id.strip_prefix("youtube:")?
+            || album.is_empty()
+            || crate::matching::normalize(metadata["topicAlbum"].as_str()?) != album
+        {
+            return None;
+        }
     }
     let fold = burrata_core::recording_identity::artist_search_fold;
     let words = |name: &str| {
@@ -160,7 +175,6 @@ fn same_release_performers(track: &Track, candidate: &Candidate) -> Option<(Vec<
             .into_iter()
             .map(|credit| credit.name)
             .collect();
-    let metadata = candidate.source_metadata.as_ref()?;
     let found: Vec<String> = ["artists", "artistNames"]
         .iter()
         .find_map(|key| metadata[*key].as_array().filter(|rows| !rows.is_empty()))?
@@ -171,6 +185,24 @@ fn same_release_performers(track: &Track, candidate: &Candidate) -> Option<(Vec<
         return None;
     }
     let composer_title = |title: &str| {
+        if topic_release {
+            // A soloist in the caption cannot excuse a missing soloist.
+            let composer = requested.first()?;
+            let matches = crate::spotify_catalog_identity::name_matches_caption_prefix;
+            let (album_prefix, _) = track.album.as_deref()?.split_once(": ")?;
+            if !matches(album_prefix, composer)
+                || metadata["topicComposer"]
+                    .as_str()
+                    .is_some_and(|name| fold(name) != fold(composer))
+            {
+                return None;
+            }
+            return [": ", " - "]
+                .into_iter()
+                .filter_map(|separator| title.split_once(separator))
+                .find(|(prefix, _)| matches(prefix, composer))
+                .map(|(_, rest)| (fold(composer), rest.to_owned()));
+        }
         let (prefix, rest) = title.split_once(": ")?;
         let prefix = words(prefix);
         requested
@@ -187,12 +219,23 @@ fn same_release_performers(track: &Track, candidate: &Candidate) -> Option<(Vec<
         None => crate::matching::normalize(title),
     };
     let wanted = bare(&track.title);
-    let title = ["track", "catalogTitle", "title"]
-        .iter()
-        .filter_map(|key| metadata[*key].as_str())
-        .chain([candidate.title.as_str()])
-        .find(|title| !wanted.is_empty() && bare(title) == wanted)?
-        .to_owned();
+    if wanted.is_empty() {
+        return None;
+    }
+    let title = if topic_release {
+        let track_title = metadata["track"].as_str()?;
+        if bare(track_title) != wanted || bare(&candidate.title) != wanted || composer.is_none() {
+            return None;
+        }
+        track_title.to_owned()
+    } else {
+        ["track", "catalogTitle", "title"]
+            .iter()
+            .filter_map(|key| metadata[*key].as_str())
+            .chain([candidate.title.as_str()])
+            .find(|title| bare(title) == wanted)?
+            .to_owned()
+    };
     let mut missing: Vec<&String> = requested
         .iter()
         .filter(|name| !found.iter().any(|other| fold(other) == fold(name)))
@@ -1538,8 +1581,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_same_album_track_with_one_performer_written_differently_plays() {
+    #[tokio::test(start_paused = true)]
+    async fn the_same_album_track_with_one_performer_written_differently_plays() {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::test_support::open_store(&directory.path().join("moz.sqlite")).unwrap();
         let album = "Mozart: Piano Concerto No. 23 K. 488; Piano Sonata K. 333";
@@ -1551,9 +1594,9 @@ mod tests {
         ];
         let ids = [
             "4NJhFmfw43RLBLjQvxDuRS",
-            "4d8mMKH8Tw2DAyYdIx1qBt",
-            "2nxdlaQHSkvEhAuVYVrdaZ",
-            "1mGSTDb4yFBGL8PfjNvNP9",
+            "4Ws5hSoABAwvGJ4LhHwHgq",
+            "7JdPe4gzrYmbcko3FTav57",
+            "7LeEa79J3ePCT5pXKQ7Mkv",
         ];
         let credits: Vec<_> = names
             .iter()
@@ -1569,7 +1612,10 @@ mod tests {
             album: Some(album.into()),
             duration_seconds: Some(333.493),
             provenance: json!({"catalog":{"verified":true,"provider":"spotify",
-                "providerId":"5WQ0WJJihKicN8eax9mtkX","artistCount":4,"artists":credits}}),
+                "providerId":"5WQ0WJJihKicN8eax9mtkX","artistCount":4,"artists":credits},
+                "remoteCatalog":{"artistCount":4,"artistRefs":credits,"artist":names.join(", "),
+                    "title":"Piano Concerto No. 23 in A Major, K. 488: II. Adagio",
+                    "album":album,"durationSeconds":333.493}}),
             ..Track::default()
         };
         let title = "Mozart: Piano Concerto No. 23 in A Major, K. 488: II. Adagio";
@@ -1588,6 +1634,75 @@ mod tests {
             assert_eq!(found.action, accepted_at(stage), "{found:#?}");
             assert_eq!(found.relationship, MatchRelationship::Probable);
             assert!(found.playback_only);
+        }
+        // Real Topic extraction does not produce the plain album field of upload().
+        // A-mtkX reported two missing credits then one, each with one extra.
+        // Model the respelling with and without a separate composer credit.
+        let start = tokio::time::Instant::now();
+        let delay = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+        delay(1953).await;
+        for (index, (id, roster, caption, plays)) in [
+            ("vemFmTyo-tE", performers[..3].to_vec(), title, true),
+            ("c6n1Jxri_GU", performers.to_vec(), title, true),
+            (
+                "vemFmTyo-tE",
+                performers[..3].to_vec(),
+                "Mozart - Piano Concerto No. 23 in A Major, K. 488: II. Adagio",
+                true,
+            ),
+            (
+                "vemFmTyo-tE",
+                vec!["Arthur Rubinstein", scala, names[3]],
+                title,
+                false,
+            ),
+            (
+                "vemFmTyo-tE",
+                vec![names[1], "Berliner Philharmoniker", names[3]],
+                title,
+                false,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut row = Candidate {
+                provider: "youtube".into(),
+                id: format!("youtube:{id}"),
+                title: title.into(),
+                duration_seconds: Some(334.0),
+                uploader: Some(format!("{} - Topic", roster[0])),
+                ..Candidate::default()
+            };
+            let info = json!({
+                "id":id,"channel":row.uploader,"channel_id":"UC-cnCe5zradDZlcI8YZboBg",
+                "artists":roster,"artist":roster.join(", "), "track":caption,"title":caption,
+                "album":album,"duration":333.0,
+                "description":format!("Provided to YouTube by Label\n{caption} · {}\n{album}\nComposer: {}\nAuto-generated by YouTube.", roster.join(" · "), names[0])
+            });
+            match index {
+                0 => delay(6862).await,
+                1 => delay(6795).await,
+                _ => {}
+            }
+            let fields = crate::acquisition::extractor_identity_fields(&row, &info);
+            row.source_metadata = fields.source_metadata;
+            row.title = fields.resolved_title.unwrap();
+            row.duration_seconds = fields.duration_seconds;
+            let metadata = row.source_metadata.as_ref().unwrap();
+            assert!(metadata["album"].is_null());
+            assert_eq!(metadata["topicAlbum"], album);
+            let result = run(&row, MatchStage::Resolved);
+            assert_eq!(result.action == MatchAction::Accept, plays, "{result:#?}");
+            if index == 0 {
+                assert!(start.elapsed() < std::time::Duration::from_secs(9));
+            }
+            if plays {
+                assert!(result.playback_only);
+                assert_eq!(result.relationship, MatchRelationship::Probable);
+                row.source_metadata.as_mut().unwrap()["topicAlbum"] = json!("Other album");
+                assert_ne!(run(&row, MatchStage::Resolved).action, MatchAction::Accept);
+            }
         }
         // Reordered and with one name respelled, every performer keeps its own identifier.
         let respelled = with_performers(&song, &performers.map(str::to_owned));

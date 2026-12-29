@@ -5202,6 +5202,9 @@ impl Drop for AbortOnDropAliasTask {
 
 #[derive(Default)]
 struct AliasResolutionPass {
+    // The provider race cancels both branches on exit. A lookup needed by
+    // the subsequent retry belongs to the enclosing request.
+    request_cancel: Option<watch::Receiver<bool>>,
     equivalent_uploads: std::sync::Mutex<Option<Vec<Candidate>>>,
     retry: bool,
     implicit_failed: std::sync::Mutex<Vec<FailedPlaybackCandidate>>,
@@ -5286,6 +5289,22 @@ fn start_catalog_alias_preparation(
 }
 
 impl AliasResolutionPass {
+    fn native_name_lookahead(
+        &self,
+        store: &Store,
+        track: &Track,
+        provider: &str,
+        spare_query: bool,
+        ranked: &[OrderedGateCandidate],
+    ) -> Option<watch::Receiver<bool>> {
+        let cancel = self.request_cancel.as_ref()?;
+        (provider == "youtube"
+            && spare_query
+            && ranked.is_empty()
+            && crate::native_names::unknown(store, track))
+        .then(|| cancel.clone())
+    }
+
     fn start_alias_lookahead(
         &self,
         work: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
@@ -5831,6 +5850,9 @@ async fn resolve_inner_prepared(
     .await?
     {
         return Ok(source);
+    }
+    if !pinned && !trace.catalog_duration_enriched && crate::artist_alias_lookup::enabled() {
+        pass.request_cancel = Some(cancel.clone());
     }
     let alias_preparation_skip_reason = catalog_alias_preparation_skip_reason(
         store,
@@ -9803,6 +9825,20 @@ async fn resolve_serial(
                 global_attempt_cap,
                 provider_attempt_count,
             );
+            // When nothing can play, overlap the one name lookup with the
+            // remaining providers. The retry joins it under the original deadline.
+            if let Some(request_cancel) =
+                alias_pass.native_name_lookahead(store, track, &provider, spare, &ranked_entries)
+            {
+                start_catalog_alias_preparation(
+                    alias_pass,
+                    acquisition,
+                    track,
+                    request_cancel,
+                    deadline,
+                    trace,
+                );
+            }
             let alias_lookahead_candidate = ranked_entries
                 .first()
                 .filter(|entry| {
@@ -15924,6 +15960,106 @@ mod tests {
         ))
         .unwrap();
         serde_json::from_value(fixture["tracks"][0].clone()).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cold_dragonfly_skips_the_slowed_mix_and_overlaps_the_name_lookup() {
+        use crate::recording_match::{MatchAction, MatchLevel, MatchStage};
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("cold.sqlite")).unwrap();
+        let track = Track {
+            id: "spotify:2eZg33VpsTjutaD3mpcY4D".into(),
+            provider: "spotify".into(),
+            provider_id: "2eZg33VpsTjutaD3mpcY4D".into(),
+            artist: "Cho Yong Pil".into(),
+            title: "Red Dragonfly".into(),
+            album: Some("30th Anniversary Greatest Hits, Pt. 2".into()),
+            duration_seconds: Some(327.026),
+            ..Track::default()
+        };
+        let slowed = Candidate {
+            id: "youtube:CJqcTs4Z40g".into(),
+            provider: "youtube".into(),
+            title: "Cho Yong Pil - Red Dragonfly (Slowed - Reverb)".into(),
+            duration_seconds: Some(358.0),
+            ..Candidate::default()
+        };
+        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+        let delay = |ms| tokio::time::sleep(Duration::from_millis(ms));
+        delay(1678).await;
+        let gate = policy_matching::evaluate(
+            &track,
+            &[],
+            &[],
+            None,
+            &slowed,
+            MatchLevel::Balanced,
+            &store,
+        );
+        assert!(!gate.accepted(), "the only original lead cost 6440 ms");
+        let mut pass = AliasResolutionPass::default();
+        let (_stop, cancel) = watch::channel(false);
+        pass.request_cancel = Some(cancel.clone());
+        let request = pass
+            .native_name_lookahead(&store, &track, "youtube", true, &[])
+            .unwrap();
+        assert!(pass.claim_fresh_alias_attempt());
+        assert!(pass.start_alias_lookahead(async move {
+            tokio::time::sleep(Duration::from_millis(7512)).await;
+            assert!(!*request.borrow());
+            Ok(())
+        }));
+        // Other providers finish while the original names are still pending.
+        delay(2541).await;
+        assert_eq!(
+            pass.wait_for_alias_lookahead(cancel, deadline).await,
+            Some(Ok(()))
+        );
+        assert!(!pass.claim_fresh_alias_attempt());
+        assert!(deadline.remaining() > Duration::from_secs(20));
+        crate::native_names::remember_for_test(&store, &track, &["고추잠자리"], &["조용필"]);
+        let retry = PlaybackDeadline::after(provider_opportunity_budget(deadline.remaining(), 3));
+        delay(1884).await;
+        let upload = Candidate {
+            id: "youtube:gGIxqajS4Zk".into(),
+            provider: "youtube".into(),
+            title: "고추잠자리 (Red Dragonfly)".into(),
+            uploader: Some("조용필 - Topic".into()),
+            duration_seconds: Some(328.0),
+            ..Candidate::default()
+        };
+        assert!(policy_matching::evaluate(
+            &track,
+            &[],
+            &[],
+            None,
+            &upload,
+            MatchLevel::Balanced,
+            &store
+        )
+        .accepted());
+        delay(4545).await;
+        let resolved = Candidate {
+            duration_seconds: Some(327.0),
+            source_metadata: Some(json!({
+                "provider":"youtube","resolvedProviderId":"gGIxqajS4Zk",
+                "sourceMetadataOrigin":"ytDlpFullInfo","artists":["조용필"],"artist":"조용필",
+                "channel":"조용필 - Topic","channelId":"UC-cnCe5zradDZlcI8YZboBg",
+                "track":upload.title,"duration":327.0
+            })),
+            ..upload
+        };
+        let checked = crate::recording_match_context::assess_with_context(
+            &store,
+            &track,
+            &resolved,
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+            &mut crate::recording_match_context::AssessmentContext::default().for_playback(),
+        );
+        assert_eq!(checked.action, MatchAction::Accept, "{checked:#?}");
+        delay(108).await;
+        assert!(direct_youtube_recovery_deadline(retry).is_some());
     }
 
     fn alias_lookahead_gate() -> CandidateGateResult {

@@ -15,7 +15,7 @@ use serde_json::Value;
 mod beatport_release;
 pub use beatport_release::soundcloud_purchase_release_id;
 
-pub const EVALUATOR_VERSION: &str = "63";
+pub const EVALUATOR_VERSION: &str = "64";
 // Repeated whitespace is also a common uploader artist/title separator.
 const CAPTION_SEPARATORS: [&str; 8] = [" - ", " – ", " — ", " | ", "  ", "－", "｜", "："];
 
