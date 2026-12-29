@@ -271,6 +271,8 @@ pub struct RestoreStateSummary {
     pub imported_assets: usize,
     pub imported_history_events: usize,
     pub skipped_conflicts: usize,
+    #[serde(skip)]
+    pub invalid_server_entries: usize,
     pub unavailable_assets: usize,
     pub omitted_stale_analyses: usize,
     pub device_settings_skipped: usize,
@@ -568,6 +570,11 @@ const MERGE_KEPT_PREFERENCES: &[&str] = &[
     "backupRestore.appliedSnapshots.v1",
     // Which files in the chosen playlist folder this device wrote.
     "playlistFolderCopies.v1",
+    // Undo history refers to this library and its local files.
+    "libraryFiles.lastRelocateBatch",
+    "libraryFiles.lastOrganizeBatch.v1",
+    "radio_song_migrations.v1",
+    "radio_song_migration_undos.v1",
     // Addresses entered for radio stations.
     "radioStationStreamUrls.v1",
 ];
@@ -1775,9 +1782,9 @@ pub fn prepare_merge_base(
             kept.push(("playlistSync.v1".into(), mirrors));
         }
     }
-    // Playlist snapshots, and which file plays for a song that has several.
+    // Playlist snapshots, chosen files and the entries of the last organize batch.
     let snapshots = tx
-        .prepare("SELECT key,value FROM settings WHERE key GLOB 'playlistSnapshot.v1.*' OR key GLOB 'preferredAsset.*'")
+        .prepare("SELECT key,value FROM settings WHERE key GLOB 'playlistSnapshot.v1.*' OR key GLOB 'preferredAsset.*' OR key GLOB 'libraryFiles.organizeEntry.v1.*'")
         .map_err(err)?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(err)?
@@ -2817,12 +2824,39 @@ fn merge_library(
     merge_simple_table(source, target, "works", &LIBRARY_TABLES[0], &[], summary)?;
     let other_songs = other_imported_songs(source, target)?;
     merge_recordings(source, target, &other_songs.recordings, summary)?;
+    let columns = table_columns(source, "catalog_listings")?;
+    if ["id", "provider", "provider_id", "recording_id", "metadata"]
+        .iter()
+        .any(|key| !columns.contains(*key))
+    {
+        return Err("The backup catalog is missing required columns.".into());
+    }
     let mut listing_rows = read_rows(source, "catalog_listings", LIBRARY_TABLES[2].columns)?;
     // A recording that moves to another ID leads the listings it has to that one.
     listing_rows.sort_by_key(|row| {
         !text(row, "id").is_some_and(|id| other_songs.listings.contains_key(id))
     });
+    // SQLite permits NULL in a TEXT PRIMARY KEY. A single unusable
+    // server listing must not abort reconstruction of the other songs.
+    let mut skipped_listings = HashSet::new();
     for mut row in listing_rows {
+        if matches!(
+            text(&row, "provider").map(String::as_str),
+            Some("jellyfin" | "subsonic")
+        ) && (["id", "provider_id", "recording_id"]
+            .iter()
+            .any(|key| text(&row, key).is_none_or(|id| id.trim().is_empty()))
+            || !text(&row, "metadata").is_some_and(|raw| {
+                raw.len() <= MAX_JSON_BYTES
+                    && serde_json::from_str::<crate::models::Track>(raw).is_ok()
+            }))
+        {
+            if let Some(id) = text(&row, "id") {
+                skipped_listings.insert(id.clone());
+            }
+            summary.invalid_server_entries += 1;
+            continue;
+        }
         let source_id = text(&row, "id")
             .ok_or("Catalog listing ID is missing")?
             .clone();
@@ -3015,6 +3049,9 @@ fn merge_library(
         summary,
     )?;
     for mut row in read_rows(source, "chart_entries", LIBRARY_TABLES[4].columns)? {
+        if text(&row, "listing_id").is_some_and(|id| skipped_listings.contains(id)) {
+            continue;
+        }
         if let Some(mapped) = text(&row, "listing_id")
             .and_then(|id| listing_id_mapping.get(id))
             .cloned()
@@ -3151,6 +3188,9 @@ fn merge_library(
     }
     let mut used_entry_ids = HashSet::new();
     for mut row in ordered {
+        if text(&row, "listing_id").is_some_and(|id| skipped_listings.contains(id)) {
+            continue;
+        }
         let collection = text(&row, "collection_id").cloned().unwrap_or_default();
         if !new_collection_ids.contains(&collection) {
             continue;
@@ -3220,6 +3260,9 @@ fn merge_library(
     let guest_columns = &["collection_id", "listing_id", "guest"];
     if table_exists(source, "playlist_guest_entries")? {
         for mut row in read_rows(source, "playlist_guest_entries", guest_columns)? {
+            if text(&row, "listing_id").is_some_and(|id| skipped_listings.contains(id)) {
+                continue;
+            }
             let collection = text(&row, "collection_id").cloned().unwrap_or_default();
             if !new_collection_ids.contains(&collection) {
                 continue;
@@ -7643,6 +7686,59 @@ mod tests {
         assert_eq!(by_id(&browse_only.id), 0);
         assert_eq!(by_id(&playlist_item.id), 1);
         verify_database(&conn).unwrap();
+    }
+
+    #[test]
+    fn malformed_server_listings_leave_other_playlist_entries_intact() {
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("library.sqlite");
+        let store = crate::storage_open::open_store(&path).unwrap();
+        let tracks = ["jellyfin", "subsonic", "fixture"].map(|provider| crate::models::Track {
+            id: format!("{provider}:account.song"),
+            provider: provider.into(),
+            provider_id: "account.song".into(),
+            title: provider.into(),
+            ..Default::default()
+        });
+        let playlist = store.create_collection("Saved").unwrap();
+        store
+            .append_playlist_entries(&playlist.id, &tracks)
+            .unwrap();
+        drop(store);
+        sanitize_library_snapshot(&path, Uuid::new_v4()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("UPDATE catalog_listings SET metadata='[]' WHERE provider='jellyfin';
+            INSERT INTO catalog_listings(id,provider,provider_id,recording_id,source_url,metadata,updated_at,in_library)
+            SELECT NULL,provider,'missing-id',recording_id,source_url,metadata,updated_at,in_library FROM catalog_listings WHERE provider='subsonic';").unwrap();
+        drop(conn);
+        for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+            let target = tempfile::tempdir().unwrap();
+            let summary = reconstruct_staged(
+                Some(&path),
+                None,
+                None,
+                None,
+                target.path(),
+                &RestoreStateOptions {
+                    mode,
+                    include_library: true,
+                    snapshot_id: Uuid::new_v4().to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(summary.invalid_server_entries, 2);
+            assert_eq!(summary.imported_playlist_occurrences, 2);
+            let restored =
+                crate::storage_open::open_store(&target.path().join("burrata.sqlite")).unwrap();
+            let songs = restored
+                .list_tracks("collection", Some(&playlist.id))
+                .unwrap();
+            assert_eq!(
+                songs.iter().map(|song| &song.id).collect::<Vec<_>>(),
+                vec![&tracks[1].id, &tracks[2].id]
+            );
+        }
     }
 
     #[test]

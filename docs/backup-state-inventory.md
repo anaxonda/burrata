@@ -4,6 +4,23 @@ Date: 2026-10-25. Status: inventory and v1 implementation contract. The backup s
 
 This document records the durable state found while designing library backup and restore. Paths and preference names below are grounded in the current source. It proposes a narrow archive boundary for the first implementation; it does not authorize copying the live profile or importing arbitrary database/configuration content.
 
+## Restore audit for 0.1.68
+
+The following groups cover the native `settings` keys. A wildcard denotes a family of keys. The frontend storage inventory follows below. The engine now lives in `crates/burrata-engine/src`.
+
+| Treatment | Keys |
+| --- | --- |
+| Restored from selected components | `application` (portable fields), `nativePlaybackQueue.v1`, `nativePlaybackSession.v1` (paused), `playlistPreferences.v1`, `playlistHierarchy.v1`, `playlistSync.v1` (writes paused), `playlistMirrorOptions.v1`, `playlistHistoryMirror.v1`, `sidebarLayout.v1`, `albumSourceDecisions.v1`, `lyrics.choice.v1.*` |
+| Restored through typed projections | `radioStations.v1`, `hiddenRadioStations.v1`, `radioStationNames.v1`, `radioHistory.v1`, `radioPlaylistCapture.v1:*`, `includeRadioSongsInPlaybackHistory.v1`, `radioRecognitionEnabled.v1` (local choice wins), `autotag.settings`, `loudness.v1`, `streamAnalysisCache.v1`, `playingTrackDetectionCache.v1`, `playingTrackDetectionPolicy.v1`, `soulseekDownloadWatches.v1`, `backupSchedule.v1` (disabled, no destination) |
+| Kept from this device in both modes | Device fields of `application`, `connections`, `connections_session_only`, `jellyfin.connection.v1`, `subsonic.connection.v1`, `deviceName`, `networkShare.v1`, `party.settings.v1`, `libraryConnectors.v1`, `soulseekShare`, `playlistEnrichment.v1`, `youtubeEnrichment.backfill.v1`, `outputDelay.v1`, `outputDelay.v2`, `directoryBrowserRoots.v1`, `automation.permissions.v1`, `releaseSetupComplete.v1`, `playbackEngine.v1` (native when restoring playback) |
+| Forgotten before this fix, now kept on this device in both modes | `clientSessions.v2` and its referenced `clientSessionQueue.v2.*` rows, or `clientSessions.v1` when the index is absent. Also `automationUiControl` and `backupOwnedArchives.v1`. None come from an archive. |
+| Kept only on Merge | `remotePlaylists.v1`, `playlistFolderCopies.v1`, `playlistSnapshot.v1.*`, `preferredAsset.*`, `radioStationStreamUrls.v1`, prior `backupRestore.appliedSnapshots.v1` |
+| Forgotten before this fix, now kept only on Merge | `libraryFiles.lastRelocateBatch`, `libraryFiles.lastOrganizeBatch.v1`, `libraryFiles.organizeEntry.v1.*`, `radio_song_migrations.v1`, `radio_song_migration_undos.v1`. Undo records belong to the old library. |
+| Deliberately regenerated | `restoreAutomaticWork.v1`, `backupRestore.snapshotId.v1` (archive identity), `backupRestore.result.v1`, `backupFrontendPreferences.v1`, `backupPlaybackHydration.v1` when applicable. The WebView keeps only the job ID in `burrata.pending-restore-job.v1` until delivery. |
+| Deliberately excluded | Credentials, unknown keys, orphan queues, obsolete `nativePlayback.v1`, live speaker ownership `speakers.v1`, queue-specific `party.guestOccurrences.v1`, `automation.idempotency.v1`, `directoryScanJobs.v1`, `cacheMaintenance.v1`, `folderIndex.v1.*`, `localAudioBackfill.v1`, `spotifyDurationBackfill.*`, `sourcePreparation.scanOffset.v1`, `waveformAnalysisCache.v1`, `playlistSnapshotLegacy.v1`, `playlistSnapshotStorage.v3`, `migration.libraryAssetDuration.v1`, `migration.soulseekMetadataRepair.v1`, `migration.soulseekMetadataRepair.cursor.v1` |
+
+Archive checksums, SQLite integrity and foreign keys must pass before reconstruction. A malformed saved server listing is counted once, including when a playlist refers to it repeatedly. Device connection decoding is independent for each protocol. The result is stored in the staged library so the existing two-database rollback also rolls back the result.
+
 ## State inventory
 
 ### Native application data directory

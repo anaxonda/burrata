@@ -42,6 +42,11 @@
         </activity>
 
         <activity
+            android:name=".RestoreActivity"
+            android:process=":restore"
+            android:exported="false" />
+
+        <activity
             android:name=".ProviderLoginActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:excludeFromRecents="true"

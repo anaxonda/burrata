@@ -660,7 +660,13 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  override fun onStop() {
+    super.onStop()
+    AppRestart.stopped(this)
+  }
+
   override fun onPause() {
+    AppRestart.pause(this)
     syncVisible = false
     syncNetwork(false, false)
     ui.removeCallbacks(refreshSync)
@@ -670,6 +676,7 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    if (AppRestart.resume(this)) return
     syncVisible = true
     runCatching { connectivity?.registerDefaultNetworkCallback(syncCallback) }
       .onSuccess { refreshSync.run() }

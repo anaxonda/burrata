@@ -7,6 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecoveryRulesTest {
+  @Test fun restoreWaitsForColdStartAndForegroundAndSurvivesDeniedLaunch() {
+    for (alreadyClosed in listOf(true, false)) {
+      var attempts = 0
+      val restart = RestoreRelaunch { attempts++; throw SecurityException() }
+      if (alreadyClosed) restart.closed() else restart.visible(true)
+      assertEquals(0, attempts)
+      if (alreadyClosed) restart.visible(true) else restart.closed()
+      restart.visible(false)
+      restart.visible(true)
+      assertEquals(1, attempts)
+    }
+  }
+
   private val media = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
   private val both = media or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
 

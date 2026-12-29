@@ -37,6 +37,7 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+const RESTORE_RESULT_KEY: &str = "backupRestore.result.v1";
 const SCHEDULE_KEY: &str = "backupSchedule.v1";
 const OWNED_ARCHIVES_KEY: &str = "backupOwnedArchives.v1";
 const RESTORE_SNAPSHOT_ATTEMPTS: u32 = 4;
@@ -391,8 +392,8 @@ pub struct BackupHooks {
     /// gate reports it).
     pub enrichment_progress:
         Arc<dyn Fn(&Store) -> crate::restore_work_policy::AutomaticWorkProgress + Send + Sync>,
-    /// Carry the current media-server connection into a staged restore.
-    pub preserve_connection: Arc<dyn Fn(&Store, &Store) -> Result<(), String> + Send + Sync>,
+    /// Carry device connections into staging and return the number of malformed entries.
+    pub preserve_connection: Arc<dyn Fn(&Store, &Store) -> Result<usize, String> + Send + Sync>,
     /// No webview to ask for preferences or playback state: a checkpoint is
     /// taken from the native engine (when there is one) and the library alone.
     pub headless: bool,
@@ -403,7 +404,7 @@ impl Default for BackupHooks {
         Self {
             app_version: env!("CARGO_PKG_VERSION"),
             enrichment_progress: Arc::new(crate::restore_work_policy::no_enrichment_progress),
-            preserve_connection: Arc::new(|_, _| Ok(())),
+            preserve_connection: Arc::new(|_, _| Ok(0)),
             headless: false,
         }
     }
@@ -987,15 +988,24 @@ impl BackupManager {
     }
 
     pub fn status(&self, job_id: &str) -> Result<BackupJobStatus, String> {
-        self.jobs
+        let jobs = self
+            .jobs
             .lock()
-            .map_err(|_| "Backup jobs lock was poisoned")?
-            .get(job_id)
-            .ok_or("Backup job was not found")?
-            .status
-            .lock()
-            .map(|status| status.clone())
-            .map_err(|_| "Backup job status lock was poisoned".into())
+            .map_err(|_| "Backup jobs lock was poisoned")?;
+        if let Some(job) = jobs.get(job_id) {
+            return job
+                .status
+                .lock()
+                .map(|status| status.clone())
+                .map_err(|_| "Backup job status lock was poisoned".into());
+        }
+        drop(jobs);
+        // The last restore survives restart only if its database pair was installed.
+        self.store
+            .get_json_preference(RESTORE_RESULT_KEY)?
+            .and_then(|value| serde_json::from_value::<BackupJobStatus>(value).ok())
+            .filter(|status| status.job_id == job_id)
+            .ok_or_else(|| "Backup job was not found".into())
     }
 
     pub fn active_job_status(&self) -> Result<Option<BackupJobStatus>, String> {
@@ -3395,14 +3405,14 @@ impl BackupManager {
         );
         let result = self.prepare_restore(events, &job, preview_id, &request);
         match result {
-            Ok(()) => self.update(
+            Ok(message) => self.update(
                 events,
                 &job,
                 "complete",
                 "Restore staged; restarting Burrata",
                 Some(5),
                 Some(5),
-                None,
+                Some(message),
             ),
             Err(error) => self.update(
                 events,
@@ -3451,7 +3461,7 @@ impl BackupManager {
         job: &JobRecord,
         preview_id: &str,
         request: &RestoreRequest,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let mut previews = self
             .previews
             .lock()
@@ -3644,7 +3654,28 @@ impl BackupManager {
             &snapshot_id,
             self.hooks.enrichment_progress.as_ref(),
         )?;
-        preserve_current_machine_state(&self.store, &staged_store, &self.hooks)?;
+        let skipped = summary.invalid_server_entries
+            + preserve_current_machine_state(&self.store, &staged_store, &self.hooks)?;
+        let message = match skipped {
+            0 => "Restore finished.".to_owned(),
+            1 => "Restore finished. Skipped 1 invalid server entry.".to_owned(),
+            n => format!("Restore finished. Skipped {n} invalid server entries."),
+        };
+        let result = BackupJobStatus {
+            job_id: job
+                .status
+                .lock()
+                .map_err(|_| "Backup job status lock was poisoned")?
+                .job_id
+                .clone(),
+            automatic: false,
+            state: "complete".into(),
+            phase: None,
+            completed: Some(5),
+            total: Some(5),
+            message: Some(message.clone()),
+        };
+        staged_store.set_json_preference(RESTORE_RESULT_KEY, &serde_json::json!(result))?;
         let native_playback_engine = true;
         if options.include_playback {
             staged_store.set_json_preference("playbackEngine.v1", &serde_json::json!("native"))?;
@@ -3719,7 +3750,7 @@ impl BackupManager {
             _library: library_freeze,
             _history: history_freeze,
         });
-        Ok(())
+        Ok(message)
     }
 }
 
@@ -3842,6 +3873,8 @@ fn checkpoint_restore_database(path: &Path) -> Result<(), String> {
 /// Sign-ins and keys are kept in the credential store, not here.
 const DEVICE_PREFERENCES: &[&str] = &[
     "deviceName",
+    "automationUiControl",
+    OWNED_ARCHIVES_KEY,
     "networkShare.v1",
     "party.settings.v1",
     "libraryConnectors.v1",
@@ -3860,7 +3893,7 @@ fn preserve_current_machine_state(
     current: &Store,
     staged: &Store,
     hooks: &BackupHooks,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let staged_settings =
         backup_state::device_settings_with_restored(&current.settings()?, &staged.settings()?)?;
     staged.save_settings(&staged_settings)?;
@@ -3884,7 +3917,7 @@ fn preserve_current_machine_state(
         check.validate_lyrics_translation()?;
         staged.set_json_preference(binding, &url)?;
     }
-    (hooks.preserve_connection)(current, staged)?;
+    let skipped = (hooks.preserve_connection)(current, staged)?;
 
     if let Some(raw) = current.get_json_preference("connections_session_only")? {
         let accepted = [
@@ -3940,7 +3973,24 @@ fn preserve_current_machine_state(
             }
         }
     }
-    Ok(())
+    // The restore permit freezes the source. Copy only queues referenced by
+    // the current index, including device IDs too long for set_json_preference.
+    if let Some(index) = current.get_json_preference("clientSessions.v2")? {
+        let mut rows = Vec::new();
+        for entry in index.as_array().into_iter().flatten() {
+            if let Some(id) = entry["deviceId"].as_str() {
+                let key = format!("clientSessionQueue.v2.{id}");
+                if let Some(queue) = current.get_json_preference(&key)? {
+                    rows.push((key, queue));
+                }
+            }
+        }
+        rows.push(("clientSessions.v2".into(), index));
+        staged.change_json_preferences(&rows, &[])?;
+    } else if let Some(legacy) = current.get_json_preference("clientSessions.v1")? {
+        staged.set_json_preference("clientSessions.v1", &legacy)?;
+    }
+    Ok(skipped)
 }
 
 fn sanitize_current_directory_roots(value: serde_json::Value) -> serde_json::Value {

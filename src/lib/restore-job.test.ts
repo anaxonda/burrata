@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { startRestoreAndWaitForCompletion, type RestoreJobProgress } from "./restore-job";
+import { showRestoreResult, startRestoreAndWaitForCompletion, type RestoreJobProgress } from "./restore-job";
 
 describe("startRestoreAndWaitForCompletion", () => {
   it("does not report a staged restart until the restore job completes", async () => {
@@ -35,4 +36,18 @@ describe("startRestoreAndWaitForCompletion", () => {
     )).rejects.toThrow("Disk quota exceeded");
     expect(waitForJob).toHaveBeenCalledWith("restore-2", report);
   });
+});
+
+it("shows only the installed restore result, once, after restarting", async () => {
+  const jobId = "restore-3";
+  await startRestoreAndWaitForCompletion(async () => ({ jobId }), async () => {}, vi.fn());
+  const show = vi.fn();
+  const message = "Restore finished. Skipped 1 invalid server entry.";
+  await showRestoreResult(async () => ({ jobId: "previous", state: "complete", message }), show);
+  expect(show).not.toHaveBeenCalled();
+  const lookup = vi.fn(async () => ({ jobId, state: "complete" as const, message }));
+  await showRestoreResult(lookup, show);
+  await showRestoreResult(lookup, show);
+  expect(lookup).toHaveBeenCalledWith(jobId);
+  expect(show).toHaveBeenCalledExactlyOnceWith(message);
 });
