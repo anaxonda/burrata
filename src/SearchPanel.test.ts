@@ -1226,6 +1226,39 @@ describe("SearchPanel", () => {
     expect(searchSource).not.toHaveBeenCalled();
   });
 
+  it("fits suggestions above a 320×568 phone keyboard even when focus predates the listener", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(phone, "isPhone").mockReturnValue(true);
+    const viewport = Object.assign(new EventTarget(), { width: 320, height: 568, offsetTop: 0 });
+    vi.stubGlobal("visualViewport", viewport);
+    try {
+      const target = render({ initialSources: ["musicbrainz"], searchArtists: async () => [
+        { artist: { provider: "musicbrainz", id: "1" }, name: "Fixture" },
+      ] });
+      await settle();
+      const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+      input.addEventListener("focus", event => event.stopImmediatePropagation(), { capture: true, once: true });
+      input.focus();
+      input.value = "fix";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(300);
+      await settle();
+      const list = target.querySelector<HTMLElement>("#artist-search-suggestions")!;
+      const anchor = vi.spyOn(list.parentElement!, "getBoundingClientRect").mockReturnValue({ top: 82, bottom: 126 } as DOMRect);
+      viewport.height = 268;
+      viewport.offsetTop = 12;
+      viewport.dispatchEvent(new Event("resize"));
+      expect(list.style.maxHeight).toContain("142px");
+      anchor.mockReturnValue({ top: 200, bottom: 244 } as DOMRect);
+      viewport.dispatchEvent(new Event("scroll"));
+      expect(list.style.inset).toContain("auto");
+      expect(list.style.maxHeight).toContain("176px");
+      input.blur();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(target.querySelector("#artist-search-suggestions")).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("debounces artist suggestions and opens a keyboard-selected artist without submitting", async () => {
     vi.useFakeTimers();
     const artist = { provider: "musicbrainz", id: "nipsey" } as const;

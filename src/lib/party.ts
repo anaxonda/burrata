@@ -3,13 +3,7 @@ import { call, capabilities } from "./api";
 import { transport } from "./transport";
 import { humanMessage } from "./user-error";
 
-/** The online sources a party guest may search (the server allow-lists the same ids; Spotify and Soulseek stay the host's). */
-export const GUEST_SEARCH_SOURCES: { id: string; name: string; kinds?: string[] }[] = [
-  { id: "musicbrainz", name: "MusicBrainz" }, { id: "discogs", name: "Discogs" }, { id: "monochrome", name: "Monochrome", kinds: ["track", "artist", "album"] },
-  { id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes Search", kinds: ["track"] },
-  { id: "youtube", name: "YouTube" }, { id: "youtube-music", name: "YouTube Music", kinds: ["track", "artist", "album"] },
-  { id: "soundcloud", name: "SoundCloud" }, { id: "bandcamp", name: "Bandcamp", kinds: ["track", "artist", "album"] },
-];
+export { GUEST_SEARCH_SOURCES } from "./guest-search";
 
 export type SkipMode = "off" | "vote" | "direct";
 
@@ -166,15 +160,15 @@ export interface PartyHostState {
   history?: PartyHistoryTrack[];
 }
 
-type CallTool = <T>(tool: string, args: Record<string, unknown>) => Promise<T>;
+type CallTool = <T>(tool: string, args: Record<string, unknown>, keepalive?: boolean, signal?: AbortSignal) => Promise<T>;
 
 /**
  * Call a party tool. In a browser the registry tool is called directly; the
  * desktop app's Tauri commands take the tool's arguments as one `arguments` value.
  */
-export function partyTool<T>(tool: string, args: Record<string, unknown> = {}): Promise<T> {
+export function partyTool<T>(tool: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
   const web = transport() as unknown as { callTool?: CallTool };
-  if (capabilities().web && typeof web.callTool === "function") return web.callTool<T>(tool, args);
+  if (capabilities().web && typeof web.callTool === "function") return signal ? web.callTool<T>(tool, args, false, signal) : web.callTool<T>(tool, args);
   return call<T>(tool, tool === "party_control" ? args : { arguments: args });
 }
 

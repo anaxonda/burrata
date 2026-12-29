@@ -1,3 +1,4 @@
+import { publicSuggestionProvider } from "./guest-search";
 import type { GuestSwitches } from "./my-permissions";
 
 /**
@@ -108,7 +109,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   if (listed("ACCOUNT_PLAYLIST_TOOLS")) return args.provider === "spotify"
     ? spotify === "playlists" || (spotifySearch && tool === "search_remote_playlists")
     : args.provider === "youtube" && (perms.youtube ?? "off") !== "off";
-  if (tool === "catalog_artist_suggestions") return args.provider === "spotify" ? spotify !== "off" : args.provider === "musicbrainz" && perms.searchOnline;
+  if (tool === "catalog_artist_suggestions") return args.provider === "spotify" ? spotify !== "off" : publicSuggestionProvider(args.provider) && perms.searchOnline;
   if (LIBRARY_READ_TOOLS.includes(tool)) {
     if (!SHARED_LIBRARY_TOOLS.includes(tool)) return false;
     if (tool === "list_playlists" || tool === "list_collections") return playlists.mode !== "none";

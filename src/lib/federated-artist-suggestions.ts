@@ -1,7 +1,13 @@
 import { artistCatalogKey } from "./artist-catalog";
-import type { ArtistProvider, ArtistRef, ArtistSearchResult } from "./artist-types";
+import type { ArtistRef, ArtistSearchResult } from "./artist-types";
+import { publicSuggestionProvider } from "./guest-search";
+import type { GuestSwitches } from "./my-permissions";
 
-export interface FederatedArtistSuggestion extends ArtistSearchResult {
+type SuggestionRef = ArtistRef | { provider: "deezer"; id: string };
+type SuggestionProvider = SuggestionRef["provider"];
+
+export interface FederatedArtistSuggestion extends Omit<ArtistSearchResult, "artist"> {
+  artist: SuggestionRef;
   /** Only explicit, verified Tier 1 relations may appear here. */
   verifiedLinks?: readonly ArtistRef[];
 }
@@ -9,9 +15,9 @@ export interface FederatedArtistSuggestion extends ArtistSearchResult {
 export type ArtistSuggestionLookup = (term: string, signal: AbortSignal) => Promise<readonly FederatedArtistSuggestion[]>;
 
 export interface ArtistSuggestionSource {
-  provider: ArtistProvider;
+  provider: SuggestionProvider;
   /** Include the active account identity for account-bound sources. */
-  scope: string;
+  scope: string | null;
   lookup: ArtistSuggestionLookup;
 }
 
@@ -20,8 +26,8 @@ const providerDeadlineMs = 1_500;
 const ttlMs = 24 * 60 * 60 * 1_000;
 const maxCacheEntries = 128;
 
-function mergeArtistRefs(rows: readonly FederatedArtistSuggestion[]): ArtistRef[] | null {
-  const refs = new Map<ArtistProvider, ArtistRef>();
+function mergeArtistRefs(rows: readonly FederatedArtistSuggestion[]): SuggestionRef[] | null {
+  const refs = new Map<SuggestionProvider, SuggestionRef>();
   for (const row of rows) {
     for (const ref of [row.artist, ...(row.verifiedLinks ?? [])]) {
       const previous = refs.get(ref.provider);
@@ -56,7 +62,7 @@ export function mergeArtistSuggestions(
       const refs = mergeArtistRefs([existing, row]);
       if (refs) {
         const primary = artistCatalogKey(existing.artist);
-        result[index] = { ...existing, verifiedLinks: refs.filter(ref => artistCatalogKey(ref) !== primary) };
+        result[index] = { ...existing, verifiedLinks: refs.filter((ref): ref is ArtistRef => ref.provider !== "deezer" && artistCatalogKey(ref) !== primary) };
       } else if (exact < 0) {
         // A conflict is still a separate suggestion, without the conflicting relation.
         result.push({ ...row, verifiedLinks: [] });
@@ -98,12 +104,13 @@ function withinDeadline(
 }
 
 export function createArtistSuggestionSearch() {
+  let retryMusicBrainzAt = 0;
   const cache = new Map<string, { expiresAt: number; rows: readonly FederatedArtistSuggestion[] }>();
   return async (
     term: string,
     sources: readonly ArtistSuggestionSource[],
     signal: AbortSignal,
-    publish: (provider: ArtistProvider, rows: readonly FederatedArtistSuggestion[]) => void,
+    publish: (provider: SuggestionProvider, rows: readonly FederatedArtistSuggestion[]) => void,
   ) => {
     const query = term.trim();
     if (!query || signal.aborted) return;
@@ -115,9 +122,15 @@ export function createArtistSuggestionSearch() {
         return;
       }
       cache.delete(key);
+      if (source.provider === "musicbrainz" && Date.now() < retryMusicBrainzAt) return;
       const response = await withinDeadline(source.lookup, query, signal);
-      if (!response || signal.aborted) return;
+      if (signal.aborted) return;
+      if (!response) {
+        if (source.provider === "musicbrainz") retryMusicBrainzAt = Date.now() + 15_000;
+        return;
+      }
       const rows = response.filter(row => row.artist.provider === source.provider).slice(0, providerLimit);
+      if (source.scope === null) return publish(source.provider, rows);
       if (cache.size >= maxCacheEntries) {
         const oldest = cache.keys().next().value;
         if (oldest !== undefined) cache.delete(oldest);
@@ -125,5 +138,29 @@ export function createArtistSuggestionSearch() {
       cache.set(key, { expiresAt: Date.now() + ttlMs, rows });
       publish(source.provider, rows);
     }));
+  };
+}
+
+// Guests cannot read the host's account identity or cancel remote reads. Leave
+// account results uncached and let the shared deadline discard late replies.
+export function createGuestArtistSuggestions(
+  call: <T>(command: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<T>,
+  sources: () => readonly { id: string; enabled?: boolean }[],
+  permissions: () => GuestSwitches | "party" | null | undefined,
+) {
+  const run = createArtistSuggestionSearch();
+  return async (query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) => {
+    const perms = permissions();
+    if (!perms) return;
+    const providers: SuggestionProvider[] = perms === "party" || perms.searchOnline
+      ? sources().filter(source => source.enabled !== false).map(source => source.id).filter(publicSuggestionProvider)
+      : [];
+    if (perms !== "party" && perms.spotify && perms.spotify !== "off") providers.push("spotify");
+    // Use the guest transport's limited slots for the other catalogs first.
+    providers.sort((a, b) => Number(a === "musicbrainz") - Number(b === "musicbrainz"));
+    await run(query, providers.map(provider => ({
+      provider, scope: provider === "spotify" ? null : "public",
+      lookup: (term, signal) => call<FederatedArtistSuggestion[]>("catalog_artist_suggestions", { provider, query: term }, signal),
+    })), signal, (_, rows) => publish(rows));
   };
 }

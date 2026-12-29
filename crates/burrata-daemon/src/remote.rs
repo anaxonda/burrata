@@ -1257,6 +1257,7 @@ mod tests {
     /// Every tool a party guest sees or may call: an allow-list, so a new
     /// tool is denied until it is named in `PARTY_GUEST_TOOLS`.
     const PARTY_GUEST_ALLOWED: &[&str] = &[
+        "catalog_artist_suggestions",
         "get_artist_discography",
         "get_artist_top_tracks",
         "get_capabilities",
@@ -1361,7 +1362,6 @@ mod tests {
             "create_share_invite",
             "get_artist_overrides",
             "list_track_info_files",
-            "catalog_artist_suggestions",
         ] {
             if let Some(spec) = registry.lookup(name) {
                 assert!(

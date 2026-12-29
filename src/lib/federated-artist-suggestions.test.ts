@@ -61,6 +61,35 @@ describe("federated artist suggestions", () => {
     }
   });
 
+  it.each(["failure", "timeout"])("pauses MusicBrainz after %s while other rows keep arriving", async mode => {
+    vi.useFakeTimers();
+    try {
+      const search = createArtistSuggestionSearch();
+      const lookup = vi.fn(async () => {
+        if (mode === "failure") throw new Error("OPERATION_FAILED");
+        return new Promise<never>(() => {});
+      });
+      const publish = vi.fn();
+      const run = (term: string) => search(term, [
+        { provider: "musicbrainz", scope: "public", lookup },
+        { provider: "bandcamp", scope: "public", lookup: async () => [artist("bandcamp", term)] },
+      ], new AbortController().signal, publish);
+      const first = run("ab");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(publish).toHaveBeenCalledExactlyOnceWith("bandcamp", [artist("bandcamp", "ab")]);
+      await vi.advanceTimersByTimeAsync(1500);
+      await first;
+      await run("abc");
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(publish).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(15_000);
+      const retry = run("abcd");
+      await vi.advanceTimersByTimeAsync(1500);
+      await retry;
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("ignores a stale provider reply after query cancellation", async () => {
     const search = createArtistSuggestionSearch();
     const controller = new AbortController();

@@ -785,11 +785,13 @@ async fn gated_call(
         if device.is_guest()
             && guest_perms.is_none()
             && spec.name == "catalog_artist_suggestions"
-            && call.arguments["provider"] != "musicbrainz"
+            && !call.arguments["provider"]
+                .as_str()
+                .is_some_and(crate::party::guest_suggestion_provider)
         {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
-                "Guests can search MusicBrainz only",
+                "Guests cannot search that source",
             ));
         }
         // Network clients never get local paths or provenance, whatever tier.

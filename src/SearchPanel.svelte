@@ -119,7 +119,7 @@
     onInfoChapter?: (parent: Track, candidate: Candidate, chapter: Chapter) => void;
     onInspectedChapters?: (hint: SearchPlaybackChapters) => void;
     playingTrack?: Track | null; bufferingTrack?: Track | null; playingTrackId?: string; bufferingTrackId?: string; paused?: boolean; showProviderCounts?: boolean;
-    /** Party guest mode: tracks only, queue actions only, and no backend call except the injected `searchSource`. */
+    /** Party guest mode: tracks only, queue actions only, and only injected search and suggestion calls. */
     guest?: boolean;
     /** A web guest the host has not let search their library: no "My library". */
     hideLibrary?: boolean;
@@ -339,6 +339,27 @@
   onDestroy(() => { navigationDestroyed = true; navigationRestoreEpoch++; lazyArtworkScope++;lazyArtworkQueue=[]; cancelArtistSuggestions(); cancelAutomationSearch(); generation++; collectionRequest++; clearCollectionDeadline(); providerReads.cancelAll(); collectionReads.cancelAll(); void cancelSoulseek(); for (const controller of playlistImportControllers.values()) controller.abort(); });
 
   let searchInputFocused = false;
+  function fitSuggestions(list: HTMLElement) {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const fit = () => {
+      const anchor = list.parentElement?.getBoundingClientRect();
+      if (!anchor) return;
+      // Allow for the 4px gap and an 8px margin at the keyboard or screen edge.
+      const below = viewport.offsetTop + viewport.height - anchor.bottom - 12;
+      const above = anchor.top - viewport.offsetTop - 12;
+      const flip = below < 88 && above > below;
+      list.style.inset = flip ? "auto 0 calc(100% + 4px)" : "";
+      list.style.maxHeight = `min(260px, 45vh, ${Math.max(0, flip ? above : below)}px)`;
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    viewport.addEventListener("scroll", fit);
+    return { destroy() {
+      viewport.removeEventListener("resize", fit);
+      viewport.removeEventListener("scroll", fit);
+    } };
+  }
   function cancelArtistSuggestions() {
     clearTimeout(artistSuggestionTimer);
     artistSuggestionController?.abort();
@@ -371,10 +392,18 @@
   }
   function chooseArtistSuggestion(result: FederatedArtistSuggestion) {
     cancelArtistSuggestions();
+    if (guest || result.artist.provider === "deezer") {
+      text = result.name;
+      onQueryChange(text);
+      if (phone) searchInputElement?.blur();
+      submit();
+      return;
+    }
     if (result.verifiedLinks?.length) onArtist(result.artist, result.name, result.verifiedLinks);
     else onArtist(result.artist);
   }
   function updateSearchInput(event: Event & { currentTarget: HTMLInputElement }) {
+    if (document.activeElement === event.currentTarget) searchInputFocused = true;
     text = event.currentTarget.value;
     searchHistoryIndex = -1;
     searchHistoryOpen = !text.trim() && searchInputFocused && searchHistory.length > 0;
@@ -2359,7 +2388,7 @@
         placeholder={phone ? "Songs, artists, albums" : "Track, artist, album, video or set"} />
       {#if text}<button type="button" class="search-input-clear" aria-label="Clear search text" title="Clear" onmousedown={event => event.preventDefault()} onclick={clearSearchInput}>✕</button>{/if}
       {#if artistSuggestions.length}
-        <ul id="artist-search-suggestions" class="artist-search-suggestions dropdown-menu" role="listbox" aria-label="Artist suggestions">
+        <ul use:fitSuggestions id="artist-search-suggestions" class="artist-search-suggestions dropdown-menu" role="listbox" aria-label="Artist suggestions">
           {#each artistSuggestions as result, index}
             <li id={`artist-search-suggestion-${index}`} role="option" aria-selected={artistSuggestionIndex === index}>
               <button type="button" class="dropdown-option" data-active={artistSuggestionIndex === index ? "" : undefined}
@@ -2670,7 +2699,7 @@
 
 <style>
   .artist-credit{cursor:pointer}
-  .artist-search-suggestions{position:absolute;z-index:8;inset:calc(100% + 4px) 0 auto;max-height:min(260px,45vh);margin:0;overflow:auto;list-style:none}
+  .artist-search-suggestions{box-sizing:border-box;position:absolute;z-index:8;inset:calc(100% + 4px) 0 auto;max-height:min(260px,45vh);margin:0;overflow:auto;list-style:none}
   .artist-search-suggestions button{justify-content:space-between;gap:.75rem}
   .artist-search-suggestions small{color:var(--muted);overflow-wrap:anywhere}
   .recording-credits{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.3rem .8rem;margin:.45rem 0;font-size:.82rem}

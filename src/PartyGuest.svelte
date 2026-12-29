@@ -16,6 +16,7 @@
   import { lyricRuntime } from "./lib/lyric-candidates";
   import { partyCapabilities } from "./lib/page-capabilities";
   import { backgroundMovementKey, loadNpAppearance, parseBackgroundMovement, parseSpinMultiplier, parseSpinSpeed, spinMultiplierKey, spinRpm, spinSecondsWith, spinSpeedKey } from "./lib/np-appearance";
+  import { createGuestArtistSuggestions } from "./lib/federated-artist-suggestions";
   import SearchPanel, { type SearchPage, type Source } from "./SearchPanel.svelte";
   import { miniProgressTransform } from "./lib/playbar-layout";
   import type { Track } from "./lib/types";
@@ -109,6 +110,8 @@
     ...(can.library ? [{ id: "library", name: "My library" } satisfies Source] : []),
     ...GUEST_SEARCH_SOURCES,
   ]);
+
+  const federatedArtistSuggestions = createGuestArtistSuggestions(partyTool, () => sources, () => "party");
 
   async function add(track: PartyTrack | Track, playNext = false): Promise<void> {
     busy = true;
@@ -266,7 +269,7 @@
       {#if view && !can.library}<p class="muted" data-testid="party-online-only">Searching online sources only.</p>{/if}
       {#if blocked}<p class="muted" data-testid="party-blocked">{blocked}</p>{/if}
       <div class="shared-search" data-testid="party-search-panel">
-        <SearchPanel guest availableSources={sources} {searchSource}
+        <SearchPanel guest {federatedArtistSuggestions} availableSources={sources} {searchSource}
           onQueue={(track) => void guardedAdd(track)} onNext={can.playNext ? (track) => void guardedAdd(track, true) : undefined} />
       </div>
     </section>

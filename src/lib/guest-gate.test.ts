@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createGuestArtistSuggestions } from "./federated-artist-suggestions";
+import { GUEST_SEARCH_SOURCES } from "./guest-search";
 import { HttpTransport } from "./http-transport";
 import { GUEST_TOOL_LISTS, LIBRARY_READ_TOOLS, NAMED_TRACK_TOOLS, NO_ARTIST_ALBUM, NO_ARTIST_LYRICS, SHARED_LIBRARY_TOOLS, refusedLocally } from "./guest-gate";
 import { cleanErrorText, isSilentRefusal, NOT_SHARED_ACTION, NOT_SHARED_BACKGROUND } from "./not-shared";
@@ -11,6 +13,26 @@ const jellyfinOnly: GuestSwitches = {
   searchOnline: true, playback: "none", browserPlaylists: true, savePlaylistsOnServer: false, exportPlaylists: false,
   editPlaylists: { mode: "none" }, saveToDevice: true, downloadOnServer: false, canStartParty: true, spotify: "off", youtube: "off",
 };
+
+it("only asks for permitted guest suggestions, including matching without Spotify search", async () => {
+  let perms = jellyfinOnly;
+  const seen: unknown[] = [];
+  const suggest = createGuestArtistSuggestions(async <T>(tool: string, args: Record<string, unknown>) => {
+    seen.push([tool, args.provider, refusedLocally(tool, args, perms)]);
+    return [] as T;
+  }, () => [...GUEST_SEARCH_SOURCES, { id: "spotify" }], () => perms);
+  const run = (query: string) => suggest(query, new AbortController().signal, () => {});
+  const expected = (provider: string) => ["catalog_artist_suggestions", provider, false];
+  await run("one");
+  expect(seen.splice(0)).toEqual(["monochrome", "deezer", "youtube-music", "bandcamp", "musicbrainz"].map(expected));
+  perms = { ...perms, searchOnline: false };
+  await run("two");
+  expect(seen).toEqual([]);
+  expect(refusedLocally("catalog_artist_suggestions", { provider: "deezer" }, perms)).toBe(true);
+  perms = { ...perms, spotify: "matching" };
+  await run("three");
+  expect(seen).toEqual([expected("spotify")]);
+});
 
 describe("guest library gate", () => {
   it("refuses saved-library, playlist and collection reads the host did not share", () => {
@@ -105,7 +127,7 @@ describe("guest library gate", () => {
 
 const rust = import.meta.glob("../../crates/burrata-daemon/src/{remote,guest_access,party}.rs", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 const source = (file: string) => rust[`../../crates/burrata-daemon/src/${file}.rs`]!;
-const quoted = (text: string) => [...text.replace(/\/\/.*$/gm, "").matchAll(/"([A-Za-z0-9_]+)"/g)].map((match) => match[1]!);
+const quoted = (text: string) => [...text.replace(/\/\/.*$/gm, "").matchAll(/"([A-Za-z0-9_-]+)"/g)].map((match) => match[1]!);
 const list = (file: string, name: string) => quoted(new RegExp(`const ${name}: &\\[[^\\]]*\\] = &\\[([\\s\\S]*?)\\];`).exec(source(file))![1]!);
 
 it("has the server's guest tool lists, so a new or changed list is caught", () => {
@@ -114,6 +136,7 @@ it("has the server's guest tool lists, so a new or changed list is caught", () =
   const names = [...guest.matchAll(/^(?:pub )?const (\w*(?:TOOLS|BASELINE)\w*): &\[&str\]/gm)].map((match) => match[1]!);
   expect(Object.keys(GUEST_TOOL_LISTS).sort()).toEqual(names.sort());
   for (const [name, tools] of Object.entries(GUEST_TOOL_LISTS)) expect([...tools], name).toEqual(list("guest_access", name));
+  expect(GUEST_SEARCH_SOURCES.map(source => source.id).sort()).toEqual(list("party", "GUEST_SEARCH_SOURCES").sort());
   expect([...LIBRARY_READ_TOOLS]).toEqual(list("party", "LIBRARY_READ_TOOLS"));
   const named = /const NAMED_TRACK_TOOLS[^=]*= &\[([\s\S]*?)\];/.exec(guest)![1]!;
   expect(Object.entries(NAMED_TRACK_TOOLS).flat()).toEqual(quoted(named));

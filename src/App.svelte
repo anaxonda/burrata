@@ -36,7 +36,7 @@
   import ListHeader from "./ListHeader.svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import { closeOnChoice, dismissDetails } from "./lib/dismiss";
-  import { createArtistSuggestionSearch, type ArtistSuggestionSource, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
+  import { createGuestArtistSuggestions, createArtistSuggestionSearch, type ArtistSuggestionSource, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
   import { identityProviders, type ArtistCorroboration, type ArtistCorroborationSeed } from "./lib/artist-corroboration";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
 
@@ -8622,6 +8622,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const bandcampArtistReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
   const artistReleaseReads = new ProviderReadCancellation(call);
   const artistNavigationReads = new ProviderReadCancellation(call);
+  const guestSuggestions = createGuestArtistSuggestions(
+    (tool, args, signal) => webDevice.active!.http.callTool(tool, args, false, signal),
+    () => availableSources, () => webDevice.me?.permissions,
+  );
   const runArtistSuggestions = createArtistSuggestionSearch();
   async function federatedArtistSuggestions(query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) {
     const available = new Set(availableSources.filter(source => source.enabled && source.kinds?.includes("artist")).map(source => source.id));
@@ -12419,7 +12423,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
     startupReadStorage: backupStartupReadStorage,
     searchArtists: (value: string) => searchArtists(value, 1, 6).then(page => page.results),
-    federatedArtistSuggestions: desktop() ? federatedArtistSuggestions : undefined,
+    federatedArtistSuggestions: desktop() ? (hostTools ? federatedArtistSuggestions : guestSuggestions) : undefined,
     loadArtistProfile: loadArtistProfileArtwork,
     onTrackAlbum: (track: Track, fromLibrary?: boolean) => void openTrackAlbum(track),
     navigationSnapshotKey: searchNavigationSnapshotKey,
