@@ -10,6 +10,8 @@ export const NAME_FALLBACK_PROVIDERS: readonly ArtistProvider[] = ["musicbrainz"
 
 export interface NameFallbackDeps {
   providers?: readonly ArtistProvider[];
+  /** Use the official roster for homonyms, independent of typing suggestions. */
+  musicbrainz: (name: string) => Promise<readonly ArtistSearchResult[]>;
   /** Catalog artist search for one provider (exact-name filtering happens here, not in the lookup). */
   suggest: (provider: ArtistProvider, name: string, signal: AbortSignal) => Promise<readonly ArtistSearchResult[]>;
   /** Titles of the artist's top songs/albums, used only to tell homonyms apart. */
@@ -28,7 +30,8 @@ export async function resolveNameOnlyArtist(name: string, songTitle: string | nu
   const title = songTitle ? norm(songTitle) : "";
   const providers = deps.providers ?? NAME_FALLBACK_PROVIDERS;
   const accepted = await Promise.all(providers.map(async provider => {
-    const rows = await deps.suggest(provider, name, signal).catch(() => [] as readonly ArtistSearchResult[]);
+    const lookup = provider === "musicbrainz" ? deps.musicbrainz(name) : deps.suggest(provider, name, signal);
+    const rows = await lookup.catch(() => [] as readonly ArtistSearchResult[]);
     const exact = new Map<string, ArtistSearchResult>();
     for (const row of rows) if (row.artist.provider === provider && norm(row.name) === wanted) exact.set(row.artist.id, row);
     const candidates = [...exact.values()];
