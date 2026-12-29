@@ -5209,6 +5209,7 @@ struct AliasResolutionPass {
     attempts: std::sync::Mutex<std::collections::HashMap<String, usize>>,
     spare_queries: std::sync::Mutex<std::collections::HashMap<String, bool>>,
     empty_search: std::sync::atomic::AtomicBool,
+    empty_bandcamp_discovery: std::sync::atomic::AtomicBool,
     fresh_alias_lookup_started: std::sync::atomic::AtomicBool,
     alias_lookahead_started: std::sync::atomic::AtomicBool,
     alias_lookahead_task: std::sync::Mutex<Option<AbortOnDropAliasTask>>,
@@ -8868,11 +8869,17 @@ async fn resolve_serial(
     }
     let multiple_providers = providers.len() > 1;
     // A failed search may have left neither a candidate nor a spare query.
-    // Don't reserve retry time for it. Bandcamp has independent album discovery.
+    // Bandcamp searches the original credit and title even after alias lookup.
+    // Only an untried linked album can add work after completed empty discovery.
     if alias_pass.retry {
+        use std::sync::atomic::Ordering;
         providers.retain(|provider| {
-            (provider == "bandcamp" && bandcamp_eligible)
-                || alias_pass.has_alias_work(attempt_limit, Some(provider))
+            if provider == "bandcamp" && bandcamp_eligible {
+                return !alias_pass.empty_bandcamp_discovery.load(Ordering::Relaxed)
+                    || (crate::bandcamp_fallback::has_exact_linked_album_reference(track)
+                        && !trace.bandcamp_linked_album_started.load(Ordering::Relaxed));
+            }
+            alias_pass.has_alias_work(attempt_limit, Some(provider))
         });
     }
     let mut linked_album_lookup = LinkedAlbumLookup::Inline;
@@ -8969,6 +8976,7 @@ async fn resolve_serial(
                     &mut linked_album_lookup,
                     LinkedAlbumLookup::AlreadyAttempted,
                 ),
+                Some(&alias_pass.empty_bandcamp_discovery),
             ))
             .await;
             trace.event(
@@ -16014,8 +16022,8 @@ mod tests {
             (true, false, 30, 4219, 4545, true),
             (false, true, 30, 4219, 4545, true),
             (false, false, 30, 4219, 4545, true),
-            // A failed SoundCloud search has no retry. Reserving four seconds
-            // for it would leave only 7.104 seconds for extraction.
+            // SoundCloud fails, then Bandcamp returns empty after 500 ms.
+            // Reserving four seconds for either leaves only 6.604 s to extract.
             (false, false, 30, 8500, 8000, true),
             (false, false, 20, 4219, 4545, true),
             // With one attempt, ordinary searches run serially. At 15.293 s,
@@ -16027,9 +16035,11 @@ mod tests {
                 crate::test_support::open_store(&directory.path().join("cold.sqlite")).unwrap(),
             );
             let mut settings = store.settings().unwrap();
-            settings.preferred_streaming_source = "youtube".into();
-            settings.streaming_fallback_enabled = true;
-            settings.streaming_fallback_sources = vec!["soundcloud".into()];
+            assert_eq!(settings.preferred_streaming_source, "youtube");
+            assert_eq!(
+                settings.streaming_fallback_sources,
+                ["youtube", "soundcloud", "bandcamp"]
+            );
             settings.yt_dlp_path = "/unused-dragonfly-fixture".into();
             let mut track = Track {
                 id: "spotify:2eZg33VpsTjutaD3mpcY4D".into(),
@@ -16118,6 +16128,7 @@ mod tests {
                 extraction_delay: Duration::from_millis(extraction_ms),
                 upload,
                 lookups: Default::default(),
+                bandcamp_discoveries: Default::default(),
                 searches: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
@@ -16153,6 +16164,10 @@ mod tests {
             assert_eq!(
                 fixture.lookups.load(Ordering::SeqCst),
                 if ordinary || shared { 0 } else { 1 }
+            );
+            assert_eq!(
+                fixture.bandcamp_discoveries.load(Ordering::SeqCst),
+                u64::from(plays && !ordinary)
             );
             assert_eq!(
                 fixture.searches.load(Ordering::SeqCst),

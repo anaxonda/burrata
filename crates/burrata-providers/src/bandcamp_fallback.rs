@@ -874,6 +874,7 @@ pub async fn resolve(
         failed,
         reference_verification,
         LinkedAlbumLookup::Inline,
+        None,
     )
     .await
 }
@@ -889,6 +890,7 @@ pub async fn resolve_with_linked_album_lookup(
     failed: &[FailedPlaybackCandidate],
     reference_verification: bool,
     linked_album_lookup: LinkedAlbumLookup,
+    empty_discovery: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<ResolvedSource, String> {
     let key = fingerprint(track);
     let had_stored_track = store.get_track(&track.id)?.is_some();
@@ -927,8 +929,25 @@ pub async fn resolve_with_linked_album_lookup(
         }
     }
     if candidates.is_empty() {
-        candidates = discover(track, cancel.clone(), deadline).await?;
+        let discovery = discover(track, cancel.clone(), deadline);
+        #[cfg(test)]
+        let discovery = async {
+            if let Some(fixture) =
+                acquisition.app_service::<crate::acquisition::NativeRetryFixture>()
+            {
+                fixture
+                    .bandcamp_discoveries
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                return Ok(Vec::new());
+            }
+            discovery.await
+        };
+        candidates = discovery.await?;
         if candidates.is_empty() {
+            if let Some(empty) = empty_discovery {
+                empty.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             trace.remember_bandcamp_result(None);
         }
     }

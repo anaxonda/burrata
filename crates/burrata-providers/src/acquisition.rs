@@ -9151,6 +9151,7 @@ pub(crate) struct NativeRetryFixture {
     pub extraction_delay: Duration,
     pub upload: Candidate,
     pub lookups: AtomicU64,
+    pub bandcamp_discoveries: AtomicU64,
     pub searches: AtomicU64,
 }
 
