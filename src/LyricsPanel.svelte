@@ -127,8 +127,9 @@
   });
   const displayedCandidates = $derived(sortLyricCandidates(candidatePage?.candidates ?? lyrics?.candidates ?? [], track.durationSeconds, candidateSort));
 
+  const onRadio = $derived(onStation || ["radio", "radioparadise", "internet-radio"].includes(track.provider));
   let temporaryTimingOffset = $state(0);
-  const timingKey=$derived(lyrics?.status==="synced" && lyrics.sourceHash ? JSON.stringify([track.provider,track.providerId||track.id,lyrics.sourceHash,lyrics.sourceOffsetSeconds??0]) : null);
+  const timingKey=$derived(!onRadio && lyrics?.status==="synced" && lyrics.sourceHash ? JSON.stringify([track.provider,track.providerId||track.id,lyrics.sourceHash,lyrics.sourceOffsetSeconds??0]) : null);
   const timingOffset=$derived(timingKey ? lyricsTiming.get(timingKey) : temporaryTimingOffset);
   let timingFromLine = $state(false);
   let timingNotice = $state("");
@@ -434,7 +435,6 @@
     const wanted=(target ?? translationLanguage).trim().toLowerCase(), cached=translation;
     if (cached && cached.targetLanguage.trim().toLowerCase()!==wanted) {translationAbort?.abort(); translationEpoch++;translation=null;translating=false;translationMessage="Translation language changed. Retry translation.";}
   });
-  const onRadio = $derived(onStation || ["radio", "radioparadise", "internet-radio"].includes(track.provider));
   const unidentifiedRadio = $derived(onRadio && (track.provenance as {radioMetadata?: unknown} | null)?.radioMetadata === null);
   const recordingScope = $derived([unidentifiedRadio, track.id, track.provider, track.providerId, track.sourceUrl, track.artist, track.assetId ?? "", track.localPath ?? "", track.title, track.version ?? "", track.album ?? ""].join("\0"));
   const scope = $derived(`${recordingScope}\0${track.durationSeconds ?? ""}\0${transcriptVideoId ?? ""}`);
@@ -481,7 +481,9 @@
     return lines;
   }
   const outputDelaySec = $derived(Number.isFinite(outputDelayMs) ? outputDelayMs / 1000 : 0);
-  const cueOffset = $derived((transcriptOpen ? 0 : timingOffset + (anchorOffset ?? 0) + sourceTimingOffset()) - outputDelaySec);
+  const liveTiming = $derived(onRadio && !transcriptOpen);
+  const cueSpeed = $derived(liveTiming ? radio?.clock?.speed ?? 1 : 1);
+  const cueOffset = $derived((transcriptOpen ? 0 : timingOffset + (anchorOffset ?? 0) + sourceTimingOffset()) - (liveTiming ? 0 : outputDelaySec));
   let lyricsClock = $state(0);
   let visible = $state(true);
   $effect(() => {
@@ -498,18 +500,19 @@
     const song = track, transcriptMode = transcriptOpen;
     const now = performance.now();
     const anchor = sample ?? { at: now, received: now, rate: 1, stamped: false };
-    const live = onRadio && !transcriptMode, clock = radio?.clock;
+    const live = liveTiming, clock = radio?.clock;
     // A station's own position says nothing about its song.
     if (live && (!clock || !radio?.durationSeconds || radioTimedFor !== radioKey)) { lyricsClock = NaN; return; }
-    const cueTime = (position: number) => (live ? radioSongPosition(clock!, position) : transcriptMode ? position : lyricsPlaybackPosition(song, position)) + offset;
-    const speed = live ? clock!.speed : 1;
+    const heardSongTime = (position: number) => radioSongPosition(clock!, position - outputDelaySec);
+    const cueTime = (position: number) => (live ? heardSongTime(position) : transcriptMode ? position : lyricsPlaybackPosition(song, position)) + offset;
+    const speed = cueSpeed;
     return scheduleCue(absolutePosition, anchor, playing, position => {
       const current = cueTime(position);
       const next = lines.find(line => typeof line.timeSeconds === "number" && line.timeSeconds > current);
       return next?.timeSeconds == null ? undefined : position + (next.timeSeconds - current) / speed;
     }, position => {
       // Past the end of the recording: the next song plays, and it is not known yet.
-      const over = live && radio?.durationSeconds != null && radioSongPosition(clock!, position) - outputDelaySec > radio.durationSeconds;
+      const over = live && radio?.durationSeconds != null && heardSongTime(position) > radio.durationSeconds;
       lyricsClock = over ? NaN : cueTime(position);
     });
   });
@@ -557,7 +560,7 @@
     if (reload) void tick().then(() => { if (!destroyed && scope === currentScope) void showLyrics(); });
   });
   $effect(() => {
-    const currentSyncScope = syncScope;
+    const currentSyncScope = onRadio ? JSON.stringify([syncScope, playbackIdentity, radioKey]) : syncScope;
     if (requestedSyncScope === currentSyncScope) return;
     requestedSyncScope = currentSyncScope;
     syncEpoch++;
@@ -602,7 +605,10 @@
         const lines = (Array.isArray(result.lines) ? result.lines : []).filter((line): line is { id?: string; timeSeconds: number; text: string } => line != null && typeof line.timeSeconds === "number" && Number.isFinite(line.timeSeconds) && line.timeSeconds >= 0 && typeof line.text === "string" && Boolean(line.text.trim())).slice().sort((a, b) => a.timeSeconds - b.timeSeconds);
         songLyrics = lines.length ? { ...result, lines } : { status: "unavailable", provider: "lrclib" };
       } else songLyrics = result;
-      if (key && radio?.durationSeconds && songLyrics.status === "synced") radioTimedFor = radioLoadedFor = key;
+      if (key && radio?.durationSeconds) {
+        if (songLyrics.status === "synced") radioTimedFor = key;
+        if (songLyrics.status === "synced" || songLyrics.status === "unsynced") radioLoadedFor = key;
+      }
       pairAlternatingLines = lyrics?.status === "unsynced" && sourceHasAlternatingLanguages(lyrics); sourceTranslationEnabled = sameTongue(target ?? translationLanguage,"en"); showTranslation = pairAlternatingLines && sourceTranslationEnabled;
     } catch (error) {
       // A server refuses a guest's lookup without an artist as "not shared".
@@ -766,9 +772,9 @@
   function alignTimingToLine(index:number) {
     const time=lyrics?.lines?.[index]?.timeSeconds;
     const position = sample ? projected(absolutePosition, sample, playing, performance.now()) : absolutePosition;
-    const lyricPosition = onRadio ? (radio?.clock ? radioSongPosition(radio.clock, position) : NaN) : lyricsPlaybackPosition(track, position);
+    const lyricPosition = onRadio ? (radio?.clock ? radioSongPosition(radio.clock, position - outputDelaySec) : NaN) : lyricsPlaybackPosition(track, position) - outputDelaySec;
     if(!timingFromLine || lyrics?.status!=="synced" || typeof time!=="number" || !Number.isFinite(time) || !Number.isFinite(lyricPosition))return;
-    const next=Math.round((time-(lyricPosition-outputDelaySec)-sourceTimingOffset()-(anchorOffset??0))*10)/10;
+    const next=Math.round((time-lyricPosition-sourceTimingOffset()-(anchorOffset??0))*10)/10;
     if(Math.abs(next)>30){timingNotice="Choose a line within 30 seconds of the current playback position.";return;}
     if(!setTimingOffset(next))return;timingFromLine=false;timingNotice="Lyrics aligned to that line.";
     clearTimeout(timingNoticeTimer);timingNoticeTimer=setTimeout(()=>timingNotice="",3500);
@@ -906,7 +912,7 @@
         <button type="button" aria-label="Shift lyrics earlier by 0.1 seconds" title="Shift lyrics earlier by 0.1 seconds" disabled={timingOffset >= 30} onclick={() => setTimingOffset(Math.min(30, Math.round((timingOffset + 0.1) * 10) / 10))}>Earlier</button></div>
         {#if anchorOffset !== null}<span>Audio anchor {anchorOffset >= 0 ? "+" : ""}{anchorOffset.toFixed(1)} s</span>{/if}
         <button type="button" class="lyrics-reset" disabled={timingOffset === 0 && anchorOffset === null} onclick={resetTiming}>Reset</button>
-        <small class="lyrics-timing-preview">{#if nextTimedLine && typeof nextTimedLine.timeSeconds==="number"}Next line in {Math.max(0,nextTimedLine.timeSeconds-lyricsClock).toFixed(1)} s{:else if Number.isFinite(lyricsClock)}Last timed line{/if}</small>
+        <small class="lyrics-timing-preview">{#if nextTimedLine && typeof nextTimedLine.timeSeconds==="number"}Next line in {Math.max(0,(nextTimedLine.timeSeconds-lyricsClock)/cueSpeed).toFixed(1)} s{:else if Number.isFinite(lyricsClock)}Last timed line{/if}</small>
         {#if timingKey && timingOffset!==0}<small>Remembered for this song and lyric source.</small>{/if}
       </div>
         {/if}

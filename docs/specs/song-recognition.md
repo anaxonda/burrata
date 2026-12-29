@@ -49,13 +49,15 @@ Three answers are kept apart: **no match** (a normal answer; counts as a miss), 
 
 Setting `radioLyricsTiming` (off by default); needs radio recognition.
 
-- `radio_song_clock.rs` keeps the song position on the engine's clock of played samples: anchor + elapsed × speed. The radio delay is already in that clock; the client subtracts the output delay.
+- `radio_song_clock.rs` keeps the song position on the engine's clock of played samples: anchor + elapsed × speed. The radio delay is already in that clock; the client subtracts output delay from stream time before converting it to song time for highlighting, the next-line preview, line alignment and the end check.
 - Speed is 1 until two recognitions at least 25 s apart give one between 0.995 and 1.031 (stations were measured between 1.000 and 1.018; 3 % is known to be used). A second stretch with the same speed confirms it; then the longest consistent baseline is used. The per-match time skew is not used: it is too noisy.
 - Corrections glide over 5 s. A place more than 0.7 s off (or, before the speed is known, outside the speed range) is a doubt: the lyrics go on as before and the engine asks again after 9 s, but not during a refusal pause. If the second answer fits the old place, the doubt was a wrong chorus; if it fits the new one, the station jumped and the lyrics follow; if it fits neither, the timing stops until two answers fit together.
 - Another recording clears position, length and expected end first, also when its match has no position. Recordings are told apart by the recognizer's identifiers and length, not by the title: two versions of a song are two clocks. Past the recording's end no line is current.
 - While timed lyrics are on a screen, the client repeats `get_live_playback_estimates {lyrics: true}`; the engine then listens after 27 s, 54 s and every 40 s. Without that call for 30 s it stops.
 - The playback snapshot carries `radioLyrics`: artist, title, `shazamId`, `isrc`, length and `clock` (null while the position is unknown). It is absent when the song on screen is not the recognized one. The clock ends at a pause, a gap, a reconnect and a change of station or song.
-- Synced lyrics must fit the recognized recording's length by the rule of every other song. Otherwise the plain text stays. There is no seeking by line on radio.
+- Recognized recordings and ordinary songs use the same LRCLIB artist, title, version and length checks (within two seconds). An exact plain result permits one artist-and-title search for a valid synced alternative. Otherwise the plain text stays. A synced hit needs no further search. Chosen, saved and local lyrics keep priority.
+- A plain result loaded with a known recording and length counts as a completed lookup. A newly identified recording or length can still trigger an upgrade.
+- Earlier, Later and Set timing from a line apply only to the current radio play. They ignore saved shifts and reset on a song change, station change or stop. There is no seeking by line on radio.
 - A browser that plays the station itself has no such clock: see below.
 
 ## Not yet done

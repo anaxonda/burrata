@@ -549,17 +549,22 @@ async fn get_radio_track_lyrics(request: LyricsRequest) -> LyricsResponse {
     result
 }
 
+fn radio_text_matches(request: &LyricsRequest, title: &str, artist: &str, duration: f64) -> bool {
+    duration.is_finite()
+        && duration > 0.
+        && duration <= 3600.
+        && title_matches(request, title)
+        && any_spelling(&request.artist_name, artist, complete_artist_credit_matches)
+}
+
 fn radio_record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
     !record.instrumental
-        && title_matches(request, &record.track_name)
-        && any_spelling(
-            &request.artist_name,
+        && radio_text_matches(
+            request,
+            &record.track_name,
             &record.artist_name,
-            complete_artist_credit_matches,
+            record.duration,
         )
-        && record.duration.is_finite()
-        && record.duration > 0.
-        && record.duration <= 3600.
         && (record
             .plain_lyrics
             .as_ref()
@@ -722,7 +727,20 @@ pub async fn get_current_track_lyrics_with_catalog(
     if let Some(request) = radio_request(snapshot, visible.as_ref()) {
         if let Some(recording) = radio_recording_request(snapshot) {
             let timed = cached_track_lyrics(recording, Some(&snapshot["radioLyrics"])).await;
-            if timed.status == "synced" {
+            // Reuse plain LRCLIB text only if it also satisfies the station's
+            // full-credit rule. Avoid repeating the same search after a plain hit.
+            if timed.status == "synced"
+                || (timed.status == "unsynced"
+                    && timed.provider == "lrclib"
+                    && timed.matched.as_ref().is_some_and(|m| {
+                        radio_text_matches(
+                            &request,
+                            &m.track_name,
+                            &m.artist_name,
+                            m.duration_seconds,
+                        )
+                    }))
+            {
                 return timed;
             }
         }
@@ -1228,6 +1246,18 @@ async fn lookup_with_search(
     let classified = classify_record(request, record);
     if classified.status == "unmatched" {
         search_fallback(&client, search_url, request).await
+    } else if classified.status == "unsynced" {
+        // One artist-and-title search only. Keep the exact text on a miss,
+        // rate limit or timeout, within the overall 14-second lookup budget.
+        match tokio::time::timeout(
+            Duration::from_secs(4),
+            search_records(&client, search_url, request, true),
+        )
+        .await
+        {
+            Ok(found) if found.status == "synced" => found,
+            _ => classified,
+        }
     } else {
         classified
     }
@@ -1267,9 +1297,22 @@ async fn search_fallback(
     endpoint: &Url,
     request: &LyricsRequest,
 ) -> LyricsResponse {
+    search_records(client, endpoint, request, false).await
+}
+
+async fn search_records(
+    client: &reqwest::Client,
+    endpoint: &Url,
+    request: &LyricsRequest,
+    synced_only: bool,
+) -> LyricsResponse {
+    let mut queries = search_queries(request);
+    if synced_only {
+        queries.truncate(1);
+    }
     let mut reachable = false;
     let mut has_results = false;
-    for (title, artist) in search_queries(request) {
+    for (title, artist) in queries {
         let mut url = endpoint.clone();
         url.query_pairs_mut()
             .append_pair("track_name", title.trim());
@@ -1326,8 +1369,23 @@ async fn search_fallback(
             .cloned()
             .collect::<Vec<_>>();
         candidates.sort_by(|a, b| record_score(request, a).total_cmp(&record_score(request, b)));
-        if let Some(record) = candidates.into_iter().next() {
-            return classify_record(request, record);
+        // Keep the existing score order within each format. A nonempty LRC
+        // field alone does not establish that the timestamps parse.
+        let mut matches = candidates
+            .into_iter()
+            .map(|record| classify_record(request, record));
+        if synced_only {
+            return matches
+                .find(|result| result.status == "synced")
+                .unwrap_or_else(|| response("notFound"));
+        }
+        if let Some(best) = matches.next() {
+            if best.status != "unsynced" {
+                return best;
+            }
+            return matches
+                .find(|result| result.status == "synced")
+                .unwrap_or(best);
         }
         let mut plain = records
             .into_iter()
@@ -2095,8 +2153,11 @@ mod tests {
         assert_eq!(record.track_name, "Example Song");
         assert_eq!(classify_record(&request(), record).status, "synced");
     }
-    #[tokio::test]
-    async fn exact_endpoint_503_falls_back_to_qualified_search_and_ignores_a_bad_row() {
+    async fn lookup_example(
+        request: &LyricsRequest,
+        exact: Option<Value>,
+        rows: Value,
+    ) -> LyricsResponse {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -2108,17 +2169,16 @@ mod tests {
                 let incoming = String::from_utf8_lossy(&bytes[..n]);
                 let (status, body) = if index == 0 {
                     assert!(incoming.starts_with("GET /get"));
-                    (
-                        "503 Service Unavailable",
-                        "temporary backend failure".to_string(),
-                    )
+                    match &exact {
+                        Some(record) => ("200 OK", record.to_string()),
+                        None => (
+                            "503 Service Unavailable",
+                            "temporary backend failure".to_string(),
+                        ),
+                    }
                 } else {
                     assert!(incoming.contains("artist_name=Example+Artist"));
-                    ("200 OK",serde_json::json!([
-                    {"bad":"provider row without required fields"},
-                    {"trackName":"Example Song","artistName":"Wrong Artist","duration":180,"instrumental":false,"plainLyrics":"Wrong source"},
-                    {"trackName":"Example Song","artistName":"Example Artist","duration":180,"instrumental":false,"syncedLyrics":"[00:01.00] Synthetic matching line","plainLyrics":"Synthetic matching line"}
-                ]).to_string())
+                    ("200 OK", rows.to_string())
                 };
                 let reply=format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",body.len());
                 socket.write_all(reply.as_bytes()).await.unwrap();
@@ -2126,10 +2186,48 @@ mod tests {
         });
         let get = Url::parse(&format!("http://{address}/get")).unwrap();
         let search = Url::parse(&format!("http://{address}/search")).unwrap();
-        let result = lookup_with_search(&get, &search, &request()).await;
+        let result = lookup_with_search(&get, &search, request).await;
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn exact_endpoint_503_falls_back_to_qualified_search_and_ignores_a_bad_row() {
+        let result = lookup_example(&request(), None, serde_json::json!([
+                    {"bad":"provider row without required fields"},
+                    {"trackName":"Example Song","artistName":"Wrong Artist","duration":180,"instrumental":false,"plainLyrics":"Wrong source"},
+                    {"trackName":"Example Song","artistName":"Example Artist","duration":180,"instrumental":false,"syncedLyrics":"[00:01.00] Synthetic matching line","plainLyrics":"Synthetic matching line"}
+                ])).await;
         assert_eq!(result.status, "synced");
         assert_eq!(result.matched.unwrap().artist_name, "Example Artist");
-        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_plain_only_yields_to_valid_synced_search_results() {
+        let plain = serde_json::json!({"trackName":"Example Song","artistName":"Example Artist","duration":180,"instrumental":false,"plainLyrics":"Exact"});
+        let mut synced = plain.clone();
+        synced["syncedLyrics"] = serde_json::json!("[00:01.00] Timed");
+        let mut live = synced.clone();
+        live["trackName"] = serde_json::json!("Example Song (Live)");
+        let mut long = synced.clone();
+        long["duration"] = serde_json::json!(183);
+        let radio = radio_recording_request(&serde_json::json!({
+            "radioLyrics": {"title":"Example Song","artist":"Example Artist","durationSeconds":180}
+        }))
+        .unwrap();
+        let invalid = serde_json::json!([live, long]);
+        let kept = lookup_example(&radio, Some(plain.clone()), invalid).await;
+        assert_eq!(kept.status, "unsynced");
+        assert_eq!(kept.plain_lyrics.as_deref(), Some("Exact"));
+
+        synced["duration"] = serde_json::json!(181);
+        let rows = serde_json::json!([plain, live, long, synced]);
+        let upgraded = lookup_example(&radio, Some(plain), rows).await;
+        assert_eq!(upgraded.status, "synced");
+        assert_eq!(upgraded.matched.unwrap().duration_seconds, 181.);
     }
 
     #[tokio::test]

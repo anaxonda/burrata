@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import { lyricsTiming } from "./lib/lyrics-timing.svelte";
 import Harness from "./LyricsPanelScopeHarness.svelte";
 import { radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
 
@@ -130,16 +131,68 @@ describe("lyrics on radio", () => {
     expect(loadLyrics).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps shifts and line alignment only for this radio play", async () => {
+    const shown = (stationId: string) => radioSongTrackFromSnapshot({
+      id: `radio_song:${"b".repeat(64)}`, metadata: { stationId, title: "Clock", artist: "Synthetic" },
+    })!;
+    const song = shown("first");
+    const key = JSON.stringify([song.provider, song.providerId, "hash", 0]);
+    lyricsTiming.set(key, 2);
+    try {
+      const view = await render({ initialTrack: song, onStation: true, initialRadio: { ...recording, clock }, initialPosition: 502,
+        loadLyrics: async () => ({ ...synced, sourceHash: "hash" }) });
+      await view.show();
+      const shift = () => view.target.querySelector(".lyrics-timing-stepper span")?.textContent;
+      const click = async (selector: string) => { view.target.querySelector<HTMLButtonElement>(selector)!.click(); await settle(); };
+      expect(shift()).toBe("0.0 s");
+      await click('[aria-label^="Shift lyrics earlier"]');
+      expect(shift()).toBe("0.1 s earlier");
+      expect(view.target.textContent).not.toContain("Remembered for this song");
+      view.instance.replaceRadio(null); await settle();
+      view.instance.replaceTrack(shown("other"));
+      view.instance.replaceRadio({ ...recording, clock }); await settle();
+      expect(shift()).toBe("0.0 s");
+      await click(".lyrics-align-action");
+      await click(".lyrics-set-line");
+      expect(shift()).toBe("1.0 s later");
+      view.instance.replaceRadio({ ...recording, clock, shazamId: "another" }); await settle();
+      expect(shift()).toBe("0.0 s");
+      await click('[aria-label^="Shift lyrics later"]');
+      view.instance.replaceRadio(null); await settle();
+      expect(shift()).toBe("0.0 s");
+      expect(lyricsTiming.get(key)).toBe(2);
+    } finally { lyricsTiming.clear(); }
+  });
+
+  it("subtracts 500 ms before mapping the stream at 1.02x", async () => {
+    const position = (seconds: number) => 500.5 + (seconds - 7) / 1.02;
+    const view = await render({ initialTrack: station, initialRadio: { ...recording, clock: { ...clock, speed: 1.02 } },
+      initialPosition: position(7.995), outputDelayMs: 500 });
+    await view.show();
+    expect(view.active()).toBeUndefined();
+    expect(view.target.querySelector(".lyrics-timing-preview")?.textContent).toBe("Next line in 0.0 s");
+    view.instance.replacePosition(position(8.045)); await settle();
+    expect(view.active()).toBe("First");
+    expect(view.target.querySelector(".lyrics-timing-preview")?.textContent).toBe("Next line in 1.9 s");
+    view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click(); await settle();
+    expect(view.target.querySelector(".lyrics-timing-stepper span")?.textContent).toBe("0.0 s");
+    view.instance.replacePosition(position(179.995)); await settle();
+    expect(view.active()).toBe("Second");
+    view.instance.replacePosition(position(180.005)); await settle();
+    expect(view.active()).toBeUndefined();
+  });
+
   it("times the song the desktop shows, which is no radio track by its provider", async () => {
     const id = `radio_song:${"a".repeat(64)}`;
     const shown = radioSongTrackFromSnapshot({ id, title: "Clock", artist: "Synthetic", stationName: "Station",
       metadata: { stationId: "station", title: "Clock", artist: "Synthetic" } } as never)!;
     expect(shown.provider).toBe("radio_song");
-    const loadLyrics = vi.fn().mockResolvedValueOnce(plain).mockResolvedValue(synced), onRadioLyricsShown = vi.fn(), onSeek = vi.fn();
+    const loadLyrics = vi.fn().mockResolvedValue(synced), onRadioLyricsShown = vi.fn(), onSeek = vi.fn();
     const view = await render({ initialTrack: shown, onStation: true, loadLyrics, initialPosition: 499, initialPlaying: true, initialRadio: { ...recording, clock }, onRadioLyricsShown, onSeek });
     await view.show(); await settle();
     expect(onRadioLyricsShown).toHaveBeenCalled();
-    expect(loadLyrics).toHaveBeenCalledTimes(2);
+    expect(loadLyrics).toHaveBeenCalledTimes(1);
     // Stream second 500 is song second 7: the line of second 8 comes about a second later.
     view.instance.seek(500); await settle();
     await advance(970);
@@ -158,7 +211,7 @@ describe("lyrics on radio", () => {
 
   it("takes the lyrics of the other version when the station plays that one", async () => {
     const other = { ...synced, lines: [{ id: "o", timeSeconds: 8, text: "Long version" }] };
-    const loadLyrics = vi.fn().mockResolvedValueOnce(plain).mockResolvedValueOnce(synced).mockResolvedValueOnce(other).mockResolvedValue(plain);
+    const loadLyrics = vi.fn().mockResolvedValueOnce(synced).mockResolvedValueOnce(other).mockResolvedValue(plain);
     const view = await render({ initialTrack: station, onStation: true, loadLyrics, initialPosition: 499, initialPlaying: true, initialRadio: { ...recording, clock } });
     await view.show(); await settle();
     expect(view.target.textContent).toContain("Second");
@@ -223,7 +276,7 @@ describe("lyrics on radio", () => {
     const loadLyrics = vi.fn().mockResolvedValue(plain), onRadioLyricsShown = vi.fn();
     const view = await render({ initialTrack: station, loadLyrics, initialPlaying: true, initialRadio: { ...recording, clock }, onRadioLyricsShown });
     await view.show(); await settle();
-    expect(loadLyrics).toHaveBeenCalledTimes(2);
+    expect(loadLyrics).toHaveBeenCalledTimes(1);
     expect(view.target.textContent).toContain("First");
     expect(view.target.textContent).not.toContain("Timing lyrics…");
     const asked = onRadioLyricsShown.mock.calls.length;
