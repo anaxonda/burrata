@@ -935,6 +935,14 @@ it("says NOW PLAYING only for the track in the player", async () => {
 describe("PlayingInfo for a browser guest", () => {
   const buttons = (target: HTMLElement) => Array.from(target.querySelectorAll(".actions button"), button => button.textContent?.trim());
   afterEach(() => { webDevice.me = null; webDevice.active = null; });
+  it("shows both beat levels without a correction button", async () => {
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    const target = render(radioTrack, { analysisEstimate: { bpm: { bpm: 73 } },
+      pair: { bpm: 73, other: 146 }, onUseTempo: vi.fn() });
+    await settle();
+    expect(target.querySelector("dl")?.textContent).toContain("73 / 146 BPM");
+    expect(target.querySelector('[aria-label="Use 146 BPM"]')).toBeNull();
+  });
   it("offers only what the host allows, as the song's menu does", async () => {
     webDevice.active = { player: {} as never, http: {} as never, guest: true };
     // Nothing is known about the guest's permissions yet: nothing is offered.

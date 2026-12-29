@@ -41,6 +41,18 @@ describe("BeatGridSeek", () => {
   it("reduce motion shows the whole track instead of a sliding window", async () => {
     const t = await render({ zoom: 12, reducedMotion: true }); expect(t.querySelector(".g-trackline")).toBeNull(); expect(t.querySelector(".g-playhead")).not.toBeNull();
   });
+  it("shows both levels on locked radio and drops the unit first at 320px", async () => {
+    const props = { isLive: true, track: { ...track, provenance: {} }, pair: { bpm: 146, other: 73 },
+      live: { generation: 1, seekSerial: 0, trackId: "t", bpm: 146, confidence: .8, windowSeconds: 12, lastBeatAgoMs: 0, beatPhaseConfidence: .7 } };
+    const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(320);
+    try {
+      const t = await render(props);
+      expect(t.querySelector(".g-info")?.textContent).toBe("LIVE · 146 / 73");
+      destroy?.();
+      const hidden = await render({ ...props, showLiveBpm: false });
+      expect(hidden.querySelector(".g-info")?.textContent).toBe("LIVE");
+    } finally { width.mockRestore(); }
+  });
   it("live radio: beat ticks only, no waveform, slim line or scrubbing", async () => {
     const t = await render({ isLive: true, duration: 0, track: { ...track, provenance: {} }, live: { generation: 1, seekSerial: 0, trackId: "t", bpm: 120, confidence: 0.8, windowSeconds: 12, lastBeatAgoMs: 100, beatPhaseConfidence: 0.7 }, liveAtMs: 0 });
     expect(t.querySelector(".g-ticks")).not.toBeNull(); expect(t.querySelector(".slim")).toBeNull(); expect(t.querySelector(".g-trackline")).toBeNull();

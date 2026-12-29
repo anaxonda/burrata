@@ -162,6 +162,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("open-song-source-settings", "playback"),
     ("audio-analysis-settings", "playback"),
     ("live-bpm-setting", "playback"),
+    ("dual-tempo-setting", "playback"),
     ("live-key-setting", "playback"),
     ("beat-detection-setting", "playback"),
     ("radio-beat-delay-setting", "playback"),

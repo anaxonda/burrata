@@ -71,3 +71,9 @@ it("says when the beat grid comes from this stream's own analysis", async () => 
   setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "subtle" }, beatInfo: { kind: "grid", origin: "stream" } }); await tick();
   expect(q(".dm-beatinfo").textContent).toContain("Analysed beat grid (from this stream)");
 });
+
+it("shows the playing beat first in the live timing status", async () => {
+  setup({ config: { ...DEFAULT_NP_DISPLAY, ring: "strong" }, beatInfo: { kind: "live", bpm: 73 }, pair: { bpm: 73, other: 146 } });
+  await tick();
+  expect(q(".dm-beatinfo").textContent).toContain("Following the live tempo (73 / 146 BPM).");
+});

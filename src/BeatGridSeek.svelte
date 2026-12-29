@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pairLabel, type TempoPair } from "./lib/live-bpm";
   /**
    * The beat grid that REPLACES the playback bar in the artwork view: a zoomed window (8/12/16 s) of waveform sliding past a fixed
    * now-line, or the whole track with a moving playhead; drag to scrub, optional snap-to-beat, wheel/pinch/double-tap zoom, an
@@ -27,10 +28,10 @@
   import { formatSeekTime } from "./lib/seek-preview";
   import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, windowTrackTime, type GridZoom } from "./lib/beat-grid-seek";
 
-  let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, loading = false, loadingSlow = false, isLive = false, live = null, liveAtMs = 0, beatOff = false, showLiveBpm = true, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+  let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, loading = false, loadingSlow = false, isLive = false, live = null, liveAtMs = 0, beatOff = false, showLiveBpm = true, pair = null, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
     sample?: PositionSample; playbackIdentity?: string;
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
-    live?: LiveBpmEstimate | null; liveAtMs?: number; /** Beat detection is off: ignore saved grids too. */ beatOff?: boolean; /** "Show live BPM": whether a live tempo may be printed. */ showLiveBpm?: boolean; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
+    live?: LiveBpmEstimate | null; liveAtMs?: number; /** Beat detection is off: ignore saved grids too. */ beatOff?: boolean; /** "Show live BPM": whether a live tempo may be printed. */ showLiveBpm?: boolean; pair?: TempoPair | null; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
     bookmarks?: SeekBookmarkMarker[]; noteAnchors?: NoteAnchor[]; detections?: DetectedTrackObservation[]; detectionSourceOffset?: number; onBookmarkRequest?: (request: SeekBookmarkRequest) => void; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
     /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean;
     /** The song is being prepared or buffering: the slim line, or its place, shows it. */ loading?: boolean; /** Long enough to say so in words. */ loadingSlow?: boolean; pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
@@ -52,7 +53,10 @@
   const windowSec = $derived(windowSeconds(effZoom, duration));
   const showSlim = $derived(slim && !whole && !isLive && duration > 0);
   const visible = $derived(!revealed && !pageHidden && !pageVisibility.hidden);
-  const bpmLabel = $derived(model?.source === "grid" ? `${Math.round(model.grid.bpm)} BPM` : model && showLiveBpm ? `${Math.round(model.live.bpm)} BPM` : "");
+  let width = $state(0), height = $state(0);
+  const bpmLabel = $derived(!model || model.source !== "grid" && !showLiveBpm ? ""
+    : pair ? pairLabel(pair, width > 0 && width <= 360)
+    : `${Math.round(model.source === "grid" ? model.grid.bpm : model.live.bpm)} BPM`);
   const keyLabel = $derived(track.key ? formatKey(track.key, "camelot") : "");
   const bookmarkSecs = $derived(bookmarks.map(b => b.positionSeconds).filter(t => Number.isFinite(t)));
   const snapFn = $derived(snap && gridModel ? (t: number) => snapToBeat(t, gridModel.grid, duration) : undefined);
@@ -63,7 +67,6 @@
   let tipEl = $state.raw<HTMLElement>();
   let palette = $state<CoverPalette>(FALLBACK_PALETTE);
   let light = $state(false);
-  let width = $state(0), height = $state(0);
   let remaining = $state(false), curSec = $state(0);
   let touched = $state(false);
   /** The Now Playing page is scrolled down over its cards: the bar docks to the bottom on an opaque backdrop (no overlap, no duplicate title). */
@@ -310,7 +313,7 @@
     <div class="g-tip" bind:this={tipEl}>{tipText}</div>
   </div>
   {#if showSlim}<div class="g-slimwrap"><SlimSeekLine playing={playing && pos0 <= receivedPosition - latencyMs / 1000} rate={sample?.rate} positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} {loading} onSeek={jump} /></div>{:else if slimGap}<div class="g-slimwrap g-slimgap" aria-hidden="true">{#if loading}<SlimSeekLine loading canSeek={false} accent={colors.accent} tint={colors.tint} />{/if}</div>{/if}
-  <div class="g-times">
+  <div class="g-times" class:paired={Boolean(pair && bpmLabel)}>
     {#if loading && !showSlim && !slimGap}<div class="g-loadline"><SlimSeekLine loading canSeek={false} accent={colors.accent} tint={colors.tint} /></div>{/if}
     <button type="button" class="g-cur" onclick={() => onReveal?.()} aria-label="Show playback controls" title="Show playback controls">{curText}</button>
     <span class="g-info">{loading && loadingSlow ? "Loading…" : infoText}</span>
@@ -398,6 +401,12 @@
   .g-cur:hover, .g-dur:hover { background: color-mix(in srgb, var(--bg-ink) 10%, transparent); }
   .g-cur { justify-self: start; } .g-right { justify-self: end; display: inline-flex; align-items: center; gap: 14px; }
   .g-info { width: 23ch; text-align: center; letter-spacing: .04em; font-size: 11px; white-space: nowrap; }
+  .paired .g-info { width: auto; min-width: 23ch; }
+  @media (max-width: 400px) {
+    .paired .g-info { min-width: 0; font-size: 10px; letter-spacing: 0; }
+    .paired .g-right { gap: 6px; }
+    .paired .g-zoom { padding-inline: 2px; }
+  }
   .g-zoom { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; margin-right: 2px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--bg-ink) 9%, rgba(255,255,255,.35)); color: var(--bg-ink); font: inherit; font-size: 10.5px; letter-spacing: .06em; cursor: pointer; opacity: 0; transition: opacity .2s; }
   .bgs:hover .g-zoom, .bgs:focus-within .g-zoom, .bgs.touched .g-zoom { opacity: 1; }
 </style>
