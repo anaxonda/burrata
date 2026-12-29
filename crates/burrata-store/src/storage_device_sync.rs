@@ -1354,7 +1354,13 @@ impl Store {
     /// Diff the live tables against the last synced state and log a local op
     /// for every create, change and removal. Returns the number of ops.
     pub fn sync_collect(&self) -> Result<usize> {
-        self.sync_retry_unmaterialized()?;
+        self.sync_collect_with_changes(|_| {})
+    }
+
+    /// Report committed rebuilds even if collecting later local edits fails.
+    pub fn sync_collect_with_changes(&self, note: impl FnOnce(ShownChange)) -> Result<usize> {
+        let (_, _, change) = self.sync_retry_unmaterialized_with_changes()?;
+        note(change);
         let changed = self.collect_after_retry()?;
         if let Some(message) = self.sync_meta("local-limit")? {
             return Err(message);
