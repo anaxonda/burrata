@@ -103,3 +103,20 @@ class RestartBudget(private val limit: Int, private val windowMs: Long) {
     return true
   }
 }
+
+/** Process death and foreground permission can arrive in either order. */
+class RestoreRelaunch(private val launch: () -> Unit) {
+  private var visible = false
+  private var closed = false
+  private var attempted = false
+
+  fun visible(value: Boolean) { visible = value; tryLaunch() }
+  fun closed() { closed = true; tryLaunch() }
+
+  private fun tryLaunch() {
+    if (!visible || !closed || attempted) return
+    attempted = true
+    // Keep the completion page if Android refuses the launch.
+    runCatching(launch)
+  }
+}

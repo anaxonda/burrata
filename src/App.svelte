@@ -175,7 +175,7 @@
     SIDEBAR_COLLAPSED_KEY,
   } from "./lib/backup-frontend-preferences";
   import { respondToBackupCheckpoint, type BackupCheckpointRequest } from "./lib/backup-checkpoint";
-  import { startRestoreAndWaitForCompletion } from "./lib/restore-job";
+  import { showRestoreResult, startRestoreAndWaitForCompletion } from "./lib/restore-job";
   import { androidBackupSaveAvailable, saveAndroidBackupFile } from "./lib/android-backup";
   let showLibraryCleanup = $state(false);
   let showEnrichmentReview = $state(false);
@@ -10506,6 +10506,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const { jobId } = await call<{ jobId: string | null }>("create_backup", { options: { includeMedia: options.includeMedia } });
     if (jobId) return waitForBackupJob(jobId, report);
   }
+  onMount(() => {
+    if (supports("restore_backup")) afterStartup(() => {
+      void showRestoreResult(
+        jobId => call<BackupProgress>("get_backup_job", { jobId }),
+        message => setNotice(message, "persistent"),
+      );
+    });
+  });
   async function restoreBackupForUi(previewId: string, options: { mode: "merge" | "replace"; componentIds: string[]; pathMappings: { rootKey: string; destinationToken: string }[] }, report: (progress: BackupProgress) => void) {
     return startRestoreAndWaitForCompletion(
       () => call<{ jobId: string }>("restore_backup", { previewId, options }),

@@ -272,10 +272,15 @@ fn a_restore_keeps_what_was_set_up_on_this_device() {
         settings.artist_image_source_order.reverse();
         settings.flexible_matching_notice_pending = !settings.flexible_matching_notice_pending;
         device.store.save_settings(&settings).unwrap();
-        let own = DEVICE_PREFERENCES
-            .iter()
-            .copied()
-            .chain(["radioStationStreamUrls.v1", song_file]);
+        let own = DEVICE_PREFERENCES.iter().copied().chain([
+            "radioStationStreamUrls.v1",
+            song_file,
+            "libraryFiles.lastRelocateBatch",
+            "libraryFiles.lastOrganizeBatch.v1",
+            "libraryFiles.organizeEntry.v1.batch.asset",
+            "radio_song_migrations.v1",
+            "radio_song_migration_undos.v1",
+        ]);
         for key in own.clone() {
             device
                 .store
@@ -307,6 +312,83 @@ fn a_restore_keeps_what_was_set_up_on_this_device() {
             );
         }
     }
+}
+
+#[test]
+fn browser_sessions_and_restore_result_survive_the_database_swap() {
+    use serde_json::json;
+    let files = tempfile::tempdir().unwrap();
+    let archive = unrelated_archive(files.path());
+    for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+        let device = Profile::new();
+        let id = "x".repeat(80);
+        let rows = vec![
+            (
+                "clientSessions.v2".to_owned(),
+                json!([{"deviceId":id,"session":{"position":42}}]),
+            ),
+            (
+                format!("clientSessionQueue.v2.{id}"),
+                json!([{"id":"fixture:mine"}]),
+            ),
+            ("automationUiControl".to_owned(), json!(true)),
+            ("backupOwnedArchives.v1".to_owned(), json!([])),
+        ];
+        device.store.change_json_preferences(&rows, &[]).unwrap();
+        device
+            .store
+            .set_json_preference("clientSessionQueue.v2.orphan", &json!([]))
+            .unwrap();
+        let (device, _) = device.restore(&archive, mode);
+        for (key, value) in rows {
+            assert_eq!(
+                device.store.get_json_preference(&key).unwrap(),
+                Some(value),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            device
+                .store
+                .get_json_preference("clientSessionQueue.v2.orphan")
+                .unwrap(),
+            None
+        );
+        let manager = device.manager();
+        assert_eq!(
+            manager.status("job").unwrap().message.as_deref(),
+            Some("Restore finished.")
+        );
+        assert!(manager.status("different").is_err());
+
+        let legacy = Profile::new();
+        let sessions = json!([{"deviceId":"browser","session":{"queue":[{"id":"old"}]}}]);
+        legacy
+            .store
+            .set_json_preference("clientSessions.v1", &sessions)
+            .unwrap();
+        let (legacy, _) = legacy.restore(&archive, mode);
+        assert_eq!(
+            legacy
+                .store
+                .get_json_preference("clientSessions.v1")
+                .unwrap(),
+            Some(sessions)
+        );
+    }
+}
+
+#[test]
+fn damaged_archive_cannot_stage_a_restore() {
+    let files = tempfile::tempdir().unwrap();
+    let archive = unrelated_archive(files.path());
+    let bytes = fs::read(&archive).unwrap();
+    fs::write(&archive, &bytes[..bytes.len() / 2]).unwrap();
+    let device = Profile::new();
+    device.play("before");
+    assert!(device.manager().inspect_path(&archive).is_err());
+    assert!(!pending_restore_exists(device.dir.path()).unwrap());
+    assert!(device.history.contains_session("before").unwrap());
 }
 
 // Finding 3.
@@ -369,6 +451,20 @@ fn an_archive_holds_no_sync_state_document_locators_or_deleted_text() {
         )
         .unwrap();
     let archive = files.path().join("own.burrata-backup");
+    profile
+        .store
+        .set_json_preference(
+            "clientSessions.v2",
+            &serde_json::json!([{"deviceId":"marker-browser"}]),
+        )
+        .unwrap();
+    profile
+        .store
+        .set_json_preference(
+            "clientSessionQueue.v2.marker-browser",
+            &serde_json::json!(["marker-queue"]),
+        )
+        .unwrap();
     profile.backup(&archive);
 
     let checked = inspect_archive(&archive, &AtomicBool::new(false), None).unwrap();

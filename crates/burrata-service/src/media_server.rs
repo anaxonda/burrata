@@ -243,19 +243,25 @@ pub fn suppress_automatic_login(store: &Store) -> Result<(), String> {
 
 /// Library restores retain the existing device connection. The backup itself
 /// contains only saved track references and never carries a connection.
-pub fn preserve_current_connection(current: &Store, staged: &Store) -> Result<(), String> {
+pub fn preserve_current_connection(current: &Store, staged: &Store) -> Result<usize, String> {
+    let mut skipped = 0;
     for protocol in [Protocol::Subsonic, Protocol::Jellyfin] {
-        if current
-            .get_json_preference(protocol.preference())?
-            .is_some()
-        {
-            staged.set_json_preference(
-                protocol.preference(),
-                &json!(read_configuration(current, protocol)?),
-            )?;
+        let key = protocol.preference();
+        // Only decoding is optional. A storage failure still aborts staging.
+        if let Some(raw) = current.read_json_preference_raw(key)? {
+            match serde_json::from_str::<Option<Configuration>>(&raw) {
+                Ok(config) => staged.set_json_preference(key, &json!(config))?,
+                Err(_) => {
+                    skipped += 1;
+                    // Absence would prompt discovery of a different saved login.
+                    if protocol == Protocol::Subsonic {
+                        suppress_automatic_login(staged)?;
+                    }
+                }
+            }
         }
     }
-    Ok(())
+    Ok(skipped)
 }
 
 #[derive(Default, Serialize)]
@@ -2415,7 +2421,12 @@ mod tests {
                 }),
             )
             .unwrap();
-        preserve_current_connection(&current, &staged).unwrap();
+        let jellyfin = Protocol::Jellyfin.preference();
+        current
+            .set_json_preference(jellyfin, &json!({"endpoint":42}))
+            .unwrap();
+        assert_eq!(preserve_current_connection(&current, &staged).unwrap(), 1);
+        assert_eq!(staged.get_json_preference(jellyfin).unwrap(), None);
         assert_eq!(
             staged.get_json_preference(PREF).unwrap(),
             Some(json!({
@@ -2425,6 +2436,9 @@ mod tests {
                 "allowFallback": true,
             }))
         );
+        current.set_json_preference(PREF, &json!([])).unwrap();
+        assert_eq!(preserve_current_connection(&current, &staged).unwrap(), 2);
+        assert_eq!(staged.get_json_preference(PREF).unwrap(), Some(json!(null)));
     }
 
     #[test]
