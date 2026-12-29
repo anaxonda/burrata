@@ -313,7 +313,10 @@ its last receipt on that link, including records that arrived through another de
   off leaves existing copies. The signed provider list must explicitly name `lyrics_translation`.
   Older devices advertising all connections do not receive it. Hubs also need `useConnections`
   and the sender's `allowHub` grant. Guest and party sessions cannot participate.
-  Only the key, provider, validated base URL, main model and per-task models travel sealed.
+  Session-only AI keys never leave the device. Only a saved key, provider, validated base URL,
+  main model and per-task models travel sealed. Restore keeps the local key’s address binding
+  out of portable backups and preserves it alongside the local connection settings.
+  An open Connections form saves only edits. Stale AI edits are rejected after import.
   Unknown providers and invalid addresses are refused. An existing key or changed service
   configuration is kept. The staged key stays inaccessible until the service settings and
   local consent changes commit together. Translation, AI first, automatic artist information

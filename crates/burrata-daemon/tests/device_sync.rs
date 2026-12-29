@@ -2998,6 +2998,89 @@ async fn a_joining_device_gets_connections_without_any_send_or_use_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn unrelated_save_and_stale_ai_edit_cannot_reactivate_imported_key() {
+    use burrata_providers::connections::{AiTask, ArtistTexts};
+    use burrata_service::handlers::call;
+    let phone = node("Phone", false).await;
+    let ctx = &phone.daemon.service.ctx;
+    let loaded = call(
+        ctx,
+        "save_connections",
+        json!({"update":{"settings":{"lyricsTranslation":{"artistTexts":"on"}}}}),
+    )
+    .await
+    .unwrap();
+    let service = json!({"provider":"auto","baseUrl":"https://openrouter.ai/api/v1","model":"openai/gpt-6-luna","taskModels":{}});
+    assert_eq!(
+        ctx.connections
+            .import_ai_key("fixture-ai", &service)
+            .unwrap(),
+        "copied"
+    );
+    let saved = call(
+        ctx,
+        "save_connections",
+        json!({"update":{"settings":{"discogsEnabled":false}}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["settings"]["discogsEnabled"], false);
+    assert!(loaded["aiRevision"].is_string());
+    assert_ne!(saved["aiRevision"], loaded["aiRevision"]);
+    let stale = json!({"update":{"aiRevision":loaded["aiRevision"],"settings":{"lyricsTranslation":{"enabled":true,"artistTexts":"on"}}}});
+    assert!(call(ctx, "save_connections", stale).await.is_err());
+    let ai = ctx.connections.settings().unwrap().lyrics_translation;
+    assert!(!ai.enabled);
+    assert_eq!(ai.artist_texts, ArtistTexts::Off);
+    // Neither the paid fallback nor the missing-artist path can obtain a request.
+    assert!(ctx.connections.song_translation(true).unwrap().is_none());
+    assert!(ctx.connections.ai_connection(AiTask::Information).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_ai_key_is_never_sealed_even_on_resend() {
+    use burrata_providers::connections::ConnectionManager;
+    use burrata_service::handlers::call;
+    use burrata_store::storage::device_sync::KIND_SEALED;
+    const AI: &str = "lyrics_translation";
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    let ctx = &desktop.daemon.service.ctx;
+    desktop.sync().set_ai_key_enabled(true).unwrap();
+    phone.sync().set_ai_key_enabled(true).unwrap();
+    call(ctx, "save_connections", json!({"update":{"settings":{},"lyricsTranslationApiKey":"fixture-session","sessionOnly":true}})).await.unwrap();
+    assert!(ctx.connections.credential(AI).unwrap().is_some());
+    phone.pair_to(&desktop, Tier::Manage);
+    join(&phone, &desktop, all()).await;
+    sync_all(&[&desktop, &phone]).await;
+    let peer = phone.sync().device_id().unwrap();
+    let slot = format!("{AI}/{peer}");
+    assert!(desktop
+        .store()
+        .sync_record(KIND_SEALED, &slot)
+        .unwrap()
+        .is_none());
+    let result = call(
+        ctx,
+        "start_device_sync",
+        json!({"action":"sendConnections","peer":peer,"providers":[AI]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["sealedFor"], 0);
+    sync_all(&[&desktop, &phone]).await;
+    for device in [&desktop, &phone] {
+        assert!(device
+            .store()
+            .sync_record(KIND_SEALED, &slot)
+            .unwrap()
+            .is_none());
+        assert!(device.keyring.get(AI).unwrap().is_none());
+        let restarted = ConnectionManager::with_keyring(device.store(), device.keyring.clone());
+        assert!(restarted.credential(AI).unwrap().is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ai_key_requires_both_devices_and_never_enables_paid_work() {
     use burrata_providers::connections::{
         AiTask, ArtistTexts, ConnectionUpdate, LyricsTranslationProvider,

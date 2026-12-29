@@ -3873,6 +3873,17 @@ fn preserve_current_machine_state(
         let safe = serde_json::to_value(typed).map_err(|error| error.to_string())?;
         staged.set_json_preference("connections", &safe)?;
     }
+    // The keyring survives restore. Keep its local endpoint restriction even
+    // when the translation provider would normally skip URL validation.
+    let binding = crate::connections::SYNCED_AI_URL;
+    if let Some(url) = current.get_json_preference(binding)? {
+        let mut check = crate::connections::ConnectionSettings::default();
+        check.lyrics_translation.provider =
+            crate::connections::LyricsTranslationProvider::OpenaiCompatible;
+        check.lyrics_translation.base_url = url.as_str().unwrap_or_default().to_owned();
+        check.validate_lyrics_translation()?;
+        staged.set_json_preference(binding, &url)?;
+    }
     (hooks.preserve_connection)(current, staged)?;
 
     if let Some(raw) = current.get_json_preference("connections_session_only")? {
@@ -4895,6 +4906,38 @@ mod tests {
     }
 
     #[test]
+    fn restored_key_stays_bound_to_its_imported_service() {
+        use crate::connections::{ConnectionManager, ConnectionUpdate, MemoryCredentialStore};
+        let dir = tempfile::tempdir().unwrap();
+        let open =
+            |name: &str| Arc::new(crate::storage_open::open_store(&dir.path().join(name)).unwrap());
+        let current = open("current.sqlite");
+        let keys = MemoryCredentialStore::new();
+        let manager = ConnectionManager::with_keyring(current.clone(), keys.clone());
+        let url = "https://service.example.test/v1";
+        let service =
+            serde_json::json!({"provider":"auto","baseUrl":url,"model":"main","taskModels":{}});
+        assert_eq!(
+            manager.import_ai_key("fixture-ai", &service).unwrap(),
+            "copied"
+        );
+        let staged = open("restored.sqlite");
+        preserve_current_machine_state(&current, &staged, &BackupHooks::default()).unwrap();
+        drop(staged);
+        drop(manager);
+        let restored = ConnectionManager::with_keyring(open("restored.sqlite"), keys);
+        let mut settings = restored.settings().unwrap();
+        settings.lyrics_translation.base_url = "https://openrouter.ai/api/v1".into();
+        assert!(restored
+            .update(ConnectionUpdate {
+                settings,
+                ..Default::default()
+            })
+            .is_err());
+        assert_eq!(restored.media_context_connection().unwrap().base_url, url);
+    }
+
+    #[test]
     fn replace_preserves_current_machine_state_and_uses_portable_archive_data() {
         use crate::storage::ai_match::SOULSEEK_QUESTIONS;
         let archive_dir = tempfile::tempdir().unwrap();
@@ -4922,6 +4965,12 @@ mod tests {
                 &serde_json::json!({"discogsEnabled":true,"discogsToken":"archive-secret"}),
             )
             .unwrap();
+        archive_store
+            .set_json_preference(
+                crate::connections::SYNCED_AI_URL,
+                &serde_json::json!("https://archive.example.test"),
+            )
+            .unwrap();
         archive_store.refuse_soulseek_file("other-device").unwrap();
         archive_store
             .set_provider_cache(
@@ -4939,12 +4988,13 @@ mod tests {
         )
         .unwrap();
         let archive_settings = fs::read_to_string(&archive.settings_json).unwrap();
+        assert!(!archive_settings.contains("archive.example.test"));
         assert!(!archive_settings.contains("archive-secret"));
         assert!(!archive_settings.contains("discogsToken"));
         let archive_connection = Connection::open(&archive.library_sqlite).unwrap();
         let has_connections: bool = archive_connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM settings WHERE key='connections')",
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE key IN ('connections','synced_ai_url'))",
                 [],
                 |row| row.get(0),
             )

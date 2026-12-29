@@ -1565,7 +1565,8 @@ async fn get_connections(state: State<'_, AppState>) -> Result<connections::Conn
 #[tauri::command]
 async fn save_connections(
     state: State<'_, AppState>,
-    update: connections::ConnectionUpdate,
+    // Preserve partial patches. Deserializing ConnectionUpdate fills omitted fields with defaults.
+    update: serde_json::Value,
 ) -> Result<connections::ConnectionStatus> {
     let value = burrata_service::handlers::call(
         &state.automation.service_ctx(),

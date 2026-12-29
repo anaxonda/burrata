@@ -12,7 +12,7 @@ use std::{
 const KEYRING_SERVICE: &str = "burrata";
 const SETTINGS_KEY: &str = "connections";
 const AI_KEY: &str = "lyrics_translation";
-const SYNCED_AI_URL: &str = "synced_ai_url";
+pub const SYNCED_AI_URL: &str = "synced_ai_url";
 const SESSION_ONLY_KEY: &str = "connections_session_only";
 const CREDENTIAL_ERROR_TTL: Duration = Duration::from_secs(30);
 const APPLICATION_CREDENTIALS: &[&str] = &[
@@ -495,6 +495,8 @@ pub struct CredentialStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionStatus {
+    #[serde(default)]
+    pub ai_revision: String,
     pub settings: ConnectionSettings,
     pub slskd_credential: CredentialStatus,
     pub discogs_credential: CredentialStatus,
@@ -519,7 +521,7 @@ pub struct ConnectionStatus {
 /// explicit user choice and live only in this process.
 pub struct ConnectionManager {
     store: Arc<Store>,
-    ai_lock: Mutex<()>,
+    ai_lock: Mutex<String>,
     session: Mutex<HashMap<String, String>>,
     keyring: Arc<dyn CredentialStore>,
     credential_errors: Mutex<HashMap<&'static str, CredentialErrorState>>,
@@ -536,7 +538,7 @@ impl ConnectionManager {
     pub fn new(store: Arc<Store>) -> Self {
         Self {
             store,
-            ai_lock: Mutex::new(()),
+            ai_lock: Mutex::new(uuid::Uuid::new_v4().to_string()),
             session: Mutex::new(HashMap::new()),
             // This crate's own tests never see the real keyring.
             keyring: if cfg!(test) {
@@ -553,7 +555,7 @@ impl ConnectionManager {
     pub fn with_keyring(store: Arc<Store>, keyring: Arc<dyn CredentialStore>) -> Self {
         Self {
             store,
-            ai_lock: Mutex::new(()),
+            ai_lock: Mutex::new(uuid::Uuid::new_v4().to_string()),
             session: Mutex::new(HashMap::new()),
             keyring,
             credential_errors: Mutex::new(HashMap::new()),
@@ -570,7 +572,17 @@ impl ConnectionManager {
             .map_err(|e| e.to_string())
     }
 
+    pub fn settings_with_revision(&self) -> Result<(ConnectionSettings, String), String> {
+        let revision = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        Ok((self.settings()?, revision.clone()))
+    }
+
     pub fn status(&self) -> Result<ConnectionStatus, String> {
+        let revision = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        self.status_locked(&revision)
+    }
+
+    fn status_locked(&self, revision: &str) -> Result<ConnectionStatus, String> {
         let settings = self.settings()?;
         let context_configured =
             ai_context_settings_available(&settings.lyrics_translation, AiTask::Information);
@@ -592,6 +604,7 @@ impl ConnectionManager {
             };
         let context_lookup_available = context_configured && lyrics_credential.present;
         Ok(ConnectionStatus {
+            ai_revision: revision.to_owned(),
             slskd_credential: self.credential_status_if_enabled("slskd", settings.slskd.enabled),
             discogs_credential: self
                 .credential_status_if_enabled("discogs", settings.discogs_enabled),
@@ -629,6 +642,15 @@ impl ConnectionManager {
 
     pub fn export_ai_key(&self) -> Result<Option<(String, serde_json::Value)>, String> {
         let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        // credential() prefers the live session value over the keyring.
+        if self
+            .session
+            .lock()
+            .map_err(|e| e.to_string())?
+            .contains_key(AI_KEY)
+        {
+            return Ok(None);
+        }
         let settings = self.settings()?.lyrics_translation;
         let Some(secret) = self
             .ai_credential(&settings)?
@@ -645,7 +667,7 @@ impl ConnectionManager {
         secret: &str,
         config: &serde_json::Value,
     ) -> Result<&'static str, String> {
-        let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        let mut revision = self.ai_lock.lock().map_err(|e| e.to_string())?;
         let mut settings = self.settings()?;
         let ai = &mut settings.lyrics_translation;
         if AiService::from(&*ai) != AiService::from(&LyricsTranslationSettings::default())
@@ -704,13 +726,27 @@ impl ConnectionManager {
             }
             return Err(error);
         }
+        *revision = uuid::Uuid::new_v4().to_string();
         self.invalidate_credential_errors(Some(AI_KEY));
         connections_changed_for(&self.store);
         Ok("copied")
     }
 
     pub fn update(&self, update: ConnectionUpdate) -> Result<ConnectionStatus, String> {
-        let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        self.update_checked(update, None)
+    }
+
+    pub fn update_checked(
+        &self,
+        update: ConnectionUpdate,
+        expected: Option<&str>,
+    ) -> Result<ConnectionStatus, String> {
+        let mut revision = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        if expected.is_some_and(|value| value != revision.as_str()) {
+            return Err("AI settings changed. Reopen Connections and try again.".into());
+        }
+        let ai_changed = update.lyrics_translation_api_key.is_some()
+            || update.settings.lyrics_translation != self.settings()?.lyrics_translation;
         update.settings.validate_lyrics_translation()?;
         if update.lyrics_translation_api_key.is_none()
             && self
@@ -719,6 +755,9 @@ impl ConnectionManager {
                 .is_some_and(|url| url != update.settings.lyrics_translation.base_url.as_str())
         {
             return Err("Remove the synced AI key before changing the service address.".into());
+        }
+        if ai_changed {
+            *revision = uuid::Uuid::new_v4().to_string();
         }
         for (provider, value) in [
             ("slskd", update.slskd_api_key),
@@ -736,7 +775,7 @@ impl ConnectionManager {
             &serde_json::to_value(update.settings).map_err(|e| e.to_string())?,
         )?;
         self.invalidate_credential_errors(None);
-        self.status()
+        self.status_locked(&revision)
     }
 
     pub fn credential(&self, provider: &str) -> Result<Option<String>, String> {
@@ -810,7 +849,10 @@ impl ConnectionManager {
         secret: &str,
         session_only: bool,
     ) -> Result<(), String> {
-        let _guard = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        let mut revision = self.ai_lock.lock().map_err(|e| e.to_string())?;
+        if provider == AI_KEY {
+            *revision = uuid::Uuid::new_v4().to_string();
+        }
         self.save_credential(provider, secret, session_only)
     }
 
@@ -1905,14 +1947,17 @@ pub fn import_onetagger_discogs(
         .map(str::trim)
         .filter(|token| !token.is_empty())
         .ok_or("OneTagger has no saved Discogs token")?;
-    let mut settings = manager.settings()?;
+    let (mut settings, revision) = manager.settings_with_revision()?;
     settings.discogs_enabled = true;
-    manager.update(ConnectionUpdate {
-        settings,
-        discogs_token: Some(token.to_owned()),
-        session_only,
-        ..ConnectionUpdate::default()
-    })
+    manager.update_checked(
+        ConnectionUpdate {
+            settings,
+            discogs_token: Some(token.to_owned()),
+            session_only,
+            ..ConnectionUpdate::default()
+        },
+        Some(&revision),
+    )
 }
 
 /// AcoustID key for lookups: the user's own key from Connections when set,

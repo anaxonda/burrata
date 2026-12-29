@@ -251,16 +251,19 @@ impl BuiltinConnections {
                 let Some(url) = item.settings["baseUrl"].as_str() else {
                     return Ok(false);
                 };
-                let mut s = self.manager.settings()?;
+                let (mut s, revision) = self.manager.settings_with_revision()?;
                 if !s.slskd.base_url.is_empty() {
                     return Ok(false);
                 }
                 s.slskd.base_url = url.to_owned();
                 s.slskd.enabled = true;
-                self.manager.update(ConnectionUpdate {
-                    settings: s,
-                    ..Default::default()
-                })?;
+                self.manager.update_checked(
+                    ConnectionUpdate {
+                        settings: s,
+                        ..Default::default()
+                    },
+                    Some(&revision),
+                )?;
                 Ok(true)
             }
             "lidarr" => {

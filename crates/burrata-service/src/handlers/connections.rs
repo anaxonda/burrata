@@ -45,6 +45,13 @@ pub(super) fn merge_settings(
         } else {
             format!("{path}.{key}")
         };
+        if path == "settings.lyricsTranslation"
+            && matches!(key.as_str(), "secondLanguage" | "lastLanguage")
+            && (value.is_string() || value.is_null())
+        {
+            base_map.insert(key.clone(), value.clone());
+            continue;
+        }
         let Some(slot) = base_map.get_mut(key) else {
             let allowed = base_map.keys().cloned().collect::<Vec<_>>().join(", ");
             return Err(invalid(format!(
@@ -98,7 +105,13 @@ pub(crate) async fn save_connections_value(
     }
     let a = &flat_args;
     let mut update = ConnectionUpdate::default();
-    let current = connections.settings().map_err(fail)?;
+    let (current, mut revision) = connections.settings_with_revision().map_err(fail)?;
+    if let Some(expected) = a.get("aiRevision") {
+        revision = expected
+            .as_str()
+            .ok_or_else(|| invalid("aiRevision must be text"))?
+            .to_owned();
+    }
     let before = serde_json::to_value(&current).map_err(fail)?;
     let mut after = before.clone();
     if let Some(patch) = a.get("settings") {
@@ -174,10 +187,11 @@ pub(crate) async fn save_connections_value(
         ));
     }
     let manager = connections.clone();
-    let status = tokio::task::spawn_blocking(move || manager.update(update))
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    let status =
+        tokio::task::spawn_blocking(move || manager.update_checked(update, Some(&revision)))
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
     serde_json::to_value(status).map_err(fail)
 }
 
