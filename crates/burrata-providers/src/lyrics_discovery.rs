@@ -106,21 +106,26 @@ pub fn selected(snapshot: &Value, visible: Option<LyricsRequestInput>) -> Option
         .selected
         .clone()
 }
-/// Persist only an explicit choice, bound to the same recording metadata scope.
-pub fn remember(store: &Store, scope: &str, id: &str) -> Result<(), String> {
-    let entries = cache().lock().map_err(|_| "Lyrics unavailable")?;
-    let entry = entries.get(scope).ok_or("Lyrics choice expired")?;
-    let candidate = entry
-        .page
-        .candidates
-        .iter()
-        .find(|c| c.id == id)
-        .ok_or("Unknown lyric choice")?;
-    let record = entry.records.get(id).ok_or("Unknown lyric choice")?;
-    store.set_json_preference(
-        &format!("lyrics.choice.v1.{scope}"),
-        &serde_json::json!({"candidate":candidate,"record":record}),
-    )
+// Only the displayed paste carries its revision. Search results must never
+// grant permission to replace a paste the selecting client has not seen.
+fn pasted_scope(key: &str, text: &str) -> String {
+    format!("{key}{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn save_choice(store: &Store, key: &str, scope: &str, value: &Value) -> Result<(), String> {
+    store.set_checked_json_preference(&format!("lyrics.choice.v1.{key}"), value, |current| {
+        let matches = match current {
+            Some(raw) if raw["provider"] == "pasted" => raw["text"]
+                .as_str()
+                .is_some_and(|text| pasted_scope(key, text) == scope),
+            // An empty object clears a paste and always requires its revision.
+            _ => key == scope && value.as_object().is_some_and(|v| !v.is_empty()),
+        };
+        if !matches {
+            return Err("Lyrics changed. Reload the song and try again.".into());
+        }
+        Ok(())
+    })
 }
 
 // A named track may have no runtime or artist for online matching. Never use
@@ -168,18 +173,18 @@ pub fn change_pasted(
     text: Option<&str>,
 ) -> Result<(), String> {
     let key = manual_scope(snapshot, visible.as_ref()).ok_or("Current playback changed")?;
-    if key != scope {
+    if !scope.starts_with(&key) {
         return Err("Current playback changed".into());
     }
-    let pref = format!("lyrics.choice.v1.{key}");
-    if let Some(text) = text {
+    let value = if let Some(text) = text {
         if !Store::valid_pasted_lyrics(text) {
             return Err("Use plain text up to 200 KB.".into());
         }
-        store.set_json_preference(&pref, &serde_json::json!({"provider":"pasted","text":text}))?;
+        serde_json::json!({"provider":"pasted","text":text})
     } else {
-        store.clear_json_preference_if_field_matches(&pref, "provider", "pasted")?;
-    }
+        serde_json::json!({})
+    };
+    save_choice(store, &key, scope, &value)?;
     cache()
         .lock()
         .map_err(|_| "Lyrics unavailable")?
@@ -203,7 +208,7 @@ pub fn remembered(
         return Some(Document {
             document: lyrics::pasted(text),
             pasted_text: Some(text.to_owned()),
-            scope_id: key,
+            scope_id: pasted_scope(&key, text),
             candidates: vec![],
             selection_notice: None,
         });
@@ -656,7 +661,17 @@ async fn search_records(
     };
     (page, records)
 }
-pub fn choose(
+fn choose(
+    snapshot: &Value,
+    visible: Option<LyricsRequestInput>,
+    scope: &str,
+    id: &str,
+) -> Result<Document, String> {
+    select_candidate(None, snapshot, visible, scope, id)
+}
+
+pub fn select_candidate(
+    store: Option<&Store>,
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
     scope: &str,
@@ -665,7 +680,7 @@ pub fn choose(
     let untimed = lyrics::radio_request(snapshot, visible.as_ref()).is_some()
         || lyrics::detected_request(visible.as_ref()).is_some();
     let (key, request, _) = context(snapshot, visible).ok_or("Current playback changed")?;
-    if key != scope {
+    if !scope.starts_with(&key) {
         return Err("Current playback changed; search lyrics again".into());
     }
     let mut entries = cache().lock().map_err(|_| "Lyric candidates unavailable")?;
@@ -676,9 +691,22 @@ pub fn choose(
     let record = entry
         .records
         .get(id)
-        .cloned()
         .ok_or("Choose a current lyric candidate")?;
-    let result = chosen_document(&request, &entry.page, id, record, untimed)?;
+    let result = chosen_document(&request, &entry.page, id, record.clone(), untimed)?;
+    if let Some(store) = store {
+        let candidate = entry
+            .page
+            .candidates
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or("Unknown lyric choice")?;
+        save_choice(
+            store,
+            &key,
+            scope,
+            &serde_json::json!({"candidate":candidate,"record":record}),
+        )?;
+    }
     entry.selected = Some(result.clone());
     Ok(result)
 }
@@ -852,7 +880,17 @@ mod tests {
         assert_eq!(saved.pasted_text.as_deref(), Some(text));
         assert_eq!(saved.document.source_offset_seconds, Some(0.2));
         assert_eq!(saved.document.lines.unwrap()[0].time_seconds, Some(1.5));
-        change_pasted(&store, &snapshot, None, &scope, Some("<b>Example</b>")).unwrap();
+        assert!(change_pasted(&store, &snapshot, None, &scope, Some("Stale")).is_err());
+        change_pasted(
+            &store,
+            &snapshot,
+            None,
+            &saved.scope_id,
+            Some("<b>Example</b>"),
+        )
+        .unwrap();
+        assert!(change_pasted(&store, &snapshot, None, &saved.scope_id, None).is_err());
+        let scope = remembered(&store, &snapshot, None).unwrap().scope_id;
         assert_eq!(
             remembered(&store, &snapshot, None).unwrap().document.status,
             "unsynced"
@@ -959,7 +997,23 @@ mod tests {
         let path = directory.path().join("lyrics.sqlite");
         {
             let store = crate::test_support::open_store(&path).unwrap();
-            remember(&store, &scope, "1").unwrap();
+            // Another client saves and then edits a paste while these results are open.
+            let other = crate::test_support::open_store(&path).unwrap();
+            let save = |seen: &str, text: &str| {
+                // Simulate separate processes: the writer invalidates only its own cache.
+                let results = cache().lock().unwrap().remove(&scope).unwrap();
+                change_pasted(&other, &snapshot, None, seen, Some(text)).unwrap();
+                cache().lock().unwrap().insert(scope.clone(), results);
+            };
+            save(&scope, "First");
+            let select = |seen: &str| select_candidate(Some(&store), &snapshot, None, seen, "1");
+            assert!(select(&scope).is_err());
+            let first = remembered(&store, &snapshot, None).unwrap();
+            save(&first.scope_id, "Second");
+            assert!(select(&first.scope_id).is_err());
+            let second = remembered(&store, &snapshot, None).unwrap();
+            assert_eq!(second.pasted_text.as_deref(), Some("Second"));
+            select(&second.scope_id).unwrap();
         }
         cache().lock().unwrap().remove(&scope);
         assert!(selected(&snapshot, None).is_none());

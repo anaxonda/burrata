@@ -47,7 +47,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean;targetLanguage?:string;sourceLanguage?:string}) => Promise<LyricsTranslationResult>;
-  let { onStation, radio, onRadioLyricsShown, sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", translationOthers = {}, changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings, wordLookup = null }: { /** A live station plays. Its recognized song looks like any other track. */ onStation?: boolean; /** The recognized radio song; undefined: nothing times lyrics on this radio song. */ radio?: RadioLyrics | null; /** Said again and again while radio lyrics are on screen and could be timed. */ onRadioLyricsShown?: () => void; sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string, text?: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; /** The main one. */ translationLanguage?: string; /** For songs that are in the main one. */ translationOthers?: { second?: string | null; last?: string | null }; /** Keeps the last one that was chosen for a song. */ changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void; /** Whether words can be looked up here, and what else this client may do with them. */ wordLookup?: { manage: boolean; translate: boolean; explain?: boolean; /** Words may go to the translation service by themselves: it is free. */ words?: boolean; ai?: PhraseModel | null; reload?: () => Promise<unknown> } | null } = $props();
+  let { onStation, radio, onRadioLyricsShown, sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", translationOthers = {}, changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings, wordLookup = null }: { /** A live station plays. Its recognized song looks like any other track. */ onStation?: boolean; /** The recognized radio song; undefined: nothing times lyrics on this radio song. */ radio?: RadioLyrics | null; /** Said again and again while radio lyrics are on screen and could be timed. */ onRadioLyricsShown?: () => void; sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string, text?: string, expectedPaste?: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; /** The main one. */ translationLanguage?: string; /** For songs that are in the main one. */ translationOthers?: { second?: string | null; last?: string | null }; /** Keeps the last one that was chosen for a song. */ changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void; /** Whether words can be looked up here, and what else this client may do with them. */ wordLookup?: { manage: boolean; translate: boolean; explain?: boolean; /** Words may go to the translation service by themselves: it is free. */ words?: boolean; ai?: PhraseModel | null; reload?: () => Promise<unknown> } | null } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -735,8 +735,9 @@
   async function selectCandidate(id: string, text?: string) {
     const page = id === "paste" || id === "online" ? lyrics : candidatePage ?? lyrics;
     if (!chooseLyrics || !page?.scopeId || candidatesBusy) return;
-    if (id !== "paste" && songLyrics?.pastedText) {
-      const original = songLyrics, before = requestEpoch;
+    const paste = songLyrics?.pastedText ? songLyrics : null;
+    if (id !== "paste" && paste) {
+      const original = paste, before = requestEpoch;
       const message = original.scopeId === "guest"
         ? "This deletes your pasted lyrics for this song from this browser."
         : "This deletes your pasted lyrics for this song here and on devices that sync settings.";
@@ -751,7 +752,11 @@
     candidatesBusy = true;
     try {
       choiceError = "";
-      const result = text === undefined ? await chooseLyrics(page.scopeId, id) : await chooseLyrics(page.scopeId, id, text);
+      // Owner paste scopes carry the revision. Guest text stays in this browser.
+      const scopeId = paste?.scopeId ?? page.scopeId;
+      const result = paste?.scopeId === "guest"
+        ? await chooseLyrics(scopeId, id, text, paste.pastedText)
+        : text === undefined ? await chooseLyrics(scopeId, id) : await chooseLyrics(scopeId, id, text);
       if (expected !== scope || epoch !== requestEpoch || key !== radioKey) return;
       editing = false; draft = "";
       if (id === "paste" || id === "online") candidatePage = null;
@@ -759,8 +764,10 @@
       songLyrics = result; candidatesOpen = false; pairAlternatingLines = result.status === "unsynced" && sourceHasAlternatingLanguages(result); sourceTranslationEnabled = sameTongue(target ?? translationLanguage,"en"); showTranslation = pairAlternatingLines && sourceTranslationEnabled; temporaryTimingOffset = 0; anchorOffset = null; syncMessage = "";
     } catch (error) {
       if (expected !== scope) return;
-      if (id === "paste" || id === "online") choiceError = "Could not change lyrics. Try again.";
-      else candidateMessage = String(error);
+      const message = cleanErrorText(String(error));
+      if (id === "paste" || id === "online") {
+        choiceError = message.startsWith("Lyrics changed.") ? message : "Could not change lyrics. Try again.";
+      } else candidateMessage = message;
     }
     finally { if (expected === scope) candidatesBusy = false; }
   }

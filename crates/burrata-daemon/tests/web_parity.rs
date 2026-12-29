@@ -237,6 +237,22 @@ async fn lyrics_accept_a_visible_track_and_validate_it() {
         .await
         .unwrap();
     assert_eq!(loaded["pastedText"], text);
+    // An owner editing the displayed paste must return its exact scope.
+    let mut edit = paste("Second draft");
+    edit["scopeId"] = loaded["scopeId"].clone();
+    let updated = h
+        .full("select_lyric_candidate", edit.clone())
+        .await
+        .unwrap();
+    assert_eq!(updated["pastedText"], "Second draft");
+    assert_ne!(updated["scopeId"], loaded["scopeId"]);
+    edit["text"] = json!("Stale draft");
+    assert!(h.full("select_lyric_candidate", edit).await.is_err());
+    let reloaded = h
+        .full("get_lyrics", json!({"visibleTrack":visible}))
+        .await
+        .unwrap();
+    assert_eq!(reloaded["pastedText"], "Second draft");
     assert!(
         burrata_providers::lyrics_discovery::for_download(&h.daemon.service.ctx.store, &track)
             .await

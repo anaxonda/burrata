@@ -25,16 +25,24 @@ describe("a guest's own lyrics choice", () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ structuredContent: { result: {} }, isError: false, content: [] }));
     const http = new HttpTransport({ fetch: fetchMock, guest: true });
     await http.call("select_current_track_lyric_candidate", { visibleTrack: song, scopeId: "guest", candidateId });
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body).arguments.candidateId).toBe("12");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).arguments.candidateId).toBeUndefined();
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain("Private draft");
     expect(guestPaste(localStorage, song)?.pastedText).toBe("Private draft");
+  });
+
+  it("returns to automatic lookup after removing a paste over a candidate", () => {
+    rememberGuestLyrics(localStorage, song, "12");
+    setGuestPaste(localStorage, song, "Draft");
+    setGuestPaste(localStorage, song, undefined, "Draft");
+    expect(guestPaste(localStorage, song)).toBeNull();
+    expect(guestLyricsChoice(localStorage, song)).toBeNull();
   });
 
   it("keeps a paste through 201 other choices until a replacement succeeds", () => {
     setGuestPaste(localStorage, song, "My words");
     for (let i = 0; i < 201; i++) rememberGuestLyrics(localStorage, { ...song, trackName: String(i) }, String(i));
     expect(guestPaste(localStorage, song)?.pastedText).toBe("My words");
-    rememberGuestLyrics(localStorage, song, "42");
+    rememberGuestLyrics(localStorage, song, "42", "My words");
     expect(guestPaste(localStorage, song)).toBeNull();
     expect(guestLyricsChoice(localStorage, song)).toBe("42");
   });
@@ -45,9 +53,9 @@ describe("a guest's own lyrics choice", () => {
     expect(guestLyricsChoice(localStorage,radio)).toBeNull();
     expect(guestPaste(localStorage,{...radio,durationSeconds:200})?.lines?.map(l=>l.timeSeconds)).toEqual([2,4]);
     expect(guestPaste(localStorage,{...radio,trackName:"Next"})).toBeNull();
-    setGuestPaste(localStorage,radio,"Example");
+    setGuestPaste(localStorage,radio,"Example","[00:02][00:04]Example");
     expect(guestPaste(localStorage,radio)?.plainLyrics).toBe("Example");
-    setGuestPaste(localStorage,radio);
+    setGuestPaste(localStorage,radio,undefined,"Example");
     expect(guestPaste(localStorage,radio)).toBeNull();
   });
 

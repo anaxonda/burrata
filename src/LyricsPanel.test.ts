@@ -4,6 +4,7 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import { guestPaste, rememberGuestLyrics, setGuestPaste, writeGuestLyrics } from "./lib/guest-lyrics";
 import { answerConfirm, confirmState } from "./lib/confirm.svelte";
 import { webRadioTrack } from "./lib/radio-song-identity";
 import LyricsPanelScopeHarness from "./LyricsPanelScopeHarness.svelte";
@@ -80,8 +81,57 @@ describe("LyricsPanel", () => {
     button("Cancel").click(); await settle();
     button("Show these lyrics").click(); await settle();
     answerConfirm(true); await settle();
-    expect(chooseLyrics).toHaveBeenCalledExactlyOnceWith("results", "42");
+    if (scopeId === "guest") expect(chooseLyrics).toHaveBeenCalledExactlyOnceWith("guest", "42", undefined, "My words");
+    else expect(chooseLyrics).toHaveBeenCalledExactlyOnceWith("song", "42");
     expect(target.textContent).toContain("Online result");
+  });
+
+  it.each([undefined, "Old draft"])("protects a newer guest paste when the panel saw %s", async previous => {
+    const song = {trackName:track.title, artistName:track.artist};
+    if (previous) setGuestPaste(localStorage, song, previous);
+    const findLyrics = async () => ({scopeId:"results", status:"ok", candidates:[
+      {id:"42", trackName:"Song", artistName:"Artist", durationSeconds:180, sourceUrl:"https://example.test"}
+    ]});
+    const chooseLyrics = async (_scope:string, id:string, _text?:string, expected?:string) => {
+      if (id === "paste") {
+        await writeGuestLyrics(() => setGuestPaste(localStorage, song, _text, expected));
+        return guestPaste(localStorage, song)!;
+      }
+      await writeGuestLyrics(() => rememberGuestLyrics(localStorage, song, id, expected));
+      return {scopeId:"guest", status:"unsynced", provider:"lrclib", plainLyrics:"Online result"};
+    };
+    const {target} = render(guestPaste(localStorage, song) ?? {scopeId:"guest", status:"unsynced", provider:"lrclib", plainLyrics:"Earlier"},
+      0, {inlineRequested:true, chooseLyrics, findLyrics});
+    await settle();
+    const button = (label:string) => [...target.querySelectorAll("button")].find(b=>b.textContent===label)!;
+    button("Other lyric results").click(); await settle();
+    const first = destroy;
+    const second = render(guestPaste(localStorage, song) ?? {scopeId:"guest", status:"notFound", provider:"lrclib"},
+      0, {inlineRequested:true, chooseLyrics});
+    destroy = () => { first?.(); unmount(second.instance); };
+    await settle();
+    const otherButton = (label:string) => [...second.target.querySelectorAll("button")].find(b=>b.textContent===label)!;
+    otherButton("Paste lyrics").click(); await settle();
+    const input = second.target.querySelector("textarea")!;
+    input.value = "New draft"; input.dispatchEvent(new Event("input")); await tick();
+    otherButton("Save").click(); await settle();
+    expect(guestPaste(localStorage, song)?.pastedText).toBe("New draft");
+    button("Show these lyrics").click(); await settle();
+    if (previous) {
+      answerConfirm(false); await settle();
+      expect(guestPaste(localStorage, song)?.pastedText).toBe("New draft");
+      button("Show these lyrics").click(); await settle();
+      answerConfirm(true); await settle();
+    }
+    expect(guestPaste(localStorage, song)?.pastedText).toBe("New draft");
+    expect(target.textContent).toContain("Lyrics changed.");
+    button("Paste lyrics").click(); await settle();
+    const staleInput = target.querySelector("textarea")!;
+    staleInput.value = "Stale edit"; staleInput.dispatchEvent(new Event("input")); await tick();
+    button("Save").click(); await settle();
+    expect(target.querySelector("dialog")?.textContent).toContain("Lyrics changed.");
+    expect(guestPaste(localStorage, song)?.pastedText).toBe("New draft");
+    setGuestPaste(localStorage, song, undefined, "New draft");
   });
 
   it("opens the encoded search in the browser or the Android shell", async () => {

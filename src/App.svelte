@@ -662,7 +662,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { consumeStartupPlaybackControls, persistPlaybackControlsWhenOwned, playbackToggleAction } from "./lib/playback-controls";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import type { CurrentTrackLyrics } from "./LyricsPanel.svelte";
-  import { guestLyricsChoice, rememberGuestLyrics, guestPaste, setGuestPaste } from "./lib/guest-lyrics";
+  import { guestLyricsChoice, rememberGuestLyrics, guestPaste, setGuestPaste, writeGuestLyrics } from "./lib/guest-lyrics";
   import { leadArtistName, sameRecording, youtubeSeed } from "./lib/guest-radio";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
@@ -1235,15 +1235,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const result = await call<CurrentTrackLyrics>("get_current_track_lyrics", { visibleTrack });
     return { ...result, scopeId: "guest" };
   }
-  async function chooseCurrentLyrics(scopeId: string, candidateId: string, text?: string): Promise<CurrentTrackLyrics> {
+  async function chooseCurrentLyrics(scopeId: string, candidateId: string, text?: string, expectedPaste?: string): Promise<CurrentTrackLyrics> {
     const visibleTrack = currentVisibleLyricsTrack();
     if (!hostTools && (candidateId === "paste" || candidateId === "online")) {
-      setGuestPaste(localStorage, visibleTrack, text);
+      await writeGuestLyrics(() => setGuestPaste(localStorage, visibleTrack, text, expectedPaste));
       return loadCurrentLyrics();
     }
     const result = await call<CurrentTrackLyrics>("select_current_track_lyric_candidate", { visibleTrack, scopeId, candidateId, text });
     if (hostTools) return result;
-    rememberGuestLyrics(localStorage, visibleTrack, candidateId);
+    await writeGuestLyrics(() => rememberGuestLyrics(localStorage, visibleTrack, candidateId, expectedPaste));
     return { ...result, scopeId: "guest" };
   }
   async function translateCurrentTrackLyrics(sourceHash: string, lines: LyricsSourceLine[], progress?: TranslationProgress, signal?:AbortSignal, options?:{useFallback?:boolean;targetLanguage?:string;sourceLanguage?:string}): Promise<LyricsTranslationResult> {

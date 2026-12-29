@@ -38,19 +38,44 @@ export function guestPaste(storage: Storage, song: NamedSong | undefined) {
   } catch { return null; }
 }
 
-export function setGuestPaste(storage: Storage, song: NamedSong | undefined, text?: string) {
-  const key = songKey(song);
-  if (!key || (text !== undefined && !pastedLyrics(text))) throw new Error("Invalid lyrics");
-  if (text === undefined) storage.removeItem(PRIVATE_PREFIX + key);
-  else storage.setItem(PRIVATE_PREFIX + key, text);
+// Serialize the read and write across tabs wherever Web Locks are available.
+export function writeGuestLyrics(write: () => void) {
+  return navigator.locks ? navigator.locks.request(PRIVATE_PREFIX, write) : write();
 }
 
-export function rememberGuestLyrics(storage: Storage, song: NamedSong | null | undefined, id: string): void {
+function checkPaste(storage: Storage, key: string, expected?: string) {
+  if (storage.getItem(PRIVATE_PREFIX + key) !== (expected ?? null))
+    throw new Error("Lyrics changed. Reload the song and try again.");
+}
+
+export function setGuestPaste(storage: Storage, song: NamedSong | undefined, text?: string, expected?: string) {
+  const key = songKey(song);
+  if (!key || (text !== undefined && !pastedLyrics(text))) throw new Error("Invalid lyrics");
+  checkPaste(storage, key, expected);
+  if (text !== undefined) storage.setItem(PRIVATE_PREFIX + key, text);
+  // Also clear choices left by older clients when returning to automatic lookup.
+  const rows = read(storage);
+  if (rows.some(([saved]) => saved === key))
+    storage.setItem(KEY, JSON.stringify(rows.filter(([saved]) => saved !== key)));
+  if (text === undefined && expected !== undefined) {
+    checkPaste(storage, key, expected);
+    storage.removeItem(PRIVATE_PREFIX + key);
+  }
+}
+
+export function rememberGuestLyrics(storage: Storage, song: NamedSong | null | undefined, id: string, expected?: string): void {
   const key = songKey(song);
   if (!key || id.startsWith("paste:")) return;
+  checkPaste(storage, key, expected);
   try {
     const rows = read(storage).filter(([saved]) => saved !== key);
     storage.setItem(KEY, JSON.stringify([[key, id], ...rows].slice(0, LIMIT)));
-    storage.removeItem(PRIVATE_PREFIX + key);
-  } catch { /* Storage unavailable: the choice lasts until the song changes. */ }
+    if (expected !== undefined) {
+      checkPaste(storage, key, expected);
+      storage.removeItem(PRIVATE_PREFIX + key);
+    }
+  } catch (error) {
+    if (expected !== undefined) throw error;
+    // Storage unavailable: the choice lasts until the song changes.
+  }
 }

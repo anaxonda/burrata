@@ -205,9 +205,14 @@ pub(super) fn call<'a>(
                             .await,
                     );
                 }
-                let result = lyrics_discovery::choose(&snapshot, visible, &scope_id, &candidate_id)
-                    .map_err(failed)?;
-                lyrics_discovery::remember(&ctx.store, &scope_id, &candidate_id).map_err(failed)?;
+                let result = lyrics_discovery::select_candidate(
+                    Some(&ctx.store),
+                    &snapshot,
+                    visible,
+                    &scope_id,
+                    &candidate_id,
+                )
+                .map_err(failed)?;
                 encode(&result)
             }
             "translate_lyrics" => {
