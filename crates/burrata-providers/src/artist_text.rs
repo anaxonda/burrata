@@ -14,8 +14,7 @@ use sha2::{Digest, Sha256};
 const CACHE: &str = "ai.artist-text.v1";
 const KNOWN_TTL: u64 = 365 * 24 * 60 * 60;
 const UNKNOWN_TTL: u64 = 14 * 24 * 60 * 60;
-/// Requests per day (UTC), over all artists.
-const DAILY_MAXIMUM: u32 = 100;
+const BACKOFF: &str = "ai.artist-text.backoff";
 const MAX_SENTENCES: usize = 3;
 const MAX_CHARS: usize = 600;
 const MAX_NAMES: usize = 20;
@@ -178,6 +177,11 @@ pub async fn write(
     let Some(key) = key(track) else {
         return Ok(ArtistText::default());
     };
+    // Different songs can identify the same artist. Recheck the song cache after waiting.
+    let _guard =
+        crate::lyrics_translation::request_lock(&format!("artist:{}", search_fold(&track.artist)))
+            .lock_owned()
+            .await;
     if let Some(found) = remembered(store, &key) {
         return Ok(found);
     }
@@ -187,8 +191,9 @@ pub async fn write(
     let Ok(connection) = connections.ai_connection(AiTask::Information) else {
         return Ok(ArtistText::default());
     };
-    if !store.spend_ai_request("artist-text", DAILY_MAXIMUM)? {
-        return Err("The daily maximum of AI artist texts is used up".into());
+    let service = format!("{:x}", Sha256::digest(connection.base_url.as_bytes()));
+    if store.get_provider_cache(BACKOFF, &service)?.is_some() {
+        return Ok(ArtistText::default());
     }
     let facts = facts(track);
     let answer = post_chat_completion_with_transport(
@@ -199,7 +204,14 @@ pub async fn write(
         "AI context service",
         transport,
     )
-    .await?;
+    .await;
+    if answer
+        .as_ref()
+        .is_err_and(|e| e.ends_with("HTTP 429") || e.ends_with("HTTP 503"))
+    {
+        store.set_provider_cache(BACKOFF, &service, &json!(true), 60)?;
+    }
+    let answer = answer?;
     let (text, names) = answer["choices"][0]["message"]["content"]
         .as_str()
         .and_then(|answer| checked_text(answer, &facts))
@@ -259,8 +271,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(serde_json::from_slice(&body).unwrap());
+            tokio::task::yield_now().await;
             Ok(ChatCompletionHttpResponse {
-                status: 200,
+                status: if self.answer == "busy" { 429 } else { 200 },
                 content_length: None,
                 body: json!({"choices":[{"message":{"content":self.answer}}]})
                     .to_string()
@@ -310,8 +323,15 @@ mod tests {
             answer: NOTE,
             sent: Mutex::default(),
         };
+        while store.spend_ai_request("artist-text", 100).unwrap() {}
         assert_eq!(stored(&store, &song()), ArtistText::default());
-        let first = write(&store, &manager, &song(), &ai).await.unwrap();
+        let track = song();
+        let (first, concurrent) = tokio::join!(
+            write(&store, &manager, &track, &ai),
+            write(&store, &manager, &track, &ai)
+        );
+        let first = first.unwrap();
+        assert_eq!(concurrent.unwrap(), first);
         // The year of birth came from nowhere and is left out.
         assert_eq!(
             first.text.as_deref(),
@@ -328,6 +348,25 @@ mod tests {
                 .unwrap(),
             json!({"artist":"Annelise","song":"Paper Lantern","year":"2026"})
         );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_pauses_other_artist_requests() {
+        let (_directory, store, manager) = setup(Some("key"), ArtistTexts::On);
+        let ai = FakeAi {
+            answer: "busy",
+            sent: Mutex::default(),
+        };
+        assert!(write(&store, &manager, &song(), &ai).await.is_err());
+        let other = Track {
+            artist: "Another".into(),
+            ..song()
+        };
+        assert_eq!(
+            write(&store, &manager, &other, &ai).await.unwrap(),
+            ArtistText::default()
+        );
+        assert_eq!(ai.sent.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

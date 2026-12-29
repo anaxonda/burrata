@@ -23,10 +23,15 @@ fn serve(pages: Vec<(&'static str, u16, String)>) -> (Source, std::sync::mpsc::R
                 .iter()
                 .find(|(page, _, _)| *page == title)
                 .map_or((404, "{}"), |(_, status, body)| (*status, body.as_str()));
+            let retry = if title == "busy" {
+                "Retry-After: 900\r\n"
+            } else {
+                ""
+            };
             let _ = tell.send(title);
             let _ = write!(
                 stream,
-                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} X\r\n{retry}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -34,7 +39,8 @@ fn serve(pages: Vec<(&'static str, u16, String)>) -> (Source, std::sync::mpsc::R
     let source = Source {
         client: client().unwrap(),
         address,
-        resting: Box::leak(Box::default()),
+        traffic: Box::leak(Box::default()),
+        guest: None,
     };
     (source, asked)
 }
@@ -123,11 +129,47 @@ async fn only_a_missing_page_means_no_such_word() {
     assert_eq!(source.find("fr", "French", words(&["zzz"])).await, Ok(None));
     assert!(source.find("fr", "French", words(&["odd"])).await.is_err());
     asked.try_iter().count();
-    // Once more, then it rests: the next word is not even asked for.
+    // A refusal stops retries and the next word is not even asked for.
     let refused = source.find("fr", "French", words(&["busy"])).await;
-    assert!(refused.unwrap_err().contains("wait"));
-    assert!(source.find("fr", "French", words(&["zzz"])).await.is_err());
-    assert_eq!(asked.try_iter().collect::<Vec<_>>(), ["busy", "busy"]);
+    assert_eq!(refused.unwrap_err(), BUSY);
+    assert!(
+        source.traffic.lock().unwrap().resting.unwrap() > Instant::now() + Duration::from_secs(890)
+    );
+    assert_eq!(source.find("fr", "French", words(&["zzz"])).await, Ok(None));
+    assert!(source.find("fr", "French", words(&["new"])).await.is_err());
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), ["busy"]);
+}
+
+#[tokio::test]
+async fn guest_page_limits_leave_room_for_the_owner() {
+    let (mut source, asked) = serve(vec![]);
+    source.guest = Some("first".into());
+    assert_eq!(
+        source
+            .find("fr", "French", words(&["a", "b", "c", "d", "e"]))
+            .await,
+        Err(BUSY.into())
+    );
+    source.guest = Some("second".into());
+    assert_eq!(
+        source
+            .find("fr", "French", words(&["a", "b", "c", "d"]))
+            .await,
+        Ok(None)
+    );
+    assert_eq!(
+        source.find("fr", "French", words(&["f", "g", "h"])).await,
+        Err(BUSY.into())
+    );
+    source.guest = None;
+    assert_eq!(
+        source.find("fr", "French", words(&["owner"])).await,
+        Ok(None)
+    );
+    assert_eq!(
+        asked.try_iter().collect::<Vec<_>>(),
+        ["a", "b", "c", "d", "f", "g", "owner"]
+    );
 }
 
 #[test]
@@ -155,7 +197,7 @@ async fn live_words() {
     for one in list.split(',') {
         let (code, word) = one.split_once(':').unwrap();
         let started = Instant::now();
-        let found = lookup(code, word, &[], false).await;
+        let found = lookup(code, word, &[], false, None).await;
         let micros = started.elapsed().as_micros();
         println!(
             "{}",

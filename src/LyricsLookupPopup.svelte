@@ -110,7 +110,7 @@
           const result = await lookupWord(language, word, longer, startsLine);
           if (mine !== epoch) return;
           answer = result;
-          if (result.found || !translate) return;
+          if (result.found) return;
           const online = await lookupWordOnline(language, word, longer, startsLine);
           if (mine !== epoch) return;
           page = online.found;
@@ -288,8 +288,7 @@
       {:else if !busy && !language}<p class="quiet">Choose the language of the lyrics to see the entry of this word.</p>{@render songChoice()}
       {:else if !busy && !translated && !refused}
         {#if wordless}<p>There is no dictionary for {nameOf(language!)}.</p>
-        {:else if translate || answer?.installed}<p>There is no entry for this word.</p>
-        {:else}<p>The host has no {languageLabel} dictionary.</p>{/if}
+        {:else}<p>There is no entry for this word.</p>{/if}
       {/if}
       {#if !foreign}{@render machine()}{/if}
       {#if request.lineTranslation && !inner}<p class="this-line"><small>This line:</small> {request.lineTranslation}</p>{/if}

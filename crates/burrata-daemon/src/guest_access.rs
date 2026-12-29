@@ -933,6 +933,13 @@ pub fn gate(
             Err(denied("Guests may not download on the host's server"))
         };
     }
+    if name == "lookup_word_online" {
+        return if perms.search_online {
+            Ok(())
+        } else {
+            Err(not_shared(name))
+        };
+    }
     if OPEN_TOOLS.contains(&name) {
         return Ok(());
     }
@@ -2311,12 +2318,15 @@ mod tests {
             assert!(ok(&p, "list_dictionaries", json!({})));
             assert!(ok(&p, "lookup_dictionary_word", word.clone()));
         }
+        assert!(ok(&junco(), "lookup_word_online", word.clone()));
+        let mut offline = junco();
+        offline.search_online = false;
+        assert!(!ok(&offline, "lookup_word_online", word.clone()));
         for name in [
             "download_dictionary",
             "remove_dictionary",
             "translate_lyrics_phrase",
             "explain_lyrics_word",
-            "lookup_word_online",
             "translate_lyrics",
         ] {
             assert!(!ok(&junco(), name, word.clone()), "{name}");

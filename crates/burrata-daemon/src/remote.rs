@@ -297,8 +297,6 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "resolve_any",
     // They follow the host's playback, its Soulseek searches and its artist link choices.
     "get_youtube_transcript",
-    // The host's connection would ask an outside service for whatever a guest types.
-    "lookup_word_online",
     "poll_search_source",
     "preview_artist_links",
     "get_waveform_analysis",
@@ -983,6 +981,7 @@ mod tests {
     const GUEST_ALLOWED: &[&str] = &[
         "list_dictionaries",
         "lookup_dictionary_word",
+        "lookup_word_online",
         "lookup_recording_artwork",
         "resolve_classical_work_composer",
         "catalog_artist_suggestions",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fitBeatCorrection, gridBeatPosition, gridBeatTimeMs, parseBeatGrid, resolveBeatModel, tempoFactor, type BeatGrid } from "./beat-source";
-import { decideCorrection, delayConfirmed, fitTaps, BEAT_SET_MESSAGE, followLive, liveFix, liveFixForSong, liveGrid, rebaseLive, retimedBpm, savingRefused, TEMPO_MISMATCH_MESSAGE } from "./beat-correction";
+import { decideCorrection, delayConfirmed, fitTaps, BEAT_SET_MESSAGE, followLive, liveFix, liveFixForSong, liveGrid, rebaseLive, retimedBpm, savingRefused, TEMPO_REPLACED_MESSAGE } from "./beat-correction";
 import { TAP_ANTICIPATION_MS, TAP_UNEVEN_MESSAGE } from "./tap-delay";
 import { trackWithBeatCorrection } from "./stream-grid";
 import type { Track } from "./types";
@@ -61,7 +61,7 @@ describe("fitting the taps", () => {
   it("refuses uneven or too few taps", () => {
     expect(fitTaps(tapper(heard(), 0, { jitter: 150 }), 0)).toEqual({ ok: false, message: TAP_UNEVEN_MESSAGE });
     expect(fitTaps(tapper(heard(), 0, { slips: [1, 3, 5, 7, 9] }), 0).ok).toBe(false);
-    expect(fitTaps(tapper(heard(5), 0), 0).ok).toBe(false);
+    expect(fitTaps(tapper(heard(5), 0), 0)).toEqual({ ok: false, message: "Tap at least 8 times to set the beat." });
   });
 });
 
@@ -94,12 +94,12 @@ describe("applying a correction to a grid", () => {
     expect(gridBeatTimeMs(half.grid, 1) - gridBeatTimeMs(half.grid, 0)).toBeCloseTo(PERIOD);
     expect(decideCorrection(doubled, doubled, c).message).toBe("Now half as fast");
   });
-  it("leaves a grid that already fits alone, and refuses a tempo no factor explains", () => {
+  it("leaves a grid that already fits alone, and replaces a tempo no factor explains", () => {
     const right = grid(PERIOD, 0);
     expect(decideCorrection(right, right, tapsFor(200)).kind).toBe("fits");
     const other = grid(430, 0);
     expect(fitBeatCorrection(other, tapsFor(0))).toBeNull();
-    expect(decideCorrection(other, other, tapsFor(0))).toEqual({ kind: "mismatch", message: TEMPO_MISMATCH_MESSAGE });
+    expect(decideCorrection(other, other, tapsFor(0))).toEqual({ kind: "save", message: TEMPO_REPLACED_MESSAGE });
     expect([tempoFactor(500, 500), tempoFactor(1500, 500), tempoFactor(500, 1510), tempoFactor(500, 560)]).toEqual([1, 3, 1 / 3, null]);
   });
   it("keeps the local timing of a song whose tempo varies", () => {
@@ -220,6 +220,7 @@ it("trusts a saved delay only when the beat grid could not have been mistaken fo
 });
 
 it("moves a printed BPM only to the corrected beat level", () => {
+  expect(retimedBpm(120, 100)).toBe(100);
   expect(retimedBpm(64, 128)).toBe(128);
   expect(retimedBpm(128, 128.2)).toBe(128);
   expect(retimedBpm(174, 87)).toBe(87);

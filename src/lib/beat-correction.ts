@@ -11,7 +11,7 @@ import type { OutputDelayRecord } from "./output-delay";
 export const BEAT_FITS_MS = 40;
 export const BEAT_FITS_MESSAGE = "The beat already fits";
 export const BEAT_SET_MESSAGE = "Beat set to your taps";
-export const TEMPO_MISMATCH_MESSAGE = "Taps do not match this song’s tempo — try again";
+export const TEMPO_REPLACED_MESSAGE = "Your taps replace the calculated tempo for this song.";
 
 /** Is the delay of this output measured by something that could not have confused it with a misplaced grid? */
 export const delayConfirmed = (r: Pick<OutputDelayRecord, "measuredDelayMs" | "measuredMethod"> | null | undefined) =>
@@ -29,7 +29,7 @@ export type TapFit = { ok: true; correction: BeatCorrection; spreadMs: number } 
 /** Taps are song positions (ms) when tapped; `delayMs` is how much later than that position the sound is heard. */
 export function fitTaps(taps: number[], delayMs: number): TapFit {
   const uneven: TapFit = { ok: false, message: TAP_UNEVEN_MESSAGE };
-  if (taps.length < MIN_KEPT_TAPS) return uneven;
+  if (taps.length < MIN_KEPT_TAPS) return { ok: false, message: `Tap at least ${MIN_KEPT_TAPS} times to set the beat.` };
   const typical = median(taps.slice(1).map((t, i) => t - taps[i]!));
   if (!(typical >= 230 && typical <= 1500)) return uneven;
   // Start from the steady beat near the typical gap that the taps sit closest to (a slip cannot shift the counting),
@@ -74,7 +74,7 @@ export const savingRefused = (error: unknown) => {
 
 const TEMPO_WORDS = new Map([[2, "Now twice as fast"], [1 / 2, "Now half as fast"], [3, "Now three times as fast"], [1 / 3, "Now a third as fast"]]);
 
-export type BeatDecision = { kind: "save"; message: string } | { kind: "fits" | "mismatch"; message: string };
+export type BeatDecision = { kind: "save"; message: string } | { kind: "fits"; message: string };
 
 /** `shown` is the grid the views use now (maybe already corrected), `raw` the analysis itself, which a new correction replaces the old one on.
  *  Without an analysis to go by (`raw` null) steady taps always count. */
@@ -82,7 +82,7 @@ export function decideCorrection(shown: BeatGrid | null, raw: BeatGrid | null, t
   if (!shown) return { kind: "save", message: BEAT_SET_MESSAGE };
   const now = fitBeatCorrection(shown, taps);
   if (now && now.factor === 1 && Math.abs(now.shiftMs) <= BEAT_FITS_MS) return { kind: "fits", message: BEAT_FITS_MESSAGE };
-  if (raw && !fitBeatCorrection(raw, taps)) return { kind: "mismatch", message: TEMPO_MISMATCH_MESSAGE };
+  if (raw && !fitBeatCorrection(raw, taps)) return { kind: "save", message: TEMPO_REPLACED_MESSAGE };
   const factor = tempoFactor(gridPeriodAt(shown, taps.referenceMs), taps.periodMs);
   return { kind: "save", message: factor === 1 && now ? `Beat moved by ${(Math.abs(now.shiftMs) / 1000).toFixed(2)} s` : TEMPO_WORDS.get(factor ?? 0) ?? BEAT_SET_MESSAGE };
 }
@@ -134,8 +134,9 @@ export function rebaseLive(fix: LiveFix, before: number, lock: LiveLock): LiveFi
   return { ...fix, factor, offsetMs: wrap(fix.beatMs - lock.atMs, 60000 / lock.bpm / Math.max(1, factor)) };
 }
 
-/** A BPM number printed elsewhere (metadata, live readout) at the corrected beat level. Only for a changed tempo factor. */
+/** Keep the measured detail at a matching beat level. Otherwise show the tapped tempo. */
 export function retimedBpm(bpm: number, correctedBpm: number | null): number {
   if (!correctedBpm || !(bpm > 0)) return bpm;
-  return [1, 2, 1 / 2, 3, 1 / 3].map(m => bpm * m).reduce((a, b) => (Math.abs(Math.log(b / correctedBpm)) < Math.abs(Math.log(a / correctedBpm)) ? b : a));
+  const factor = tempoFactor(60000 / bpm, 60000 / correctedBpm);
+  return factor === null ? correctedBpm : bpm * factor;
 }

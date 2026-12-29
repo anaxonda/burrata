@@ -113,7 +113,12 @@ pub(super) fn call<'a>(
                     .get("startsLine")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let found = wiktionary::lookup(code, &word, &longer, starts_line)
+                let guest = burrata_store::storage::is_guest_call().then(|| {
+                    crate::device_sync::CALLER
+                        .try_with(|caller| caller.device_id.clone())
+                        .unwrap_or_default()
+                });
+                let found = wiktionary::lookup(code, &word, &longer, starts_line, guest)
                     .await
                     .map_err(CommandError::failed)?;
                 Ok(json!({"language": code, "name": name, "found": found}))
