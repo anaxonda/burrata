@@ -1459,6 +1459,53 @@ fn search_words_are_not_aliases_and_listener_rejections_do_not_rotate() {
 }
 
 #[tokio::test]
+async fn jellyfin_substring_hits_cannot_be_chosen_or_replayed_as_the_same_song() {
+    let (_dir, store) = store();
+    let settings = store.settings().unwrap();
+    let mut wanted = named("home");
+    wanted.title = "Home".into();
+    let ai = FakeAi::new(&[r#"{"match":1}"#, r#"{"match":2}"#]);
+    let ask = asker(&store, ai.clone(), wanted.clone());
+    let catalog = ["Coming Home", "Home"].map(|title| Track {
+        id: format!("jellyfin:{}.{}", "a".repeat(64), title),
+        provider: "jellyfin".into(),
+        title: title.into(),
+        artist: wanted.artist.clone(),
+        duration_seconds: wanted.duration_seconds,
+        ..Track::default()
+    });
+    let rows: Vec<_> = catalog
+        .into_iter()
+        .filter(|row| row.title.contains(wanted.title.as_str()))
+        .filter_map(server_candidate)
+        .collect();
+    assert!(ask.ask(&rows, true).await.unwrap().choice.is_none());
+    assert!(store.ai_match_record(&wanted.id).unwrap()["match"].is_null());
+    assert_eq!(
+        ask.ask(&rows, true).await.unwrap().choice.unwrap().id,
+        rows[1].id
+    );
+    assert_eq!(ai.calls.load(Ordering::SeqCst), 2);
+    let mut record = store.ai_match_record(&wanted.id).unwrap();
+    let replay = |record: &Value| ask.fitness.replay(&store, &wanted, record, &settings);
+    assert_eq!(replay(&record).unwrap().id, rows[1].id);
+    // Simulate an older version having saved the substring hit.
+    record["match"]["id"] = json!(rows[0].id);
+    record["match"]["title"] = json!(rows[0].title);
+    record["match"]["serverTrack"] =
+        rows[0].source_metadata.as_ref().unwrap()["serverTrack"].clone();
+    assert!(remembered_choice(&wanted, &record).is_some());
+    assert!(replay(&record).is_none());
+
+    let mut translated = rows[1].clone();
+    translated.title = "故郷".into();
+    let mut catalog = ask.fitness.clone();
+    assert!(!catalog.fits(&store, &wanted, &translated));
+    catalog.titles.push(translated.title.clone());
+    assert!(catalog.fits(&store, &wanted, &translated));
+}
+
+#[tokio::test]
 async fn only_metadata_crosses_the_server_boundary_and_own_copies_win_ties() {
     let (_dir, store) = store();
     let ai = FakeAi::new(&[r#"{"match":1}"#]);

@@ -3,6 +3,7 @@
 use super::{err, params, OptionalExtension, Result, Store};
 use burrata_core::models::Track;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 /// `library.` records are never evicted with the ordinary provider caches.
 const NAMESPACE: &str = "library.ai-match.v1";
@@ -27,7 +28,15 @@ pub struct AlbumNeighbour {
     pub number: Option<u32>,
 }
 
+// The recording identity includes the service. Keep each retry separate from
+// the once-per-service scheduling marker, even after metadata changes back.
+fn retry_key(track_id: &str, identity: &str) -> String {
+    format!("retry:{:x}:{track_id}", Sha256::digest(identity.as_bytes()))
+}
+
 impl Store {
+    pub const AI_MATCH_UNSURE_SECONDS: u64 = 24 * 60 * 60;
+
     /// `{"match": {...} | null, "rejected": ["youtube:..."]}` for one song.
     pub fn ai_match_record(&self, track_id: &str) -> Result<Value> {
         Ok(self
@@ -157,6 +166,14 @@ impl Store {
         service: &str,
         ttl_seconds: u64,
     ) -> Result<()> {
+        // A definitive refusal can extend the scheduled debit's initial cooldown.
+        // A spent retry is permanent, even if another refusal is recorded.
+        let until =
+            chrono::Utc::now() + chrono::Duration::seconds(ttl_seconds.min(315_576_000) as i64);
+        self.lock_connection()?.execute(
+            "UPDATE provider_cache SET expires_at=?3 WHERE namespace=?1 AND key=?2 AND payload='0'",
+            params![NEXT_REQUESTS, retry_key(track_id, service), until.to_rfc3339()],
+        ).map_err(err)?;
         self.set_provider_cache(NOTHING, track_id, &json!({"service":service}), ttl_seconds)
     }
 
@@ -270,7 +287,6 @@ impl Store {
         maximum: u32,
         identity: Option<&str>,
     ) -> Result<Option<bool>> {
-        use sha2::{Digest, Sha256};
         let key = format!("{:x}:{}", Sha256::digest(service.as_bytes()), track_id);
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -302,33 +318,42 @@ impl Store {
         if scheduled && previous.is_some() {
             return Ok(None);
         }
-        let marker = if retry {
+        let (key, marker) = if retry {
             let Some(identity) = identity else {
                 return Ok(None);
             };
             let marker = format!("retry:{:x}", Sha256::digest(identity.as_bytes()));
+            let recording = retry_key(track_id, identity);
             let cooling: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2
-                 AND expires_at>?3 AND json_extract(payload,'$.service')=?4)",
-                    params![NOTHING, track_id, chrono::Utc::now().to_rfc3339(), identity],
+                 AND expires_at>?3 AND json_extract(payload,'$.service')=?4)
+                 OR EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?5 AND key=?6 AND expires_at>?3)",
+                    params![NOTHING, track_id, chrono::Utc::now().to_rfc3339(), identity, NEXT_REQUESTS, recording],
                     |row| row.get(0),
                 )
                 .map_err(err)?;
             if cooling || previous.as_ref() == Some(&marker) {
                 return Ok(None);
             }
-            marker
-        } else if scheduled {
-            "1".to_owned()
+            (recording, "1")
         } else {
-            "0".to_owned()
+            (key, if scheduled { "1" } else { "0" })
         };
         let spent = Self::debit_ai_request(&tx, "song-matching", maximum)?;
         if spent {
+            if let Some(identity) = identity.filter(|_| scheduled) {
+                // Protect even a transport failure or cancellation immediately after debit.
+                let until = chrono::Utc::now()
+                    + chrono::Duration::seconds(Self::AI_MATCH_UNSURE_SECONDS as i64);
+                tx.execute(
+                    "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,'0',?3)",
+                    params![NEXT_REQUESTS, retry_key(track_id, identity), until.to_rfc3339()],
+                ).map_err(err)?;
+            }
             tx.execute(
                 "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload",
+                 ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,expires_at=excluded.expires_at",
                 params![NEXT_REQUESTS, key, marker, PERMANENT],
             )
             .map_err(err)?;
@@ -523,8 +548,16 @@ mod tests {
         settings.ai_matching.enabled = true;
         original.save_settings(&settings).unwrap();
         assert_eq!(
-            original.spend_ai_match_request("t", "s", true, 2).unwrap(),
+            original
+                .spend_ai_match_for_recording("t", "s", true, 2, Some("identity"))
+                .unwrap(),
             Some(true)
+        );
+        assert_eq!(
+            original
+                .spend_ai_match_for_recording("t", "s", false, 2, Some("identity"))
+                .unwrap(),
+            None
         );
         original
             .remember_ai_match_nothing("t", "identity", 86400)
@@ -532,13 +565,15 @@ mod tests {
         original
             .reject_ai_match("t", "youtube:aaaaaaaaaaa", true)
             .unwrap();
+        original.prune_provider_cache(1).unwrap();
+        assert!(!original.ai_match_found_nothing("t", "identity").unwrap());
         drop(original);
         let reopened = Store::open(
             &dir.path().join("ai.sqlite"),
             std::sync::Arc::new(crate::hooks::NoopStoreHooks),
         )
         .unwrap();
-        let (_dir, restored) = store();
+        let (restore_dir, restored) = store();
         restored.save_settings(&settings).unwrap();
         reopened.carry_ai_limits_into(&restored).unwrap();
         assert_eq!(
@@ -558,6 +593,25 @@ mod tests {
         assert_eq!(ask(false), Some(true));
         assert_eq!(ask(false), None);
         assert!(!restored.spend_ai_request("song-matching", 2).unwrap());
+        assert_eq!(
+            restored
+                .spend_ai_match_for_recording("t", "s", false, 4, Some("corrected"))
+                .unwrap(),
+            Some(true)
+        );
+        drop(restored);
+        let restarted = Store::open(
+            &restore_dir.path().join("ai.sqlite"),
+            std::sync::Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        assert_eq!(
+            restarted
+                .spend_ai_match_for_recording("t", "s", false, 4, Some("identity"))
+                .unwrap(),
+            None
+        );
+        assert!(restarted.spend_ai_request("song-matching", 4).unwrap());
     }
 
     #[test]

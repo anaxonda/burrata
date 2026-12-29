@@ -22,7 +22,7 @@ use tokio::time::Instant as Clock;
 pub const DAILY_MAXIMUM: u32 = 50;
 const NOTHING_TTL: u64 = 7 * 24 * 60 * 60;
 /// An answer given while the search was still running, or one that could not be read.
-const UNSURE_TTL: u64 = 24 * 60 * 60;
+const UNSURE_TTL: u64 = Store::AI_MATCH_UNSURE_SECONDS;
 /// Time kept back so that the search's own refusal is reported instead of a timeout.
 const RESERVE: Duration = Duration::from_millis(250);
 const MAX_UPLOADS: usize = 60;
@@ -668,14 +668,37 @@ fn names_song(candidate: &Candidate, titles: &[String]) -> bool {
     })
 }
 
+fn version_label() -> &'static regex::Regex {
+    static LABEL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    LABEL.get_or_init(|| {
+        regex::Regex::new(r" (?:radio edit|single version|album version|edit|(?:\d{4} )?remaster(?:ed)?(?: \d{4})?|live(?: (?:in|at) (.+))?)$")
+            .expect("static version labels")
+    })
+}
+
+// Unlike upload captions, server titles have separate artist credits. Only
+// a recognized version suffix may be absent on one side of the comparison.
+fn same_server_title(title: &str, found: &str) -> bool {
+    use burrata_core::recording_identity::title_search_fold;
+    let wanted = title_search_fold(title);
+    let found = title_search_fold(found);
+    if wanted.is_empty() || found.is_empty() {
+        return false;
+    }
+    let label = version_label();
+    wanted == found
+        || label
+            .find(&wanted)
+            .is_some_and(|m| &wanted[..m.start()] == found.as_str())
+        || label
+            .find(&found)
+            .is_some_and(|m| &found[..m.start()] == wanted.as_str())
+}
+
 // Only a missing label can excuse a version conflict. Account for the entire caption
 // so a named mix, a different edit or another song cannot hide behind a familiar suffix.
 fn missing_label(track: &Track, candidate: &Candidate, names: &[String]) -> bool {
-    static LABEL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let label = LABEL.get_or_init(|| {
-        regex::Regex::new(r" (?:radio edit|single version|album version|edit|(?:\d{4} )?remaster(?:ed)?(?: \d{4})?|live(?: (?:in|at) (.+))?)$")
-            .expect("static version labels")
-    });
+    let label = version_label();
     let album = plain_words(track.album.as_deref().unwrap_or_default());
     let version = track.version.as_deref().unwrap_or_default().trim();
     let wanted = plain_words(&format!("{} {version}", track.title));
@@ -758,6 +781,18 @@ struct Fitness {
 }
 
 impl Fitness {
+    fn replay(
+        &self,
+        store: &Store,
+        track: &Track,
+        record: &Value,
+        settings: &Settings,
+    ) -> Option<Candidate> {
+        remembered_choice(track, record)
+            .filter(|c| is_server(&c.provider) || providers(track, settings).contains(&c.provider))
+            .filter(|c| run_store_on_blocking_worker(|| self.fits(store, track, c)))
+    }
+
     fn fits(&self, store: &Store, track: &Track, candidate: &Candidate) -> bool {
         let known_source = candidate.id.split_once(':').is_some_and(|(provider, id)| {
             provider == candidate.provider && valid_source_id(provider, id)
@@ -790,22 +825,43 @@ impl Fitness {
             return false;
         }
         let names = &self.artist_names;
-        let artist = names_artist(candidate, names);
-        // A different title in the same script is not rescued by the artist or runtime.
-        // Cross-script choices still need independent performer evidence.
-        let different_script = matches!(
-            (crate::search_names::latin_only(&track.title),crate::search_names::latin_only(&candidate.title)),
-            (Some(a),Some(b)) if a!=b
-        );
-        if !artist
-            || (!names_song(candidate, &self.titles)
-                && !different_script
-                && !missing_label(track, candidate, names))
-        {
+        if !names_artist(candidate, names) {
             return false;
         }
+        // Server titles are structured credits. Compare the complete title, even
+        // across scripts, and run diagnostics against the matching catalog spelling.
+        let server = is_server(&candidate.provider);
+        let mut alternate;
+        let reference = if server {
+            let Some(title) = self
+                .titles
+                .iter()
+                .find(|title| same_server_title(title, &candidate.title))
+            else {
+                return false;
+            };
+            if title == &track.title {
+                track
+            } else {
+                alternate = track.clone();
+                alternate.title = title.clone();
+                &alternate
+            }
+        } else {
+            let different_script = matches!(
+                (crate::search_names::latin_only(&track.title),crate::search_names::latin_only(&candidate.title)),
+                (Some(a),Some(b)) if a!=b
+            );
+            if !names_song(candidate, &self.titles)
+                && !different_script
+                && !missing_label(track, candidate, names)
+            {
+                return false;
+            }
+            track
+        };
         let (_, compared) = policy_matching::evaluate_with_diagnostics(
-            track,
+            reference,
             &[],
             &[],
             None,
@@ -814,10 +870,11 @@ impl Fitness {
             store,
         );
         use crate::recording_match::Comparison::Conflict;
-        compared.dimensions.isrc != Conflict
+        (!server || compared.dimensions.title != Conflict)
+            && compared.dimensions.isrc != Conflict
             && compared.dimensions.runtime != Conflict
             && ((kinds_fit && compared.dimensions.version != Conflict)
-                || (can_omit && artist && missing_label(track, candidate, names)))
+                || (can_omit && missing_label(reference, candidate, names)))
     }
 }
 
@@ -1859,26 +1916,22 @@ async fn ask_for_playback(
             .collect(),
         matching_level: settings.matching_level,
     };
-    if let Some(choice) = remembered_choice(track, &record)
-        .filter(|c| is_server(&c.provider) || providers(track, settings).contains(&c.provider))
-    {
-        if run_store_on_blocking_worker(|| fitness.fits(store, track, &choice)) {
-            trace.event("ai_match_remembered", "other", json!({"ok":true}));
-            let own = SourceTrace::new(trace.native_operation_id.clone(), None, None);
-            if let Some(source) = open(
-                store,
-                acquisition,
-                track,
-                choice,
-                cancel.clone(),
-                &own,
-                deadline,
-                |fresh| fitness.fits(store, track, fresh),
-            )
-            .await
-            {
-                return Help::Chosen(source);
-            }
+    if let Some(choice) = fitness.replay(store, track, &record, settings) {
+        trace.event("ai_match_remembered", "other", json!({"ok":true}));
+        let own = SourceTrace::new(trace.native_operation_id.clone(), None, None);
+        if let Some(source) = open(
+            store,
+            acquisition,
+            track,
+            choice,
+            cancel.clone(),
+            &own,
+            deadline,
+            |fresh| fitness.fits(store, track, fresh),
+        )
+        .await
+        {
+            return Help::Chosen(source);
         }
     }
     let still_next = match allowed() {
