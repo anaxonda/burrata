@@ -377,7 +377,7 @@ Set the download daemon's music directory to the existing music library before e
 ## Automatic album loudness (0.1.68)
 
 - `set_loudness_settings` and the `loudness` patch in `update_settings` accept `measureOnlineSongs`. The values are `played` (default, no extra downloads), `wifi` (unmetered) and `always`. The `navigate_ui` target is `loudness-online-setting` in Playback when Album mode is on.
-- Importing `wifi` or `always` pauses background stream analysis until review, even when only volume normalization is selected.
+- Importing `wifi` or `always` pauses background stream analysis until review, even when only volume normalization is selected. The review returns `measureOnlineSongs` so the checkbox can explain album downloads and mobile data charges. A saved `reviewedAt` keeps settings-only choices editable after restart.
 - The playback host starts one low-priority job for an album run of 2–200 distinct songs. The job skips guests, measured songs and streams being played or preloaded. Local files follow the pause preference. Jellyfin and Subsonic count as online, including on a LAN. Measuring ahead can load about 50 MB per album and incur mobile data charges.
 - Android checks the active network. Desktop and server use their own connection and assume unmetered if cost information is unavailable. A change in cost or settings cancels the current batch. Low memory and power saving defer work. Restoring a queue starts no job.
 - The existing `measure_album_loudness` command remains available to API and CLI callers. Album gain takes effect on the next song. Measurements stay on the playback host in this release.

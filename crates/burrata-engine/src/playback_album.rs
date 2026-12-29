@@ -695,6 +695,7 @@ mod tests {
             let ahead = policy != MeasureOnlineSongs::Played;
             let review = restore_work_policy::state(&store, &no_enrichment_progress).unwrap();
             assert_eq!(review.review_required, ahead);
+            assert_eq!(review.measure_online_songs, Some(policy));
             assert_eq!(
                 restore_work_policy::is_paused(
                     &store,
@@ -705,18 +706,32 @@ mod tests {
             let state = playing();
             let album = Album::playing(&state, Trigger::from_state(&state), &settings).unwrap();
             let pending = album.pending(&store, ahead, &HashSet::new());
-            let candidate = |metered| {
+            let candidate = |store: &Store, metered| {
                 Conditions {
                     network: "test".into(),
                     paused: false,
                     metered,
                 }
-                .eligible(&store, settings.measure_online_songs, &pending)
+                .eligible(store, settings.measure_online_songs, &pending)
                 .map(|track| track.id.as_str())
             };
-            assert_eq!(candidate(true), None);
-            assert_eq!(candidate(false), None);
+            assert_eq!(candidate(&store, true), None);
+            assert_eq!(candidate(&store, false), None);
             if ahead {
+                restore_work_policy::review(
+                    &store,
+                    ResumeAutomaticWork::default(),
+                    &no_enrichment_progress,
+                )
+                .unwrap();
+                drop(store);
+                let store = crate::storage_open::open_store(&db).unwrap();
+                let reopened = restore_work_policy::state(&store, &no_enrichment_progress).unwrap();
+                assert!(reopened.snapshot_id.is_none());
+                assert!(reopened.reviewed_at.is_some());
+                assert_eq!(reopened.measure_online_songs, Some(policy));
+                assert_eq!(candidate(&store, true), None);
+                assert_eq!(candidate(&store, false), None);
                 restore_work_policy::review(
                     &store,
                     ResumeAutomaticWork {
@@ -726,9 +741,9 @@ mod tests {
                     &no_enrichment_progress,
                 )
                 .unwrap();
-                assert_eq!(candidate(false), Some("jellyfin:third"));
+                assert_eq!(candidate(&store, false), Some("jellyfin:third"));
                 assert_eq!(
-                    candidate(true).is_some(),
+                    candidate(&store, true).is_some(),
                     policy == MeasureOnlineSongs::Always
                 );
             }

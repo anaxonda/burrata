@@ -13,6 +13,7 @@ const pausedPolicy = {
   snapshotId: "snapshot-test",
   reviewedAt: null,
   warning: null,
+  measureOnlineSongs: "played",
   categories: [
     { kind: "metadata_retag_analysis", paused: true, pendingCount: 3, writesAudioTags: true, queriesProviders: false },
     { kind: "asset_autotag", paused: true, pendingCount: 2, writesAudioTags: true, queriesProviders: true },
@@ -46,6 +47,7 @@ describe("RestoreWorkReview", () => {
     expect(document.body.textContent).toContain("2 pending");
     expect(document.body.textContent).toContain("1 pending");
     expect(document.body.textContent).toContain("On playback");
+    expect(document.body.textContent).not.toContain("whole album");
     expect(document.body.textContent).toContain("does not save audio or change library metadata");
     expect(call).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith("get_restore_work_policy");
@@ -73,6 +75,36 @@ describe("RestoreWorkReview", () => {
     expect(onReviewed).toHaveBeenCalledTimes(2);
     expect(onReviewed.mock.calls[1][0].reviewRequired).toBe(false);
     expect(onReviewed.mock.calls[1][0].categories.find((category: { kind: string }) => category.kind === "background_stream_media_analysis").paused).toBe(false);
+  });
+
+  it.each([
+    ["always", null, "“Always ahead” lets Burrata download unplayed songs even on mobile data."],
+    ["always", "2026-12-29T12:00:00Z", "“Always ahead” lets Burrata download unplayed songs even on mobile data."],
+    ["wifi", null, "“Ahead on Wi-Fi” lets Burrata download unplayed songs on unmetered connections."],
+    [null, null, "Measuring ahead can download unplayed songs even on mobile data."],
+  ])("discloses %s downloads on the checkbox for a settings import (reviewed at %s)", async (measureOnlineSongs, reviewedAt, disclosure) => {
+    const policy = {
+      ...pausedPolicy, snapshotId: null, reviewRequired: !reviewedAt, reviewedAt,
+      measureOnlineSongs,
+    };
+    mocks.call.mockResolvedValue(policy);
+    const instance = mount(RestoreWorkReview, { target: document.body });
+    destroy = () => unmount(instance);
+    await settle();
+
+    const label = [...document.querySelectorAll("label")].find(row => row.textContent?.includes("Streamed songs and album volume"))!;
+    expect(label.textContent).toContain(disclosure);
+    expect(label.textContent).toContain("In Album mode this can load the whole album (about 50 MB). Mobile data charges may apply.");
+    expect(label.textContent).not.toContain("On playback");
+    const checkbox = label.querySelector("input")!;
+    expect(checkbox.checked).toBe(false);
+    checkbox.click();
+    await settle();
+    document.querySelector("button")!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("review_restored_automatic_work", {
+      resume: expect.objectContaining({ backgroundStreamMediaAnalysis: true }),
+    });
   });
 
   it("preserves older reviewed choices when the new stream category remains paused", async () => {

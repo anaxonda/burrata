@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import type { LoudnessSettings } from "./lib/loudness-normalization";
   import { call } from "./lib/api";
 
   type WorkKind = "metadata_retag_analysis" | "asset_autotag" | "background_source_preparation" | "background_stream_media_analysis" | "playlist_enrichment";
@@ -16,6 +17,7 @@
     snapshotId: string | null;
     reviewedAt: string | null;
     warning: string | null;
+    measureOnlineSongs?: LoudnessSettings["measureOnlineSongs"] | null;
     categories: Category[];
   };
   type Resume = {
@@ -57,8 +59,8 @@
       resumeKey: "backgroundSourcePreparation",
     },
     background_stream_media_analysis: {
-      title: "Full streamed-track analysis on playback",
-      explanation: "Fetches the exact playing source for one bounded BPM/key/waveform analysis; it does not save audio or change library metadata.",
+      title: "Streamed songs and album volume",
+      explanation: "Loads the whole song during playback to check its tempo, key and waveform. It does not save audio or change library metadata.",
       resumeKey: "backgroundStreamMediaAnalysis",
     },
     playlist_enrichment: {
@@ -102,7 +104,7 @@
   onMount(() => { void load(); });
 </script>
 
-{#if policy?.snapshotId || policy?.reviewRequired || loading || error}
+{#if policy?.snapshotId || policy?.reviewRequired || policy?.reviewedAt || loading || error}
   <section class="restore-work-review settings-group" aria-labelledby="restore-work-review-title">
     <header>
       <h2 id="restore-work-review-title">{policy?.reviewRequired ? "Automatic work is paused" : "Automatic work review"}</h2>
@@ -126,8 +128,20 @@
             <span class="work-copy">
               <strong>{item.title}</strong>
               <small>{item.explanation}</small>
+              {#if category.kind === "background_stream_media_analysis" && policy.measureOnlineSongs !== "played"}
+                <small>
+                  {#if policy.measureOnlineSongs === "always"}
+                    “Always ahead” lets Burrata download unplayed songs even on mobile data.
+                  {:else if policy.measureOnlineSongs === "wifi"}
+                    “Ahead on Wi-Fi” lets Burrata download unplayed songs on unmetered connections.
+                  {:else}
+                    Measuring ahead can download unplayed songs even on mobile data.
+                  {/if}
+                  In Album mode this can load the whole album (about 50 MB). Mobile data charges may apply.
+                </small>
+              {/if}
             </span>
-            <span class="work-count">{category.kind === "background_stream_media_analysis" ? "On playback" : category.progress ? `${category.progress.done} done · ${category.progress.remaining} remaining · ${category.progress.skipped} skipped` : `${category.pendingCount} pending`}</span>
+            <span class="work-count">{category.kind === "background_stream_media_analysis" ? (policy.measureOnlineSongs === "played" ? "On playback" : "") : category.progress ? `${category.progress.done} done · ${category.progress.remaining} remaining · ${category.progress.skipped} skipped` : `${category.pendingCount} pending`}</span>
           </label>
         {/each}
       </fieldset>

@@ -60,6 +60,8 @@ pub struct RestoreWorkPolicyState {
     pub snapshot_id: Option<String>,
     pub reviewed_at: Option<String>,
     pub warning: Option<String>,
+    #[serde(default)]
+    pub measure_online_songs: Option<crate::loudness_manager::MeasureOnlineSongs>,
     pub categories: Vec<AutomaticWorkCategoryState>,
 }
 
@@ -261,7 +263,8 @@ pub fn review(
     // replace it with a fresh, validated choice instead of leaving the user
     // unable to recover through the UI.
     let mut policy = read_policy(store).unwrap_or_else(|_| PersistedPolicy::fail_closed());
-    if !policy.review_required && policy.snapshot_id.is_none() {
+    // Settings-only imports have no snapshot ID. Keep their saved choices editable.
+    if !policy.review_required && policy.snapshot_id.is_none() && policy.reviewed_at.is_none() {
         return Err("There is no restored automatic work to review".into());
     }
     policy.review_required = false;
@@ -317,6 +320,9 @@ fn state_with_policy(
         snapshot_id: policy.snapshot_id,
         reviewed_at: policy.reviewed_at,
         warning,
+        measure_online_songs: crate::loudness_manager::load_settings(store)
+            .ok()
+            .map(|settings| settings.measure_online_songs),
         categories: vec![
             AutomaticWorkCategoryState {
                 kind: AutomaticWorkKind::MetadataRetagAnalysis,
