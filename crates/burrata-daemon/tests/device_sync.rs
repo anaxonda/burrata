@@ -4767,6 +4767,9 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
     assert_eq!(phone.sync().status().unwrap()["unappliedChanges"], 0);
     let report = phone.sync().sync_now(None).await.unwrap();
     assert_eq!(report["peers"][0]["ok"], true, "{report}");
+    // Announcements go on with a growing gap while changes keep coming, so a slow
+    // machine may rightly see more of them.
+    let allowed = 10 + started.elapsed().as_secs() / 8;
 
     // One more song in one list: no folder or section changed, the open page still hears of it.
     phone.sync().set_max_rounds(200);
@@ -4788,8 +4791,8 @@ async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
     };
     let (sub, seen) = count(told).await;
     assert!(
-        (1..=10).contains(&seen),
-        "{seen} reloads for one first sync"
+        (1..=allowed).contains(&seen),
+        "{seen} reloads for one first sync, {allowed} allowed"
     );
     told = sub;
     phone.sync().sync_now(None).await.unwrap();
