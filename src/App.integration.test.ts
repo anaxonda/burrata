@@ -15011,6 +15011,37 @@ describe("native playback frontend", () => {
       await settle(); await settle();
     }
 
+    it.each(["estimated", "tagged", "typed", "single"])("keeps playing tempo sources separate (%s)", async source => {
+      localStorage.setItem("burrata.dual-tempo.v1", source === "single" ? "0" : "1");
+      localStorage.setItem(gridBarKey, "1");
+      onTestFinished(() => { localStorage.removeItem("burrata.dual-tempo.v1"); localStorage.removeItem(gridBarKey); });
+      const track = { ...gridTrack, bpm: source === "estimated" ? 146 : 110, provenance: {
+        manualFields: { bpm: source === "typed" },
+        bpmAnalysis: { bpm: 146, confidence: .9, beatGrid: { firstBeatMs: 250 } },
+      } };
+      savedChartTracks = [track];
+      const original = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation(async (command, args) => {
+        if (command === "get_settings") return { ...await original(command, args), liveBpmEnabled: true };
+        if (command === "get_live_playback_estimates") return { bpm: {
+          trackId: track.id, generation: 36, seekSerial: 0, bpm: 110, relatedTempoAlternativeBpm: 220,
+          confidence: .8, windowSeconds: 12, lastBeatAgoMs: 0, beatPhaseConfidence: .7,
+        } };
+        return original(command, args);
+      });
+      mountNative(makeNativeSnapshot({ generation: 36, seekSerial: 0, status: "playing", paused: false,
+        track, trackId: track.id, queue: [track], currentIndex: 0, position: 10, duration: 240 }));
+      await settle();
+      const label = source === "estimated" ? "146 / 73 BPM" : source === "single" ? "110 BPM" : "110 / 55 BPM";
+      expect.soft(document.querySelector(".shared-track-list")?.textContent).toContain(label);
+      document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click(); await settle();
+      expect.soft(document.querySelector(".playing-info")?.textContent).toContain("Tempo" + label);
+      expect.soft(document.querySelector(".live-bpm dd")?.textContent).toBe(source === "single" ? "110 BPM" : "110 / 220 BPM");
+      eventHandlers.get("automation-player-panel")!({ event: "automation-player-panel", id: 1, payload: { requestId: "open-np", panel: "now-playing" } });
+      await settle(); await settle();
+      expect(document.querySelector(".g-info")?.textContent).toContain(label);
+    });
+
     it.each([true, false])("pairs live BPM only with a locked tempo (locked: %s)", async locked => {
       localStorage.setItem("burrata.dual-tempo.v1", "1");
       onTestFinished(() => localStorage.removeItem("burrata.dual-tempo.v1"));

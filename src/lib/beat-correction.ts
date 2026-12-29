@@ -3,7 +3,7 @@
  * delay is already known by then, so a late speaker is not mistaken for a misplaced grid). Applying it to a grid is in
  * beat-source.ts; here is the fit of the taps, what a session should do with it, and the live (radio) variant. Pure maths.
  */
-import { fitBeatCorrection, gridPeriodAt, tempoFactor, type BeatCorrection, type BeatGrid } from "./beat-source";
+import { fitBeatCorrection, gridBeatTimeMs, gridPeriodAt, tempoFactor, type BeatCorrection, type BeatGrid } from "./beat-source";
 import { MAX_TAP_SPREAD_MS, MIN_KEPT_TAPS, OUTLIER_PERIOD_FRACTION, TAP_ANTICIPATION_MS, TAP_UNEVEN_MESSAGE } from "./tap-delay";
 import type { OutputDelayRecord } from "./output-delay";
 
@@ -76,7 +76,8 @@ const TEMPO_WORDS = new Map([[2, "Now twice as fast"], [1 / 2, "Now half as fast
 
 /** Keep an existing beat in place, including any earlier phase adjustment. */
 export function octaveCorrection(grid: BeatGrid, targetBpm: number): BeatCorrection {
-  const referenceMs = grid.firstBeatMs;
+  // A phase shift can put beat zero before the recording. Keep the same parity at half tempo.
+  const referenceMs = grid.firstBeatMs < 0 ? gridBeatTimeMs(grid, targetBpm < grid.bpm ? 2 : 1) : grid.firstBeatMs;
   return { referenceMs, periodMs: gridPeriodAt(grid, referenceMs) * (targetBpm < grid.bpm ? 2 : .5) };
 }
 
