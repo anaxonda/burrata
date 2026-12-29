@@ -9147,6 +9147,8 @@ pub struct RecoveryAcquisitionFixture {
 pub(crate) struct NativeRetryFixture {
     pub ordinary: bool,
     pub shared: bool,
+    pub soundcloud_delay: Duration,
+    pub extraction_delay: Duration,
     pub upload: Candidate,
     pub lookups: AtomicU64,
     pub searches: AtomicU64,
@@ -11727,12 +11729,17 @@ impl AcquisitionManager {
                 deadline.instant() == fixture.deadline
                     || fixture.allow_earlier_deadline && deadline.instant() < fixture.deadline
             );
-            #[cfg(test)]
-            if self.app_service::<NativeRetryFixture>().is_some() {
-                tokio::time::sleep(Duration::from_millis(4545)).await;
-            }
             fixture.extractions.fetch_add(1, Ordering::SeqCst);
             fixture.extraction_started.notify_one();
+            #[cfg(test)]
+            if let Some(retry) = self.app_service::<NativeRetryFixture>() {
+                tokio::time::timeout_at(
+                    deadline.instant(),
+                    tokio::time::sleep(retry.extraction_delay),
+                )
+                .await
+                .map_err(|_| "Fixture extraction timed out".to_owned())?;
+            }
             if fixture.hold_extraction {
                 std::future::pending::<()>().await;
             }

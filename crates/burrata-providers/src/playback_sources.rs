@@ -5444,13 +5444,18 @@ impl AliasResolutionPass {
             .unwrap_or(usize::MAX)
     }
     fn has_remaining_alias_attempt(&self, limit: usize) -> bool {
+        self.has_alias_work(limit, None)
+    }
+    fn has_alias_work(&self, limit: usize, provider: Option<&str>) -> bool {
         if limit == 1 && self.total_used() >= 1 {
             return false;
         }
+        let eligible =
+            |name: &str| provider.is_none_or(|wanted| wanted == name) && self.used(name) < limit;
         let candidates = self
             .rejected
             .lock()
-            .map(|rows| rows.iter().any(|row| self.used(&row.provider) < limit))
+            .map(|rows| rows.iter().any(|row| eligible(&row.provider)))
             .unwrap_or(false);
         let spare = self
             .spare_queries
@@ -5458,7 +5463,7 @@ impl AliasResolutionPass {
             .map(|queries| {
                 queries
                     .iter()
-                    .any(|(provider, spare)| *spare && self.used(provider) < limit)
+                    .any(|(provider, spare)| *spare && eligible(provider))
             })
             .unwrap_or(false);
         candidates || spare
@@ -8861,6 +8866,15 @@ async fn resolve_serial(
             );
         }
     }
+    let multiple_providers = providers.len() > 1;
+    // A failed search may have left neither a candidate nor a spare query.
+    // Don't reserve retry time for it. Bandcamp has independent album discovery.
+    if alias_pass.retry {
+        providers.retain(|provider| {
+            (provider == "bandcamp" && bandcamp_eligible)
+                || alias_pass.has_alias_work(attempt_limit, Some(provider))
+        });
+    }
     let mut linked_album_lookup = LinkedAlbumLookup::Inline;
     if bandcamp_eligible && crate::bandcamp_fallback::has_exact_linked_album_reference(track) {
         if let Some(position) = providers.iter().position(|provider| provider == "bandcamp") {
@@ -8912,7 +8926,6 @@ async fn resolve_serial(
     } else {
         0
     };
-    let multiple_providers = providers.len() > 1;
     let provider_count = providers.len();
     'providers: for (provider_index, provider) in providers.into_iter().enumerate() {
         // Preserve the configured order's priority. Equal division gave a cold
@@ -15948,7 +15961,7 @@ mod tests {
             let delay = |ms| tokio::time::sleep(Duration::from_millis(ms));
             self.searches.fetch_add(1, Ordering::SeqCst);
             if provider == "soundcloud" {
-                delay(4219).await;
+                tokio::time::sleep(self.soundcloud_delay).await;
                 assert_eq!(
                     self.lookups.load(Ordering::SeqCst),
                     0,
@@ -15997,7 +16010,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn cold_dragonfly_waits_for_ordinary_providers_and_uses_new_names_once() {
         use std::sync::atomic::Ordering;
-        for (ordinary, shared) in [(true, false), (false, true), (false, false)] {
+        for (ordinary, shared, seconds, soundcloud_ms, extraction_ms, plays) in [
+            (true, false, 30, 4219, 4545, true),
+            (false, true, 30, 4219, 4545, true),
+            (false, false, 30, 4219, 4545, true),
+            // A failed SoundCloud search has no retry. Reserving four seconds
+            // for it would leave only 7.104 seconds for extraction.
+            (false, false, 30, 8500, 8000, true),
+            (false, false, 20, 4219, 4545, true),
+            // With one attempt, ordinary searches run serially. At 15.293 s,
+            // extraction fits the outer deadline but consumes the output reserve.
+            (false, false, 20, 4219, 4200, false),
+        ] {
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(
                 crate::test_support::open_store(&directory.path().join("cold.sqlite")).unwrap(),
@@ -16058,7 +16082,8 @@ mod tests {
                 });
                 (upload, metadata)
             };
-            let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+            settings.playback_startup_timeout_seconds = seconds;
+            let deadline = PlaybackDeadline::after(settings.playback_startup_timeout());
             let io = Arc::new(acquisition::RecoveryAcquisitionFixture {
                 audio: acquisition::PreviewAudio {
                     url: "https://fixture.invalid/audio.m4a".into(),
@@ -16089,6 +16114,8 @@ mod tests {
             let fixture = Arc::new(acquisition::NativeRetryFixture {
                 ordinary,
                 shared,
+                soundcloud_delay: Duration::from_millis(soundcloud_ms),
+                extraction_delay: Duration::from_millis(extraction_ms),
                 upload,
                 lookups: Default::default(),
                 searches: Default::default(),
@@ -16109,11 +16136,20 @@ mod tests {
                 &trace,
                 &[],
                 deadline,
-                2,
+                // Isolate the child timeout from transient transport retries.
+                if plays { 2 } else { 1 },
             ))
-            .await
-            .unwrap();
-            assert_eq!(source.candidate.unwrap().id, fixture.upload.id);
+            .await;
+            if plays {
+                assert_eq!(source.unwrap().candidate.unwrap().id, fixture.upload.id);
+                assert!(deadline.remaining() > OUTPUT_RESERVE);
+                if seconds == 30 && soundcloud_ms == 4219 {
+                    assert!(deadline.remaining() > Duration::from_secs(11));
+                }
+            } else {
+                assert!(source.is_err());
+                assert!(!deadline.remaining().is_zero() && deadline.remaining() <= OUTPUT_RESERVE);
+            }
             assert_eq!(
                 fixture.lookups.load(Ordering::SeqCst),
                 if ordinary || shared { 0 } else { 1 }
@@ -16123,8 +16159,7 @@ mod tests {
                 if ordinary { 2 } else { 3 }
             );
             assert_eq!(io.extractions.load(Ordering::SeqCst), 1);
-            assert_eq!(io.validations.load(Ordering::SeqCst), 1);
-            assert!(deadline.remaining() > Duration::from_secs(11));
+            assert_eq!(io.validations.load(Ordering::SeqCst), u64::from(plays));
         }
     }
 
