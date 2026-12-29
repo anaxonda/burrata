@@ -1,4 +1,5 @@
 use super::*;
+use burrata_core::models::Candidate;
 use burrata_providers::{
     playback_sources_host::MediaServerPlayback, resolved_source::ResolvedSource,
 };
@@ -3300,6 +3301,125 @@ async fn a_site_that_breaks_off_after_every_byte_is_not_asked_forever() {
 
 const SONG: &str = "youtube:abcdefghijk";
 
+#[tokio::test]
+async fn guest_probe_marks_the_match_without_service_details() {
+    let guest = Guest::new().await;
+    let mut chosen = plan(song("http://127.0.0.1:1/"));
+    chosen.candidate = Some(Arc::new(Candidate {
+        id: "youtube:bbbbbbbbbbb".into(),
+        provider: "youtube".into(),
+        source_metadata: Some(
+            serde_json::json!({"aiMatched":true,"playbackOnly":true,"model":"private"}),
+        ),
+        ..Default::default()
+    }));
+    guest.knows(&chosen);
+    let base = format!("http://{}", guest.daemon.addr);
+    let sign = |token: &str| {
+        reqwest::Client::new()
+            .post(format!("{base}/v1/stream/sign"))
+            .header("cookie", format!("burrata_session={token}"))
+            .header("origin", &base[..])
+            .header("x-burrata-request", "1")
+            .json(&serde_json::json!({"trackId": SONG, "probe":true}))
+            .send()
+    };
+    let answer: serde_json::Value = sign(&guest.token).await.unwrap().json().await.unwrap();
+    assert_eq!(
+        answer["info"]["unverified"]["sourceMetadata"],
+        serde_json::json!({"aiMatched":true, "playbackOnly":true})
+    );
+    assert!(!answer.to_string().contains("private"));
+    let (_, other) = guest
+        .daemon
+        .devices
+        .create_guest(
+            "guest-second",
+            crate::tokens::Tier::Read,
+            None,
+            Some(may_save(true)),
+        )
+        .unwrap();
+    let refused: serde_json::Value = sign(&other).await.unwrap().json().await.unwrap();
+    assert_eq!(refused["probeError"]["status"], 404, "{refused}");
+    assert!(refused.get("info").is_none());
+    guest.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_live_authorized_listeners_can_spend_the_shared_matching_allowance() {
+    use crate::guest_access::GuestPermissions;
+    let guest = Guest::new().await;
+    let devices = &guest.daemon.devices;
+    let store = &guest.daemon.service.ctx.store;
+    let mut permissions = GuestPermissions::new_guest_default();
+    permissions.daily_ai_requests = Some(1);
+    devices
+        .set_guest_sharing(Some(permissions.clone()), None, None, false)
+        .unwrap();
+    devices
+        .set_guest_permissions(&guest.id, permissions.clone())
+        .unwrap();
+    let spend = |id: &str, song: &str| {
+        store
+            .spend_playback_match(song, "test", false, None, Some(id))
+            .unwrap()
+    };
+    assert!(!spend(&guest.id, "monochrome:1")); // server off
+    let mut settings = store.settings().unwrap();
+    settings.ai_matching.enabled = true;
+    store.save_settings(&settings).unwrap();
+    let (expired, _) = devices
+        .create_guest(
+            "guest-expired",
+            crate::tokens::Tier::Read,
+            Some(chrono::Utc::now() - chrono::Duration::seconds(1)),
+            Some(permissions.clone()),
+        )
+        .unwrap();
+    assert!(!spend(&expired.id, "monochrome:1"));
+    assert!(!spend(&guest.id, "local:private"));
+    permissions.ai_matching = false;
+    devices
+        .set_guest_permissions(&guest.id, permissions.clone())
+        .unwrap();
+    assert!(!spend(&guest.id, "monochrome:1"));
+    permissions.ai_matching = true;
+    devices
+        .set_guest_permissions(&guest.id, permissions.clone())
+        .unwrap();
+    assert!(spend(&guest.id, "monochrome:1"));
+    let (second, _) = devices
+        .create_guest(
+            "guest-second",
+            crate::tokens::Tier::Read,
+            None,
+            Some(permissions.clone()),
+        )
+        .unwrap();
+    assert!(!spend(&second.id, "monochrome:2"));
+    assert!(store
+        .spend_ai_match_request("monochrome:2", "test", false)
+        .unwrap());
+    permissions.daily_ai_requests = None;
+    devices
+        .set_guest_sharing(Some(permissions), None, None, true)
+        .unwrap();
+    assert!(!spend(&guest.id, "monochrome:3"));
+    let (fresh, _) = devices
+        .create_guest(
+            "guest-fresh",
+            crate::tokens::Tier::Read,
+            None,
+            Some(GuestPermissions::new_guest_default()),
+        )
+        .unwrap();
+    assert!(spend(&fresh.id, "monochrome:4"));
+    guest.daemon.service.stream.close();
+    assert!(!spend(&fresh.id, "monochrome:5"));
+    guest.daemon.shutdown().await;
+}
+
 /// A daemon with one public online song and a guest who may keep it.
 struct Guest {
     dir: tempfile::TempDir,
@@ -3379,7 +3499,13 @@ impl Guest {
     /// What an earlier lookup found.
     fn knows(&self, plan: &Plan) {
         let stream = &self.daemon.service.stream;
-        stream.remember_plan(&format!("true:{SONG}"), &self.track, plan, None);
+        stream.remember_plan_for(
+            &format!("true:{SONG}"),
+            &self.track,
+            plan,
+            None,
+            Some(format!("device:{}", self.id)),
+        );
     }
 
     fn get(&self, rest: &str) -> reqwest::RequestBuilder {
@@ -3659,6 +3785,74 @@ fn an_address_is_kept_until_shortly_before_it_expires() {
     }
 }
 
+#[tokio::test]
+async fn an_ordinary_guest_match_cannot_override_the_owners_rejection() {
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let store = &service.ctx.store;
+    let upload = "youtube:bbbbbbbbbbb";
+    store.reject_ai_match(SONG, upload, true).unwrap();
+    let rejected = store.ai_match_record(SONG).unwrap();
+    assert_eq!(rejected["rejectedByUser"], serde_json::json!([upload]));
+
+    // The rejection predates the guest lookup, so the owner's stamp still matches.
+    let stamp = source_stamp(service, SONG, false).await;
+    assert!(stamp.is_some());
+    let key = format!("false:{SONG}");
+    let listener = format!("device:{}", guest.id);
+    let mut accepted = online("https://media.example/song", Container::WebmOpus);
+    accepted.candidate = Some(Arc::new(Candidate {
+        id: upload.into(),
+        provider: "youtube".into(),
+        ..Default::default()
+    }));
+    service
+        .stream
+        .remember_plan_for(&key, &guest.track, &accepted, stamp, Some(listener.clone()));
+    let (_, hit) = kept_plan(
+        service,
+        &key,
+        SONG,
+        Some(&guest.track),
+        false,
+        Some(&listener),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hit.candidate.unwrap().id, upload);
+    assert!(kept_plan(service, &key, SONG, None, false, None)
+        .await
+        .is_none());
+    assert_eq!(store.ai_match_record(SONG).unwrap(), rejected);
+    guest.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn cached_ai_choices_stay_with_the_listener() {
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let key = format!("false:{SONG}");
+    let mut plan = online("https://media.example/song", Container::WebmOpus);
+    plan.candidate = Some(Arc::new(Candidate {
+        source_metadata: Some(serde_json::json!({"aiMatched":true,"playbackOnly":true})),
+        ..Candidate::default()
+    }));
+    for who in [None, Some("device:a")] {
+        service
+            .stream
+            .remember_plan_for(&key, &guest.track, &plan, None, who.map(str::to_owned));
+        for listener in [None, Some("device:a"), Some("device:b")] {
+            assert_eq!(
+                kept_plan(service, &key, SONG, None, false, listener)
+                    .await
+                    .is_some(),
+                listener == who
+            );
+        }
+    }
+    guest.daemon.shutdown().await;
+}
+
 /// The owner's plan of an online song outlives the 90 seconds, but not a change of what it
 /// was chosen by.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3677,19 +3871,25 @@ async fn a_long_kept_plan_ends_with_a_changed_setting_or_match() {
         stream.remember_plan(&key, &guest.track, &plan, stamp);
         let kept = stream.cached_plan(&key).unwrap();
         assert!(kept.until > Instant::now() + Duration::from_secs(59 * 60));
-        assert!(kept_plan(service, &key, SONG, None, false).await.is_some());
+        assert!(kept_plan(service, &key, SONG, None, false, None)
+            .await
+            .is_some());
     };
     keep().await;
     let mut settings = store.settings().unwrap();
     settings.playback_startup_timeout_seconds = 45;
     store.save_settings(&settings).unwrap();
-    assert!(kept_plan(service, &key, SONG, None, false).await.is_none());
+    assert!(kept_plan(service, &key, SONG, None, false, None)
+        .await
+        .is_none());
     keep().await;
     let choice = serde_json::json!({"candidateId":"youtube:bbbbbbbbbbb"});
     store
         .set_user_chosen_playback_source(SONG, &choice)
         .unwrap();
-    assert!(kept_plan(service, &key, SONG, None, false).await.is_none());
+    assert!(kept_plan(service, &key, SONG, None, false, None)
+        .await
+        .is_none());
     keep().await;
     // A media server's lease and a local file stay at 90 seconds.
     let lease = lease_plan(&url, None);
@@ -3818,15 +4018,16 @@ async fn a_download_never_uses_the_album_match_playback_kept() {
     let service = &guest.daemon.service;
     let mut album = online("https://media.example/album", Container::WebmOpus);
     let marked = serde_json::json!({"albumSongSource": {"kind": "playlist", "id": "list"}, "playbackOnly": true});
-    album.candidate = Some(Arc::new(burrata_core::models::Candidate {
+    album.candidate = Some(Arc::new(Candidate {
         source_metadata: Some(marked),
         ..Default::default()
     }));
     let track = &guest.track;
+    let listener = &format!("device:{}", guest.id);
     let plan = |purpose: Purpose| async move {
         let track = Some(track.clone());
         let planned = plan_for(
-            service, SONG, false, track, true, true, "me", false, purpose,
+            service, SONG, false, track, true, true, listener, false, purpose,
         );
         let (_, plan) = planned.await.ok().unwrap();
         plan.address().unwrap().to_owned()
@@ -3867,11 +4068,15 @@ async fn a_kept_album_match_ends_with_a_refusal_and_changes_only_between_plays()
         assert!(stamp.is_some());
         service.stream.remember_plan(&key, &track, &album, stamp);
     };
-    let kept = || async { kept_plan(service, &key, SONG, None, false).await.is_some() };
+    let kept = || async {
+        kept_plan(service, &key, SONG, None, false, None)
+            .await
+            .is_some()
+    };
 
     keep().await;
     assert!(kept().await);
-    let better = burrata_core::models::Candidate {
+    let better = Candidate {
         id: "youtube:hijklmn0000".into(),
         provider: "youtube".into(),
         url: "https://www.youtube.com/watch?v=hijklmn0000".into(),
@@ -3901,7 +4106,6 @@ async fn a_kept_album_match_ends_with_a_refusal_and_changes_only_between_plays()
 /// from the plan its playback left behind, and not from a new lookup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unverified_choice_is_heard_but_not_downloaded() {
-    use burrata_core::models::Candidate;
     let guest = Guest::new().await;
     let service = &guest.daemon.service;
     let wrong = guest.dir.path().join("tones.wav");
@@ -4005,7 +4209,6 @@ async fn an_unverified_choice_is_heard_but_not_downloaded() {
 /// one source does not serve another under its name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() {
-    use burrata_core::models::Candidate;
     let guest = Guest::new().await;
     let service = &guest.daemon.service;
     let Some(_) = wav(guest.dir.path()) else {
@@ -4098,7 +4301,6 @@ async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() 
 
 #[test]
 fn a_page_learns_which_upload_is_not_verified_and_who_found_it() {
-    use burrata_core::models::Candidate;
     let mut candidate = Candidate {
         id: "youtube:bbbbbbbbbbb".into(),
         provider: "youtube".into(),
@@ -4130,7 +4332,7 @@ async fn equal_sections_of_different_album_uploads_do_not_share_converted_audio(
     let job = |id: &str| {
         let mut plan = online(&format!("https://media.example/{id}"), Container::WebmOpus);
         plan.range = Some((10., 130.));
-        plan.candidate = Some(Arc::new(burrata_core::models::Candidate {
+        plan.candidate = Some(Arc::new(Candidate {
             id: format!("youtube:{id}"),
             source_metadata: Some(
                 serde_json::json!({"albumSongSource":{"kind":"video","id":id},"playbackOnly":true}),
@@ -4156,7 +4358,7 @@ fn a_link_names_the_part_of_the_album_it_was_made_for() {
     let by = |source: serde_json::Value, range: Option<(f64, f64)>| {
         let mut plan = online("https://media.example/a", Container::WebmOpus);
         plan.range = range;
-        plan.candidate = Some(Arc::new(burrata_core::models::Candidate {
+        plan.candidate = Some(Arc::new(Candidate {
             id: "youtube:bbbbbbbbbbb".into(),
             source_metadata: Some(source),
             ..Default::default()

@@ -8,6 +8,7 @@
 
   let { starter = false, trackId, beforePlay }: { starter?: boolean; trackId?: string; beforePlay?: () => void } = $props();
   let roles = $state<PartyRoles>();
+  let aiMatched = $state(false);
   let error = $state(false);
   let adding = $state(false);
   let addError = $state("");
@@ -15,8 +16,8 @@
   onMount(() => {
     player = new PartySpeaker(
       (args) => partyTool("party_control", args),
-      (id) => (transport() as HttpTransport).signStream(id),
-      (value) => { roles = value; error = false; },
+      (id, options) => (transport() as HttpTransport).signStream(id, options),
+      (value, matched) => { roles = value; aiMatched = matched; error = false; },
       (gone) => { if (gone) roles = undefined; else error = true; },
     );
     void player.poll();
@@ -46,6 +47,7 @@
   {/if}
   {#if roles.isSpeaker && roles.playback?.nowPlaying}
     <button type="button" onclick={() => { beforePlay?.(); void player.playHere(); }}>Play party</button>
+    {#if aiMatched}<span>Matched by AI, not verified</span>{/if}
   {/if}
   {#if roles.output.prepare}
     {@const invitation = roles}

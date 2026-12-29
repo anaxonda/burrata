@@ -5889,7 +5889,7 @@ impl PlaybackService {
             .generation
             == g
     }
-    /// Songs a guest queues or plays here must not use the host's AI service.
+    /// Keep the guest session so native playback can check its current permissions.
     fn note_guest_songs(&self, tracks: &[Track]) -> Result<(), String> {
         if burrata_store::storage::is_guest_call() {
             self.inner

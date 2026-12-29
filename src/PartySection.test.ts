@@ -73,6 +73,9 @@ describe("PartySection start options", () => {
     expect(h.calls).toContainEqual(["party_start", { arguments: { startWith: "empty" } }]);
     target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
     await tick();
+    const ai = [...target.querySelectorAll("label")].find(l => l.textContent?.includes("Use AI to find songs"))!.querySelector("input")!;
+    expect(ai.checked).toBe(true);
+    ai.click();
     const pause = target.querySelector<HTMLSelectElement>("[data-testid=party-pause-control]")!;
     expect(pause.value).toBe("host");
     pause.value = "everyone";
@@ -81,7 +84,7 @@ describe("PartySection start options", () => {
     await tick();
     target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
     await new Promise((r) => setTimeout(r, 0));
-    expect(h.calls).toContainEqual(["set_party_settings", { arguments: { pauseControl: "everyone" } }]);
+    expect(h.calls).toContainEqual(["set_party_settings", { arguments: { pauseControl: "everyone", aiMatching: false } }]);
   });
 });
 

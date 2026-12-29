@@ -186,6 +186,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("autotag-title", "downloads"),
     ("autotag-shazam-setting", "downloads"),
     ("soulseek-policy-settings", "downloads"),
+    ("guest-permissions", "connections"),
     ("guest-resume", "connections"),
     ("devices-sharing-title", "connections"),
     ("sync-ai-key", "connections"),

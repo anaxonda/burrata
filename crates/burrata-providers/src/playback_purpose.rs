@@ -5,8 +5,10 @@ use std::future::Future;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
-    /// The owner listens: only then may the AI be asked when nothing is found.
+    /// The owner listens.
     OwnerListens,
+    GuestListens,
+    GuestWithoutAsking,
     /// The owner's player makes its next song ready, which may never play, or follows a signed
     /// link: what the AI chose earlier plays, but it is asked nothing, as a request costs money.
     OwnerWithoutAsking,
@@ -33,8 +35,8 @@ impl Purpose {
     /// what the ordinary rules accept is found.
     pub async fn scope<F: Future>(self, lookup: F) -> F::Output {
         let ai = match self {
-            Self::OwnerListens => AiUse::Ask,
-            Self::OwnerWithoutAsking => AiUse::Remembered,
+            Self::OwnerListens | Self::GuestListens => AiUse::Ask,
+            Self::GuestWithoutAsking | Self::OwnerWithoutAsking => AiUse::Remembered,
             Self::Other | Self::Download => AiUse::Nothing,
         };
         self.scope_with_ai(ai, lookup).await

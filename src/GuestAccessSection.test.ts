@@ -265,6 +265,44 @@ describe("GuestAccessSection", () => {
     });
   });
 
+  it("defaults matching on for old guests and lets the host override it separately", async () => {
+    guestPermissions = { searchOnline: true };
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    const toggle = (where: string) => [...byId(where)!.querySelectorAll("label")]
+      .find(label => label.textContent?.includes("Use AI to find songs"))!.querySelector("input")!;
+    expect(toggle("guest-defaults").checked).toBe(true);
+    expect(document.querySelector("#guest-ai-limit")?.textContent).toContain("No limit");
+    byId("guest-edit")!.click();
+    await settle();
+    expect(toggle("guest-list").checked).toBe(true);
+    toggle("guest-list").click();
+    await settle();
+    expect(writes()[0]).toMatchObject({ guestId: "g1", permissions: { aiMatching: false } });
+    expect(toggle("guest-defaults").checked).toBe(true);
+  });
+
+  it("keeps a typed shared daily limit when choosing a preset", async () => {
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>("#guest-ai-limit")!.click();
+    await settle();
+    const option = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Custom…"))!;
+    option.click();
+    await settle();
+    const field = document.querySelector<HTMLInputElement>('input[aria-label="Most AI requests a day"]')!;
+    field.value = "17";
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    byId("guest-preset-listen")!.click();
+    await settle();
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(writes()[0]?.permissions).toMatchObject({ aiMatching: true, dailyAiRequests: 17 });
+  });
+
   it("keeps the guest editor folded while sharing is off", async () => {
     await render({ running: false });
     expect(byId("guest-access")).toBeNull();
@@ -284,7 +322,7 @@ describe("GuestAccessSection", () => {
       libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } },
       browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false,
       editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false,
-      spotify: "off", youtube: "off", duration: "oneHour", requireCode: true, canStartParty: false, beats: true,
+      spotify: "off", youtube: "off", duration: "oneHour", requireCode: true, canStartParty: false, beats: true, aiMatching: true,
     };
     policy = { ...listen, saveToDevice: true };
     await render({ running: true });
