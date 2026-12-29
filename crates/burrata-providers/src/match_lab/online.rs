@@ -92,6 +92,7 @@ impl Song {
     }
 }
 pub struct Budget {
+    transport: Arc<dyn ChatCompletionTransport>,
     answers: Mutex<BTreeMap<String, CachedAnswer>>,
     remaining: Mutex<u64>,
     reserve: u64,
@@ -125,6 +126,7 @@ impl Budget {
             );
         }
         Ok(Arc::new(Self {
+            transport: Arc::new(ReqwestChatCompletionTransport),
             answers: Default::default(),
             remaining: Mutex::new((dollars * 1e6).floor() as u64),
             reserve: (reserve * 1e6).ceil() as u64,
@@ -138,7 +140,10 @@ impl Budget {
     pub fn load_answers(&self, answers: Vec<CachedAnswer>) {
         let mut cache = self.answers.lock().unwrap();
         for answer in answers {
-            cache.insert(answer.question.clone(), answer);
+            // An in-flight duplicate can leave a placeholder later in tape order.
+            if !answer.unusable || !cache.contains_key(&answer.question) {
+                cache.insert(answer.question.clone(), answer);
+            }
         }
     }
     fn debit(&self) -> bool {
@@ -468,19 +473,34 @@ impl Online {
             return unpaid;
         };
         let question = question_id(&connection, &request);
-        let cached = self.budget.answers.lock().unwrap().get(&question).cloned();
-        let reused = cached.is_some();
-        let answer = if let Some(answer) = cached {
-            if answer.choice.is_some_and(|i| i >= count) {
-                return unpaid;
+        // Claim the fingerprint and debit together, before yielding to the transport.
+        let (mut answer, reused) = {
+            let mut cache = self.budget.answers.lock().unwrap();
+            if let Some(answer) = cache.get(&question) {
+                if answer.unusable || answer.choice.is_some_and(|i| i >= count) {
+                    return Reply {
+                        answer: Some(answer.clone()),
+                        ..unpaid
+                    };
+                }
+                (answer.clone(), true)
+            } else {
+                if self.key.is_none() || !self.budget.debit() {
+                    return unpaid;
+                }
+                let attempt = CachedAnswer {
+                    question: question.clone(),
+                    unusable: true,
+                    ..Default::default()
+                };
+                cache.insert(question, attempt.clone());
+                (attempt, false)
             }
+        };
+        if reused {
             // Keep the recorded service latency in the live race.
             sleep(Duration::from_micros(answer.us)).await;
-            answer
         } else {
-            if self.key.is_none() || !self.budget.debit() {
-                return unpaid;
-            }
             let start = Clock::now();
             let response = match post_chat_completion_with_transport(
                 &connection,
@@ -488,29 +508,33 @@ impl Online {
                 MAX_REQUEST_BYTES,
                 MAX_RESPONSE_BYTES,
                 SERVICE,
-                &ReqwestChatCompletionTransport,
+                self.budget.transport.as_ref(),
             )
             .await
             {
                 Ok(v) => v,
-                Err(e) => return self.failure(&e),
+                Err(e) => {
+                    return Reply {
+                        answer: Some(answer),
+                        ..self.failure(&e)
+                    }
+                }
             };
-            let Some(answer) = response["choices"][0]["message"]["content"]
+            let Some(parsed) = response["choices"][0]["message"]["content"]
                 .as_str()
                 .and_then(|s| parse_answer(s, count))
             else {
-                return Reply::default();
+                return Reply {
+                    answer: Some(answer),
+                    ..Default::default()
+                };
             };
-
-            let answer = CachedAnswer {
-                question,
-                us: start.elapsed().as_micros() as u64,
-                choice: answer.choice,
-                searches: answer.searches,
-            };
+            answer.us = start.elapsed().as_micros() as u64;
+            answer.unusable = false;
+            answer.choice = parsed.choice;
+            answer.searches = parsed.searches;
             self.budget.load_answers(vec![answer.clone()]);
-            answer
-        };
+        }
         let rows = answer
             .choice
             .map(|i| self.pick(&uploads[..count], i))
@@ -910,6 +934,89 @@ impl Online {
     }
 }
 
+#[derive(Default)]
+struct MalformedCompletion(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl ChatCompletionTransport for MalformedCompletion {
+    async fn post(
+        &self,
+        _: reqwest::Url,
+        _: String,
+        _: Vec<u8>,
+        _: usize,
+    ) -> Result<
+        crate::lyrics_translation::ChatCompletionHttpResponse,
+        crate::lyrics_translation::ChatTransportFailure,
+    > {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(crate::lyrics_translation::ChatCompletionHttpResponse {
+            status: 200,
+            content_length: None,
+            body: json!({"choices":[{"message":{"content":"{private-truncated"}}]})
+                .to_string()
+                .into_bytes(),
+        })
+    }
+}
+
+async fn check_failed_completion(song: &Song) -> Result<(), String> {
+    let transport = Arc::new(MalformedCompletion::default());
+    let funded = || -> Result<_, String> {
+        let mut budget = Budget::new(0., 0.01)?;
+        let b = Arc::get_mut(&mut budget).unwrap();
+        b.transport = transport.clone();
+        b.endpoint = "https://fixture.invalid".into();
+        b.models[0] = "fixture-luna".into();
+        *b.remaining.lock().unwrap() = 50_000;
+        // Inject the fixture key after construction to bypass the credential store.
+        let mut io = Online::new(song, budget)?;
+        Arc::get_mut(&mut io).unwrap().key = Some("private-fixture-key".into());
+        Ok(io)
+    };
+    let record = funded()?;
+    let live = funded()?;
+    for (i, io) in [&record, &record, &live, &live].into_iter().enumerate() {
+        let mut tape = io.tape();
+        let lab = trial(
+            &tape,
+            Options {
+                overlap: i % 2 == 1,
+                ..Default::default()
+            },
+            Some(io.clone()),
+            false,
+        );
+        lab.request(Ask(false, vec![])).await;
+        let mut run = lab.run.lock().unwrap().clone();
+        tape.samples = drain(lab, &mut run).await;
+        if !run.incomplete() || run.paid != u32::from(i == 0) || run.reused != 0 {
+            return Err("Incorrect cost or status for a failed AI request.".into());
+        }
+        if i == 0 {
+            let saved = serde_json::to_string(&tape).unwrap();
+            if saved.contains("private") {
+                return Err("AI recording privacy check failed.".into());
+            }
+            let restored: Tape = serde_json::from_str(&saved).unwrap();
+            live.budget.load_answers(
+                restored
+                    .samples
+                    .into_iter()
+                    .filter_map(|s| s.reply.answer)
+                    .collect(),
+            );
+        }
+    }
+    if transport.0.load(Ordering::SeqCst) != 1
+        || *record.budget.remaining.lock().unwrap() != 40_000
+        || *live.budget.remaining.lock().unwrap() != 50_000
+    {
+        return Err("The same AI question must be charged only once.".into());
+    }
+    Ok(())
+}
+
 // Only the network boundary is replaced. Exercise the real temporary store,
 // refusal marker, candidate table and provider dispatch.
 pub async fn check_online() -> Result<Row, String> {
@@ -918,6 +1025,7 @@ pub async fn check_online() -> Result<Row, String> {
         "id":"fixture:1","album":"Fixture Album","provenance":{"releaseId":"fixture"}
     }}))
     .map_err(|_| "Nested track check failed.")?;
+    check_failed_completion(&song).await?;
     let mut budget = Budget::new(0., 0.01)?;
     Arc::get_mut(&mut budget).unwrap().models = ["fixture-luna".into(), "fixture-sol".into()];
     let io = Online::new(&song, budget.clone())?;
@@ -927,6 +1035,7 @@ pub async fn check_online() -> Result<Row, String> {
         &question_with_extras(&io.t, &[], &[], &[], true),
     );
     budget.load_answers(vec![CachedAnswer {
+        unusable: false,
         question: question_id(&connection, &request),
         us: 1000,
         choice: None,
@@ -1008,6 +1117,8 @@ pub async fn check_online() -> Result<Row, String> {
     }
     let mut first = Candidate {
         id: "youtube:abcdefghijk".into(),
+        url: "https://fixture.invalid/?signature=private".into(),
+        source_metadata: Some(json!({"cookie":"private-cookie"})),
         provider: "youtube".into(),
         title: t.title.clone(),
         uploader: Some(t.artist.clone()),
@@ -1024,6 +1135,13 @@ pub async fn check_online() -> Result<Row, String> {
         })
     }) {
         return Err("Source details check failed.".into());
+    }
+    let saved = serde_json::to_string(&(&candidates, &reply)).unwrap();
+    if saved.contains("private")
+        || !saved.contains("Alternative")
+        || !saved.contains("Fixture Song")
+    {
+        return Err("Source recording privacy check failed.".into());
     }
     let picked = io.pick(&[first.clone(), closer.clone()], 0);
     if !picked.fits || picked.id != digest(closer.id.as_bytes()) {

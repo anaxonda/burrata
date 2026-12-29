@@ -235,6 +235,28 @@ async fn model_escalation_needs_two_recorded_answers_and_fresh_check() {
     let r = replay(&t, o, false).await;
     assert_eq!(r.paid, 1);
     assert_eq!(r.missing, vec![Ask(true, vec![7])]);
+
+    let sol = t
+        .samples
+        .iter_mut()
+        .find(|s| s.key == Ask(true, vec![7]))
+        .unwrap();
+    sol.reply = Reply {
+        answer: Some(CachedAnswer {
+            question: "fixture".into(),
+            unusable: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let r = replay(&t, o, false).await;
+    assert_eq!(r.paid, 2);
+    assert_eq!(r.missing, vec![Ask(true, vec![7])]);
+    let report = compare(&[t]).await;
+    let restored: Report = serde_json::from_slice(&serde_json::to_vec(&report).unwrap()).unwrap();
+    assert_eq!(restored.answers.len(), 1);
+    assert_eq!(restored.answers[0].question, "fixture");
+    assert!(restored.answers[0].unusable);
 }
 
 #[tokio::test(start_paused = true)]

@@ -81,6 +81,9 @@ impl Failure {
 }
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct CachedAnswer {
+    // A paid attempt without a usable completion is distinct from a valid no-match.
+    #[serde(default)]
+    pub unusable: bool,
     pub question: String,
     pub us: u64,
     pub choice: Option<usize>,
@@ -207,6 +210,10 @@ const LOOKUP_LIMIT: Duration = Duration::from_millis(2750);
 const OPEN_LIMIT: Duration = Duration::from_secs(15);
 const SHORT_LIMIT: Duration = Duration::from_secs(10);
 impl Sample {
+    fn missing(&self) -> bool {
+        self.reply.unpaid || self.reply.answer.as_ref().is_some_and(|a| a.unusable)
+    }
+
     fn delay(&mut self, slow: bool, exact_mb: bool) -> Duration {
         let elapsed = Duration::from_micros(self.us);
         let limit = match self.key {
@@ -288,7 +295,7 @@ impl Trial<'_> {
             }
             _ => run.requests += 1,
         }
-        if task.is_none() && recorded.as_ref().is_none_or(|s| s.reply.unpaid) {
+        if task.is_none() && recorded.as_ref().is_none_or(Sample::missing) {
             run.missing.push(key.clone());
         }
         let identity = key.clone();
@@ -897,16 +904,17 @@ async fn drain(lab: Trial<'_>, observed: &mut Run) -> Vec<Sample> {
     for (_, job) in jobs {
         let sample = job.await;
         if let Ask(sol, _) = &sample.key {
-            if (sample.reply.unpaid || sample.reply.reused)
-                && observed.started.contains(&sample.key)
-            {
-                if sample.reply.reused {
-                    observed.reused += 1;
-                } else {
+            if observed.started.contains(&sample.key) {
+                if sample.missing() {
                     observed.missing.push(sample.key.clone());
                 }
-                observed.paid -= 1;
-                observed.micro_usd -= if *sol { 1800 } else { 80 };
+                if sample.reply.reused {
+                    observed.reused += 1;
+                }
+                if sample.reply.unpaid || sample.reply.reused {
+                    observed.paid -= 1;
+                    observed.micro_usd -= if *sol { 1800 } else { 80 };
+                }
             }
         }
         samples.push(sample);
