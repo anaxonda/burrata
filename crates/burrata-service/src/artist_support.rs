@@ -83,6 +83,19 @@ pub async fn search_artist_payload(
     let query = str_arg(arguments, "query", 120)?;
     let page = usize_arg(arguments, "page", 200)?.map(|page| page as u32);
     let page_size = usize_arg(arguments, "pageSize", 100)?.map(|size| size as u32);
+    if arguments["musicbrainzOnly"] == true {
+        let found = artists
+            .search_artists_for_match(
+                "musicbrainz",
+                &query,
+                page.unwrap_or(1),
+                page_size.unwrap_or(25),
+                &Default::default(),
+            )
+            .await
+            .map_err(CommandError::failed)?;
+        return Ok(json!(found));
+    }
     let credentials = artist_credentials(connections)
         .await
         .map_err(CommandError::failed)?;

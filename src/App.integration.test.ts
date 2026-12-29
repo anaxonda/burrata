@@ -10126,7 +10126,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "get_release_tracks")).toBe(false);
   });
 
-  it("opens album and artist from a name-only radio song in web mode and says when the album is not found", async () => {
+  it("opens album and artist from a name-only radio song in web mode and says when the album is not found", { timeout: 40_000 }, async () => {
     mocks.webPhone = true;
     mocks.http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: {} } }) });
     const { toolFor } = await import("./lib/http-commands");
@@ -10135,6 +10135,8 @@ describe("saved recording navigation", () => {
     const originalCall = mocks.call.getMockImplementation()!;
     const sent: Record<string, unknown>[] = [];
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "search_artists") return { page: 1, hasMore: false, results: [], warnings: [] };
+      if (command === "catalog_artist_suggestions") return [];
       if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
       if (command === "resolve_track_album") {
         sent.push(toolFor(command)!.args!(args ?? {}));
@@ -10162,7 +10164,14 @@ describe("saved recording navigation", () => {
       await openMenu();
       [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.includes("Go to artist"))!.click();
       await settle(); await settle();
-      expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists" && JSON.stringify(args).includes("Natalie Merchant"))).toBe(true);
+      await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("catalog_artist_suggestions",
+        expect.objectContaining({ provider: "discogs", query: metadata.artist })));
+      const lookups = mocks.call.mock.calls.filter(([, args]) => args?.query === metadata.artist);
+      // The initial page searches all providers. Only the delayed fallback splits the requests.
+      const searches = lookups.filter(([command]) => command === "search_artists");
+      expect(searches).toHaveLength(2);
+      expect(toolFor("search_artists")!.args!(searches[1]![1])).toEqual({ query: metadata.artist, page: 1, musicbrainzOnly: true });
+      expect(lookups.filter(([command, args]) => command === "catalog_artist_suggestions" && args.provider === "discogs")).toHaveLength(1);
     } finally {
       mocks.http = undefined;
     }

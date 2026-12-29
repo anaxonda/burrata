@@ -12346,7 +12346,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     activeTrack: activeArtistTrack, artistName: activeArtistName, initialArtistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly,
     findNameOnlyArtist: (name: string, songTitle: string | null | undefined, signal: AbortSignal) => resolveNameOnlyArtist(name, songTitle, {
       providers: NAME_FALLBACK_PROVIDERS.filter(provider => provider === "musicbrainz" || availableSources.some(source => source.id === provider && source.enabled !== false)),
-      musicbrainz: async query => (await searchArtists(query, 1, 25)).results,
+      musicbrainz: async query => (await call<ArtistSearchPage>("search_artists", { query, page: 1, musicbrainzOnly: true })).results,
       suggest: (provider, query, lookupSignal) => artistNavigationReads.read<ArtistSearchResult[]>("catalog_artist_suggestions", { provider, query }, lookupSignal),
       titles: async artist => {
         const [top, releases] = await Promise.all([
