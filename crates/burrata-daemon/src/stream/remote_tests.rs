@@ -1,4 +1,5 @@
 use super::*;
+use burrata_core::models::Candidate;
 use burrata_providers::{
     playback_sources_host::MediaServerPlayback, resolved_source::ResolvedSource,
 };
@@ -3304,7 +3305,7 @@ const SONG: &str = "youtube:abcdefghijk";
 async fn guest_probe_marks_the_match_without_service_details() {
     let guest = Guest::new().await;
     let mut chosen = plan(song("http://127.0.0.1:1/"));
-    chosen.candidate = Some(Arc::new(burrata_core::models::Candidate {
+    chosen.candidate = Some(Arc::new(Candidate {
         id: "youtube:bbbbbbbbbbb".into(),
         provider: "youtube".into(),
         source_metadata: Some(
@@ -3314,23 +3315,34 @@ async fn guest_probe_marks_the_match_without_service_details() {
     }));
     guest.knows(&chosen);
     let base = format!("http://{}", guest.daemon.addr);
-    let answer: serde_json::Value = reqwest::Client::new()
-        .post(format!("{base}/v1/stream/sign"))
-        .header("cookie", format!("burrata_session={}", guest.token))
-        .header("origin", &base[..])
-        .header("x-burrata-request", "1")
-        .json(&serde_json::json!({"trackId": SONG, "probe":true}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let sign = |token: &str| {
+        reqwest::Client::new()
+            .post(format!("{base}/v1/stream/sign"))
+            .header("cookie", format!("burrata_session={token}"))
+            .header("origin", &base[..])
+            .header("x-burrata-request", "1")
+            .json(&serde_json::json!({"trackId": SONG, "probe":true}))
+            .send()
+    };
+    let answer: serde_json::Value = sign(&guest.token).await.unwrap().json().await.unwrap();
     assert_eq!(
         answer["info"]["unverified"]["sourceMetadata"],
         serde_json::json!({"aiMatched":true, "playbackOnly":true})
     );
     assert!(!answer.to_string().contains("private"));
+    let (_, other) = guest
+        .daemon
+        .devices
+        .create_guest(
+            "guest-second",
+            crate::tokens::Tier::Read,
+            None,
+            Some(may_save(true)),
+        )
+        .unwrap();
+    let refused: serde_json::Value = sign(&other).await.unwrap().json().await.unwrap();
+    assert_eq!(refused["probeError"]["status"], 404, "{refused}");
+    assert!(refused.get("info").is_none());
     guest.daemon.shutdown().await;
 }
 
@@ -3487,7 +3499,13 @@ impl Guest {
     /// What an earlier lookup found.
     fn knows(&self, plan: &Plan) {
         let stream = &self.daemon.service.stream;
-        stream.remember_plan(&format!("true:{SONG}"), &self.track, plan, None);
+        stream.remember_plan_for(
+            &format!("true:{SONG}"),
+            &self.track,
+            plan,
+            None,
+            Some(format!("device:{}", self.id)),
+        );
     }
 
     fn get(&self, rest: &str) -> reqwest::RequestBuilder {
@@ -3768,6 +3786,48 @@ fn an_address_is_kept_until_shortly_before_it_expires() {
 }
 
 #[tokio::test]
+async fn an_ordinary_guest_match_cannot_override_the_owners_rejection() {
+    let guest = Guest::new().await;
+    let service = &guest.daemon.service;
+    let store = &service.ctx.store;
+    let upload = "youtube:bbbbbbbbbbb";
+    store.reject_ai_match(SONG, upload, true).unwrap();
+    let rejected = store.ai_match_record(SONG).unwrap();
+    assert_eq!(rejected["rejectedByUser"], serde_json::json!([upload]));
+
+    // The rejection predates the guest lookup, so the owner's stamp still matches.
+    let stamp = source_stamp(service, SONG, false).await;
+    assert!(stamp.is_some());
+    let key = format!("false:{SONG}");
+    let listener = format!("device:{}", guest.id);
+    let mut accepted = online("https://media.example/song", Container::WebmOpus);
+    accepted.candidate = Some(Arc::new(Candidate {
+        id: upload.into(),
+        provider: "youtube".into(),
+        ..Default::default()
+    }));
+    service
+        .stream
+        .remember_plan_for(&key, &guest.track, &accepted, stamp, Some(listener.clone()));
+    let (_, hit) = kept_plan(
+        service,
+        &key,
+        SONG,
+        Some(&guest.track),
+        false,
+        Some(&listener),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hit.candidate.unwrap().id, upload);
+    assert!(kept_plan(service, &key, SONG, None, false, None)
+        .await
+        .is_none());
+    assert_eq!(store.ai_match_record(SONG).unwrap(), rejected);
+    guest.daemon.shutdown().await;
+}
+
+#[tokio::test]
 async fn cached_ai_choices_stay_with_the_listener() {
     let guest = Guest::new().await;
     let service = &guest.daemon.service;
@@ -3958,15 +4018,16 @@ async fn a_download_never_uses_the_album_match_playback_kept() {
     let service = &guest.daemon.service;
     let mut album = online("https://media.example/album", Container::WebmOpus);
     let marked = serde_json::json!({"albumSongSource": {"kind": "playlist", "id": "list"}, "playbackOnly": true});
-    album.candidate = Some(Arc::new(burrata_core::models::Candidate {
+    album.candidate = Some(Arc::new(Candidate {
         source_metadata: Some(marked),
         ..Default::default()
     }));
     let track = &guest.track;
+    let listener = &format!("device:{}", guest.id);
     let plan = |purpose: Purpose| async move {
         let track = Some(track.clone());
         let planned = plan_for(
-            service, SONG, false, track, true, true, "me", false, purpose,
+            service, SONG, false, track, true, true, listener, false, purpose,
         );
         let (_, plan) = planned.await.ok().unwrap();
         plan.address().unwrap().to_owned()
@@ -4015,7 +4076,7 @@ async fn a_kept_album_match_ends_with_a_refusal_and_changes_only_between_plays()
 
     keep().await;
     assert!(kept().await);
-    let better = burrata_core::models::Candidate {
+    let better = Candidate {
         id: "youtube:hijklmn0000".into(),
         provider: "youtube".into(),
         url: "https://www.youtube.com/watch?v=hijklmn0000".into(),
@@ -4045,7 +4106,6 @@ async fn a_kept_album_match_ends_with_a_refusal_and_changes_only_between_plays()
 /// from the plan its playback left behind, and not from a new lookup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unverified_choice_is_heard_but_not_downloaded() {
-    use burrata_core::models::Candidate;
     let guest = Guest::new().await;
     let service = &guest.daemon.service;
     let wrong = guest.dir.path().join("tones.wav");
@@ -4149,7 +4209,6 @@ async fn an_unverified_choice_is_heard_but_not_downloaded() {
 /// one source does not serve another under its name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() {
-    use burrata_core::models::Candidate;
     let guest = Guest::new().await;
     let service = &guest.daemon.service;
     let Some(_) = wav(guest.dir.path()) else {
@@ -4242,7 +4301,6 @@ async fn a_page_prepares_without_the_ai_and_hears_only_the_source_it_was_told() 
 
 #[test]
 fn a_page_learns_which_upload_is_not_verified_and_who_found_it() {
-    use burrata_core::models::Candidate;
     let mut candidate = Candidate {
         id: "youtube:bbbbbbbbbbb".into(),
         provider: "youtube".into(),
@@ -4274,7 +4332,7 @@ async fn equal_sections_of_different_album_uploads_do_not_share_converted_audio(
     let job = |id: &str| {
         let mut plan = online(&format!("https://media.example/{id}"), Container::WebmOpus);
         plan.range = Some((10., 130.));
-        plan.candidate = Some(Arc::new(burrata_core::models::Candidate {
+        plan.candidate = Some(Arc::new(Candidate {
             id: format!("youtube:{id}"),
             source_metadata: Some(
                 serde_json::json!({"albumSongSource":{"kind":"video","id":id},"playbackOnly":true}),
@@ -4300,7 +4358,7 @@ fn a_link_names_the_part_of_the_album_it_was_made_for() {
     let by = |source: serde_json::Value, range: Option<(f64, f64)>| {
         let mut plan = online("https://media.example/a", Container::WebmOpus);
         plan.range = range;
-        plan.candidate = Some(Arc::new(burrata_core::models::Candidate {
+        plan.candidate = Some(Arc::new(Candidate {
             id: "youtube:bbbbbbbbbbb".into(),
             source_metadata: Some(source),
             ..Default::default()

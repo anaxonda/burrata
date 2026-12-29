@@ -1681,14 +1681,8 @@ async fn kept_plan(
     guest_listener: Option<&str>,
 ) -> Option<(Track, Plan)> {
     let hit = service.stream.cached_plan(key)?;
-    // A warm cache must respect the same decision boundary as a fresh lookup.
-    if hit.guest_listener.as_deref() != guest_listener
-        && hit
-            .plan
-            .candidate
-            .as_deref()
-            .is_some_and(burrata_providers::playback_sources::ai_match::is_ai_match)
-    {
+    // Ordinary matches also exclude uploads this listener marked as the wrong song.
+    if hit.plan.candidate.is_some() && hit.guest_listener.as_deref() != guest_listener {
         return None;
     }
     let cached = &hit.track;
