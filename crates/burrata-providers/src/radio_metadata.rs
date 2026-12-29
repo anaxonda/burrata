@@ -162,21 +162,26 @@ fn airing_names(a: (&str, &str), b: (&str, &str)) -> bool {
             &CREDIT.replace_all(s, ""),
         )
     };
+    // Join dotted initials only in artist credits. Keep ordinary word breaks in both fields.
+    static INITIALS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\b(?:\p{L}\.)+\p{L}\b").unwrap());
+    let artist_key =
+        |s: &str| key(&INITIALS.replace_all(s, |m: &regex::Captures<'_>| m[0].replace('.', "")));
     let title = |s: &str| key(&VERSION.replace_all(s, ""));
     if title(a.1) != title(b.1) {
         return false;
     }
-    if key(a.0) == key(b.0) {
+    if artist_key(a.0) == artist_key(b.0) {
         return true;
     }
     // A guest in the title may be listed as a second performer instead.
     let moved = |(artist, title): (&str, &str), artists: &str| {
         artists.rsplit_once(" & ").is_some_and(|(lead, guest)| {
-            key(lead) == key(artist)
+            artist_key(lead) == artist_key(artist)
                 && [artist, title].iter().any(|field| {
                     CREDIT
                         .captures_iter(field)
-                        .any(|credit| key(&credit[1]) == key(guest))
+                        .any(|credit| artist_key(&credit[1]) == artist_key(guest))
                 })
         })
     };

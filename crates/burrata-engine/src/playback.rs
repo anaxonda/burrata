@@ -11206,6 +11206,8 @@ fn merge_same_song_metadata(
 ) -> burrata_providers::radio::RadioTrackMetadata {
     let blank = |v: &Option<String>| v.as_deref().is_none_or(|s| s.trim().is_empty());
     let mut merged = new.clone();
+    merged.artist.clone_from(&prev.artist);
+    merged.title.clone_from(&prev.title);
     let mut inherited = false;
     if !blank(&prev.artwork_url) && merged.artwork_url != prev.artwork_url {
         merged.artwork_url = prev.artwork_url.clone();
@@ -20889,6 +20891,10 @@ mod tests {
         assert!(matching_radio_metadata(&current, &identified).is_some());
         identified.title.push_str(" (LP Version)");
         assert!(matching_radio_metadata(&current, &identified).is_some());
+        let published = radio_now_for_event(&current, &station, &identified, Some("occ"));
+        assert_eq!(published["artist"], current["artist"]);
+        assert_eq!(published["title"], current["title"]);
+        assert_eq!(published["track"]["id"], current["track"]["id"]);
         identified.station_id = "station-2".into();
         assert!(matching_radio_metadata(&current, &identified).is_none());
     }
