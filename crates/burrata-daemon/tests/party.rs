@@ -1031,7 +1031,11 @@ async fn concurrent_host_next_and_guest_append_attribute_only_the_guest_occurren
     };
     let owner = owner_token(&host, &net.http).await;
     let started = net
-        .owner(&owner, "party_start", json!({"autoStart": false}))
+        .owner(
+            &owner,
+            "party_start",
+            json!({"autoStart": false, "shareLibrary": true}),
+        )
         .await;
     let code = result(&started)["link"]["code"].as_str().unwrap();
     let (_, _, guest) = net.join(code, "Pat", "client-pat-00001").await;
@@ -1046,10 +1050,11 @@ async fn concurrent_host_next_and_guest_append_attribute_only_the_guest_occurren
         engine.queue_tracks(vec![track], "next", "userQueued"),
         net.cookie_call(&guest, "party_add_to_queue", json!({"trackId": id})),
     );
+    let guest_add = result(&guest_add);
     let entries = engine.queue_position().0;
     assert_eq!(entries.len(), 3);
     assert_eq!(host_add.unwrap()["queuedEntryIds"][0], entries[1]);
-    assert_eq!(result(&guest_add)["entryId"], entries[2]);
+    assert_eq!(guest_add["entryId"], entries[2]);
     let view = net.owner(&owner, "get_party", json!({})).await;
     assert!(result(&view)["queue"][1]["addedBy"].is_null());
     assert_eq!(result(&view)["queue"][2]["addedBy"], "Pat");
@@ -1121,6 +1126,7 @@ fn public_row(source: &RunningDaemon, dir: &Path, owned: bool) -> Track {
     store
         .update_track(&Track {
             title: "Host private title".into(),
+            artist: "Host private artist".into(),
             album: Some("Host private album".into()),
             ..track
         })
@@ -1315,6 +1321,101 @@ async fn a_public_id_a_party_guest_queued_says_nothing_about_what_the_host_owns(
             );
         }
     }
+}
+
+#[tokio::test]
+async fn blocked_guest_replay_keeps_public_history_and_attribution() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let source = host_services(dir.path()).await;
+    public_row(&source, dir.path(), true);
+    let host = share(&source, shared.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(shared.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let started = net
+        .owner(
+            &owner,
+            "party_start",
+            json!({"autoStart":false,"shareLibrary":false}),
+        )
+        .await;
+    let code = result(&started)["link"]["code"].as_str().unwrap();
+    let (_, _, ann) = net.join(code, "Ann", "client-ann").await;
+    let (_, _, bob) = net.join(code, "Bob", "client-bob").await;
+    let (_, add) = net
+        .cookie_call(&ann, "party_add_to_queue", json!({"trackId":PUBLIC_ID}))
+        .await;
+    let entry = &result(&add)["entryId"];
+    let party = net.owner(&owner, "get_party", json!({})).await;
+    let ann_id = &result(&party)["queue"][0]["addedById"];
+    assert!(ann_id.is_string());
+
+    let engine = source.service.ctx.playback.as_ref().unwrap();
+    let next = seed(&source, dir.path(), "next", false);
+    let track = source.service.ctx.store.get_track(&next).unwrap().unwrap();
+    engine
+        .queue_tracks(vec![track], "append", "userQueued")
+        .await
+        .unwrap();
+    let mut updates = engine.subscribe();
+    let expected: Value = serde_json::from_str(include_str!("party-replay.json")).unwrap();
+    for (i, cmd) in [
+        json!({"action":"select","index":0}),
+        json!({"action":"previous"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        engine.execute(cmd).await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            updates.wait_for(|v| v["status"] == "buffering" && v["currentIndex"] == 0),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        engine.report_output_started_for_tests().await;
+        let (_, view) = net.cookie_call(&bob, "get_party_state", json!({})).await;
+        assert_eq!(result(&view)["nowPlaying"]["entryId"], *entry);
+        assert_eq!(
+            result(&view)["history"],
+            json!(&expected.as_array().unwrap()[..=i])
+        );
+        assert!(!view.to_string().contains("Host private"));
+        if i == 0 {
+            let blocked = net
+                .owner(
+                    &owner,
+                    "party_block_guest",
+                    json!({"guestId":ann_id,"removeQueued":true}),
+                )
+                .await;
+            assert_eq!(result(&blocked)["removedItems"], 1);
+            assert_eq!(engine.queue_position().1, 1);
+        }
+    }
+    // Even after actual removal, a saved snapshot can restore the same ID.
+    let snapshot = engine.snapshot_queue().unwrap();
+    engine.execute(json!({"action":"next"})).await.unwrap();
+    result(
+        &net.owner(&owner, "party_remove_queue_item", json!({"entryId":entry}))
+            .await,
+    );
+    assert_eq!(engine.queue_position().0.len(), 1);
+    result(&net.owner(&owner, "get_party", json!({})).await);
+    engine
+        .restore_queue_snapshot(snapshot["snapshotId"].as_str().unwrap(), Some(false))
+        .await
+        .unwrap();
+    let (_, view) = net.cookie_call(&bob, "get_party_state", json!({})).await;
+    let now = &result(&view)["nowPlaying"];
+    assert_eq!(now["addedBy"], "Ann");
+    assert_eq!(now["track"]["title"], "Public title");
+    host.stop().await;
+    source.shutdown().await;
 }
 
 /// What a party guest may NOT learn or do, with the host's library shared the old way.

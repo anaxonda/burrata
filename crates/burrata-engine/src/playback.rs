@@ -5650,6 +5650,23 @@ impl PlaybackService {
         (state.entries.clone(), state.index, state.status.clone())
     }
 
+    /// Previous, queue undo and saved snapshots all reuse occurrence IDs.
+    pub fn can_replay_entry(&self, entry: &str) -> bool {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.entries.iter().any(|id| id == entry)
+            || state
+                .queue_undo
+                .iter()
+                .filter(|undo| undo.created_at.elapsed() < QUEUE_UNDO_TTL)
+                .chain(
+                    state
+                        .queue_snapshots
+                        .iter()
+                        .map(|snapshot| &snapshot.record),
+                )
+                .any(|record| record.entries.iter().any(|id| id == entry))
+    }
+
     /// Read a new playing session and its display row under one lock. Repeats
     /// start new sessions, while seeks and source recovery continue the old one.
     pub fn party_playing(&self, previous: Option<&str>) -> Option<(String, String, Track)> {

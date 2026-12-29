@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import replay from "../../crates/burrata-daemon/tests/party-replay.json";
 import { lastParty, partyPlaylistText, rememberParty } from "./party";
 describe("the party remembers", () => {
   it("writes a playlist file naming who added each track", () => {
@@ -7,6 +8,14 @@ describe("the party remembers", () => {
     expect(text).toContain("#PLAYLIST:Lena's party 2026-12-13");
     expect(text).toContain("#EXTINF:-1,Band - Song (added by Maria)");
     expect(text).toContain("#EXTINF:-1,Other\n");
+  });
+  it("exports both public plays after the guest who queued them is blocked", () => {
+    const text = partyPlaylistText({ name: "Party", date: "2026-12-13", tracks: replay });
+    expect(text.split("\n").slice(2)).toEqual([
+      "#EXTINF:-1,Public artist - Public title (added by Ann)",
+      "#EXTINF:-1,Public artist - Public title (added by Ann)",
+      "",
+    ]);
   });
   it("keeps the last party's tracks only when there are some", () => {
     const mem = new Map<string, string>();

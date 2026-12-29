@@ -242,7 +242,7 @@ impl Journal {
             .get(index)
             .filter(|_| status != "idle")
             .map(String::as_str);
-        Party::sync_votes(&mut a, current, &entries);
+        Party::sync_votes(ctx, &mut a, current, &entries);
         a.revision += 1;
         if !b.web.invites.restore_party(&a.code, left) {
             return None;

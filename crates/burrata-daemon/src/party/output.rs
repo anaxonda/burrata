@@ -109,7 +109,7 @@ impl Active {
         self.revision += 1;
     }
 
-    pub(super) fn remove_remote(&mut self, id: &str) -> Result<(), CommandError> {
+    pub(super) fn remove_remote(&mut self, ctx: &ServiceCtx, id: &str) -> Result<(), CommandError> {
         let out = self.output.as_mut().ok_or_else(no_party)?;
         let i = out
             .rows
@@ -123,7 +123,7 @@ impl Active {
             self.votes.clear();
             self.vote_entry = None;
         }
-        self.items.remove(id);
+        self.forget_removed_item(ctx, id);
         self.revision += 1;
         Ok(())
     }
@@ -281,7 +281,7 @@ impl Party {
             "ended" if speaker && a.output.as_ref().and_then(Output::entry) == Some(entry) => {
                 let track = a.output.as_ref().unwrap().rows[0]["track"].clone();
                 a.played(entry, None, &track);
-                a.remove_remote(entry)?;
+                a.remove_remote(ctx, entry)?;
                 return Ok(a.roles(actor));
             }
             "pause"
@@ -293,7 +293,7 @@ impl Party {
                     args["paused"].as_bool().ok_or_else(unavailable)?;
             }
             "drop" if host && a.output.is_some() => {
-                a.remove_remote(entry)?;
+                a.remove_remote(ctx, entry)?;
                 return Ok(a.roles(actor));
             }
             "add" if a.starter.as_deref() == Some(actor) => {

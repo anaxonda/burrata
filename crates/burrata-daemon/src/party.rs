@@ -990,6 +990,18 @@ impl Active {
         Ok(())
     }
 
+    // A skip leaves the entry available to Previous. Even a removed entry
+    // may return with the same ID through queue undo or snapshot restore.
+    fn forget_removed_item(&mut self, ctx: &ServiceCtx, entry: &str) {
+        if !ctx
+            .playback
+            .as_ref()
+            .is_some_and(|p| p.can_replay_entry(entry))
+        {
+            self.items.remove(entry);
+        }
+    }
+
     /// Whether a guest, not the host, queued this entry.
     fn guest_entry(&self, entry_id: &str, track_id: &str) -> bool {
         self.earlier.contains(entry_id)
@@ -1601,8 +1613,19 @@ impl Party {
             .count()
     }
 
-    fn sync_votes(active: &mut Active, current: Option<&str>, entries: &[String]) {
-        active.items.retain(|entry, _| entries.contains(entry));
+    fn sync_votes(
+        ctx: &ServiceCtx,
+        active: &mut Active,
+        current: Option<&str>,
+        entries: &[String],
+    ) {
+        active.items.retain(|entry, _| {
+            entries.contains(entry)
+                || ctx
+                    .playback
+                    .as_ref()
+                    .is_some_and(|p| p.can_replay_entry(entry))
+        });
         if active.vote_entry.as_deref() != current {
             active.votes.clear();
             active.vote_entry = current.map(str::to_owned);
@@ -2016,7 +2039,7 @@ impl Party {
         let (entries, index, status) = active.position(ctx)?;
         active.observe_playing(engine(ctx)?);
         let view = self.queue_view(ctx, active, true)?;
-        Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
+        Self::sync_votes(ctx, active, view["currentEntryId"].as_str(), &entries);
         let needed = votes_needed(&settings, connected);
         let mut guests: Vec<Value> = active
             .guests
@@ -2073,7 +2096,7 @@ impl Party {
         if view["status"] != "paused" && view["nowPlaying"]["paused"] != true {
             active.paused_by = None;
         }
-        Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
+        Self::sync_votes(ctx, active, view["currentEntryId"].as_str(), &entries);
         self.prune(active);
         let mut history = active.history();
         if !settings.library_access.saved_library {
@@ -2225,7 +2248,9 @@ impl Party {
                 .guests
                 .get(&device.id)
                 .ok_or_else(|| err(ErrorCode::PermissionDenied, "Join the party first"))?;
-            active.items.retain(|entry, _| before.contains(entry));
+            active
+                .items
+                .retain(|entry, _| before.contains(entry) || playback.can_replay_entry(entry));
             let pending = Self::pending_for(active, &device.id, &before, index, &status);
             check_add(
                 &settings,
@@ -2272,7 +2297,9 @@ impl Party {
                         name: name.clone(),
                     },
                 );
-                active.earlier.retain(|id| before.contains(id));
+                active
+                    .earlier
+                    .retain(|id| before.contains(id) || playback.can_replay_entry(id));
                 let provenance: Vec<_> = active.earlier.iter().chain(active.items.keys()).collect();
                 ctx.store
                     .set_json_preference(PROVENANCE, &json!(provenance))
@@ -2446,7 +2473,7 @@ impl Party {
             if !active.guests.contains_key(&device.id) {
                 return Err(err(ErrorCode::PermissionDenied, "Join the party first"));
             }
-            Self::sync_votes(active, Some(current), &entries);
+            Self::sync_votes(ctx, active, Some(current), &entries);
             let connected = active.connected_count();
             let needed = votes_needed(&settings, connected);
             match settings.skip_mode {
@@ -2471,7 +2498,7 @@ impl Party {
         };
         if skip {
             if let Some(a) = self.lock().as_mut().filter(|a| a.output.is_some()) {
-                a.remove_remote(current)?;
+                a.remove_remote(ctx, current)?;
                 return Ok(json!({"skipped":true,"votes":votes,"needed":needed}));
             }
             // Give the regression test a deterministic poll boundary before dispatch.
@@ -2551,7 +2578,7 @@ impl Party {
         let playback = engine(ctx)?;
         let (entries, index, status) = playback.queue_position();
         if let Some(a) = self.lock().as_mut().filter(|a| a.output.is_some()) {
-            return a.remove_remote(entry);
+            return a.remove_remote(ctx, entry);
         }
         let position = entries
             .iter()
@@ -2567,7 +2594,7 @@ impl Party {
             .await
             .map_err(CommandError::failed)?;
         if let Some(active) = self.lock().as_mut() {
-            active.items.remove(entry);
+            active.forget_removed_item(ctx, entry);
         }
         Ok(())
     }
