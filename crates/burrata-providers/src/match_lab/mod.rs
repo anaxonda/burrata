@@ -1,5 +1,5 @@
 //! Branch-only resolver experiments. The tape boundary is *after* identity
-//! assessment. Never persist provider payloads, errors, or even display text.
+//! assessment. Private tapes include review metadata, never raw provider payloads.
 use super::*;
 use futures_util::{
     future::{BoxFuture, Shared},
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Mutex};
 use tokio::time::{sleep, timeout};
 mod online;
-pub use online::{check_online, Budget, Online, Song};
+pub use online::{check_online, Budget, Online, Pool, Song};
 
 type Id = u64;
 fn digest(bytes: &[u8]) -> Id {
@@ -42,8 +42,19 @@ pub enum Key {
     Ask(bool, Vec<Id>),
 }
 use Key::*;
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct Source {
+    pub provider: String,
+    pub id: String,
+    pub title: String,
+    pub uploader: Option<String>,
+    pub length_ms: Option<u64>,
+    pub verified: bool,
+}
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Row {
+    #[serde(default)]
+    pub source: Option<Source>,
     pub id: Id,
     pub provider: Option<Provider>,
     #[serde(default)]
@@ -69,7 +80,18 @@ impl Failure {
     }
 }
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct CachedAnswer {
+    pub question: String,
+    pub us: u64,
+    pub choice: Option<usize>,
+    pub searches: Vec<(String, String)>,
+}
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Reply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<CachedAnswer>,
+    #[serde(default)]
+    pub reused: bool,
     pub failure: Option<Failure>,
     pub rows: Vec<Row>,
     pub names: Vec<Id>,
@@ -87,6 +109,8 @@ pub struct Sample {
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Tape {
     pub song: Id,
+    #[serde(default)]
+    pub exact_mb: bool,
     pub seconds: u32,
     pub album: bool,
     pub lookup: bool,
@@ -141,6 +165,12 @@ impl Default for Options {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Run {
+    #[serde(default)]
+    pub failed: bool,
+    #[serde(default)]
+    pub source: Option<Source>,
+    #[serde(default)]
+    pub reused: u32,
     pub us: u64,
     pub chosen: Option<Id>,
     pub correct: Option<bool>,
@@ -160,6 +190,51 @@ pub struct Run {
     pub album_match: bool,
     pub started: Vec<Key>,
 }
+impl Run {
+    pub fn incomplete(&self) -> bool {
+        self.failed || !self.missing.is_empty()
+    }
+}
+fn search_limit(p: Provider, q: Id, exact_mb: bool) -> Duration {
+    match (p, q) {
+        (_, 1..) => SECOND * 5,
+        (Soundcloud, _) if exact_mb => SECOND * 8,
+        (Soundcloud, _) => acquisition::SOUNDCLOUD_PLAYBACK_SEARCH_CAP,
+        _ => acquisition::PREVIEW_SEARCH_TIMEOUT,
+    }
+}
+const LOOKUP_LIMIT: Duration = Duration::from_millis(2750);
+const OPEN_LIMIT: Duration = Duration::from_secs(15);
+const SHORT_LIMIT: Duration = Duration::from_secs(10);
+impl Sample {
+    fn delay(&mut self, slow: bool, exact_mb: bool) -> Duration {
+        let elapsed = Duration::from_micros(self.us);
+        let limit = match self.key {
+            Startup | Gate(..) => return elapsed,
+            Search(p, q) => search_limit(p, q, exact_mb),
+            Lookup => LOOKUP_LIMIT,
+            Extract(_, _, true) | Decode(..) => SHORT_LIMIT,
+            Extract(..) | Probe(..) => OPEN_LIMIT,
+            Album | Ask(..) => SECOND * 30,
+        };
+        let timed_out = matches!(self.reply.failure, Some(Failure::Timeout));
+        let delay = if timed_out {
+            elapsed
+        } else if slow {
+            elapsed * 2
+        } else {
+            elapsed
+        };
+        if delay > limit || timed_out {
+            self.reply = Reply {
+                failure: Some(Failure::Timeout),
+                ..Default::default()
+            };
+            return delay.min(limit);
+        }
+        delay
+    }
+}
 type Job = Shared<BoxFuture<'static, Sample>>;
 struct Trial<'a> {
     opts: Options,
@@ -172,6 +247,7 @@ struct Trial<'a> {
     empty: NothingFits,
     denied: AtomicBool,
     failures: Mutex<BTreeMap<Provider, String>>,
+    sources_used: Mutex<BTreeMap<Key, Source>>,
     decoders: Mutex<BTreeMap<Key, Duration>>,
 }
 impl Trial<'_> {
@@ -194,6 +270,7 @@ impl Trial<'_> {
             })
         });
         let slow = self.slow;
+        let exact_mb = self.tape.exact_mb;
         let mut recorded = self.tape.samples.iter().find(|s| s.key == key).cloned();
         let mut run = self.run.lock().unwrap();
         run.started.push(key.clone());
@@ -218,12 +295,8 @@ impl Trial<'_> {
         let job = async move {
             if let Some(task) = task {
                 task.await.expect("benchmark stage failed")
-            } else if let Some(sample) = recorded.take() {
-                let delay = match key {
-                    Search(Monochrome, _) if slow => SECOND * 60,
-                    Startup | Gate(..) => Duration::from_micros(sample.us),
-                    _ => Duration::from_micros(sample.us) * if slow { 2 } else { 1 },
-                };
+            } else if let Some(mut sample) = recorded.take() {
+                let delay = sample.delay(slow, exact_mb);
                 if !delay.is_zero() {
                     sleep(delay).await
                 }
@@ -298,6 +371,7 @@ impl Trial<'_> {
         ok
     }
     fn finish(&self, run: &mut Run, key: Key) {
+        run.source = self.sources_used.lock().unwrap().get(&key).cloned();
         run.decoder_us = self.decoders.lock().unwrap()[&key].as_micros() as u64;
     }
     fn note_failure(&self, row: &Row, reply: &Reply, ai: bool) {
@@ -325,6 +399,12 @@ impl Trial<'_> {
             }
         }) {
             return false;
+        }
+        if let Some(source) = extracted.rows[0].source.as_ref().or(row.source.as_ref()) {
+            self.sources_used
+                .lock()
+                .unwrap()
+                .insert(Decode(row.id, separate, direct), source.clone());
         }
         let probe = self.request(Probe(row.id, separate, direct));
         let decode = self.decode(Decode(row.id, separate, direct));
@@ -556,7 +636,10 @@ impl Trial<'_> {
         Help::Nothing
     }
     async fn resolve(&self, start: Clock) -> Option<(Row, bool, bool)> {
-        self.request(Startup).await;
+        if !self.request(Startup).await.reply.ok {
+            self.run.lock().unwrap().failed = true;
+            return None;
+        }
         let deadline = start + SECOND * 30;
         let began = Clock::now();
         let after = |delay: Duration| (began + delay).min((deadline - TIME_TO_START).max(began));
@@ -756,6 +839,7 @@ fn trial(tape: &Tape, opts: Options, online: Option<Arc<Online>>, slow: bool) ->
         empty: Default::default(),
         denied: Default::default(),
         failures: Default::default(),
+        sources_used: Default::default(),
         decoders: Default::default(),
     }
 }
@@ -799,24 +883,35 @@ pub async fn measure(io: Arc<Online>, opts: Options, record: bool) -> Tape {
             lab.fill_models(lists).await;
         }
     }
+    let samples = drain(lab, &mut observed).await;
+    Tape {
+        samples,
+        observed,
+        ..tape
+    }
+}
+
+async fn drain(lab: Trial<'_>, observed: &mut Run) -> Vec<Sample> {
     let jobs = lab.jobs.into_inner().unwrap();
     let mut samples = vec![];
     for (_, job) in jobs {
         let sample = job.await;
         if let Ask(sol, _) = &sample.key {
-            if sample.reply.unpaid && observed.started.contains(&sample.key) {
-                observed.missing.push(sample.key.clone());
+            if (sample.reply.unpaid || sample.reply.reused)
+                && observed.started.contains(&sample.key)
+            {
+                if sample.reply.reused {
+                    observed.reused += 1;
+                } else {
+                    observed.missing.push(sample.key.clone());
+                }
                 observed.paid -= 1;
                 observed.micro_usd -= if *sol { 1800 } else { 80 };
             }
         }
         samples.push(sample);
     }
-    Tape {
-        samples,
-        observed,
-        ..tape
-    }
+    samples
 }
 
 pub async fn reuse(tape: &Tape, opts: Options, slow: bool, row: Id, correct: Option<bool>) -> Run {
@@ -849,6 +944,25 @@ pub async fn reuse(tape: &Tape, opts: Options, slow: bool, row: Id, correct: Opt
         run.correct = correct
     }
     run
+}
+
+// Resume a recording with its original candidates and completed jobs.
+pub async fn fill_missing(io: Arc<Online>, tape: &mut Tape, keys: BTreeSet<Key>) {
+    let lab = trial(tape, Options::default(), Some(io), false);
+    for sample in &tape.samples {
+        lab.jobs.lock().unwrap().insert(
+            sample.key.clone(),
+            futures_util::future::ready(sample.clone()).boxed().shared(),
+        );
+    }
+    for key in keys {
+        lab.fill_answer(key).await;
+    }
+    let mut samples = vec![];
+    for job in lab.jobs.into_inner().unwrap().into_values() {
+        samples.push(job.await);
+    }
+    tape.samples = samples;
 }
 
 // A fixture supplies possible replies. Keep only the operations the recorder

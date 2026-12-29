@@ -275,3 +275,154 @@ async fn disabled_bandcamp_is_not_a_search() {
     assert!(!r.started.contains(&Search(Bandcamp, 0)));
     assert_eq!(r.requests, 3);
 }
+
+#[tokio::test(start_paused = true)]
+async fn slow_replay_preserves_deadlines_and_discards_late_answers() {
+    let mut t = fixture_with_empty_fallbacks();
+    t.bandcamp = false;
+    for s in &mut t.samples {
+        s.us = 0;
+        s.reply.rows.clear();
+        if s.key == Search(Soundcloud, 0) {
+            s.us = 3_012_000;
+            s.reply.failure = Some(Failure::Timeout);
+        }
+    }
+    let opts = Options::default();
+    let timeout = replay(&t, opts, true).await;
+    assert!(timeout.us.abs_diff(3_000_000) < 5_000);
+    assert!(!timeout.started.contains(&Gate(Soundcloud, 0)));
+    let sc = t
+        .samples
+        .iter_mut()
+        .find(|s| s.key == Search(Soundcloud, 0))
+        .unwrap();
+    sc.reply.failure = None;
+    sc.us = 2_000_000;
+    assert!(replay(&t, opts, false)
+        .await
+        .started
+        .contains(&Gate(Soundcloud, 0)));
+    let late = replay(&t, opts, true).await;
+    assert!(!late.started.contains(&Gate(Soundcloud, 0)));
+    assert!(late.us.abs_diff(3_000_000) < 5_000);
+    t.exact_mb = true;
+    assert!(replay(&t, opts, true)
+        .await
+        .started
+        .contains(&Gate(Soundcloud, 0)));
+
+    for (key, ms) in [
+        (Decode(4, false, false), 5100),
+        (Probe(4, false, false), 7600),
+        (Extract(4, false, false), 7600),
+    ] {
+        let mut t = fixture_with_empty_fallbacks();
+        t.samples.iter_mut().find(|s| s.key == key).unwrap().us = ms * 1000;
+        assert_eq!(replay(&t, opts, false).await.chosen, Some(4));
+        let slow = replay(&t, opts, true).await;
+        assert!(slow.chosen.is_none() && !slow.incomplete());
+    }
+}
+
+#[test]
+fn replay_reviews_each_distinct_source_once_and_skips_bad_entries() {
+    let mut t = fixture_with_empty_fallbacks();
+    let source = Source {
+        provider: "youtube".into(),
+        id: "youtube:fixture".into(),
+        title: "Fixture".into(),
+        uploader: Some("Uploader".into()),
+        length_ms: Some(180000),
+        verified: true,
+    };
+    t.observed.source = Some(source.clone());
+    for s in &mut t.samples {
+        for r in &mut s.reply.rows {
+            r.source = Some(source.clone());
+        }
+    }
+    let alternative = Row {
+        id: 5,
+        accepted: true,
+        source: Some(Source {
+            provider: "soundcloud".into(),
+            id: "soundcloud:other".into(),
+            ..source
+        }),
+        ..Default::default()
+    };
+    t.samples
+        .iter_mut()
+        .find(|s| s.key == Gate(Soundcloud, 0))
+        .unwrap()
+        .reply
+        .rows
+        .push(alternative.clone());
+    t.samples.extend([
+        sample(Extract(5, false, false), 10, vec![alternative]),
+        sample(Probe(5, false, false), 10, vec![]),
+        sample(Decode(5, false, false), 10, vec![]),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name).to_string_lossy().into_owned();
+    write(
+        &path("tape"),
+        &serde_json::to_vec(&serde_json::json!([null, t])).unwrap(),
+    )
+    .unwrap();
+    execute(vec!["replay".into(), path("tape"), path("first")]).unwrap();
+    let mut review: Vec<serde_json::Value> = read(&path("first.review.json")).unwrap();
+    assert_eq!(review.len(), 2);
+    for r in &mut review {
+        assert_eq!(r["number"], 2);
+        r["correct"] = serde_json::json!(r["source"]["id"] == "youtube:fixture");
+    }
+    write(&path("labels"), &serde_json::to_vec(&review).unwrap()).unwrap();
+    execute(vec![
+        "replay".into(),
+        path("tape"),
+        path("second"),
+        "--review".into(),
+        path("labels"),
+    ])
+    .unwrap();
+    let report: serde_json::Value = read(&path("second.json")).unwrap();
+    let rows = report["rows"].as_array().unwrap();
+    assert!(rows
+        .iter()
+        .all(|r| r["failed"] == serde_json::json!([1]) && r["per_song_us"][0].is_null()));
+    assert!(rows
+        .iter()
+        .any(|r| r["choices"][1]["same_as_baseline"] == false
+            && r["choices"][1]["source"]["id"] == "soundcloud:other"
+            && r["wrong"] == serde_json::json!([2])));
+    assert!(rows.iter().any(
+        |r| r["choices"][1]["same_as_baseline"] == true && r["wrong"] == serde_json::json!([])
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn recording_collects_variant_questions_once_even_when_unfunded() {
+    let mut t = fixture_with_empty_fallbacks();
+    t.ai = true;
+    for s in &mut t.samples {
+        s.reply.rows.clear();
+    }
+    let report = compare(std::slice::from_ref(&t)).await;
+    let keys = missing_questions(&report, std::slice::from_ref(&t))
+        .pop()
+        .unwrap();
+    assert_eq!(
+        keys,
+        BTreeSet::from([Ask(false, vec![]), Ask(true, vec![])])
+    );
+    let song: Song = serde_json::from_value(
+        serde_json::json!({"artist":"Artist","title":"Fixture","seconds":180}),
+    )
+    .unwrap();
+    let io = Online::new(&song, Budget::new(0., 0.01).unwrap()).unwrap();
+    fill_missing(io, &mut t, keys).await;
+    assert_eq!(t.samples.iter().filter(|s| s.reply.unpaid).count(), 2);
+    assert!(missing_questions(&report, &[t])[0].is_empty());
+}

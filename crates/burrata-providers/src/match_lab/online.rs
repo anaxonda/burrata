@@ -92,6 +92,7 @@ impl Song {
     }
 }
 pub struct Budget {
+    answers: Mutex<BTreeMap<String, CachedAnswer>>,
     remaining: Mutex<u64>,
     reserve: u64,
     endpoint: String,
@@ -106,13 +107,7 @@ impl Budget {
         if !dollars.is_finite() || dollars < 0. || !reserve.is_finite() || reserve < 0.0018 {
             return Err("Invalid AI budget or request allowance.".into());
         }
-        let var = |key| {
-            if enabled {
-                std::env::var(key).unwrap_or_default()
-            } else {
-                String::new()
-            }
-        };
+        let var = |key: &str| std::env::var(key).unwrap_or_default();
         let endpoint = var("MATCH_ENDPOINT");
         let models = [var("MATCH_LUNA"), var("MATCH_SOL")];
         if enabled
@@ -130,6 +125,7 @@ impl Budget {
             );
         }
         Ok(Arc::new(Self {
+            answers: Default::default(),
             remaining: Mutex::new((dollars * 1e6).floor() as u64),
             reserve: (reserve * 1e6).ceil() as u64,
             endpoint,
@@ -138,6 +134,12 @@ impl Budget {
             stopped: false.into(),
             halt: Default::default(),
         }))
+    }
+    pub fn load_answers(&self, answers: Vec<CachedAnswer>) {
+        let mut cache = self.answers.lock().unwrap();
+        for answer in answers {
+            cache.insert(answer.question.clone(), answer);
+        }
     }
     fn debit(&self) -> bool {
         let mut left = self.remaining.lock().unwrap();
@@ -191,6 +193,13 @@ struct Memory {
     audio: BTreeMap<(Id, bool, bool), PreviewAudio>,
     queries: BTreeMap<Id, Track>,
 }
+fn question_id(connection: &LyricsTranslationConnection, request: &Value) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(&connection.base_url, request)).unwrap())
+    )
+}
+pub struct Pool(BTreeMap<Id, Candidate>);
 pub struct Online {
     store: Arc<Store>,
     _root: tempfile::TempDir,
@@ -242,6 +251,12 @@ impl Online {
             key,
         }))
     }
+    pub fn take_pool(&self) -> Pool {
+        Pool(std::mem::take(&mut self.memory.lock().unwrap().candidates))
+    }
+    pub fn restore_pool(&self, pool: Pool) {
+        self.memory.lock().unwrap().candidates = pool.0;
+    }
     pub fn tape(&self) -> Tape {
         Tape {
             song: digest(&serde_json::to_vec(&self.t).unwrap()),
@@ -252,7 +267,9 @@ impl Online {
                 .any(|p| p == "bandcamp"),
             lookup: musicbrainz_video_link::eligible(&self.t)
                 || crate::isrc_crosswalk::request_isrc(&self.t).is_some(),
-            ai: self.key.is_some() && self.t.duration_seconds.is_some(),
+            exact_mb: exact_musicbrainz_fallback_recording(&self.t),
+            ai: (self.key.is_some() || !self.budget.answers.lock().unwrap().is_empty())
+                && self.t.duration_seconds.is_some(),
             ..Default::default()
         }
     }
@@ -363,6 +380,18 @@ impl Online {
             false
         };
         Row {
+            source: Some(Source {
+                provider: c.provider.clone(),
+                id: c.id.clone(),
+                title: c.title.clone(),
+                uploader: c
+                    .uploader
+                    .clone()
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| Upload::details(0, c, false).artist),
+                length_ms: c.duration_seconds.map(|n| (n * 1000.).round() as u64),
+                verified: accepted,
+            }),
             id: digest(c.id.as_bytes()),
             album: false,
             provider: ALL.into_iter().find(|p| p.name() == c.provider),
@@ -404,12 +433,21 @@ impl Online {
             ..Default::default()
         }
     }
+    fn connection(&self, sol: bool) -> LyricsTranslationConnection {
+        LyricsTranslationConnection {
+            provider: LyricsTranslationProvider::OpenaiCompatible,
+            api_key: self.key.clone().unwrap_or_default(),
+            base_url: self.budget.endpoint.clone(),
+            target_language: "en".into(),
+            model: self.budget.models[sol as usize].clone(),
+        }
+    }
     async fn ask(&self, sol: bool, ids: &[Id]) -> Reply {
         let unpaid = Reply {
             unpaid: true,
             ..Default::default()
         };
-        let Some(key) = &self.key else { return unpaid };
+
         let mut uploads: Vec<_> = {
             let m = self.memory.lock().unwrap();
             ids.iter()
@@ -420,13 +458,7 @@ impl Online {
             return unpaid;
         }
         rank(&mut uploads, &self.t, &artist_names(&self.t, &[]));
-        let connection = LyricsTranslationConnection {
-            provider: LyricsTranslationProvider::OpenaiCompatible,
-            api_key: key.clone(),
-            base_url: self.budget.endpoint.clone(),
-            target_language: "en".into(),
-            model: self.budget.models[sol as usize].clone(),
-        };
+        let connection = self.connection(sol);
         let Some((count, request)) = bounded_request(uploads.len(), |n| {
             body(
                 &connection,
@@ -435,27 +467,49 @@ impl Online {
         }) else {
             return unpaid;
         };
-        if !self.budget.debit() {
-            return unpaid;
-        }
-        let response = match post_chat_completion_with_transport(
-            &connection,
-            request,
-            MAX_REQUEST_BYTES,
-            MAX_RESPONSE_BYTES,
-            SERVICE,
-            &ReqwestChatCompletionTransport,
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(e) => return self.failure(&e),
-        };
-        let Some(answer) = response["choices"][0]["message"]["content"]
-            .as_str()
-            .and_then(|s| parse_answer(s, count))
-        else {
-            return Reply::default();
+        let question = question_id(&connection, &request);
+        let cached = self.budget.answers.lock().unwrap().get(&question).cloned();
+        let reused = cached.is_some();
+        let answer = if let Some(answer) = cached {
+            if answer.choice.is_some_and(|i| i >= count) {
+                return unpaid;
+            }
+            // Keep the recorded service latency in the live race.
+            sleep(Duration::from_micros(answer.us)).await;
+            answer
+        } else {
+            if self.key.is_none() || !self.budget.debit() {
+                return unpaid;
+            }
+            let start = Clock::now();
+            let response = match post_chat_completion_with_transport(
+                &connection,
+                request,
+                MAX_REQUEST_BYTES,
+                MAX_RESPONSE_BYTES,
+                SERVICE,
+                &ReqwestChatCompletionTransport,
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err(e) => return self.failure(&e),
+            };
+            let Some(answer) = response["choices"][0]["message"]["content"]
+                .as_str()
+                .and_then(|s| parse_answer(s, count))
+            else {
+                return Reply::default();
+            };
+
+            let answer = CachedAnswer {
+                question,
+                us: start.elapsed().as_micros() as u64,
+                choice: answer.choice,
+                searches: answer.searches,
+            };
+            self.budget.load_answers(vec![answer.clone()]);
+            answer
         };
         let rows = answer
             .choice
@@ -463,7 +517,7 @@ impl Online {
             .into_iter()
             .collect();
         let mut names = vec![];
-        for (title, artist) in answer.searches {
+        for (title, artist) in answer.searches.clone() {
             let mut q = Track {
                 title: self.t.title.clone(),
                 artist: self.t.artist.clone(),
@@ -488,6 +542,8 @@ impl Online {
             }
         }
         Reply {
+            answer: Some(answer),
+            reused,
             rows,
             names,
             ok: true,
@@ -513,7 +569,7 @@ impl Online {
             };
         }
         let (_send, cancel) = acquisition::idle_cancel();
-        let deadline = PlaybackDeadline::after(SECOND * 15);
+        let deadline = PlaybackDeadline::after(OPEN_LIMIT);
         let ok = Reply {
             ok: true,
             ..Default::default()
@@ -530,17 +586,7 @@ impl Online {
                 } else {
                     self.memory.lock().unwrap().queries[&q].clone()
                 };
-                let limit = if q != 0 {
-                    SECOND * 5
-                } else if p == Soundcloud {
-                    if exact_musicbrainz_fallback_recording(&t) {
-                        SECOND * 8
-                    } else {
-                        acquisition::SOUNDCLOUD_PLAYBACK_SEARCH_CAP
-                    }
-                } else {
-                    acquisition::PREVIEW_SEARCH_TIMEOUT
-                };
+                let limit = search_limit(p, q, exact_musicbrainz_fallback_recording(&t));
                 let (mut page, errors) = acquisition::search_provider_candidates(
                     provider,
                     &t,
@@ -578,7 +624,7 @@ impl Online {
             }
             Lookup => {
                 let t = &self.t;
-                let deadline = PlaybackDeadline::after(ms(2750));
+                let deadline = PlaybackDeadline::after(LOOKUP_LIMIT);
                 let lookup = async {
                     if let Some(isrc) = crate::isrc_crosswalk::request_isrc(t) {
                         let recording =
@@ -617,14 +663,13 @@ impl Online {
                         .await
                         .map(|l| l.candidate(t))
                 };
-                self.gate(
-                    timeout(ms(2750), lookup)
-                        .await
-                        .ok()
-                        .flatten()
-                        .into_iter()
-                        .collect(),
-                )
+                match timeout(LOOKUP_LIMIT, lookup).await {
+                    Ok(found) => self.gate(found.into_iter().collect()),
+                    Err(_) => Reply {
+                        failure: Some(Failure::Timeout),
+                        ..Default::default()
+                    },
+                }
             }
             Album => {
                 let lookup = Arc::new(Catalog(self.store.clone()));
@@ -671,7 +716,9 @@ impl Online {
                         return Reply::default();
                     };
                     match crate::youtube_direct_experiment::resolve_explicit_aac(
-                        video, 10000, cancel,
+                        video,
+                        SHORT_LIMIT.as_millis() as u64,
+                        cancel,
                     )
                     .await
                     {
@@ -751,10 +798,13 @@ impl Online {
             }
             Decode(id, separate, direct) => {
                 let audio = self.memory.lock().unwrap().audio[&(id, separate, direct)].clone();
-                match timeout(SECOND * 10, pcm(audio)).await {
+                match timeout(SHORT_LIMIT, pcm(audio)).await {
                     Ok(Ok(())) => ok,
                     Ok(Err(e)) => self.failure(&e),
-                    _ => Reply::default(),
+                    Err(_) => Reply {
+                        failure: Some(Failure::Timeout),
+                        ..Default::default()
+                    },
                 }
             }
         }
@@ -868,7 +918,60 @@ pub async fn check_online() -> Result<Row, String> {
         "id":"fixture:1","album":"Fixture Album","provenance":{"releaseId":"fixture"}
     }}))
     .map_err(|_| "Nested track check failed.")?;
-    let io = Online::new(&song, Budget::new(0., 0.01)?)?;
+    let mut budget = Budget::new(0., 0.01)?;
+    Arc::get_mut(&mut budget).unwrap().models = ["fixture-luna".into(), "fixture-sol".into()];
+    let io = Online::new(&song, budget.clone())?;
+    let connection = io.connection(false);
+    let request = body(
+        &connection,
+        &question_with_extras(&io.t, &[], &[], &[], true),
+    );
+    budget.load_answers(vec![CachedAnswer {
+        question: question_id(&connection, &request),
+        us: 1000,
+        choice: None,
+        searches: vec![("Alternative".into(), String::new())],
+    }]);
+    let live = Online::new(&song, budget)?;
+    let tape = live.tape();
+    let lab = trial(&tape, Options::default(), Some(live.clone()), false);
+    let reply = lab.request(Ask(false, vec![])).await.reply;
+    let mut run = lab.run.lock().unwrap().clone();
+    drain(lab, &mut run).await;
+    let other_model = live.ask(true, &[]).await;
+    if run.reused != 1
+        || run.paid != 0
+        || run.micro_usd != 0
+        || reply.names.len() != 1
+        || !live
+            .memory
+            .lock()
+            .unwrap()
+            .queries
+            .contains_key(&reply.names[0])
+        || !other_model.unpaid
+    {
+        return Err("AI reuse check failed.".into());
+    }
+    // Fill a missing Luna key without contacting providers. Supply completed
+    // search jobs for the cached answer's suggestion.
+    let mut resumed = tape.clone();
+    for p in ALL {
+        resumed.samples.push(Sample {
+            key: Search(p, reply.names[0]),
+            us: 0,
+            reply: Reply::default(),
+        });
+    }
+    let key = Ask(false, vec![]);
+    fill_missing(live, &mut resumed, BTreeSet::from([key.clone()])).await;
+    if !resumed
+        .samples
+        .iter()
+        .any(|s| s.key == key && s.reply.reused && s.reply.names == reply.names)
+    {
+        return Err("Missing answer check failed.".into());
+    }
     let t = &io.t;
     let allowed = io.store.settings()?.album_playlist_lengths;
     let key = format!(
@@ -914,6 +1017,14 @@ pub async fn check_online() -> Result<Row, String> {
     let mut closer = first.clone();
     closer.duration_seconds = Some(180.);
     closer.id = "youtube:abcdefghijl".into();
+    let candidates = io.gate(vec![first.clone(), closer.clone()]);
+    if candidates.rows.iter().any(|row| {
+        row.source.as_ref().is_none_or(|s| {
+            s.title != t.title || s.uploader.as_ref() != Some(&t.artist) || s.length_ms.is_none()
+        })
+    }) {
+        return Err("Source details check failed.".into());
+    }
     let picked = io.pick(&[first.clone(), closer.clone()], 0);
     if !picked.fits || picked.id != digest(closer.id.as_bytes()) {
         return Err("Closest length check failed.".into());
