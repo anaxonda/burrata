@@ -641,6 +641,101 @@ mod tests {
     }
 
     #[test]
+    fn importing_only_volume_requires_review_before_album_downloads() {
+        use crate::backup_manager::BackupManager;
+        use crate::backup_state::{SettingsArchive, SettingsImportSelection};
+        use crate::loudness_manager::{load_settings, SETTINGS_KEY};
+        use crate::restore_work_policy::{no_enrichment_progress, ResumeAutomaticWork};
+
+        for policy in [
+            MeasureOnlineSongs::Always,
+            MeasureOnlineSongs::Wifi,
+            MeasureOnlineSongs::Played,
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let db = data.path().join("library.sqlite");
+            let store = Arc::new(crate::storage_open::open_store(&db).unwrap());
+            let history = PlaybackHistory::open_with_barrier(
+                &data.path().join("history.sqlite"),
+                store.library_write_barrier(),
+            )
+            .unwrap();
+            let manager = BackupManager::new(data.path().to_owned(), store, Arc::new(history));
+            let path = data.path().join("settings.json");
+            let archive = SettingsArchive {
+                format: "org.burrata.settings".into(),
+                schema_version: 1,
+                snapshot_id: uuid::Uuid::new_v4().to_string(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                application: json!({}),
+                preferences: [(
+                    SETTINGS_KEY.to_owned(),
+                    json!({"mode":"album", "measureOnlineSongs":policy}),
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            };
+            std::fs::write(&path, serde_json::to_vec(&archive).unwrap()).unwrap();
+            let preview = manager.inspect_settings_path(&path).unwrap();
+            manager
+                .apply_settings_import(
+                    &preview.preview_id,
+                    SettingsImportSelection {
+                        preference_keys: vec![SETTINGS_KEY.into()],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            drop(manager);
+
+            let store = crate::storage_open::open_store(&db).unwrap();
+            let settings = load_settings(&store).unwrap();
+            assert_eq!(settings.measure_online_songs, policy);
+            let ahead = policy != MeasureOnlineSongs::Played;
+            let review = restore_work_policy::state(&store, &no_enrichment_progress).unwrap();
+            assert_eq!(review.review_required, ahead);
+            assert_eq!(
+                restore_work_policy::is_paused(
+                    &store,
+                    AutomaticWorkKind::BackgroundStreamMediaAnalysis
+                ),
+                ahead
+            );
+            let state = playing();
+            let album = Album::playing(&state, Trigger::from_state(&state), &settings).unwrap();
+            let pending = album.pending(&store, ahead, &HashSet::new());
+            let candidate = |metered| {
+                Conditions {
+                    network: "test".into(),
+                    paused: false,
+                    metered,
+                }
+                .eligible(&store, settings.measure_online_songs, &pending)
+                .map(|track| track.id.as_str())
+            };
+            assert_eq!(candidate(true), None);
+            assert_eq!(candidate(false), None);
+            if ahead {
+                restore_work_policy::review(
+                    &store,
+                    ResumeAutomaticWork {
+                        background_stream_media_analysis: true,
+                        ..Default::default()
+                    },
+                    &no_enrichment_progress,
+                )
+                .unwrap();
+                assert_eq!(candidate(false), Some("jellyfin:third"));
+                assert_eq!(
+                    candidate(true).is_some(),
+                    policy == MeasureOnlineSongs::Always
+                );
+            }
+        }
+    }
+
+    #[test]
     fn wifi_waits_for_a_reliable_unmetered_reading_after_timeout() {
         let store = Store::open(
             Path::new(":memory:"),

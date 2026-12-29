@@ -439,6 +439,7 @@ pub struct AlbumMeasureJob {
 }
 
 struct JobEntry {
+    automatic: bool,
     snapshot: AlbumMeasureJob,
     cancel: watch::Sender<bool>,
 }
@@ -518,23 +519,20 @@ impl AlbumLoudnessJobs {
             {
                 return Err("Finish or cancel the album measurement already running".into());
             }
-            if jobs.len() >= MAX_RETAINED_JOBS {
-                let finished = jobs
-                    .iter()
-                    .find(|(_, entry)| {
-                        matches!(
-                            entry.snapshot.state.as_str(),
-                            "completed" | "cancelled" | "failed"
-                        )
-                    })
-                    .map(|(id, _)| id.clone());
-                if let Some(id) = finished {
-                    jobs.remove(&id);
-                }
+            // All jobs are finished. Keep one listener result separately from
+            // the API history so a long album cannot evict unpolled results.
+            let limit = if automatic { 1 } else { MAX_RETAINED_JOBS };
+            let mut history = jobs
+                .iter()
+                .filter(|(_, entry)| entry.automatic == automatic);
+            if let Some((id, _)) = history.nth(limit - 1) {
+                let expired = id.clone();
+                jobs.remove(&expired);
             }
             jobs.insert(
                 job_id.clone(),
                 JobEntry {
+                    automatic,
                     snapshot: snapshot.clone(),
                     cancel,
                 },
@@ -1137,6 +1135,26 @@ mod tests {
                 None
             )
             .is_err());
+        stream_loudness::save_record(&store, &stream_record("rec-b", -16.0, -1.0)).unwrap();
+        let other = Track {
+            id: "rec-b".into(),
+            ..Track::default()
+        };
+        let mut manual = Vec::new();
+        for _ in 0..MAX_RETAINED_JOBS {
+            let job = jobs
+                .start(
+                    store.clone(),
+                    acquisition.clone(),
+                    vec![track.clone(), other.clone()],
+                    None,
+                )
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), jobs.finished.notified())
+                .await
+                .unwrap();
+            manual.push(job.job_id);
+        }
         let job = jobs
             .start_batch(store, acquisition, vec![track], None, true)
             .unwrap();
@@ -1147,6 +1165,9 @@ mod tests {
         assert_eq!(done.state, "completed");
         assert_eq!(done.results[0].status, "already-measured");
         assert!(done.summary.is_none());
+        for id in manual {
+            assert_eq!(jobs.get(&id).unwrap().state, "completed");
+        }
     }
 
     #[test]
