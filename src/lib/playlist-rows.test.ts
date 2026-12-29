@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { consistentPlaylistRows, entryToRemove, keptSelection, occurrenceRows, removeEntryBatches } from "./playlist-rows";
+import { consistentPlaylistRows, entryToRemove, keptSelection, occurrenceRows, removeEntryBatches, restoreEntryBatches } from "./playlist-rows";
 import { withDetails } from "./source-position";
 import type { Track } from "./types";
 
@@ -44,6 +44,12 @@ describe("selected playlist entries", () => {
     const fresh = [row("a", 1, "new"), row("a", 2, "one"), ...next];
     expect(consistentPlaylistRows(fresh)).toBe(true);
     expect(removes(rows(fresh))).toEqual([{ trackId: "a", entryId: "two" }]);
+  });
+  it("restores all 5,001 selected entries within the request limit", async () => {
+    const ids = Array.from({ length: 5001 }, (_, i) => String(i));
+    const sent: string[][] = [];
+    await restoreEntryBatches(ids, async batch => sent.push(batch));
+    expect(sent).toEqual([ids.slice(0, 5000), ids.slice(5000)]);
   });
   it("never sends the remaining batch by ordinal to a personal copy", async () => {
     const picked = rows(Array.from({ length: 501 }, (_, i) => row("a", i + 1, String(i))));

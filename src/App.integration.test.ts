@@ -2745,11 +2745,11 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("list_track_files_for_recordings", { recordingIds: [aliasTrack.id] });
   });
 
-  it("imports a supported public URL directly, saves it, and opens the returned snapshot", async () => {
+  it.each(["chart", "playlist"] as const)("imports a supported public %s URL and reveals the result", async kind => {
     const url = "https://www.shazam.com/charts/top-200/world";
     directBrowserImport = {
-      ...latestImport, id: "snapshot-direct-url", provider: "shazam", kind: "chart",
-      title: "Direct Shazam Import", sourceUrl: url, collectionId: "collection-direct-url",
+      ...latestImport, id: "snapshot-direct-url", provider: "shazam", kind,
+      title: "Direct Shazam Import", sourceUrl: url, collectionId: kind === "playlist" ? "collection-full" : "collection-direct-url",
     };
     delayedBrowserImports = Promise.resolve([directBrowserImport, latestImport]);
     const instance = mount(App, { target: document.body });
@@ -2769,6 +2769,11 @@ describe("saved recording navigation", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("apply_collection_import",{previewId:"preview-import"});
     expect(mocks.call).toHaveBeenCalledWith("list_browser_imports");
+    expect(document.querySelector("dialog.import-dialog")).toBeNull();
+    if (kind === "playlist") {
+      expect(document.querySelector("h1")?.textContent).toBe("Saved Collection");
+      return;
+    }
     expect(mocks.call).toHaveBeenCalledWith("load_browser_import", { id: "snapshot-direct-url" });
     expect(mocks.call.mock.calls.some(([command]) => command === "request_browser_import")).toBe(false);
     expect(document.body.textContent).toContain("Direct Shazam Import");

@@ -675,7 +675,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { coalesce } from "./lib/coalesce";
   import { choosePreviewCandidate, isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import { playlistPosition, withDetails } from "./lib/source-position";
-  import { consistentPlaylistRows, entryToRemove, keptSelection, occurrenceRows, removeEntryBatches } from "./lib/playlist-rows";
+  import { consistentPlaylistRows, entryToRemove, keptSelection, occurrenceRows, removeEntryBatches, restoreEntryBatches } from "./lib/playlist-rows";
   import PlaylistOriginLine from "./PlaylistOriginLine.svelte";
   import { playlistOrigin, rememberRemoteOrigins, type PlaylistOriginTarget, type RemoteOrigins } from "./lib/playlist-origin";
   import { openNoteEditor } from "./lib/note-editor";
@@ -10631,7 +10631,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function finishBrowserImport(imported:BrowserImportResult){
     await refreshBrowser();
     if(importTargetCollectionId){const target=importTargetCollectionId;const importedChart=await call<Chart>("load_browser_import",{id:imported.id});await appendPlaylistItems({collectionId:target,tracks:importedChart.tracks});collections=await call<Collection[]>("list_collections");closeImportDialog();importTargetCollectionId=null;await openPlaylist(target);}
-    else if (imported.kind === "playlist") await openPlaylist(imported.collectionId);
+    else if (imported.kind === "playlist") { closeImportDialog(); await openPlaylist(imported.collectionId); }
     else await openBrowserImport(imported);
   }
   let localOccurrenceAnchor: number | null = null;
@@ -10924,7 +10924,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function restoreRemovedSongs(id: string, entryIds?: string[]) {
     await run(async () => {
-      await call("restore_collection", { collectionId: id, removedSongs: true, ...(entryIds ? { entryIds } : {}) });
+      const args = { collectionId: id, removedSongs: true };
+      if (entryIds) await restoreEntryBatches(entryIds, batch => call("restore_collection", { ...args, entryIds: batch }));
+      else await call("restore_collection", args);
       playlistUndo = null;
       await refreshCollections();
       if (collectionId === id && view === "collections") requestLocalPrefixRefresh(undefined, true);

@@ -7580,29 +7580,24 @@ impl Store {
         let wanted: std::collections::HashSet<&str> =
             occurrence_ids.iter().map(String::as_str).collect();
         let (removed, kept): (Vec<_>, Vec<_>) = rows
-            .into_iter()
+            .iter()
             .partition(|row| wanted.contains(row.occurrence_id.as_str()));
         if removed.is_empty() {
             return Ok(Vec::new());
         }
-        tx.execute(
-            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        tx.execute(
-            "DELETE FROM collection_members WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        for (position, row) in kept.iter().enumerate() {
-            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,row.listing_id,row.occurrence_id]).map_err(err)?;
-            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,row.listing_id]).map_err(err)?;
-        }
-        let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
-        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
+        write_ordered_playlist_edit(
+            &tx,
+            collection_id,
+            kept.iter()
+                .map(|row| (row.listing_id.as_str(), row.occurrence_id.as_str())),
+            &rows,
+            HashMap::new(),
+        )?;
         tx.commit().map_err(err)?;
-        Ok(removed.into_iter().map(|row| row.occurrence_id).collect())
+        Ok(removed
+            .into_iter()
+            .map(|row| row.occurrence_id.clone())
+            .collect())
     }
 
     /// Validate reviewed sources against existing rows before an import changes collection state.
@@ -7928,13 +7923,11 @@ impl Store {
         if !exists {
             return Err("Collection not found".into());
         }
+        let mut before = Vec::new();
         if captured_playlist(&tx, collection_id)?.is_some() {
             Self::ensure_playlist_occurrence_ids_in(&tx, collection_id)?;
-            remember_source_entries(
-                &tx,
-                collection_id,
-                &ordered_occurrence_rows(&tx, collection_id)?,
-            )?;
+            before = ordered_occurrence_rows(&tx, collection_id)?;
+            remember_source_entries(&tx, collection_id, &before)?;
         }
         for track_id in track_ids {
             let recording_id: String = tx
@@ -7952,7 +7945,7 @@ impl Store {
             tx.execute("DELETE FROM playlist_ordered_entries WHERE collection_id=?1 AND listing_id IN (SELECT id FROM catalog_listings WHERE recording_id=?2)", params![collection_id, recording_id]).map_err(err)?;
         }
         let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
-        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
+        sync_hierarchy_edit(&tx, collection_id, &occurrences, &before, HashMap::new())?;
         tx.commit().map_err(err)
     }
     /// Remember whether the last attempt to play a radio-identified song found a source, so the
@@ -8530,33 +8523,57 @@ impl Store {
         let tx = conn.transaction().map_err(err)?;
         let mut collection = self.active_collection(&tx, id)?;
         let url = captured_playlist(&tx, id)?.ok_or("This playlist has no saved online source.")?;
-        if let SourceSongs::Slots(slots) = source_songs(&tx, &url)? {
-            let mut rows = ordered_occurrence_rows(&tx, id)?
-                .into_iter()
-                .map(|row| (row.listing_id, row.occurrence_id))
-                .collect::<Vec<_>>();
-            let mut present = rows
-                .iter()
-                .map(|(_, id)| id.clone())
-                .collect::<std::collections::HashSet<_>>();
-            let before = rows.len();
-            for slot in slots {
-                if only.is_some_and(|ids| !ids.contains(&slot.id))
-                    || !present.insert(slot.id.clone())
-                {
-                    continue;
+        let SourceSongs::Slots(mut slots) = source_songs(&tx, &url)? else {
+            return Err("No removed songs to restore.".into());
+        };
+        let mut rows = ordered_occurrence_rows(&tx, id)?
+            .into_iter()
+            .map(|row| (row.listing_id, row.occurrence_id))
+            .collect::<Vec<_>>();
+        let mut present = rows
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect::<std::collections::HashSet<_>>();
+        let wanted = only.map(|ids| ids.iter().collect::<std::collections::HashSet<_>>());
+        let before = rows.len();
+        let mut gaps = 0;
+        let mut annotations = HashMap::new();
+        slots.retain_mut(|slot| {
+            if present.contains(&slot.id) {
+                return true;
+            }
+            if wanted.as_ref().is_some_and(|ids| !ids.contains(&slot.id)) {
+                gaps += 1;
+                return true;
+            }
+            present.insert(slot.id.clone());
+            let position = slot.position.saturating_sub(gaps).min(rows.len());
+            rows.insert(position, (slot.listing.clone(), slot.id.clone()));
+            if let Some(entry) = slot.removed.take() {
+                if entry.annotation.is_object() {
+                    annotations.insert(slot.id.clone(), entry.annotation);
                 }
-                rows.insert(slot.position.min(rows.len()), (slot.listing, slot.id));
+                return !entry.personal;
             }
-            collection.track_count = rows.len() as u32;
-            if !dry_run && rows.len() != before {
-                write_ordered_playlist_rows(
-                    &tx,
-                    id,
-                    rows.iter()
-                        .map(|(listing, occurrence)| (listing.as_str(), occurrence.as_str())),
-                )?;
-            }
+            true
+        });
+        if rows.len() == before {
+            return Err("No removed songs to restore.".into());
+        }
+        if wanted.is_some_and(|ids| ids.len() != rows.len() - before) {
+            return Err("Some playlist entries are unavailable.".into());
+        }
+        collection.track_count = rows.len() as u32;
+        if !dry_run {
+            save_source_slots(&tx, &url, slots)?;
+            write_ordered_playlist_edit(
+                &tx,
+                id,
+                rows.iter()
+                    .map(|(listing, occurrence)| (listing.as_str(), occurrence.as_str())),
+                &[],
+                annotations,
+            )?;
         }
         tx.commit().map_err(err)?;
         Ok(collection)
@@ -11776,6 +11793,16 @@ fn write_ordered_playlist_rows<'a>(
     collection_id: &str,
     rows: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> Result<()> {
+    write_ordered_playlist_edit(tx, collection_id, rows, &[], HashMap::new())
+}
+
+fn write_ordered_playlist_edit<'a>(
+    tx: &Transaction<'_>,
+    collection_id: &str,
+    rows: impl Iterator<Item = (&'a str, &'a str)>,
+    before_removal: &[OrderedPlaylistOccurrence],
+    annotations: HashMap<String, serde_json::Value>,
+) -> Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO playlist_ordered_collections(collection_id) VALUES(?1)",
         [collection_id],
@@ -11810,10 +11837,12 @@ fn write_ordered_playlist_rows<'a>(
             .execute(params![collection_id, position as i64, listing])
             .map_err(err)?;
     }
-    sync_hierarchy_occurrences(
+    sync_hierarchy_edit(
         tx,
         collection_id,
         &ordered_occurrence_rows(tx, collection_id)?,
+        before_removal,
+        annotations,
     )
 }
 
@@ -11871,6 +11900,101 @@ struct SourceSlot {
     listing: String,
     ordinal: usize,
     position: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removed: Option<RemovedEntry>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RemovedEntry {
+    personal: bool,
+    annotation: serde_json::Value,
+}
+
+impl SourceSlot {
+    fn personal(&self) -> bool {
+        self.removed.as_ref().is_some_and(|entry| entry.personal)
+    }
+}
+
+// Count positions in the full playlist, including gaps left by earlier removals.
+fn positions_with_gaps(mut gaps: Vec<usize>) -> impl Iterator<Item = usize> {
+    gaps.sort_unstable();
+    gaps.dedup();
+    let mut gaps = gaps.into_iter().peekable();
+    (0..).filter(move |position| gaps.next_if_eq(position).is_none())
+}
+
+fn remember_removed(
+    tx: &Transaction<'_>,
+    id: &str,
+    before: &[OrderedPlaylistOccurrence],
+    after: &[OrderedPlaylistOccurrence],
+    annotations: &mut HashMap<String, serde_json::Value>,
+) -> Result<()> {
+    let Some(url) = captured_playlist(tx, id)? else {
+        return Ok(());
+    };
+    let SourceSongs::Slots(mut slots) = source_songs(tx, &url)? else {
+        return Ok(());
+    };
+    let live = before
+        .iter()
+        .map(|row| &row.occurrence_id)
+        .collect::<std::collections::HashSet<_>>();
+    let kept = after
+        .iter()
+        .map(|row| &row.occurrence_id)
+        .collect::<std::collections::HashSet<_>>();
+    let positions = positions_with_gaps(
+        slots
+            .iter()
+            .filter(|slot| !live.contains(&slot.id))
+            .map(|slot| slot.position)
+            .collect(),
+    );
+    let mut by_id = slots
+        .iter_mut()
+        .map(|slot| (slot.id.clone(), slot))
+        .collect::<HashMap<_, _>>();
+    let mut personal = Vec::new();
+    for (row, position) in before.iter().zip(positions) {
+        let known = by_id.remove(&row.occurrence_id);
+        if kept.contains(&row.occurrence_id) {
+            if let Some(slot) = known {
+                slot.position = position;
+            }
+            continue;
+        }
+        let removed = Some(RemovedEntry {
+            personal: known.as_deref().is_none_or(SourceSlot::personal),
+            annotation: annotations.remove(&row.occurrence_id).unwrap_or_default(),
+        });
+        if let Some(slot) = known {
+            slot.position = position;
+            slot.removed = removed;
+        } else {
+            personal.push(SourceSlot {
+                id: row.occurrence_id.clone(),
+                listing: row.listing_id.clone(),
+                ordinal: 0,
+                position,
+                removed,
+            });
+        }
+    }
+    slots.extend(personal);
+    slots.sort_by_key(|slot| slot.position);
+    save_source_slots(tx, &url, slots)
+}
+
+fn save_source_slots(tx: &Transaction<'_>, url: &str, slots: Vec<SourceSlot>) -> Result<()> {
+    tx.execute(
+        "UPDATE browser_imports SET payload=json_set(payload,'$.'||?2,json(?3))
+         WHERE snapshot_id=(SELECT latest_snapshot_id FROM browser_sources WHERE source_url=?1)",
+        params![url, SOURCE_SONGS, encode(&SourceSongs::Slots(slots))?],
+    )
+    .map_err(err)?;
+    Ok(())
 }
 
 const SOURCE_SONGS: &str = "sourceSongs";
@@ -11914,14 +12038,14 @@ fn remember_source_entries(
     entries: &[OrderedPlaylistOccurrence],
 ) -> Result<()> {
     let mut statement = tx
-        .prepare("SELECT source_url,latest_snapshot_id FROM browser_sources WHERE collection_id=?1")
+        .prepare("SELECT source_url FROM browser_sources WHERE collection_id=?1")
         .map_err(err)?;
     let sources = statement
-        .query_map([collection_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_map([collection_id], |row| row.get(0))
         .map_err(err)?
-        .collect::<std::result::Result<Vec<(String, String)>, _>>()
+        .collect::<std::result::Result<Vec<String>, _>>()
         .map_err(err)?;
-    for (source_url, snapshot_id) in sources {
+    for source_url in sources {
         let known = source_songs(tx, &source_url)?;
         if matches!(&known, SourceSongs::Slots(_)) {
             continue;
@@ -11943,16 +12067,12 @@ fn remember_source_entries(
                     listing: entry.listing_id.clone(),
                     ordinal: *ordinal,
                     position,
+                    removed: None,
                 });
                 *ordinal += 1;
             }
         }
-        let songs = SourceSongs::Slots(slots);
-        tx.execute(
-            "UPDATE browser_imports SET payload=json_set(payload,'$.'||?2,json(?3)) WHERE snapshot_id=?1",
-            params![snapshot_id, SOURCE_SONGS, encode(&songs)?],
-        )
-        .map_err(err)?;
+        save_source_slots(tx, &source_url, slots)?;
     }
     Ok(())
 }
@@ -12130,7 +12250,9 @@ fn update_captured_songs(
                 .map(|slot| (slot.id.clone(), slot))
                 .collect::<HashMap<_, _>>();
             for song in &mut old {
-                song.from_source = known.remove(&song.occurrence).is_some();
+                song.from_source = known
+                    .remove(&song.occurrence)
+                    .is_some_and(|slot| !slot.personal());
             }
             if playlist {
                 removed.extend(known.into_values());
@@ -12158,6 +12280,7 @@ fn update_captured_songs(
 
     let hidden = removed
         .iter()
+        .filter(|slot| !slot.personal())
         .map(|slot| (slot.listing.as_str(), slot.ordinal))
         .collect::<std::collections::HashSet<_>>();
     let mut ordinals = HashMap::<String, usize>::new();
@@ -12232,7 +12355,8 @@ fn update_captured_songs(
     if ordered {
         ordinals.clear();
         let mut slots = Vec::new();
-        for (position, song) in rows.iter().enumerate().filter(|(_, song)| song.from_source) {
+        let positions = positions_with_gaps(removed.iter().map(|slot| slot.position).collect());
+        for (position, song) in positions.zip(&rows).filter(|(_, song)| song.from_source) {
             let Some(listing) = &song.listing else {
                 continue;
             };
@@ -12245,6 +12369,7 @@ fn update_captured_songs(
                 listing: listing.clone(),
                 ordinal: *ordinal,
                 position,
+                removed: None,
             });
             *ordinal += 1;
         }
@@ -12296,6 +12421,16 @@ fn sync_hierarchy_occurrences(
     tx: &Transaction<'_>,
     collection_id: &str,
     rows: &[OrderedPlaylistOccurrence],
+) -> Result<()> {
+    sync_hierarchy_edit(tx, collection_id, rows, &[], HashMap::new())
+}
+
+fn sync_hierarchy_edit(
+    tx: &Transaction<'_>,
+    collection_id: &str,
+    rows: &[OrderedPlaylistOccurrence],
+    before_removal: &[OrderedPlaylistOccurrence],
+    annotations: HashMap<String, serde_json::Value>,
 ) -> Result<()> {
     let raw: Option<String> = tx
         .query_row(
@@ -12366,6 +12501,22 @@ fn sync_hierarchy_occurrences(
             Some((id, value))
         })
         .collect::<HashMap<_, _>>();
+    if !before_removal.is_empty() {
+        remember_removed(tx, collection_id, before_removal, rows, &mut old)?;
+    }
+    for (id, mut entry) in annotations {
+        // The section may have been deleted while the song was absent.
+        if !entry["sectionId"].is_null()
+            && !playlist["sections"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|section| section["id"] == entry["sectionId"])
+        {
+            entry["sectionId"] = serde_json::Value::Null;
+        }
+        old.insert(id, entry);
+    }
     let mut updated = Vec::with_capacity(rows.len());
     for row in rows {
         let mut value = old.remove(&row.occurrence_id).unwrap_or_else(|| serde_json::json!({"id":row.occurrence_id,"sectionId":null,"note":null,"cuePoints":[],"playbackRange":null}));

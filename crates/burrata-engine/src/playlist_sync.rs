@@ -3573,6 +3573,34 @@ fn dj_xml_path(settings: &Settings) -> Option<PathBuf> {
     mirrors_dir(settings).map(|root| root.join(dj_playlist_xml::ITUNES_NAME))
 }
 
+fn dj_receipt_key(target: &Path) -> String {
+    format!(
+        "djXml.last.{}",
+        digest(target.as_os_str().as_encoded_bytes())
+    )
+}
+
+fn dj_name(index: u64) -> String {
+    if index == 1 {
+        dj_playlist_xml::ITUNES_NAME.to_owned()
+    } else {
+        format!("Burrata iTunes Library ({index}).xml")
+    }
+}
+
+fn dj_export_exists(store: &Store, settings: &Settings) -> Result<bool> {
+    let Some(target) = dj_xml_path(settings) else {
+        return Ok(false);
+    };
+    let receipt = store
+        .get_json_preference(&dj_receipt_key(&target))?
+        .unwrap_or_default();
+    Ok(target.is_file()
+        || receipt["index"]
+            .as_u64()
+            .is_some_and(|index| target.with_file_name(dj_name(index)).is_file()))
+}
+
 fn dj_playlist_ids(
     policy: &crate::playlist_mirror_options::PlaylistMirrorPolicy,
 ) -> impl Iterator<Item = &str> {
@@ -3588,8 +3616,7 @@ pub fn automatic_mirrors_enabled(store: &Store, settings: &Settings) -> Result<b
         return Ok(true);
     }
     let policy = crate::playlist_mirror_options::get_playlist_mirror_policy(store)?;
-    Ok(dj_playlist_ids(&policy).next().is_some()
-        || dj_xml_path(settings).is_some_and(|path| path.is_file()))
+    Ok(dj_playlist_ids(&policy).next().is_some() || dj_export_exists(store, settings)?)
 }
 
 fn sync_dj_xml_only(
@@ -3599,9 +3626,7 @@ fn sync_dj_xml_only(
     prompt: Option<DjPrompt<'_>>,
 ) -> Result<PlaylistSyncStatus> {
     let mut status = PlaylistSyncStatus::default();
-    if dj_playlist_ids(policy).next().is_none()
-        && dj_xml_path(settings).is_none_or(|path| !path.is_file())
-    {
+    if dj_playlist_ids(policy).next().is_none() && !dj_export_exists(store, settings)? {
         return Ok(status);
     }
     if read_runtime_state(store)?.writes_paused {
@@ -3628,8 +3653,87 @@ fn update_dj_xml(
     }
 }
 
+// Leave the displaced path recoverable even if verification fails or the process exits.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
+fn exchange_dj_xml(staged: &Path, target: &Path) -> std::io::Result<PathBuf> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let from = CString::new(staged.as_os_str().as_bytes())?;
+    let to = CString::new(target.as_os_str().as_bytes())?;
+    // SAFETY: both paths are live, NUL-terminated strings for the duration of the call.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(staged.to_owned())
+}
+
+#[cfg(windows)]
+fn exchange_dj_xml(staged: &Path, target: &Path) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let backup = target.with_file_name(format!("Burrata recovery {}.xml", uuid::Uuid::new_v4()));
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>()
+    };
+    let (to, from, saved) = (wide(target), wide(staged), wide(&backup));
+    // SAFETY: the three UTF-16 buffers are NUL-terminated and live through the call.
+    if unsafe {
+        ReplaceFileW(
+            to.as_ptr(),
+            from.as_ptr(),
+            saved.as_ptr(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(backup)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    windows
+)))]
+fn exchange_dj_xml(_: &Path, _: &Path) -> std::io::Result<PathBuf> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+thread_local! {
+    static DJ_DIGEST_OPEN: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 fn dj_file_digest(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
+    #[cfg(test)]
+    if let Some(hook) = DJ_DIGEST_OPEN.with(|hook| hook.take()) {
+        hook(path);
+    }
     let mut hash = Sha256::new();
     let mut buffer = [0; 16384];
     loop {
@@ -3685,7 +3789,13 @@ fn write_dj_xml(
             store.list_tracks("favorites", None)?,
         ));
     }
-    if playlists.is_empty() && !target.exists() {
+    let key = dj_receipt_key(&target);
+    let receipt = store.get_json_preference(&key)?.unwrap_or_default();
+    let previous = receipt["index"].as_u64();
+    let start = if clearing { previous.unwrap_or(1) } else { 1 };
+    if (clearing && previous.is_none())
+        || (playlists.is_empty() && !root.join(dj_name(start)).exists())
+    {
         return Ok(0);
     }
     let destination = dj_playlist_xml::target_root(&settings.dj_xml_target_music_root)?;
@@ -3698,23 +3808,8 @@ fn write_dj_xml(
         .map_err(|error| format!("Cannot create playlist mirror folder: {error}"))?;
     let bytes = document.body.as_bytes();
     let hash = digest(bytes);
-    // Only the last published destination for this folder is managed.
-    let key = format!(
-        "djXml.last.{}",
-        digest(target.as_os_str().as_encoded_bytes())
-    );
-    let receipt = store.get_json_preference(&key)?.unwrap_or_default();
-    let previous = receipt["index"].as_u64();
-    if clearing && previous.is_none() {
-        return Ok(0);
-    }
-    let start = if clearing { previous.unwrap_or(1) } else { 1 };
     for index in start..=10000 {
-        let name = if index == 1 {
-            dj_playlist_xml::ITUNES_NAME.to_owned()
-        } else {
-            format!("Burrata iTunes Library ({index}).xml")
-        };
+        let name = dj_name(index);
         let path = root.join(&name);
         let last = receipt["hash"].as_str().filter(|_| previous == Some(index));
         let existing = match fs::symlink_metadata(&path) {
@@ -3741,14 +3836,40 @@ fn write_dj_xml(
             }
         }
         let write = || -> std::io::Result<()> {
-            let mut tmp = tempfile::NamedTempFile::new_in(&root)?;
+            let mut tmp = tempfile::Builder::new()
+                .prefix("Burrata recovery ")
+                .suffix(".xml")
+                .tempfile_in(&root)?;
             tmp.write_all(bytes)?;
             tmp.as_file().sync_all()?;
             if let Some(current) = existing {
                 if !fs::symlink_metadata(&path)?.is_file() || dj_file_digest(&path)? != current {
                     return Err(std::io::ErrorKind::AlreadyExists.into());
                 }
-                tmp.persist(&path).map_err(|e| e.error)?;
+                // Disarm tempfile cleanup before the exchange: its path can now hold someone else's file.
+                let staged = tmp.into_temp_path().keep().map_err(|e| e.error)?;
+                let displaced = match exchange_dj_xml(&staged, &path) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        let _ = fs::remove_file(staged);
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+                        ) {
+                            return Err(std::io::ErrorKind::AlreadyExists.into());
+                        }
+                        return Err(error);
+                    }
+                };
+                if !(fs::symlink_metadata(&displaced).is_ok_and(|meta| meta.is_file())
+                    && dj_file_digest(&displaced).is_ok_and(|hash| hash == current)
+                    && fs::remove_file(&displaced).is_ok())
+                {
+                    warnings.push(format!(
+                        "Previous DJ XML kept as {}.",
+                        displaced.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                }
             } else {
                 tmp.persist_noclobber(&path).map_err(|e| e.error)?;
             }
@@ -13215,6 +13336,53 @@ mod tests {
         assert!(fs::read_to_string(&target)
             .unwrap()
             .contains("<key>Playlists</key><array>\n</array>"));
+
+        set_playlist_mirror_options(
+            &store,
+            &collection.id,
+            PlaylistMirrorOptions {
+                include_dj_xml: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(&target, b"unmanaged").unwrap();
+        fs::remove_file(&alternate).unwrap();
+        sync_playlists(&store, &settings).unwrap();
+        assert_eq!(fs::read_to_string(&alternate).unwrap(), original);
+        fs::remove_file(&target).unwrap();
+        set_playlist_mirror_options(&store, &collection.id, PlaylistMirrorOptions::default())
+            .unwrap();
+        assert!(automatic_mirrors_enabled(&store, &settings).unwrap());
+        // First open reads the receipt candidate. Race the final open during automatic clearing.
+        fn external_save(path: &Path) {
+            let mut replacement = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+            replacement.write_all(b"external save").unwrap();
+            replacement.persist(path).unwrap();
+        }
+        DJ_DIGEST_OPEN.with(|hook| {
+            hook.set(Some(|_| {
+                DJ_DIGEST_OPEN.with(|hook| hook.set(Some(external_save)))
+            }))
+        });
+        let raced = sync_playlists(&store, &settings).unwrap();
+        let recovery = raced
+            .warnings
+            .iter()
+            .find_map(|warning| {
+                warning
+                    .strip_prefix("Previous DJ XML kept as ")?
+                    .strip_suffix('.')
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read(target.with_file_name(recovery)).unwrap(),
+            b"external save"
+        );
+        assert!(fs::read_to_string(&alternate)
+            .unwrap()
+            .contains("<key>Playlists</key><array>\n</array>"));
+        assert!(!target.exists());
     }
 
     #[test]

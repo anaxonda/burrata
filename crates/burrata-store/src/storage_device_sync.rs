@@ -9707,6 +9707,63 @@ mod tests {
             .unwrap_or_default()
     }
 
+    #[test]
+    fn undo_recovers_a_phone_addition_and_its_annotations() {
+        let (dir, desktop) = open();
+        let (_other, phone) = open();
+        let pid = capture(&desktop, &["1", "2"], true);
+        desktop.ensure_playlist_occurrence_ids(&pid).unwrap();
+        settle(&desktop, &phone);
+        phone.append_playlist_entries(&pid, &[track("9")]).unwrap();
+        let peer = annotate(&phone, &pid, "9", "phone");
+        settle(&desktop, &phone);
+        let id = annotate(&desktop, &pid, "9", "desktop");
+        let metadata = annotation(&desktop, &pid, &id);
+        let ids = std::slice::from_ref(&id);
+        desktop.remove_playlist_occurrences(&pid, ids).unwrap();
+        assert_eq!(entry_titles(&desktop, &pid), songs(&["1", "2"]));
+        assert!(desktop
+            .restore_captured_songs(&pid, Some(&[id.clone(), "missing".into()]), false)
+            .is_err());
+        assert_eq!(entry_titles(&desktop, &pid), songs(&["1", "2"]));
+        capture(&desktop, &["1", "2"], true);
+        let desktop = reopened(&dir, desktop);
+        desktop
+            .restore_captured_songs(&pid, Some(ids), false)
+            .unwrap();
+        assert_eq!(annotation(&desktop, &pid, &id), metadata);
+        assert!(desktop
+            .restore_captured_songs(&pid, Some(ids), false)
+            .is_err());
+        capture(&desktop, &["1", "2", "3"], true);
+        let desktop = reopened(&dir, desktop);
+        settle(&desktop, &phone);
+        for store in [&desktop, &phone] {
+            assert_eq!(entry_titles(store, &pid), songs(&["1", "2", "9", "3"]));
+        }
+        assert_eq!(annotation(&desktop, &pid, &id)["note"], metadata["note"]);
+        assert_eq!(annotation(&phone, &pid, &peer)["note"], "phone");
+    }
+
+    #[test]
+    fn restore_keeps_positions_across_separate_removals() {
+        let (_dir, store) = open();
+        let pid = capture(&store, &["1", "2", "3"], true);
+        store.ensure_playlist_occurrence_ids(&pid).unwrap();
+        let id = annotate(&store, &pid, "1", "first");
+        let metadata = annotation(&store, &pid, &id);
+        for _ in 0..2 {
+            let first = store.list_playlist_occurrences(&pid).unwrap()[0]
+                .occurrence_id
+                .clone();
+            store.remove_playlist_occurrences(&pid, &[first]).unwrap();
+            capture(&store, &["1", "2", "3"], true);
+        }
+        store.restore_captured_songs(&pid, None, false).unwrap();
+        assert_eq!(annotation(&store, &pid, &id), metadata);
+        assert_eq!(entry_titles(&store, &pid), songs(&["1", "2", "3"]));
+    }
+
     /// The person adds song 9 on one of two devices; the source drops song 2 and gets song 4.
     #[test]
     fn a_complete_capture_keeps_songs_added_by_a_person_on_any_device() {

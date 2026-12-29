@@ -54,3 +54,7 @@ export async function removeEntryBatches(
   }
   return { currentId: targetId, removed, stopped: false };
 }
+
+export async function restoreEntryBatches(ids: string[], restore: (batch: string[]) => Promise<unknown>) {
+  for (let at = 0; at < ids.length; at += 5000) await restore(ids.slice(at, at + 5000));
+}
