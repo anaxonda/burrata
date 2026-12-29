@@ -780,6 +780,26 @@ async fn seed_subsonic(
 fn youtube_manager() -> Result<&'static youtube_support::YouTubeSupportManager> {
     youtube_support::global().ok_or("YouTube support is not initialized".into())
 }
+// Local Settings belongs to the owner even when automation permissions are off.
+#[tauri::command]
+fn burrata_update_status(state: State<'_, AppState>) -> serde_json::Value {
+    burrata_service::app_update::status(&state.store)
+}
+
+#[tauri::command]
+async fn burrata_update(
+    state: State<'_, AppState>,
+    action: String,
+    version: Option<String>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "burrata_update",
+        serde_json::json!({"action":action,"version":version}),
+    )
+    .await
+}
+
 #[tauri::command]
 async fn youtube_support_status(state: State<'_, AppState>) -> Result<serde_json::Value> {
     service_tool(&state, "get_youtube_support_status", serde_json::json!({})).await
@@ -10660,6 +10680,7 @@ pub fn run() {
                     });
                 }
             }
+            tauri::async_runtime::spawn(burrata_service::app_update::schedule(Arc::downgrade(&store)));
             app.manage(remote_mode::RemoteMode::new(dir.clone()));
             let network_share = network_share::install(app.handle(), dir.clone());
             app.manage(network_share.clone());
@@ -10690,6 +10711,7 @@ pub fn run() {
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,
             get_jellyfin_status, connect_jellyfin, disconnect_jellyfin, refresh_jellyfin, set_jellyfin_preferences, browse_jellyfin, get_jellyfin_track_artwork, lookup_recording_artwork,
+            burrata_update_status,burrata_update,
             youtube_support_status,youtube_support_set_auto_update,youtube_support_check,youtube_support_update,youtube_support_rollback,youtube_support_diagnose,
             get_radio_stations, rename_radio_station,  resolve_radio_station_artwork, resolve_radio_station_artwork_large, take_launch_spotify_link, get_station_details, poll_radio_station, identify_radio_station, get_mpv_status, open_in_mpv,
             search_radio_stations, add_radio_station, add_custom_radio_station, edit_radio_station_url, get_radio_playlist_option, set_radio_playlist_option, list_radio_playlist_targets, remove_radio_station,

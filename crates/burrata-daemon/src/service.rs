@@ -189,6 +189,7 @@ impl DaemonService {
             &info.build_id,
             burrata_service::app_status::is_busy(&playing, downloads, analyses),
         );
+        status["burrataUpdate"] = burrata_service::app_update::status(&self.ctx.store);
         Ok(status)
     }
 

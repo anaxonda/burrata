@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 #[cfg(target_os = "android")]
-fn active_network_metered() -> Result<bool, String> {
+fn active_network_metered(require_online: bool) -> Result<bool, String> {
     use jni::objects::{JObject, JValue};
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
@@ -24,6 +24,42 @@ fn active_network_metered() -> Result<bool, String> {
             let _ = env.exception_clear();
             e.to_string()
         })?;
+    if require_online {
+        let network = env
+            .call_method(&manager, "getActiveNetwork", "()Landroid/net/Network;", &[])
+            .and_then(|v| v.l())
+            .map_err(|e| {
+                let _ = env.exception_clear();
+                e.to_string()
+            })?;
+        if network.is_null() {
+            return Err("Offline".into());
+        }
+        let caps = env
+            .call_method(
+                &manager,
+                "getNetworkCapabilities",
+                "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;",
+                &[JValue::Object(&network)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| {
+                let _ = env.exception_clear();
+                e.to_string()
+            })?;
+        // NET_CAPABILITY_VALIDATED (API 23) means Android verified internet access.
+        if caps.is_null()
+            || !env
+                .call_method(&caps, "hasCapability", "(I)Z", &[JValue::Int(16)])
+                .and_then(|v| v.z())
+                .map_err(|e| {
+                    let _ = env.exception_clear();
+                    e.to_string()
+                })?
+        {
+            return Err("Offline".into());
+        }
+    }
     env.call_method(&manager, "isActiveNetworkMetered", "()Z", &[])
         .and_then(|v| v.z())
         .map_err(|e| {
@@ -33,7 +69,7 @@ fn active_network_metered() -> Result<bool, String> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn active_network_metered() -> Result<bool, String> {
+fn active_network_metered(_require_online: bool) -> Result<bool, String> {
     Ok(false)
 }
 
@@ -45,9 +81,11 @@ pub(crate) fn apply(reading: Result<bool, String>) {
 }
 
 pub(crate) fn spawn_monitor() {
+    let _ = burrata_service::app_update::MOBILE_NETWORK_ALLOWED
+        .set(|| matches!(active_network_metered(true), Ok(false)));
     tokio::spawn(async {
         loop {
-            apply(active_network_metered());
+            apply(active_network_metered(false));
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
     });

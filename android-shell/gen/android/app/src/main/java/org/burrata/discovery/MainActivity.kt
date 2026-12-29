@@ -227,6 +227,11 @@ class MainActivity : TauriActivity() {
     override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
       val target = request.url
       val origin = remoteOrigin
+      if (request.isForMainFrame && request.hasGesture() && target.scheme == "https" &&
+          target.authority == "github.com" && target.path?.startsWith("/anaxonda/burrata/releases/tag/") == true) {
+        try { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, target)) } catch (_: Exception) {}
+        return true
+      }
       // Inside the remote server's own pages the navigation stays; the local rules cover the rest.
       if (origin != null && "${target.scheme}://${target.authority}" == origin) return false
       return inner.shouldOverrideUrlLoading(view, request)

@@ -5,6 +5,12 @@ recordings, releases and credits work without credentials. Select the intended
 artist identity when names collide. Discogs results remain separate unless a
 provider supplies an explicit cross-link.
 
+## Burrata updates
+
+By default, each installation checks GitHub for a stable Burrata release at most once a day. **Check now** uses the same daily limit. Turn off **Check for new Burrata versions** in Settings → Troubleshooting to stop requests. On Android, checks skip metered networks.
+
+GitHub sees your IP address, the user agent `Burrata` and the previous response’s ETag, if any. Burrata sends no account, installed version, device ID or library data. **What's new** opens GitHub in your browser. Burrata never installs these updates automatically.
+
 ## Lyrics translation
 
 Under **Settings → Connections → Lyrics translation**, choose **Translation service** and **If that fails, use**. Google Translate is free. Your AI service may charge for lyrics. Enter the endpoint, model and API key above the choices before using AI.

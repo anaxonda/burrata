@@ -81,6 +81,8 @@ const COMMANDS: &[&str] = &[
     "lookup_recording_artwork",
     "register_browser_host",
     "unregister_browser_host",
+    "burrata_update",
+    "burrata_update_status",
     "youtube_support_status",
     "youtube_support_set_auto_update",
     "youtube_support_check",

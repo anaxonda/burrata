@@ -1,6 +1,7 @@
 [package]
 name = "burrata-service"
 version = "0.1.0"
+build = "../version-build.rs"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -14,6 +15,7 @@ burrata-core.workspace = true
 burrata-store.workspace = true
 burrata-providers.workspace = true
 burrata-engine.workspace = true
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 url = "2"

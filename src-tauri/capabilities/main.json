@@ -326,6 +326,8 @@
     "allow-lookup-recording-artwork",
     "allow-register-browser-host",
     "allow-unregister-browser-host",
+    "allow-burrata-update",
+    "allow-burrata-update-status",
     "allow-youtube-support-status",
     "allow-youtube-support-set-auto-update",
     "allow-youtube-support-check",

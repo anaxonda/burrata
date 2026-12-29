@@ -52,6 +52,8 @@ burrata-cli --data-dir ~/.local/share/org.burrata.daemon --read-only tools
 
 ## Network access
 
+The server [checks GitHub for new Burrata releases](connections.md#burrata-updates). `status` reports `burrataUpdate.enabled` and `burrataUpdate.version` (null without a notice). The manage tool `burrata_update` accepts actions `enable`, `disable`, `check` and `hide` (with the displayed `version`).
+
 From an already connected owner browser with management access, open **Settings → Connections → Devices & Sharing → Local network** and confirm **Turn on**. A supervised server restarts to apply the change. Keep the current connection enabled until the new one works. The plain HTTP guest page is a separate option.
 
 For initial setup on a loopback-only server, set `DATA_DIR/daemon.json` (or pass `--listen` with `--allow-network`):
