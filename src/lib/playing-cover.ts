@@ -3,6 +3,9 @@ import type { ArtistReleaseRef } from "./artist-types";
 import { musicBrainzCover, trackArtworkSources } from "./catalog-artwork";
 import { artistCreditNames } from "./track-display";
 
+export const PLAYING_ARTWORK = Symbol("playing artwork");
+export type PlayingArtwork = (id: string) => { url: string | null; onError: (url: string) => void } | undefined;
+
 type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 const key = (value: string | null | undefined) =>
@@ -70,7 +73,12 @@ export function catalogCoverUrls(track: Track): string[] {
 }
 
 /** A cover from album search results whose title and artist match the track. */
-export function matchingAlbumCover(items: readonly ArtistReleaseRef[], artist: string, album: string, options: { alsoArtist?: string; compilation?: boolean } = {}): string | null {
+function releaseCover(release: ArtistReleaseRef, failed?: string | null) {
+  return [...(release.artworkUrls ?? []).map(httpsUrl), musicBrainzCover(release.sourceUrl)]
+    .find(url => url && url !== failed);
+}
+
+export function matchingAlbumCover(items: readonly ArtistReleaseRef[], artist: string, album: string, options: { alsoArtist?: string; compilation?: boolean; failed?: string | null } = {}): string | null {
   const wantedAlbum = albumKey(album);
   const wantedArtists = new Set([artist, options.alsoArtist ?? ""].flatMap(name => artistCreditNames(name)).map(key).filter(Boolean));
   if (!wantedAlbum || !wantedArtists.size) return null;
@@ -80,7 +88,7 @@ export function matchingAlbumCover(items: readonly ArtistReleaseRef[], artist: s
     const credited = credits.flatMap(name => artistCreditNames(name)).map(key);
     // Soundtracks and compilations are credited to "Various Artists" on the release.
     if (!credited.some(name => wantedArtists.has(name)) && !(options.compilation && credits.some(isVariousArtists))) continue;
-    const url = (item.artworkUrls ?? []).map(httpsUrl).find(Boolean) ?? musicBrainzCover(item.sourceUrl);
+    const url = releaseCover(item, options.failed);
     if (url) return url;
   }
   return null;
@@ -93,8 +101,9 @@ export function matchingAlbumCover(items: readonly ArtistReleaseRef[], artist: s
  */
 export async function findPlayingCover(track: Track, candidate: Candidate | null | undefined, call: Call, isCurrent: () => boolean = () => true): Promise<string | null> {
   const source = sourceArtwork(track, candidate);
-  if (source.cover) return source.cover;
-  const catalog = catalogCoverUrls(track)[0];
+  const failed = track.artworkUrl;
+  if (source.cover && source.cover !== failed) return source.cover;
+  const catalog = catalogCoverUrls(track).find(url => url !== failed);
   if (catalog) return catalog;
   const album = track.album?.trim(), artist = (track.albumArtist?.trim() || track.artist).trim();
   const compilation = isCompilationAlbum(album, track.albumArtist);
@@ -102,7 +111,7 @@ export async function findPlayingCover(track: Track, candidate: Candidate | null
     try {
       const cached = await call<{ destination?: { release?: ArtistReleaseRef } } | null>("get_cached_track_album", { track });
       const release = cached?.destination?.release;
-      const url = release ? (release.artworkUrls ?? []).map(httpsUrl).find(Boolean) ?? musicBrainzCover(release.sourceUrl) : null;
+      const url = release ? releaseCover(release, failed) : null;
       if (url) return url;
     } catch { /* Fall through to a search. */ }
     if (!isCurrent()) return null;
@@ -111,7 +120,7 @@ export async function findPlayingCover(track: Track, candidate: Candidate | null
       if (!isCurrent()) return null;
       try {
         const page = await call<{ items?: ArtistReleaseRef[] }>("search_albums", { query, page: 1, candidateOnly: true });
-        const url = Array.isArray(page?.items) ? matchingAlbumCover(page.items, artist, album, { alsoArtist: track.artist, compilation }) : null;
+        const url = Array.isArray(page?.items) ? matchingAlbumCover(page.items, artist, album, { alsoArtist: track.artist, compilation, failed }) : null;
         if (url) return url;
       } catch { /* Try the next search. */ }
     }
@@ -120,8 +129,18 @@ export async function findPlayingCover(track: Track, candidate: Candidate | null
   if (track.artist.trim() && track.title.trim() && isCurrent()) {
     try {
       const url = httpsUrl(await call<string | null>("lookup_recording_artwork", { artist: track.artist, title: track.title }));
-      if (url) return url;
+      if (url && url !== failed) return url;
     } catch { /* Fall through to the source thumbnail. */ }
   }
-  return source.thumbnail;
+  if (source.thumbnail && source.thumbnail !== failed) return source.thumbnail;
+  if (failed && candidate?.provider === "youtube") {
+    try {
+      const url = new URL(candidate.url);
+      const id = url.hostname === "youtu.be" ? url.pathname.slice(1) : url.searchParams.get("v");
+      if (id && /^[A-Za-z0-9_-]+$/.test(id)) {
+        return ["hqdefault", "mqdefault"].map(size => `https://i.ytimg.com/vi/${id}/${size}.jpg`).find(url => url !== failed) ?? null;
+      }
+    } catch { /* No usable video ID. */ }
+  }
+  return null;
 }

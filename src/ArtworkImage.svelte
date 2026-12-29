@@ -3,10 +3,10 @@
   import type { ArtworkUpgradeCandidate } from "./lib/fullscreen-artwork";
   import { generatedCover, type GeneratedCoverInput } from "./lib/generated-cover";
   import { analyzeLogoImage, type LogoDisplay } from "./lib/logo-display";
-  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", rejectPlaceholder = false, fillFrame = false, generated = null, generatedText = true, logo = false, label = false, artworkLookup }: { /** Track identity for the generated cover drawn when there is no artwork (instead of the note glyph). */ generated?: GeneratedCoverInput | null; /** Print title and artist on the generated cover (false where the surrounding view already shows them). */ generatedText?: boolean; /** The image is a radio station logo: shown on a backdrop, sized by its shape. */ logo?: boolean; /** The frame is a circular record label: centre generated text, keep logos inside the circle. */ label?: boolean; artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain"; rejectPlaceholder?: boolean; fillFrame?: boolean } = $props();
+  let { onArtworkError, urls = [], upgradeCandidates = [], ambient = false, fit = "cover", rejectPlaceholder = false, fillFrame = false, generated = null, generatedText = true, logo = false, label = false, artworkLookup }: { /** Track identity for the generated cover drawn when there is no artwork (instead of the note glyph). */ generated?: GeneratedCoverInput | null; /** Print title and artist on the generated cover (false where the surrounding view already shows them). */ generatedText?: boolean; /** The image is a radio station logo: shown on a backdrop, sized by its shape. */ logo?: boolean; /** The frame is a circular record label: centre generated text, keep logos inside the circle. */ label?: boolean; onArtworkError?: (url: string) => void; artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain"; rejectPlaceholder?: boolean; fillFrame?: boolean } = $props();
   let loadedArtwork = $state<{ key: string; url: string } | null>(null);
   const sources = $derived([...new Set([...urls, loadedArtwork?.key === artworkLookup?.key ? loadedArtwork?.url : null].filter((url): url is string => Boolean(url)))]);
-  const signature = $derived(`${sources.join("\n")}\n--upgrade--\n${upgradeCandidates.map(candidate => candidate.url).join("\n")}`);
+  const signature = $derived(`${artworkLookup?.key ?? ""}\n${urls.filter(Boolean).join("\n")}\n--upgrade--\n${upgradeCandidates.map(candidate => candidate.url).join("\n")}`);
   let index = $state(0);
   let upgradedSource = $state<string | null>(null);
   let upgradeAttempted = false;
@@ -92,17 +92,19 @@
 
   function onImageError(event: Event) {
     const node = event.currentTarget as HTMLImageElement;
+    if (node.getAttribute("src") !== source) return;
     if (upgradedSource) {
       upgradedSource = null;
       return;
     }
+    onArtworkError?.(source);
     index += 1;
     if (index >= sources.length) tryUpgrade(node, 0);
   }
 </script>
 
 <span class="image-frame" class:contain-frame={fit === "contain"} class:logo-frame={logo && logoLayout !== null} class:label-frame={label} bind:this={frameEl} style:background={logo && logoLayout ? logoLayout.backdrop : undefined} aria-hidden="true">
-  {#if artworkLookup && !source}
+  {#if artworkLookup && !source && loadedArtwork?.key !== artworkLookup.key}
     {@const lookup = artworkLookup}
     {#key lookup.key}<span class="artwork-sentinel" use:observeArtwork={{ ...lookup, apply: url => loadedArtwork = { key: lookup.key, url } }}></span>{/key}
   {/if}

@@ -1578,13 +1578,21 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private lastMediaTrackKey = "";
+  private mediaArtwork: { id: string; url: string } | null = null;
+
+  setMediaArtwork(trackId: string, url: string | null): void {
+    if (this.queue[this.index]?.id !== trackId) return;
+    this.mediaArtwork = url ? { id: trackId, url } : null;
+    this.updateMediaSession();
+  }
 
   private updateMediaSession(): void {
     const session = this.mediaSession();
     if (!session) return;
     const track = this.queue[this.index];
     session.playbackState = !track ? "none" : this.paused ? "paused" : "playing";
-    const key = track ? `${track.id}|${track.title}|${track.artist}` : "";
+    if (this.mediaArtwork?.id !== track?.id) this.mediaArtwork = null;
+    const key = track ? JSON.stringify([track.id, track.title, track.artist, this.mediaArtwork]) : "";
     if (key === this.lastMediaTrackKey) return;
     this.lastMediaTrackKey = key;
     if (!track) {
@@ -1599,7 +1607,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     });
     session.metadata = make(null);
     const wanted = this.lastMediaTrackKey;
-    void Promise.resolve(this.deps.artworkUrl?.(track)).then((src) => {
+    void Promise.resolve(this.deps.artworkUrl?.(this.mediaArtwork ? { ...track, artworkUrl: this.mediaArtwork.url } : track)).then((src) => {
       if (src && this.lastMediaTrackKey === wanted) session.metadata = make(src);
     }).catch(() => {});
   }

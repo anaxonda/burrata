@@ -37,3 +37,23 @@ describe("soundtrack and compilation cover finder", () => {
     expect(await findPlayingCover(track(), null, miss as never)).toBeNull();
   });
 });
+
+it("skips a failed edition in the source and catalog before using a video thumbnail", async () => {
+  const releaseId = "00000000-0000-4000-8000-000000000001";
+  const releaseGroupId = "00000000-0000-4000-8000-000000000002";
+  const artworkUrl = `https://coverartarchive.org/release/${releaseId}/front-250`;
+  const song = track({ provider: "musicbrainz", artworkUrl, provenance: { releaseId, releaseGroupId, audioCandidate: { artworkUrl } } });
+  const call = vi.fn();
+  expect(await findPlayingCover(song, { provider: "youtube", artworkUrl: "https://i.ytimg.com/vi/test/hqdefault.jpg" } as never, call))
+    .toBe(`https://coverartarchive.org/release-group/${releaseGroupId}/front-250`);
+  expect(call).not.toHaveBeenCalled();
+});
+
+it("skips the same dead address in cached and searched album results", async () => {
+  const artworkUrl = "https://img.test/dead.jpg";
+  const dead = release("Pretty in Pink", "The Smiths", artworkUrl);
+  const sibling = release("Pretty in Pink", "The Smiths", "https://img.test/sibling.jpg");
+  const call = vi.fn(async (command: string) => command === "get_cached_track_album"
+    ? { destination: { release: dead } } : { items: [dead, sibling] });
+  expect(await findPlayingCover(track({ artworkUrl }), null, call as never)).toBe("https://img.test/sibling.jpg");
+});

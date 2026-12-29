@@ -56,6 +56,7 @@ import { playingSourceNote } from "./lib/playing-source";
     musicVideoVersion,
     playlistOrigin = null,
     onOpenPlaylistOrigin,
+    artworkFailed = false,
     artworkDisplayUrl,
     fallbackArtworkUrl = null,
     onArtworkError,
@@ -125,6 +126,7 @@ import { playingSourceNote } from "./lib/playing-source";
     playlistOrigin?: PlaylistOrigin | null;
     onOpenPlaylistOrigin?: (target: PlaylistOriginTarget) => void;
     musicVideoVersion?: string;
+    artworkFailed?: boolean;
     artworkDisplayUrl?: string;
     /** The cover the player looked up, for a song without a working one of its own. */
     fallbackArtworkUrl?: string | null;
@@ -330,7 +332,7 @@ import { playingSourceNote } from "./lib/playing-source";
   const originalCoverUrl = $derived(track.artworkUrl || candidate?.artworkUrl || "");
   const classical = $derived(classicalTrackDisplay(track));
   const displayVersion = $derived(trackDisplayVersion(track));
-  const ownCoverUrl = $derived(artworkDisplayUrl || originalCoverUrl);
+  const ownCoverUrl = $derived(artworkDisplayUrl || (artworkFailed ? "" : originalCoverUrl));
   const coverUrl = $derived([ownCoverUrl, fallbackArtworkUrl].find(url => url && !failedCovers.includes(url)) ?? "");
   function safeHttpUrl(value: unknown): string {
     if (typeof value !== "string") return "";
@@ -477,7 +479,7 @@ import { playingSourceNote } from "./lib/playing-source";
           if (!event.currentTarget.isConnected) return;
           const failed = coverUrl;
           failedCovers = [...failedCovers, failed];
-          if (!artworkDisplayUrl && failed === originalCoverUrl && failed.startsWith("asset:")) onArtworkError?.(track, originalCoverUrl);
+          if (failed !== artworkDisplayUrl) onArtworkError?.(track, failed);
         }} />{/key}
       {:else}
         <div class="cover-placeholder" role="img" aria-label="No artwork available"><ArtworkImage urls={[]} generated={track} /></div>

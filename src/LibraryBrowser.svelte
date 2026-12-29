@@ -258,7 +258,7 @@
   function entityArtworkLookup(entry: LibraryEntity): ArtworkLookup | undefined {
     const provider = entry.provider;
     const id = entry.providerId;
-    if (entry.artworkUrl || !id || !provider) return undefined;
+    if ((entry.artworkUrl && entry.kind !== 'album') || !id || !provider) return undefined;
     if (provider === 'subsonic' || provider === 'jellyfin') {
       const account = /^([a-f0-9]{64})\./.exec(id)?.[1];
       if (!account || entry.id !== `${entry.kind}:ref:${provider}:${id}`) return undefined;
