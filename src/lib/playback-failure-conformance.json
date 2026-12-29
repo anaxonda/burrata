@@ -20,6 +20,16 @@
     "skip": false
   },
   {
+    "reason": "Monochrome needs you to sign in. No other source found a match.",
+    "failure": {
+      "category": "no_match",
+      "stage": "resolver",
+      "scope": "recording",
+      "retryable": false
+    },
+    "skip": true
+  },
+  {
     "reason": "No audio results were returned by the available providers. Open the catalog source or choose another source.",
     "failure": {
       "category": "no_match",

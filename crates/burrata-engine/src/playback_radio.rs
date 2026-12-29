@@ -375,6 +375,23 @@ pub fn spawn(
                     length = burrata_providers::recognized_length::recognized_length(&ids) => length,
                 };
                 if length.is_some() {
+                    // History and automatic playlists may already have saved the observation.
+                    // Only enrich the very same recognition, without recreating a removed row.
+                    if let Some(item) = metadata
+                        .as_ref()
+                        .filter(|m| m.identifiers.as_ref() == Some(&ids))
+                    {
+                        let song = radio::radio_song_track(&station, item);
+                        if let Ok(Some(mut saved)) = store.get_track(&song.id) {
+                            if saved.duration_seconds.is_none()
+                                && saved.provenance["recognitionIdentifiers"]
+                                    == song.provenance["recognitionIdentifiers"]
+                            {
+                                saved.duration_seconds = length;
+                                let _ = store.cache_track(&saved);
+                            }
+                        }
+                    }
                     clock.set_duration(length);
                     let ends_in = sample_end.and_then(|end| clock.remaining(end));
                     checks.ends(ends_in.map(|left| seconds(captured_at) + left));

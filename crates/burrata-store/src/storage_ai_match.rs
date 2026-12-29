@@ -178,15 +178,30 @@ impl Store {
         service: &str,
         ttl_seconds: u64,
     ) -> Result<()> {
+        self.remember_ai_match_refusal(track_id, service, service, ttl_seconds)
+    }
+
+    pub fn remember_ai_match_refusal(
+        &self,
+        track_id: &str,
+        refusal_key: &str,
+        billing_identity: &str,
+        ttl_seconds: u64,
+    ) -> Result<()> {
         // A definitive refusal can extend the scheduled debit's initial cooldown.
         // A spent retry is permanent, even if another refusal is recorded.
         let until =
             chrono::Utc::now() + chrono::Duration::seconds(ttl_seconds.min(315_576_000) as i64);
         self.lock_connection()?.execute(
             "UPDATE provider_cache SET expires_at=?3 WHERE namespace=?1 AND key=?2 AND payload='0'",
-            params![NEXT_REQUESTS, retry_key(track_id, service), until.to_rfc3339()],
+            params![NEXT_REQUESTS, retry_key(track_id, billing_identity), until.to_rfc3339()],
         ).map_err(err)?;
-        self.set_provider_cache(NOTHING, track_id, &json!({"service":service}), ttl_seconds)
+        self.set_provider_cache(
+            NOTHING,
+            track_id,
+            &json!({"service":refusal_key}),
+            ttl_seconds,
+        )
     }
 
     /// These songs were put in the host's queue by a guest: playing them asks no AI service, which

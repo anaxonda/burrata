@@ -7888,6 +7888,12 @@ impl PlaybackService {
                     || burrata_providers::playback_sources::NativeStartupResolution {
                         generation: g,
                         rescue: state.startup_source_rescue,
+                        monochrome_unavailable: state.startup_source_rescue
+                            && state.failure_provider_attempts.iter().any(|a| {
+                                a.provider
+                                    == burrata_core::playback_failure::PlaybackProvider::Monochrome
+                                    && a.http_status == Some(401)
+                            }),
                         recorded_acquisition_attempted: state
                             .recorded_acquisition_attempted
                             .clone(),

@@ -493,7 +493,9 @@ pub(crate) async fn find(
         let (store, track) = (store.clone(), track.clone());
         let look =
             burrata_core::rt::spawn(async move { look(&store, lookup, &track, false).await });
-        let patience = remaining.saturating_sub(EXTRACTION_RESERVE);
+        let patience = remaining
+            .saturating_sub(EXTRACTION_RESERVE)
+            .min(Duration::from_millis(500));
         tokio::time::timeout(patience, look)
             .await
             .ok()?

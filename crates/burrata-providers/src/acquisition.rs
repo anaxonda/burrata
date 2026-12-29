@@ -3050,6 +3050,11 @@ pub async fn search_provider_candidates(
                 Err(error) if error == "Cancelled" || *cancel.borrow() => {
                     return (candidates, vec!["Cancelled".into()]);
                 }
+                Err(error)
+                    if crate::playback_failure::classify(&error).http_status == Some(401) =>
+                {
+                    return (vec![], vec![error])
+                }
                 Err(error) => errors.push(error),
             }
         }
