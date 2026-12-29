@@ -16167,7 +16167,8 @@ mod tests {
             );
             assert_eq!(
                 fixture.bandcamp_discoveries.load(Ordering::SeqCst),
-                u64::from(plays && !ordinary)
+                // CI runs the suite with BURRATA_BANDCAMP_PLAYBACK=0.
+                u64::from(plays && !ordinary && crate::bandcamp::playback_enabled())
             );
             assert_eq!(
                 fixture.searches.load(Ordering::SeqCst),
