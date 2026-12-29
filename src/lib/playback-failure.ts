@@ -2,6 +2,7 @@ import type { PlaybackTrackFailure, Track } from "./types";
 
 export const FIXED_RESOLVER_FAILURES = {
   onlyPreview: "Only matching result was a preview. Choose a full recording.",
+  monochromeNoMatch: "Monochrome needs you to sign in. No other source found a match.",
   noAudioResults: "No audio results were returned by the available providers. Open the catalog source or choose another source.",
   recordingIdentityUnverified: "Audio results were found, but none could be verified as the requested recording and version. Open the catalog source or choose another source.",
   missingDurationIdentityUnverified: "Audio results were found, but the saved recording has no duration and no source provided enough verified identity evidence. Open the catalog source or choose another source.",
@@ -46,7 +47,7 @@ export function classifyPlaybackFailure(reason: string): PlaybackFailure {
   if (message === "audio stream access check failed") return failure("network", "transport", "global", true);
   if (/^audio stream (head|tail) request was malformed$/.test(message)) return failure("parser", "transport", "source", false);
   if (reason === FIXED_RESOLVER_FAILURES.onlyPreview || (reason.startsWith("YouTube recording unconfirmed") && !has("drm protected"))) return failure("recording_identity_mismatch", "resolver", "recording", false);
-  if (reason === FIXED_RESOLVER_FAILURES.noAudioResults || /^no playable audio match was found(?: for |[.:]|$)/.test(message)) return failure("no_match", "resolver", "recording", false, null);
+  if (reason === FIXED_RESOLVER_FAILURES.monochromeNoMatch || reason === FIXED_RESOLVER_FAILURES.noAudioResults || /^no playable audio match was found(?: for |[.:]|$)/.test(message)) return failure("no_match", "resolver", "recording", false, null);
   if (reason === FIXED_RESOLVER_FAILURES.recordingIdentityUnverified || reason === FIXED_RESOLVER_FAILURES.missingDurationIdentityUnverified || reason === "Verified source identity mismatch" || ["the resolved audio source identity does not match this recording", "source identity changed during audio resolution; select it again", "source identity changed during inspection; select it again"].includes(message)) return failure("recording_identity_mismatch", "resolver", "recording", false, null);
   if (message === "this source has no supported audio stream" || reason === FIXED_RESOLVER_FAILURES.soulseekDownloadRequired) return failure("unsupported_audio", "resolver", "recording", false, null);
   if (reason.trim() === FIXED_RESOLVER_FAILURES.youtubePremierePending) return failure("source_unavailable", "extraction", "source", false, null);
@@ -104,7 +105,7 @@ export const MAX_RECENT_TRACK_FAILURES = 64;
 /** Only fixed resolver outcomes carry a category; metadata and generic errors never imply one. */
 export function trackFailureCategory(reason: string): PlaybackTrackFailure["category"] {
   const message = reason.toLowerCase();
-  if (reason === FIXED_RESOLVER_FAILURES.noAudioResults) return "no_audio_results";
+  if (reason === FIXED_RESOLVER_FAILURES.monochromeNoMatch || reason === FIXED_RESOLVER_FAILURES.noAudioResults) return "no_audio_results";
   if (reason === FIXED_RESOLVER_FAILURES.recordingIdentityUnverified || reason === FIXED_RESOLVER_FAILURES.missingDurationIdentityUnverified) return "recording_identity_unverified";
   if (/^no playable audio match was found(?: for\b|[.:]|$)/.test(message)) return "no_playable_match";
   if (["the resolved audio source identity does not match this recording", "source identity changed during audio resolution; select it again", "source identity changed during inspection; select it again"].includes(message)) return "source_identity_mismatch";

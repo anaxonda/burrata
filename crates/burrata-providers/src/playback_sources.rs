@@ -15,7 +15,14 @@ use std::{
 };
 use tokio::sync::watch;
 
-use crate::playback_failure::SOULSEEK_DOWNLOAD_REQUIRED;
+use crate::playback_failure::{MONOCHROME_NO_MATCH, SOULSEEK_DOWNLOAD_REQUIRED};
+
+const MONOCHROME_UNAUTHORIZED: &str = "Monochrome audio returned HTTP 401 Unauthorized";
+
+fn monochrome_unauthorized(error: &str) -> bool {
+    error.starts_with("Monochrome ")
+        && crate::playback_failure::classify(error).http_status == Some(401)
+}
 
 use crate::musicbrainz_video_link;
 use crate::playback_purpose::Purpose;
@@ -301,6 +308,17 @@ impl ResolutionFailure {
         Self { kind, message }
     }
     fn preferred(self, other: Self) -> Self {
+        for (auth, other) in [(&self, &other), (&other, &self)] {
+            if (monochrome_unauthorized(&auth.message) || auth.message == MONOCHROME_NO_MATCH)
+                && (matches!(
+                    other.kind,
+                    ResolutionFailureKind::NoResults | ResolutionFailureKind::IdentityRejected
+                ) || monochrome_unauthorized(&other.message)
+                    && auth.message == MONOCHROME_NO_MATCH)
+            {
+                return Self::new(MONOCHROME_NO_MATCH.into());
+            }
+        }
         // These outcomes can arrive in separate provider passes or either order.
         for (identity, drm) in [(&self, &other), (&other, &self)] {
             if identity.kind == ResolutionFailureKind::IdentityRejected
@@ -595,7 +613,9 @@ pub struct SourceTrace {
     recovery_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     direct_misses: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     bandcamp_linked_album_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    monochrome_unavailable: Arc<std::sync::atomic::AtomicBool>,
     monochrome_lossless_attempted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    radio_length: Option<crate::recognized_length::Lookup>,
     catalog_duration_enriched: bool,
     catalog_artist_variants: Vec<String>,
     classical_disc_track: Option<Arc<Track>>,
@@ -770,7 +790,9 @@ impl SourceTrace {
             recovery_attempts: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             direct_misses: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             bandcamp_linked_album_started: Default::default(),
+            monochrome_unavailable: Default::default(),
             monochrome_lossless_attempted: Default::default(),
+            radio_length: None,
             catalog_duration_enriched: false,
             catalog_artist_variants: Vec::new(),
             classical_disc_track: None,
@@ -1269,6 +1291,11 @@ impl SourceTrace {
             .is_ok()
     }
 
+    fn monochrome_unavailable(&self) -> bool {
+        self.monochrome_unavailable
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn record_provider_attempt(
         &self,
         provider: &str,
@@ -1289,6 +1316,10 @@ impl SourceTrace {
             failure.retryable = true;
         } else if failure.stage == crate::playback_failure::FailureStage::Unknown {
             failure.stage = stage;
+        }
+        if provider == "monochrome" && failure.http_status == Some(401) {
+            self.monochrome_unavailable
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let summary = crate::playback_failure::ProviderAttemptSummary {
             probe_role: crate::playback_failure::ProbeFailure::parse(error).map(|probe| probe.role),
@@ -2068,6 +2099,7 @@ pub async fn resolve_for_preload_until(
 pub struct NativeStartupResolution {
     pub generation: u64,
     pub rescue: bool,
+    pub monochrome_unavailable: bool,
     pub recorded_acquisition_attempted: Arc<std::sync::atomic::AtomicBool>,
     pub primary_deadline: Arc<std::sync::OnceLock<tokio::time::Instant>>,
 }
@@ -2276,6 +2308,14 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         trace.provider_attempts = provider_attempts;
     }
     trace.startup_evidence = startup_evidence;
+    if native_startup
+        .as_ref()
+        .is_some_and(|s| s.monochrome_unavailable)
+    {
+        trace
+            .monochrome_unavailable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     trace.native_startup = native_startup;
     let preload = preparation.is_some();
     if let Some(preparation) = preparation {
@@ -3428,10 +3468,16 @@ async fn resolve_with_album(
     let Some((shared, lookup)) = acquisition.album_lookup() else {
         return result;
     };
-    match album_fallback::find(&shared, lookup, track, deadline.remaining())
-        .await
-        .filter(&untried)
-    {
+    let started = tokio::time::Instant::now();
+    let cached = album_fallback::known_album(&shared, track).is_some();
+    let found = album_fallback::find(&shared, lookup, track, deadline.remaining()).await;
+    trace.event(
+        "album_wait",
+        "other",
+        json!({"cacheHit": cached, "ok":found.is_some(),
+        "durationMs": started.elapsed().as_millis()}),
+    );
+    match found.filter(&untried) {
         // The refusal is the better explanation when the album's source fails too.
         Some(candidate) => from_album(candidate).await.or(result),
         None => result,
@@ -3689,10 +3735,19 @@ async fn resolve_inner_core(
                     let catalog = tokio::select! {
                         biased;
                         _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
-                        result = acquisition.resolve_radio_song_for_playback(
-                            &effective_track, lookup_budget / 2,
-                        ) => result,
+                        result = async {
+                            tokio::join!(acquisition.resolve_radio_song_for_playback(
+                                &effective_track, lookup_budget / 2,
+                            ), async { match trace.radio_length.clone() {
+                                Some(length) => length.await, None => None,
+                            }})
+                        } => result,
                     };
+                    let (catalog, length) = catalog;
+                    if let Some(seconds) = length { effective_track.duration_seconds = Some(seconds); }
+                    let catalog = catalog.filter(|row| length.is_none() ||
+                        (!crate::radio_song::is_playback_lead(row) && row.duration_seconds.zip(length)
+                            .is_none_or(|(a,b)| crate::recording_match::runtime_close(a,b))));
                     if let Some(lead) = catalog.as_ref().filter(|c| crate::radio_song::is_playback_lead(c)) {
                         // Not a catalog identity: nothing to reconcile or remember.
                         effective_track = lead.clone();
@@ -3702,6 +3757,7 @@ async fn resolve_inner_core(
                         }).ok()
                     }) {
                         effective_track = catalog;
+                        effective_track.duration_seconds = length.or(effective_track.duration_seconds);
                     }
                 }
             }
@@ -5684,6 +5740,9 @@ async fn try_monochrome_lossless(
 ) -> Result<Option<ResolvedSource>, String> {
     let service =
         acquisition.app_service::<crate::monochrome_playback::MonochromePlaybackService>();
+    if !pinned && trace.monochrome_unavailable() {
+        return Ok(None);
+    }
     let retry = !failed.is_empty() || trace.recorded_acquisition_attempt;
     if let Some(reason) =
         monochrome_lossless_skip_reason(track, settings, pinned, selected, retry, service.is_some())
@@ -5779,11 +5838,22 @@ async fn try_monochrome_lossless(
         Err(crate::monochrome_playback::MonochromePlaybackFailure::Cancelled) => {
             return Err("Cancelled".into())
         }
-        Err(error) => trace.event(
-            "monochrome_resolver_end",
-            "monochrome",
-            json!({"ok":false,"elapsedMs":started.elapsed().as_millis(),"reason":error.code(),"needsCheck":crate::monochrome_verification::needs_user_verification(&error)}),
-        ),
+        Err(error) => {
+            if error.code() == "resolver_unauthorized" {
+                trace.record_provider_attempt(
+                    "monochrome",
+                    MONOCHROME_UNAUTHORIZED,
+                    crate::playback_failure::FailureStage::Resolver,
+                    crate::playback_failure::ProviderAttemptPhase::Search,
+                    None,
+                );
+            }
+            trace.event(
+                "monochrome_resolver_end",
+                "monochrome",
+                json!({"ok":false,"elapsedMs":started.elapsed().as_millis(),"reason":error.code(),"needsCheck":crate::monochrome_verification::needs_user_verification(&error)}),
+            )
+        }
     }
     Ok(None)
 }
@@ -8868,6 +8938,7 @@ async fn resolve_serial(
         }
     }
     let multiple_providers = providers.len() > 1;
+    let mut searched_other = false;
     // A failed search may have left neither a candidate nor a spare query.
     // Bandcamp searches the original credit and title even after alias lookup.
     // Only an untried linked album can add work after completed empty discovery.
@@ -8999,6 +9070,10 @@ async fn resolve_serial(
         // Skip it without spending the remaining foreground attempt, while
         // preserving an explicit source's provider-only scope.
         if provider == "monochrome" {
+            if !pinned && trace.monochrome_unavailable() {
+                failures.record(MONOCHROME_UNAUTHORIZED.into());
+                continue;
+            }
             if let Err(error) =
                 crate::monochrome::Client::new().and_then(|client| client.check_cooldown())
             {
@@ -9658,6 +9733,7 @@ async fn resolve_serial(
                 &provider,
                 json!({"ok":true,"found":found.len()}),
             );
+            searched_other |= provider != "monochrome";
             trace.remember_found_uploads(&found);
             failures.had_results |= !found.is_empty();
             if found.is_empty() {
@@ -10690,6 +10766,7 @@ async fn resolve_serial(
                         && (!selected_candidate_present
                             || trace.extraction_attempts_used() < attempt_limit)
                         && (pinned || trace.can_spend_extraction_for(&provider))
+                        && (pinned || !monochrome_unauthorized(&error))
                         && can_retry_same_candidate(&error, deadline) =>
                 {
                     trace.note_source_failure_timed(
@@ -10927,6 +11004,10 @@ async fn resolve_serial(
                                 .min(u64::MAX as u128) as u64,
                         ),
                     );
+                    if provider == "monochrome" && !pinned && trace.monochrome_unavailable() {
+                        failures.record(error);
+                        break;
+                    }
                     failures.record(
                         if provider == "soundcloud"
                             && !pinned
@@ -10964,6 +11045,9 @@ async fn resolve_serial(
         }
     }
     let failure = failures.finish(track.duration_seconds.is_none());
+    if !pinned && searched_other && monochrome_unauthorized(&failure) {
+        return Err(MONOCHROME_NO_MATCH.into());
+    }
     let identity_rejected = trace
         .identity_rejected_sources
         .lock()
@@ -10982,6 +11066,9 @@ fn final_resolution_failure(
     multiple_providers: bool,
     identity_rejected: bool,
 ) -> String {
+    if !pinned && multiple_providers && identity_rejected && monochrome_unauthorized(&failure) {
+        return MONOCHROME_NO_MATCH.into();
+    }
     if !pinned
         && multiple_providers
         && failure == "Audio source is DRM protected; choose another source"
@@ -14885,6 +14972,9 @@ async fn recover_inner(
         crate::album_fallback::mark(Some(&mut candidate), source);
     }
     if ai_choice {
+        if !ai_match::recovered_fits(store, track, &candidate, &settings).await {
+            return Err("The refreshed audio source identity does not match this recording".into());
+        }
         ai_match::mark(&mut candidate);
     }
     let audio = if direct_validated {
@@ -21762,6 +21852,7 @@ mod tests {
         let no_alternate = NativeStartupResolution {
             generation: 9,
             rescue: false,
+            monochrome_unavailable: false,
             recorded_acquisition_attempted: Default::default(),
             primary_deadline: Default::default(),
         };
@@ -21788,6 +21879,7 @@ mod tests {
             let startup = NativeStartupResolution {
                 generation: 10,
                 rescue: false,
+                monochrome_unavailable: false,
                 recorded_acquisition_attempted: Default::default(),
                 primary_deadline: Default::default(),
             };

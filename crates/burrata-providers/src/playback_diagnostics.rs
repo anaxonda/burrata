@@ -636,6 +636,12 @@ fn sanitize_detail_value(key: &str, value: &Value, depth: usize) -> Option<Value
     if depth > 2 {
         return None;
     }
+    if matches!(key, "round" | "found") {
+        return value
+            .as_u64()
+            .filter(|n| *n <= if key == "round" { 2 } else { 60 })
+            .map(Value::from);
+    }
     if key == "rows" {
         if let Some(rows) = value.as_array() {
             let safe_rows = rows
@@ -828,6 +834,10 @@ fn bool_key(key: &str) -> bool {
             | "hasIsrc"
             | "replaced"
             | "needsCheck"
+            | "cacheHit"
+            | "requestSent"
+            | "namesGiven"
+            | "chosen"
             | "lossless"
             | "retryable"
             | "ok"
@@ -1293,7 +1303,22 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "insufficient_time",
         ]),
         "preparationKind" => Some(&["searchResult", "radioSource", "queueNext", "webviewNext"]),
+        "refusalReason" => Some(&[
+            "source", "rejected", "length", "version", "artist", "title", "isrc", "video",
+        ]),
         "outcome" => Some(&[
+            "malformed",
+            "zero",
+            "chosen",
+            "debit_refused",
+            "request_failed",
+            "refused_before_open",
+            "opened",
+            "refused_after_extraction",
+            "extraction_failed",
+            "normal_won",
+            "ai_won",
+            "no_match",
             "success",
             "completed",
             "failed",
@@ -1457,6 +1482,7 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "binding_rejected",
         ]),
         "stage" => Some(&[
+            "answer",
             "resolver",
             "extraction",
             "transport",
@@ -1624,6 +1650,12 @@ pub fn phase_is_allowed(value: &str) -> bool {
     matches!(
         value,
         "resolution_start"
+            | "album_wait"
+            | "album_fallback"
+            | "ai_match_answer"
+            | "ai_match_result"
+            | "ai_match_open"
+            | "ai_match_remembered"
             | "provider_skipped"
             | "audio_fingerprint_verification"
             | "musicbrainz_release_lookup"
