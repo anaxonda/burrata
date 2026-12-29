@@ -11,7 +11,7 @@
   interface LyricsTranslationConfig { aiFirst?: boolean; provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string; taskModels?: TaskModels; artistTexts?: "on" | "off"; /** For songs in that language; none: the last one used. */ secondLanguage?: string; lastLanguage?: string }
   interface Config { slskd: { enabled: boolean; baseUrl: string; downloadsPath: string; downloadSubfolder: string }; discogsEnabled: boolean; lastfmEnabled: boolean; acoustidEnabled?: boolean; lyricsTranslation?: LyricsTranslationConfig }
   interface Credential { present: boolean; sessionOnly: boolean; error?: string | null }
-  interface Status { settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
+  interface Status { aiRevision?: string; settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
   interface SlskdShare { id: string; alias: string; localPath?: string | null; remotePath?: string | null; files: number; directories: number; excluded: boolean }
   interface SlskdSharesStatus { managed: boolean; canEdit: boolean; shares: SlskdShare[]; guidance: string; warning?:string|null }
   interface ManagedDownloadSettings { slots: number; speedLimitKib: number | null; retryAttempts: number; retryDelayMs: number; retryMaxDelayMs: number; partialPolicy: "resume" | "overwrite" }
@@ -40,12 +40,25 @@
   let alive = true;
   let slskdOpen = $state(false);
   onDestroy(() => { alive = false; });
+  let initial: Config;
+  function changes(before: object, after: object): Record<string, unknown> {
+    const patch: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(after)) {
+      const previous = (before as Record<string, unknown>)[key];
+      if (value && typeof value === "object") {
+        const nested = changes(previous && typeof previous === "object" ? previous : {}, value);
+        if (Object.keys(nested).length) patch[key] = nested;
+      } else if (value !== previous) patch[key] = value ?? null;
+    }
+    return patch;
+  }
   function apply(value: Status) {
     if (!alive) return;
     status = value; config = structuredClone(value.settings);
     config.lyricsTranslation ??= { enabled: false, baseUrl: "https://api.openai.com/v1", model: "", targetLanguage: "en" };
     config.slskd.downloadSubfolder ??= "";
     config.slskd.baseUrl ||= "http://localhost:5030";
+    initial = $state.snapshot(config);
     onChanged(value);
     if (slskdOpen) { void loadShares(value); void loadDownloadSettings(value); void loadShareMode(); }
   }
@@ -115,8 +128,15 @@
   async function save() {
     busy = true; message = "";
     try {
+      const settings = changes(initial, config);
+      const slskd = settings.slskd as Partial<Config["slskd"]> | undefined;
+      if (slskd?.enabled && !status?.settings.slskd.baseUrl) slskd.baseUrl = config.slskd.baseUrl;
+      // A provider-only patch resets AI-first for legacy clients.
+      const aiPatch = settings.lyricsTranslation as Partial<LyricsTranslationConfig> | undefined;
+      if (aiPatch?.provider) aiPatch.aiFirst = translation.aiFirst ?? false;
       apply(await call<Status>("save_connections", { update: {
-        settings: config, sessionOnly,
+        settings, sessionOnly,
+        ...(aiPatch || lyricsTranslationKey || clear.lyricsTranslation ? { aiRevision: status?.aiRevision } : {}),
         ...(slskdKey || clear.slskd ? { slskdApiKey: clear.slskd ? "" : slskdKey } : {}),
         ...(discogsToken || clear.discogs ? { discogsToken: clear.discogs ? "" : discogsToken } : {}),
         ...(lastfmKey || clear.lastfm ? { lastfmApiKey: clear.lastfm ? "" : lastfmKey } : {}),

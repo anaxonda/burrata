@@ -58,6 +58,7 @@ export type DeviceSyncStatus = {
   name?: string;
   hub?: boolean;
   connectionsEnabled?: boolean;
+  syncAiKey?: boolean;
   connectionProviders?: string[] | null;
   peers: SyncPeerRow[];
   candidates?: SyncCandidate[];
@@ -137,7 +138,7 @@ export function syncedViaLine(status: DeviceSyncStatus): string | null {
 
 /** Human outcome words for the connections category; no secret ever reaches the UI. */
 export function outcomeLabel(provider: string, outcome: string): string {
-  const name = provider === "youtube" ? "YouTube" : provider.charAt(0).toUpperCase() + provider.slice(1);
+  const name = provider === "lyrics_translation" ? "AI key" : provider === "youtube" ? "YouTube" : provider.charAt(0).toUpperCase() + provider.slice(1);
   switch (outcome) {
     case "created-key": return `${name}: signed in with a new key for this device`;
     case "copied": return `${name}: copied`;

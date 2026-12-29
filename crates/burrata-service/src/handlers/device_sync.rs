@@ -68,6 +68,7 @@ pub(super) fn call<'a>(
                         | "removeDevice"
                         | "useConnections"
                         | "setConnections"
+                        | "setAiKey"
                         | "setNetwork"
                         | "sendConnections"
                         | "restore"
@@ -153,12 +154,16 @@ pub(super) fn call<'a>(
                         }
                         service.sync_now(peer.as_deref()).await
                     }
-                    "setConnections" => {
+                    "setConnections" | "setAiKey" => {
                         let enabled =
                             a.get("enabled").and_then(Value::as_bool).ok_or_else(|| {
                                 CommandError::invalid_argument("enabled must be true or false")
                             })?;
-                        service.set_connections_enabled(enabled)
+                        if action == "setAiKey" {
+                            service.set_ai_key_enabled(enabled)
+                        } else {
+                            service.set_connections_enabled(enabled)
+                        }
                     }
                     "sendConnections" => {
                         let peer = optional_str_arg(&a, "peer", 128)?;

@@ -13,6 +13,7 @@ import SettingsNavigation from "./SettingsNavigation.svelte";
 import { findSettings } from "./lib/settings-search";
 
 it.each([
+  ["Sync AI key", "sync-ai-key"],
   ["Trusted friend", "devices-sharing-title"], ["Sync connections", "devices-sharing-title"],
   ["Allow downloads and audio analysis", "assistant-permissions-settings"],
   ["Daily copies", "backup-settings"], ["Free first · AI fallback", "lyrics-translation-connection"],

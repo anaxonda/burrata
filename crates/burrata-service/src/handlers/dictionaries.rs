@@ -6,7 +6,7 @@ use crate::{
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::{
-    connections::{AiTask, ConnectionManager, LyricsTranslationConnection},
+    connections::{ConnectionManager, LyricsTranslationConnection},
     dictionaries::{language, Dictionaries},
     lyrics_translation::{self, AllowedModel},
     wiktionary,
@@ -217,7 +217,7 @@ pub(super) fn call<'a>(
 fn word_explanation_connection(
     manager: &ConnectionManager,
 ) -> Result<LyricsTranslationConnection, String> {
-    manager.ai_connection(AiTask::WordExplanations)
+    manager.explain_word_connection()
 }
 
 /// The AI model that the person allowed for picked words, if any.

@@ -1,4 +1,4 @@
-//! Dual-path check, service side (see `src/lib/one-path.test.ts` for the web
+//! Dual-path check, service side (see `src/lib/dual-path.test.ts` for the web
 //! transport side). The UI requests in `data/ui-requests.json` are sent for a
 //! library track, a catalog-only track, a radio song and a local file through
 //! (1) the HTTP route, with nulls dropped as the web transport does, and (2)
@@ -188,6 +188,22 @@ async fn ui_requests_reach_the_service_alike_through_http_and_in_process() {
                     )),
                 )
                 .await;
+            if tool == "save_connections" {
+                // Revisions belong to individual managers. Check each against
+                // its own store before comparing the two responses.
+                for (side, result) in [(&web, &mut over_http), (&desktop, &mut in_process)] {
+                    let (_, revision) = side
+                        .daemon
+                        .service
+                        .ctx
+                        .connections
+                        .settings_with_revision()
+                        .unwrap();
+                    uuid::Uuid::parse_str(&revision).unwrap();
+                    assert_eq!(result["aiRevision"], revision);
+                    result["aiRevision"] = json!("<revision>");
+                }
+            }
             normalise(&mut over_http);
             normalise(&mut in_process);
             // A command may be expected to refuse (a precondition of the fixture store): both paths must refuse alike.

@@ -2529,6 +2529,21 @@ impl Store {
         set: &[(String, serde_json::Value)],
         remove: &[String],
     ) -> Result<()> {
+        self.change_preferences(set, remove, false)
+    }
+
+    /// Publish the imported connection and revoke any pre-key matching
+    /// consent in the same commit. Never overwrite unrelated application fields.
+    pub fn activate_synced_ai(&self, set: &[(String, serde_json::Value)]) -> Result<()> {
+        self.change_preferences(set, &[], true)
+    }
+
+    fn change_preferences(
+        &self,
+        set: &[(String, serde_json::Value)],
+        remove: &[String],
+        disable_matching: bool,
+    ) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -2543,6 +2558,15 @@ impl Store {
         for key in remove {
             tx.execute("DELETE FROM settings WHERE key=?1", [key])
                 .map_err(err)?;
+        }
+        if disable_matching {
+            tx.execute(
+                "UPDATE settings SET value=json_set(value,'$.aiMatching.enabled',json('false'))
+                 WHERE key='application' AND json_extract(value,'$.aiMatching.enabled')=1",
+                [],
+            )
+            .map_err(err)?;
+            *self.playback_settings.write().map_err(err)? = None;
         }
         tx.commit().map_err(err)
     }

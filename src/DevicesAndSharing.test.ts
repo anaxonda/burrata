@@ -164,6 +164,24 @@ describe("Devices and Sharing", () => {
     }
   });
 
+  it("requires an explicit AI key opt-in and respects the sign-in switch", async () => {
+    let enabled = false;
+    standard({
+      get_device_sync_status: () => enabled ? { ...syncStatus, connectionsEnabled: false, syncAiKey: true,
+        connections: [{ provider: "lyrics_translation", outcome: "copied" }] } : syncStatus,
+      start_device_sync: () => { enabled = true; },
+    });
+    const target = render();
+    await settle();
+    const ai = target.querySelector<HTMLInputElement>("#sync-ai-key")!;
+    expect(ai.checked).toBe(false);
+    ai.click();
+    await settle();
+    expect(calls).toContainEqual({ command: "start_device_sync", args: { action: "setAiKey", enabled: true } });
+    expect(ai.disabled).toBe(true);
+    expect(text(target)).toContain("AI key: copied");
+  });
+
   it("opts this device into Jellyfin without changing its other provider choices", async () => {
     standard({ get_device_sync_status: () => ({ ...syncStatus, connectionProviders: ["spotify"] }), start_device_sync: () => ({}) });
     const target = render();

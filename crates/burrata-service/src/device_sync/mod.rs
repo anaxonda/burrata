@@ -716,6 +716,7 @@ struct Trusted {
     hub: bool,
     receives: bool,
     providers: Option<Vec<String>>,
+    accepts_ai: bool,
 }
 
 /// `(trusted devices, devices waiting for approval)`.
@@ -1324,6 +1325,12 @@ impl DeviceSyncService {
                     sigkey: sigkey.to_owned(),
                     hub,
                     receives,
+                    // A legacy "all" is not consent. This list is covered by the
+                    // device signature, and a hub still needs our separate grant.
+                    accepts_ai: p["receivesConnections"] == true
+                        && p["connectionProviders"]
+                            .as_array()
+                            .is_some_and(|list| list.iter().any(|name| name == connections::AI)),
                     providers,
                 },
             );
@@ -1507,8 +1514,33 @@ impl DeviceSyncService {
         }
     }
 
+    pub fn set_ai_key_enabled(&self, enabled: bool) -> Result<Value, CommandError> {
+        self.store
+            .sync_set_meta(connections::AI_SWITCH, if enabled { "1" } else { "0" })
+            .map_err(fail)?;
+        self.publish_device()?;
+        self.connections_changed();
+        Ok(json!({"syncAiKey": enabled}))
+    }
+
+    fn advertised_providers(&self) -> Option<Vec<String>> {
+        let mut list = self.connection_providers();
+        let ai = connections::shares_ai(&self.store);
+        if ai && !self.hub {
+            let providers = list.get_or_insert_with(connections::standard_providers);
+            if !providers.iter().any(|p| p == connections::AI) {
+                providers.push(connections::AI.into());
+            }
+        } else if !ai {
+            if let Some(providers) = &mut list {
+                providers.retain(|p| p != connections::AI);
+            }
+        }
+        list
+    }
+
     fn receives_connections(&self) -> bool {
-        self.connections_enabled() && self.connection_providers().map_or(true, |l| !l.is_empty())
+        self.connections_enabled() && self.advertised_providers().map_or(true, |l| !l.is_empty())
     }
 
     /// The per-device switch for the connections category (on by default). Off: nothing is
@@ -3918,7 +3950,7 @@ impl DeviceSyncService {
         let mut record = json!({"name": self.own_name(), "pubkey": keys.public_hex(),
             "sigkey": keys.sign_public_hex(), "hub": self.hub,
             "receivesConnections": self.receives_connections(),
-            "connectionProviders": self.connection_providers(),
+            "connectionProviders": self.advertised_providers(),
             "groupId": self.store.sync_group_id_if_any().map_err(fail)?});
         // The sequence number grows whenever the content changes, never otherwise.
         let content = record.to_string();
@@ -3984,6 +4016,15 @@ impl DeviceSyncService {
         Ok(self.peer_permissions(peer)?.connections)
     }
 
+    // A device reached via another peer has no direct link here. When
+    // there is one, a second path must not widen its negotiated categories.
+    fn ai_allowed(&self, peer: &str) -> Result<bool, CommandError> {
+        Ok(connections::shares_ai(&self.store)
+            && self.store.sync_peer(peer).map_err(fail)?.is_none_or(|p| {
+                p.state == "active" && p.categories.iter().any(|c| c == CATEGORY_CONNECTIONS)
+            }))
+    }
+
     fn connection_links_exist(&self) -> bool {
         self.store
             .sync_peers()
@@ -4037,7 +4078,9 @@ impl DeviceSyncService {
             }
             let pubkey = member.pubkey.as_str();
             for item in &items {
-                if scope.is_some_and(|(_, providers)| !providers.contains(&item.provider))
+                if (item.provider == connections::AI
+                    && (!member.accepts_ai || !self.ai_allowed(&device)?))
+                    || scope.is_some_and(|(_, providers)| !providers.contains(&item.provider))
                     || member
                         .providers
                         .as_ref()
@@ -4096,7 +4139,7 @@ impl DeviceSyncService {
         let me = self.device_id()?;
         let keys = self.keys()?;
         let trusted = self.trusted_devices()?;
-        let providers = self.connection_providers();
+        let providers = self.advertised_providers();
         let mut applied = 0;
         for (key, hlc, payload) in self.store.sync_records_of_kind(KIND_SEALED).map_err(fail)? {
             if !key.ends_with(&format!("/{me}")) {
@@ -4121,13 +4164,14 @@ impl DeviceSyncService {
                 continue;
             }
             let provider = payload["provider"].as_str().unwrap_or_default().to_owned();
-            if providers
-                .as_ref()
-                .is_some_and(|list| !list.contains(&provider))
+            let from = payload["from"].as_str().unwrap_or_default();
+            if (provider == connections::AI && !self.ai_allowed(from)?)
+                || providers
+                    .as_ref()
+                    .is_some_and(|list| !list.contains(&provider))
             {
                 continue;
             }
-            let from = payload["from"].as_str().unwrap_or_default();
             if !self.peer_connections_allowed(from)? {
                 continue; // Retry without an applied marker if permission is restored.
             }
@@ -4157,7 +4201,10 @@ impl DeviceSyncService {
                     .and_then(|plain| ConnItem::from_plain_json(&plain))
                 {
                     // Never overwrites a sign-in this device already has.
-                    Ok(item) => self.connections.import(item, &self.own_name(), false).await,
+                    Ok(item) if item.provider == provider => {
+                        self.connections.import(item, &self.own_name(), false).await
+                    }
+                    Ok(_) => "rejected".to_owned(),
                     Err(_) => "unreadable".to_owned(),
                 }
             };
@@ -4421,6 +4468,7 @@ impl DeviceSyncService {
             "syncedVia": hubs,
             "receivesConnections": self.receives_connections(),
             "connectionsEnabled": self.connections_enabled(),
+            "syncAiKey": connections::ai_enabled(&self.store),
             "connections": connections,
             "incoming": incoming,
             "outgoing": outgoing,

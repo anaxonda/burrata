@@ -66,6 +66,19 @@ describe("ConnectionsSetup AcoustID status", () => {
 });
 
 describe("ConnectionsSetup Soulseek shares", () => {
+  it("saves only the Discogs edit when an AI key arrives while the form is open", async () => {
+    const lyricsTranslation = { enabled: true, artistTexts: "on", provider: "auto", baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-6-luna", targetLanguage: "en" };
+    let current = { ...status, aiRevision: "before", settings: { ...status.settings, lyricsTranslation } };
+    callMock.mockImplementation(async () => current);
+    const target = render(); await settle();
+    current = { ...current, aiRevision: "after", settings: { ...current.settings, lyricsTranslation: { ...lyricsTranslation, enabled: false, artistTexts: "off" } } };
+    target.querySelector<HTMLInputElement>("#discogs-connection input")!.click();
+    target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
+    expect(callMock).toHaveBeenCalledWith("save_connections", { update: { settings: { discogsEnabled: true }, sessionOnly: false } });
+    expect(target.querySelector<HTMLInputElement>("#ai-artist-texts input")!.checked).toBe(false);
+    expect(target.querySelector<HTMLInputElement>("#lyrics-translation-connection input")!.checked).toBe(false);
+  });
+
   it("saves the advanced Soulseek download subfolder with connection settings", async () => {
     callMock.mockImplementation(async (command: string) => {
       if (command === "get_connections" || command === "save_connections") return status;
@@ -83,12 +96,17 @@ describe("ConnectionsSetup Soulseek shares", () => {
 
   it("keeps a model per task under the one AI connection", async () => {
     let saveUpdate: any;
-    const configured = { ...status, contextLookupAvailable: true, lyricsTranslationCredential: { present: true, sessionOnly: false },
+    const configured = { ...status, aiRevision: "loaded", contextLookupAvailable: true, lyricsTranslationCredential: { present: true, sessionOnly: false },
       settings: { ...status.settings, lyricsTranslation: { enabled: false, baseUrl: "https://ai.example/v1", model: "main", targetLanguage: "en",
         taskModels: { lyricsTranslation: "", wordExplanations: "", songMatching: "", information: "" }, artistTexts: "auto" } } };
     callMock.mockImplementation(async (command: string, args?: any) => {
       if (command === "get_connections") return configured;
-      if (command === "save_connections") { saveUpdate = args.update; return { ...configured, settings: saveUpdate.settings }; }
+      if (command === "save_connections") {
+        saveUpdate = args.update;
+        const ai = configured.settings.lyricsTranslation;
+        const patch = saveUpdate.settings.lyricsTranslation;
+        return { ...configured, settings: { ...configured.settings, lyricsTranslation: { ...ai, ...patch, taskModels: { ...ai.taskModels, ...patch.taskModels } } } };
+      }
       return undefined;
     });
     const target = render(); await settle();
@@ -101,8 +119,8 @@ describe("ConnectionsSetup Soulseek shares", () => {
     expect(texts.checked).toBe(false);
     texts.click(); await settle();
     target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
-    expect(saveUpdate.settings.lyricsTranslation).toMatchObject({ model: "main", artistTexts: "on",
-      taskModels: { lyricsTranslation: "", wordExplanations: "", songMatching: "openai/gpt-6.2-sol", information: "" } });
+    expect(saveUpdate.aiRevision).toBe("loaded");
+    expect(saveUpdate.settings.lyricsTranslation).toEqual({ artistTexts: "on", taskModels: { songMatching: "openai/gpt-6.2-sol" } });
     expect(target.querySelector("#ai-task-models summary")!.textContent).toBe("Models for other tasks · 1 set");
   });
 
@@ -119,7 +137,7 @@ describe("ConnectionsSetup Soulseek shares", () => {
       if (command === "get_managed_slskd_download_settings") return { managed: false, canEdit: false, settings: null, guidance: "Separate service" };
       if (command === "save_connections") {
         saveUpdate = args.update;
-        return { ...configured, settings: saveUpdate.settings, lyricsTranslationCredential: { present: true, sessionOnly: true } };
+        return { ...configured, lyricsTranslationCredential: { present: true, sessionOnly: true } };
       }
       throw new Error(`Unexpected command ${command}`);
     });
@@ -142,7 +160,7 @@ describe("ConnectionsSetup Soulseek shares", () => {
     key.value = "synthetic-secret"; key.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector<HTMLInputElement>("#credential-session-setting input")!.click();
     target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
-    expect(saveUpdate.settings.lyricsTranslation).toEqual({ enabled: true, baseUrl: "https://translator.example/v1", model: "synthetic-model", targetLanguage: "es", secondLanguage: "sv", lastLanguage: "fr" });
+    expect(saveUpdate.settings.lyricsTranslation).toEqual({ enabled: true, baseUrl: "https://translator.example/v1", model: "synthetic-model", targetLanguage: "es", secondLanguage: "sv" });
     expect(saveUpdate.lyricsTranslationApiKey).toBe("synthetic-secret");
     expect(JSON.stringify(saveUpdate.settings)).not.toContain("synthetic-secret");
     expect(saveUpdate.sessionOnly).toBe(true);
@@ -153,11 +171,11 @@ describe("ConnectionsSetup Soulseek shares", () => {
     ["auto", false, google, ai, "Google first"],
     ["openaiCompatible", false, ai, "Nothing", "only to your AI service"],
     ["googleFree", true, ai, google, "then to Google"],
-  ] as const)("loads and saves %s with aiFirst=%s", async (provider, aiFirst, primary, fallback, hint) => {
+  ] as const)("omits unchanged %s with aiFirst=%s", async (provider, aiFirst, primary, fallback, hint) => {
     const settings = { ...status.settings, lyricsTranslation: { enabled: true, provider, aiFirst, baseUrl: "https://ai.example", model: "main", targetLanguage: "en" } };
     let saved: any;
     callMock.mockImplementation(async (command, args) => {
-      if (command === "save_connections") saved = args.update.settings.lyricsTranslation;
+      if (command === "save_connections") saved = args.update.settings;
       return { ...status, settings };
     });
     const target = render(); await settle();
@@ -174,7 +192,7 @@ describe("ConnectionsSetup Soulseek shares", () => {
     await selectChoice(backup, fallback === "Nothing" ? other : "Nothing");
     await selectChoice(backup, fallback);
     target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
-    expect(saved).toMatchObject({ provider, aiFirst });
+    expect(saved).toEqual({});
   });
 
   it("saves keyless Google translation without requiring or sending an API key", async () => {
@@ -183,7 +201,7 @@ describe("ConnectionsSetup Soulseek shares", () => {
       if (command === "get_connections") return { ...status, settings: { ...status.settings, lyricsTranslation: { enabled: false, targetLanguage: "en", baseUrl: "", model: "" } } };
       if (command === "get_slskd_shares") return { managed: false, canEdit: false, shares: [], guidance: "Separate service" };
       if (command === "get_managed_slskd_download_settings") return { managed: false, canEdit: false, settings: null, guidance: "Separate service" };
-      if (command === "save_connections") { saveUpdate = args.update; return { ...status, settings: saveUpdate.settings, lyricsTranslationCredential: { present: false, sessionOnly: false } }; }
+      if (command === "save_connections") { saveUpdate = args.update; return { ...status, lyricsTranslationCredential: { present: false, sessionOnly: false } }; }
       throw new Error(`Unexpected command ${command}`);
     });
     const target = render(); await settle();
@@ -201,7 +219,7 @@ describe("ConnectionsSetup Soulseek shares", () => {
     expect(target.querySelector('[aria-label="AI API endpoint"]')).not.toBeNull();
     target.querySelector<HTMLInputElement>('#lyrics-translation-connection input[type="checkbox"]')!.click();
     target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
-    expect(saveUpdate.settings.lyricsTranslation).toMatchObject({ provider: "googleFree", enabled: true, targetLanguage: "en" });
+    expect(saveUpdate.settings.lyricsTranslation).toMatchObject({ provider: "googleFree", enabled: true });
     expect(saveUpdate.lyricsTranslationApiKey).toBeUndefined();
   });
 

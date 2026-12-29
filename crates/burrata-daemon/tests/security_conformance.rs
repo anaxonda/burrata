@@ -1700,7 +1700,16 @@ fn desktop_binds_one_loopback_listener_and_every_route_of_it_is_inventoried() {
 async fn sync_wait_refuses_guests_readers_and_unlinked_controls() {
     let n = net().await;
     let reader = n.daemon.devices.create("read-sync", Tier::Read).unwrap().1;
-    for token in [&n.guest, &reader, &n.control] {
+    let permissioned = mint_guest(&n, true);
+    for token in [&n.guest, &permissioned, &reader, &n.control] {
+        let (_, denied) = n
+            .live(
+                token,
+                "start_device_sync",
+                json!({"action":"setAiKey", "enabled":true}),
+            )
+            .await;
+        assert!(error_code(&denied).is_some(), "{denied}");
         let (_, body) = n
             .live(
                 token,

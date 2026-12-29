@@ -549,6 +549,25 @@ async fn download_watches_and_dependency_check() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn connections_preview_tracks_optional_languages_by_path() {
+    let h = Harness::start().await;
+    for field in ["secondLanguage", "lastLanguage"] {
+        for (from, to) in [(Value::Null, json!("fr")), (json!("fr"), Value::Null)] {
+            let args = json!({"settings":{"lyricsTranslation":{(field):to}}});
+            let dry = h.dry("save_connections", args.clone()).await.unwrap();
+            assert_eq!(
+                dry["planned"]["changes"],
+                json!([{
+                    "key": format!("lyricsTranslation.{field}"), "from":from, "to":to
+                }])
+            );
+            h.full("save_connections", args).await.unwrap();
+        }
+    }
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn connections_save_previews_and_never_echoes_secrets() {
     let h = Harness::start().await;
     let secret = "fake-do-not-echo-this-secret";

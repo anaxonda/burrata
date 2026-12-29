@@ -1179,7 +1179,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let lyricsTranslationOthers = $state<{ second?: string | null; last?: string | null }>({});
   function setLyricsTranslationLanguages(settings?: { targetLanguage?: string; secondLanguage?: string; lastLanguage?: string }) { lyricsTranslationLanguage = settings?.targetLanguage ?? "en"; lyricsTranslationOthers = { second: settings?.secondLanguage, last: settings?.lastLanguage }; }
   /** A choice for one song; the settings stay as they are. */
-  async function rememberLyricsTranslationLanguage(language: string) { const status = await call<{settings: Record<string, unknown> & {lyricsTranslation: Record<string, unknown>}}>("get_connections"); await call("save_connections", { update: { settings: { ...status.settings, lyricsTranslation: { ...status.settings.lyricsTranslation, lastLanguage: language } } } }); lyricsTranslationOthers = { ...lyricsTranslationOthers, last: language }; }
+  async function rememberLyricsTranslationLanguage(language: string) { await call("save_connections", { update: { settings: { lyricsTranslation: { lastLanguage: language } } } }); lyricsTranslationOthers = { ...lyricsTranslationOthers, last: language }; }
   let lyricsTranslationEnabled = $state(false);
   let lyricsTranslationCredentialPresent = $state(false);
   /** Every translation is a paid request to an AI model. */
