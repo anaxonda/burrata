@@ -90,6 +90,20 @@ fn queries(track: &Track, answer: Value) -> Vec<String> {
         .collect()
 }
 
+// A short share may have an album above CD1 but no separate artist directory.
+fn conflicting_folder(track: &Track, row: &Candidate, names: &[String]) -> bool {
+    let Some(CandidateSource::Soulseek { filename, .. }) = &row.source else {
+        return false;
+    };
+    filename
+        .rsplit(['/', '\\'])
+        .skip(1)
+        .filter(|part| !part.trim().is_empty())
+        .skip_while(|part| crate::recording_filename::is_disc_directory(part))
+        .take(2)
+        .any(|folder| unwanted_version(track, folder, names))
+}
+
 struct Search<'a> {
     store: &'a Store,
     track: &'a Track,
@@ -106,9 +120,13 @@ impl Search<'_> {
         // Asking serializes callers. Reserve before sending, including on timeout or crash.
         // Match a cached pick by file facts, never by a position in a later result set.
         let (facts, files): (Vec<String>, Vec<Value>) = files.into_iter().unzip();
+        let duration_ms = track
+            .duration_seconds
+            .filter(|seconds| seconds.is_finite() && *seconds > 0.)
+            .map(|seconds| (seconds * 1000.).round() as i64);
         let (count, request) = bounded_request(files.len().min(MAX_UPLOADS), |n| {
             let data = json!({"song":{"artist":clip(&track.artist,120),"title":clip(&track.title,160),
-                "version":some_text(track.version.as_deref(),80),"length":track.duration_seconds},"files":&files[..n]});
+                "version":some_text(track.version.as_deref(),80),"length":duration_ms.map(|ms| ms as f64 / 1000.)},"files":&files[..n]});
             request_body(self.connection, prompt, &data.to_string())
         })?;
         if prompt == PICK && count == 0 {
@@ -126,9 +144,13 @@ impl Search<'_> {
             ]))
         };
         let evidence: Vec<_> = files[..count].iter().map(digest).collect();
-        let key = cache_key(evidence.iter().map(String::as_str).collect());
-        let outcome_key = cache_key(facts.iter().map(String::as_str).collect());
-        for lookup in [&key, &outcome_key] {
+        let old_key = cache_key(evidence.iter().map(String::as_str).collect());
+        let old_outcome = cache_key(facts.iter().map(String::as_str).collect());
+        let key = digest(&json!([old_key, duration_ms]));
+        let outcome_key = digest(&json!([old_outcome, duration_ms]));
+        // Older reservations lack a length. Honor them until their original expiry
+        // so upgrading alone cannot charge for the same question again.
+        for lookup in [&key, &outcome_key, &old_key, &old_outcome] {
             if let Some(saved) = self.store.get_provider_cache(QUESTIONS, lookup).ok()? {
                 if prompt == WORDS {
                     return Some(saved);
@@ -234,10 +256,13 @@ impl Search<'_> {
 
     async fn pick(&self, rows: &[Candidate]) -> Option<usize> {
         // Preserve the search ranking. Only the cache key is order independent.
+        let names = artist_names(self.track, &[]);
         let (indices, files): (Vec<_>, Vec<_>) = rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.permission != "restricted")
+            .filter(|(_, row)| {
+                row.permission != "restricted" && !conflicting_folder(self.track, row, &names)
+            })
             .filter_map(|(i, row)| {
                 let data = file(row)?;
                 Some((i, (digest(&json!([row.id, binding(row)?, data])), data)))
@@ -259,16 +284,8 @@ impl Search<'_> {
             .checked_sub(1)?;
         let chosen = *indices.get(index)?;
         let row = &rows[chosen];
-        let names = artist_names(self.track, &[]);
         let CandidateSource::Soulseek { filename, .. } = row.source.as_ref()?;
-        let mut parts = filename.rsplit(['/', '\\']);
-        let name = parts.next()?;
-        if parts
-            .next()
-            .is_some_and(|folder| unwanted_version(self.track, folder, &names))
-        {
-            return None;
-        }
+        let name = filename.rsplit(['/', '\\']).next()?;
         let stem = Path::new(name).file_stem()?.to_str()?;
         let facts = crate::recording_filename::filename_observations(filename, stem);
         for field in ["normalizedTitle", "folderArtist", "folderAlbum"] {
@@ -389,6 +406,9 @@ pub(crate) fn refuse(store: &Store, track: &Track, row: &Candidate) -> Result<()
     store.refuse_soulseek_file(&decision(track, row))
 }
 fn grant(track: &Track, row: &Candidate) -> Option<String> {
+    if conflicting_folder(track, row, &artist_names(track, &[])) {
+        return None;
+    }
     Some(digest(&json!([decision(track, row), binding(row)?])))
 }
 
@@ -421,6 +441,7 @@ impl Search<'_> {
         lossless: bool,
         avoid: &[String],
     ) -> Option<Candidate> {
+        let names = artist_names(self.track, &[]);
         rows.retain(|row| {
             let Some(CandidateSource::Soulseek {
                 username,
@@ -438,6 +459,7 @@ impl Search<'_> {
                 && !avoid.iter().any(|u| u.eq_ignore_ascii_case(username))
                 && (1..=2 * 1024 * 1024 * 1024u64).contains(size_bytes)
                 && crate::slskd::validate_remote_path(filename).is_ok()
+                && !conflicting_folder(self.track, row, &names)
         });
         if let Some(index) = self.accepted(&rows, settings) {
             return Some(rows.swap_remove(index));
@@ -454,6 +476,13 @@ impl Search<'_> {
         row.source_metadata.get_or_insert_with(|| json!({}))["aiMatched"] = json!(true);
         Some(row)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn count_questions(manager: &AcquisitionManager) -> impl Fn() -> usize {
+    let ai = super::tests::FakeAi::new(&[]);
+    manager.set_app_service(Some(ai.clone()));
+    move || ai.sent.lock().unwrap().len()
 }
 
 /// Only called after the ordinary automatic picker exhausted Soulseek.
@@ -475,11 +504,18 @@ pub async fn automatic(
     let connection =
         run_store_on_blocking_worker(|| manager.connections().ai_connection(AiTask::SongMatching))
             .ok()?;
+    let transport: &dyn ChatCompletionTransport = &ReqwestChatCompletionTransport;
+    #[cfg(test)]
+    let fake = manager.app_service::<super::tests::FakeAi>();
+    #[cfg(test)]
+    let transport = fake
+        .as_deref()
+        .map_or(transport, |ai| ai as &dyn ChatCompletionTransport);
     let search = Search {
         store: &store,
         track,
         connection: &connection,
-        transport: &ReqwestChatCompletionTransport,
+        transport,
     };
     if rows.is_empty() {
         let words = queries(track, search.ask(WORDS, vec![]).await?);

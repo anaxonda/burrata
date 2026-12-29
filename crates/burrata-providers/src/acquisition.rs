@@ -14925,13 +14925,29 @@ pub async fn download_direct(
 mod tests {
     #[tokio::test]
     async fn acquisition_exhausts_normal_sources_before_revisiting_unresolved_soulseek() {
+        check_acquisition_fallback(true).await;
+        check_acquisition_fallback(false).await;
+    }
+
+    async fn check_acquisition_fallback(succeeds: bool) {
+        use crate::connections::{ConnectionUpdate, MemoryCredentialStore};
         let dir = tempfile::tempdir().unwrap();
         let store =
             Arc::new(crate::test_support::open_store(&dir.path().join("fallback.sqlite")).unwrap());
-        let manager = AcquisitionManager::new_for_playback_test(
+        let connections = Arc::new(ConnectionManager::with_keyring(
             store.clone(),
-            Arc::new(ConnectionManager::new(store.clone())),
-        );
+            MemoryCredentialStore::new(),
+        ));
+        let mut update = ConnectionUpdate::default();
+        update.settings.slskd.enabled = true;
+        update.settings.slskd.base_url = "http://127.0.0.1:5030".into();
+        update.slskd_api_key = Some("fixture".into());
+        update.settings.lyrics_translation.base_url = "https://ai.example.test/v1".into();
+        update.settings.lyrics_translation.model = "fixture".into();
+        update.lyrics_translation_api_key = Some("fixture".into());
+        connections.update(update).unwrap();
+        let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let calls = soulseek_ai::count_questions(&manager);
         let mut settings = Settings::default();
         settings.ai_matching.enabled = true;
         settings.download_fallback_enabled = true;
@@ -14948,7 +14964,7 @@ mod tests {
             ..Default::default()
         };
         // Invalid page identity fails before I/O. Use the real completed search
-        // cache for both fallbacks and a manager without a connected service.
+        // cache for both fallbacks and a verified local copy for the successful one.
         let primary = Candidate {
             provider: "bandcamp".into(),
             id: "bandcamp:invalid".into(),
@@ -14961,20 +14977,60 @@ mod tests {
         .unwrap();
         // Queue admission creates the catalog listing that acquire reads first.
         store.save_job(&job).unwrap();
-        for provider in ["slskd", "youtube"] {
+        let mut youtube = vec![];
+        if succeeds {
+            let candidate = Candidate {
+                provider: "youtube".into(),
+                id: "youtube:fallback001".into(),
+                url: "https://www.youtube.com/watch?v=fallback001".into(),
+                title: "Example - Paper Boat".into(),
+                duration_seconds: Some(200.),
+                source_metadata: Some(
+                    serde_json::json!({"provider":"youtube","track":"Paper Boat","artists":["Example"],"duration":200.}),
+                ),
+                ..Default::default()
+            };
+            INSPECTION_CACHE
+                .get_or_init(InspectionCache::default)
+                .get_or_inspect(inspection_cache_key(&candidate, &settings), || async {
+                    Ok(candidate.clone())
+                })
+                .await
+                .unwrap();
+            let path = dir.path().join("saved.flac");
+            std::fs::write(&path, b"saved fixture").unwrap();
+            let mut saved = track.clone();
+            saved.provenance =
+                serde_json::json!({"acquisition":{"provider":"youtube","url":candidate.url}});
+            let asset: LocalAsset = serde_json::from_value(serde_json::json!({
+                "id":"saved","recordingId":store.recording_id(&track.id).unwrap(),
+                "path":path,"hash":media::hash_file(&path).unwrap(),"sourceCodec":"flac",
+                "finalCodec":"flac","processing":"source","track":saved
+            }))
+            .unwrap();
+            store.save_asset(&asset).unwrap();
+            youtube.push(candidate);
+        }
+        for (provider, rows) in [("slskd", vec![]), ("youtube", youtube)] {
             let key = search_cache_key(&track, &[provider.into()], &settings, 10);
             manager
                 .inner
                 .search_cache
-                .get_or_search(key, || async { Ok(vec![]) })
+                .get_or_search(key, || async { Ok(rows) })
                 .await
                 .unwrap();
         }
         let (_keep, rx) = idle_cancel();
-        let error = manager
-            .acquire_with_fallback(&mut job, &settings, rx)
-            .await
-            .unwrap_err();
+        let result = manager.acquire_with_fallback(&mut job, &settings, rx).await;
+        if succeeds {
+            assert_eq!(result.unwrap().id, "saved");
+            assert_eq!(job.candidate.provider, "youtube");
+            assert_eq!(calls(), 0);
+            return;
+        }
+        // Positive control: the same setup really reaches the transport on exhaustion.
+        assert_eq!(calls(), 1);
+        let error = result.unwrap_err();
         assert!(error.contains("fallbacks exhausted"), "{error}");
         let attempts = job.track.provenance["downloadFallbackAttempts"]
             .as_array()

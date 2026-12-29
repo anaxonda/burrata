@@ -1559,14 +1559,27 @@ async fn the_plain_listener_serves_the_guest_entry_and_the_link_points_at_it() {
 /// guest listener, knows no session, and gives a guest's songs to that guest's window only.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_save_window_has_its_own_port_beside_the_guest_listener() {
+    async fn bounded<T>(step: &str, work: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .unwrap_or_else(|_| panic!("save window timed out while {step}"))
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let share_dir = dir.path().join("share");
-    let source = services(&dir.path().join("src"), true).await;
+    let source = bounded(
+        "starting the source daemon",
+        services(&dir.path().join("src"), true),
+    )
+    .await;
     let mut managed = config(&share_dir);
     managed.remote_manage = true;
-    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
-        .await
-        .unwrap();
+    let host = bounded(
+        "starting the guest and save listeners",
+        start_embedded(source.service.ctx.clone(), source.bus.clone(), managed),
+    )
+    .await
+    .unwrap();
     wait_for_tls(&host).await;
     let https = client(&share_dir);
     let (_, owner) = host
@@ -1594,8 +1607,11 @@ async fn the_save_window_has_its_own_port_beside_the_guest_listener() {
         json!({"playlists": {"mode": "selected", "playlists": [playlist]}});
     result(&call(&https, &host, &owner, "set_guest_access", open.clone()).await);
 
-    let plain = plain_base(&host).await;
-    let http = Client::new();
+    let plain = bounded("reading the guest address", plain_base(&host)).await;
+    let http = Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
     let join = || async {
         let joined = http
             .post(format!("{plain}/v1/web/pair"))
@@ -1604,7 +1620,7 @@ async fn the_save_window_has_its_own_port_beside_the_guest_listener() {
             .json(&json!({"guest_entry": true, "code": null}))
             .send()
             .await
-            .unwrap();
+            .expect("joining the guest listener");
         assert_eq!(joined.status(), 200);
         let cookie = joined.headers()["set-cookie"].to_str().unwrap();
         cookie.split(';').next().unwrap().to_owned()
@@ -1615,18 +1631,21 @@ async fn the_save_window_has_its_own_port_beside_the_guest_listener() {
         .header("cookie", &cookie)
         .send()
         .await
-        .unwrap()
+        .expect("requesting the guest session")
         .json()
         .await
-        .unwrap();
+        .expect("reading the guest session");
     let port = session["saveWindowPort"].as_u64().expect("a port") as u16;
-    let guest_port = host.plain_addr().await.unwrap().port();
+    let guest_port = bounded("reading the guest port", host.plain_addr())
+        .await
+        .unwrap()
+        .port();
     assert!(port > guest_port && port != host.addr().port());
     let window = format!("http://127.0.0.1:{port}");
     let get = |path: &str| http.get(format!("{window}{path}")).send();
 
     // The page, with a policy that allows its own files only and no cookie.
-    let page = get("/").await.unwrap();
+    let page = get("/").await.expect("opening the save window");
     assert_eq!(page.status(), 200);
     let policy = page.headers()["content-security-policy"].to_str().unwrap();
     assert!(policy.starts_with("default-src 'none'; script-src 'self';"));
@@ -1721,8 +1740,11 @@ async fn the_save_window_has_its_own_port_beside_the_guest_listener() {
     // Online songs count like signing one for listening; nothing is looked up for a name.
     let mut counted = 0;
     let refused = loop {
+        assert!(counted <= 60, "save window did not rate-limit online songs");
         let online = json!({"ticket": ticket(100 + counted), "trackId": "youtube:fixture0001"});
-        let answer = name(&other, online).await.unwrap();
+        let answer = name(&other, online)
+            .await
+            .expect("checking the online song limit");
         if answer.status() != 202 {
             break answer;
         }
@@ -1765,11 +1787,40 @@ async fn the_save_window_has_its_own_port_beside_the_guest_listener() {
     assert_eq!(get(&link).await.unwrap().status(), 403);
 
     // Off, on and gone together with the guest listener.
-    host.set_plain_http(false, 0).await.unwrap();
-    assert!(get("/").await.is_err());
-    host.set_plain_http(true, guest_port).await.unwrap();
-    assert_eq!(get("/").await.unwrap().status(), 200, "the same port again");
-    host.stop().await;
-    assert!(get("/").await.is_err());
-    source.shutdown().await;
+    drop(file);
+    drop(page);
+    // Probe with a fresh socket so an idle connection reset cannot pass as a closed port.
+    let probe = || tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
+    bounded("disabling guest HTTP", host.set_plain_http(false, 0))
+        .await
+        .unwrap();
+    assert!(
+        bounded("checking the disabled save port", probe())
+            .await
+            .is_err(),
+        "expected a closed save port"
+    );
+    let reopened = bounded(
+        "restarting guest HTTP",
+        host.set_plain_http(true, guest_port),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reopened, Some(guest_port), "guest port changed on restart");
+    assert_eq!(
+        get("/")
+            .await
+            .expect("opening the restarted save window")
+            .status(),
+        200,
+        "the same port again"
+    );
+    bounded("stopping the embedded host", host.stop()).await;
+    assert!(
+        bounded("checking the stopped save port", probe())
+            .await
+            .is_err(),
+        "expected a closed save port after host stop"
+    );
+    bounded("shutting down the source daemon", source.shutdown()).await;
 }

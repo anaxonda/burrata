@@ -71,7 +71,7 @@ pub fn filename_observations(filename: &str, stem: &str) -> Value {
     })
 }
 
-fn is_disc_directory(component: &str) -> bool {
+pub fn is_disc_directory(component: &str) -> bool {
     let component = component.trim();
     let lower = component.to_ascii_lowercase();
     let Some(suffix) = ["disc", "disk", "cd"]

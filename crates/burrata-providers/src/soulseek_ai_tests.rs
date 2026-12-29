@@ -392,7 +392,7 @@ async fn same_named_files_keep_their_peer_and_a_tribute_cannot_win() {
     *filename = "Music/Han Seo-Bin Tribute/Album/Blue Paper Boat.flac".into();
     assert_eq!(search.pick(&[first]).await, None);
     let sent = ai.sent.lock().unwrap();
-    assert_eq!(sent.len(), 2);
+    assert_eq!(sent.len(), 1);
     let data: Value =
         serde_json::from_str(sent[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(data["files"][0]["lossless"], true);
@@ -494,7 +494,14 @@ async fn short_tribute_folders_block_suggestions_and_grants() {
     for (folder, allowed) in [
         ("Han Seo-Bin Tribute", false),
         ("Music/Tribute", false),
+        ("Han Seo-Bin Tribute/CD1", false),
+        ("Han Seo-Bin Tribute/Disc 2", false),
+        (
+            r"Music\Collection\Other\Han Seo-Bin Cover\Album\Disk 1",
+            false,
+        ),
         ("Han Seo-Bin", true),
+        ("Small Rooms/CD1", true),
     ] {
         let mut row = uncertain();
         let CandidateSource::Soulseek { filename, .. } = row.source.as_mut().unwrap();
@@ -506,11 +513,63 @@ async fn short_tribute_folders_block_suggestions_and_grants() {
         );
         let choice = search.automatic(vec![row], &settings, false, &[]).await;
         assert_eq!(choice.is_some(), allowed);
+        if !allowed {
+            assert!(ai.sent.lock().unwrap().is_empty());
+        }
         if let Some(chosen) = choice {
             assert!(authorized(&store, &a.track, &chosen));
             check_file(&store, &a.track, &chosen, 229., &[]).unwrap();
         }
     }
-    assert_eq!(ai.sent.lock().unwrap().len(), 3);
+    assert_eq!(ai.sent.lock().unwrap().len(), 2);
     assert!(store.list_assets().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_a_corrected_requested_length_reopens_the_same_question() {
+    let (_dir, store) = store();
+    let ai = FakeAi::new(&[r#"{"choice":null}"#, r#"{"choice":1}"#]);
+    let a = asker(&store, ai.clone(), named("length-change"));
+    let mut track = a.track.clone();
+    for (seconds, expected) in [
+        (228.9, None),
+        (228.9000001, None),
+        (230., Some(0)),
+        (230., Some(0)),
+    ] {
+        track.duration_seconds = Some(seconds);
+        let search = Search {
+            store: &store,
+            track: &track,
+            connection: &a.connection,
+            transport: ai.as_ref(),
+        };
+        assert_eq!(search.pick(&[uncertain()]).await, expected);
+    }
+    assert_eq!(ai.sent.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn upgrading_does_not_repeat_an_active_question_without_a_length_key() {
+    let (_dir, store) = store();
+    let ai = FakeAi::new(&[]);
+    let a = asker(&store, ai.clone(), named("legacy-question"));
+    let search = Search {
+        store: &store,
+        track: &a.track,
+        connection: &a.connection,
+        transport: ai.as_ref(),
+    };
+    let row = uncertain();
+    let key = digest(&json!([
+        service_identity(&a.connection),
+        song_key(&a.track),
+        PICK,
+        [digest(&file(&row).unwrap())]
+    ]));
+    store
+        .set_provider_cache(QUESTIONS, &key, &Value::Null, NOTHING_TTL)
+        .unwrap();
+    assert_eq!(search.pick(&[row]).await, None);
+    assert!(ai.sent.lock().unwrap().is_empty());
 }

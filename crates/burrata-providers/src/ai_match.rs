@@ -827,7 +827,8 @@ fn version_label() -> &'static regex::Regex {
 
 fn monochrome_title(candidate: &Candidate) -> Option<&str> {
     let title = candidate.source_metadata.as_ref()?["catalogTitle"].as_str()?;
-    (candidate.provider == "monochrome" && !title.trim().is_empty()).then_some(title)
+    (candidate.provider == "monochrome" && !title.trim().is_empty() && title.chars().count() <= 512)
+        .then_some(title)
 }
 
 // Unlike upload captions, structured titles have separate artist credits. Only
@@ -1299,7 +1300,7 @@ impl Asker {
                         "id": upload.id, "provider": upload.provider, "url": upload.url,
                         "title": clip(&upload.title, 200), "uploader": upload.uploader,
                         "durationSeconds": upload.duration_seconds,
-                        "catalogTitle": monochrome_title(upload).filter(|title| title.chars().count() <= 512),
+                        "catalogTitle": monochrome_title(upload),
                         "serverTrack": upload.source_metadata.as_ref().and_then(|m|m.get("serverTrack")),
                         "reason": reason,
                         "model": self.connection.model,
