@@ -709,11 +709,14 @@ fn valid_track(metadata: &RadioTrackMetadata) -> bool {
 struct MetadataTransitions {
     current: Option<RadioTrackMetadata>,
     occurrence: u64,
+    // A plain fingerprint can settle under the station's more specific mix title.
+    fingerprint: Option<RadioTrackMetadata>,
     boundary: Option<StationChange>,
 }
 
 struct StationChange {
     previous: RadioTrackMetadata,
+    fingerprint: Option<RadioTrackMetadata>,
     tag: RadioTrackMetadata,
     heard_at: f64,
     confirmed: bool,
@@ -726,6 +729,7 @@ impl MetadataTransitions {
 
     fn interrupted(&mut self, checks: &mut Checks, clock: &mut SongClock) {
         self.boundary = None;
+        self.fingerprint = None;
         checks.interrupted();
         clock.interrupted();
     }
@@ -745,6 +749,11 @@ impl MetadataTransitions {
         }
         self.boundary = Some(StationChange {
             previous: old.clone(),
+            fingerprint: self.fingerprint.take().map(|mut fingerprint| {
+                // Include IDs learned from station polls since the match.
+                fingerprint.identifiers = old.identifiers.clone();
+                fingerprint
+            }),
             tag: next.clone(),
             heard_at: at,
             confirmed: false,
@@ -777,7 +786,12 @@ impl MetadataTransitions {
         }
         let mut established = shown;
         if let Some(change) = &mut self.boundary {
-            if radio::same_radio_airing(&change.previous, &found) {
+            if radio::same_radio_airing(&change.previous, &found)
+                || change
+                    .fingerprint
+                    .as_ref()
+                    .is_some_and(|previous| radio::same_radio_airing(previous, &found))
+            {
                 // No evidence, position or catalog lookup from the outgoing tail.
                 if change.confirmed || sample_start < change.heard_at + 6.0 {
                     checks.crossfade(now);
@@ -794,17 +808,23 @@ impl MetadataTransitions {
         let item =
             radio::adopt_identification(station, generation, established, Some(found.clone()))?;
         // Publish the clock under the stable display names only for equivalent recordings.
-        let display = if radio::same_radio_airing(&item, &found) {
-            &item
-        } else {
-            &found
-        };
+        let equivalent = radio::same_radio_airing(&item, &found);
+        let display = if equivalent { &item } else { &found };
         let heard = Recording {
             artist: display.artist.clone(),
             title: display.title.clone(),
             duration: None,
             identifiers: display.identifiers.clone(),
         };
+        if !equivalent {
+            self.fingerprint = Some(found);
+        } else if !self
+            .current
+            .as_ref()
+            .is_some_and(|old| radio::same_radio_airing(old, &item))
+        {
+            self.fingerprint = None;
+        }
         take_match(checks, clock, now, &heard, anchor, sample_end);
         Some(item)
     }
@@ -1011,6 +1031,80 @@ mod tests {
         assert!(r.clock.to_json().is_null());
         r.sample(3601.0, 3605.0, &a);
         assert!(r.clock.position(3605.0).is_some());
+    }
+
+    #[test]
+    fn outgoing_plain_fingerprint_cannot_restore_a_qualified_mix() {
+        let mut r = Replay::new();
+        let mut mix = track("Artist", "A (Kascade mix)");
+        mix.artwork_url = Some("old".into());
+        let mut plain = track("Artist", "A");
+        plain.artwork_url = Some("old".into());
+        plain
+            .identifiers
+            .get_or_insert_with(Default::default)
+            .shazam_id = Some("X".into());
+        let b = track("Artist", "B");
+        r.tag(0.0, &mix);
+        r.sample(2.0, 6.0, &plain);
+        assert_eq!(r.song().title, mix.title);
+        assert_eq!(r.song().identifiers, plain.identifiers);
+        // A subsequent qualified match doesn't invalidate the earlier plain alias.
+        r.sample(14.0, 18.0, &mix);
+        r.tag(30.0, &b);
+        r.sample(29.0, 35.0, &plain);
+        assert_eq!(r.song(), &b);
+        assert!(r.clock.to_json().is_null());
+        r.tag(36.0, &b);
+        assert_eq!(r.song(), &b);
+        assert_eq!(r.transitions.occurrence, 2);
+
+        plain.identifiers.as_mut().unwrap().shazam_id = Some("Y".into());
+        r.sample(33.0, 43.0, &plain);
+        assert_eq!(r.song().identifiers, plain.identifiers);
+        assert_eq!(r.transitions.occurrence, 3);
+    }
+
+    #[test]
+    fn distinct_station_titles_survive_cached_audio_and_reach_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
+        let store = crate::open_test_store(&dir.path().join("library.sqlite")).unwrap();
+        let station: RadioStation = serde_json::from_value(json!({
+            "id":"test", "name":"Test FM", "streamUrl":"https://radio.example/stream",
+            "sourceUrl":"https://radio.example/"
+        }))
+        .unwrap();
+        let mut r = Replay::new();
+        for (index, title) in [
+            "Prelude in C Major",
+            "Prelude in C# Major",
+            "Sun Rise",
+            "Sunrise",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut song = track("Artist", title);
+            let at = index as f64 * 60.0;
+            r.tag(at, &song);
+            assert_eq!(r.song(), &song);
+            assert_eq!(r.transitions.occurrence, index as u64 + 1);
+            assert!(history
+                .record_radio_occurrence(
+                    &store,
+                    "session",
+                    &format!("1:{}", r.transitions.occurrence),
+                    "2026-10-14T10:03:00Z",
+                    &station,
+                    r.song(),
+                )
+                .unwrap());
+            song.artwork_url = Some("cover".into());
+            r.sample(at + 1.0, at + 5.0, &song);
+            assert_eq!(r.song().artwork_url, song.artwork_url);
+        }
+        assert_eq!(history.list(10, 0).unwrap().len(), 4);
     }
 
     #[test]

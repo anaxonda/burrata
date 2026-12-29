@@ -157,8 +157,11 @@ fn airing_names(a: (&str, &str), b: (&str, &str)) -> bool {
     static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)\b(?:lp|album|single|original)\s+version\b").unwrap()
     });
-    let key =
-        |s: &str| burrata_core::matching::normalize(&CREDIT.replace_all(s, "")).replace(' ', "");
+    let key = |s: &str| {
+        burrata_core::matching::normalize_title_ignoring_intraword_apostrophes(
+            &CREDIT.replace_all(s, ""),
+        )
+    };
     let title = |s: &str| key(&VERSION.replace_all(s, ""));
     if title(a.1) != title(b.1) {
         return false;
