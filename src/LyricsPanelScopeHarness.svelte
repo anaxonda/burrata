@@ -15,4 +15,4 @@
   export function replaceTrack(next: Track) { track = next; }
   export function replacePosition(next:number) { position=next; }
 </script>
-<LyricsPanel {onStation} {radio} {onRadioLyricsShown} {track} absolutePosition={position} {loadLyrics} {playing} {playbackIdentity} {outputDelayMs} {onSeek} {pinned} />
+<LyricsPanel syncScope={playbackIdentity} {onStation} {radio} {onRadioLyricsShown} {track} absolutePosition={position} {loadLyrics} {playing} {playbackIdentity} {outputDelayMs} {onSeek} {pinned} />

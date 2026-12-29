@@ -69,6 +69,20 @@ const press = async (node: HTMLElement, ms: number, init: PointerEventInit = {})
 const lookups = () => call.mock.calls.filter(([name]) => name === "lookup_dictionary_word").map(([, args]) => args);
 
 describe("looking up words in lyrics", () => {
+  it("keeps repeated timing taps out of lookup and seeking", async () => {
+    lyricsLookup.set(true);
+    const { target, onSeek } = await show({ absolutePosition: 10 });
+    await click(button(/^Tap along$/));
+    const line = target.querySelector<HTMLElement>(".lyrics-set-line")!;
+    await press(line, 10);
+    await press(line, 10);
+    expect(target.querySelector(".lyrics-timing-notice")?.textContent).toContain("2 taps");
+    expect(lookups()).toEqual([]);
+    expect(onSeek).not.toHaveBeenCalled();
+    await click(button(/^Done$/));
+    expect(word("t'aime")).toBeDefined();
+  });
+
   it.each([false, true])("resizes without seeking or looking up words (lookup %s)", async enabled => {
     lyricsLookup.set(enabled);
     const { target, onSeek } = await show();

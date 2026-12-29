@@ -1,4 +1,10 @@
-import type { Track, NativePlaybackSnapshot } from "./types";
+import type { Track, NativePlaybackSnapshot, LocalAsset } from "./types";
+
+/** The writer rechecks the file on disk. Only offer it for the matching managed asset. */
+export function writableLyricsAsset(track: Track, asset: LocalAsset | null): boolean {
+  return Boolean(track.localPath && asset && asset.path === track.localPath && asset.recordingId === track.id
+    && asset.track.id === track.id && asset.processing !== "external-readonly" && asset.track.localAvailability !== "missing");
+}
 
 export interface VisibleLyricsTrack {
   provider: string;

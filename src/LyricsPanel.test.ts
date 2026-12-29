@@ -8,6 +8,7 @@ import { webRadioTrack } from "./lib/radio-song-identity";
 import LyricsPanelScopeHarness from "./LyricsPanelScopeHarness.svelte";
 import { chooseSort } from "./test-list-controls";
 import LyricsPanel, { type CurrentTrackLyrics } from "./LyricsPanel.svelte";
+import { writableLyricsAsset } from "./lib/lyrics-request";
 import {lyricsTiming} from "./lib/lyrics-timing.svelte";
 import {lyricsTranslationChoice} from "./lib/lyrics-translation-choice.svelte";
 
@@ -206,12 +207,12 @@ describe("LyricsPanel", () => {
     destroy=()=>{void unmount(a.instance);void unmount(b.instance);};
     await settle();for(const panel of [a,b])panel.target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
     a.target.querySelector<HTMLButtonElement>('[aria-label="Shift lyrics later by 0.1 seconds"]')!.click();await settle();
-    expect(b.target.querySelector(".lyrics-timing-stepper span")?.textContent).toBe("0.1 s later");expect(b.target.querySelector("p.active")).toBeNull();
+    expect(b.target.querySelector(".lyrics-timing-stepper span")?.textContent).toBe("+0.1 s");expect(b.target.querySelector("p.active")).toBeNull();
     expect(Object.values(JSON.parse(window.localStorage.getItem("burrata.lyrics-timing.v1")!))).toEqual([expect.objectContaining({seconds:-0.1})]);
     const c=render(result,10.05);const other=render(result,10.05,{}, {...track,id:"another-recording",providerId:"another-recording"});
     destroy=()=>{for(const panel of [a,b,c,other])void unmount(panel.instance);};
     await settle();for(const panel of [c,other])panel.target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
-    expect(c.target.querySelector(".lyrics-timing-stepper span")?.textContent).toBe("0.1 s later");
+    expect(c.target.querySelector(".lyrics-timing-stepper span")?.textContent).toBe("+0.1 s");
     expect(other.target.querySelector(".lyrics-timing-stepper span")?.textContent).toBe("0.0 s");
     b.target.querySelector<HTMLButtonElement>(".lyrics-reset")!.click();await settle();
     expect(c.target.querySelector(".lyrics-timing-stepper span")?.textContent).toBe("0.0 s");
@@ -223,23 +224,83 @@ describe("LyricsPanel", () => {
       if(!options?.useFallback)throw new Error("Google returned untranslated text");
       return{sourceHash:"fallback-source",targetLanguage:"en",lines:[{id:"a",text:"Meaningful translated line"}],provider:"openRouter"};
     });
-    const {target}=render({status:"unsynced",provider:"lrclib",sourceHash:"fallback-source",lines},0,{translationEnabled:true,translationCredentialPresent:true,translateLyrics,translationLanguage:"en"});
+    const {target}=render({status:"unsynced",provider:"lrclib",sourceHash:"fallback-source",lines},0,{translationFallbackAvailable:true,translationEnabled:true,translationCredentialPresent:true,translateLyrics,translationLanguage:"en"});
     await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!.click();await settle();
     expect(translateLyrics.mock.calls[0][4]).toBeUndefined();
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Retry with fallback")!.click();await settle();
     expect(translateLyrics.mock.calls[1][4]).toEqual({useFallback:true});expect(target.textContent).toContain("Meaningful translated line");
   });
+  it("uses song time across seeks and pauses, filters slips, and cancels back to the saved delay", async () => {
+    const target = document.createElement("div"); document.body.append(target);
+    const lines = [10, 11, 20].map(timeSeconds => ({timeSeconds, text: String(timeSeconds)}));
+    const loadLyrics = async () => ({status:"synced" as const, provider:"lrclib" as const, sourceHash:"tap", lines});
+    const onSeek = vi.fn();
+    const instance = mount(LyricsPanelScopeHarness, {target, props:{initialTrack:track, initialPosition:10.6, outputDelayMs:200, pinned:true, loadLyrics, onSeek}});
+    destroy = () => unmount(instance);
+    await settle();
+    const click = async (selector: string) => { target.querySelector<HTMLButtonElement>(selector)!.click(); await settle(); };
+    const notice = () => target.querySelector(".lyrics-timing-notice span")?.textContent;
+    expect([...target.querySelectorAll(".lyrics-timing-stepper button")].map(b => b.textContent)).toEqual(["−1","−0.1","0.0 s","+0.1","+1"]);
+    await click('[aria-label="Shift lyrics later by 1 second"]');
+    expect(target.querySelector(".lyrics-reset")?.textContent).toBe("+1.0 s");
+    const menu = target.querySelector<HTMLDetailsElement>(".lyrics-menu")!;
+    menu.open = true;
+    await click(".lyrics-align-action");
+    expect(menu.open).toBe(false);
+    await click(".lyrics-set-line");
+    expect(notice()).toBe("1 tap · +0.4 s");
+    expect(target.querySelector(".lyrics-seek-line")).toBeNull();
+    instance.replacePlaying(true); await settle();
+    instance.seek(10.8); instance.replacePlaying(false); await settle();
+    const space = new KeyboardEvent("keydown",{code:"Space",key:" ",bubbles:true,cancelable:true});
+    window.dispatchEvent(space); await settle();
+    expect(space.defaultPrevented).toBe(true);
+    expect(notice()).toBe("2 taps · +0.5 s");
+    await click('[data-lyric-index="2"] .lyrics-set-line');
+    expect(notice()).toBe("3 taps · +0.5 s");
+    instance.seek(10.5); await settle();
+    await click(".lyrics-set-line");
+    expect(notice()).toBe("4 taps · +0.4 s");
+    expect(onSeek).not.toHaveBeenCalled();
+    await click(".lyrics-timing-notice button:last-child");
+    expect(target.querySelector(".lyrics-reset")?.textContent).toBe("+1.0 s");
+    await click(".lyrics-align-action");
+    instance.replaceTrack({...track,id:"another",providerId:"another"}); await settle();
+    expect(notice()).toBeUndefined();
+  });
+
+  it.each(["external-readonly", "managed"])("checks the registered asset before offering embedding for %s files", async processing => {
+    const song = {...track, localPath:"/music/example.flac"};
+    const asset = {id:"a", recordingId:song.id, path:song.localPath, hash:"h", sourceCodec:"flac", finalCodec:"flac", processing, track:song};
+    const saveLyrics = writableLyricsAsset(song, asset) ? vi.fn() : undefined;
+    const {target} = render({status:"unsynced",provider:"lrclib",sourceHash:"s",plainLyrics:"Verse"},0,{pinned:true,saveLyrics},song);
+    await settle();
+    expect(target.textContent?.includes("Embed lyrics in audio file")).toBe(processing === "managed");
+    expect(writableLyricsAsset(song, {...asset,path:"/music/another.flac"})).toBe(false);
+  });
+
+  it.each([{}, {localPath:"/missing",localAvailability:"missing"}, {localPath:"/part", playbackRange:{startSeconds:1,endSeconds:10}}])("hides unusable actions for %o", async extra => {
+    const {target} = render({status:"synced",provider:"lrclib",sourceHash:"s",lines:[{timeSeconds:1,text:"Verse"}]},0,
+      {pinned:true,saveLyrics:vi.fn(),findLyrics:vi.fn(),translationEnabled:true,translationCredentialPresent:true,translateLyrics:vi.fn()}, {...track,...extra});
+    await settle();
+    const menu = target.querySelector(".lyrics-menu")!;
+    expect(menu.textContent).toContain("Copy lyrics");
+    expect(menu.textContent).not.toMatch(/Embed lyrics|Save lyrics as text|Retry with fallback|Other lyric results|Sync with audio/);
+  });
+
   it("aligns a chosen line against playback, source offset and audio anchor without changing source timestamps",async()=>{
     const lines=[{id:"a",timeSeconds:10,text:"First calibration line"},{id:"b",timeSeconds:14,text:"Next calibration line"}];
     const {target,call}=render({status:"synced",provider:"localLrc",sourceHash:"calibration",sourceOffsetSeconds:1.5,lines},12.5,{syncLyrics:async()=>({offsetSeconds:2})});
     await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
     target.querySelector<HTMLButtonElement>(".lyrics-sync button")!.click();await settle();
     expect(target.querySelector("p.active")?.textContent).toBe("Next calibration line");
-    target.querySelector<HTMLButtonElement>(".lyrics-timing button")!.click();await settle();
-    expect(target.querySelector(".lyrics-timing-notice")?.textContent).toContain("Click a line");
+    target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click();await settle();
+    expect(target.querySelector(".lyrics-timing-notice")?.textContent).toContain("Tap each line when it starts");
     target.querySelector<HTMLButtonElement>('[data-lyric-index="0"] .lyrics-set-line')!.click();await settle();
     expect(target.querySelector("p.active")?.textContent).toBe("First calibration line");
-    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("4.0 s later");
+    expect(target.querySelector(".lyrics-timing-notice")?.textContent).toContain("1 tap · +4.0 s");
+    target.querySelector<HTMLButtonElement>(".lyrics-timing-notice button")!.click();await settle();
+    expect(target.querySelector(".lyrics-reset")?.textContent).toBe("+4.0 s");
     expect(target.querySelector(".lyrics-set-line")).toBeNull();
     expect(lines.map(line=>line.timeSeconds)).toEqual([10,14]);expect(call).toHaveBeenCalledOnce();
     target.querySelector<HTMLButtonElement>(".lyrics-reset")!.click();await settle();
@@ -250,18 +311,17 @@ describe("LyricsPanel", () => {
     const loadLyrics=vi.fn(async()=>({status:"synced" as const,provider:"lrclib" as const,lines:[{id:"a",timeSeconds:10,text:"Click at the entrance"}]}));
     const instance=mount(LyricsPanelScopeHarness,{target,props:{initialTrack:track,initialPosition:8,loadLyrics}});destroy=()=>unmount(instance);
     await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
-    target.querySelector<HTMLButtonElement>(".lyrics-timing button")!.click();await settle();
+    target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click();await settle();
     instance.replacePosition(9);await settle();target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click();await settle();
-    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("1.0 s earlier");
+    expect(target.querySelector(".lyrics-timing-notice")?.textContent).toContain("−1.0 s");
     expect(target.querySelector("p.active")?.textContent).toBe("Click at the entrance");
   });
   it("rejects a distant line without silently clamping timing and lets Escape cancel",async()=>{
     const {target}=render({status:"synced",provider:"lrclib",lines:[{id:"far",timeSeconds:100,text:"Distant cue"}]},1);
     await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
-    target.querySelector<HTMLButtonElement>(".lyrics-timing button")!.click();await settle();
+    target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click();await settle();
     target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click();await settle();
     expect(target.querySelector(".lyrics-timing-notice")?.textContent).toContain("within 30 seconds");
-    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("0.0 s");
     target.querySelector(".lyrics-panel")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));await settle();
     expect(target.querySelector(".lyrics-set-line")).toBeNull();
   });
@@ -274,7 +334,7 @@ describe("LyricsPanel", () => {
     expect(target.querySelector("p.active")?.textContent).toBe("First timing line");
     target.querySelector<HTMLButtonElement>('[aria-label="Shift lyrics later by 0.1 seconds"]')!.click();await settle();
     expect(target.querySelector("p.active")).toBeNull();
-    for(const position of [10.06,10.09,10.2,19.9,20.05]){instance.replacePosition(position);instance.replaceTrack({...track});await settle();expect(target.querySelector(".lyrics-timing")?.textContent).toContain("0.1 s later");}
+    for(const position of [10.06,10.09,10.2,19.9,20.05]){instance.replacePosition(position);instance.replaceTrack({...track});await settle();expect(target.querySelector(".lyrics-timing")?.textContent).toContain("+0.1 s");}
     expect(target.querySelector("p.active")?.textContent).toBe("First timing line");
     instance.replacePosition(20.2);await settle();
     expect(target.querySelector("p.active")?.textContent).toBe("Second timing line");
@@ -349,13 +409,13 @@ describe("LyricsPanel", () => {
     expect(target.querySelector(".lyrics-scroll p.active")?.textContent).toBe("Synthetic first line");
     target.querySelector<HTMLButtonElement>('[aria-label="Shift lyrics earlier by 0.1 seconds"]')!.click(); await settle();
     expect(target.querySelector(".lyrics-scroll p.active")?.textContent).toBe("Synthetic next line");
-    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("0.1 s earlier");
+    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("−0.1 s");
     expect(lines[1].timeSeconds).toBe(10.05);
     target.querySelector<HTMLButtonElement>(".lyrics-reset")!.click(); await settle();
     expect(target.querySelector(".lyrics-scroll p.active")?.textContent).toBe("Synthetic first line");
     for (let i = 0; i < 301; i++) target.querySelector<HTMLButtonElement>('[aria-label="Shift lyrics earlier by 0.1 seconds"]')!.click();
     await settle();
-    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("30.0 s earlier");
+    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("−30.0 s");
     expect(target.querySelector<HTMLButtonElement>('[aria-label="Shift lyrics earlier by 0.1 seconds"]')?.disabled).toBe(true);
   });
 
@@ -366,10 +426,10 @@ describe("LyricsPanel", () => {
     expect(target.querySelector(".lyrics-scroll p.active")).toBeNull();
     target.querySelector<HTMLButtonElement>('[aria-label="Shift lyrics earlier by 0.1 seconds"]')!.click();await settle();
     expect(target.querySelector(".lyrics-scroll p.active")?.textContent).toBe("Offset boundary line");
-    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("0.1 s earlier");
+    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("−0.1 s");
     const later=target.querySelector<HTMLButtonElement>('[aria-label="Shift lyrics later by 0.1 seconds"]')!;later.click();later.click();await settle();
     expect(target.querySelector(".lyrics-scroll p.active")).toBeNull();
-    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("0.1 s later");
+    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("+0.1 s");
     target.querySelector<HTMLButtonElement>(".lyrics-reset")!.click();await settle();
     expect(target.querySelector(".lyrics-timing")?.textContent).toContain("0.0 s");
     expect(lines.map(line=>line.timeSeconds)).toEqual([10,20]);
@@ -386,11 +446,10 @@ describe("LyricsPanel", () => {
     target.querySelector<HTMLButtonElement>(".lyrics-sync button")!.click(); await settle();
     expect(syncLyrics).toHaveBeenCalledTimes(1);
     expect(target.querySelector(".lyrics-scroll p.active")?.textContent).toBe("Synthetic next line");
-    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("0.1 s earlier");
-    expect(target.querySelector(".lyrics-timing")?.textContent).toContain("Audio anchor +2.0 s");
+    expect(target.querySelector(".lyrics-reset")?.textContent).toBe("−2.1 s");
     target.querySelector<HTMLButtonElement>(".lyrics-reset")!.click(); await settle();
     expect(target.querySelector(".lyrics-scroll p.active")?.textContent).toBe("Synthetic first line");
-    expect(target.querySelector(".lyrics-timing")?.textContent).not.toContain("Audio anchor");
+    expect(target.querySelector(".lyrics-reset")?.textContent).toBe("0.0 s");
   });
 
   it("does not claim sync if identification has no timing anchor", async () => {
@@ -400,7 +459,7 @@ describe("LyricsPanel", () => {
     await settle(); target.querySelector<HTMLButtonElement>(".lyrics-open")!.click(); await settle();
     target.querySelector<HTMLButtonElement>(".lyrics-sync button")!.click(); await settle();
     expect(target.querySelector(".lyrics-sync")?.textContent).toContain("No matching timing anchor was available");
-    expect(target.querySelector(".lyrics-timing")?.textContent).not.toContain("Audio anchor");
+    expect(target.querySelector(".lyrics-reset")?.textContent).toBe("0.0 s");
   });
 
   it("shows unsynced plain text and never stretches lines across a mismatched duration", async () => {
@@ -751,6 +810,8 @@ describe("LyricsPanel", () => {
     const {target}=render({status:"unsynced",provider:"lrclib",sourceHash:"failure-source",plainLyrics:"Original one\n\nOriginal two",lines},0,{translationLanguage:"fr",translationEnabled:true,translationCredentialPresent:true,translateLyrics:vi.fn(async()=>{throw new Error("Translation service returned HTTP 401");})});
     await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!.click();await settle();
     expect(target.querySelector(".translation-notice")?.textContent).toContain("HTTP 401");
+    expect(target.querySelector(".lyrics-menu")?.textContent).toContain("Retry translation");
+    expect(target.textContent).not.toContain("Retry with fallback");
     expect(target.textContent?.match(/HTTP 401/g)).toHaveLength(1);
     expect(target.textContent).not.toContain("Translation unavailable for this line");
     expect([...target.querySelectorAll(".translated-line")].every(line=>!line.textContent?.trim())).toBe(true);

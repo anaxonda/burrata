@@ -75,6 +75,17 @@ describe("lyrics clock", () => {
     expect(onSeek).toHaveBeenCalledWith(10);
   });
 
+  it("measures taps between reports on the same delayed clock as the highlight", async () => {
+    const view = await render({ initialPosition: 9.9, initialPlaying: true, outputDelayMs: 200 });
+    await view.show();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
+    await advance(700);
+    expect(view.active()).toBe("Second");
+    view.target.querySelectorAll<HTMLButtonElement>(".lyrics-set-line")[1]!.click(); await settle();
+    expect(view.target.querySelector(".lyrics-timing-notice span")?.textContent).toBe("1 tap · +0.4 s");
+    expect(view.active()).toBe("Second");
+  });
+
   it("gives every lyrics view the same delay and clock", () => {
     for (const file of ["src/App.svelte", "src/NowPlayingView.svelte"]) {
       const tags = readFileSync(file, "utf8").split("<LyricsPanel ").slice(1).map((rest: string) => rest.slice(0, rest.indexOf("loadLyrics")));
@@ -128,6 +139,22 @@ describe("lyrics on radio", () => {
     expect(view.active()).toBeUndefined();
     expect(view.target.textContent).toContain("Second");
     expect(loadLyrics).toHaveBeenCalledTimes(2);
+  });
+
+  it("only offers live timing with a clock and forgets taps when the radio song changes", async () => {
+    const loadLyrics = async () => ({...synced, sourceHash:"radio-taps"});
+    const view = await render({ onStation:true, initialRadio:recording, loadLyrics, initialPosition:500, outputDelayMs:200 });
+    await view.show();
+    expect(view.target.querySelector(".lyrics-timing")).toBeNull();
+    view.instance.replaceRadio({...recording,clock}); await settle();
+    const saved = localStorage.getItem("burrata.lyrics-timing.v1");
+    view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click(); await settle();
+    expect(view.target.querySelector(".lyrics-timing-notice")?.textContent).toContain("1 tap · −1.2 s");
+    expect(localStorage.getItem("burrata.lyrics-timing.v1")).toBe(saved);
+    view.instance.replaceRadio({...recording,clock,title:"Another"}); await settle();
+    expect(view.target.querySelector(".lyrics-timing-notice")).toBeNull();
+    expect(view.target.querySelector(".lyrics-reset")?.textContent).toBe("0.0 s");
   });
 
   it("times the song the desktop shows, which is no radio track by its provider", async () => {
