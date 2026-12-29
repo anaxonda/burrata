@@ -231,6 +231,20 @@ describe("TrackList", () => {
     expect(target.querySelector(".row-artist")?.textContent).toContain("Aurora Vale, Sonora Matancera");
   });
 
+  it("opens the clicked guest credit by its stored ID on ordinary rows", async () => {
+    const artist = { provider: "musicbrainz", id: "18500000-1111-4111-8111-111111111111" };
+    const track = { ...tracks[0], artist: "One, Two", provenance: { artistCredits: [{ name: "Two", artist }] } };
+    const onArtist = vi.fn(), openArtist = vi.fn();
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(TrackList, { target, props: { tracks: [track], onArtist }, context: new Map([[OPEN_CREDIT_ARTIST, openArtist]]) });
+    cleanup = () => unmount(instance);
+    await tick();
+    target.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Two"]')!.click();
+    expect(openArtist).toHaveBeenCalledWith(artist);
+    expect(onArtist).not.toHaveBeenCalled();
+  });
+
   it("opens each classical performer's own artist rather than the primary artist", async () => {
     const bach = "4NJhFmfw43RLBLjQvxDuRS", viking = "0IDL5QL4iU03bpQWeTNjSm";
     const track = { ...tracks[0], id: "goldberg", provider: "spotify", providerId: "1234567890abcdefghijkl",
