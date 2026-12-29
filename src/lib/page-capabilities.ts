@@ -64,7 +64,7 @@ export function pageCapabilities(guest: boolean, me: MyPermissions | null | unde
       // The Playlists page holds Liked Songs.
       ...(personal ? ["playlists", "history"] as const : []),
       // Stations of the public directory.
-      ...(switches?.searchOnline ? ["radio"] as const : []),
+      ...(switches?.searchOnline || (switches?.radioStations && switches.radioStations.mode !== "none") ? ["radio"] as const : []),
     ],
     trackSorts: GUEST_TRACK_SORTS,
     entitySorts: GUEST_ENTITY_SORTS,
@@ -92,7 +92,7 @@ export interface PartyCapabilities extends PageCapabilities {
 }
 
 export function partyCapabilities(
-  settings: { pauseControl?: string; allowPlayNext?: boolean; shareLibrary?: boolean } | null | undefined,
+  settings: { beats?: boolean; pauseControl?: string; allowPlayNext?: boolean; shareLibrary?: boolean } | null | undefined,
   skipMode: "off" | "vote" | "direct" | null | undefined,
 ): PartyCapabilities {
   return {
@@ -102,6 +102,6 @@ export function partyCapabilities(
     pause: settings?.pauseControl === "everyone",
     skip: skipMode ?? "off",
     playNext: settings?.allowPlayNext === true,
-    beats: false,
+    beats: settings?.beats === true,
   };
 }

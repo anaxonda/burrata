@@ -34,7 +34,7 @@ describe("RadioView for a guest", () => {
     await settle();
   };
 
-  it("searches the directory and plays what it found, with no other call", async () => {
+  it("searches the directory and recovers a missing station logo", async () => {
     mocks.call.mockImplementation(async (command: string) => {
       if (command === "search_radio_stations") return [found];
       throw new Error(`Unexpected command ${command}`);
@@ -56,7 +56,17 @@ describe("RadioView for a guest", () => {
     expect(onPlayStation).not.toHaveBeenCalled();
     document.querySelector<HTMLButtonElement>('[aria-label="Play Jazz Harbour"]')!.click();
     expect(onPlayStation).toHaveBeenCalledWith(found);
-    expect(mocks.call.mock.calls.map(([command]) => command)).toEqual(["search_radio_stations"]);
+    expect(mocks.call.mock.calls.map(([command]) => command)).toEqual(["search_radio_stations","resolve_radio_station_artwork"]);
+  });
+
+  it("shows shared stations without directory search or station editing", async () => {
+    const station = {...found,id:"shared:main",streamUrl:"",sourceUrl:""};
+    const onPlayStation=vi.fn();
+    await show({savedStations:[station],onPlayStation,directory:{canSearch:false,search:nothing,onSearch:vi.fn(),onOpen:vi.fn()}});
+    expect(document.querySelector(".station-search")).toBeNull();
+    expect(document.querySelector('[aria-label^="Remove"]')).toBeNull();
+    document.querySelector<HTMLButtonElement>('[aria-label="Play Jazz Harbour"]')!.click();
+    expect(onPlayStation).toHaveBeenCalledWith(station);
   });
 
   it("shows a playing station without the host's history, recognition, playlists or edits, and asks for none", async () => {
@@ -66,7 +76,7 @@ describe("RadioView for a guest", () => {
     await show({ savedStations: [found], selectedStationId: found.id, playingStationId: found.id, onPausePlayback, onOpenHistory: vi.fn(),
       onIdentifyPlayingStation: vi.fn(), directory: { search: { ...nothing, query: "jazz", found: [found] }, onSearch: vi.fn(), onOpen: vi.fn() } });
     await vi.advanceTimersByTimeAsync(120_000);
-    expect(mocks.call).not.toHaveBeenCalled();
+    expect(new Set(mocks.call.mock.calls.map(([tool]) => tool))).toEqual(new Set(["resolve_radio_station_artwork"]));
     expect(document.querySelector("h1")?.textContent).toBe("Jazz Harbour");
     for (const absent of [".history", ".radio-playlist-capture", ".identify-button", ".edit-station-url", '[aria-label^="More actions"]', '[aria-label="Filter stations"]']) {
       expect(document.querySelector(absent), absent).toBeNull();

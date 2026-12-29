@@ -1,30 +1,33 @@
 # Guest listening (permissions)
 
 A guest is a visitor who listens on their own device through a link. There are no access levels: each guest has a set of
-plain switches, and the server enforces every one. A guest starts with nothing.
+plain switches, and the server enforces every one. New guests inherit the host’s defaults.
 
 | Switch (plain label) | Values | What it allows |
 |---|---|---|
 | Saved music | on/off | Browse and play the tracks the host saved, as Tracks, Albums and Artists |
 | Jellyfin, Subsonic | on/off each | The same views over that server's catalogue |
 | Playlists | None, Selected, All | The host's playlists and the tracks in them |
-| Search online | on/off | Search YouTube, SoundCloud, Bandcamp through the host's matching (never the host's own accounts); works with the library hidden |
+| Search online | on/off | Search YouTube, SoundCloud, Bandcamp through the host's matching; works with the library hidden |
 | Use AI to find songs | on/off, default on | Let the server ask its configured matching service for songs the guest may play. This can send song details and cost money. |
 | Most AI requests a day | No limit or a positive whole number | One server allowance for all guests, including party guests. Resets at midnight UTC. |
 | Your playback | Listen on their own device | Ordinary guests cannot control host playback or add to the host queue, even with a saved playback grant. Party guests use the existing Party routes for host queue interactions. |
 | Playlists in their browser | on/off | The guest keeps playlists in their own browser (no server effect) |
 | Save their playlists on your server | on/off | The guest may create a playlist on the host (`create_playlist`) and add tracks to that playlist only; it is not a way to edit other host playlists |
 | Export playlists | on/off | Export a playlist they can see |
-| Edit your playlists | None, Selected, All | Add, append and move entries (never remove or delete) |
+| Edit your playlists | None, Selected, All | Add, append and move entries |
+| Remove songs | off by default | Remove entries from visible, editable playlists. The host or the same guest with permission can undo the most recent guest removal while the server is running and the playlist order is unchanged. Files, library songs and playlists stay. |
+| Your radio stations | None, Selected, All | Share saved stations in Radio. Existing records and Listen only start at None. The playlists and parties preset uses All. |
+| Use your connected services for better matching | on by default | Send searches and song details to Discogs and Last.fm for public matches, credits, artist and album pages and similar artists. |
 | Save to their device | on/off | The guest's browser may keep a copy of a track it may play |
 | Download on your server | on/off | Ask the host's server to download |
 | Spotify sign-in | Off, Matching and metadata, + Spotify search, + my Spotify playlists | The host makes the calls; the guest never receives the credential |
 | YouTube sign-in | Off, + my YouTube playlists | YouTube search needs no sign-in and stays under Search online |
-| Beats and visualizations | on/off (off for new and older records) | Beat views (grid, pulse, ring, beat-timed spin) and BPM for songs the guest plays in its own browser. See "Beats and visualizations" |
+| Beats and visualizations | on/off (on for new guests) | Beat views (grid, pulse, ring, beat-timed spin) and BPM for songs the guest plays in its own browser. See "Beats and visualizations" |
 | Time limit | 1 hour, Today, Until stopped | Session lifetime |
 | Require a code | on/off | A guest can join only with the typed or followed code (default: off, the open link works). Enforced by the host; see "Admission and the code" |
 
-Never for a guest, whatever the switches say: deleting, settings, sign-ins (the credential itself), history, notes,
+Never for a guest, whatever the switches say: deleting files, library songs or host playlists, settings, sign-ins (the credential itself), history, notes,
 bookmarks, other guests, device pairing, sharing, and anything that needs a confirmation.
 
 ## How it works
@@ -84,11 +87,16 @@ Subsonic are not part of a party. The party page reaches what is shared through 
 
 ## Limits on every guest
 
-* Never the host's own account or key: playlist and channel search use the public route, catalog pages go without
-  the Discogs token and Last.fm key (so guests may get fewer Discogs results and no Last.fm extras).
-* Never notes (also not through search), radio history or the host's saved stations (station details: built-in
-  stations only), and only the listed playback fields, from calls and events.
-* Guests have two converters of their own, one each, apart from the host's two; guests' converted files use at most half the disk
+* Missing Spotify access means Matching and metadata. Explicit Off stays off. The connected services switch
+  controls Discogs and Last.fm separately from Spotify levels. Playlist reads on Spotify and YouTube require
+  separate grants, off by default. Matching uses public catalog data only. Credentials and account identifiers
+  stay on the server. No profile, listening history, personalized recommendations or account writes.
+  Guests share provider limits and cooldowns. Discogs and Last.fm each allow at most 12 guest requests a minute.
+* Never notes or radio history. Search online grants public directory access independently of saved stations.
+  Saved station links with credentials, query strings, fragments, suspected tokens or private addresses are excluded.
+  The proxy checks resolved destinations and redirects. Guests receive station names and IDs, station-announced
+  tags and sanitized artwork. No guest recognition runs. At most three guests listen to radio, one stream each.
+* Guests have a separate conversion limit (default two, one per guest), apart from the host's two. Guests' converted files use at most half the disk
   budget; two yt-dlp listings at a time; server downloads: shared or public songs named by id
   (never rows), 100 a call, two running.
 * 200 live guests and 200 party guests (a full server refuses, nobody is signed out); 60 joins from one address in
@@ -121,7 +129,7 @@ One normative description of how a guest gets in (the code behaviour is enforced
 ## Beats and visualizations
 
 One switch, `beats`, changeable while the guest's page is open. The page is the normal one with a permission
-check (`pageCapabilities().beats`); party guests never have it.
+check (`pageCapabilities().beats`); the server’s party has its own switch, initially copied from guest defaults. Both use the same bounded analysis.
 
 * **With it on**, a listening guest gets the full Display menu and the beat views through the paired devices' path
   (`stream/sign` returns a `beatKey`, `get_stream_beats` polls it). Presets and display choices are kept in the

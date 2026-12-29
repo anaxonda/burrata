@@ -27,6 +27,22 @@ pub(super) fn call<'a>(
     Box::pin(async move {
         let result = match name {
             "list_radio_stations" => {
+                if let Some(scope) = burrata_store::storage::guest_search_scope() {
+                    let stations = burrata_providers::radio::shared_stations(&ctx.store)
+                        .map_err(|_| CommandError::failed("Could not load stations"))?;
+                    let rows: Vec<_> = stations
+                        .into_iter()
+                        .filter(|s| {
+                            scope.radio_all
+                                || scope
+                                    .radio_ids
+                                    .iter()
+                                    .any(|id| Some(id.as_str()) == s.id.strip_prefix("shared:"))
+                        })
+                        .map(|s| json!({"id":s.id,"name":s.name,"streamUrl":"","sourceUrl":""}))
+                        .collect();
+                    return Ok(json!({"stations":rows}));
+                }
                 let stations = burrata_providers::radio::get_radio_stations_saved(&ctx.store)
                     .map_err(CommandError::failed)?;
                 json!({"stations":stations})
@@ -57,7 +73,7 @@ pub(super) fn call<'a>(
             "get_station_details" => {
                 let station_id = str_arg(&a, "stationId", 120)?;
                 let details = if burrata_store::storage::is_guest_call() {
-                    burrata_providers::radio::get_public_station_details(station_id).await
+                    burrata_providers::radio::guest_station_details(station_id, &ctx.store).await
                 } else {
                     burrata_providers::radio::get_station_details(station_id, &ctx.store).await
                 }

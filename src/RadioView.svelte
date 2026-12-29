@@ -64,7 +64,7 @@
       favoriteTrackIds?: string[];
       /** A guest: stations come from the public directory only. Nothing of the host's (its stations, listening history,
           recognition, playlists) is asked for, shown or changed. */
-      directory?: { search: StationSearchState; onSearch: (search: StationSearchState) => void; onOpen: (station: RadioStation) => void };
+      directory?: { canSearch?: boolean; search: StationSearchState; onSearch: (search: StationSearchState) => void; onOpen: (station: RadioStation) => void };
       /** Phone: Back and page options share the station heading; there is no bar above it. */
       mobileBack?: import("svelte").Snippet; mobileOptions?: import("svelte").Snippet;
     } = $props();
@@ -295,7 +295,7 @@
   async function recoverStationArtwork() {
     const station = selectedStation;
     const identity = artworkIdentity;
-    if (!station || directory || artworkRequests.has(identity) || recoveredArtwork[identity]) return;
+    if (!station || artworkRequests.has(identity) || recoveredArtwork[identity]) return;
     artworkRequests.add(identity);
     try {
       const image = await call<string | null>("resolve_radio_station_artwork", { stationId: station.id });
@@ -666,15 +666,19 @@
       <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name} subtitle={station.country || ""} icon="♫"
         meta={[station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || (playingStationId === station.id ? "Playing" : "Live stream")}
         active={(directory ? playingStationId : selectedStationId) === station.id} onOpen={() => void chooseStation(station)} onPlay={isPhone() ? undefined : () => playFromCard(station)} playLabel={`Play ${station.name}`}>
-        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} recover={!directory} />{/snippet}
+        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} recover={true} />{/snippet}
       </EntityCard>
       {#if !directory && removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
   </nav>{/snippet}
   {#if directory}
     {#if !selectedStation}
+      {@const shared = stations.filter(s => s.id.startsWith("shared:"))}
+      {#if shared.length}{@render stationCards(shared)}{/if}
+      {#if directory.canSearch !== false}
       <StationSearch initial={directory.search} onFound={directory.onSearch} results={stationCards} />
-      {#if !directory.search.found}<p class="radio-empty">Search for a station to start listening.</p>{/if}
+      {#if !shared.length && !directory.search.found}<p class="radio-empty">Search for a station to start listening.</p>{/if}
+      {/if}
     {/if}
   {:else if stations.length && !requestedStationId}<ListHeader dock bind:value={stationFilter} ariaLabel="Filter stations" listName="stations" />{@render stationCards(stations.filter(station => matchesListFilter(stationFilter, station.name, station.country, station.description)))}{/if}
   {#if error}<PageError message={error} />{/if}

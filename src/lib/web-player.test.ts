@@ -56,6 +56,22 @@ describe("browser device identity", () => {
 });
 
 describe("installWebPlayer", () => {
+  it.each(["rb:960e57c5-0601-11e8-ae97-52543be04c81", "shared:main"])("publishes announced tags for guest radio %s", async stationId => {
+    vi.stubGlobal("Audio", class extends FakeAudio {
+      playing?: () => void;
+      addEventListener(name?: string, callback?: () => void) { if (name === "playing") this.playing = callback; }
+      async play() { await super.play(); this.playing?.(); }
+    });
+    const call = vi.fn(async () => ({ nowPlaying: { stationId, artist: "Singer", title: "Live" } }));
+    const player = await installWebPlayer({ ...fakeHttp(), call } as never, { guest: true, hostId: "radio", fetch: async () => new Response(null, { headers: { "content-type": "audio/mpeg" } }), storage: new MemoryStorage() as never });
+    const station = { ...track, id: "radio:" + stationId, provider: "radio", providerId: stationId, provenance: { sourceKind: "radio" } };
+    try {
+      await player.backend.command({ action: "play", tracks: [station], index: 0 });
+      await vi.waitFor(() => expect(player.backend.snapshot().radioNowPlaying).toMatchObject({ artist: "Singer", title: "Live" }));
+      expect(call).toHaveBeenCalledWith("get_station_details", { stationId });
+    } finally { player.disconnect(); }
+  });
+
   it("resumes an owner's own saved session paused and offers another device's session", async () => {
     vi.stubGlobal("Audio", FakeAudio);
     const session = { queue: [track], index: 0, position: 7, repeat: "off", shuffle: false, volume: 1 };

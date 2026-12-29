@@ -296,7 +296,17 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
     Ok(())
 }
 
+// A single in-memory undo for the last guest removal. Only its author
+// or the owner may restore it, and only onto the exact unchanged order.
+struct GuestRemoval {
+    guest: String,
+    playlist: String,
+    kept: Vec<OrderedPlaylistOccurrence>,
+    removed: Vec<OrderedPlaylistOccurrence>,
+}
+
 pub struct Store {
+    guest_removal: Mutex<Option<GuestRemoval>>,
     entity_presence: Mutex<HashMap<String, library::PresenceSlot>>,
     play_stats: play_stats::PlayStatsState,
     guest_ai: std::sync::RwLock<Option<ai_match::GuestAiGate>>,
@@ -810,8 +820,12 @@ tokio::task_local! {
 }
 
 /// What of the host's library a guest's search may find; the default is nothing.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct GuestSearchScope {
+    pub removal_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    pub radio_all: bool,
+    pub radio_ids: Vec<String>,
+    pub catalog_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub device_id: String,
     pub saved: bool,
     /// Ids of the shared playlists.
@@ -820,8 +834,14 @@ pub struct GuestSearchScope {
 
 tokio::task_local! {
     /// Set for every call a guest or party guest makes. Code that would use the host's own
-    /// accounts, keys, notes or station list reads it and does without.
+    /// accounts or stations must check the relevant grant.
     pub static GUEST_CALLER: GuestSearchScope;
+}
+
+pub fn catalog_credentials_allowed() -> bool {
+    GUEST_CALLER
+        .try_with(|g| g.catalog_access.as_ref().is_some_and(|check| check()))
+        .unwrap_or(true)
 }
 
 pub fn is_guest_call() -> bool {
@@ -2089,6 +2109,7 @@ impl Store {
             wal_path,
             entity_presence: Default::default(),
             play_stats: Default::default(),
+            guest_removal: Default::default(),
             guest_ai: Default::default(),
             playback_settings: std::sync::RwLock::new(None),
             playlist_incremental: Mutex::new(crate::playlist_incremental::Cache::default()),
@@ -7566,6 +7587,84 @@ impl Store {
         Ok(true)
     }
 
+    fn rewrite_occurrences(
+        tx: &rusqlite::Transaction<'_>,
+        collection_id: &str,
+        rows: &[OrderedPlaylistOccurrence],
+    ) -> Result<()> {
+        tx.execute(
+            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
+            [collection_id],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM collection_members WHERE collection_id=?1",
+            [collection_id],
+        )
+        .map_err(err)?;
+        for (position, row) in rows.iter().enumerate() {
+            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,row.listing_id,row.occurrence_id]).map_err(err)?;
+            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,row.listing_id]).map_err(err)?;
+        }
+        let occurrences = ordered_occurrence_rows(tx, collection_id)?;
+        sync_hierarchy_occurrences(tx, collection_id, &occurrences)?;
+        Ok(())
+    }
+
+    pub fn guest_removal_playlist(&self) -> Option<String> {
+        let caller = guest_search_scope();
+        self.guest_removal
+            .lock()
+            .ok()?
+            .as_ref()
+            .filter(|u| caller.as_ref().is_none_or(|c| c.device_id == u.guest))
+            .map(|u| u.playlist.clone())
+    }
+
+    pub fn undo_guest_removal(&self, id: &str, dry: bool) -> Result<()> {
+        let _write = self.try_library_write()?;
+        if !dry {
+            self.before_playlist_edit(id)?;
+        }
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let caller = guest_search_scope();
+        let mut slot = self.guest_removal.lock().map_err(err)?;
+        let unavailable = "The playlist changed or there is nothing to undo.";
+        let undo = slot
+            .as_ref()
+            .filter(|u| u.playlist == id && caller.as_ref().is_none_or(|c| c.device_id == u.guest))
+            .ok_or(unavailable)?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !exists {
+            return Err(unavailable.into());
+        }
+        let current = ordered_occurrence_rows(&tx, id)?;
+        if !current
+            .iter()
+            .map(|r| (&r.occurrence_id, &r.listing_id))
+            .eq(undo.kept.iter().map(|r| (&r.occurrence_id, &r.listing_id)))
+        {
+            return Err(unavailable.into());
+        }
+        if dry {
+            return Ok(());
+        }
+        let mut rows = undo.kept.clone();
+        rows.extend_from_slice(&undo.removed);
+        rows.sort_by_key(|r| r.position);
+        Self::rewrite_occurrences(&tx, id, &rows)?;
+        tx.commit().map_err(err)?;
+        *slot = None;
+        Ok(())
+    }
+
     /// Removes the playlist entries with these occurrence ids and nothing else:
     /// other occurrences of the same recording stay, and so do their notes.
     /// Returns the occurrence ids that were removed; unknown ids are ignored,
@@ -7587,24 +7686,24 @@ impl Store {
         if removed.is_empty() {
             return Ok(Vec::new());
         }
-        tx.execute(
-            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        tx.execute(
-            "DELETE FROM collection_members WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        for (position, row) in kept.iter().enumerate() {
-            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,row.listing_id,row.occurrence_id]).map_err(err)?;
-            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,row.listing_id]).map_err(err)?;
-        }
-        let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
-        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
+        Self::rewrite_occurrences(&tx, collection_id, &kept)?;
         tx.commit().map_err(err)?;
-        Ok(removed.into_iter().map(|row| row.occurrence_id).collect())
+        let ids = removed
+            .iter()
+            .map(|row| row.occurrence_id.clone())
+            .collect();
+        let mut undo = self.guest_removal.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(scope) = guest_search_scope() {
+            *undo = Some(GuestRemoval {
+                guest: scope.device_id,
+                playlist: collection_id.into(),
+                kept,
+                removed,
+            });
+        } else if undo.as_ref().is_some_and(|u| u.playlist == collection_id) {
+            *undo = None;
+        }
+        Ok(ids)
     }
 
     /// Validate reviewed sources against existing rows before an import changes collection state.

@@ -4011,19 +4011,27 @@ fn beat_device(
     if crate::stream::web_beats::allowed(&device) {
         return Some((device.id, None));
     }
-    if !device.is_guest() || device.is_party_guest() {
+    if !device.is_guest() {
         return None;
     }
+    let party = device
+        .is_party_guest()
+        .then(|| Arc::downgrade(state.remote.service()));
     let devices = state.web.devices.clone();
     let id = device.id.clone();
     let revision = devices.transfer_revision(&id)?;
     // Any change to this guest (switches, shared scope, revocation) ends the ticket.
     let guard: crate::stream::web_beats::Guard = Arc::new(move || {
         devices.transfer_revision(&id) == Some(revision)
-            && devices
-                .listening_guest_permissions(&id)
-                .flatten()
-                .is_some_and(|p| p.beats)
+            && match &party {
+                Some(service) => service
+                    .upgrade()
+                    .is_some_and(|s| s.party.beats_allowed(&id)),
+                None => devices
+                    .listening_guest_permissions(&id)
+                    .flatten()
+                    .is_some_and(|p| p.beats),
+            }
     });
     guard().then_some((device.id, Some(guard)))
 }

@@ -267,7 +267,7 @@ export class HttpTransport implements Transport {
     /** `preload`: the song may never play, so nothing that costs money is asked for it. */
     options: { probe?: boolean; format?: string; preload?: boolean } = {},
     signal?: AbortSignal,
-  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
+  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { beatKey?: string; unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
@@ -285,7 +285,7 @@ export class HttpTransport implements Transport {
         : response.status === 503 ? "The host is busy. Try again in a moment." : null;
       throw new WebCallError(this.guest && refusal ? refusal : "Could not authorize audio for this track.", "FAILED", response.status);
     }
-    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { beatKey?: string; unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 

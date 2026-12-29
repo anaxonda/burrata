@@ -171,3 +171,27 @@ the invitation and member list, never an owner token.
 
 The server keeps a guest-started queue separate until the owner explicitly
 returns it to native output. Another native queue prevents the move.
+
+## Guest and party permissions
+
+Run `burrata server guests` to read `get_guest_access`. Use `burrata server guests JSON` for
+`set_guest_access`. Copy the current policy into `permissions` and edit the complete object, since
+this replaces it. To change one guest, include `guestId` and use that guest’s permissions instead.
+
+* `connectedServices` defaults to true. Matching can send searches and song details to Discogs and Last.fm.
+  Missing `spotify` defaults to `matching`. Explicit `off` stays off. Private playlist reads require separate grants.
+* `radioStations` takes `{"mode":"selected","stations":["main"]}` or mode `none` or `all`.
+  Choose IDs from the owner’s `list_radio_stations`. Guests use the returned shared IDs for streaming,
+  `get_station_details` and `resolve_radio_station_artwork`. Private and signed streams are blocked.
+  Up to three guests can listen. The station supplies song tags. Guest requests never start recognition.
+* `removeSongs` defaults to false and also requires visibility and edit access.
+  Use `burrata call remove_playlist_entries --json '{"playlistId":"example","entries":[{"trackId":"song","ordinal":0}]}'`.
+  The host or the authorized guest who removed the entries can pass `{"playlistId":"example","undoGuestRemoval":true}`
+  to the same tool while the order is unchanged. Only the last guest removal survives in memory until restart.
+* Set `guestConversions` only in the defaults, from 1 to `conversionMax` (processor count bounded to 2–32).
+  The default is two concurrent guest songs. Each guest gets one. Owner web players retain two separate
+  slots. Raising the guest limit increases processor load.
+
+Run `burrata server party` for `get_party`. For example, `burrata server party '{"beats":false}'`
+updates the server’s party via `set_party_settings`. Beats initially follow guest defaults. Party guests
+use the same signed beat key and bounded `get_stream_beats` lease as listening guests.

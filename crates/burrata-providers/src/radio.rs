@@ -25,7 +25,7 @@ pub use radio_capture::{open_station_capture, StationCapture, StationTrust};
 mod radio_metadata;
 pub use radio_metadata::recognize_captured_sample_guarded;
 pub use radio_metadata::{
-    adopt_identification, get_public_station_details, get_station_details,
+    adopt_identification, get_public_station_details, get_station_details, guest_station_details,
     hold_played_radio_evidence, identify_radio_station, poll_radio_station,
     recognize_captured_sample_cancellable, recognize_captured_sample_uncached,
     recognize_captured_sample_with_offset_cancellable, recognize_played_sample,
@@ -205,6 +205,91 @@ pub fn get_radio_stations_saved(store: &Store) -> Result<Vec<RadioStation>, Stri
     apply_radio_station_name_overrides(store, &mut stations)?;
     apply_radio_station_url_overrides(store, &mut stations)?;
     Ok(stations)
+}
+
+/// A saved URL is never sent to a guest. Reject opaque addresses even for
+/// server-side use. DNS and redirects are checked again by the stream proxy.
+pub fn guest_url(raw: &str) -> bool {
+    let Ok(mut url) = validate_stream_url(raw) else {
+        return false;
+    };
+    if url.query().is_some() || url.fragment().is_some() || url.set_scheme("https").is_err() {
+        return false;
+    }
+    burrata_core::public_url::shareable_link(url.as_str()).is_some()
+        && url.path().split('/').all(|part| {
+            let opaque = part.len() >= 16
+                && (part.bytes().all(|c| c.is_ascii_hexdigit())
+                    || (part.bytes().any(|c| c.is_ascii_digit())
+                        && part.bytes().any(|c| c.is_ascii_uppercase())
+                        && part.bytes().any(|c| c.is_ascii_lowercase())));
+            !opaque
+                && part.len() <= 32
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+                && !matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "token"
+                        | "auth"
+                        | "key"
+                        | "password"
+                        | "apikey"
+                        | "access_token"
+                        | "signature"
+                        | "secret"
+                        | "bearer"
+                        | "private"
+                )
+        })
+}
+
+pub fn shared_stations(store: &Store) -> Result<Vec<RadioStation>, String> {
+    let mut rows = get_radio_stations_saved(store)?;
+    rows.retain_mut(|row| {
+        if !guest_url(&row.stream_url) || !guest_url(&row.source_url) || row.name.contains("://") {
+            return false;
+        }
+        row.id = format!("shared:{}", row.id);
+        row.source_url.clear();
+        row.favicon_url = row.favicon_url.take().filter(|s| guest_url(s));
+        row.homepage_url = row.homepage_url.take().filter(|s| guest_url(s));
+        true
+    });
+    Ok(rows)
+}
+
+pub async fn guest_station(id: &str, store: &Store) -> Result<RadioStation, String> {
+    let missing = "Radio station was not found";
+    if let Some(saved) = id.strip_prefix("shared:") {
+        let scope = burrata_store::storage::guest_search_scope().ok_or(missing)?;
+        if !scope.radio_all && !scope.radio_ids.iter().any(|s| s == saved) {
+            return Err(missing.into());
+        }
+        return shared_stations(store)?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| missing.into());
+    }
+    directory_station(id).await?.ok_or_else(|| missing.into())
+}
+
+#[test]
+fn guest_station_addresses_exclude_private_and_signed_streams() {
+    for raw in [
+        "http://127.0.0.1/live",
+        "http://10.0.0.2/",
+        "https://radio.lan/stream",
+        "https://example.org/live?token=abc",
+        "https://example.org/token/abc",
+        "https://example.org/access_token/abc",
+        "https://example.org/live/2c5b73a023ce44c19272afcf13ad2747",
+        "https://user:pass@example.org/",
+        "https://example.org/#key",
+    ] {
+        assert!(!guest_url(raw), "{raw}");
+    }
+    assert!(guest_url("http://radio.example.org:8000/live.mp3"));
 }
 
 const RADIO_STATION_URL_OVERRIDES_KEY: &str = "radioStationStreamUrls.v1";

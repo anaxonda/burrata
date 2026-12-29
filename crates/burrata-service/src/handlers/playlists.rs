@@ -280,12 +280,37 @@ pub(super) fn call<'a>(
             }
             "remove_playlist_entries" => {
                 let _guard = ctx.mutations.lock().await;
+                if burrata_store::storage::guest_search_scope()
+                    .is_some_and(|g| !g.removal_access.is_some_and(|live| live()))
+                {
+                    return Err(CommandError::failed(
+                        "The host has not shared this with guests",
+                    ));
+                }
                 let dry_run = dry_run_requested(&a)?;
                 let id = str_arg(&a, "playlistId", 300)?;
                 let edit = ctx
                     .playlist_edit
                     .clone()
                     .ok_or_else(|| CommandError::failed("Playlist editing is unavailable"))?;
+                if a["undoGuestRemoval"] == true {
+                    ctx.store
+                        .undo_guest_removal(&id, dry_run)
+                        .map_err(playlist_error)?;
+                    if !dry_run {
+                        burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(&ctx.store,&id).map_err(playlist_error)?;
+                        ctx.notify_library();
+                    }
+                    return Ok(json!({"playlistId":id,"restored":!dry_run}));
+                }
+                if burrata_store::storage::is_guest_call()
+                    && edit
+                        .existing_editable_collection(&ctx.store, &id)
+                        .map_err(playlist_error)?
+                        .is_some()
+                {
+                    return Err(CommandError::failed("Choose the editable playlist."));
+                }
                 if let Some(entries) = a.get("entries") {
                     // Specific entries: by their id, or the ordinal-th copy of each track.
                     let entries = entries

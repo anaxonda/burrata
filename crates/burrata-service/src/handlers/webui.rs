@@ -1047,7 +1047,16 @@ pub(super) fn call<'a>(
                 super::sort_playlists(&ctx.store, &a, &mut collections, |view| {
                     &view.collection.id
                 })?;
-                to_json(collections)
+                let mut rows = to_json(collections)?;
+                if let Some(id) = ctx.store.guest_removal_playlist() {
+                    if let Some(row) = rows
+                        .as_array_mut()
+                        .and_then(|items| items.iter_mut().find(|r| r["id"] == id))
+                    {
+                        row["canUndoGuestRemoval"] = json!(true);
+                    }
+                }
+                Ok(rows)
             }
             "get_playlist_artwork" => {
                 let ids = crate::args::string_array(&a, "collectionIds", 200)?;

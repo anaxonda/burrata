@@ -488,13 +488,28 @@ impl ArtistService {
         crate::test_support::assert_loopback(&url);
         let mut last_status = None;
         for attempt in 0..3 {
+            let catalog = match url.host_str() {
+                Some("ws.audioscrobbler.com") => Some("lastfm"),
+                Some("api.discogs.com") => Some("discogs"),
+                _ => rate_target.filter(|p| matches!(*p, "discogs" | "lastfm")),
+            };
+            if let Some(provider) = catalog.filter(|_| burrata_store::storage::is_guest_call()) {
+                if !catalog_budget(provider).admit(std::time::Instant::now()) {
+                    return Err((None, "Catalog temporarily unavailable".into()));
+                }
+            }
             // Loopback fixtures must not spend their request budgets queued
             // behind unrelated tests sharing the production provider limits.
             #[cfg(not(test))]
             match rate_target {
                 Some("musicbrainz") => musicbrainz_rate_limit().await,
-                Some("discogs") => discogs_rate_limit().await,
+                Some("discogs") => discogs_rate_limit().await.map_err(|e| (None, e))?,
                 _ => {}
+            }
+            if (discogs_token.is_some() || catalog == Some("lastfm"))
+                && !burrata_store::storage::catalog_credentials_allowed()
+            {
+                return Err((None, "Catalog temporarily unavailable".into()));
             }
             let mut request = self.client.get(url.clone());
             if monochrome_error_label
@@ -525,6 +540,14 @@ impl ArtistService {
                 }
             };
             let status = response.status();
+            if catalog.is_some_and(|provider| catalog_cooldown(provider, &response))
+                && burrata_store::storage::is_guest_call()
+            {
+                return Err((
+                    Some(status.as_u16()),
+                    "Catalog temporarily unavailable".into(),
+                ));
+            }
             if matches!(status.as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
                 let retry_after = response
                     .headers()
@@ -991,7 +1014,15 @@ impl ArtistService {
         let token = token.map(str::to_owned);
         let work = async move {
             for attempt in 0..3 {
-                discogs_rate_limit().await;
+                if burrata_store::storage::is_guest_call()
+                    && !catalog_budget("discogs").admit(std::time::Instant::now())
+                {
+                    return Err("Catalog temporarily unavailable".into());
+                }
+                discogs_rate_limit().await?;
+                if token.is_some() && !burrata_store::storage::catalog_credentials_allowed() {
+                    return Err("Catalog temporarily unavailable".into());
+                }
                 let mut request = client.get(url.clone());
                 if let Some(token) = token.as_deref() {
                     request =
@@ -1003,6 +1034,10 @@ impl ArtistService {
                     .await
                     .map_err(|_| "Discogs playback metadata request failed".to_owned())?;
                 let status = response.status();
+                if catalog_cooldown("discogs", &response) && burrata_store::storage::is_guest_call()
+                {
+                    return Err("Catalog temporarily unavailable".into());
+                }
                 if matches!(status.as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
                     let retry_after = response
                         .headers()
@@ -8715,17 +8750,93 @@ pub async fn musicbrainz_rate_limit() {
     *last = std::time::Instant::now();
 }
 
-async fn discogs_rate_limit() {
+// Guests share a small fraction of the catalog request budget. A host never
+// queues behind this budget. Provider cooldowns apply even across guest calls.
+#[derive(Default)]
+struct GuestCatalogBudget {
+    sent: std::collections::VecDeque<std::time::Instant>,
+    retry: Option<std::time::Instant>,
+}
+impl GuestCatalogBudget {
+    fn admit(&mut self, now: std::time::Instant) -> bool {
+        self.sent
+            .retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+        if self.sent.len() >= 12 || self.retry.is_some_and(|until| now < until) {
+            return false;
+        }
+        self.sent.push_back(now);
+        true
+    }
+}
+fn catalog_cooldown(provider: &str, response: &reqwest::Response) -> bool {
+    if response.status().as_u16() != 429 && !response.headers().contains_key(header::RETRY_AFTER) {
+        return false;
+    }
+    let seconds = response
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|v| {
+            let s = v.to_str().ok()?;
+            s.parse::<u64>().ok().or_else(|| {
+                chrono::DateTime::parse_from_rfc2822(s)
+                    .ok()
+                    .map(|date| (date.timestamp() - chrono::Utc::now().timestamp()).max(1) as u64)
+            })
+        })
+        .unwrap_or(60);
+    let mut budget = catalog_budget(provider);
+    budget.retry = budget
+        .retry
+        .max(std::time::Instant::now().checked_add(Duration::from_secs(seconds)));
+    true
+}
+
+#[test]
+fn guest_catalog_budget_limits_bursts_and_obeys_longer_cooldowns() {
+    let mut b = GuestCatalogBudget::default();
+    let now = std::time::Instant::now();
+    for _ in 0..12 {
+        assert!(b.admit(now));
+    }
+    assert!(!b.admit(now));
+    b.retry = Some(now + Duration::from_secs(90));
+    assert!(!b.admit(now + Duration::from_secs(61)));
+    assert!(b.admit(now + Duration::from_secs(90)));
+}
+fn catalog_budget(provider: &str) -> std::sync::MutexGuard<'static, GuestCatalogBudget> {
+    static LIMITS: std::sync::LazyLock<[std::sync::Mutex<GuestCatalogBudget>; 2]> =
+        std::sync::LazyLock::new(Default::default);
+    LIMITS[usize::from(provider == "lastfm")]
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+async fn discogs_rate_limit() -> Result<(), String> {
     use std::sync::OnceLock;
     use tokio::sync::Mutex;
     static LAST: OnceLock<Mutex<std::time::Instant>> = OnceLock::new();
     let lock = LAST.get_or_init(|| Mutex::new(std::time::Instant::now() - Duration::from_secs(2)));
-    let mut last = lock.lock().await;
+    // Guests never build a queue in front of the host.
+    let guest = burrata_store::storage::is_guest_call();
+    let mut last = if guest {
+        lock.try_lock()
+            .map_err(|_| "Catalog temporarily unavailable".to_owned())?
+    } else {
+        lock.lock().await
+    };
     let elapsed = last.elapsed();
     if elapsed < Duration::from_secs(1) {
         tokio::time::sleep(Duration::from_secs(1) - elapsed).await;
     }
+    if guest
+        && catalog_budget("discogs")
+            .retry
+            .is_some_and(|until| std::time::Instant::now() < until)
+    {
+        return Err("Catalog temporarily unavailable".into());
+    }
     *last = std::time::Instant::now();
+    Ok(())
 }
 
 struct ServiceArtworkSteps<'a> {

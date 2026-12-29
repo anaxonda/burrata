@@ -16,14 +16,34 @@ const LARGE_EDGE: u32 = 1200;
 const LARGE_MIN_EDGE: u32 = 192;
 const MAX_LARGE_OUTPUT: usize = 3 * 1024 * 1024;
 
+async fn station_thumbnail(icon: url::Url) -> Option<String> {
+    let (_, headers, bytes) = fetch_bounded(icon, ArtworkResource::Icon).await.ok()?;
+    let mime = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if !supported_raster(mime, &bytes) {
+        return None;
+    }
+    let png = decode_thumbnail(&bytes).await.ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    ))
+}
+
 pub async fn resolve_station_artwork(
     station_id: String,
     store: &Store,
 ) -> Result<Option<String>, String> {
-    let station = get_radio_stations_saved(store)?
-        .into_iter()
-        .find(|s| s.id == station_id)
-        .ok_or("Radio station no longer exists")?;
+    let station = if burrata_store::storage::is_guest_call() {
+        super::guest_station(&station_id, store).await?
+    } else {
+        get_radio_stations_saved(store)?
+            .into_iter()
+            .find(|s| s.id == station_id)
+            .ok_or("Radio station no longer exists")?
+    };
     let key = stable_url_hash(
         &json!([
             station.id,
@@ -52,6 +72,17 @@ pub async fn resolve_station_artwork(
         return Ok(None);
     };
     let work = async {
+        if burrata_store::storage::is_guest_call() {
+            if let Some(icon) = station
+                .favicon_url
+                .as_deref()
+                .and_then(|s| validate_stream_url(s).ok())
+            {
+                if let Some(data) = station_thumbnail(icon).await {
+                    return Ok(data);
+                }
+            }
+        }
         let homepage = station
             .homepage_url
             .as_deref()
@@ -68,21 +99,8 @@ pub async fn resolve_station_artwork(
         let html = String::from_utf8_lossy(&html);
         let icons = discover_icons(&html, &final_homepage);
         for icon in icons.into_iter().take(3) {
-            let Ok((_, headers, bytes)) = fetch_bounded(icon, ArtworkResource::Icon).await else {
-                continue;
-            };
-            let mime = headers
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default();
-            if !supported_raster(mime, &bytes) {
-                continue;
-            }
-            if let Ok(png) = decode_thumbnail(&bytes).await {
-                return Ok(format!(
-                    "data:image/png;base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(png)
-                ));
+            if let Some(data) = station_thumbnail(icon).await {
+                return Ok(data);
             }
         }
         Err("Station homepage has no usable artwork".to_owned())

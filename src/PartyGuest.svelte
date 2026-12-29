@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { transport as currentTransport } from "./lib/transport";
+  import type { HttpTransport } from "./lib/http-transport";
+  import { watchWebBeats, type BeatReply } from "./lib/web-playback";
+  import { trackWithStreamGrid } from "./lib/stream-grid";
   import PartySpeaker from "./PartySpeaker.svelte";
   import PartyControls from "./PartyControls.svelte";
   import ConfirmHost from "./ConfirmHost.svelte";
@@ -192,7 +196,25 @@
   /** The host's position at the last poll, counted on while it plays. */
   const position = $derived(Math.min(duration || Infinity, (item?.position ?? 0) + (nowPaused ? 0 : Math.max(0, now - fetchedAt) / 1000)));
 
-  // This device's own look for the artwork; nothing here needs the audio.
+  // A party has a shared clock. Only ask for the visible song, without
+  // starting playback or spending an AI request to find its source.
+  const beatEntry = $derived(tab === "now" && can.beats && item ? item.entryId : null);
+  const beatSong = $derived(beatEntry ? item?.track.id : null);
+  let grid = $state.raw<BeatReply | null>(null);
+  $effect(() => {
+    grid = null;
+    if (!beatEntry || !beatSong) return;
+    const abort = new AbortController();
+    let stop: (() => void) | undefined;
+    void (currentTransport() as HttpTransport).signStream(beatSong, {probe:true, preload:true}, abort.signal)
+      .then(({info}) => {
+        if (info?.beatKey && !abort.signal.aborted)
+          stop = watchWebBeats(info.beatKey, "light", reply => { grid = reply; }, request => partyTool<BeatReply>("get_stream_beats", request));
+      }).catch(() => {});
+    return () => { abort.abort(); stop?.(); };
+  });
+  const beatTrack = $derived(track && can.beats ? trackWithStreamGrid(track,grid,true).track : track);
+
   const readSetting = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
   const look = loadNpAppearance({ getItem: readSetting });
   const spinSeconds = spinSecondsWith(spinRpm(parseSpinSpeed(readSetting(spinSpeedKey)), null), parseSpinMultiplier(readSetting(spinMultiplierKey)));
@@ -287,7 +309,7 @@
         {#if tab === "now"}
           <NowPlayingView embedded details={false} bottom={0} {track} artworkTrack={track} title={track.title} artworkUrl={art}
             ambientBackground={look.background === "ambient"} artworkStyle={look.style} {recordLabel} {spinSeconds} backgroundMovement={movement} playing={!nowPaused}
-            beat={{ track, pulse: "off", ring: "off", latencyMs: 0, live: null, liveAtMs: 0 }} playbackIdentity={item.entryId} absolutePosition={position}
+            beat={{ track: beatTrack, pulse: can.beats && grid?.beatGrid ? "subtle" : "off", ring: "off", latencyMs: 0, live: null, liveAtMs: 0 }} playbackIdentity={item.entryId} absolutePosition={position}
             {artworkTransport} doubleTapSides="track" extra={nowControls} />
         {/if}
       {:else}

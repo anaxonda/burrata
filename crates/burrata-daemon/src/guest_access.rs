@@ -102,6 +102,19 @@ pub enum GuestDuration {
     UntilStopped,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RadioAccess {
+    pub mode: Reach,
+    pub stations: Vec<String>,
+}
+impl RadioAccess {
+    pub fn covers(&self, id: &str) -> bool {
+        self.mode == Reach::All
+            || (self.mode == Reach::Selected && self.stations.iter().any(|s| s == id))
+    }
+}
+
 /// One guest's switches. The default is the minimal guest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "GuestPermissions", rename_all = "camelCase", default)]
@@ -136,6 +149,11 @@ pub struct GuestPermissions {
     /// host analyses the audio it serves; its saved analysis is never used.
     pub beats: bool,
     pub ai_matching: bool,
+    pub connected_services: bool,
+    pub remove_songs: bool,
+    pub radio_stations: RadioAccess,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guest_conversions: Option<usize>,
     /// Read only from the host policy, never from an individual grant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daily_ai_requests: Option<u32>,
@@ -155,7 +173,11 @@ impl Default for GuestPermissions {
             edit_playlists: Default::default(),
             save_to_device: false,
             download_on_server: false,
-            spotify: SpotifyAccess::Off,
+            spotify: SpotifyAccess::Matching,
+            connected_services: true,
+            remove_songs: false,
+            radio_stations: Default::default(),
+            guest_conversions: None,
             youtube: YoutubeAccess::Off,
             duration: GuestDuration::Today,
             require_code: false,
@@ -192,7 +214,7 @@ impl GuestPermissions {
     /// What a NEW guest gets when the host has not saved a guest policy: search online, the host's
     /// media-server libraries (they only matter when connected), playlists kept in the guest's own
     /// browser, songs saved to their device, AI matching and beats. `Default` stays the minimal guest.
-    /// Missing switches default off except AI matching, which follows the server.
+    /// Catalog matching and AI matching also default on for older records.
     pub fn new_guest_default() -> Self {
         Self {
             search_online: true,
@@ -298,6 +320,8 @@ impl GuestPermissions {
             }),
             search_online: true,
             playback: PlaybackAccess::Queue,
+            spotify: SpotifyAccess::Off,
+            connected_services: false,
             browser_playlists: true,
             ..Self::default()
         }
@@ -355,6 +379,7 @@ const PLAYLIST_EDIT_TOOLS: &[&str] = &[
     "add_tracks_to_playlist",
     "append_playlist_entries",
     "move_playlist_entry",
+    "remove_playlist_entries",
 ];
 const EXPORT_TOOLS: &[&str] = &[
     "preview_portable_playlist_export",
@@ -550,6 +575,23 @@ fn arg_ids(args: &Value, keys: &[&str]) -> Vec<String> {
     ids
 }
 
+pub(crate) fn connected_catalog(name: &str) -> bool {
+    CATALOG_PAGE_TOOLS.contains(&name)
+        || matches!(
+            name,
+            "catalog_artist_suggestions"
+                | "search_source"
+                | "search_artists"
+                | "search_albums"
+                | "search_tracks"
+                | "resolve_track_album"
+                | "catalog_artist_crosswalk"
+                | "catalog_search_identity_links"
+                | "catalog_search_release_links"
+                | "resolve_classical_work_composer"
+        )
+}
+
 pub(crate) fn playlist_write(name: &str) -> bool {
     name == "create_playlist" || PLAYLIST_EDIT_TOOLS.contains(&name)
 }
@@ -585,6 +627,19 @@ fn scoped_playlist_gate(
         || (name == "move_playlist_entry" && !perms.playlists_access().covers(id))
     {
         return Err(refuse());
+    }
+    if name == "remove_playlist_entries" {
+        return (perms.remove_songs
+            && perms.playlists_access().covers(id)
+            && args.get("playlistId").is_some()
+            && args.get("trackIds").is_none()
+            && ((args["undoGuestRemoval"] == true && args.get("entries").is_none())
+                || (args.get("undoGuestRemoval").is_none()
+                    && args["entries"]
+                        .as_array()
+                        .is_some_and(|rows| (1..=500).contains(&rows.len())))))
+        .then_some(())
+        .ok_or_else(refuse);
     }
     if name != "move_playlist_entry" {
         let ids = args["trackIds"].as_array().ok_or_else(refuse)?;
@@ -773,6 +828,29 @@ pub fn gate(
         return Ok(());
     }
     // The ticket in the arguments is bound to this guest and one song it may play.
+    if name == "list_radio_stations" {
+        return (perms.radio_stations.mode != Reach::None)
+            .then_some(())
+            .ok_or_else(|| not_shared(name));
+    }
+    if matches!(
+        name,
+        "get_station_details" | "resolve_radio_station_artwork"
+    ) {
+        let id = args["stationId"].as_str().unwrap_or_default();
+        let shared = id
+            .strip_prefix("shared:")
+            .is_some_and(|s| perms.radio_stations.covers(s));
+        let public = perms.search_online
+            && (burrata_providers::radio::is_directory_station_id(id)
+                || (name == "get_station_details"
+                    && burrata_providers::radio::get_radio_stations()
+                        .iter()
+                        .any(|s| s.id == id)));
+        return (shared || public)
+            .then_some(())
+            .ok_or_else(|| not_shared(name));
+    }
     if name == "get_stream_beats" {
         return if perms.beats {
             Ok(())
@@ -927,7 +1005,9 @@ pub fn gate(
             "Guests may not control the host's playback or queue",
         ));
     }
-    if perms.has_explicit_library_access() && playlist_write(name) {
+    if name == "remove_playlist_entries"
+        || (perms.has_explicit_library_access() && playlist_write(name))
+    {
         return scoped_playlist_gate(perms, name, args);
     }
     if name == "create_playlist" {
@@ -1088,7 +1168,11 @@ pub fn directory_station(track_id: &str) -> Option<&str> {
 
 /// A guest with Search online may listen to a station of the public directory, never save it.
 pub fn may_stream_station(perms: &GuestPermissions, track_id: &str, download: bool) -> bool {
-    perms.search_online && !download && directory_station(track_id).is_some()
+    !download
+        && ((perms.search_online && directory_station(track_id).is_some())
+            || track_id
+                .strip_prefix("radio:shared:")
+                .is_some_and(|id| perms.radio_stations.covers(id)))
 }
 
 /// Whether a permissioned guest may stream (or, with `download`, keep a copy of) `track_id`.
@@ -1158,7 +1242,7 @@ mod tests {
         assert!(!p.require_code && !p.can_start_party && !p.save_playlists_on_server);
         assert!(!p.export_playlists && !p.download_on_server);
         assert_eq!(p.playback, PlaybackAccess::None);
-        assert_eq!(p.spotify, SpotifyAccess::Off);
+        assert_eq!(p.spotify, SpotifyAccess::Matching);
         assert_eq!(p.youtube, YoutubeAccess::Off);
         // Fields missing from an already stored policy still fall back to the minimal guest.
         let stored: GuestPermissions =
@@ -1168,6 +1252,12 @@ mod tests {
         );
         assert!(!stored.save_to_device && !stored.beats);
         assert!(stored.ai_matching && p.ai_matching);
+        assert!(stored.connected_services && !stored.remove_songs);
+        assert_eq!(stored.spotify, SpotifyAccess::Matching);
+        let off: GuestPermissions =
+            serde_json::from_value(json!({"spotify":"off","connectedServices":false})).unwrap();
+        assert_eq!(off.spotify, SpotifyAccess::Off);
+        assert!(!off.connected_services);
         assert_eq!(stored.daily_ai_requests, None);
     }
 
@@ -1622,6 +1712,26 @@ mod tests {
         let edit_only = guest(PlaylistAccess::default());
         assert!(!ok(&edit_only, "move_playlist_entry", args.clone()));
         assert!(ok(&guest(chosen()), "move_playlist_entry", args));
+        let args = json!({"playlistId":"p1","entries":[{"trackId":"a","ordinal":0}]});
+        let mut p = guest(chosen());
+        let legacy = GuestPermissions {
+            library: chosen(),
+            edit_playlists: chosen(),
+            ..Default::default()
+        };
+        assert!(!ok(&legacy, "remove_playlist_entries", args.clone()));
+        let remove = |p: &GuestPermissions| ok(p, "remove_playlist_entries", args.clone());
+        assert!(!remove(&p));
+        p.remove_songs = true;
+        assert!(remove(&p));
+        assert!(!ok(
+            &p,
+            "remove_playlist_entries",
+            json!({"playlistId":"p1","trackIds":["a"]})
+        ));
+        p.edit_playlists = Default::default();
+        assert!(!remove(&p));
+        assert!(!remove(&party(true)));
     }
 
     #[test]
@@ -1850,7 +1960,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_in_accounts_are_one_choice_per_service_and_off_by_default() {
+    fn account_playlists_are_off_by_default() {
         let q = |sources: Value| json!({"query":"x","kinds":["track"],"sourceIds":sources});
         let mut p = GuestPermissions::default();
         assert!(!ok(
@@ -1863,6 +1973,7 @@ mod tests {
             "list_remote_playlists",
             json!({"provider":"youtube"})
         ));
+        p.spotify = SpotifyAccess::Off;
         assert!(!ok(
             &p,
             "catalog_artist_suggestions",
@@ -2366,6 +2477,22 @@ mod tests {
         }
         let id = "radio:rb:960e57c5-0601-11e8-ae97-52543be04c81";
         assert!(may_stream_station(&p, id, false));
+        for name in ["get_station_details", "resolve_radio_station_artwork"] {
+            assert!(ok(&p, name, json!({"stationId":&id[6..]})));
+            assert!(!crate::party::PARTY_GUEST_TOOLS.contains(&name));
+        }
+        let mut old: GuestPermissions = serde_json::from_value(json!({})).unwrap();
+        assert!(!ok(&old, "list_radio_stations", json!({})));
+        old.radio_stations = RadioAccess {
+            mode: Reach::Selected,
+            stations: vec!["main".into()],
+        };
+        assert!(ok(&old, "list_radio_stations", json!({})));
+        assert!(may_stream_station(&old, "radio:shared:main", false));
+        assert!(!may_stream_station(&old, "radio:shared:main", true));
+        assert!(!may_stream_station(&old, "radio:shared:rock", false));
+        old.radio_stations.mode = Reach::None;
+        assert!(!may_stream_station(&old, "radio:shared:main", false));
         assert!(!may_stream_station(&p, id, true), "a station is not saved");
         for id in [
             "radio:main",

@@ -1142,6 +1142,49 @@ async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_li
     // The cached conversion is no way around the revocation.
     assert_eq!(safari(converted).await.unwrap().status(), 403);
     assert_eq!(sign(&shared).await.unwrap().status().as_u16(), 403);
+    let remove = json!({"playlistId":playlist,"entries":[{"trackId":shared,"ordinal":0}]});
+    let undo = json!({"playlistId":playlist,"undoGuestRemoval":true});
+    for enabled in [false, true, false] {
+        result(&net.owner(&owner,"set_guest_access",json!({"guestId":id,"permissions":{
+            "removeSongs":enabled,"editPlaylists":{"mode":"all"},"libraryAccess":{"playlists":{"mode":"all"}},
+            "radioStations":{"mode":if enabled {"selected"}else{"none"},"stations":["main"]}
+        }})).await);
+        let (status, stations) = net
+            .cookie_call(&cookie, "list_radio_stations", json!({}))
+            .await;
+        assert_eq!(refused(status, &stations), !enabled, "{stations}");
+        if enabled {
+            let rows = result(&stations)["stations"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["id"], "shared:main");
+            assert_eq!(rows[0]["streamUrl"], "");
+        }
+        let (status, removed) = net
+            .cookie_call(&cookie, "remove_playlist_entries", remove.clone())
+            .await;
+        assert_eq!(refused(status, &removed), !enabled, "{removed}");
+        if enabled {
+            assert_eq!(result(&removed)["removed"].as_array().unwrap().len(), 1);
+            let (_, restored) = net
+                .cookie_call(&cookie, "remove_playlist_entries", undo.clone())
+                .await;
+            assert_eq!(result(&restored)["restored"], true);
+            let (_, again) = net
+                .cookie_call(&cookie, "remove_playlist_entries", remove.clone())
+                .await;
+            assert_eq!(result(&again)["removed"].as_array().unwrap().len(), 1);
+        }
+    }
+    let (status, body) = net
+        .cookie_call(&cookie, "remove_playlist_entries", undo)
+        .await;
+    assert!(refused(status, &body));
+    let store = &source.service.ctx.store;
+    store.undo_guest_removal(playlist, false).unwrap();
+    assert_eq!(
+        store.list_playlist_occurrences(playlist).unwrap()[0].listing_id,
+        shared
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

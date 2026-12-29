@@ -1094,7 +1094,6 @@ mod tests {
         "get_live_playback_estimates",
         "get_track_detections",
         "list_genres",
-        "list_radio_stations",
         "get_radio_song_track",
         "wait_for",
         "inspect_audio_source",
@@ -1142,14 +1141,14 @@ mod tests {
                               "playlists": {"mode": "all"}},
             "searchOnline": true, "playback": "full", "spotify": "playlists", "youtube": "playlists",
             "savePlaylistsOnServer": true, "exportPlaylists": true, "saveToDevice": true,
-            "editPlaylists": {"mode": "all"}, "downloadOnServer": true, "canStartParty": true
+            "radioStations":{"mode":"all"}, "editPlaylists": {"mode": "all"}, "downloadOnServer": true, "canStartParty": true
         }))
         .unwrap();
         let args = json!({
             "track": {"title": "T", "artist": "A"},
             "visibleTrack": {"trackName": "T", "artistName": "A", "durationSeconds": 1},
             "trackId": "youtube:x", "ids": ["youtube:x"], "collectionId": "p", "collectionIds": ["p"],
-            "playlistId": "p", "view": "collection", "provider": "musicbrainz",
+            "stationId":"shared:main","playlistId": "p", "view": "collection", "provider": "musicbrainz",
             "sourceIds": ["youtube"], "providers": ["youtube"], "query": "q"
         });
         let registry = burrata_service::catalog::registry();
