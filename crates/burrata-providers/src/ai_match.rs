@@ -549,6 +549,10 @@ fn parse_answer(text: &str, uploads: usize) -> Option<Answer> {
 #[path = "soulseek_ai.rs"]
 pub mod soulseek;
 
+#[cfg(feature = "match-bench")]
+#[path = "match_lab/mod.rs"]
+pub mod match_lab;
+
 fn bounded_request(mut high: usize, prepare: impl Fn(usize) -> Value) -> Option<(usize, Value)> {
     let mut low = 0;
     while low < high {

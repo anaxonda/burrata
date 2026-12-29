@@ -65,3 +65,10 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
+
+[features]
+match-bench = ["burrata-providers/match-bench", "tokio/test-util"]
+
+[[example]]
+name = "match-bench"
+required-features = ["match-bench"]

@@ -557,6 +557,20 @@ jobs:
           path: daemon-artifacts/
           if-no-files-found: error
           retention-days: 30
+      - name: Build standalone match bench outside the daemon archive
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/claude-speed-lab' && inputs.source_ref == 'claude-speed-lab' && !inputs.tag
+        env:
+          TARGET: ${{ matrix.target }}
+          BURRATA_NATIVE_YOUTUBE_SEARCH: "0"
+          BURRATA_DIRECT_YOUTUBE: "0"
+          BURRATA_BANDCAMP_PLAYBACK: "0"
+        run: cargo build --release --locked --target "$TARGET" -p burrata-daemon --features match-bench --example match-bench
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/claude-speed-lab' && inputs.source_ref == 'claude-speed-lab' && !inputs.tag
+        with:
+          name: match-bench-linux-optimized
+          path: src-tauri/target/${{ matrix.target }}/release/examples/match-bench
+          if-no-files-found: error
       - name: Collect installers, provenance, and checksums
         shell: bash
         env:

@@ -625,6 +625,21 @@ jobs:
           ( sccache() { return 2; }; check_wrapper; test -z "${RUSTC_WRAPPER:-}" )
           check_wrapper
           cargo build --locked -p burrata-daemon --bins --examples
+      - name: Build and test the matching experiment
+        if: github.ref == 'refs/heads/claude-speed-lab'
+        env:
+          BURRATA_NATIVE_YOUTUBE_SEARCH: "0"
+          BURRATA_DIRECT_YOUTUBE: "0"
+          BURRATA_BANDCAMP_PLAYBACK: "0"
+        run: |
+          cargo build --locked -p burrata-daemon --features match-bench --example match-bench
+          cargo test --locked -p burrata-daemon --features match-bench --example match-bench
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/claude-speed-lab'
+        with:
+          name: match-bench-linux
+          path: src-tauri/target/debug/examples/match-bench
+          if-no-files-found: error
       - name: Smoke test the daemon web UI in headless Chrome
         timeout-minutes: 5
         env:

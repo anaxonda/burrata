@@ -1,0 +1,321 @@
+use super::*;
+#[derive(Serialize, Deserialize)]
+pub struct Report {
+    pub order: Vec<u64>,
+    pub rows: Vec<Summary>,
+    pub finalists: Vec<Options>,
+    pub drift: Vec<usize>,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Summary {
+    pub options: Options,
+    profile: String,
+    audio_ms: Option<[u64; 3]>,
+    refusal_ms: Option<[u64; 3]>,
+    played: usize,
+    wrong: Vec<usize>,
+    unknown: usize,
+    changed: Vec<usize>,
+    requests: u64,
+    extracts: u64,
+    paid: u64,
+    usd: f64,
+    cpu_ms: Option<u64>,
+    missing: Vec<(usize, Vec<Key>)>,
+    totals_us: u64,
+    per_song_us: Vec<Option<u64>>,
+    saved_ms: i64,
+}
+fn stats(mut v: Vec<u64>) -> Option<[u64; 3]> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_unstable();
+    let n = v.len();
+    Some([
+        (v[(n - 1) / 2] + v[n / 2]) / 2000,
+        v[(9 * n).div_ceil(10) - 1] / 1000,
+        v[n - 1] / 1000,
+    ])
+}
+impl Summary {
+    pub fn new(options: Options, profile: &str, runs: &[Run], baseline: &[Run]) -> Self {
+        let mut s = Self {
+            options,
+            profile: profile.into(),
+            played: 0,
+            wrong: vec![],
+            unknown: 0,
+            changed: vec![],
+            requests: 0,
+            extracts: 0,
+            paid: 0,
+            usd: 0.,
+            cpu_ms: None,
+            missing: vec![],
+            totals_us: 0,
+            audio_ms: None,
+            refusal_ms: None,
+            per_song_us: vec![],
+            saved_ms: 0,
+        };
+        let mut audio = vec![];
+        let mut refusals = vec![];
+        for (i, r) in runs.iter().enumerate() {
+            if !r.missing.is_empty() {
+                s.missing.push((i + 1, r.missing.clone()));
+                s.per_song_us.push(None);
+                continue;
+            }
+            if r.chosen != baseline[i].chosen {
+                s.changed.push(i + 1)
+            }
+            if r.chosen.is_some() {
+                s.played += 1;
+                audio.push(r.us);
+                if r.correct == Some(false) {
+                    s.wrong.push(i + 1)
+                }
+                if r.correct.is_none() {
+                    s.unknown += 1
+                }
+            } else {
+                refusals.push(r.us)
+            }
+            s.per_song_us.push(Some(r.us));
+            s.saved_ms += (baseline[i].us as i64 - r.us as i64) / 1000;
+            s.totals_us += r.us;
+            s.requests += r.requests as u64;
+            s.extracts += r.extracts as u64;
+            s.paid += r.paid as u64;
+            s.usd += r.micro_usd as f64 / 1e6;
+            if let Some(cpu) = r.cpu_us {
+                *s.cpu_ms.get_or_insert(0) += cpu / 1000
+            }
+        }
+        s.audio_ms = stats(audio);
+        s.refusal_ms = stats(refusals);
+        s
+    }
+}
+impl Report {
+    pub fn save(&self, prefix: &str) -> Result<(), String> {
+        let mut md=format!("# Match speed\n\nBaseline outside 5% or source mismatch by song number — {:?}\n\nTimes in ms, median / p90 / worst. Missing rows are incomplete. CPU covers measured online runs. Saved ms sums paired differences. Stars mark cold finalists.\n\n|Options|Profile|Audio|Refusal|Played|Changed|Wrong|Unknown|Requests|Extractions|Paid|USD|CPU ms|Missing songs|Saved ms|\n|---|---|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",self.drift);
+        let default = serde_json::to_value(Options::default()).unwrap();
+        for s in &self.rows {
+            let opts = serde_json::to_value(s.options).unwrap();
+            let mut name = opts
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(k, v)| default[k.as_str()] != **v)
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if name.is_empty() {
+                name = "baseline".into()
+            }
+            if self.finalists.contains(&s.options) {
+                name.insert_str(0, "★ ")
+            }
+            let time = |v: Option<[u64; 3]>| {
+                v.map_or("—".to_owned(), |[a, b, c]| format!("{a}/{b}/{c}"))
+            };
+            md.push_str(&format!(
+                "|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}|{}|{:.5}|{}|{}|{}|\n",
+                name,
+                s.profile,
+                time(s.audio_ms),
+                time(s.refusal_ms),
+                s.played,
+                s.changed,
+                s.wrong,
+                s.unknown,
+                s.requests,
+                s.extracts,
+                s.paid,
+                s.usd,
+                s.cpu_ms.map_or("—".into(), |n| n.to_string()),
+                s.missing.len(),
+                s.saved_ms
+            ));
+        }
+        write(
+            &format!("{prefix}.json"),
+            &serde_json::to_vec_pretty(self).unwrap(),
+        )?;
+        write(&format!("{prefix}.md"), md.as_bytes())
+    }
+}
+fn neighbours(o: Options) -> BTreeSet<Options> {
+    let mut out = BTreeSet::new();
+    macro_rules! vary {
+        ($field:ident,$values:expr) => {
+            for value in $values {
+                out.insert(Options { $field: value, ..o });
+            }
+        };
+    }
+    vary!(album_cap, [true, false]);
+    vary!(hedge_ms, [None, Some(0), Some(400), Some(800), Some(1500)]);
+    vary!(lookup, 0..=2);
+    vary!(speculate, 0..=2);
+    vary!(ask_ms, [None, Some(0), Some(3000), Some(6000), Some(8000)]);
+    vary!(play_s, [0, 3, 6, 10]);
+    vary!(incremental, [true, false]);
+    vary!(model, 0..=2);
+    vary!(limit_s, [2, 3, 4, 6, 10]);
+    vary!(grace_ms, [0, 500, 1500]);
+    vary!(direct, [true, false]);
+    vary!(overlap, [true, false]);
+    vary!(labels, [true, false]);
+    vary!(skip_401, [true, false]);
+    vary!(ahead, 0..=3);
+    vary!(good_s, [0, 300, 1200, 3600]);
+    vary!(bad_s, [0, 30, 300]);
+    for good_s in [300, 1200, 3600] {
+        out.insert(Options {
+            good_s,
+            direct: true,
+            ..o
+        });
+    }
+    out.remove(&o);
+    out
+}
+
+// A queue projection uses the actual resolved run as preparation work.
+// Only the part before decoder startup can be hidden. Repeated song IDs
+// need fresh extraction, even when their verified locator is remembered.
+pub async fn queue(tapes: &[Tape], o: Options, slow: bool) -> Vec<Run> {
+    let mut ready = BTreeMap::<u64, (u64, Run)>::new();
+    let mut starts = vec![0u64];
+    let mut runs = vec![];
+    let mut now = 0u64;
+    for (i, t) in tapes.iter().enumerate() {
+        let previous = ready.get(&t.song).filter(|(at, r)| {
+            let ttl = if r.chosen.is_some() {
+                o.good_s
+            } else {
+                o.bad_s
+            };
+            ttl > 0
+                && now.saturating_sub(*at) <= ttl as u64 * 1_000_000
+                && !r.marked
+                && r.missing.is_empty()
+        });
+        let run = if let Some((_, r)) = previous {
+            if let Some(id) = r.chosen {
+                reuse(t, o, slow, id, r.correct).await
+            } else {
+                Run::default()
+            }
+        } else {
+            let mut r = replay(t, o, slow).await;
+            if i > 0 && o.ahead > 0 && !r.marked && r.paid == 0 && r.chosen.is_some() {
+                let lead = now - starts[i.saturating_sub(o.ahead)];
+                r.us = r.us.saturating_sub(lead).max(r.decoder_us);
+            }
+            ready.insert(t.song, (now + r.us, r.clone()));
+            r
+        };
+        now += run.us;
+        starts.push(now);
+        if run.chosen.is_some() {
+            now += t.seconds as u64 * 1_000_000
+        }
+        runs.push(run)
+    }
+    runs
+}
+pub async fn compare(tapes: &[Tape]) -> Report {
+    let base = Options::default();
+    let normal = queue(tapes, base, false).await;
+    let slow = queue(tapes, base, true).await;
+    let drift = normal
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let recorded = &tapes[i].observed;
+            (r.chosen != recorded.chosen
+                || !r.missing.is_empty()
+                || r.us.abs_diff(recorded.us) > recorded.us / 20)
+                .then_some(i + 1)
+        })
+        .collect();
+    let mut report = Report {
+        order: tapes.iter().map(|t| t.song).collect(),
+        rows: vec![],
+        finalists: vec![],
+        drift,
+    };
+    let measured = tapes.iter().map(|t| t.observed.clone()).collect::<Vec<_>>();
+    report
+        .rows
+        .push(Summary::new(base, "measured", &measured, &measured));
+    let mut scores = BTreeMap::new();
+    let mut centre = base;
+    for _ in 0..8 {
+        let mut candidates = neighbours(centre);
+        if centre == base {
+            candidates.insert(Options {
+                hedge_ms: Some(0),
+                grace_ms: 0,
+                ..base
+            });
+            candidates.insert(Options {
+                album_cap: true,
+                hedge_ms: Some(800),
+                lookup: 1,
+                speculate: 1,
+                play_s: 6,
+                incremental: true,
+                limit_s: 4,
+                grace_ms: 500,
+                overlap: true,
+                labels: true,
+                skip_401: true,
+                ..base
+            });
+        }
+        candidates.insert(centre);
+        for o in candidates {
+            if scores.contains_key(&o) {
+                continue;
+            }
+            let a = Summary::new(o, "recorded", &queue(tapes, o, false).await, &normal);
+            let b = Summary::new(o, "slow", &queue(tapes, o, true).await, &slow);
+            let invalid = !a.missing.is_empty() || !b.missing.is_empty();
+            let score = (
+                invalid,
+                a.wrong.len() + b.wrong.len(),
+                usize::MAX - a.played - b.played,
+                a.totals_us + b.totals_us,
+                a.paid + b.paid,
+                a.requests + b.requests,
+            );
+            scores.insert(o, score);
+            report.rows.extend([a, b]);
+        }
+        let best = *scores
+            .iter()
+            .filter(|(o, _)| cold(o))
+            .min_by_key(|(_, score)| **score)
+            .unwrap()
+            .0;
+        if best == centre {
+            break;
+        }
+        centre = best;
+    }
+    let mut ranked = scores
+        .into_iter()
+        .filter(|(o, s)| !s.0 && *o != base && cold(o))
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|x| x.1);
+    report.finalists = ranked.into_iter().take(3).map(|x| x.0).collect();
+    report
+}
+fn cold(o: &Options) -> bool {
+    o.good_s == 0 && o.bad_s == 0 && o.ahead == 0 && !o.direct
+}
