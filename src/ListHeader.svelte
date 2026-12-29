@@ -126,8 +126,7 @@
   const dockId = Symbol("list-header");
   // The bar lives in the page, directly below the banner/heading. It is sticky there, and only once it is pinned at the
   // top of its scroller (its natural position has scrolled out of view) does it move into the app header row (wide
-  // layouts); scrolling back returns it. A pinned element is detected with one IntersectionObserver rooted at the
-  // scroller (no scroll handlers); a spacer keeps the page height unchanged while docked.
+  // layouts); scrolling back returns it. The spacer keeps the page height unchanged while docked.
   let barEl = $state<HTMLElement>();
   let spacerEl = $state<HTMLElement>();
   let scrolledAway = $state(false);
@@ -203,6 +202,11 @@
       if (!(event.relatedTarget instanceof Node && bar?.contains(event.relatedTarget))) schedule();
     };
     bar?.addEventListener("focusout", onFocusOut);
+    // Opening a side panel or collapsing the sidebar changes the available dock width
+    // without resizing the window.
+    const main = anchor.closest("main");
+    const observer = main && typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    if (main) observer?.observe(main);
     window.addEventListener("resize", schedule);
     schedule();
     return () => {
@@ -210,6 +214,7 @@
       scroller.removeEventListener("scroll", schedule);
       document.removeEventListener("scroll", onAnyScroll, true);
       bar?.removeEventListener("focusout", onFocusOut);
+      observer?.disconnect();
       window.removeEventListener("resize", schedule);
     };
   });
@@ -278,7 +283,7 @@
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--list-bar-bg, var(--base, var(--surface))); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
-  .list-header-spacer { position: static; flex: none; }
+  .list-header-spacer { position: static; flex: none; width: 100%; }
   .list-header.compact { position: static; width: auto; flex: none; justify-content: flex-end; background: none; }
   /* The negative margin keeps the header as tall as it is without the bar: docking must not move the list. */
   .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; margin-block: -4px; background: none; }

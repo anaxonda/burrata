@@ -74,7 +74,8 @@
 </section>
 
 <style>
-  .album-search{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;overflow:auto;padding:1.25rem var(--album-search-inset,1.25rem);color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px}
+  .album-search{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;overflow:auto;padding:0 var(--album-search-inset,1.25rem) 1.25rem;--list-bar-bg:var(--panel,#17191c);color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px}
+  header { padding-block-start: 1.25rem; }
   header,article,form{display:flex;align-items:center;justify-content:space-between;gap:1rem}
   :global(.app-shell.phone) .album-search { --album-search-inset: var(--phone-grid-inset); }
   form { margin-inline: calc(-1 * var(--album-search-inset,1.25rem)); padding-inline: var(--album-search-inset,1.25rem); gap: .5rem; }

@@ -645,26 +645,25 @@ h3 {
   flex: 1;
   min-height: 0;
 }
-/* The one sticky bar (StickyBar.svelte). Hosts set --sticky-inset (the scroller's inline padding the bar bleeds across)
-   and --sticky-bleed (its top padding, when the scroller has any). The background is opaque and the bar bleeds across
-   both, so content never shows above or beside it, and it sticks flush at the top on phone and desktop. */
+/* Keep the scrollport free of top padding. Put introductory space on the heading so it
+   scrolls away. Only the inline gutters (--sticky-inset) need extending under the bar. */
 .sticky-bar, .sticky-toolbar,
 .library-browser > :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header) {
   position: sticky;
-  top: calc(-1 * var(--sticky-bleed, 0px));
+  top: 0;
   z-index: 5;
   flex: none;
   box-sizing: border-box;
   margin-inline: calc(-1 * var(--sticky-inset, 0px));
   padding-inline: var(--sticky-inset, 0px);
-  padding-block: calc(var(--sticky-pad, 0px) + var(--sticky-bleed, 0px)) var(--sticky-pad, 0px);
+  padding-block: 0;
   background: var(--list-bar-bg, var(--base, var(--surface)));
 }
 /* A list's sticky bar takes the colour of what it sits on: the page by default, a card or sheet where it is inside one.
    Anything else reads as a separate band (or box) behind the filter. */
 .album-detail.owns-scroll, .artist-page, .search-panel, .player-panel-host, .queue-panel, .playing-info, .phone-sheet, dialog { --list-bar-bg: var(--panel, var(--surface)); }
-.sticky-toolbar { --sticky-pad: .4rem; margin-inline: 0; padding-inline: 0; }
-.sticky-bar > :is(.list-header, .list-header.docked) { position: static; }
+.sticky-toolbar { padding-block: .4rem; margin-inline: 0; padding-inline: 0; }
+:is(.sticky-bar, .sticky-toolbar) > :is(.list-header, .list-header.docked) { position: static; }
 table {
   width: 100%;
   border-collapse: collapse;
@@ -2665,7 +2664,8 @@ select optgroup {
 .settings { width:100%; min-width:0; max-width: 1240px; padding-top: 16px; container-type:inline-size;container-name:settings-pane; }
 /* Settings: category rail on the left, content on the right (wide); a single column on narrow panes and on phone, where
    the category list is its own home page and each category opens as a page. */
-.settings-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 8px 28px; align-items: start; }
+.settings:has(> .settings-layout) { padding-top: 0; }
+.settings-layout { padding-top: 16px; display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 8px 28px; align-items: start; }
 .settings-side { position: sticky; top: 0; min-width: 0; }
 .settings-content { min-width: 0; max-width: 920px; }
 @container settings-pane (max-width: 640px) {

@@ -6,25 +6,29 @@ import { describe, expect, it } from "vitest";
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 
 describe("every sticky toolbar", () => {
-  it("compensates for the scroll container's padding so list rows never show through above it", () => {
+  it("pins at the edge without adding the scroller inset to the field", () => {
     const base = /\n\.sticky-bar, \.sticky-toolbar,[^{]*\{[^}]*\}/.exec(read("./style.css"))?.[0] ?? "";
-    expect(base).toMatch(/top:\s*calc\(-1 \* var\(--sticky-bleed, 0px\)\)/);
-    expect(base).toMatch(/padding-block:\s*calc\(var\(--sticky-pad, 0px\) \+ var\(--sticky-bleed, 0px\)\)/);
+    expect(base).toMatch(/top:\s*0;/);
+    expect(base).toMatch(/padding-block:\s*0;/);
+    expect(read("./page-scroll.css")).toContain(":is(.sticky-bar, .sticky-toolbar) { top: var(--sai-top); }");
   });
 });
 
 describe("desktop sticky track toolbars", () => {
   const css = read("./desktop-layout.css");
   const bar = /section \.sticky-toolbar\.compact-track-filter-bar \{[^}]*\}/.exec(css)?.[0] ?? "";
-  it("offsets by the scroll container's padding so nothing shows above the bar, and is opaque", () => {
-    expect(bar).toMatch(/top:\s*calc\(-1 \* var\(--sticky-bleed, 0px\)\)/);
+  it("uses the shared sticky edge and is opaque", () => {
+    expect(bar).not.toContain("top:");
     expect(bar).toMatch(/background:\s*var\(--panel/);
   });
   it("keeps the toolbar on one line with the Filters button centred", () => {
     expect(bar).toMatch(/flex-wrap:\s*nowrap/);
   });
-  it("lets an unpadded scroller (remote playlist detail) opt out of the offset", () => {
-    expect(read("./RemotePlaylistDetail.svelte")).toMatch(/\.remote-playlist-detail \{ --sticky-bleed:0px;/);
+  it("keeps introductory space outside the sticky offset", () => {
+    expect(read("./RadioView.svelte")).toContain(".radio-page:not(.directory) { padding-block-start: 0; }");
+    expect(read("./AlbumSearch.svelte")).toMatch(/\.album-search\{[^}]*padding:0 /);
+    expect(read("./LibrarySidebar.svelte")).toMatch(/\.compact\.drawer-open \.library-scroll \{[^}]*padding:0 /);
+    expect(read("./DownloadsList.svelte")).toMatch(/:global\(\.app-shell:not\(\.phone\)\) \.downloads-list \{[^}]*overflow-y: auto; padding-block-start: 0;/);
   });
   it("pins the album filter to the unpadded top and covers the inline gutters in either scroller", () => {
     const album = read("./AlbumDetailView.svelte");

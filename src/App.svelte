@@ -5068,11 +5068,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (view === "library") { librarySource = "all"; libraryAddedFrom = ""; }
   }
   const playlistHeroVisible = $derived(view === "collections" || view === "favorites" || (view === "charts" && Boolean(activeBrowserImport || chart)));
+  const trackFilterHeight = $derived(playlistHeroVisible || !phone ? playlistSearchHeight : 0);
+  const trackRowsStart = $derived((playlistHeroVisible ? playlistIntroHeight : 0) + trackFilterHeight);
   const virtualized = $derived(sorted.length > (phone ? 100 : 1000));
   const windowRows = $derived(
     rowWindow(
       sorted.length,
-      Math.max(0, scrollTop - (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0)),
+      Math.max(0, scrollTop - trackRowsStart),
       Math.max(rowHeight, viewportHeight),
       rowHeight,
       overscan,
@@ -7382,7 +7384,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!virtualized) {
       const row = table.querySelector<HTMLElement>(".shared-track-list li.selected");
       if (!row) return;
-      const top = viewportTopOf(table) + (playlistHeroVisible ? playlistSearchHeight : 0);
+      const top = viewportTopOf(table) + trackFilterHeight;
       if (row.getBoundingClientRect().top < top) {
         setScrollTop(table, getScrollTop(table) + row.getBoundingClientRect().top - top);
       } else {
@@ -7392,8 +7394,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     const index = sorted.findIndex((track) => track.id === id);
     if (index < 0) return;
-    const stickyHeight = playlistHeroVisible ? playlistSearchHeight : 0;
-    const top = index * rowHeight + (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0);
+    const stickyHeight = trackFilterHeight;
+    const top = index * rowHeight + trackRowsStart;
     const seen = offsetWithin(table), height = viewportHeightOf(table) - coveredBottom(table);
     if (top < seen + stickyHeight) setOffsetWithin(table, top - stickyHeight);
     else if (top + rowHeight > seen + height) setOffsetWithin(table, top + rowHeight - height);
@@ -14401,7 +14403,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               {@render mobileListBack()}
               {@render listSearch()}
             </header>
-          {:else if !playlistHeroVisible}
+          {:else if phone && !playlistHeroVisible}
             {@render listSearch()}
           {/if}
           {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
@@ -14450,6 +14452,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {/if}
             {#if playlistHeroVisible}
               <div class="playlist-scroll-search sticky-toolbar" bind:offsetHeight={playlistSearchHeight} use:heroRow={phone}>
+                {@render listSearch()}
+              </div>
+            {:else if !phone}
+              <div class="sticky-bar" bind:offsetHeight={playlistSearchHeight}>
                 {@render listSearch()}
               </div>
             {/if}

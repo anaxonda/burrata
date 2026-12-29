@@ -720,7 +720,7 @@
         {#if playlistError}<Notice kind="error" role="status">{playlistError}</Notice>{/if}
       </section>
       <div class="station-history-toolbar sticky-toolbar">
-        <ListHeader bind:value={historyQuery} ariaLabel="Search station history" listName="station history" spec={historySpec} bind:filter={() => historyView, setHistoryView} resultCount={historyTotal} noun="track" />
+        <ListHeader dock={Boolean(requestedStationId)} bind:value={historyQuery} ariaLabel="Search station history" listName="station history" spec={historySpec} bind:filter={() => historyView, setHistoryView} resultCount={historyTotal} noun="track" />
       </div>
       {#if displayedHistoryTracks.length}<TrackList hideNeedsSource presentation="playlist" selectionContext={`${selectedStationId}:${historyPage}:${historyQuery}`} onAddSelectedToPlaylist={onAddSelectedToPlaylist ? playlistSelectedHistoryTracks : undefined} onQueueSelected={onQueueTracks ? queueSelectedHistoryTracks : undefined} position={(_track, index) => historyPage * historyPageSize + index + 1} tracks={displayedHistoryTracks} listLabel={`${selectedStation.name} listening history`} onPlay={onPlayTrack ? playHistoryTrack : undefined} onDownload={onDownloadTrack ? downloadHistoryTrack : undefined} onFavorite={onFavoriteTrack ? favoriteHistoryTrack : undefined} onNext={onQueueTracks ? track => queueHistoryTrack(track, "next") : undefined} onQueue={onQueueTracks ? track => queueHistoryTrack(track, "append") : undefined} onPlaylist={onAddTrackToPlaylist ? playlistHistoryTrack : undefined} onArtist={artistHistoryTrack} onAlbum={onTrackAlbum ? albumHistoryTrack : undefined} onInfo={onInfoTrack ? infoHistoryTrack : undefined} onContext={onTrackContext ? contextHistoryTrack : undefined} timestamp={historyTimestamp} meta={() => `Via ${selectedStation.name}`} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if currentHistory.length}<p class="radio-empty">No recent tracks match this filter.</p>{:else}<p class="radio-empty">Songs identified while you listen will appear here.</p>{/if}
       {#if historyTotal > historyPageSize}
@@ -740,7 +740,9 @@
   /* The guest's search on the page: as wide as in the Add station dialog. */
   .directory > .page-heading{padding:0}.directory > :global(.station-search){max-width:620px}.directory > :global(.station-search label){margin:0}.directory .stations{margin-top:16px}
   .directory > :global(.station-search .radio-filters){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
-  .station-history-toolbar { margin-inline: 0; padding-inline: 0; --sticky-bleed: var(--radio-inset); }
+  .radio-page:not(.directory) { padding-block-start: 0; }
+  .radio-page:not(.directory) > .page-heading:not(.station-hero) { padding-block-start: var(--radio-inset); }
+  .history { --list-bar-bg: var(--surface); }
   @container (max-width: 640px){.page-heading{flex-wrap:wrap}.heading-actions{flex-wrap:wrap}.station-identity{flex:1 1 260px}.station-actions{flex-wrap:wrap}.radio-track-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.radio-track-card :global(img),:global(.art-placeholder){width:88px}.radio-track-copy h2{overflow-wrap:anywhere;font-size:18px}.radio-now-playing,.history{padding:13px}}
   .station-identity{display:flex;align-items:center;gap:12px;min-width:0}:global(.station-favicon),:global(.station-art-placeholder){width:38px;height:38px;object-fit:contain;border-radius:7px}:global(.station-art-placeholder){display:grid;place-items:center;flex:none;background:var(--raised);color:var(--muted);font-size:20px}.station-identity>div{min-width:0}.identify-button{border:1px solid var(--line);border-radius:7px;padding:7px 11px;background:var(--raised);color:var(--text)}
   .history-pagination{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:12px;font-size:12px;color:var(--muted)}

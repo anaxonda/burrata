@@ -558,7 +558,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np .phone-player-tabs .phone-sheet-handle,
 .app-shell.phone.phone-np .phone-player-tabs .panel-resize { display: none; }
 .app-shell.phone.phone-np .phone-player-tabs .playing-info { width: 100%; box-sizing: border-box; }
-.app-shell.phone.phone-np .phone-player-tabs .playback-queue-panel { overflow-y: auto; overscroll-behavior-y: contain; }
+.app-shell.phone.phone-np .phone-player-tabs .playback-queue-panel { --list-bar-bg: var(--surface); overflow-y: auto; overscroll-behavior-y: contain; }
 .app-shell.phone.phone-np .phone-player-tabs .queue-content { flex: none; overflow: visible; }
 .app-shell.phone.phone-np .phone-player-tabs .lyrics-panel { padding: 4px 12px; }
 .app-shell.phone.phone-np .phone-player-tabs .playing-info > header { display: none; }
@@ -1516,7 +1516,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-small .list-header-lead .section-switcher > * { padding-inline: 11px; }
 .app-shell.phone.phone-small nav.tabs.section-switcher { padding-block: 0; }
 .app-shell.phone.phone-small nav.tabs.section-switcher > * { min-height: 36px !important; padding-block: 0; } /* !important: beats the 44px button rule */
-.app-shell.phone.phone-small .artist-page:has(> .one-row) { gap: 8px; padding-inline: 10px; }
+.app-shell.phone.phone-small .artist-page:has(> .one-row) { gap: 8px; --artist-scroll-inline-padding: 10px; }
 
 /* "Server not reachable": above the mini player and tab bar (the shared rule is in style.css). Now Playing has no tab
    bar and no free row, so the strip stays away there. */
