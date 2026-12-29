@@ -97,14 +97,23 @@ function withinDeadline(
     };
     const timer = setTimeout(cancel, providerDeadlineMs);
     navigation.addEventListener("abort", cancel, { once: true });
-    void Promise.resolve().then(() => {
-      if (!request.signal.aborted) return lookup(term, request.signal);
-    }).then(rows => finish(rows), () => finish());
+    try {
+      void lookup(term, request.signal).then(rows => finish(rows), () => finish());
+    } catch { finish(); }
   });
 }
 
 export function createArtistSuggestionSearch() {
   let retryMusicBrainzAt = 0;
+  let musicBrainzBusy = false;
+  // A cancelled remote read can outlive the UI deadline. Hold its slot until it settles.
+  function musicBrainzLookup(lookup: ArtistSuggestionLookup): ArtistSuggestionLookup {
+    return async (term, signal) => {
+      musicBrainzBusy = true;
+      try { return await lookup(term, signal); }
+      finally { musicBrainzBusy = false; }
+    };
+  }
   const cache = new Map<string, { expiresAt: number; rows: readonly FederatedArtistSuggestion[] }>();
   return async (
     term: string,
@@ -122,13 +131,11 @@ export function createArtistSuggestionSearch() {
         return;
       }
       cache.delete(key);
-      if (source.provider === "musicbrainz" && Date.now() < retryMusicBrainzAt) return;
-      const response = await withinDeadline(source.lookup, query, signal);
-      if (signal.aborted) return;
-      if (!response) {
-        if (source.provider === "musicbrainz") retryMusicBrainzAt = Date.now() + 15_000;
-        return;
-      }
+      const musicBrainz = source.provider === "musicbrainz";
+      if (musicBrainz && (musicBrainzBusy || Date.now() < retryMusicBrainzAt)) return;
+      const response = await withinDeadline(musicBrainz ? musicBrainzLookup(source.lookup) : source.lookup, query, signal);
+      if (!response && musicBrainz) retryMusicBrainzAt = Date.now() + 15_000;
+      if (signal.aborted || !response) return;
       const rows = response.filter(row => row.artist.provider === source.provider).slice(0, providerLimit);
       if (source.scope === null) return publish(source.provider, rows);
       if (cache.size >= maxCacheEntries) {

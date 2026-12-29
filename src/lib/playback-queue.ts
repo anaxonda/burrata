@@ -3,6 +3,13 @@ import type { Track } from "./types";
 import type { LoudnessResourceIdentity } from "./loudness-normalization";
 import { sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
 
+export function shuffleInPlace<T>(items: T[], start = 0, random: () => number = Math.random): void {
+  for (let i = items.length - 1; i > start; i--) {
+    const j = start + Math.floor(Math.max(0, Math.min(0.999999999, random())) * (i - start + 1));
+    [items[i], items[j]] = [items[j]!, items[i]!];
+  }
+}
+
 export type RepeatMode = "off" | "all" | "one";
 
 export interface PlaybackQueueEntry {
@@ -191,10 +198,7 @@ export class PlaybackQueue {
   /** Shuffle upcoming occurrences, leaving the current occurrence in place. */
   shuffle(random: () => number = Math.random): void {
     const start = Math.max(0, this.index + 1);
-    for (let i = this.items.length - 1; i > start; i--) {
-      const j = start + Math.floor(Math.max(0, Math.min(0.999999999, random())) * (i - start + 1));
-      [this.items[i], this.items[j]] = [this.items[j]!, this.items[i]!];
-    }
+    shuffleInPlace(this.items, start, random);
   }
 
   /** Sort only upcoming tracks; wrapper references carry their original IDs through stable sorting. */

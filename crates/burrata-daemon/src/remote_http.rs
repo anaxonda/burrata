@@ -42,7 +42,7 @@ pub struct RemoteState {
     policy: RemotePolicy,
     confirmations: Arc<Confirmations>,
     signer: Arc<crate::stream::StreamSigner>,
-    budgets: Arc<budget::Budgets>,
+    budgets: Arc<budget::GuestBudgets>,
     saves: Arc<saves::Saves>,
     lan_guests: bool,
     shutdown: Option<tokio::sync::watch::Receiver<bool>>,
@@ -111,7 +111,7 @@ impl RemoteState {
         device_id: &str,
         work: impl std::future::Future<Output = T>,
     ) -> Option<T> {
-        let _slot = self.budgets.acquire(device_id, false).await?;
+        let _slot = self.budgets.regular.acquire(device_id, false).await?;
         Some(work.await)
     }
 }
@@ -816,6 +816,7 @@ async fn gated_call(
         Some(
             state
                 .budgets
+                .for_tool(&call.name)
                 .acquire(&device.id, network)
                 .await
                 .ok_or_else(|| {
@@ -1694,7 +1695,7 @@ pub async fn call_response(
         )
     }) {
         if let Some(slot) = slot.take() {
-            state.budgets.refund(&device.id, slot);
+            state.budgets.for_tool(&name).refund(&device.id, slot);
         }
     }
     let (code, durable) = match &outcome {

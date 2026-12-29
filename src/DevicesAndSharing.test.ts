@@ -199,6 +199,20 @@ describe("Devices and Sharing", () => {
     for (const gone of ["Share on network", "Sync with another device", "Connect to another Burrata", "Pair another device"]) expect(target.textContent).not.toContain(gone);
   });
 
+  it("shows the reason without the tool code when a guest invitation cannot start sharing", async () => {
+    standard({
+      get_network_share: () => ({ running: false, acknowledged: false }),
+      set_network_share: () => { throw new Error("OPERATION_FAILED: Port in use."); },
+      get_guest_access: () => ({ policy: null }),
+    });
+    const target = render();
+    await settle();
+    click(menuItem(target, "Guest QR & link"));
+    await settle();
+    expect(text(target)).toContain("Port in use.");
+    expect(text(target)).not.toContain("OPERATION_FAILED");
+  });
+
   it("starts visibility from the explicit first-use guest action, without a second start button", async () => {
     let running = false;
     standard({

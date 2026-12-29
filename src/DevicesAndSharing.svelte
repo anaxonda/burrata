@@ -11,6 +11,7 @@
   import { buildDeviceRows, clientSyncEnabled, deviceKeys, serverRows, type DeviceRow, type LinkedServer } from "./lib/devices";
   import PairCodeField from "./PairCodeField.svelte";
   import ShareQrView from "./ShareQrView.svelte";
+  import { errorText } from "./lib/party";
   import PartySection from "./PartySection.svelte";
   import ServerVisibility from "./ServerVisibility.svelte";
   import DeviceAccess from "./DeviceAccess.svelte";
@@ -196,7 +197,7 @@
       // Sync links that waited for this computer to be visible move again: show their state now.
       void refreshSync();
     } catch (failure) {
-      error = message(failure, "Could not change sharing.");
+      error = errorText(failure, "Could not change sharing.");
       confirming = false;
       pendingShare?.(false);
       pendingShare = null;
@@ -236,7 +237,7 @@
     try {
       status = await setShare({ enabled: true, plainHttp: on });
     } catch (failure) {
-      error = message(failure, "Could not change guest links.");
+      error = errorText(failure, "Could not change guest links.");
       await refresh();
     } finally {
       busy = false;

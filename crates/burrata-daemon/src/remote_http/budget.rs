@@ -18,6 +18,23 @@ struct Usage {
     waiting: Arc<()>,
 }
 
+// Typing must not take a submitted search's quota, active slots or wait queue.
+#[derive(Default)]
+pub(super) struct GuestBudgets {
+    pub(super) regular: Budgets,
+    suggestions: Budgets,
+}
+
+impl GuestBudgets {
+    pub(super) fn for_tool(&self, name: &str) -> &Budgets {
+        if name == "catalog_artist_suggestions" {
+            &self.suggestions
+        } else {
+            &self.regular
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Budgets {
     guests: Mutex<HashMap<String, Usage>>,
@@ -128,6 +145,23 @@ impl Budgets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_is_bounded_and_leaves_the_full_search_allowance() {
+        let budgets = GuestBudgets::default();
+        let now = Instant::now();
+        let typing = budgets.for_tool("catalog_artist_suggestions");
+        let search = budgets.for_tool("search_source");
+        for _ in 0..20 {
+            typing.admit("one", true, now).unwrap();
+        }
+        assert!(typing.admit("one", true, now).is_none());
+        for _ in 0..20 {
+            search.admit("one", true, now).unwrap();
+        }
+        assert!(search.admit("one", true, now).is_none());
+        typing.admit("one", true, now + WINDOW).unwrap();
+    }
 
     #[tokio::test]
     async fn guest_album_waits_for_search_and_total_concurrency_is_bounded() {

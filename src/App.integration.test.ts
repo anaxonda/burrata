@@ -9173,6 +9173,15 @@ describe("saved recording navigation", () => {
       library().click();
       await settle();
       expect([...document.querySelectorAll('.library-view-tabs [role=tab][aria-selected="true"]')].map(tab => tab.textContent?.trim())).toEqual(["Playlists"]);
+      const page = document.querySelector<HTMLElement>(".desktop-playlists-page")!;
+      const filter = page.querySelector<HTMLInputElement>('[aria-label="Filter playlists"]')!;
+      for (const [query, names] of [["HiSt", ["History"]], ["songs", ["Liked Songs"]], ["missing", []], ["", ["History", "Liked Songs", "Empty Collection", "Saved Collection"]]] as const) {
+        filter.value = query;
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        await settle();
+        expect([...page.querySelectorAll(".phone-row-title")].map(row => row.textContent)).toEqual(names);
+        expect(page.textContent?.includes("No playlists match this filter.")).toBe(!names.length);
+      }
       entry("History").click();
       await waitFor(() => expect(document.querySelector(".history-page")?.textContent).toContain("My own play"));
       expect(document.querySelector(".history-page")?.textContent).not.toContain("Export history");
@@ -9197,10 +9206,18 @@ describe("saved recording navigation", () => {
       for (const title of ["My own play", "My liked song"]) {
         expect(document.querySelector(`.history-page [aria-label="Remove ${title} from favorites"]`)).not.toBeNull();
       }
+      const shuffle = vi.spyOn(await import("./lib/playback-queue"), "shuffleInPlace");
+      document.querySelector<HTMLButtonElement>('[aria-label="Shuffle listening history"]')!.click();
+      await settle();
+      expect(shuffle).toHaveBeenCalledTimes(1);
       entry("Liked Songs").click();
       await waitFor(() => expect(document.querySelector(".track-area")?.textContent).toContain("My liked song"));
       expect(document.querySelector(".track-area")?.textContent).toContain("My own play");
       expect(document.querySelector('[aria-label="Play Liked Songs"]')).not.toBeNull();
+      document.querySelector<HTMLButtonElement>('[aria-label="Shuffle Liked Songs"]')!.click();
+      await settle();
+      expect(shuffle).toHaveBeenCalledTimes(2);
+      shuffle.mockRestore();
       await checkGuestSync();
       document.querySelector<HTMLButtonElement>('.track-area [aria-label="Remove My liked song from favorites"]')!.click();
       await waitFor(() => expect(document.querySelector(".track-area")?.textContent).not.toContain("My liked song"));
