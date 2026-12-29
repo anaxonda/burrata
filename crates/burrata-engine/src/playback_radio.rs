@@ -79,8 +79,7 @@ pub fn spawn(
         let started = Instant::now();
         let seconds = move |at: Instant| at.saturating_duration_since(started).as_secs_f64();
         // What the last poll or recognition said is playing, and the station's own last words.
-        let mut metadata: Option<RadioTrackMetadata> = None;
-        let mut station_title: Option<(String, String)> = None;
+        let mut metadata = initial_metadata;
         let mut poll_failed = false;
         let mut next_poll = Instant::now();
         // The sound stopped at least once since the last look at it.
@@ -108,9 +107,8 @@ pub fn spawn(
                 poll = None;
                 report = None;
                 next_poll = Instant::now();
-                checks.interrupted();
+                transitions.interrupted(&mut checks, &mut clock);
                 evidence_until = None;
-                clock.interrupted();
                 let shown = !clock_shown.is_null();
                 show_clock(&events, generation, &clock, &mut clock_shown, shown);
             }
@@ -140,10 +138,11 @@ pub fn spawn(
             show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
 
             let mut changed_display = false;
+            let mut pending_tag = None;
             if poll.is_none() && Instant::now() >= next_poll {
                 poll = Some(ask_station(&station, generation, &tap, &store, true));
             }
-            if let Some(result) = report.take() {
+            if let Some((result, heard_at)) = report.take() {
                 poll = None;
                 let now = Instant::now();
                 reports += 1;
@@ -162,18 +161,17 @@ pub fn spawn(
                     title.as_ref().and(seconds_remaining),
                     now,
                 );
-                if let Some(next) = title.as_ref().filter(|_| title != station_title) {
-                    if station_change(
+                if title.is_some() {
+                    pending_tag = reported;
+                    if transitions.station_change(
+                        metadata.as_ref(),
+                        seconds(heard_at),
                         &mut checks,
                         &mut clock,
-                        station_title.as_ref(),
-                        next,
-                        seconds(now),
                     ) {
                         evidence_until = None;
                         show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
                     }
-                    station_title = title;
                 }
                 changed_display = true;
             }
@@ -192,7 +190,6 @@ pub fn spawn(
                 .is_some_and(|due| seconds(Instant::now()) >= due);
             let mut identifiers = None;
             if due && ready && should_recognize {
-                let station_reported = metadata.clone();
                 let window = checks.window();
                 checks.tried(seconds(Instant::now()));
                 let recognition =
@@ -233,46 +230,37 @@ pub fn spawn(
                         timing,
                         captured_at,
                     } => {
-                        let heard = Recording {
-                            artist: found.metadata.artist.clone(),
-                            title: found.metadata.title.clone(),
-                            duration: None,
-                            identifiers: found.metadata.identifiers.clone(),
-                        };
+                        let sample_end = timing
+                            .and_then(|t| Some(t.start_position_seconds? + t.duration_seconds));
                         let anchor = timing
-                            .and_then(|timing| timing.start_position_seconds)
+                            .and_then(|t| t.start_position_seconds)
                             .zip(found.reference_offset_seconds)
                             .map(|(stream, song)| Anchor { stream, song });
-                        let sample_end = timing.and_then(|timing| {
-                            Some(timing.start_position_seconds? + timing.duration_seconds)
-                        });
-                        take_match(
-                            &mut checks,
-                            &mut clock,
-                            seconds(now),
-                            &heard,
-                            anchor,
-                            sample_end.map(|end| (end, captured_at.elapsed().as_secs_f64())),
-                        );
-                        if clock.duration().is_none() {
-                            identifiers = found
-                                .metadata
-                                .identifiers
-                                .clone()
-                                .map(|ids| (ids, sample_end, captured_at));
-                        }
-                        // The station tag (or an earlier match) is the established identity within one song;
-                        // a fingerprint that drops its mix or version qualifier does not replace it.
-                        let identified = radio::adopt_identification(
+                        let captured = seconds(captured_at);
+                        if let Some(item) = transitions.recognized(
                             &station.id,
                             generation,
-                            station_reported.as_ref(),
-                            Some(found.metadata),
-                        );
-                        metadata = identified.or(station_reported);
-                        evidence_until = hold_name(&checks, &station, generation, seconds(now));
-                        changed_display = true;
-                        show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
+                            metadata.as_ref(),
+                            found.metadata,
+                            captured - timing.map_or(window, |t| t.duration_seconds),
+                            seconds(now),
+                            anchor,
+                            sample_end.map(|end| (end, seconds(now) - captured)),
+                            &mut checks,
+                            &mut clock,
+                        ) {
+                            pending_tag = None;
+                            if clock.duration().is_none() {
+                                identifiers = item
+                                    .identifiers
+                                    .clone()
+                                    .map(|ids| (ids, sample_end, captured_at));
+                            }
+                            metadata = Some(item);
+                            evidence_until = hold_name(&checks, &station, generation, seconds(now));
+                            changed_display = true;
+                            show_clock(&events, generation, &clock, &mut clock_shown, follow_song);
+                        }
                     }
                     Listened::NoMatch => {
                         missed(&mut checks, &mut clock, seconds(now));
@@ -288,14 +276,14 @@ pub fn spawn(
             if changed_display {
                 // A manual identification may have completed while this poll was
                 // in flight. Reconcile again before stale station tags reach history.
-                if metadata
-                    .as_ref()
-                    .is_some_and(|track| !track.metadata_confidence.contains("SongRec"))
-                {
-                    metadata =
-                        radio::reconcile_played_radio_metadata(&station.id, generation, metadata);
+                if pending_tag.is_some() {
+                    metadata = radio::reconcile_played_radio_metadata(
+                        &station.id,
+                        generation,
+                        pending_tag,
+                    );
                 }
-                // Treat each newly observed title/artist pair as one occurrence.
+                // Persist one occurrence per airing, including a later repeat.
                 // The value is retained through metadata expiry so repeated poll
                 // responses cannot create duplicate history entries.
                 if let Some(occurrence) = transitions.observe(metadata.as_ref()) {
@@ -424,7 +412,7 @@ pub fn spawn(
 type StationAnswer = Result<radio::RadioMetadata, String>;
 
 /// A question to the station on its way; dropped, it is forgotten.
-struct StationPoll(tokio::task::JoinHandle<Option<StationAnswer>>);
+struct StationPoll(tokio::task::JoinHandle<Option<(StationAnswer, Instant)>>);
 impl Drop for StationPoll {
     fn drop(&mut self) {
         self.0.abort();
@@ -463,12 +451,17 @@ fn ask_station(
 async fn released_when_heard<T>(
     answer: impl std::future::Future<Output = T>,
     heard: impl Fn() -> Option<bool>,
-) -> Option<T> {
-    let answer = answer.await;
-    while !heard()? {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Some(answer)
+) -> Option<(T, Instant)> {
+    // Timestamp the sound even when the station or the worker is slow.
+    let edge = async {
+        while !heard()? {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Some(Instant::now())
+    };
+    let (answer, at) = tokio::join!(answer, edge);
+    heard()?;
+    Some((answer, at?))
 }
 
 /// One recognition, for the plan and for the song clock. `sample_end`: the playback position at the
@@ -610,29 +603,7 @@ fn accepted_station_title(
     current: Option<&RadioTrackMetadata>,
 ) -> Option<(String, String)> {
     let (reported, current) = reported.zip(current)?;
-    (reported.artist == current.artist && reported.title == current.title).then(|| names(reported))
-}
-
-fn station_change(
-    checks: &mut Checks,
-    clock: &mut SongClock,
-    previous: Option<&(String, String)>,
-    next: &(String, String),
-    now: f64,
-) -> bool {
-    // A fingerprint can precede the station report or omit the version named by both tags.
-    let versions_conflict = previous.is_some_and(|old| {
-        clock.is(&old.0, &old.1)
-            && !radio::same_radio_recording((&old.0, &old.1), (&next.0, &next.1))
-    });
-    if !versions_conflict
-        && (clock.is(&next.0, &next.1) || (previous.is_none() && !clock.running()))
-    {
-        return false;
-    }
-    checks.station_title_changed(now);
-    clock.interrupted();
-    true
+    radio::same_radio_airing(reported, current).then(|| names(current))
 }
 
 fn show_clock(
@@ -736,20 +707,108 @@ fn valid_track(metadata: &RadioTrackMetadata) -> bool {
 
 #[derive(Default)]
 struct MetadataTransitions {
-    current: Option<(String, String)>,
+    current: Option<RadioTrackMetadata>,
     occurrence: u64,
+    boundary: Option<StationChange>,
+}
+
+struct StationChange {
+    previous: RadioTrackMetadata,
+    tag: RadioTrackMetadata,
+    heard_at: f64,
+    confirmed: bool,
 }
 
 impl MetadataTransitions {
     fn seed(&mut self, metadata: Option<&RadioTrackMetadata>) {
-        if let Some(metadata) = metadata.filter(|item| valid_track(item)) {
-            self.current = Some((
-                metadata.artist.trim().to_lowercase(),
-                metadata.title.trim().to_lowercase(),
-            ));
-            self.occurrence = 1;
-        }
+        self.observe(metadata);
     }
+
+    fn interrupted(&mut self, checks: &mut Checks, clock: &mut SongClock) {
+        self.boundary = None;
+        checks.interrupted();
+        clock.interrupted();
+    }
+
+    fn station_change(
+        &mut self,
+        next: Option<&RadioTrackMetadata>,
+        at: f64,
+        checks: &mut Checks,
+        clock: &mut SongClock,
+    ) -> bool {
+        let Some((old, next)) = self.current.as_ref().zip(next) else {
+            return false;
+        };
+        if radio::same_radio_airing(old, next) {
+            return false;
+        }
+        self.boundary = Some(StationChange {
+            previous: old.clone(),
+            tag: next.clone(),
+            heard_at: at,
+            confirmed: false,
+        });
+        checks.station_title_changed(at);
+        *clock = SongClock::default();
+        true
+    }
+
+    fn recognized(
+        &mut self,
+        station: &str,
+        generation: u64,
+        shown: Option<&RadioTrackMetadata>,
+        found: RadioTrackMetadata,
+        sample_start: f64,
+        now: f64,
+        anchor: Option<Anchor>,
+        sample_end: Option<(f64, f64)>,
+        checks: &mut Checks,
+        clock: &mut SongClock,
+    ) -> Option<RadioTrackMetadata> {
+        // Keep the earlier tag through one correction, until fresh evidence expires.
+        if self
+            .boundary
+            .as_ref()
+            .is_some_and(|change| sample_start >= change.heard_at + 45.0)
+        {
+            self.boundary = None;
+        }
+        let mut established = shown;
+        if let Some(change) = &mut self.boundary {
+            if radio::same_radio_airing(&change.previous, &found) {
+                // No evidence, position or catalog lookup from the outgoing tail.
+                if change.confirmed || sample_start < change.heard_at + 6.0 {
+                    checks.crossfade(now);
+                    return None;
+                }
+                established = Some(&change.previous);
+            } else if radio::same_radio_airing(&change.tag, &found) {
+                if !change.confirmed {
+                    established = Some(&change.tag);
+                }
+                change.confirmed = true;
+            }
+        }
+        let item =
+            radio::adopt_identification(station, generation, established, Some(found.clone()))?;
+        // Publish the clock under the stable display names only for equivalent recordings.
+        let display = if radio::same_radio_airing(&item, &found) {
+            &item
+        } else {
+            &found
+        };
+        let heard = Recording {
+            artist: display.artist.clone(),
+            title: display.title.clone(),
+            duration: None,
+            identifiers: display.identifiers.clone(),
+        };
+        take_match(checks, clock, now, &heard, anchor, sample_end);
+        Some(item)
+    }
+
     /// Returns the new occurrence number only on a track transition. Callers
     /// skip this while paused or buffering, so silence in the observation stream
     /// does not create an artificial expiry.
@@ -759,14 +818,14 @@ impl MetadataTransitions {
             // identity so A -> gap -> A remains one occurrence.
             return None;
         };
-        let identity = (
-            metadata.artist.trim().to_lowercase(),
-            metadata.title.trim().to_lowercase(),
-        );
-        if self.current.as_ref() == Some(&identity) {
+        let same = self
+            .current
+            .as_ref()
+            .is_some_and(|old| radio::same_radio_airing(old, metadata));
+        self.current = Some(metadata.clone());
+        if same {
             return None;
         }
-        self.current = Some(identity);
         self.occurrence = self.occurrence.saturating_add(1);
         Some(self.occurrence)
     }
@@ -820,6 +879,189 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct Replay {
+        station: String,
+        transitions: MetadataTransitions,
+        checks: Checks,
+        clock: SongClock,
+        shown: Option<RadioTrackMetadata>,
+    }
+
+    impl Replay {
+        fn new() -> Self {
+            let mut replay = Self::default();
+            replay.station = uuid::Uuid::new_v4().to_string();
+            replay.checks.lyrics = true;
+            replay
+        }
+
+        fn tag(&mut self, at: f64, tag: &RadioTrackMetadata) {
+            self.shown =
+                radio::reconcile_played_radio_metadata(&self.station, 1, Some(tag.clone()));
+            self.checks.tagged = accepted_station_title(Some(tag), self.shown.as_ref()).is_some();
+            if self.checks.tagged {
+                self.transitions.station_change(
+                    self.shown.as_ref(),
+                    at,
+                    &mut self.checks,
+                    &mut self.clock,
+                );
+            }
+            self.transitions.observe(self.shown.as_ref());
+        }
+
+        fn sample(&mut self, start: f64, answer: f64, song: &RadioTrackMetadata) {
+            self.checks.tried(answer);
+            let mut found = song.clone();
+            found.metadata_confidence = "SongRec".into();
+            if let Some(item) = self.transitions.recognized(
+                &self.station,
+                1,
+                self.shown.as_ref(),
+                found,
+                start,
+                answer,
+                Some(Anchor {
+                    stream: start,
+                    song: 10.0,
+                }),
+                Some((start + 3.0, answer - start - 3.0)),
+                &mut self.checks,
+                &mut self.clock,
+            ) {
+                self.transitions.observe(Some(&item));
+                self.shown = Some(item);
+            }
+        }
+
+        fn song(&self) -> &RadioTrackMetadata {
+            self.shown.as_ref().unwrap()
+        }
+    }
+
+    #[test]
+    fn mellow_history_from_143427_has_only_two_airings() {
+        let mut r = Replay::new();
+        let mut lp = track("The Dream Academy", "Life In a Northern Town (LP Version)");
+        lp.artwork_url = Some("lp".into());
+        let mut tag = track("The Dream Academy", "Life In A Northern Town");
+        tag.artwork_url = Some("other".into());
+        // UTC minutes and seconds, station polls interleaved with fingerprint answers.
+        for (minute, second, poll) in [
+            (34, 27, false),
+            (34, 53, true),
+            (34, 54, false),
+            (35, 35, true),
+            (36, 3, false),
+            (36, 17, true),
+            (36, 43, false),
+            (36, 59, true),
+            (37, 24, false),
+            (37, 42, true),
+            (38, 5, false),
+        ] {
+            let at = f64::from(minute * 60 + second);
+            if poll {
+                r.tag(at, &tag);
+            } else {
+                r.sample(at - 4.0, at, &lp);
+            }
+            assert_eq!(r.transitions.occurrence, 1);
+            assert_eq!(r.song().title, lp.title);
+            assert_eq!(r.song().artwork_url, lp.artwork_url);
+        }
+        let slow = track("Aukai", "Slow Sun (w/ Richard Houghten)");
+        let at = 38.0 * 60.0 + 25.0;
+        r.tag(at, &slow);
+        r.checks.counted = true;
+        assert!(r.clock.to_json().is_null());
+        assert!(radio::reconcile_played_radio_metadata(&r.station, 1, None).is_none());
+        r.sample(at, at + 4.0, &lp);
+        assert_eq!(r.song(), &slow);
+        assert!(r.clock.to_json().is_null());
+        assert_eq!(r.checks.due(), Some(at + 12.0));
+        r.checks.paused_until = at + 60.0;
+        assert_eq!(r.checks.due(), Some(at + 60.0));
+        r.checks.paused_until = 0.0;
+        r.sample(
+            at + 12.0,
+            at + 16.0,
+            &track("Aukai & Richard Houghten", "Slow Sun"),
+        );
+        assert_eq!(r.song().title, slow.title);
+        assert_eq!(r.clock.to_json()["artist"], slow.artist);
+        assert!(r.clock.position(at + 16.0).is_some());
+        assert_eq!(r.transitions.occurrence, 2);
+    }
+
+    #[test]
+    fn crossfade_uses_capture_even_when_answer_is_late_and_a_repeat_is_fresh() {
+        let (a, b) = (track("Artist", "A"), track("Artist", "B"));
+        let mut r = Replay::new();
+        r.tag(0.0, &a);
+        r.sample(2.0, 6.0, &a);
+        r.tag(30.0, &b);
+        r.sample(29.0, 55.0, &a);
+        assert_eq!(r.song(), &b);
+        assert!(r.clock.to_json().is_null());
+        r.sample(65.0, 69.0, &b);
+        r.tag(3600.0, &a);
+        assert_eq!(r.transitions.occurrence, 3);
+        assert!(r.clock.to_json().is_null());
+        r.sample(3601.0, 3605.0, &a);
+        assert!(r.clock.position(3605.0).is_some());
+    }
+
+    #[test]
+    fn early_tags_can_be_corrected_once_even_if_frozen() {
+        let (a, b) = (track("Artist", "A"), track("Artist", "B"));
+        for lead in [5.0, 15.0, 40.0] {
+            let mut r = Replay::new();
+            r.tag(0.0, &a);
+            r.tag(30.0, &b);
+            r.sample(31.0, 34.0, &a);
+            assert_eq!(r.song().title, "B");
+            if lead > 5.0 {
+                r.sample(39.0, 42.0, &a);
+                r.tag(43.0, &b);
+                assert_eq!(r.song().title, "A");
+                r.tag(44.0, &track("Artist", "B (Album Version)"));
+                assert_eq!(r.song().title, "A");
+            }
+            r.sample(35.0 + lead, 39.0 + lead, &b);
+            if lead == 15.0 {
+                // Once B is heard, another answer for A cannot undo that confirmation.
+                r.sample(58.0, 62.0, &a);
+                assert_eq!(r.song().title, "B");
+            }
+            r.tag(50.0 + lead, &b);
+            assert_eq!(r.song().title, "B");
+            assert_eq!(r.transitions.occurrence, if lead > 5.0 { 4 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn versions_and_reconnect_do_not_share_timing_or_crossfade_evidence() {
+        let mut r = Replay::new();
+        let studio = track("Artist", "Song");
+        let live = track("Artist", "Song (Live)");
+        r.tag(0.0, &studio);
+        r.sample(1.0, 5.0, &studio);
+        r.tag(30.0, &live);
+        assert_eq!(r.transitions.occurrence, 2);
+        assert!(r.clock.to_json().is_null());
+        r.sample(30.0, 34.0, &studio);
+        assert!(r.clock.to_json().is_null());
+        r.transitions.interrupted(&mut r.checks, &mut r.clock);
+        assert!(r.transitions.boundary.is_none());
+        r.sample(35.0, 39.0, &track("Artist", "Song (Acoustic)"));
+        assert_eq!(r.transitions.occurrence, 3);
+        assert_eq!(r.song().title, "Song (Acoustic)");
+        r.transitions.interrupted(&mut r.checks, &mut r.clock);
+        assert!(r.clock.position(40.0).is_none());
+    }
+
     #[test]
     fn quarantined_opening_tag_cannot_trigger_a_station_change() {
         let station = "delayed-opening-tag";
@@ -869,14 +1111,13 @@ mod tests {
             assert_eq!(clock.position(now).is_some(), now < 50.0);
         }
         confirm(&mut checks, &mut clock, 60.0);
-        let live = names(&track("Artist", "Song (Live)"));
-        let edit = names(&track("Artist", "Song (Radio Edit)"));
-        assert!(station_change(
+        let mut transitions = MetadataTransitions::default();
+        transitions.seed(Some(&track("Artist", "Song (Live)")));
+        assert!(transitions.station_change(
+            Some(&track("Artist", "Song (Radio Edit)")),
+            61.0,
             &mut checks,
-            &mut clock,
-            Some(&live),
-            &edit,
-            61.0
+            &mut clock
         ));
         assert!(clock.to_json()["clock"].is_null());
         confirm(&mut checks, &mut clock, 70.0);
@@ -965,7 +1206,7 @@ mod tests {
                 _ = tokio::time::sleep(Duration::from_secs(3)) => looks += 1,
             }
         };
-        assert_eq!((value, looks), (Some(7), 3));
+        assert_eq!((value.map(|v| v.0), looks), (Some(7), 3));
         assert!((10.0..10.2).contains(&since()));
         // The delay line went away (reconnect): the answer belongs to nothing that is heard.
         assert_eq!(released_when_heard(slow(), || None).await, None);

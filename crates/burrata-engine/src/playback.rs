@@ -1631,7 +1631,7 @@ struct State {
     radio_history: Vec<Value>,
     radio_queue_history: Vec<Value>,
     radio_occurrence_id: Option<String>,
-    radio_metadata_identity: Option<(String, String)>,
+    radio_metadata_identity: Option<burrata_providers::radio::RadioTrackMetadata>,
     last_saved: Instant,
     last_local_storage_failure: Option<Value>,
     last_source_failure: Option<Value>,
@@ -11024,7 +11024,7 @@ fn radio_now_playing_snapshot_value(
 }
 fn update_radio_queue_occurrence(
     queue_history: &mut Vec<Value>,
-    current_identity: &mut Option<(String, String)>,
+    current_identity: &mut Option<burrata_providers::radio::RadioTrackMetadata>,
     current_occurrence_id: &mut Option<String>,
     session_id: &str,
     station: &RadioStation,
@@ -11033,8 +11033,13 @@ fn update_radio_queue_occurrence(
     let Some(metadata) = metadata.filter(|item| !item.title.trim().is_empty()) else {
         return current_occurrence_id.clone();
     };
-    let identity = (radio_name(&metadata.artist), radio_name(&metadata.title));
-    if current_identity.as_ref() == Some(&identity) {
+    if current_identity
+        .as_ref()
+        .is_some_and(|old| burrata_providers::radio::same_radio_airing(old, metadata))
+    {
+        if metadata.identifiers.is_some() {
+            *current_identity = Some(metadata.clone());
+        }
         return current_occurrence_id.clone();
     }
 
@@ -11053,7 +11058,7 @@ fn update_radio_queue_occurrence(
         }),
     );
     queue_history.truncate(100);
-    *current_identity = Some(identity);
+    *current_identity = Some(metadata.clone());
     *current_occurrence_id = Some(occurrence_id.clone());
     Some(occurrence_id)
 }
@@ -11206,7 +11211,7 @@ fn merge_same_song_metadata(
     let blank = |v: &Option<String>| v.as_deref().is_none_or(|s| s.trim().is_empty());
     let mut merged = new.clone();
     let mut inherited = false;
-    if blank(&merged.artwork_url) && !blank(&prev.artwork_url) {
+    if !blank(&prev.artwork_url) && merged.artwork_url != prev.artwork_url {
         merged.artwork_url = prev.artwork_url.clone();
         inherited = true;
     }
@@ -20480,6 +20485,35 @@ mod tests {
         );
         assert_eq!(again["occurrenceId"], "occ-1");
         assert_eq!(again["track"]["artworkUrl"], "https://img.example/c.jpg");
+    }
+
+    #[test]
+    fn an_airing_keeps_its_cover_until_a_conflicting_recording() {
+        let station = radio_test_station();
+        let mut song = radio_test_metadata("Current Song", Some("first"));
+        song.identifiers.get_or_insert_with(Default::default).isrc = Some("USAAA0000001".into());
+        let (mut rows, mut identity, mut occurrence) = (vec![], None, None);
+        let mut event = |prev: &Value, song: &burrata_providers::radio::RadioTrackMetadata| {
+            let id = update_radio_queue_occurrence(
+                &mut rows,
+                &mut identity,
+                &mut occurrence,
+                "session",
+                &station,
+                Some(song),
+            );
+            radio_now_for_event(prev, &station, song, id.as_deref())
+        };
+        let first = event(&Value::Null, &song);
+        song.artwork_url = Some("second".into());
+        let again = event(&first, &song);
+        assert_eq!(again["metadata"]["artworkUrl"], "first");
+        song.artwork_url = None;
+        song.identifiers.as_mut().unwrap().isrc = Some("USAAA0000002".into());
+        let next = event(&again, &song);
+        assert_ne!(again["occurrenceId"], next["occurrenceId"]);
+        assert!(next["metadata"]["artworkUrl"].is_null());
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]

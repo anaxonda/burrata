@@ -100,12 +100,9 @@ pub fn record_played_radio_identification(
         .unwrap_or_else(|e| e.into_inner());
     let state = states.entry((station_id.into(), generation)).or_default();
     if let Some(pair) = &state.last_station_pair {
-        // A spelling or qualifier difference for the same song does not contradict the station tag.
-        let same = same_artist(&pair.0, &identified.artist)
-            && base_title(&pair.1) == base_title(&identified.title);
-        if *pair == metadata_pair(identified) {
+        if airing_names((&pair.0, &pair.1), (&identified.artist, &identified.title)) {
             state.rejected_station_pair = None;
-        } else if !same {
+        } else {
             state.rejected_station_pair = Some(pair.clone());
         }
     }
@@ -137,6 +134,68 @@ fn same_artist(a: &str, b: &str) -> bool {
 fn same_song(a: &RadioTrackMetadata, b: &RadioTrackMetadata) -> bool {
     same_artist(&a.artist, &b.artist) && base_title(&a.title) == base_title(&b.title)
 }
+/// Display continuity only. Keep explicit mixes, edits and performances in the key.
+pub fn same_radio_airing(a: &RadioTrackMetadata, b: &RadioTrackMetadata) -> bool {
+    !conflicting_ids(a, b) && airing_names((&a.artist, &a.title), (&b.artist, &b.title))
+}
+
+fn conflicting_ids(a: &RadioTrackMetadata, b: &RadioTrackMetadata) -> bool {
+    let Some((x, y)) = a.identifiers.as_ref().zip(b.identifiers.as_ref()) else {
+        return false;
+    };
+    let different = |a: &Option<String>, b: &Option<String>| {
+        a.as_ref().zip(b.as_ref()).is_some_and(|(l, r)| l != r)
+    };
+    different(&x.isrc, &y.isrc) || different(&x.shazam_id, &y.shazam_id)
+}
+
+fn airing_names(a: (&str, &str), b: (&str, &str)) -> bool {
+    use std::sync::LazyLock;
+    static CREDIT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:(?:feat(?:uring)?|ft)\.?\s+|w/\s*)([^()\[\]–—-]+)").unwrap()
+    });
+    static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:lp|album|single|original)\s+version\b").unwrap()
+    });
+    let key =
+        |s: &str| burrata_core::matching::normalize(&CREDIT.replace_all(s, "")).replace(' ', "");
+    let title = |s: &str| key(&VERSION.replace_all(s, ""));
+    if title(a.1) != title(b.1) {
+        return false;
+    }
+    if key(a.0) == key(b.0) {
+        return true;
+    }
+    // A guest in the title may be listed as a second performer instead.
+    let moved = |(artist, title): (&str, &str), artists: &str| {
+        artists.rsplit_once(" & ").is_some_and(|(lead, guest)| {
+            key(lead) == key(artist)
+                && [artist, title].iter().any(|field| {
+                    CREDIT
+                        .captures_iter(field)
+                        .any(|credit| key(&credit[1]) == key(guest))
+                })
+        })
+    };
+    moved(a, b.0) || moved(b, a.0)
+}
+
+fn enriched(mut known: RadioTrackMetadata, extra: &RadioTrackMetadata) -> RadioTrackMetadata {
+    known.artwork_url = known.artwork_url.or_else(|| extra.artwork_url.clone());
+    known.album = known.album.or_else(|| extra.album.clone());
+    known.year = known.year.or_else(|| extra.year.clone());
+    if let Some(ids) = &extra.identifiers {
+        let saved = known.identifiers.get_or_insert_with(Default::default);
+        saved.isrc = saved.isrc.take().or_else(|| ids.isrc.clone());
+        saved.shazam_id = saved.shazam_id.take().or_else(|| ids.shazam_id.clone());
+        saved.apple_music_url = saved
+            .apple_music_url
+            .take()
+            .or_else(|| ids.apple_music_url.clone());
+    }
+    known
+}
+
 /// What a fingerprint result may change about a song already established for this station tag. A result
 /// for the same song that drops the mix/version qualifier is a downgrade and the established identity
 /// stays; a result that keeps the qualifier may use the fingerprint's spelling ("Kaskade Remix"); a
@@ -146,7 +205,7 @@ pub fn settle_identification(
     identified: RadioTrackMetadata,
 ) -> RadioTrackMetadata {
     match established {
-        Some(known) if same_song(known, &identified) => {
+        Some(known) if same_song(known, &identified) && !conflicting_ids(known, &identified) => {
             if has_qualifier(&known.title) && !has_qualifier(&identified.title) {
                 let mut qualified = known.clone();
                 qualified.identifiers = identified.identifiers;
@@ -174,7 +233,10 @@ pub fn adopt_identification(
         .and_then(|state| state.audio.as_ref())
         .filter(|(_, at)| at.elapsed() <= Duration::from_secs(45 * 60))
         .map(|(track, _)| track.clone());
-    let settled = settle_identification(station_reported.or(earlier.as_ref()), identified);
+    let settled = match station_reported.or(earlier.as_ref()) {
+        Some(tag) if same_radio_airing(tag, &identified) => enriched(tag.clone(), &identified),
+        known => settle_identification(known, identified),
+    };
     record_played_radio_identification(station_id, generation, Some(&settled));
     Some(settled)
 }
@@ -199,7 +261,7 @@ pub fn reconcile_played_radio_metadata(
         // that first conflicting tag like a previously observed stale tag.
         if state.last_station_pair.is_none()
             && state.audio.as_ref().is_some_and(|(audio, at)| {
-                at.elapsed() <= Duration::from_secs(45) && metadata_pair(audio) != pair
+                at.elapsed() <= Duration::from_secs(45) && !same_radio_airing(audio, reported)
             })
         {
             state.rejected_station_pair = Some(pair.clone());
@@ -207,12 +269,21 @@ pub fn reconcile_played_radio_metadata(
         if state
             .rejected_station_pair
             .as_ref()
-            .is_some_and(|rejected| *rejected != pair)
+            .is_some_and(|old| !airing_names((&old.0, &old.1), (&pair.0, &pair.1)))
         {
             state.rejected_station_pair = None;
         }
-        state.last_station_pair = Some(pair.clone());
-        if state.rejected_station_pair.as_ref() != Some(&pair) {
+        state.last_station_pair = Some(pair);
+        if state.rejected_station_pair.is_none() {
+            if let Some((audio, _)) = &mut state.audio {
+                if same_radio_airing(audio, reported) {
+                    *audio = enriched(audio.clone(), reported);
+                    return Some(audio.clone());
+                }
+            }
+            // A missing poll after a change must not resurrect the previous cover or name.
+            state.audio = None;
+            state.lasts_until = None;
             return Some(reported.clone());
         }
     }
@@ -1514,6 +1585,36 @@ mod identity_tests {
             observed_at: None,
             metadata_confidence: "SongRec".into(),
         }
+    }
+
+    #[test]
+    fn station_identity_accumulates_details_without_erasing_real_versions() {
+        let tag = meta("Walking on a Dream!");
+        let mut shown = tag.clone();
+        for version in ["LP", "Album", "Single", "Original"] {
+            let mut found = meta(&format!("Walking on a Dream ({version} Version)"));
+            found.artist.push_str(" feat. Guest");
+            found.album = Some("Album".into());
+            found.identifiers.get_or_insert_with(Default::default).isrc =
+                Some("USAAA0000001".into());
+            shown = adopt_identification("steady-tag", 1, Some(&shown), Some(found)).unwrap();
+            assert_eq!(shown.title, tag.title);
+            assert_eq!(shown.artist, tag.artist);
+            assert_eq!(shown.album.as_deref(), Some("Album"));
+        }
+        for version in ["Live", "Remix", "Acoustic"] {
+            assert!(!same_radio_airing(
+                &shown,
+                &meta(&format!("Walking on a Dream ({version})"))
+            ));
+        }
+        let mut other = tag.clone();
+        other.identifiers.get_or_insert_with(Default::default).isrc = Some("USAAA0000002".into());
+        assert!(!same_radio_airing(&shown, &other));
+        assert_eq!(
+            adopt_identification("steady-tag", 1, Some(&shown), Some(other.clone())),
+            Some(other)
+        );
     }
 
     #[test]
