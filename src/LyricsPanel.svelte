@@ -12,6 +12,7 @@
   import LanguagePicker from "./LanguagePicker.svelte";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import LyricsLookupPopup, { type LookupRequest } from "./LyricsLookupPopup.svelte";
+  import { lyricsSize, resizeLyrics, sizes } from "./lib/lyrics-size";
   import { lyricsPress, type LyricsPressOptions } from "./lib/lyrics-press";
   import { lyricsAction, lyricsLookup, type PhraseModel } from "./lib/lyrics-lookup.svelte";
   import { rememberSongLanguages, sameLanguage as sameTongue, songLanguageChoice, translationTarget, type SongLanguageChoice } from "./lib/translation-target";
@@ -571,21 +572,27 @@
     timingFromLine = false; timingNotice = "";
   });
   $effect(() => {
+    void $lyricsSize; // Re-measure the active row after wrapping changes.
     const active = activeLine, content = lyrics, container = lyricScroll;
     if (active < 0 || !container || content?.status !== "synced" || lyricsSearchQuery.trim() || lookup || phrase) return;
     const inTab = inlineRequested && !fullscreen;
     void tick().then(() => {
       const line = lineNodes[active];
       if (!line || lyricScroll !== container) return;
+      // Keep the usual cue position for short lines. Centre tall wrapped rows or show their start.
+      const inset = (height: number) => Math.max(0, Math.min(height * 0.4, (height - line.offsetHeight) / 2));
       const tab = inTab && container.closest<HTMLElement>('[role="tabpanel"]');
       if (tab) {
         const top = tab.scrollTop + line.getBoundingClientRect().top - tab.getBoundingClientRect().top;
-        // Bars lie over the ends of the tab (its scroll padding): the line goes into the part between them.
-        const style = getComputedStyle(tab), above = parseFloat(style.scrollPaddingTop) || 0, below = parseFloat(style.scrollPaddingBottom) || 0;
-        scrollByApp(tab, { top: Math.max(0, top - above - (tab.clientHeight - above - below) * 0.4), behavior: "smooth" });
+        // The sticky lyrics toolbar sits below the bars covered by the tab's scroll padding.
+        const style = getComputedStyle(tab);
+        const toolbar = panel?.querySelector<HTMLElement>(".lyrics-heading")?.offsetHeight ?? 0;
+        const above = (parseFloat(style.scrollPaddingTop) || 0) + toolbar;
+        const below = parseFloat(style.scrollPaddingBottom) || 0;
+        scrollByApp(tab, { top: Math.max(0, top - above - inset(tab.clientHeight - above - below)), behavior: "smooth" });
         return;
       }
-      if (typeof container.scrollTo === "function") container.scrollTo({ top: Math.max(0, line.offsetTop - container.offsetTop - container.clientHeight * 0.4), behavior: "smooth" });
+      if (typeof container.scrollTo === "function") container.scrollTo({ top: Math.max(0, line.offsetTop - container.offsetTop - inset(container.clientHeight)), behavior: "smooth" });
     });
   });
 
@@ -874,7 +881,7 @@
 
 <svelte:window onkeydowncapture={fullscreenEscape} onkeydown={trapFullscreenTab} />
 <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
-<article class="lyrics-panel" class:fullscreen bind:this={panel} style:bottom={fullscreen ? `${Math.max(0,Number.isFinite(bottomInset)?bottomInset:0)}px` : undefined} tabindex={fullscreen ? -1 : undefined} role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen ? "true" : undefined} aria-owns={fullscreen ? playbackControlsId : undefined} aria-label={fullscreen ? "Fullscreen lyrics" : "Lyrics"} onkeydown={lyricsKeys}>
+<article class="lyrics-panel" style:--lyrics-scale={$lyricsSize / 100} class:fullscreen bind:this={panel} style:bottom={fullscreen ? `${Math.max(0,Number.isFinite(bottomInset)?bottomInset:0)}px` : undefined} tabindex={fullscreen ? -1 : undefined} role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen ? "true" : undefined} aria-owns={fullscreen ? playbackControlsId : undefined} aria-label={fullscreen ? "Fullscreen lyrics" : "Lyrics"} onkeydown={lyricsKeys}>
   <div class="lyrics-heading">{#if !inlineRequested && !pinned || transcriptOpen}<h2 title={lyrics?.provider === "shazam" ? "Lyrics from Shazam identification" : undefined}>{transcriptOpen ? "YouTube transcript" : "Lyrics"}</h2>{/if}<div class="lyrics-actions">
     {#if open}
       {#if lyricsSearchItems.length}<button type="button" aria-label="Search lyrics" aria-expanded={lyricsSearchOpen} title="Search lyrics" onclick={()=>void toggleLyricsSearch()}>⌕</button>{/if}
@@ -882,6 +889,12 @@
         <span class="lyrics-translation-controls"><button type="button" class:enabled={showTranslation} aria-busy={translating} aria-label="Show translation" aria-pressed={showTranslation} title={showTranslation ? "Hide translation" : "Show translation"} onclick={toggleTranslation}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 5h12M9 2v3M5 5c1 5 4 8 8 10M13 5c-1 5-4 8-9 11M13 21l4-10 4 10M14.5 18h5"/></svg></button></span>
       {/if}
       <details use:dismissDetails class="lyrics-menu" bind:this={optionsMenu}><summary class="dropdown-trigger" aria-label="Lyrics options" title="Lyrics options"><MenuIcon name="more" /></summary><div class="lyrics-menu-content dropdown-menu">
+        <div class="lyrics-size">
+          <span>Text size</span>
+          <button type="button" aria-label="Smaller lyrics" disabled={$lyricsSize === sizes[0]} onclick={() => resizeLyrics(-1)}>−</button>
+          <button type="button" aria-label="Reset lyrics text size" onclick={() => resizeLyrics(0)}>{$lyricsSize}%</button>
+          <button type="button" aria-label="Larger lyrics" disabled={$lyricsSize === sizes[sizes.length - 1]} onclick={() => resizeLyrics(1)}>+</button>
+        </div>
     {#if transcriptVideoId}<button type="button" class="dropdown-option" disabled={transcriptBusy} onclick={() => { if (optionsMenu) optionsMenu.open = false; void toggleYoutubeTranscript(); }}>{transcriptOpen ? "Show song lyrics" : "Show YouTube transcript"}</button>{/if}
     {#if !transcriptOpen}
     {#if findLyrics && !unidentifiedRadio}<button class="lyrics-other-results dropdown-option" type="button" aria-expanded={candidatesOpen} onclick={() => {if(optionsMenu)optionsMenu.open=false; void showCandidates();}}>Other lyric results</button>{/if}
@@ -1019,7 +1032,12 @@
 <style>
   .candidate-sort{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;font-size:12px;color:var(--muted)}
   .translation-notice{display:flex;align-items:center;gap:.75rem;color:var(--muted);font-size:.85rem}.translation-notice:empty{display:none}.translation-notice button{flex:none}
+  .lyrics-size{display:grid;grid-template-columns:1fr 36px 60px 36px;align-items:center;padding:0 6px;font-size:14px}
+  .lyrics-size button{min-height:36px;padding:0;font-variant-numeric:tabular-nums}
   .lyrics-menu{position:relative}
+  @media(max-width:500px){
+    .lyrics-menu{position:static}
+  }
   .lyrics-menu summary{display:grid;place-items:center;width:34px;height:34px;cursor:pointer;list-style:none;font-size:18px}
   .lyrics-menu summary::-webkit-details-marker{display:none}
   .lyrics-menu-content{position:absolute;right:0;top:calc(100% + 4px);z-index:3;width:min(350px,calc(100vw - 48px));max-height:65vh;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;display:grid;gap:4px}
@@ -1035,8 +1053,8 @@
   .lyrics-search{display:flex;align-items:center;gap:.4rem;flex:none;padding:.1rem 0}.lyrics-search input{min-width:0;flex:1;padding:.45rem .6rem;border:1px solid var(--line,#454a50);border-radius:6px;background:var(--surface,#18221d);color:var(--text,#e5ebe7)}.lyrics-search-count{min-width:4.2rem;text-align:center;color:var(--muted,#9ca69f);font-size:.78rem;font-variant-numeric:tabular-nums}.lyrics-search button{min-width:32px;padding:.35rem}.lyrics-panel :global(mark){background:#a4dc72;color:#172019;border-radius:2px}.lyrics-panel :global(mark.current-search-match){background:#ffcf58;color:#17130b;outline:2px solid #fff2a8;outline-offset:1px}
   .lyrics-panel.fullscreen{position:fixed;inset:0;z-index:2000;box-sizing:border-box;padding:12px clamp(20px,4vw,60px) 20px;background:var(--surface,#18221d);color:var(--text,#e5ebe7);display:flex;flex-direction:column;gap:6px;overflow:hidden;border-radius:0}
   .fullscreen .lyrics-heading{position:relative;z-index:4;align-items:center;min-height:34px}.fullscreen .lyrics-heading h2{margin:0;font-size:18px}
-  .fullscreen .lyrics-scroll,.fullscreen .lyrics-unsynced{flex:1;min-height:0;max-height:none;font-size:clamp(18px,2.5vw,32px)}
-  .fullscreen .lyrics-scroll p{font-size:clamp(18px,2.5vw,32px)}
+  .fullscreen .lyrics-scroll,.fullscreen .lyrics-unsynced{flex:1;min-height:0;max-height:none;font-size:calc(clamp(18px,2.5vw,32px) * var(--lyrics-scale))}
+  .fullscreen .lyrics-scroll p{font-size:inherit}
   .lyrics-actions{display:flex;align-items:center;gap:.5rem;flex-shrink:0}.lyrics-actions .lyrics-translation-controls{padding:0}
 .lyrics-heading{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:0 1rem}.lyrics-heading > h2{flex:1 1 0;min-width:0}.translation-ask{display:grid;gap:4px;font-size:13px;color:var(--muted)}.lyrics-heading > :is(.translation-ask,.translation-notice,.lyrics-timing-notice){flex:1 0 100%;box-sizing:border-box;padding-block:.2rem}
   /* The toolbar (search, translation, options) stays in view while the lyrics scroll or auto-scroll: sticky to the top of whatever scrolls. */
@@ -1045,14 +1063,15 @@
   h2{font-size:24px;margin:0 0 8px}.lyrics-status{margin:.15rem 0 .8rem;color:var(--muted,#b5beb8);font-size:.83rem;line-height:1.45}
   
   .lyrics-open{flex:none}.lyrics-scroll{max-height:min(42vh,420px);overflow:auto;overscroll-behavior:contain;scroll-behavior:smooth;padding:.25rem .45rem}
-  .lyrics-scroll p{margin:0;padding:.5rem .3rem;color:var(--muted,#9ca69f);line-height:1.5;font-size:1rem}
+  .lyrics-scroll p{margin:0;padding:.5rem .3rem;color:var(--muted,#9ca69f);line-height:1.5;font-size:calc(1rem * var(--lyrics-scale))}
   .raised{padding-bottom:90dvh !important}
   .raised [data-lyric-line]{scroll-margin-top:12px}
   .lyrics-scroll p.active{color:var(--text,#f0f4f1);font-weight:650}
   .lyrics-line-row.setting-timing,.lyrics-line-row:has(.lyrics-seek-line){position:relative;border-radius:6px}.lyrics-line-row.setting-timing:has(.lyrics-set-line:hover),.lyrics-line-row.setting-timing:has(.lyrics-set-line:focus-visible){background:#ffffff0a;outline:1px solid var(--accent,#b7e88b)}.lyrics-set-line,.lyrics-seek-line{position:absolute;inset:0;z-index:1;width:100%;height:100%;padding:0;border:0;background:transparent;cursor:crosshair}.lyrics-seek-line{cursor:pointer}.lyrics-seek-line:focus-visible{outline:2px solid var(--accent,#b7e88b);outline-offset:1px}.lyrics-timing-notice{display:flex;align-items:center;gap:.7rem;padding:.3rem .15rem;color:var(--muted,#b5beb8);font-size:.82rem}.lyrics-timing-notice button{padding:.2rem .4rem;font-size:inherit}
   .lyrics-translation-controls{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;padding:.65rem .15rem 0}.lyrics-line-row{min-width:0}.lyrics-line-row.translated-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;padding:0}.lyrics-line-row.translated-row p{margin:0;min-width:0;overflow-wrap:anywhere}.lyrics-plain-rows .translated-line{color:var(--text,#f0f4f1)}
   .lyrics-column-headings{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;padding:0 .75rem;color:var(--muted,#8f9c94);font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;flex:none;position:relative;z-index:1;padding-block:.2rem .4rem}
-  .lyrics-unsynced{max-height:min(42vh,420px);overflow:auto;white-space:pre-wrap;line-height:1.65;color:var(--text,#f0f4f1)}
+  .lyrics-scroll,.lyrics-unsynced{overflow-wrap:anywhere;touch-action:pan-y;min-width:0}
+  .lyrics-unsynced{font-size:calc(1em * var(--lyrics-scale));max-height:min(42vh,420px);overflow:auto;white-space:pre-wrap;line-height:1.65;color:var(--text,#f0f4f1)}
   .lyrics-sync{display:grid;justify-items:start;gap:.35rem;padding:.7rem .15rem 0}.lyrics-sync small{max-width:42rem;color:var(--muted,#8f9c94);line-height:1.4}.lyrics-sync p{margin:0;color:var(--muted,#b5beb8);font-size:.85rem}
   .lyrics-timing{display:grid;gap:.6rem;padding:.65rem .15rem 0;color:var(--muted,#b5beb8);font-size:.8rem}.lyrics-timing-stepper{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.5rem}.lyrics-timing-stepper span{text-align:center;font-variant-numeric:tabular-nums}.lyrics-timing button{padding:.4rem .5rem}.lyrics-timing button:disabled{opacity:.5;cursor:default}.lyrics-timing .lyrics-reset{justify-self:end}
   /* Over the line's seek button, so that words can be pressed and selected. */
