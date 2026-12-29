@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { HttpTransport } from "./http-transport";
 import { PartySpeaker, type PartyRoles } from "./party-speaker";
 
 function setup() {
@@ -27,10 +28,62 @@ describe("browser speaker", () => {
     await player.poll();
     expect(sign).not.toHaveBeenCalled();
     await player.poll(true);
+    expect(sign).toHaveBeenCalledWith("song", { probe: true, preload: true });
     expect(audio.currentTime).toBe(23);
     expect(audio.muted).toBe(false);
     expect(send).toHaveBeenCalledWith({ action: "report", revision: 5, entryId: "e", partyId: "p", position: 23 });
     player.destroy();
+  });
+  it("asks once through stream signing on play and keeps the unverified mark across polls", async () => {
+    const { audio, send, state } = setup();
+    state.isSpeaker = true;
+    state.output = { target: null, remote: true, prepare: false, release: false };
+    const item = state.playback!.nowPlaying!;
+    item.paused = true;
+    audio.pause.mockImplementation(() => { Object.assign(audio, { paused: true }); });
+    audio.play.mockImplementation(async () => { Object.assign(audio, { paused: false }); });
+    const match = vi.fn(() => ({ sourceMetadata: { aiMatched: true } }));
+    const http = new HttpTransport({ guest: true, fetch: async (url, init) => {
+      expect(url).toBe("/v1/stream/sign");
+      const body = JSON.parse(String(init?.body));
+      const eligible = body.trackId === "song" && body.probe && !body.preload;
+      return Response.json(eligible
+        ? { url: "/matched", info: { unverified: match() } }
+        : { probeError: { status: 404 } });
+    } });
+    const changed = vi.fn(), failed = vi.fn();
+    const player = new PartySpeaker(send, http.signStream.bind(http), changed, failed, () => audio as unknown as HTMLAudioElement);
+    await player.poll(true);
+    item.paused = false;
+    await player.poll();
+    expect(failed).not.toHaveBeenCalled();
+    expect(match).toHaveBeenCalledOnce();
+    expect(audio).toMatchObject({ src: "/matched", muted: false });
+    expect(audio.play).toHaveBeenCalledOnce();
+    expect(changed).toHaveBeenLastCalledWith(state, true);
+    player.destroy();
+  });
+  it("keeps the muted element when the next song takes longer than the old watchdog", async () => {
+    vi.useFakeTimers();
+    const { player, audio, send, state, sign } = setup();
+    try {
+      await player.poll(true);
+      send.mockResolvedValue({
+        ...state, isSpeaker: true,
+        output: { target: null, remote: true, prepare: false, release: false },
+        playback: { nowPlaying: { ...state.playback!.nowPlaying!, entryId: "next" } },
+      });
+      sign.mockImplementationOnce(async () => {
+        await vi.advanceTimersByTimeAsync(11000);
+        return { url: "/next" };
+      });
+      await player.poll();
+      expect(audio).toMatchObject({ src: "/next", muted: false });
+      expect(audio.removeAttribute).not.toHaveBeenCalled();
+    } finally {
+      player.destroy();
+      vi.useRealTimers();
+    }
   });
   it("declines an invitation without signing or playing", async () => {
     const { player, audio, send, sign, state } = setup();

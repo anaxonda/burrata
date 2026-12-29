@@ -1852,6 +1852,7 @@ impl Steps for Playback<'_> {
     async fn open(&self, choice: Candidate) -> Option<ResolvedSource> {
         open(
             self.store,
+            &self.asker.store,
             self.acquisition,
             self.track,
             choice,
@@ -1868,6 +1869,7 @@ impl Steps for Playback<'_> {
 #[allow(clippy::too_many_arguments)]
 async fn open(
     store: &Store,
+    decisions: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
     choice: Candidate,
@@ -1930,7 +1932,7 @@ async fn open(
     fresh.duration_seconds = source.duration.or(fresh.duration_seconds);
     if fresh.id != id || !fits(&fresh) {
         // The upload is not what the search said it was.
-        let _ = store.reject_ai_match(&track.id, &id, false);
+        let _ = decisions.reject_ai_match(&track.id, &id, false);
         return None;
     }
     mark(candidate);
@@ -2210,7 +2212,7 @@ async fn ask_for_playback(
             .flatten()
             .filter_map(|id| id.as_str().map(str::to_owned))
             .chain(run_store_on_blocking_worker(|| {
-                crate::album_fallback::refused_videos(store, track)
+                crate::album_fallback::refused_videos(&decisions, track)
             }))
             .collect(),
         matching_level: settings.matching_level,
@@ -2220,6 +2222,7 @@ async fn ask_for_playback(
         let own = SourceTrace::new(trace.native_operation_id.clone(), None, None);
         if let Some(source) = open(
             store,
+            &decisions,
             acquisition,
             track,
             choice,

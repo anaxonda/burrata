@@ -628,12 +628,20 @@ mod starter_tests {
         let host = start().await.unwrap();
         let p = &host.service.party;
         let (device, token) = start_guest_party(&host).await;
+        let devices = &p.bound().unwrap().devices;
+        let mut grant = devices.guest_permissions(&device.id).unwrap();
+        grant.ai_matching = false;
+        devices
+            .set_guest_permissions(&device.id, grant.clone())
+            .unwrap();
         let ctx = &host.service.ctx;
         let track = Track {
             id: "deezer:123".into(),
             provider: "deezer".into(),
             provider_id: "123".into(),
             title: "Song".into(),
+            artist: "Artist".into(),
+            duration_seconds: Some(180.),
             ..Default::default()
         };
         ctx.store.cache_track(&track).unwrap();
@@ -660,7 +668,7 @@ mod starter_tests {
         let ctx = &host.service.ctx;
         let view = CALLER
             .scope(
-                session,
+                session.clone(),
                 p.tool(ctx, "party_control", &json!({"action":"state"})),
             )
             .await
@@ -670,6 +678,45 @@ mod starter_tests {
         assert_eq!(view["playback"]["nowPlaying"]["track"]["id"], track.id);
         assert_eq!(view["playback"]["status"], "paused");
         assert!(engine(ctx).unwrap().queue_position().0.is_empty());
+        let mut settings = ctx.store.settings().unwrap();
+        settings.ai_matching.enabled = true;
+        ctx.store.save_settings(&settings).unwrap();
+        assert!(ctx.store.is_guest_song(&track.id).unwrap());
+        assert!(!ctx
+            .store
+            .may_ask_for_playback(&track.id, Some(&device.id), false));
+        let transfer = |action: &str, revision: &Value| {
+            json!({
+                "action":action, "target":"server", "partyId":view["partyId"],
+                "revision":revision, "entryId":view["playback"]["nowPlaying"]["entryId"]
+            })
+        };
+        let moved = p
+            .tool(ctx, "party_control", &transfer("move", &view["revision"]))
+            .await
+            .unwrap();
+        CALLER
+            .scope(
+                session,
+                p.tool(
+                    ctx,
+                    "party_control",
+                    &transfer("released", &moved["revision"]),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(p.host_view(ctx).unwrap()["roles"]["speaker"], "server");
+        assert!(!ctx.store.may_ask_for_playback(&track.id, None, false));
+        assert!(!ctx
+            .store
+            .spend_playback_match(&track.id, "test", false, None, None)
+            .unwrap());
+        assert!(ctx.store.spend_ai_request("guest-match", 1).unwrap());
+        // The same queued song becomes eligible only when the owner restores the grant.
+        grant.ai_matching = true;
+        b.devices.set_guest_permissions(&device.id, grant).unwrap();
+        assert!(ctx.store.may_ask_for_playback(&track.id, None, false));
         p.lock()
             .as_mut()
             .unwrap()
@@ -680,6 +727,7 @@ mod starter_tests {
         assert_eq!(p.guest_count(), 0);
         assert!(p.touch(&device.id));
         assert_eq!(p.guest_count(), 1);
+
         p.end(None, false).unwrap();
         assert!(b.devices.authenticate(&token).is_none());
         host.shutdown().await;

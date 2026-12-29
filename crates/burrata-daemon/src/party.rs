@@ -1206,7 +1206,15 @@ impl Party {
         state.as_ref().is_some_and(|a| {
             a.rules.ai_matching
                 && a.guests.get(id).is_some_and(|g| {
-                    g.last_seen.elapsed() < CONNECTED_WINDOW || a.starter.as_deref() == Some(id)
+                    if a.starter.as_deref() != Some(id) {
+                        return g.last_seen.elapsed() < CONNECTED_WINDOW;
+                    }
+                    // Recovery can give the starter a party-only session. Their
+                    // original listening grant still controls paid requests.
+                    self.bound()
+                        .ok()
+                        .and_then(|b| b.devices.guest_permissions(id))
+                        .is_some_and(|p| p.can_start_party && p.ai_matching)
                 })
         })
     }

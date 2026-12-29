@@ -369,6 +369,64 @@ async fn guest_stream_uses_the_server_connection_and_remembers_refusals_across_p
 }
 
 #[tokio::test]
+async fn public_replay_respects_album_refusals_and_keeps_failed_extractions_on_the_server() {
+    let (_dir, server) = store();
+    let track = named("guest-replay");
+    let manager = Arc::new(playback_manager(&server, "https://ai.example/v1".into()));
+    let ai = FakeAi::new(&[r#"{"match":1}"#]);
+    assert!(asker(&server, ai, track.clone())
+        .ask(&[right()], true)
+        .await
+        .unwrap()
+        .choice
+        .is_some());
+    crate::album_fallback::remember_for_test(&server, &track, "aaaaaaaaaaa");
+    crate::album_fallback::decide(&server, &track, "test-list", "refuse").unwrap();
+
+    // The refused playlist blocks replay. Once cleared, the real duration
+    // contradicts the choice. A third, fresh resolver must skip that upload.
+    for attempt in 0..3 {
+        if attempt == 1 {
+            crate::album_fallback::decide(&server, &track, "test-list", "clear").unwrap();
+        }
+        let (_public_dir, public) = store();
+        let mut settings = public.settings().unwrap();
+        settings.yt_dlp_path = "/unused-recovery-fixture".into();
+        public.save_settings(&settings).unwrap();
+        crate::native_names::remember_for_test(&public, &track, &[], &["한서빈"]);
+        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+        let fixture = extraction(&track, deadline, 500.);
+        let isolated = playback_manager(&public, "https://ai.example/v1".into())
+            .with_recovery_fixture_for_test(fixture.clone());
+        let trace = SourceTrace::new(None, None, None);
+        let (_stop, cancel) = watch::channel(false);
+        let lookup = ask_for_playback(
+            &public,
+            &isolated,
+            &track,
+            &settings,
+            cancel,
+            &trace,
+            deadline,
+            deadline.instant(),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let result = guest_stream(
+            "listener".into(),
+            manager.clone(),
+            allowing(AiUse::Remembered, lookup),
+        )
+        .await;
+        assert!(matches!(result, Help::Nothing));
+        assert_eq!(fixture.extractions.load(Ordering::SeqCst) > 0, attempt == 1);
+    }
+    assert_eq!(
+        server.ai_match_record(&track.id).unwrap()["rejected"],
+        json!([right().id])
+    );
+}
+
+#[tokio::test]
 async fn native_next_asks_once_only_while_authorized_and_skipping_still_asks() {
     let (_directory, store) = store();
     let (address, asked) = service(json!({"match":0})).await;
@@ -790,6 +848,7 @@ async fn a_missing_edit_cannot_hide_a_tribute_at_selection_or_playback() {
             .with_recovery_fixture_for_test(fixture);
         let (_stop, cancel) = watch::channel(false);
         let played = open(
+            &store,
             &store,
             &manager,
             &fresh_track,
