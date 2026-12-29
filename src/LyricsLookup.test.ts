@@ -69,6 +69,44 @@ const press = async (node: HTMLElement, ms: number, init: PointerEventInit = {})
 const lookups = () => call.mock.calls.filter(([name]) => name === "lookup_dictionary_word").map(([, args]) => args);
 
 describe("looking up words in lyrics", () => {
+  it.each([false, true])("resizes without seeking or looking up words (lookup %s)", async enabled => {
+    lyricsLookup.set(enabled);
+    const { target, onSeek } = await show();
+    const node = enabled ? word("t'aime") : target.querySelector<HTMLElement>(".lyrics-seek-line")!;
+    const size = target.querySelector('[aria-label="Reset lyrics text size"]')!;
+    const wheel = (ctrlKey: boolean) => node.dispatchEvent(new WheelEvent("wheel", { ctrlKey, deltaY: -1, bubbles: true, cancelable: true }));
+    const touch = (type: string, ...xs: number[]) => node.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }),
+      { touches: xs.map(clientX => ({ clientX, clientY: 0 })) }));
+    try {
+      expect(wheel(false)).toBe(true);
+      expect(wheel(true)).toBe(false);
+      await click(node);
+      expect(size.textContent).toBe("115%");
+      pointer(node, "down", { pointerType: "touch" });
+      expect(touch("touchstart", 0)).toBe(true);
+      pointer(node, "down", { pointerType: "touch", pointerId: 2, isPrimary: false });
+      expect(touch("touchstart", 0, 100)).toBe(false);
+      expect(touch("touchmove", 0, 125)).toBe(false);
+      await tick();
+      expect(size.textContent).toBe("115%");
+      expect(touch("touchmove", 0, 140)).toBe(false);
+      await tick();
+      expect(size.textContent).toBe("130%");
+      expect(touch("touchmove", 0, 100)).toBe(false);
+      expect(touch("touchend", 0)).toBe(false);
+      pointer(node, "up", { pointerType: "touch" });
+      expect(touch("touchend")).toBe(false);
+      await click(node);
+      expect(size.textContent).toBe("115%");
+      expect(onSeek).not.toHaveBeenCalled();
+      expect(lookups()).toEqual([]);
+      expect(popup()).toBeNull();
+      await press(node, 0);
+      if (enabled) expect(popup()).toBeTruthy();
+      else expect(onSeek).toHaveBeenCalledWith(10);
+    } finally { localStorage.removeItem("burrata.lyrics-text-size.v1"); }
+  });
+
   it("changes nothing while it is off, or where it is not offered", async () => {
     const { target, onSeek } = await show();
     const plain = target.querySelector(".lyrics-scroll")!.outerHTML;

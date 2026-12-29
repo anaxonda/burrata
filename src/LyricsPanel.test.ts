@@ -25,6 +25,51 @@ function render(result: CurrentTrackLyrics, absolutePosition = 0, extra: Record<
 }
 
 describe("LyricsPanel", () => {
+  it("steps through saved text sizes without closing the menu, restores and resets them", async () => {
+    const key = "burrata.lyrics-text-size.v1";
+    localStorage.setItem(key, "120");
+    try {
+      const { target } = render({ status: "synced", provider: "lrclib",
+        lines: [{ timeSeconds: 1, text: "A long line" }] }, 2, { pinned: true });
+      await settle();
+      const menu = target.querySelector<HTMLDetailsElement>(".lyrics-menu")!;
+      menu.querySelector("summary")!.click();
+      const button = (label: string) => menu.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+      const smaller = button("Smaller lyrics"), larger = button("Larger lyrics"), reset = button("Reset lyrics text size");
+      const scroll = target.querySelector<HTMLElement>(".lyrics-scroll")!;
+      scroll.scrollTo = vi.fn();
+      expect(reset.textContent).toBe("100%");
+      Object.defineProperty(scroll, "clientHeight", { value: 200 });
+      Object.defineProperties(scroll.querySelector(".lyrics-line-row")!, {
+        offsetTop: { value: 500 }, offsetHeight: { value: 120 },
+      });
+      const step = async (control: HTMLButtonElement, size: number) => {
+        control.click();
+        await tick();
+        expect(menu.open).toBe(true);
+        expect(reset.textContent).toBe(size + "%");
+        expect(smaller.disabled).toBe(size === 70);
+        expect(larger.disabled).toBe(size === 200);
+        expect(target.querySelector<HTMLElement>(".lyrics-panel")!.style.getPropertyValue("--lyrics-scale")).toBe(String(size / 100));
+      };
+      for (const size of [90, 80, 70, 70]) await step(smaller, size);
+      for (const size of [80, 90, 100, 115, 130, 150, 175, 200, 200]) await step(larger, size);
+      expect(scroll.scrollTo).toHaveBeenCalledWith({ top: 460, behavior: "smooth" });
+      expect(localStorage.getItem(key)).toBe("200");
+      await destroy?.();
+      const plain = render({ status: "unsynced", provider: "lrclib", plainLyrics: "Plain lyrics" }, 0, { inlineRequested: true });
+      await settle();
+      const restored = plain.target.querySelector<HTMLButtonElement>('[aria-label="Reset lyrics text size"]')!;
+      expect(restored.textContent).toBe("200%");
+      plain.target.querySelector("summary")!.click();
+      restored.click();
+      await tick();
+      expect(restored.closest("details")!.open).toBe(true);
+      expect(restored.textContent).toBe("100%");
+      expect(localStorage.getItem(key)).toBe("100");
+    } finally { localStorage.removeItem(key); }
+  });
+
   it("offers the setting, not a useless Retry, when translation is not set up", async () => {
     for (const openTranslationSettings of [vi.fn(), undefined]) {
       const { target } = render({ status: "unsynced", provider: "lrclib", sourceHash: "h", lines: [{ id: "a", timeSeconds: null, text: "Una línea" }] }, 0, { openTranslationSettings });
