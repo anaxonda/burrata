@@ -1,7 +1,7 @@
 use super::*;
 use std::{collections::HashSet, time::Instant};
 
-const FIRST: &str = "artists.search.display-first.v1";
+const FIRST: &str = "artists.search.display-first.v2";
 const ARTISTS: &str = "artists.search.musicbrainz";
 
 #[derive(Default)]
@@ -44,6 +44,31 @@ impl Kind {
                 format!("v3:{q}:{page}:{size}"),
             ),
         }
+    }
+
+    // A partial conversion could hide a joint credit even on the last page.
+    fn mirror_rows(self, data: &Value, limit: u32) -> Option<Vec<Value>> {
+        let raw = data.as_array()?;
+        if raw.len() > limit as usize {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        for item in raw {
+            let row = match self {
+                Self::Artist => {
+                    let mut row = crate::lidarr_metadata::artist(item)?;
+                    row["aliases"] = item["aliases"].clone();
+                    row
+                }
+                Self::Album => crate::lidarr_metadata::album(item)?,
+            };
+            if !seen.insert(row["id"].as_str()?.to_ascii_lowercase()) {
+                return None;
+            }
+            rows.push(row);
+        }
+        Some(rows)
     }
 
     fn has_rows(self, data: &Value) -> bool {
@@ -99,7 +124,7 @@ impl ArtistService {
         let cached = self.store.get_provider_cache(cache, &key).ok().flatten();
         let cold = cached.is_none();
         let data = if let Some(data) = cached {
-            data
+            Some(data)
         } else {
             if self
                 .search_backoff
@@ -110,14 +135,20 @@ impl ArtistService {
             {
                 return None;
             }
-            let response = self
-                .lidarr_get(
-                    path,
-                    &[("query", query.to_owned()), ("limit", limit.to_string())],
-                )
-                .await;
+            self.lidarr_get(
+                path,
+                &[("query", query.to_owned()), ("limit", limit.to_string())],
+            )
+            .await
+            .ok()
+        };
+        let validated = data.and_then(|data| {
+            let rows = kind.mirror_rows(&data, limit)?;
+            Some((data, rows))
+        });
+        if cold {
             let mut state = self.search_backoff.lock().ok()?;
-            if response.is_err() {
+            if validated.is_none() {
                 state.failures += 1;
                 if state.failures >= 3 {
                     state.until = Some(Instant::now() + Duration::from_secs(30));
@@ -126,31 +157,10 @@ impl ArtistService {
                 return None;
             }
             *state = Backoff::default();
-            response.ok()?
-        };
-        let raw = data.as_array()?;
-        if raw.is_empty() || raw.len() > limit as usize {
-            return None;
         }
-        let mut seen = HashSet::new();
-        let mut rows = Vec::new();
-        for item in raw {
-            let parsed = match kind {
-                Kind::Artist => crate::lidarr_metadata::artist(item).map(|mut row| {
-                    row["aliases"] = item["aliases"].clone();
-                    row
-                }),
-                Kind::Album => crate::lidarr_metadata::album(item),
-            };
-            if let Some(row) = parsed {
-                if seen.insert(row["id"].as_str()?.to_ascii_lowercase()) {
-                    rows.push(row);
-                }
-            }
-        }
-        if rows.is_empty()
-            || (mode == Mode::Candidates && (rows.len() != raw.len() || rows.len() > size as usize))
-        {
+        let (data, mut rows) = validated?;
+        let more = rows.len() > size as usize;
+        if rows.is_empty() || (mode == Mode::Candidates && more) {
             return None;
         }
         if cold {
@@ -164,7 +174,7 @@ impl ArtistService {
                 row.as_object_mut()?.remove("aliases");
             }
         }
-        Some(json!({(kind.field()): rows, "lidarr":true, "more":raw.len() > size as usize}))
+        Some(json!({(kind.field()): rows, "lidarr":true, "more":more}))
     }
 
     async fn official_page(
@@ -356,6 +366,81 @@ mod tests {
         service.use_artist_fixture_endpoints(&origin);
         service.endpoints.lidarr = format!("{origin}/lidarr/");
         (service, server)
+    }
+
+    #[tokio::test]
+    async fn short_mirror_page_with_joint_credit_falls_back_for_both_albums() {
+        let app = Router::new()
+            .route(
+                "/lidarr/search/album",
+                get(|| async {
+                    let mut joint = album(2);
+                    joint["artists"] = json!([artist(1), artist(2)]);
+                    Json(json!([album(1), joint]))
+                }),
+            )
+            .route(
+                "/ws/2/release-group",
+                get(|| async {
+                    let mut joint = album(2);
+                    joint["artist-credit"] = json!([
+                        {"name":"A","artist":{"id":id(1),"name":"A"},"joinphrase":" & "},
+                        {"name":"B","artist":{"id":id(2),"name":"B"}}
+                    ]);
+                    Json(json!({"count":2,"release-groups":[album(1), joint]}))
+                }),
+            );
+        let (service, server) = fixture(app).await;
+        let page = service
+            .search_albums_for("musicbrainz", "Album", 1, &ArtistCredentials::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|r| r.release.id.clone())
+                .collect::<Vec<_>>(),
+            [id(1), id(2)]
+        );
+        assert_eq!(page.items[1].credits.len(), 2);
+        assert_eq!(page.next_page, None);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn three_malformed_successes_pause_the_mirror_on_the_fourth_lookup() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = Router::new()
+            .route(
+                "/lidarr/search/artist",
+                get(move || {
+                    let n = counter.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        Json(match n {
+                            0 => json!({"error":"invalid"}),
+                            1 => json!([{"id":"bad"}]),
+                            2 => json!([artist(1), {"id":"bad"}]),
+                            _ => json!([artist(1)]),
+                        })
+                    }
+                }),
+            )
+            .route(
+                "/ws/2/artist",
+                get(|| async {
+                    Json(json!({"count":1,"artists":[{"id":id(2),"name":"Official"}]}))
+                }),
+            );
+        let (service, server) = fixture(app).await;
+        for q in ["one", "two", "three", "four"] {
+            assert_eq!(
+                service.musicbrainz_suggestions(q).await.unwrap()[0].name,
+                "Official"
+            );
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        server.abort();
     }
 
     #[tokio::test]
@@ -563,8 +648,8 @@ mod tests {
                             match q["query"].as_str() {
                                 "slow" => wait.notified().await,
                                 "timeout" => tokio::time::sleep(Duration::from_secs(5)).await,
-                                "empty" => return Ok(Json(json!([]))),
                                 "bad" => return Ok(Json(json!([{"id":"bad"}]))),
+                                "empty" => return Ok(Json(json!([]))),
                                 _ => return Err(StatusCode::INTERNAL_SERVER_ERROR),
                             }
                             Ok(Json(json!([artist(1)])))
@@ -605,7 +690,8 @@ mod tests {
             .get_provider_cache(FIRST, "artists:slow:5")
             .unwrap()
             .is_none());
-        for q in ["empty", "bad", "timeout", "500", "again"] {
+        // A valid empty result resets the streak between malformed and transport failures.
+        for q in ["bad", "empty", "timeout", "500", "again"] {
             assert_eq!(
                 service.musicbrainz_suggestions(q).await.unwrap()[0].name,
                 "Official"

@@ -1459,7 +1459,7 @@ impl DiscoveryService {
                 let mut next = [0; 3];
                 match artists {
                     Ok((items, more)) => {
-                        next[0] = advance_youtube_music_search_page(pages[0], more);
+                        next[0] = advance_search_page(pages[0], more);
                         out.results
                             .extend(items.into_iter().map(|artist| DiscoveryResult {
                                 id: format!("{source_id}:artist:{}", artist.artist.id),
@@ -1477,7 +1477,7 @@ impl DiscoveryService {
                 }
                 match albums {
                     Ok((items, more)) => {
-                        next[1] = advance_youtube_music_search_page(pages[1], more);
+                        next[1] = advance_search_page(pages[1], more);
                         out.results
                             .extend(items.into_iter().map(|album| DiscoveryResult {
                                 id: format!("{source_id}:album:{}", album.release.id),
@@ -1495,7 +1495,7 @@ impl DiscoveryService {
                 }
                 match tracks {
                     Ok((items, more)) => {
-                        next[2] = advance_youtube_music_search_page(pages[2], more);
+                        next[2] = advance_search_page(pages[2], more);
                         for track in items {
                             let cached = self.store.cache_track(&track)?;
                             let track = Track {
@@ -1624,7 +1624,26 @@ impl DiscoveryService {
                 }
             }
             "musicbrainz" => {
-                if kind_ok(&request, "artist") {
+                // Numeric cursors from older clients start all requested kinds together.
+                // Zero means exhausted. Failed requests keep their current page.
+                let mut pages = match request
+                    .cursor
+                    .as_deref()
+                    .and_then(|c| c.strip_prefix("mb1:"))
+                {
+                    Some(values) => {
+                        parse_kind_pages(values).ok_or("Invalid MusicBrainz search cursor")?
+                    }
+                    None => [page; 3],
+                };
+                for (slot, kind) in pages.iter_mut().zip(["artist", "album", "track"]) {
+                    if !kind_ok(&request, kind) {
+                        *slot = 0;
+                    }
+                }
+                let mut next = pages;
+                if pages[0] > 0 {
+                    let page = pages[0];
                     if let Some(p) = out.musicbrainz_part(
                         self.artists
                             .search_artists_for(
@@ -1660,11 +1679,12 @@ impl DiscoveryService {
                                 data,
                             });
                         }
-                        out.next_cursor = p.has_more.then(|| (page + 1).to_string());
+                        next[0] = advance_search_page(page, p.has_more);
                         out.warnings.extend(p.warnings);
                     }
                 }
-                if kind_ok(&request, "track") {
+                if pages[2] > 0 {
+                    let page = pages[2];
                     if let Some((recordings, more)) = out.musicbrainz_part(
                         search_musicbrainz_recordings(
                             &self.artists,
@@ -1675,14 +1695,13 @@ impl DiscoveryService {
                         )
                         .await,
                     ) {
-                        if more && out.next_cursor.is_none() {
-                            out.next_cursor = Some((page + 1).to_string());
-                        }
+                        next[2] = advance_search_page(page, more);
                         out.results
                             .extend(recordings.into_iter().map(musicbrainz_recording_result));
                     }
                 }
-                if kind_ok(&request, "album") {
+                if pages[1] > 0 {
+                    let page = pages[1];
                     if let Some(a) = out.musicbrainz_part(
                         self.artists
                             .discovery_albums(q, page, limit.min(25) as u32)
@@ -1706,11 +1725,12 @@ impl DiscoveryService {
                                 data: serde_json::to_value(r).unwrap_or(Value::Null),
                             });
                         }
-                        if out.next_cursor.is_none() {
-                            out.next_cursor = a.next_page.map(|n| n.to_string());
-                        }
+                        next[1] = advance_search_page(page, a.next_page.is_some());
                         out.warnings.extend(a.warnings);
                     }
+                }
+                if next != pages && next != [0; 3] {
+                    out.next_cursor = Some(format!("mb1:{},{},{}", next[0], next[1], next[2]));
                 }
             }
             "discogs" => {
@@ -2676,15 +2696,19 @@ fn youtube_music_search_pages(cursor: Option<&str>) -> Result<[u32; 3], String> 
     };
     let invalid = || "Invalid YouTube Music search cursor".to_owned();
     let values = cursor.strip_prefix("ytm1:").ok_or_else(invalid)?;
-    let pages = values
-        .split(',')
-        .map(|value| value.parse::<u32>().ok().filter(|page| *page <= 200))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(invalid)?;
-    pages.try_into().map_err(|_| invalid())
+    parse_kind_pages(values).ok_or_else(invalid)
 }
 
-fn advance_youtube_music_search_page(page: u32, more: bool) -> u32 {
+fn parse_kind_pages(values: &str) -> Option<[u32; 3]> {
+    let mut values = values.split(',');
+    let mut pages = [0; 3];
+    for page in &mut pages {
+        *page = values.next()?.parse::<u32>().ok().filter(|n| *n <= 200)?;
+    }
+    values.next().is_none().then_some(pages)
+}
+
+fn advance_search_page(page: u32, more: bool) -> u32 {
     if more && page < 200 {
         page + 1
     } else {
@@ -2831,11 +2855,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overloaded_musicbrainz_preserves_other_kinds() {
-        use axum::{http::StatusCode, routing::get, Router};
+    async fn overloaded_musicbrainz_preserves_other_kinds_and_retries_failed_album_page() {
+        use axum::{extract::Query, http::StatusCode, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        type Params = Query<std::collections::HashMap<String, String>>;
+        let first = Arc::new(AtomicBool::new(true));
         let app = Router::new()
-            .route("/ws/2/artist", get(|| async { axum::Json(json!({"count":1,"artists":[{"id":"11111111-1111-4111-8111-111111111111","name":"Fixture"}]})) }))
-            .route("/ws/2/release-group", get(|| async { StatusCode::SERVICE_UNAVAILABLE }));
+            .route(
+                "/ws/2/artist",
+                get(|q: Params| async move {
+                    let id = format!(
+                        "11111111-1111-4111-8111-{:012}",
+                        q["offset"].parse::<u32>().unwrap()
+                    );
+                    Json(json!({"count":2,"artists":[{"id":id,"name":"Fixture"}]}))
+                }),
+            )
+            .route(
+                "/ws/2/release-group",
+                get(move |q: Params| {
+                    let fail = first.swap(false, Ordering::SeqCst);
+                    async move {
+                        if fail {
+                            return Err(StatusCode::SERVICE_UNAVAILABLE);
+                        }
+                        let id = format!(
+                            "22222222-2222-4222-8222-{:012}",
+                            q["offset"].parse::<u32>().unwrap()
+                        );
+                        Ok(Json(
+                            json!({"count":2,"release-groups":[{"id":id,"title":"Album"}]}),
+                        ))
+                    }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -2851,26 +2904,46 @@ mod tests {
         let mut artists = ArtistService::new(store.clone()).unwrap();
         artists.use_artist_fixture_endpoints(&origin);
         let service = DiscoveryService::new(Arc::new(artists), acquisition, store, connections);
+        let mut request = DiscoveryRequest {
+            query: "Fixture".into(),
+            source_ids: vec!["musicbrainz".into()],
+            kinds: vec!["artist".into(), "album".into()],
+            cursor: None,
+            limit: Some(1),
+            isrc: None,
+            exact_video_url: false,
+            uploaded: None,
+        };
         let page = service
-            .search_source(
-                DiscoveryRequest {
-                    query: "Fixture".into(),
-                    source_ids: vec!["musicbrainz".into()],
-                    kinds: vec!["artist".into(), "album".into()],
-                    cursor: None,
-                    limit: Some(5),
-                    isrc: None,
-                    exact_video_url: false,
-                    uploaded: None,
-                },
-                "musicbrainz",
-            )
+            .search_source(request.clone(), "musicbrainz")
             .await
             .unwrap();
         assert_eq!(page.results.len(), 1);
         assert_eq!(page.results[0].title, "Fixture");
         assert!(!page.complete);
         assert_eq!(page.warnings.len(), 1);
+        request.cursor = page.next_cursor;
+        // With a one-row limit the recovered album is buffered behind artist two.
+        let mut ids = vec![page.results[0].id.clone()];
+        for _ in 0..3 {
+            assert!(request.cursor.is_some());
+            let page = service
+                .search_source(request.clone(), "musicbrainz")
+                .await
+                .unwrap();
+            ids.extend(page.results.into_iter().map(|r| r.id));
+            request.cursor = page.next_cursor;
+        }
+        assert!(request.cursor.is_none());
+        assert_eq!(
+            ids,
+            [
+                "musicbrainz:11111111-1111-4111-8111-000000000000",
+                "musicbrainz:11111111-1111-4111-8111-000000000001",
+                "musicbrainz:22222222-2222-4222-8222-000000000000",
+                "musicbrainz:22222222-2222-4222-8222-000000000001",
+            ]
+        );
         server.abort();
     }
 

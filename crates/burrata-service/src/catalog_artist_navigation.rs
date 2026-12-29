@@ -1799,6 +1799,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn name_only_search_with_discogs_enabled_requests_each_provider_once() {
+        use axum::{routing::get, Json, Router};
+        use burrata_providers::connections::{
+            ConnectionManager, CredentialStore, MemoryCredentialStore,
+        };
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let mb = Arc::new(AtomicUsize::new(0));
+        let discogs = Arc::new(AtomicUsize::new(0));
+        let artists_seen = mb.clone();
+        let suggestions_seen = discogs.clone();
+        let app = Router::new()
+            .route(
+                "/ws/2/artist",
+                get(move || {
+                    artists_seen.fetch_add(1, Ordering::SeqCst);
+                    async { Json(json!({"count":0,"artists":[]})) }
+                }),
+            )
+            .route(
+                "/database/search",
+                get(move || {
+                    suggestions_seen.fetch_add(1, Ordering::SeqCst);
+                    async { Json(json!({"pagination":{"pages":1},"results":[]})) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let store = Arc::new(
+            burrata_providers::test_support::open_store(std::path::Path::new(":memory:")).unwrap(),
+        );
+        let keys = MemoryCredentialStore::new();
+        keys.set("discogs", "fixture").unwrap();
+        let connections = Arc::new(ConnectionManager::with_keyring(store.clone(), keys));
+        assert!(connections.settings().unwrap().discogs_enabled);
+        let mut artists = burrata_providers::artists::ArtistService::new(store.clone()).unwrap();
+        artists.use_artist_fixture_endpoints(&origin);
+        let sources = NavigationSources {
+            store: &store,
+            artists: &artists,
+            connections: &connections,
+            remote_playlists: None,
+            discovery: None,
+        };
+        let args = json!({"query":"Fixture","musicbrainzOnly":true});
+        let (strict, suggestions) = tokio::join!(
+            crate::artist_support::search_artist_payload(&artists, connections.clone(), &args),
+            candidates(&sources, "discogs", "Fixture")
+        );
+        strict.unwrap();
+        suggestions.unwrap();
+        assert_eq!(mb.load(Ordering::SeqCst), 1);
+        assert_eq!(discogs.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn preview_artist_links_keeps_cold_provider_reads_out_of_storage() {
         use axum::{routing::get, Json, Router};
         use std::sync::Arc;
