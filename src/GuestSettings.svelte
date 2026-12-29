@@ -3,7 +3,7 @@
   import ArtworkGestureSettings from "./ArtworkGestureSettings.svelte";
   import LyricsLookupSettings from "./LyricsLookupSettings.svelte";
   /** A browser guest's settings: only what is stored in this browser. Nothing is sent to the host. */
-  let { theme, onTheme }: { theme: string; onTheme: (value: "dark" | "light" | "system") => void } = $props();
+  let { theme, onTheme, display }: { display?: import("svelte").Snippet; theme: string; onTheme: (value: "dark" | "light" | "system") => void } = $props();
   const nameKey = "burrata.guest.deviceName";
   let name = $state((() => { try { return localStorage.getItem(nameKey) ?? ""; } catch { return ""; } })());
   function saveName() { try { localStorage.setItem(nameKey, name.trim()); } catch { /* storage unavailable */ } }
@@ -17,6 +17,7 @@
       <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
     </select>
   </label>
+  {@render display?.()}
   <AnimationSetting />
   <label>This device's name
     <input aria-label="Device name" bind:value={name} maxlength="60" onchange={saveName} />

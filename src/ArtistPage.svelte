@@ -33,7 +33,8 @@ import { compareTrackText } from "./lib/track-sort";
   import AlbumNoteBadge from "./AlbumNoteBadge.svelte";
   import { NOTES_CHANGED_EVENT, noteFor, notedTrackIds } from "./lib/notes";
   import SaveArtistButton from "./SaveArtistButton.svelte";
-  import { requestPageOptions } from "./lib/page-options";
+  import { pageOptionsAvailable, requestPageOptions } from "./lib/page-options";
+  const hasPageOptions = pageOptionsAvailable();
   import type { NameFallbackResult } from "./lib/artist-name-fallback";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
@@ -2391,7 +2392,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/if}
     {/snippet}
     {#snippet saveArtist(onError?: (message: string) => void)}
-          {#if !bandcampLabel && selectedArtist && (selectedArtist.artist.provider !== "bandcamp" || profile)}
+          {#if hostFeatures && webDevice.hostTool("save_library_artist") && !bandcampLabel && selectedArtist && (selectedArtist.artist.provider !== "bandcamp" || profile)}
             <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={shownProfile?.imageUrl} {onError} />
           {/if}
     {/snippet}
@@ -2416,7 +2417,7 @@ import { compareTrackText } from "./lib/track-sort";
               <p class="provider-menu-heading">Track source</p>
               <a class="provider-menu-main" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">Bandcamp · {bandcampTrackOrigin.name} ↗︎</a>
             {/if}
-            {#if mobileBack}<button type="button" data-testid="artist-page-options" onclick={requestPageOptions}>Page options…</button>{/if}
+            {#if mobileBack && hasPageOptions()}<button type="button" data-testid="artist-page-options" onclick={requestPageOptions}>Page options…</button>{/if}
             {#if !bandcampLabel && hostFeatures}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
             {#if !bandcampLabel && hostFeatures}<button type="button" data-testid="artist-history-action" onclick={() => void loadSection("history")}>Listening history</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
@@ -2636,7 +2637,7 @@ import { compareTrackText } from "./lib/track-sort";
             queue: onQueueTracks ? { ariaLabel: `Queue album ${release.title}`, run: () => void queueRelease(release, playbackEditions, "append"), disabled: !getReleaseTracks || albumLoading || !playbackEditions.length } : undefined,
             playlist: onAddAlbumToPlaylist ? { ariaLabel: `Add album ${release.title} to playlist`, run: () => void saveAlbumToLibrary(release, group.key, true), disabled: !getReleaseTracks || loadingRelease[release.sourceUrl] || albumSaveState[release.sourceUrl]?.status === "saving" } : undefined,
             save: onSaveAlbumToLibrary ? { ariaLabel: `Save album ${release.title} to library`, run: () => void saveAlbumToLibrary(release, group.key, false), disabled: albumSaveState[release.sourceUrl]?.status === "saving", label: albumSaveState[release.sourceUrl]?.status === "saved" ? "Saved to Library" : undefined } : undefined,
-            checkOwnership: !ownership.label(release.sourceUrl) && !releaseTrackCache[release.sourceUrl] && getReleaseTracks ? { run: () => { ownershipVisibility.mark(release.sourceUrl); void loadReleaseTracks(release); }, disabled: loadingRelease[release.sourceUrl] } : undefined,
+            checkOwnership: hostFeatures && !ownership.label(release.sourceUrl) && !releaseTrackCache[release.sourceUrl] && getReleaseTracks ? { run: () => { ownershipVisibility.mark(release.sourceUrl); void loadReleaseTracks(release); }, disabled: loadingRelease[release.sourceUrl] } : undefined,
             details: activeTrack ? { run: () => void inspectRelease(release), disabled: busy, label: "Review metadata" } : undefined,
             source: () => { window.open(release.sourceUrl, "_blank", "noopener,noreferrer"); },
             download: onDownloadAlbum ? { ariaLabel: `Download album ${release.title}`, label: webDevice.active?.guest && webDevice.canZip ? ZIP_LABEL : undefined, run: () => void downloadRelease(release, playbackEditions), disabled: !getReleaseTracks || albumLoading || Boolean(albumActionState[release.sourceUrl]?.busy) || !playbackEditions.length } : undefined,

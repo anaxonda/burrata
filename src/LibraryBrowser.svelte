@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ZIP_LABEL } from "./lib/track-actions";
+  import ActionSheet from "./ActionSheet.svelte";
+  import { buildActionGroups, ZIP_LABEL, type ActionHandlers } from "./lib/track-actions";
   import { webDevice } from "./lib/web-device.svelte";
   import { onPageScroll, setOffsetWithin, setScrollTop } from "./lib/page-scroll";
   import { heroRow } from './lib/hero-row';
@@ -26,7 +27,7 @@
   import type { ArtworkLookup } from './lib/visible-artwork';
   import ArtistBanner from './ArtistBanner.svelte';
   import CollectionActions from './CollectionActions.svelte';
-  import { musicBrainzCover } from './lib/catalog-artwork';
+  import { musicBrainzCover, trackArtworkSources } from './lib/catalog-artwork';
   import TrackList from './TrackList.svelte';
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
@@ -48,7 +49,6 @@
   import { groupLibraryEntities, initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, libraryOriginLabel, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityGroup, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
   import type { PageCapabilities } from './lib/page-capabilities';
-  import { transport } from './lib/transport';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
   let { browserState, mobileListActions, mobileBack, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist, listeningSorts = false, page }: {
     /** What a guest is offered; absent means everything. */
@@ -150,7 +150,7 @@
 
   function readListedEditionTracks(entry: LibraryEntity, isCurrent: () => boolean, savedOnly = true) {
     return readAllMatchingTracks({
-      ...browserState, entity: entry, familyListingId: null, entitySource: savedOnly ? '__saved__' : '',
+      ...browserState, entity: entry, section: 'tracks', familyListingId: null, entitySource: savedOnly ? '__saved__' : '',
       query: '', sort: 'sourceOrder', descending: false, availability: 'all', minDuration: '', maxDuration: '',
     }, isCurrent);
   }
@@ -202,7 +202,7 @@
       const resolved = visible ?? await readListedEditionTracks(entry, isCurrent);
       if (!isCurrent() || !resolved) return;
       listedSavedCounts = { ...listedSavedCounts, [entry.id]: resolved.length };
-      if (!resolved.length) throw new Error('There are no saved tracks for this edition.');
+      if (!resolved.length) throw new Error(entry.kind === 'artist' ? 'No tracks for this artist.' : 'There are no saved tracks for this edition.');
       await action(resolved);
     } catch (cause) {
       if (isCurrent()) listedAlbumAction = { groupKey: group.key, busy: false, error: albumError(cause) };
@@ -218,7 +218,7 @@
     listedAlbumAction = null;
     listedSavedCounts = {};
   }
-  const localAlbumIds=$derived(browserState.entity?.kind==='album'?[...new Set([browserState.entity.id,...(browserState.entity.aliases??[])].filter(id=>id.startsWith('album:ref:local:')))]:[]);
+  const localAlbumIds=$derived(webDevice.hostTool('set_local_album_match') && browserState.entity?.kind==='album'?[...new Set([browserState.entity.id,...(browserState.entity.aliases??[])].filter(id=>id.startsWith('album:ref:local:')))]:[]);
   const trackView = $derived(Boolean(browserState.entity && (browserState.entity.kind === 'album' || browserState.section === 'tracks')));
   const albumDetailView = $derived(browserState.entity?.kind === 'album');
   const serverAlbumArtwork = $derived.by(() => {
@@ -256,6 +256,16 @@
   }
   const albumSecondary = (edition: LibraryEntity) => phone && entityLayout === 'list' ? [edition.artist, releaseYear(edition.releaseDate)].filter(Boolean).join(' · ') : edition.artist;
   function entityArtworkLookup(entry: LibraryEntity): ArtworkLookup | undefined {
+    // Shared entities have no provider ID. Use the same first-track cover as the album page.
+    if (!host && !entry.artworkUrl && entry.trackCount > 0) {
+      return {
+        key: `library-cover:${entry.id}`,
+        load: async () => {
+          const result = await call<{ tracks: Track[] }>('list_library_entity_tracks', { id: entry.id, limit: 1, offset: 0 });
+          return result.tracks.flatMap(trackArtworkSources).find(Boolean) ?? null;
+        },
+      };
+    }
     const provider = entry.provider;
     const id = entry.providerId;
     if (entry.artworkUrl || !id || !provider) return undefined;
@@ -370,7 +380,7 @@
         });
       };
       const take = (result: { items?: LibraryEntity[]; tracks?: Track[]; total: number }) => {
-        if (result.items) nextItems.push(...result.items.map(withGuestCover)); else nextTracks.push(...(result.tracks ?? []));
+        if (result.items) nextItems.push(...result.items); else nextTracks.push(...(result.tracks ?? []));
         nextTotal = Number.isFinite(result.total) ? result.total : nextItems.length + nextTracks.length;
       };
       // The first page tells the total; when a longer list is being restored, the pages after it are
@@ -454,6 +464,11 @@
     if (!all.length) throw new Error('There are no saved tracks in this album scope.');
     return all;
   }
+  async function shuffleTracks(rows: Track[]) {
+    const order = [...rows];
+    for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
+    await onPlay(order[0]!, order, 0);
+  }
   async function runTrackAction(action: 'play' | 'shuffle' | 'queue') {
     const request = ++trackActionGeneration;
     const snapshot = { ...browserState };
@@ -465,9 +480,7 @@
       const all = await readAllMatchingTracks(snapshot, isCurrent);
       if (!isCurrent() || !all?.length) return;
       if (action === 'shuffle') {
-        const order = [...all];
-        for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
-        await onPlay(order[0]!, order, 0);
+        await shuffleTracks(all);
       } else if (action === 'play') await onPlay(all[0]!, all, 0);
       else onQueue(all, 'append');
     } catch (reason) {
@@ -482,9 +495,36 @@
   const TRACK_SORTS = [{ id: 'sourceOrder', label: 'Disc / track order' }, { id: 'title' }, { id: 'artist' }, { id: 'album' }, { id: 'releaseDate', label: 'Release date' }, { id: 'duration' }];
   const playSorts = $derived(listeningSorts ? LISTENING_SORTS : []);
   const host = $derived(page?.hostTools ?? true);
-  // A guest's entries have no stored artwork: the cover is that of one shared track, by its id.
-  const withGuestCover = (entry: LibraryEntity): LibraryEntity => !host && /^guest-(album|artist):/.test(entry.id)
-    ? { ...entry, artworkUrl: transport().assetUrl(`track-artwork:${entry.id.slice(entry.id.indexOf(':') + 1)}`) } : entry;
+  const catalog = $derived(host ? webDevice.hostTool('resolve_track_album') : webDevice.allowed.search);
+  const playlist = $derived(webDevice.canAddToPlaylist ? onAddAlbumToPlaylist : undefined);
+  function canBrowseEntry(entry: LibraryEntity) {
+    return catalog && !entry.id.startsWith('artist:combination:') &&
+      (entry.kind === 'artist' || !['jellyfin', 'subsonic'].includes(entry.provider ?? ''));
+  }
+  function entityActions(group: LibraryEntityGroup, entry: LibraryEntity): ActionHandlers {
+    const disabled = !knownSavedCount(entry) || Boolean(listedAlbumAction?.busy);
+    const run = (action: (rows: Track[]) => void | Promise<void>) => ({
+      disabled, run: () => void runListedAlbumAction(group, entry, action),
+    });
+    return {
+      play: run(rows => onPlay(rows[0], rows, 0)),
+      shuffle: run(shuffleTracks),
+      next: run(rows => onQueue(rows, 'next')),
+      queue: run(rows => onQueue(rows, 'append')),
+      playlist: playlist ? run(rows => playlist?.(rows, entry.name)) : undefined,
+      browse: canBrowseEntry(entry) ? () => onBrowse(entry) : undefined,
+      download: onDownloadAlbum && webDevice.canDownloadAlbum
+        ? { ...run(rows => onDownloadAlbum?.(rows)), label: !host && webDevice.canZip ? ZIP_LABEL : entry.kind === 'artist' ? 'Download tracks' : undefined }
+        : undefined,
+    };
+  }
+  let artistMenu = $state<{ entry: LibraryEntity; anchor: { x: number; y: number } | null } | null>(null);
+  function artistGroups(entry: LibraryEntity) {
+    return buildActionGroups('artist', entityActions({ key: entry.id, entries: [entry] }, entry), { hideDisabled: true });
+  }
+  function artistTrigger(entry: LibraryEntity) {
+    return artistGroups(entry).length ? (anchor: { x: number; y: number }) => artistMenu = { entry, anchor } : undefined;
+  }
   const trackSpec: ListFilterSpec = $derived(trackListSpec({ id: 'library-saved-tracks', sorts: [...TRACK_SORTS.filter(sort => page?.trackSorts?.includes(sort.id === 'duration' ? 'durationSeconds' : sort.id) ?? true).map(sort => ({ id: sort.id, label: sort.label ?? sort.id[0]!.toUpperCase() + sort.id.slice(1) })), ...playSorts.map(sort => ({ id: sort.id, label: sort.label! }))], downloads: host, length: true, defaultSort: 'sourceOrder' }));
   const ENTITY_SORT_LABELS: Record<string, string> = { name: 'Name', artist: 'Artist', year: 'Year', source: 'Source', tracks: 'Saved tracks', dateAdded: 'Date added', lastPlayed: 'Last played', myPlays: 'My plays' };
   const entitySpec: ListFilterSpec = $derived({
@@ -591,12 +631,13 @@
         onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, showProviderCounts }} />
   {:else}
   {#if browserState.entity?.kind === 'artist'}
-    {@const isCombination = browserState.entity.id.startsWith('artist:combination:')}
     {@const entry = browserState.entity}
-    <ArtistBanner class="entity-header" name={entry.name} label={isCombination ? 'Credited combination' : 'Library artist'} artworkUrl={entry.artworkUrl} artworkLookup={entityArtworkLookup(entry)} back={mobileBack}>
+    <ArtistBanner class="entity-header" name={entry.name} label={entry.id.startsWith('artist:combination:') ? 'Credited combination' : 'Library artist'} artworkUrl={entry.artworkUrl} artworkLookup={entityArtworkLookup(entry)} back={mobileBack}>
       {#snippet actions()}
-        {#if !isCombination && host}<button onclick={() => onBrowse(browserState.entity!)}>Browse catalog</button>{/if}
-        {#if browserState.entity?.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove artist save</button>{/if}
+        {#if smallPhone && artistGroups(entry).length}
+          <button type="button" aria-label={`More actions for ${entry.name}`} onclick={() => artistMenu = { entry, anchor: null }}><MenuIcon name="more" /></button>
+        {:else if canBrowseEntry(entry)}<button onclick={() => onBrowse(entry)}>Browse catalog</button>{/if}
+        {#if webDevice.hostTool('remove_library_entity_save') && browserState.entity?.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove artist save</button>{/if}
       {/snippet}
     </ArtistBanner>
   {/if}
@@ -635,8 +676,8 @@
     {@const providerLabel = albumProvider ? `${albumProvider[0]!.toUpperCase()}${albumProvider.slice(1)}` : 'Saved library'}
     {@const hasSpotifyAlbumId = album.provider === 'spotify' && typeof album.providerId === 'string' && /^[A-Za-z0-9]{22}$/.test(album.providerId)}
     {@const inferredSpotifyFamily = browserState.familyListingId && familyProvider === 'spotify'}
-    {@const canBrowse = !serverAlbum && host}
-    {@const browseLabel = inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Find complete album' : 'Browse catalog'}
+    {@const canBrowse = canBrowseEntry(album)}
+    {@const browseLabel = (!host || inferredSpotifyFamily && !hasSpotifyAlbumId) ? 'Find complete album' : 'Browse catalog'}
     <!-- A small phone has no room for these under the title: they are rows of the ••• menu there. -->
     {@const linksInMenu = smallPhone && (canBrowse || localAlbumIds.length > 0)}
     {#snippet albumMenuRows(close: () => void)}
@@ -644,7 +685,7 @@
         {#if canBrowse}<button type="button" class="sheet-row" onclick={() => { close(); onBrowse(album, familyProvider); }}><MenuIcon name="search" /><span>{browseLabel}</span></button>{/if}
         {#if localAlbumIds.length}<button type="button" class="sheet-row" onclick={() => { close(); showLocalMatch = true; }}><MenuIcon name="folder" /><span>Match local files</span></button>{/if}
       {/if}
-      {#if album.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove album save</button>{/if}
+      {#if album.explicitlySaved && webDevice.hostTool('remove_library_entity_save')}<button class="danger" onclick={() => void removeSave()}>Remove album save</button>{/if}
     {/snippet}
     <AlbumDetailView
       {mobileListActions} {mobileBack}
@@ -658,8 +699,8 @@
       ownsScroll={false} loading={loading} visibleTrackCount={total} loadingMessage="Loading saved tracks…" emptyMessage={albumFilterActive ? "No saved tracks match this filter. Album actions still use the full saved scope." : "No saved tracks in this album yet."}
       playAlbumLabel={fullySaved || completeServerView ? '▶︎ Play album' : '▶︎ Play saved tracks'} queueAlbumLabel={fullySaved || completeServerView ? '＋ Queue album' : '＋ Queue saved tracks'} downloadAlbumLabel={fullySaved || completeServerView ? 'Download album' : 'Download saved tracks'}
       onPlayAlbum={(items, resource) => onPlay(items[0]!, items, 0, resource)} onQueueAlbum={(items, resource) => onQueue(items, 'append', resource)}
-      onDownloadAlbum={onDownloadAlbum} onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album) : undefined} onSearchAlbumSoulseek={() => onSearchAlbumSoulseek?.(album)} soulseekSearchAvailable={soulseekSearchAvailable}
-      onAddAlbumToPlaylist={onAddAlbumToPlaylist}
+      onDownloadAlbum={webDevice.canDownloadAlbum ? onDownloadAlbum : undefined} onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album) : undefined} onSearchAlbumSoulseek={() => onSearchAlbumSoulseek?.(album)} soulseekSearchAvailable={soulseekSearchAvailable}
+      onAddAlbumToPlaylist={playlist}
       filterValue={browserState.query} onFilterChange={query => change({ query })} sortValue={browserState.sort} sortOptions={[{ value: 'sourceOrder', label: 'Disc / track order' }, { value: 'title', label: 'Title' }, { value: 'artist', label: 'Artist' }, { value: 'album', label: 'Album' }, { value: 'releaseDate', label: 'Release date' }, { value: 'duration', label: 'Duration' }, ...playSorts.map(sort => ({ value: sort.id, label: sort.label! }))]} onSortChange={sort => change({ sort, ...(isListeningSort(sort) ? { descending: true } : {}) })}
       sortDirection={browserState.descending ? 'desc' : 'asc'} onDirectionChange={direction => change({ descending: direction === 'desc' })} availabilityValue={browserState.availability} availabilityOptions={[{ value: 'all', label: 'All recordings' }, { value: 'local', label: 'On this device' }, { value: 'not-local', label: 'Not on this device' }]} onAvailabilityChange={availability => change({ availability })}
       minDuration={browserState.minDuration} maxDuration={browserState.maxDuration} onDurationChange={(minDuration, maxDuration) => change({ minDuration, maxDuration })}
@@ -688,17 +729,15 @@
         {@const sourceCount = new Set(group.entries.map(version => version.provider ?? '')).size}
         {@const openAlbum = expandedAlbum?.groupKey === group.key && expandedAlbum.editionId === edition.id ? expandedAlbum : null}
         {@const action = listedAlbumAction?.groupKey === group.key ? listedAlbumAction : null}
-        {@const cannotAct = (knownSavedCount(edition) ?? 0) === 0 || Boolean(listedAlbumAction?.busy)}
+        {@const cannotAct = !knownSavedCount(edition) || Boolean(listedAlbumAction?.busy)}
+        {@const goToArtist = onOpenAlbumArtist && edition.artist.trim() && (!host || edition.provider !== 'jellyfin' && edition.provider !== 'subsonic')
+          ? () => void openAlbumArtist(edition, isCurrent => readListedEditionTracks(edition, isCurrent)) : undefined}
         <CompactAlbumCard class={group.entries.length > 1 ? 'entity-card album-family' : 'entity-card'} layout={entityLayout} quietMeta={releaseYear(edition.releaseDate)} sourceBadge={edition.provider && edition.provider !== 'local' ? artistSourceLabel(edition.provider) : ''}
           actions={{
-            play: { run: () => void runListedAlbumAction(group, edition, rows => onPlay(rows[0], rows, 0)), disabled: cannotAct },
-            next: { run: () => void runListedAlbumAction(group, edition, rows => onQueue(rows, 'next')), disabled: cannotAct },
-            queue: { run: () => void runListedAlbumAction(group, edition, rows => onQueue(rows, 'append')), disabled: cannotAct },
-            playlist: onAddAlbumToPlaylist ? { run: () => void runListedAlbumAction(group, edition, rows => onAddAlbumToPlaylist?.(rows, edition.name)), disabled: cannotAct } : undefined,
+            ...entityActions(group, edition),
             open: () => open(edition),
-            artist: onOpenAlbumArtist && edition.provider !== 'jellyfin' && edition.provider !== 'subsonic' ? () => void openAlbumArtist(edition, isCurrent => readListedEditionTracks(edition, isCurrent)) : undefined,
-            source: edition.sourceUrl ? () => { window.open(edition.sourceUrl!, '_blank', 'noopener,noreferrer'); } : undefined,
-            download: onDownloadAlbum ? { label: webDevice.active?.guest && webDevice.canZip ? ZIP_LABEL : undefined, run: () => void runListedAlbumAction(group, edition, rows => onDownloadAlbum?.(rows)), disabled: cannotAct } : undefined,
+            artist: goToArtist,
+            source: host && edition.sourceUrl ? () => { window.open(edition.sourceUrl!, '_blank', 'noopener,noreferrer'); } : undefined,
             soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? () => void onSearchAlbumSoulseek?.(edition) : undefined,
             searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(edition) : undefined,
           }}
@@ -707,8 +746,7 @@
           artworkLookup={entityArtworkLookup(edition) ?? group.entries.map(entityArtworkLookup).find(Boolean)}
           playDisabled={cannotAct} playLabel="Play" playAccessibleName={`Play saved tracks for ${edition.name}`} onPlay={() => void runListedAlbumAction(group, edition, rows => onPlay(rows[0], rows, 0))}
           onTitle={() => open(edition)} onTracks={() => toggleListedAlbum(group, edition)}
-          onArtist={onOpenAlbumArtist && edition.provider !== 'jellyfin' && edition.provider !== 'subsonic'
-            ? () => void openAlbumArtist(edition, isCurrent => readListedEditionTracks(edition, isCurrent)) : undefined}>
+          onArtist={goToArtist}>
           {#snippet metadata()}
             <small class="album-card-meta">{[
               artistSourceLabel(edition.provider), releaseYear(edition.releaseDate),
@@ -746,11 +784,11 @@
           {/snippet}
         </CompactAlbumCard>
       {:else if entry.kind === 'artist' && group.entries.length > 1}
-      <div class="artist-family-host" oncontextmenu={handleArtistProfileChooser}>
+      <div class="artist-family-host" oncontextmenucapture={handleArtistProfileChooser}>
         <!-- Tapping the card opens the best profile (explicitly saved first, then the one with most tracks); the other profiles stay in the chooser below. -->
         <EntityCard class="artist-family" layout={entityLayout} round title={entry.name} label={`Open ${entry.name}`}
           meta={`${countLabel(group.entries.length, 'profile')} · ${countLabel(new Set(group.entries.map(profile => artistSourceLabel(profile.provider))).size, 'source')}`}
-          onOpen={() => open(bestArtistProfile(group.entries))}>
+          menuLabel={`More actions for ${entry.name}`} onmenu={artistTrigger(bestArtistProfile(group.entries))} onOpen={() => open(bestArtistProfile(group.entries))}>
           {#snippet art()}<ArtworkImage urls={group.entries.map(profile => profile.artworkUrl)} artworkLookup={group.entries.map(entityArtworkLookup).find(Boolean)} />{/snippet}
           {#snippet extra()}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard shortcuts delegate from the summary and source profile buttons.) -->
@@ -774,7 +812,7 @@
         </EntityCard>
       </div>
     {:else}
-      <EntityCard layout={entityLayout} round title={entry.name}
+      <EntityCard layout={entityLayout} round title={entry.name} menuLabel={`More actions for ${entry.name}`} onmenu={artistTrigger(entry)}
         meta={`${countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : savedNoun)} · ${countLabel(entry.albumCount, 'album')}`}
         detail={[entry.explicitlySaved ? 'Saved artist' : '', artistSourceLabel(entry.provider)].filter(Boolean).join(' · ')}
         sourceBadge={entry.provider && entry.provider !== 'local' ? artistSourceLabel(entry.provider) : ''} onOpen={() => open(entry)}>
@@ -785,9 +823,17 @@
   {#if (trackView ? tracks.length : items.length) < total}<button disabled={loading} onclick={() => { onStateChange({ ...browserState, loadedCount: (trackView ? tracks.length : items.length) + 200 }); void load({ ...browserState }, true); }}>Load more</button>{/if}
   {/if}
 </section>
+{#if artistMenu}
+  <ActionSheet label={`Artist actions for ${artistMenu.entry.name}`} title={artistMenu.entry.name}
+    groups={artistGroups(artistMenu.entry)} anchor={artistMenu.anchor} onClose={() => artistMenu = null} />
+{/if}
+{#if listedAlbumAction?.error && (artistListView || browserState.entity?.id === listedAlbumAction.groupKey)}<p role="alert">{listedAlbumAction.error}</p>{/if}
 {#if showLocalMatch && localAlbumIds.length}<LocalAlbumMatch {localAlbumIds} {call} onClose={()=>showLocalMatch=false} onChanged={entry=>{showLocalMatch=false;onNavigate({...browserState,entity:entry,scroll:0,loadedCount:200});}} />{/if}
 
 <style>
+  @media (hover: none) {
+    .library-browser :global(.entity-card :is(.cover-more, .ec-more)) { opacity: 1; pointer-events: auto; }
+  }
   .library-browser { --library-inline-inset: 1rem; }
   :global(.app-shell.phone) .library-browser { --library-inline-inset: var(--phone-grid-inset, 8px); }
   .library-browser { --sticky-inset: var(--library-inline-inset); }

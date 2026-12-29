@@ -50,7 +50,9 @@
   const quiet = $derived(layout === "grid" && !expanded);
   const detailed = $derived(gridCardPrefs.detailed);
   const groups = $derived(buildActionGroups("album", actions, { hideDisabled: true }));
+  const hasMenu = $derived(groups.length > 0 || Boolean(menuExtra));
   function openMenu(event?: Event) {
+    if (!hasMenu) return;
     if (event?.defaultPrevented || (event?.target instanceof Element && event.target.closest(".expanded-tracks"))) return;
     event?.preventDefault();
     const box = moreButton?.getBoundingClientRect();
@@ -79,7 +81,7 @@
         <div class="card-art" aria-hidden="true"><ArtworkImage urls={artwork} {artworkLookup} /></div>
         {#if sourceBadge}<span class="source-badge">{sourceBadge}</span>{/if}
         <button class="cover-play" type="button" aria-label={playAccessibleName ?? `Play album ${title}`} title={playAccessibleName ?? `Play album ${title}`} disabled={playDisabled || loading} onclick={onPlay} onkeydown={handleShortcut}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>
-        <button class="cover-more release-more" type="button" bind:this={moreButton} aria-haspopup="dialog" aria-expanded={menuOpen} aria-label={`More actions for ${title}`} title="More album actions" onclick={openMenu} onkeydown={handleShortcut}><MenuIcon name="more" /></button>
+        {#if hasMenu}<button class="cover-more release-more" type="button" bind:this={moreButton} aria-haspopup="dialog" aria-expanded={menuOpen} aria-label={`More actions for ${title}`} title="More album actions" onclick={openMenu} onkeydown={handleShortcut}><MenuIcon name="more" /></button>{/if}
       </div>
     {:else}
     <div class="card-art" aria-hidden="true"><ArtworkImage urls={artwork} {artworkLookup} /></div>
@@ -95,10 +97,10 @@
     <div class="album-actions release-actions" class:quiet-actions={quiet}>
       {#if !quiet}<button class="primary" type="button" aria-label={playAccessibleName ?? `Play album ${title}`} disabled={playDisabled || loading} onclick={onPlay} onkeydown={handleShortcut}>{loading ? "Loading tracks…" : playLabel}</button>{/if}
       <button class="secondary" type="button" aria-expanded={expanded} aria-controls={trackRegion} onclick={onTracks} onkeydown={handleShortcut}>Tracks</button>
-      {#if !quiet}<button class="release-more" type="button" bind:this={moreButton} aria-haspopup="dialog" aria-expanded={menuOpen} aria-label={`More actions for ${title}`} title="More album actions" onclick={openMenu} onkeydown={handleShortcut}><MenuIcon name="more" /></button>{/if}
+      {#if !quiet && hasMenu}<button class="release-more" type="button" bind:this={moreButton} aria-haspopup="dialog" aria-expanded={menuOpen} aria-label={`More actions for ${title}`} title="More album actions" onclick={openMenu} onkeydown={handleShortcut}><MenuIcon name="more" /></button>{/if}
     </div>
   </div>
-  {#if menuOpen}<ActionSheet class="album-menu" label={`Album actions for ${title}`} {title} subtitle={artist || undefined} closeLabel="Close album actions" {anchorRect} {groups} extra={menuExtra} onClose={() => menuOpen = false} />{/if}
+  {#if menuOpen && hasMenu}<ActionSheet class="album-menu" label={`Album actions for ${title}`} {title} subtitle={artist || undefined} closeLabel="Close album actions" {anchorRect} {groups} extra={menuExtra} onClose={() => menuOpen = false} />{/if}
   {@render status?.()}
   <div class:expanded-tracks={expanded} id={trackRegion} hidden={!expanded}>
     {#if expanded}{@render tracks()}{/if}

@@ -294,7 +294,9 @@ describe('saved library views', () => {
     }
     const soloClick = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
     target.querySelector('.entity-card:not(.artist-family) .ec-title, .entity-card:not(.artist-family) .phone-row-main')!.dispatchEvent(soloClick);
-    expect(soloClick.defaultPrevented).toBe(false);
+    expect(soloClick.defaultPrevented).toBe(true);
+    await settle();
+    expect(document.querySelector('[aria-label="Artist actions for Solo Artist"]')).toBeTruthy();
     expect(props.onNavigate).not.toHaveBeenCalled();
 
     summary.click();
@@ -815,5 +817,65 @@ describe('saved library views', () => {
     target.querySelector<HTMLButtonElement>('button')!.click();await settle();
     finishLookup(null);await settle();
     expect(target.querySelector('button')?.textContent).toBe('Remove artist save');
+  });
+});
+
+describe('library card permissions', () => {
+  it.each(['host', 'online', 'offline', 'read', 'control'])('uses the shared artist and album actions and covers for %s', async role => {
+    const { webDevice } = await import('./lib/web-device.svelte');
+    const paired = role === 'read' || role === 'control';
+    const host = role === 'host' || paired, search = role !== 'offline';
+    viewport.phone = viewport.small = true;
+    const cover = 'https://example.test/cover.jpg';
+    const song = { ...saved, artworkUrl: cover };
+    const profile = { ...artist, id: host ? artist.id : 'guest-artist:' + role, providerId: host ? artist.providerId : null, artworkUrl: host ? cover : null, explicitlySaved: false };
+    const album = { ...albumVersion(host ? 'album:one' : 'guest-album:' + role, 'Test Album', artist.name, 'spotify', '2020'), providerId: null, artworkUrl: host ? cover : null };
+    if (paired) {
+      const { HttpTransport } = await import('./lib/http-transport');
+      const http = new HttpTransport({});
+      http.setVisibleTools(['resolve_track_album', 'list_library_entity_tracks', ...(role === 'control' ? ['append_playlist_entries', 'download_on_server'] : [])]);
+      webDevice.active = { guest: false, http, player: {} as never };
+    } else if (!host) {
+      webDevice.active = { guest: true } as never;
+      webDevice.me = { kind: 'guest', permissions: { library: { mode: 'all' }, searchOnline: search, browserPlaylists: search, saveToDevice: search, editPlaylists: { mode: 'none' } } } as never;
+    }
+    try {
+      const page = { hostTools: host };
+      const call = vi.fn(async (command: string, args: { kind?: string }) => command === 'list_library_entities'
+        ? { items: [args.kind === 'artist' ? profile : album], total: 1 } : { tracks: [song], total: 1 });
+      const options = { page, call, onOpenAlbumArtist: vi.fn(), onAddAlbumToPlaylist: vi.fn(), onDownloadAlbum: vi.fn() };
+      const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('dialog button')];
+      const button = (name: string) => buttons().find(b => b.textContent?.trim() === name);
+      for (const entity of [null, profile, album]) {
+        const { target, props } = render({ ...options, browserState: { ...initialLibraryBrowserState(), tab: 'artists', artistLayout: paired ? 'list' : 'grid', entity } });
+        await settle(); await settle();
+        if (entity === album) {
+          target.querySelector<HTMLButtonElement>('[aria-label="More album actions for Test Album"]')!.click(); await settle();
+          const browse = button(host ? 'Browse catalog' : 'Find complete album');
+          expect(Boolean(browse)).toBe(search);
+          browse?.click(); await settle();
+          if (search) expect(props.onBrowse).toHaveBeenCalled();
+        } else {
+          if (entity) {
+            expect(target.querySelector('.artist-banner img')?.getAttribute('src')).toBe(cover);
+            if (search) {
+              target.querySelector<HTMLButtonElement>('.artist-banner [aria-label="More actions for Artist"]')!.click(); await settle();
+              button('Browse catalog')!.click(); await settle();
+              expect(props.onBrowse).toHaveBeenCalledWith(profile);
+            }
+          }
+          expect(target.querySelector('.entity-card img')?.getAttribute('src')).toBe(cover);
+          target.querySelector<HTMLButtonElement>('.entity-card [aria-haspopup="dialog"]')!.click(); await settle();
+          for (const label of ['Play', 'Shuffle', 'Play next', 'Add to queue']) expect(button(label), label).toBeDefined();
+          expect(Boolean(button('Browse catalog'))).toBe(search);
+          expect(Boolean(button('Add to playlist…'))).toBe(search && role !== 'read');
+          expect(buttons().some(b => b.textContent?.includes('Download'))).toBe(search && role !== 'read');
+          if (entity) expect(button('Go to artist')).toBeDefined();
+          button('Play next')!.click(); await settle();
+          expect(props.onQueue).toHaveBeenCalledWith([song], 'next');
+        }
+        clearRendered();
+      }
+    } finally { webDevice.active = null; webDevice.me = null; }
   });
 });

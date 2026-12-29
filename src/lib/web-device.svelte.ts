@@ -38,6 +38,17 @@ class WebDevice {
     // Until a guest's permissions are known (or when they cannot be fetched) nothing is allowed.
     return allowedFrom(this.me ?? (this.active?.guest ? { kind: "guest", permissions: null } : null));
   }
+  /** Paired browsers learn their available tools from the server at startup. */
+  hostTool(tool: string): boolean {
+    return !this.active?.guest && this.active?.http?.allows?.(tool) !== false;
+  }
+  get canAddToPlaylist(): boolean {
+    return this.active?.guest ? this.allowed.browserPlaylists || this.allowed.editPlaylists !== "none"
+      : this.hostTool("append_playlist_entries");
+  }
+  get canDownloadAlbum(): boolean {
+    return this.active?.guest ? this.allowed.saveToDevice : this.hostTool("download_on_server");
+  }
   /** Whether "Download as zip" works here: in a web page whose listener may keep songs. */
   get canZip(): boolean {
     return Boolean(this.active) && this.allowed.saveToDevice && this.me?.kind !== "party" && !inAndroidApp()
