@@ -1,44 +1,10 @@
 use super::*;
+use checks::*;
 use Key::*;
 use Provider::*;
-fn sample(key: Key, ms: u64, rows: Vec<Row>) -> Sample {
-    Sample {
-        key,
-        us: ms * 1000,
-        reply: Reply {
-            ok: true,
-            rows,
-            ..Default::default()
-        },
-    }
-}
-fn fixture() -> Tape {
-    let row = Row {
-        id: 4,
-        accepted: true,
-        correct: Some(true),
-        ..Default::default()
-    };
-    Tape {
-        song: 1,
-        seconds: 180,
-        samples: vec![
-            sample(Startup, 300, vec![]),
-            sample(Search(Monochrome, 0), 1000, vec![]),
-            sample(Gate(Monochrome, 0), 100, vec![]),
-            sample(Search(Youtube, 0), 2000, vec![]),
-            sample(Gate(Youtube, 0), 100, vec![row.clone()]),
-            sample(Extract(4, false, false), 2500, vec![row]),
-            sample(Probe(4, false, false), 200, vec![]),
-            sample(Decode(4, false, false), 500, vec![]),
-        ],
-        observed: Run {
-            us: 5_600_000,
-            chosen: Some(4),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
+#[test]
+fn offline_self_check() {
+    execute(vec!["self-check".into()]).unwrap();
 }
 #[tokio::test(start_paused = true)]
 async fn repeatable_and_within_five_percent() {
@@ -61,14 +27,6 @@ async fn repeatable_and_within_five_percent() {
     let slow = replay(&t, Options::default(), true).await;
     assert!(slow.us > 10_000_000);
 }
-fn fixture_with_empty_fallbacks() -> Tape {
-    let mut t = fixture();
-    for p in [Soundcloud, Bandcamp] {
-        t.samples.push(sample(Search(p, 0), 1000, vec![]));
-        t.samples.push(sample(Gate(p, 0), 100, vec![]));
-    }
-    t
-}
 #[tokio::test(start_paused = true)]
 async fn missing_probe_invalidates_run() {
     let mut t = fixture_with_empty_fallbacks();
@@ -86,7 +44,15 @@ async fn foreground_album_cutoff_is_measured_from_refusal() {
     t.album = true;
     t.samples.iter_mut().for_each(|s| s.reply.rows.clear());
     t.samples.push(sample(Album, 30000, vec![]));
-    let baseline = replay(&t, Options::default(), false).await;
+    let baseline = replay(
+        &t,
+        Options {
+            album_cap: false,
+            ..Default::default()
+        },
+        false,
+    )
+    .await;
     let capped = replay(
         &t,
         Options {
@@ -269,4 +235,43 @@ async fn model_escalation_needs_two_recorded_answers_and_fresh_check() {
     let r = replay(&t, o, false).await;
     assert_eq!(r.paid, 1);
     assert_eq!(r.missing, vec![Ask(true, vec![7])]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ai_timers_start_after_setup_and_refusal_releases_a_held_pick() {
+    let mut t = fixture_with_empty_fallbacks();
+    t.ai = true;
+    t.samples.iter_mut().for_each(|s| s.reply.rows.clear());
+    let row = Row {
+        id: 7,
+        fits: true,
+        ..Default::default()
+    };
+    t.samples.extend([
+        sample(Ask(true, vec![]), 100, vec![row.clone()]),
+        sample(Extract(7, true, false), 100, vec![row]),
+        sample(Probe(7, true, false), 100, vec![]),
+        sample(Decode(7, true, false), 100, vec![]),
+    ]);
+    let o = Options {
+        ask_ms: Some(1800),
+        play_s: 0,
+        ..Default::default()
+    };
+    let r = replay(&t, o, false).await;
+    assert_eq!(r.chosen, Some(7));
+    assert!(r.us.abs_diff(2_500_000) < 20_000);
+    let held = replay(&t, Options { play_s: 10, ..o }, false).await;
+    assert_eq!(held.chosen, Some(7));
+    assert!(held.us.abs_diff(4_700_000) < 20_000);
+}
+
+#[tokio::test(start_paused = true)]
+async fn disabled_bandcamp_is_not_a_search() {
+    let mut t = fixture_with_empty_fallbacks();
+    t.bandcamp = false;
+    t.samples.iter_mut().for_each(|s| s.reply.rows.clear());
+    let r = replay(&t, Options::default(), false).await;
+    assert!(!r.started.contains(&Search(Bandcamp, 0)));
+    assert_eq!(r.requests, 3);
 }

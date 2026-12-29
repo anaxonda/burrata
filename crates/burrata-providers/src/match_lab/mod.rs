@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Mutex};
 use tokio::time::{sleep, timeout};
 mod online;
-pub use online::{Budget, Online, Song};
+pub use online::{check_online, Budget, Online, Song};
 
 type Id = u64;
 fn digest(bytes: &[u8]) -> Id {
@@ -45,13 +45,32 @@ use Key::*;
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Row {
     pub id: Id,
+    pub provider: Option<Provider>,
+    #[serde(default)]
+    pub album: bool,
     pub accepted: bool,
     pub fits: bool,
     pub relaxed: bool,
     pub correct: Option<bool>,
 }
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+pub enum Failure {
+    Timeout,
+    Access,
+    Unauthorized,
+}
+impl Failure {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Timeout => "Playback candidate search timed out",
+            Self::Access => "Audio stream access check failed",
+            Self::Unauthorized => MONOCHROME_UNAUTHORIZED,
+        }
+    }
+}
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Reply {
+    pub failure: Option<Failure>,
     pub rows: Vec<Row>,
     pub names: Vec<Id>,
     pub ok: bool,
@@ -72,6 +91,8 @@ pub struct Tape {
     pub album: bool,
     pub lookup: bool,
     pub ai: bool,
+    #[serde(default)]
+    pub bandcamp: bool,
     pub samples: Vec<Sample>,
     pub observed: Run,
 }
@@ -98,7 +119,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            album_cap: false,
+            album_cap: true,
             hedge_ms: None,
             lookup: 0,
             speculate: 0,
@@ -106,12 +127,12 @@ impl Default for Options {
             play_s: 10,
             incremental: false,
             model: 0,
-            limit_s: 10,
+            limit_s: acquisition::PREVIEW_SEARCH_TIMEOUT.as_secs() as u32,
             grace_ms: 1500,
             direct: false,
             overlap: false,
             labels: false,
-            skip_401: false,
+            skip_401: true,
             ahead: 0,
             good_s: 0,
             bad_s: 0,
@@ -131,6 +152,12 @@ pub struct Run {
     pub missing: Vec<Key>,
     pub cpu_us: Option<u64>,
     pub decoder_us: u64,
+    #[serde(default)]
+    pub cold_us: u64,
+    #[serde(default)]
+    pub predecoded_us: u64,
+    #[serde(default)]
+    pub album_match: bool,
     pub started: Vec<Key>,
 }
 type Job = Shared<BoxFuture<'static, Sample>>;
@@ -144,6 +171,8 @@ struct Trial<'a> {
     found: Mutex<Vec<Row>>,
     empty: NothingFits,
     denied: AtomicBool,
+    failures: Mutex<BTreeMap<Provider, String>>,
+    decoders: Mutex<BTreeMap<Key, Duration>>,
 }
 impl Trial<'_> {
     fn request(&self, key: Key) -> Job {
@@ -213,14 +242,43 @@ impl Trial<'_> {
         jobs.insert(identity, job.clone());
         job
     }
+    fn sources(&self) -> impl Iterator<Item = Provider> {
+        let bandcamp = self.tape.bandcamp;
+        ALL.into_iter().filter(move |p| *p != Bandcamp || bandcamp)
+    }
+    fn followups(&self, names: &[Id]) -> Vec<(Provider, Id)> {
+        let mut keys = vec![];
+        for (i, &q) in names.iter().take(3).enumerate() {
+            for p in self.sources() {
+                if i == 0 || !matches!(p, Youtube | Bandcamp) {
+                    keys.push((p, q));
+                }
+            }
+        }
+        keys
+    }
     async fn page(&self, p: Provider, q: Id) -> Vec<Row> {
         if p == Monochrome && self.opts.skip_401 && self.denied.load(Ordering::Relaxed) {
             return vec![];
         }
         let Ok(sample) = timeout(SECOND * self.opts.limit_s, self.request(Search(p, q))).await
         else {
+            if q == 0 {
+                self.failures
+                    .lock()
+                    .unwrap()
+                    .insert(p, "Playback candidate search timed out".into());
+            }
             return vec![];
         };
+        if q == 0 {
+            if let Some(failure) = sample.reply.failure {
+                self.failures
+                    .lock()
+                    .unwrap()
+                    .insert(p, failure.message().into());
+            }
+        }
         if sample.reply.unauthorized && p == Monochrome {
             self.denied.store(true, Ordering::Relaxed)
         }
@@ -229,30 +287,55 @@ impl Trial<'_> {
         }
         self.request(Gate(p, q)).await.reply.rows
     }
+    async fn decode(&self, key: Key) -> bool {
+        let started = Clock::now();
+        let ok = self.request(key.clone()).await.reply.ok;
+        self.decoders
+            .lock()
+            .unwrap()
+            .entry(key)
+            .or_insert_with(|| started.elapsed());
+        ok
+    }
+    fn finish(&self, run: &mut Run, key: Key) {
+        run.decoder_us = self.decoders.lock().unwrap()[&key].as_micros() as u64;
+    }
+    fn note_failure(&self, row: &Row, reply: &Reply, ai: bool) {
+        if let (Some(p), Some(error)) = (row.provider, reply.failure) {
+            if p == Monochrome && reply.unauthorized {
+                self.denied.store(true, Ordering::Relaxed);
+            }
+            if !ai {
+                self.failures
+                    .lock()
+                    .unwrap()
+                    .insert(p, error.message().into());
+            }
+        }
+    }
     async fn opened(&self, row: &Row, ai: bool, direct: bool) -> bool {
         let separate = ai && self.opts.speculate == 0;
         let extracted = self.request(Extract(row.id, separate, direct)).await.reply;
+        self.note_failure(row, &extracted, ai);
         if !extracted.rows.first().is_some_and(|r| {
             if ai {
                 r.fits || self.opts.labels && r.relaxed
             } else {
-                r.accepted
+                row.album || r.accepted
             }
         }) {
             return false;
         }
         let probe = self.request(Probe(row.id, separate, direct));
-        let decode = async {
-            self.request(Decode(row.id, separate, direct))
-                .await
-                .reply
-                .ok
-        };
+        let decode = self.decode(Decode(row.id, separate, direct));
         if self.opts.overlap {
             let (probe, decoded) = tokio::join!(probe, decode);
+            self.note_failure(row, &probe.reply, ai);
             probe.reply.ok && decoded
         } else {
-            probe.await.reply.ok
+            let reply = probe.await.reply;
+            self.note_failure(row, &reply, ai);
+            reply.ok
         }
     }
     async fn best(&self, rows: &[Row]) -> Option<Row> {
@@ -274,7 +357,19 @@ impl Trial<'_> {
         self.opened(next, false, false).await.then(|| next.clone())
     }
     async fn provider(&self, p: Provider) -> Result<Row, String> {
-        let page = self.page(p, 0);
+        self.try_provider(p)
+            .await
+            .map_err(|e| self.failures.lock().unwrap().remove(&p).unwrap_or(e))
+    }
+    async fn try_provider(&self, p: Provider) -> Result<Row, String> {
+        let page = async {
+            let rows = self.page(p, 0).await;
+            if rows.is_empty() && !self.failures.lock().unwrap().contains_key(&p) {
+                self.empty.results_checked(false);
+            }
+            self.found.lock().unwrap().extend(rows.clone());
+            rows
+        };
         let research = async { self.request(Lookup).await.reply.rows };
         let lookup = p == Youtube && self.tape.lookup;
         let prepare = |rows: Vec<Row>| async move {
@@ -302,7 +397,6 @@ impl Trial<'_> {
         } else {
             let rows = page.await;
             if lookup && self.opts.lookup == 2 && rows.iter().any(|r| r.accepted) {
-                self.found.lock().unwrap().extend(rows.clone());
                 self.empty.results_checked(true);
                 if let Some(row) = self.best(&rows).await {
                     return Ok(row);
@@ -321,9 +415,11 @@ impl Trial<'_> {
             };
             (rows, extra)
         };
+        self.found.lock().unwrap().extend(extra.clone());
         rows.extend(extra);
-        self.found.lock().unwrap().extend(rows.clone());
-        self.empty.results_checked(rows.iter().any(|r| r.accepted));
+        if !rows.is_empty() {
+            self.empty.results_checked(rows.iter().any(|r| r.accepted));
+        }
         self.best(&rows)
             .await
             .ok_or_else(|| SOURCE_NO_RESULTS.into())
@@ -334,27 +430,38 @@ impl Trial<'_> {
             let other = async {
                 let mut work = FuturesUnordered::new();
                 work.push(self.provider(Soundcloud));
-                work.push(self.provider(Bandcamp));
+                if self.tape.bandcamp {
+                    work.push(self.provider(Bandcamp));
+                }
+                let mut error = SOURCE_NO_RESULTS.to_owned();
                 while let Some(r) = work.next().await {
-                    if r.is_ok() {
-                        return r;
+                    match r {
+                        Ok(row) => return Ok(row),
+                        Err(e) => error = merge_resolution_errors(error, e),
                     }
                 }
-                Err(SOURCE_NO_RESULTS.into())
+                Err(error)
             };
             tokio::pin!(youtube);
             tokio::select! {biased;
-                ready=&mut youtube=>if ready.is_ok(){ready}else{other.await},
+                ready=&mut youtube=>match ready {
+                    Ok(row) => Ok(row),
+                    Err(e) => other.await.map_err(|other| merge_resolution_errors(e,other)),
+                },
                 _=sleep(ms(delay))=>prefer_with_grace(Box::pin(youtube),Box::pin(other),Duration::ZERO).await,
             }
         } else {
-            if let Ok(r) = youtube.await {
-                return Ok(r);
+            let mut error = match youtube.await {
+                Ok(row) => return Ok(row),
+                Err(e) => e,
+            };
+            for p in self.sources().skip(2) {
+                match self.provider(p).await {
+                    Ok(row) => return Ok(row),
+                    Err(e) => error = merge_resolution_errors(error, e),
+                }
             }
-            if let Ok(r) = self.provider(Soundcloud).await {
-                return Ok(r);
-            }
-            self.provider(Bandcamp).await
+            Err(error)
         }
     }
     async fn normal(&self) -> Result<Row, String> {
@@ -365,15 +472,32 @@ impl Trial<'_> {
         )
         .await
     }
-    async fn assist(&self) -> Help<Row> {
+    async fn assist(&self, done: &AtomicBool, deadline: Clock) -> Help<Row> {
         if !self.tape.ai {
             return Help::Nothing;
         }
         let mut rows = self.found.lock().unwrap().clone();
+        while rows.is_empty()
+            && !done.load(Ordering::Relaxed)
+            && !self.empty.checked.load(Ordering::Relaxed)
+        {
+            sleep(ms(100)).await;
+            rows = self.found.lock().unwrap().clone();
+        }
         for round in 0..2 {
+            if Clock::now() >= deadline - RESERVE
+                || (round == 1 && Clock::now() > deadline - SECOND * 3)
+            {
+                break;
+            }
             let mut seen = BTreeSet::new();
-            rows.retain(|r| seen.insert(r.id));
-            rows.truncate(MAX_UPLOADS);
+            rows.retain(|r| {
+                !(r.provider == Some(Monochrome)
+                    && self.opts.skip_401
+                    && self.denied.load(Ordering::Relaxed))
+                    && seen.insert(r.id)
+            });
+
             let mut answer = Reply::default();
             for sol in [false, true] {
                 if self.opts.model == 0 && !sol || self.opts.model == 1 && sol {
@@ -398,15 +522,14 @@ impl Trial<'_> {
                 break;
             }
             let mut searches = FuturesUnordered::new();
-            for (i, q) in answer.names.into_iter().enumerate() {
-                for p in ALL {
-                    if i == 0 || !matches!(p, Youtube | Bandcamp) {
-                        searches.push(self.page(p, q))
-                    }
-                }
+            let end = (Clock::now() + SECOND * 5).min(deadline - SECOND * 4);
+            if end.saturating_duration_since(Clock::now()) < ms(500) {
+                break;
+            }
+            for (p, q) in self.followups(&answer.names) {
+                searches.push(self.page(p, q));
             }
             let mut more = vec![];
-            let end = Clock::now() + SECOND * 5;
             while let Ok(Some(page)) = tokio::time::timeout_at(end, searches.next()).await {
                 if self.opts.incremental {
                     if let Some(r) = self.best(&page).await {
@@ -416,8 +539,10 @@ impl Trial<'_> {
                 more.extend(page);
             }
             if !self.opts.incremental {
-                if let Some(r) = self.best(&more).await {
-                    return Help::Verified(r);
+                if let Some(row) = more.iter().find(|r| r.accepted) {
+                    if self.opened(row, false, false).await {
+                        return Help::Verified(row.clone());
+                    }
                 }
             }
             more.extend(self.found.lock().unwrap().clone());
@@ -432,34 +557,43 @@ impl Trial<'_> {
     }
     async fn resolve(&self, start: Clock) -> Option<(Row, bool, bool)> {
         self.request(Startup).await;
+        let deadline = start + SECOND * 30;
+        let began = Clock::now();
+        let after = |delay: Duration| (began + delay).min((deadline - TIME_TO_START).max(began));
         let ask = async {
             if let Some(delay) = self.opts.ask_ms {
-                tokio::time::sleep_until(start + ms(delay)).await
+                tokio::time::sleep_until(after(ms(delay))).await
             } else {
-                let _ = tokio::time::timeout_at(start + SECOND * 10, self.empty.wait()).await;
+                let _ = tokio::time::timeout_at(
+                    after(SECOND * u32::from(NEEDED_AT_LATEST)),
+                    self.empty.wait(),
+                )
+                .await;
             }
         };
         let done = AtomicBool::new(false);
         let normal = async { self.normal().await.map(|r| (r, false, false)) };
         let help = || async {
-            match self.assist().await {
+            match self.assist(&done, deadline).await {
                 Help::Chosen(r) => Help::Chosen((r, true, true)),
                 Help::Verified(r) => Help::Verified((r, false, false)),
                 Help::Nothing => Help::Nothing,
             }
         };
-        if let Ok(source) = beside(
+        match beside(
             normal,
-            |_| true,
+            helps_with,
             help,
             &done,
             ask,
-            start + SECOND * self.opts.play_s,
-            start + ms(29750),
+            after(SECOND * self.opts.play_s),
+            deadline - RESERVE,
         )
         .await
         {
-            return Some(source);
+            Ok(source) => return Some(source),
+            Err(e) if !crate::album_fallback::refused(&e) => return None,
+            Err(_) => {}
         }
         if !self.tape.album {
             return None;
@@ -483,22 +617,114 @@ impl Trial<'_> {
             None
         }
     }
+    // Drain the same provider/name pairs even when a foreground race, deadline,
+    // or viable pick meant the resolver did not poll them.
+    async fn fill_answer(&self, key: Key) {
+        let answer = self.request(key).await.reply;
+        for row in answer.rows.iter().filter(|r| r.fits || r.relaxed) {
+            for separate in [true, false] {
+                if self
+                    .request(Extract(row.id, separate, false))
+                    .await
+                    .reply
+                    .ok
+                    && self.request(Probe(row.id, separate, false)).await.reply.ok
+                {
+                    self.request(Decode(row.id, separate, false)).await;
+                }
+            }
+        }
+        for (p, q) in self.followups(&answer.names) {
+            self.fill_page(p, q).await;
+        }
+    }
+    async fn fill_page(&self, p: Provider, q: Id) -> Vec<Row> {
+        if !self.request(Search(p, q)).await.reply.ok {
+            return vec![];
+        }
+        let rows = self.request(Gate(p, q)).await.reply.rows;
+        self.fill_opens(&rows).await;
+        rows
+    }
+    async fn fill_opens(&self, rows: &[Row]) {
+        for row in rows.iter().filter(|r| r.accepted) {
+            if self.online.as_ref().is_some_and(|io| io.stopped()) {
+                break;
+            }
+            if self.opened(row, false, false).await {
+                self.request(Decode(row.id, false, false)).await;
+                if !row.album
+                    && self.online.as_ref().is_some_and(|io| io.youtube(row.id))
+                    && self.opened(row, false, true).await
+                {
+                    self.request(Decode(row.id, false, true)).await;
+                }
+            }
+        }
+    }
+    async fn fill_models(&self, mut lists: BTreeSet<Vec<Id>>) {
+        // Two rounds per model. Discover exact keys using recorded timing,
+        // including normal uploads which arrive during suggested searches.
+        for pass in 0..=2 {
+            for ids in lists {
+                for sol in [true, false] {
+                    self.fill_answer(Ask(sol, ids.clone())).await;
+                }
+            }
+            if pass == 2 {
+                break;
+            }
+            let mut snapshot = self.tape.clone();
+            snapshot.samples.clear();
+            let jobs = self.jobs.lock().unwrap().clone();
+            for job in jobs.into_values() {
+                snapshot.samples.push(job.await);
+            }
+            lists = tokio::task::spawn_blocking(move || {
+                let mut missing = BTreeSet::new();
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .start_paused(true)
+                    .build()
+                    .expect("replay runtime");
+                for slow in [false, true] {
+                    for model in 0..=2 {
+                        let opts = Options {
+                            model,
+                            ..Options::default()
+                        };
+                        for key in runtime.block_on(replay(&snapshot, opts, slow)).missing {
+                            if let Ask(sol, ids) = key {
+                                if !snapshot
+                                    .samples
+                                    .iter()
+                                    .any(|s| s.key == Ask(sol, ids.clone()))
+                                {
+                                    missing.insert(ids);
+                                }
+                            }
+                        }
+                    }
+                }
+                missing
+            })
+            .await
+            .expect("model replay");
+            if lists.is_empty() {
+                break;
+            }
+        }
+    }
     async fn run(&self) -> Run {
         let start = Clock::now();
         let cpu = self.online.as_ref().and_then(|_| online::cpu());
         let result = timeout(SECOND * 30, async {
             let (row, ai, marked) = self.resolve(start).await?;
-            let decoder = Clock::now();
-            if !self.opts.overlap
-                && !self
-                    .request(Decode(row.id, ai && self.opts.speculate == 0, false))
-                    .await
-                    .reply
-                    .ok
-            {
+            let key = Decode(row.id, ai && self.opts.speculate == 0, false);
+            if !self.opts.overlap && !self.decode(key.clone()).await {
                 return None;
             }
-            Some((row, marked, decoder.elapsed().as_micros() as u64))
+            Some((row, marked, !ai && marked, key))
         })
         .await
         .ok()
@@ -506,11 +732,14 @@ impl Trial<'_> {
         let mut run = self.run.lock().unwrap().clone();
         run.us = start.elapsed().as_micros() as u64;
         run.cpu_us = cpu.and_then(|a| online::cpu().map(|b| b.saturating_sub(a)));
-        if let Some((row, marked, decoder)) = result {
+        run.cold_us = run.us;
+        run.predecoded_us = run.us;
+        if let Some((row, marked, album, key)) = result {
             run.chosen = Some(row.id);
             run.correct = row.correct;
             run.marked = marked;
-            run.decoder_us = decoder;
+            run.album_match = album;
+            self.finish(&mut run, key);
         }
         run
     }
@@ -526,6 +755,8 @@ fn trial(tape: &Tape, opts: Options, online: Option<Arc<Online>>, slow: bool) ->
         found: Default::default(),
         empty: Default::default(),
         denied: Default::default(),
+        failures: Default::default(),
+        decoders: Default::default(),
     }
 }
 pub async fn replay(tape: &Tape, opts: Options, slow: bool) -> Run {
@@ -540,50 +771,32 @@ pub async fn measure(io: Arc<Online>, opts: Options, record: bool) -> Tape {
     let mut observed = lab.run().await;
     if record && !io.stopped() {
         let mut rows = vec![];
-        for p in ALL {
-            if lab.request(Search(p, 0)).await.reply.ok {
-                rows.extend(lab.request(Gate(p, 0)).await.reply.rows);
-            }
+        for p in lab.sources() {
+            rows.extend(lab.fill_page(p, 0).await);
         }
         if tape.lookup {
-            rows.extend(lab.request(Lookup).await.reply.rows)
+            let extra = lab.request(Lookup).await.reply.rows;
+            lab.fill_opens(&extra).await;
+            rows.extend(extra);
         }
         if tape.album {
-            rows.extend(lab.request(Album).await.reply.rows)
-        }
-        for row in rows.iter().filter(|r| r.accepted) {
-            if io.stopped() {
-                break;
-            }
-            if lab.opened(row, false, false).await {
-                lab.request(Decode(row.id, false, false)).await;
-                if io.youtube(row.id) && lab.opened(row, false, true).await {
-                    lab.request(Decode(row.id, false, true)).await;
-                }
-            }
+            lab.fill_opens(&lab.request(Album).await.reply.rows).await;
         }
         if tape.ai {
-            let mut lists = vec![vec![]];
-            for key in observed.started.iter() {
+            let mut lists = BTreeSet::new();
+            for key in &observed.started {
                 if let Ask(_, ids) = key {
-                    lists.push(ids.clone())
+                    lists.insert(ids.clone());
                 }
             }
-            lists.push(rows.iter().map(|r| r.id).take(MAX_UPLOADS).collect());
-            for ids in lists {
-                for sol in [true, false] {
-                    let answer = lab.request(Ask(sol, ids.clone())).await.reply;
-                    for row in answer.rows.iter().filter(|r| r.fits || r.relaxed) {
-                        for separate in [true, false] {
-                            if lab.request(Extract(row.id, separate, false)).await.reply.ok
-                                && lab.request(Probe(row.id, separate, false)).await.reply.ok
-                            {
-                                lab.request(Decode(row.id, separate, false)).await;
-                            }
-                        }
-                    }
-                }
-            }
+            let mut seen = BTreeSet::new();
+            lists.insert(
+                rows.iter()
+                    .map(|r| r.id)
+                    .filter(|id| seen.insert(*id))
+                    .collect(),
+            );
+            lab.fill_models(lists).await;
         }
     }
     let jobs = lab.jobs.into_inner().unwrap();
@@ -622,15 +835,35 @@ pub async fn reuse(tape: &Tape, opts: Options, slow: bool, row: Id, correct: Opt
     };
     let ok = timeout(SECOND * 30, async {
         lab.opened(&source, false, direct).await
-            && (opts.overlap || lab.request(Decode(row, false, direct)).await.reply.ok)
+            && (opts.overlap || lab.decode(Decode(row, false, direct)).await)
     })
     .await
     .unwrap_or(false);
-    let mut run = lab.run.into_inner().unwrap();
+    let mut run = lab.run.lock().unwrap().clone();
     run.us = start.elapsed().as_micros() as u64;
+    run.cold_us = run.us;
+    run.predecoded_us = run.us;
     if ok {
+        lab.finish(&mut run, Decode(row, false, direct));
         run.chosen = Some(row);
         run.correct = correct
     }
     run
+}
+
+// A fixture supplies possible replies. Keep only the operations the recorder
+// actually requested, so a forgotten follow-up cannot pass by construction.
+pub async fn record_fixture(input: &Tape) -> Tape {
+    let lab = trial(input, Options::default(), None, false);
+    lab.request(Startup).await;
+    for p in lab.sources() {
+        lab.fill_page(p, 0).await;
+    }
+    lab.fill_models(BTreeSet::from([vec![]])).await;
+    let mut output = input.clone();
+    output.samples.clear();
+    for job in lab.jobs.into_inner().unwrap().into_values() {
+        output.samples.push(job.await);
+    }
+    output
 }

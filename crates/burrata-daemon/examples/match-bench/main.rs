@@ -7,6 +7,7 @@ use std::{
     sync::atomic::Ordering,
     time::Duration,
 };
+mod checks;
 mod report;
 use report::*;
 
@@ -17,7 +18,7 @@ fn main() {
         std::process::exit(1)
     }
 }
-const USAGE:&str="Use record SONGS TAPE, replay TAPE PREFIX, or live SONGS REPORT PREFIX. Online options are --gap-ms N --budget-usd N --reserve-usd N. Data directories cannot be supplied.";
+const USAGE:&str="Use self-check, record SONGS TAPE, replay TAPE PREFIX, or live SONGS REPORT PREFIX. Online options are --gap-ms N --budget-usd N --reserve-usd N. Data directories cannot be supplied.";
 fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
     let bytes = std::fs::read(path).map_err(|_| "Cannot read input.")?;
     serde_json::from_slice(&bytes).map_err(|_| "Invalid input JSON.".into())
@@ -38,6 +39,16 @@ fn write(path: &str, bytes: &[u8]) -> Result<(), String> {
 fn execute(args: Vec<String>) -> Result<(), String> {
     let mode = args.first().map(String::as_str).unwrap_or("");
     let mut builder = tokio::runtime::Builder::new_current_thread();
+    if mode == "self-check" && args.len() == 1 {
+        let runtime = builder
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .map_err(|_| "Cannot start replay.")?;
+        runtime.block_on(checks::check())?;
+        eprintln!("Match bench checks passed.");
+        return Ok(());
+    }
     if mode == "replay" && args.len() == 3 {
         let tapes: Vec<Tape> = read(&args[1])?;
         if tapes.is_empty() {

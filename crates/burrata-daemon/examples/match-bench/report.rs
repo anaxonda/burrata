@@ -13,6 +13,12 @@ pub struct Summary {
     audio_ms: Option<[u64; 3]>,
     refusal_ms: Option<[u64; 3]>,
     played: usize,
+    albums: usize,
+    decoder_ms: Option<[u64; 3]>,
+    predecoded_ms: Option<[u64; 3]>,
+    cold_ms: Option<[u64; 3]>,
+    // [unhidden, decoder startup, listener wait, wait with predecoding]
+    sound_us: Vec<Option<[u64; 4]>>,
     wrong: Vec<usize>,
     unknown: usize,
     changed: Vec<usize>,
@@ -44,6 +50,11 @@ impl Summary {
             options,
             profile: profile.into(),
             played: 0,
+            albums: 0,
+            decoder_ms: None,
+            predecoded_ms: None,
+            cold_ms: None,
+            sound_us: vec![],
             wrong: vec![],
             unknown: 0,
             changed: vec![],
@@ -62,16 +73,22 @@ impl Summary {
         let mut audio = vec![];
         let mut refusals = vec![];
         for (i, r) in runs.iter().enumerate() {
+            s.sound_us.push(
+                r.chosen
+                    .filter(|_| r.missing.is_empty())
+                    .map(|_| [r.cold_us, r.decoder_us, r.us, r.predecoded_us]),
+            );
             if !r.missing.is_empty() {
                 s.missing.push((i + 1, r.missing.clone()));
                 s.per_song_us.push(None);
                 continue;
             }
-            if r.chosen != baseline[i].chosen {
+            if baseline[i].missing.is_empty() && r.chosen != baseline[i].chosen {
                 s.changed.push(i + 1)
             }
             if r.chosen.is_some() {
                 s.played += 1;
+                s.albums += usize::from(r.album_match);
                 audio.push(r.us);
                 if r.correct == Some(false) {
                     s.wrong.push(i + 1)
@@ -83,7 +100,9 @@ impl Summary {
                 refusals.push(r.us)
             }
             s.per_song_us.push(Some(r.us));
-            s.saved_ms += (baseline[i].us as i64 - r.us as i64) / 1000;
+            if baseline[i].missing.is_empty() {
+                s.saved_ms += (baseline[i].us as i64 - r.us as i64) / 1000;
+            }
             s.totals_us += r.us;
             s.requests += r.requests as u64;
             s.extracts += r.extracts as u64;
@@ -93,6 +112,10 @@ impl Summary {
                 *s.cpu_ms.get_or_insert(0) += cpu / 1000
             }
         }
+        let column = |i: usize| stats(s.sound_us.iter().flatten().map(|v| v[i]).collect());
+        s.cold_ms = column(0);
+        s.decoder_ms = column(1);
+        s.predecoded_ms = column(3);
         s.audio_ms = stats(audio);
         s.refusal_ms = stats(refusals);
         s
@@ -100,7 +123,7 @@ impl Summary {
 }
 impl Report {
     pub fn save(&self, prefix: &str) -> Result<(), String> {
-        let mut md=format!("# Match speed\n\nBaseline outside 5% or source mismatch by song number — {:?}\n\nTimes in ms, median / p90 / worst. Missing rows are incomplete. CPU covers measured online runs. Saved ms sums paired differences. Stars mark cold finalists.\n\n|Options|Profile|Audio|Refusal|Played|Changed|Wrong|Unknown|Requests|Extractions|Paid|USD|CPU ms|Missing songs|Saved ms|\n|---|---|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",self.drift);
+        let mut md=format!("# Match speed\n\nBaseline outside 5% or source mismatch by song number — {:?}\n\nTimes in ms, median / p90 / worst. Incomplete songs are excluded. Wait starts at the listener’s request. Predecoded assumes decoding can start during look-ahead. CPU covers measured online runs. Saved ms sums paired differences. Stars mark cold finalists.\n\n|Options|Profile|Cold|Decoder|Wait|Predecoded|Refusal|Played|Album plays|Changed|Wrong|Unknown|Requests|Extractions|Paid|USD|CPU ms|Incomplete songs|Saved ms|\n|---|---|---|---|---|---|---|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",self.drift);
         let default = serde_json::to_value(Options::default()).unwrap();
         for s in &self.rows {
             let opts = serde_json::to_value(s.options).unwrap();
@@ -122,12 +145,16 @@ impl Report {
                 v.map_or("—".to_owned(), |[a, b, c]| format!("{a}/{b}/{c}"))
             };
             md.push_str(&format!(
-                "|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}|{}|{:.5}|{}|{}|{}|\n",
+                "|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}|{}|{:.5}|{}|{}|{}|\n",
                 name,
                 s.profile,
+                time(s.cold_ms),
+                time(s.decoder_ms),
                 time(s.audio_ms),
+                time(s.predecoded_ms),
                 time(s.refusal_ms),
                 s.played,
+                s.albums,
                 s.changed,
                 s.wrong,
                 s.unknown,
@@ -164,7 +191,7 @@ fn neighbours(o: Options) -> BTreeSet<Options> {
     vary!(play_s, [0, 3, 6, 10]);
     vary!(incremental, [true, false]);
     vary!(model, 0..=2);
-    vary!(limit_s, [2, 3, 4, 6, 10]);
+    vary!(limit_s, [2, 3, 4, 6, 10, Options::default().limit_s]);
     vary!(grace_ms, [0, 500, 1500]);
     vary!(direct, [true, false]);
     vary!(overlap, [true, false]);
@@ -189,7 +216,7 @@ fn neighbours(o: Options) -> BTreeSet<Options> {
 // need fresh extraction, even when their verified locator is remembered.
 pub async fn queue(tapes: &[Tape], o: Options, slow: bool) -> Vec<Run> {
     let mut ready = BTreeMap::<u64, (u64, Run)>::new();
-    let mut starts = vec![0u64];
+    let mut starts = vec![];
     let mut runs = vec![];
     let mut now = 0u64;
     for (i, t) in tapes.iter().enumerate() {
@@ -212,13 +239,28 @@ pub async fn queue(tapes: &[Tape], o: Options, slow: bool) -> Vec<Run> {
             }
         } else {
             let mut r = replay(t, o, slow).await;
-            if i > 0 && o.ahead > 0 && !r.marked && r.paid == 0 && r.chosen.is_some() {
+            if i > 0
+                && o.ahead > 0
+                && !r.marked
+                && r.paid == 0
+                && r.chosen.is_some()
+                && r.missing.is_empty()
+            {
                 let lead = now - starts[i.saturating_sub(o.ahead)];
-                r.us = r.us.saturating_sub(lead).max(r.decoder_us);
+                r.predecoded_us = r.cold_us.saturating_sub(lead);
+                r.us = r.predecoded_us.max(r.decoder_us);
             }
-            ready.insert(t.song, (now + r.us, r.clone()));
+            if r.missing.is_empty() {
+                ready.insert(t.song, (now + r.us, r.clone()));
+            }
             r
         };
+        if !run.missing.is_empty() {
+            ready.clear();
+            starts.push(now);
+            runs.push(run);
+            continue;
+        }
         now += run.us;
         starts.push(now);
         if run.chosen.is_some() {
@@ -238,6 +280,7 @@ pub async fn compare(tapes: &[Tape]) -> Report {
         .filter_map(|(i, r)| {
             let recorded = &tapes[i].observed;
             (r.chosen != recorded.chosen
+                || !recorded.missing.is_empty()
                 || !r.missing.is_empty()
                 || r.us.abs_diff(recorded.us) > recorded.us / 20)
                 .then_some(i + 1)

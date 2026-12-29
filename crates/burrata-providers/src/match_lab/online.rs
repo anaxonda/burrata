@@ -9,8 +9,39 @@ use std::process::Stdio;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Song {
+    Nested {
+        #[serde(deserialize_with = "nested_track")]
+        track: Track,
+        expected: Option<Vec<String>>,
+    },
+    Flat(FlatSong),
+}
+fn nested_track<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Track, D::Error> {
+    use serde::de::Error;
+    let mut fields = serde_json::Map::<String, Value>::deserialize(input)?;
+    if fields.contains_key("seconds")
+        && !fields.contains_key("durationSeconds")
+        && (fields.contains_key("release") || fields.contains_key("recording"))
+    {
+        return serde_json::from_value::<FlatSong>(Value::Object(fields))
+            .map(|s| s.track())
+            .map_err(D::Error::custom);
+    }
+    if fields.contains_key("seconds") && !fields.contains_key("durationSeconds") {
+        let seconds = fields.remove("seconds").unwrap();
+        fields.insert("durationSeconds".into(), seconds);
+    }
+    for key in ["id", "provider", "providerId", "sourceUrl"] {
+        fields.entry(key).or_insert(json!(""));
+    }
+    fields.entry("favorite").or_insert(json!(false));
+    serde_json::from_value(Value::Object(fields)).map_err(D::Error::custom)
+}
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Song {
+pub struct FlatSong {
     title: String,
     artist: String,
     seconds: u32,
@@ -21,7 +52,7 @@ pub struct Song {
     version: Option<String>,
     expected: Option<Vec<String>>,
 }
-impl Song {
+impl FlatSong {
     fn track(&self) -> Track {
         let provider_id = self.recording.clone().unwrap_or_default();
         let mb = crate::spotify_mb_crosswalk::valid_mbid(&provider_id);
@@ -48,6 +79,14 @@ impl Song {
             ..Default::default()
         }
     }
+}
+impl Song {
+    fn track(&self) -> Track {
+        match self {
+            Self::Nested { track, .. } => track.clone(),
+            Self::Flat(song) => song.track(),
+        }
+    }
     pub fn identity(&self) -> Id {
         digest(&serde_json::to_vec(&self.track()).unwrap())
     }
@@ -67,7 +106,13 @@ impl Budget {
         if !dollars.is_finite() || dollars < 0. || !reserve.is_finite() || reserve < 0.0018 {
             return Err("Invalid AI budget or request allowance.".into());
         }
-        let var = |key| std::env::var(key).unwrap_or_default();
+        let var = |key| {
+            if enabled {
+                std::env::var(key).unwrap_or_default()
+            } else {
+                String::new()
+            }
+        };
         let endpoint = var("MATCH_ENDPOINT");
         let models = [var("MATCH_LUNA"), var("MATCH_SOL")];
         if enabled
@@ -103,6 +148,16 @@ impl Budget {
         true
     }
 }
+impl Provider {
+    fn name(self) -> &'static str {
+        match self {
+            Youtube => "youtube",
+            Monochrome => "monochrome",
+            Soundcloud => "soundcloud",
+            Bandcamp => "bandcamp",
+        }
+    }
+}
 struct Catalog(Arc<Store>);
 impl AlbumLookup for Catalog {
     fn album_of(&self, t: Track) -> BoxFuture<'static, Result<Option<AlbumFacts>, String>> {
@@ -135,7 +190,6 @@ struct Memory {
     candidates: BTreeMap<Id, Candidate>,
     audio: BTreeMap<(Id, bool, bool), PreviewAudio>,
     queries: BTreeMap<Id, Track>,
-    albums: BTreeSet<Id>,
 }
 pub struct Online {
     store: Arc<Store>,
@@ -179,7 +233,10 @@ impl Online {
             _root: root,
             t: song.track(),
             settings,
-            expected: song.expected.clone(),
+            expected: match song {
+                Song::Nested { expected, .. } => expected.clone(),
+                Song::Flat(s) => s.expected.clone(),
+            },
             memory: Default::default(),
             budget,
             key,
@@ -190,6 +247,9 @@ impl Online {
             song: digest(&serde_json::to_vec(&self.t).unwrap()),
             seconds: self.t.duration_seconds.unwrap_or_default() as u32,
             album: self.t.album.is_some() && self.t.provenance["releaseId"].is_string(),
+            bandcamp: providers(&self.t, &self.settings)
+                .iter()
+                .any(|p| p == "bandcamp"),
             lookup: musicbrainz_video_link::eligible(&self.t)
                 || crate::isrc_crosswalk::request_isrc(&self.t).is_some(),
             ai: self.key.is_some() && self.t.duration_seconds.is_some(),
@@ -217,20 +277,60 @@ impl Online {
             self.budget.stopped.store(true, Ordering::SeqCst);
             self.budget.halt.notify_one()
         }
+        use crate::playback_failure::FailureCategory::*;
+        let failure = match crate::playback_failure::classify(error).category {
+            _ if monochrome_unauthorized(error) => Some(Failure::Unauthorized),
+            Timeout => Some(Failure::Timeout),
+            Network | SourceAccess | RateLimited | SourcePrivate | SourceUnavailable
+            | SourceDeleted => Some(Failure::Access),
+            _ => None,
+        };
         Reply {
+            failure,
             limited,
             unauthorized: s.contains("401"),
             ..Default::default()
         }
     }
-    fn row(&self, c: &Candidate, accepted: bool) -> Row {
+    fn fitness(&self) -> Fitness {
         let t = &self.t;
-        let f = Fitness {
+        Fitness {
             artist_names: artist_names(t, &[]),
             titles: vec![t.title.clone()],
             rejected: vec![],
             matching_level: self.settings.matching_level,
-        };
+        }
+    }
+    // Asker::ask only breaks ties after the actual pick passes every hard check.
+    fn pick(&self, uploads: &[Candidate], index: usize) -> Row {
+        let picked = &uploads[index];
+        let f = self.fitness();
+        let mut best = picked;
+        if f.fits(&self.store, &self.t, picked) {
+            let distance = |row: &Candidate| {
+                (row.duration_seconds.unwrap_or(f64::INFINITY)
+                    - self.t.duration_seconds.unwrap_or_default())
+                .abs()
+            };
+            for row in uploads {
+                if distance(row) < distance(best)
+                    && row.provider == picked.provider
+                    && row.uploader == picked.uploader
+                    && (row.title == picked.title
+                        || (same_structured_title(&row.title, &picked.title)
+                            && missing_label(&self.t, row, &f.artist_names)
+                            && missing_label(&self.t, picked, &f.artist_names)))
+                    && f.fits(&self.store, &self.t, row)
+                {
+                    best = row;
+                }
+            }
+        }
+        self.row(best, false)
+    }
+    fn row(&self, c: &Candidate, accepted: bool) -> Row {
+        let t = &self.t;
+        let f = self.fitness();
         let fits = f.fits(&self.store, t, c);
         // Strip only benign suffixes on BOTH sides, then repeat all hard checks.
         let relaxed = if !fits
@@ -264,6 +364,8 @@ impl Online {
         };
         Row {
             id: digest(c.id.as_bytes()),
+            album: false,
+            provider: ALL.into_iter().find(|p| p.name() == c.provider),
             accepted,
             fits,
             relaxed,
@@ -314,6 +416,9 @@ impl Online {
                 .filter_map(|id| m.candidates.get(id).cloned())
                 .collect()
         };
+        if uploads.len() != ids.len() {
+            return unpaid;
+        }
         rank(&mut uploads, &self.t, &artist_names(&self.t, &[]));
         let connection = LyricsTranslationConnection {
             provider: LyricsTranslationProvider::OpenaiCompatible,
@@ -354,24 +459,33 @@ impl Online {
         };
         let rows = answer
             .choice
-            .map(|i| self.row(&uploads[i], false))
+            .map(|i| self.pick(&uploads[..count], i))
             .into_iter()
             .collect();
         let mut names = vec![];
         for (title, artist) in answer.searches {
-            let mut q = self.t.clone();
+            let mut q = Track {
+                title: self.t.title.clone(),
+                artist: self.t.artist.clone(),
+                duration_seconds: self.t.duration_seconds,
+                ..Default::default()
+            };
             if !title.is_empty() {
                 q.title = title
             }
             if !artist.is_empty() {
                 q.artist = artist
             }
-            if q.title == self.t.title && q.artist == self.t.artist {
+            if search_fold(&q.title) == search_fold(&self.t.title)
+                && search_fold(&q.artist) == search_fold(&self.t.artist)
+            {
                 continue;
             }
             let id = digest(&serde_json::to_vec(&q).unwrap());
             self.memory.lock().unwrap().queries.insert(id, q);
-            names.push(id);
+            if !names.contains(&id) {
+                names.push(id);
+            }
         }
         Reply {
             rows,
@@ -381,6 +495,17 @@ impl Online {
         }
     }
     pub(super) async fn execute(&self, key: &Key) -> Reply {
+        self.execute_with_probe(key, |audio, provider, cancel, deadline| async move {
+            acquisition::validate_prepared_preview_audio(audio, cancel, None, &provider, deadline)
+                .await
+        })
+        .await
+    }
+    async fn execute_with_probe<F: Future<Output = Result<PreviewAudio, String>>>(
+        &self,
+        key: &Key,
+        validate: impl FnOnce(PreviewAudio, String, watch::Receiver<bool>, PlaybackDeadline) -> F,
+    ) -> Reply {
         if self.budget.stopped.load(Ordering::SeqCst) {
             return Reply {
                 unpaid: true,
@@ -399,32 +524,48 @@ impl Online {
                 ..Default::default()
             },
             Search(p, q) => {
-                let provider = match p {
-                    Youtube => "youtube",
-                    Monochrome => "monochrome",
-                    Soundcloud => "soundcloud",
-                    Bandcamp => "bandcamp",
-                };
+                let provider = p.name();
                 let t = if q == 0 {
                     self.t.clone()
                 } else {
                     self.memory.lock().unwrap().queries[&q].clone()
                 };
-                let (page, errors) = acquisition::search_provider_candidates(
+                let limit = if q != 0 {
+                    SECOND * 5
+                } else if p == Soundcloud {
+                    if exact_musicbrainz_fallback_recording(&t) {
+                        SECOND * 8
+                    } else {
+                        acquisition::SOUNDCLOUD_PLAYBACK_SEARCH_CAP
+                    }
+                } else {
+                    acquisition::PREVIEW_SEARCH_TIMEOUT
+                };
+                let (mut page, errors) = acquisition::search_provider_candidates(
                     provider,
                     &t,
                     &self.settings,
                     cancel,
-                    10,
-                    SECOND * 10,
+                    if q == 0 {
+                        acquisition::PLAYBACK_SOURCE_SEARCH_RESULT_LIMIT
+                    } else {
+                        12
+                    },
+                    limit,
+                    (q != 0).then(|| PlaybackDeadline::after(limit)),
                     None,
                     None,
-                    None,
-                    false,
+                    q != 0,
                     None,
                 )
                 .await;
-                let failure = self.failure(&errors.join(" "));
+                if q == 0 {
+                    page.sort_by(|a, b| b.score.total_cmp(&a.score));
+                }
+                let mut failure = self.failure(&errors.join(" "));
+                if !page.is_empty() {
+                    failure.failure = None;
+                }
                 self.memory.lock().unwrap().pages.insert((p, q), page);
                 Reply {
                     ok: true,
@@ -486,23 +627,37 @@ impl Online {
                 )
             }
             Album => {
-                if let Err(e) = album_fallback::look(
-                    &self.store,
-                    Arc::new(Catalog(self.store.clone())),
-                    &self.t,
-                    false,
-                )
-                .await
-                {
-                    return self.failure(&e);
-                }
-                let Some(c) = album_fallback::remembered(&self.store, &self.t) else {
-                    return ok;
+                let lookup = Arc::new(Catalog(self.store.clone()));
+                // find writes the refusal and starts discovery. The trial owns the
+                // foreground cutoff. Drain slow discovery under look's album lock
+                // for the uncapped comparison without charging it to the baseline.
+                let found =
+                    album_fallback::find(&self.store, lookup.clone(), &self.t, SECOND * 30).await;
+                let c = if let Some(c) = found {
+                    c
+                } else {
+                    if album_fallback::known_album(&self.store, &self.t).is_none() {
+                        if let Err(e) =
+                            album_fallback::look(&self.store, lookup, &self.t, false).await
+                        {
+                            return self.failure(&e);
+                        }
+                    }
+                    let Some(c) = album_fallback::remembered(&self.store, &self.t) else {
+                        return ok;
+                    };
+                    c
                 };
-                let r = self.row(&c, true);
-                let mut m = self.memory.lock().unwrap();
-                m.albums.insert(r.id);
-                m.candidates.insert(r.id, c);
+                let mut r = self.row(&c, true);
+                // Album permission belongs to this route, never to the video
+                // globally. An ordinary search can return the very same ID.
+                r.album = true;
+                self.memory
+                    .lock()
+                    .unwrap()
+                    .candidates
+                    .entry(r.id)
+                    .or_insert(c);
                 Reply {
                     rows: vec![r],
                     ..ok
@@ -541,7 +696,6 @@ impl Online {
                     }
                 };
                 let verified = direct
-                    || self.memory.lock().unwrap().albums.contains(&id)
                     || policy_matching::verify(
                         &self.t,
                         &[],
@@ -582,18 +736,14 @@ impl Online {
                 }
             }
             Probe(id, separate, direct) => {
-                let audio = self.memory.lock().unwrap().audio[&(id, separate, direct)].clone();
-                match acquisition::validate_prepared_preview_audio(
-                    audio, cancel, None, "bench", deadline,
-                )
-                .await
-                {
+                let key = (id, separate, direct);
+                let (audio, provider) = {
+                    let m = self.memory.lock().unwrap();
+                    (m.audio[&key].clone(), m.candidates[&id].provider.clone())
+                };
+                match validate(audio, provider, cancel, deadline).await {
                     Ok(a) => {
-                        self.memory
-                            .lock()
-                            .unwrap()
-                            .audio
-                            .insert((id, separate, direct), a);
+                        self.memory.lock().unwrap().audio.insert(key, a);
                         ok
                     }
                     Err(e) => self.failure(&e),
@@ -705,7 +855,121 @@ impl Online {
     pub(super) fn youtube(&self, id: Id) -> bool {
         {
             let memory = self.memory.lock().unwrap();
-            memory.candidates[&id].provider == "youtube" && !memory.albums.contains(&id)
+            direct_youtube_enabled() && memory.candidates[&id].provider == "youtube"
         }
     }
+}
+
+// Only the network boundary is replaced. Exercise the real temporary store,
+// refusal marker, candidate table and provider dispatch.
+pub async fn check_online() -> Result<Row, String> {
+    let song: Song = serde_json::from_value(json!({"track":{
+        "artist":"Fixture Artist","title":"Fixture Song","durationSeconds":180.0,
+        "id":"fixture:1","album":"Fixture Album","provenance":{"releaseId":"fixture"}
+    }}))
+    .map_err(|_| "Nested track check failed.")?;
+    let io = Online::new(&song, Budget::new(0., 0.01)?)?;
+    let t = &io.t;
+    let allowed = io.store.settings()?.album_playlist_lengths;
+    let key = format!(
+        "fallback:{allowed:?}:{}",
+        crate::youtube_music_album_crosswalk::names_key("Fixture Album", &t.artist)
+    );
+    let album = json!({"title":"Fixture Album","artist":t.artist,
+    "songs":[[t.id,t.title,180.0]],"sources":[{
+        "kind":"playlist","id":"fixture","title":"Fixture Album",
+        "songs":[{"song":0,"sure":true,"videoId":"abcdefghijk","videoTitle":t.title,"videoSeconds":180.0}]
+    }]});
+    io.store.set_provider_cache(
+        crate::youtube_music_album_crosswalk::CACHE,
+        &key,
+        &album,
+        600,
+    )?;
+    if !io.tape().album
+        || io.tape().seconds != 180
+        || album_fallback::known_album(&io.store, t).is_none()
+        || album_fallback::remembered(&io.store, t).is_some()
+    {
+        return Err("Album fixture failed.".into());
+    }
+    let row = io
+        .execute(&Album)
+        .await
+        .rows
+        .into_iter()
+        .next()
+        .ok_or("Album match missing.")?;
+    if album_fallback::remembered(&io.store, t).is_none() || !row.accepted {
+        return Err("Album refusal marker missing.".into());
+    }
+    let mut first = Candidate {
+        id: "youtube:abcdefghijk".into(),
+        provider: "youtube".into(),
+        title: t.title.clone(),
+        uploader: Some(t.artist.clone()),
+        duration_seconds: Some(181.),
+        ..Default::default()
+    };
+    let mut closer = first.clone();
+    closer.duration_seconds = Some(180.);
+    closer.id = "youtube:abcdefghijl".into();
+    let picked = io.pick(&[first.clone(), closer.clone()], 0);
+    if !picked.fits || picked.id != digest(closer.id.as_bytes()) {
+        return Err("Closest length check failed.".into());
+    }
+    first.title = "Fixture Song (Live)".into();
+    if io.pick(&[first, closer], 0).fits {
+        return Err("Refused pick check failed.".into());
+    }
+    for p in ALL {
+        let id = p as u64;
+        let key = (id, false, false);
+        {
+            let mut m = io.memory.lock().unwrap();
+            m.candidates.insert(
+                id,
+                Candidate {
+                    provider: p.name().into(),
+                    ..Default::default()
+                },
+            );
+            m.audio.insert(
+                key,
+                PreviewAudio {
+                    provider_session: None,
+                    url: String::new(),
+                    mime_type: String::new(),
+                    codec: None,
+                    bitrate_kbps: None,
+                    duration_seconds: None,
+                    selected_format_id: None,
+                    selected_format_has_video: false,
+                    source_metadata: None,
+                    resolved_title: None,
+                    resolved_provider_id: None,
+                    chapters: None,
+                    expected_content_length: None,
+                    headers: vec![],
+                },
+            );
+        }
+        if !io
+            .execute_with_probe(
+                &Probe(id, false, false),
+                |audio, provider, _, _| async move {
+                    if provider == p.name() {
+                        Ok(audio)
+                    } else {
+                        Err(String::new())
+                    }
+                },
+            )
+            .await
+            .ok
+        {
+            return Err("Stream probe provider check failed.".into());
+        }
+    }
+    Ok(row)
 }
