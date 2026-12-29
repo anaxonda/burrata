@@ -40,7 +40,7 @@ async fn play(settings: Value) -> (burrata_daemon::RunningDaemon, tempfile::Temp
     };
     let token = &target.full_token;
     target
-        .call(token, "update_settings", settings)
+        .call(token, "update_settings", json!({"settings": settings}))
         .await
         .unwrap();
     let station = target
