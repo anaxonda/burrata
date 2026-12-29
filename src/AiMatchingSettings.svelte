@@ -23,7 +23,7 @@
   }
 </script>
 
-<SettingRow label="Use AI to help find songs" hint="Sending song details and search results to your AI service may cost money. If no Soulseek file clearly matches, Burrata may send file names and album folder names to your AI service." infoLabel="About asking AI for a match"
+<SettingRow label="Use AI to help find songs" hint="Sending song details and search results to your AI service may cost money. Results can include Bandcamp and music server titles, upload descriptions, and Soulseek file and album folder names." infoLabel="About asking AI for a match"
   info="Burrata’s own search always runs and wins. During native playback, Burrata can ask once about the next song in the last 30 seconds if there’s no clear match. If nothing fits or matching takes too long, the song’s details, neighbouring album tracks and the uploads found (titles, channels, lengths) go to your AI service. A match Burrata can confirm plays at once. Other playback matches are marked “Matched by AI” and can be wrong. Automatic Soulseek downloads may use an AI suggestion when no file matches. Another length, or a title that says live, cover or remix, is refused.">
   <input type="checkbox" class="setting-switch" role="switch" id="ai-matching-setting" checked={value.enabled && connected} disabled={!connected && !value.enabled} onchange={(event) => onchange({ ...value, enabled: event.currentTarget.checked })} />
 </SettingRow>

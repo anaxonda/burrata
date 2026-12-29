@@ -23,7 +23,10 @@ fn has_address(text: &str) -> bool {
 
 fn file(candidate: &Candidate) -> Option<Value> {
     let CandidateSource::Soulseek {
-        filename, username, ..
+        filename,
+        username,
+        bitrate_kbps,
+        ..
     } = candidate.source.as_ref()?
     else {
         return None;
@@ -44,8 +47,20 @@ fn file(candidate: &Candidate) -> Option<Value> {
     } else {
         folder
     };
-    Some(json!({"name":clip(name,200), "folder":clip(folder,140),
-        "length":candidate.duration_seconds, "format":acquisition::safe_audio_extension(Path::new(name))}))
+    let mut data = json!({"name":clip(name,200), "folder":clip(folder,140),
+        "length":candidate.duration_seconds, "format":acquisition::safe_audio_extension(Path::new(name))});
+    if let Some(rate) = bitrate_kbps.filter(|v| *v > 0) {
+        data["bitrateKbps"] = json!(rate);
+    }
+    if let Some(format) = candidate.formats.first() {
+        data["lossless"] = json!(format.lossless);
+        if data["bitrateKbps"].is_null() {
+            if let Some(rate) = format.bitrate.filter(|rate| rate.is_finite() && *rate > 0.) {
+                data["bitrateKbps"] = json!(rate);
+            }
+        }
+    }
+    Some(data)
 }
 
 fn queries(track: &Track, answer: Value) -> Vec<String> {
@@ -91,14 +106,15 @@ impl Search<'_> {
         // Asking serializes callers. Reserve before sending, including on timeout or crash.
         // Match a cached pick by file facts, never by a position in a later result set.
         // The entire sorted outcome reserves the request, even beyond the prompt limit.
-        let outcome: Vec<_> = files.iter().map(|(fact, _)| fact).collect();
+        let mut outcome: Vec<_> = files.iter().map(|(fact, _)| fact).collect();
+        outcome.sort_unstable();
         let key = digest(&json!([
             service_identity(self.connection),
             song_key(track),
             prompt,
             outcome
         ]));
-        let (facts, files): (Vec<_>, Vec<_>) = files.into_iter().take(MAX_UPLOADS).unzip();
+        let (facts, files): (Vec<String>, Vec<Value>) = files.into_iter().unzip();
         if let Some(saved) = self.store.get_provider_cache(QUESTIONS, &key).ok()? {
             return if prompt == WORDS {
                 Some(saved)
@@ -109,14 +125,28 @@ impl Search<'_> {
                 Some(json!({"choice":index+1}))
             };
         }
+        let (count, request) = bounded_request(files.len().min(MAX_UPLOADS), |n| {
+            let data = json!({"song":{"artist":clip(&track.artist,120),"title":clip(&track.title,160),
+                "version":some_text(track.version.as_deref(),80),"length":track.duration_seconds},"files":&files[..n]});
+            request_body(self.connection, prompt, &data.to_string())
+        })?;
+        if prompt == PICK && count == 0 {
+            return None;
+        }
+        let facts = &facts[..count];
         self.store
             .set_provider_cache(QUESTIONS, &key, &Value::Null, UNSURE_TTL)
             .ok()?;
-        let data = json!({"song":{"artist":clip(&track.artist,120),"title":clip(&track.title,160),
-            "version":some_text(track.version.as_deref(),80),"length":track.duration_seconds},"files":files});
-        let response = completion(self.connection, prompt, &data.to_string(), self.transport)
-            .await
-            .ok()?;
+        let response = post_chat_completion_with_transport(
+            self.connection,
+            request,
+            MAX_REQUEST_BYTES,
+            MAX_RESPONSE_BYTES,
+            SERVICE,
+            self.transport,
+        )
+        .await
+        .ok()?;
         if !enabled(self.store, track) {
             return None;
         }
@@ -189,17 +219,16 @@ impl Search<'_> {
     }
 
     async fn pick(&self, rows: &[Candidate]) -> Option<usize> {
-        let mut eligible: Vec<_> = rows
+        // Preserve the search ranking. Only the cache key is order independent.
+        let (indices, files): (Vec<_>, Vec<_>) = rows
             .iter()
             .enumerate()
             .filter(|(_, row)| row.permission != "restricted")
-            .filter_map(|(i, row)| file(row).map(|data| (i, (digest(&data), data))))
-            .collect();
-        eligible.sort_by(|(i, (a, _)), (j, (b, _))| {
-            a.cmp(b).then_with(|| rows[*i].id.cmp(&rows[*j].id))
-        });
-        let (mut indices, files): (Vec<_>, Vec<_>) = eligible.into_iter().unzip();
-        indices.truncate(MAX_UPLOADS);
+            .filter_map(|(i, row)| {
+                let data = file(row)?;
+                Some((i, (digest(&json!([row.id, binding(row)?, data])), data)))
+            })
+            .unzip();
         if files.is_empty()
             || indices
                 .iter()
@@ -215,7 +244,26 @@ impl Search<'_> {
             .ok()?
             .checked_sub(1)?;
         let chosen = *indices.get(index)?;
-        (!refused(self.store, self.track, &rows[chosen])).then_some(chosen)
+        let row = &rows[chosen];
+        let names = artist_names(self.track, &[]);
+        let CandidateSource::Soulseek { filename, .. } = row.source.as_ref()?;
+        let stem = Path::new(filename.rsplit(['/', '\\']).next()?)
+            .file_stem()?
+            .to_str()?;
+        let facts = crate::recording_filename::filename_observations(filename, stem);
+        for field in ["normalizedTitle", "folderArtist", "folderAlbum"] {
+            if facts[field]
+                .as_str()
+                .is_some_and(|s| unwanted_version(self.track, s, &names))
+            {
+                return None;
+            }
+        }
+        if !performer_agrees(row, &names, true) || unwanted_version(self.track, &row.title, &names)
+        {
+            return None;
+        }
+        (!refused(self.store, self.track, row)).then_some(chosen)
     }
 }
 
@@ -280,7 +328,6 @@ fn owner_settings(manager: &AcquisitionManager, track: &Track) -> Option<Setting
     (!store.is_guest_song(&track.id).ok()?).then_some(settings)
 }
 
-const DECISIONS: &str = "library.soulseek-decisions.v1";
 fn enabled(store: &Store, track: &Track) -> bool {
     run_store_on_blocking_worker(|| {
         store
@@ -321,17 +368,28 @@ pub(crate) fn refused(store: &Store, track: &Track, row: &Candidate) -> bool {
 pub(crate) fn refuse(store: &Store, track: &Track, row: &Candidate) -> Result<(), String> {
     store.refuse_soulseek_file(&decision(track, row))
 }
+fn grant(track: &Track, row: &Candidate) -> Option<String> {
+    Some(digest(&json!([decision(track, row), binding(row)?])))
+}
+
+// The initial grant is never deserialized from a request. After admission the
+// durable job itself binds this choice through interruptions and retries.
 pub(crate) fn authorized(store: &Store, track: &Track, row: &Candidate) -> bool {
     row.provider == "slskd"
         && is_ai_match(row)
         && !refused(store, track, row)
         && enabled(store, track)
-        && binding(row).is_some_and(|key| {
-            store
-                .get_provider_cache(DECISIONS, &decision(track, row))
-                .ok()
-                .flatten()
-                == Some(json!(key))
+        && grant(track, row).is_some_and(|key| row.soulseek_grant.as_ref() == Some(&key))
+}
+
+pub(crate) fn authorized_job(store: &Store, job: &crate::models::DownloadJob) -> bool {
+    enabled(store, &job.track)
+        && !refused(store, &job.track, &job.candidate)
+        && store.get_job(&job.id).is_ok_and(|saved| {
+            !matches!(saved.state.as_str(), "completed" | "cancelled" | "failed")
+                && is_ai_match(&saved.candidate)
+                && grant(&saved.track, &saved.candidate)
+                    .is_some_and(|key| Some(key) == grant(&job.track, &job.candidate))
         })
 }
 
@@ -372,15 +430,7 @@ impl Search<'_> {
         });
         let index = self.pick(&rows).await?;
         let mut row = rows.swap_remove(index);
-        let key = binding(&row)?;
-        self.store
-            .set_provider_cache(
-                DECISIONS,
-                &decision(self.track, &row),
-                &json!(key),
-                NOTHING_TTL,
-            )
-            .ok()?;
+        row.soulseek_grant = Some(grant(self.track, &row)?);
         row.source_metadata.get_or_insert_with(|| json!({}))["aiMatched"] = json!(true);
         Some(row)
     }
@@ -446,6 +496,7 @@ pub(crate) fn recognition<T>(
         Ok(proof) => Ok(Some(proof)),
         Err(error) => match error.as_str() {
             "First audio excerpt was not identified"
+            | "Second audio excerpt was not identified"
             | "Staged recognition is unavailable in the headless daemon" => Ok(None),
             "Recognized audio did not establish the requested recording"
             | "Audio excerpts did not identify one consistent recording"
@@ -493,7 +544,8 @@ pub(crate) fn check_file(
             MatchStage::Resolved,
         )
         .dimensions;
-        (title.is_some() && (d.title == Conflict || d.version == Conflict))
+        !performer_agrees(&observed, &artist_names(track, &[]), true)
+            || (title.is_some() && (d.title == Conflict || d.version == Conflict))
             || (artist.is_some() && (d.artists == Conflict || d.guests == Conflict))
             || d.isrc == Conflict
     });

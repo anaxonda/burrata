@@ -5006,9 +5006,9 @@ mod tests {
         current.save_settings(&current_settings).unwrap();
         assert_eq!(
             current
-                .spend_ai_match_request("spotify:paid", "service", true, 2)
+                .spend_ai_match_request("spotify:paid", "service", true)
                 .unwrap(),
-            Some(true)
+            true
         );
         current
             .set_json_preference(
@@ -5173,13 +5173,11 @@ mod tests {
         for scheduled in [true, false] {
             assert_eq!(
                 staged
-                    .spend_ai_match_request("spotify:paid", "service", scheduled, 2)
+                    .spend_ai_match_request("spotify:paid", "service", scheduled)
                     .unwrap(),
-                None
+                false
             );
         }
-        assert!(!staged.spend_ai_request("song-matching", 1).unwrap());
-        assert!(staged.spend_ai_request("song-matching", 2).unwrap());
     }
 
     #[test]

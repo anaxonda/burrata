@@ -1947,6 +1947,14 @@ pub(crate) async fn probe(
     })
 }
 
+// A catalog request can play a server copy. The lease belongs to the resolving service.
+fn lease_provider<'a>(requested: &'a str, quality: &'a serde_json::Value) -> &'a str {
+    match quality["provider"].as_str() {
+        Some(provider @ ("jellyfin" | "subsonic")) => provider,
+        _ => requested,
+    }
+}
+
 /// What a page needs to name an upload nobody verified, and to refuse it: the AI's choice or the
 /// album's. No address of the audio.
 fn unverified_facts(candidate: &burrata_core::models::Candidate) -> Option<serde_json::Value> {
@@ -2262,7 +2270,10 @@ async fn plan_uncached(
             let server = ctx
                 .acquisition
                 .playback_host()
-                .media_server(&ctx.acquisition, &track.provider)
+                .media_server(
+                    &ctx.acquisition,
+                    lease_provider(&track.provider, &resolved.quality),
+                )
                 .ok_or_else(unavailable)?;
             Remote::Lease {
                 server,
@@ -4057,6 +4068,16 @@ mod tests {
             } else {
                 assert!(diagnostics.is_null());
             }
+        }
+    }
+
+    #[test]
+    fn catalog_playback_reopens_the_resolving_servers_lease() {
+        for provider in ["jellyfin", "subsonic"] {
+            assert_eq!(
+                lease_provider("spotify", &serde_json::json!({"provider":provider})),
+                provider
+            );
         }
     }
 

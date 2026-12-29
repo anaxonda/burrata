@@ -2346,6 +2346,12 @@ pub async fn fetch_public_youtube_listing(
     run_tool(settings, args, cancel, timeout, |_| {}).await
 }
 
+pub(crate) fn flat_search_candidate(entry: &Value, provider: &str) -> Candidate {
+    let mut candidate = candidate_from_json(entry, provider);
+    candidate.search_hints = ai_match::search_hints(entry, provider);
+    candidate
+}
+
 pub fn candidate_from_json(info: &Value, provider: &str) -> Candidate {
     let id = info["id"]
         .as_str()
@@ -3187,7 +3193,7 @@ pub async fn search_provider_candidates(
                 .iter()
                 .take(result_limit)
                 .filter_map(|entry| {
-                    let mut candidate = candidate_from_json(entry, provider);
+                    let mut candidate = flat_search_candidate(entry, provider);
                     if provider == "youtube" {
                         candidate.url = playback_youtube_search_url(&candidate)?;
                     }
@@ -3844,8 +3850,25 @@ pub const CANDIDATE_CACHE_ESTIMATE_MULTIPLIER: usize = 8;
 pub fn estimate_candidate_cache_bytes(candidates: &[Candidate]) -> usize {
     serde_json::to_vec(candidates)
         .map(|serialized| {
+            // Search hints deliberately skip serialization, but still occupy cache space.
+            let extra = candidates
+                .iter()
+                .filter_map(|row| row.search_hints.as_deref())
+                .map(|h| {
+                    std::mem::size_of_val(h)
+                        + h.snippet
+                            .iter()
+                            .chain(&h.tags)
+                            .chain(&h.year)
+                            .chain(&h.album)
+                            .chain(&h.version)
+                            .map(String::len)
+                            .sum::<usize>()
+                })
+                .sum::<usize>();
             serialized
                 .len()
+                .saturating_add(extra)
                 .saturating_mul(CANDIDATE_CACHE_ESTIMATE_MULTIPLIER)
         })
         .unwrap_or(usize::MAX)
@@ -12088,6 +12111,12 @@ impl AcquisitionManager {
         let library_write = self.inner.store.try_library_write()?;
         // Before the candidate is rewritten below, which can take the mark away.
         refuse_playback_only(&request.candidate)?;
+        if request.candidate.provider == "slskd"
+            && ai_match::is_ai_match(&request.candidate)
+            && !soulseek_ai::authorized(&self.inner.store, &request.track, &request.candidate)
+        {
+            return Err(soulseek_ai::REFUSAL.into());
+        }
         if !matches!(
             request.disposition,
             crate::models::ReplacementDisposition::Keep
@@ -12847,7 +12876,8 @@ impl AcquisitionManager {
                     crate::recording_match::MatchStage::Resolved,
                     &mut assessment_context,
                 );
-                if assessment.action != crate::recording_match::MatchAction::Accept
+                if (assessment.action != crate::recording_match::MatchAction::Accept
+                    || ai_match::is_ai_match(&candidate))
                     && !soulseek_ai::authorized(&self.inner.store, &expected, &candidate)
                 {
                     failures.push(serde_json::json!({
@@ -12950,7 +12980,7 @@ impl AcquisitionManager {
                     || job.track.provenance["downloadAudioVerificationAttempted"] == true
                     || job.disposition != ReplacementDisposition::Keep
                     || job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty())
-                    || !soulseek_ai::authorized(&self.inner.store, &job.track, &job.candidate)))
+                    || !soulseek_ai::authorized_job(&self.inner.store, job)))
         {
             return Err(soulseek_ai::REFUSAL.into());
         }
@@ -13617,7 +13647,7 @@ impl AcquisitionManager {
                     serde_json::json!("audio_verified_staged");
             }
         }
-        if ai && !soulseek_ai::authorized(&self.inner.store, &job.track, &job.candidate) {
+        if ai && !soulseek_ai::authorized_job(&self.inner.store, job) {
             return Err(soulseek_ai::REFUSAL.into());
         }
         // Make the cancellation boundary atomic with cancel(): after publication starts,
@@ -14893,6 +14923,66 @@ pub async fn download_direct(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn acquisition_exhausts_normal_sources_before_revisiting_unresolved_soulseek() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::test_support::open_store(&dir.path().join("fallback.sqlite")).unwrap());
+        let manager = AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            Arc::new(ConnectionManager::new(store.clone())),
+        );
+        let mut settings = Settings::default();
+        settings.ai_matching.enabled = true;
+        settings.download_fallback_enabled = true;
+        settings.download_fallback_sources = vec!["slskd".into(), "youtube".into()];
+        settings.soulseek_wait_for_source = false;
+        store.save_settings(&settings).unwrap();
+        let track = Track {
+            id: "spotify:fallback".into(),
+            provider: "spotify".into(),
+            title: "Paper Boat".into(),
+            artist: "Example".into(),
+            duration_seconds: Some(200.),
+            ..Default::default()
+        };
+        // Invalid page identity fails before I/O. Use the real completed search
+        // cache for both fallbacks and a manager without a connected service.
+        let primary = Candidate {
+            provider: "bandcamp".into(),
+            id: "bandcamp:invalid".into(),
+            ..Default::default()
+        };
+        let mut job: DownloadJob = serde_json::from_value(serde_json::json!({
+            "id":"fallback","track":track,"candidate":primary,"state":"queued","progress":0,
+            "createdAt":"","outputProfile":"source","flexibleMatching":settings.flexible_matching
+        }))
+        .unwrap();
+        for provider in ["slskd", "youtube"] {
+            let key = search_cache_key(&track, &[provider.into()], &settings, 10);
+            manager
+                .inner
+                .search_cache
+                .get_or_search(key, || async { Ok(vec![]) })
+                .await
+                .unwrap();
+        }
+        let (_keep, rx) = idle_cancel();
+        let error = manager
+            .acquire_with_fallback(&mut job, &settings, rx)
+            .await
+            .unwrap_err();
+        assert!(error.contains("fallbacks exhausted"), "{error}");
+        let attempts = job.track.provenance["downloadFallbackAttempts"]
+            .as_array()
+            .unwrap();
+        let order = attempts
+            .iter()
+            .map(|attempt| attempt["provider"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(order, ["bandcamp", "youtube", "slskd"]);
+    }
+
     #[test]
     fn unresolved_soulseek_fallback_keeps_the_search_until_normal_sources_run() {
         for wait in [false, true] {

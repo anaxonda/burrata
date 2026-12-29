@@ -472,6 +472,8 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
         confidence: "review".into(),
         score: 0.8,
         reasons: vec![],
+        soulseek_grant: None,
+        search_hints: None,
         official: false,
         source: Some(source),
     };

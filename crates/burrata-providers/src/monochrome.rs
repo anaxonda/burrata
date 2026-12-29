@@ -693,6 +693,8 @@ fn catalog_entry(raw: &Value, base: &str) -> Option<(Track, Candidate)> {
         }
     }
     let candidate = Candidate {
+        soulseek_grant: None,
+        search_hints: crate::playback_sources::ai_match::search_hints(raw, "monochrome"),
         id: format!("monochrome:{id}"),
         provider: "monochrome".into(),
         url: url.clone(),
@@ -1138,11 +1140,15 @@ mod tests {
     fn catalog_entry_retains_only_bounded_optional_metadata_fields() {
         let raw = json!({
             "trackId":"155142501534011392", "title":"Song", "artistNames":["Artist"],
-            "album":"Release", "album_artist":"Album Artist", "release_date":"2024-03-01",
+            "album":"Release", "album_artist":"Album Artist", "release_date":"2024-03-01","version":"Radio Edit",
             "genre":"Folk", "label":"Example Label", "catalogNumber":"CAT-1",
             "notes":{"large":"ignored"}
         });
         let (track, candidate) = catalog_entry(&raw, BASE).unwrap();
+        assert_eq!(
+            candidate.search_hints.as_ref().unwrap().version.as_deref(),
+            Some("Radio Edit")
+        );
         assert_eq!(track.album.as_deref(), Some("Release"));
         assert_eq!(track.album_artist.as_deref(), Some("Album Artist"));
         assert_eq!(track.provenance["artistCredits"][0]["name"], "Artist");
@@ -1757,6 +1763,8 @@ mod tests {
             confidence: "high".into(),
             score,
             reasons: Vec::new(),
+            soulseek_grant: None,
+            search_hints: None,
             official: true,
             source: None,
         };

@@ -758,6 +758,8 @@ fn apple_candidate(row: &AppleTrack) -> Candidate {
         confidence: "high".into(),
         score: 1.0,
         reasons: vec![],
+        soulseek_grant: None,
+        search_hints: None,
         official: true,
         source_metadata: Some(
             json!({"track":row.title,"catalogTitle":row.title,"artist":row.artist,"artists":[row.artist],"artistCount":1,"album":row.album,"duration":row.duration,"isrc":row.isrc,"sourceMetadataOrigin":"appleFullAlbum"}),
@@ -1768,6 +1770,8 @@ mod tests {
             confidence: "unknown".into(),
             score: 0.0,
             reasons: Vec::new(),
+            soulseek_grant: None,
+            search_hints: None,
             official: false,
             source: None,
             source_metadata: Some(json!({

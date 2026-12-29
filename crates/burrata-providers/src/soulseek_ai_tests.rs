@@ -199,7 +199,7 @@ async fn automatic_choice_is_bound_to_file_and_reused_after_restart() {
         .await
         .is_none());
     assert!(ai.sent.lock().unwrap().is_empty());
-    let mut rows: Vec<_> = (0..13)
+    let mut rows: Vec<_> = (0..65)
         .map(|i| {
             let mut row = uncertain();
             row.id = format!("file-{i}");
@@ -215,6 +215,7 @@ async fn automatic_choice_is_bound_to_file_and_reused_after_restart() {
         .unwrap();
     assert!(authorized(&store, &track, &chosen));
     let selected = chosen.id.clone();
+    assert_eq!(selected, "file-0");
     let file = artifact(&track, &chosen);
     assert_ne!(file.id, track.id);
     assert_eq!(file.provenance["aiMatched"], true);
@@ -281,6 +282,7 @@ fn embedded_contradictions_are_refused_before_retagging() {
     for (title, artist) in [
         ("Red Aeroplane", "Han Seo-Bin"),
         ("Blue Paper Boat", "A Different Singer"),
+        ("Blue Paper Boat", "Han Seo-Bin Tribute"),
     ] {
         let track = named(title);
         let mut tag = Tag::new(TagType::Id3v2);
@@ -322,6 +324,12 @@ async fn automatic_job_stops_before_touching_an_existing_library_file() {
         "createdAt":"","outputProfile":"source"
     }))
     .unwrap();
+    assert!(!authorized(&store, &track, &job.candidate));
+    store.save_job(&job).unwrap();
+    assert!(authorized_job(&store, &job));
+    job.id = "other".into();
+    assert!(!authorized_job(&store, &job));
+    job.id = "auto".into();
     let manager = AcquisitionManager::new_for_playback_test(
         store.clone(),
         Arc::new(crate::connections::ConnectionManager::new(store.clone())),
@@ -345,8 +353,65 @@ fn identification_may_be_missing_but_never_contradict_the_song() {
     let row = uncertain();
     let check = |why: &str| recognition::<()>(&store, &track, &row, Err(why.to_owned()));
     assert_eq!(check("First audio excerpt was not identified"), Ok(None));
+    assert_eq!(check("Second audio excerpt was not identified"), Ok(None));
     assert!(check("Cancelled").is_err());
     assert!(!refused(&store, &track, &row));
     assert!(check("Recognized audio did not establish the requested recording").is_err());
     assert!(refused(&store, &track, &row));
+}
+
+#[tokio::test]
+async fn same_named_files_keep_their_peer_and_a_tribute_cannot_win() {
+    let (_dir, store) = store();
+    let ai = FakeAi::new(&[r#"{"choice":1}"#, r#"{"choice":1}"#]);
+    let a = asker(&store, ai.clone(), named("peer-binding"));
+    let search = Search {
+        store: &store,
+        track: &a.track,
+        connection: &a.connection,
+        transport: ai.as_ref(),
+    };
+    let mut first = uncertain();
+    first.formats.push(crate::models::AudioFormat {
+        lossless: true,
+        bitrate: Some(980.),
+        ..Default::default()
+    });
+    let mut other = first.clone();
+    other.id = "another".into();
+    let CandidateSource::Soulseek { username, .. } = other.source.as_mut().unwrap();
+    *username = "other-peer".into();
+    assert_eq!(search.pick(&[first.clone(), other.clone()]).await, Some(0));
+    assert_eq!(search.pick(&[other, first.clone()]).await, Some(1));
+    let CandidateSource::Soulseek { filename, .. } = first.source.as_mut().unwrap();
+    *filename = "Music/Han Seo-Bin Tribute/Album/Blue Paper Boat.flac".into();
+    assert_eq!(search.pick(&[first]).await, None);
+    let sent = ai.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    let data: Value =
+        serde_json::from_str(sent[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(data["files"][0]["lossless"], true);
+    assert_eq!(data["files"][0]["bitrateKbps"], 980.);
+}
+
+#[tokio::test]
+async fn escaped_long_filenames_fit_and_cannot_select_an_unsent_file() {
+    let (_dir, store) = store();
+    let ai = FakeAi::new(&[r#"{"choice":60}"#]);
+    let a = asker(&store, ai.clone(), named("long-peer"));
+    let search = Search {
+        store: &store,
+        track: &a.track,
+        connection: &a.connection,
+        transport: ai.as_ref(),
+    };
+    let mut row = uncertain();
+    let CandidateSource::Soulseek { filename, .. } = row.source.as_mut().unwrap();
+    *filename = format!("{} /{}.flac", "字".repeat(140), "字".repeat(180));
+    assert!(search.pick(&vec![row; 60]).await.is_none());
+    let sent = ai.sent.lock().unwrap();
+    assert!(sent[0].to_string().len() <= MAX_REQUEST_BYTES);
+    let data: Value =
+        serde_json::from_str(sent[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert!((13..60).contains(&data["files"].as_array().unwrap().len()));
 }

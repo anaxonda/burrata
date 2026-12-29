@@ -3,6 +3,7 @@
 use super::{err, params, OptionalExtension, Result, Store};
 use burrata_core::models::Track;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 /// `library.` records are never evicted with the ordinary provider caches.
 const NAMESPACE: &str = "library.ai-match.v1";
@@ -28,7 +29,15 @@ pub struct AlbumNeighbour {
     pub number: Option<u32>,
 }
 
+// The recording identity includes the service. Keep each retry separate from
+// the once-per-service scheduling marker, even after metadata changes back.
+fn retry_key(track_id: &str, identity: &str) -> String {
+    format!("retry:{:x}:{track_id}", Sha256::digest(identity.as_bytes()))
+}
+
 impl Store {
+    pub const AI_MATCH_UNSURE_SECONDS: u64 = 24 * 60 * 60;
+
     /// `{"match": {...} | null, "rejected": ["youtube:..."]}` for one song.
     pub fn ai_match_record(&self, track_id: &str) -> Result<Value> {
         Ok(self
@@ -85,9 +94,11 @@ impl Store {
         found: &Value,
     ) -> Result<()> {
         self.change_ai_match_record(track_id, |record| {
-            let rejected = record["rejected"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|id| id == candidate_id));
+            let rejected = ["rejected", "rejectedByUser"].iter().any(|field| {
+                record[*field]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == candidate_id))
+            });
             if !rejected {
                 record["match"] = found.clone();
             }
@@ -101,6 +112,9 @@ impl Store {
             if record["match"]["id"] == candidate_id {
                 record["match"] = Value::Null;
             }
+            if by_user && record["search"]["id"] == candidate_id {
+                record["search"] = Value::Null;
+            }
             for field in ["rejected", "rejectedByUser"] {
                 if field == "rejectedByUser" && !by_user {
                     continue;
@@ -108,10 +122,47 @@ impl Store {
                 let mut ids = record[field].as_array().cloned().unwrap_or_default();
                 ids.retain(|id| id != candidate_id);
                 ids.push(json!(candidate_id));
-                let extra = ids.len().saturating_sub(MAX_REJECTED);
+                let extra = if field == "rejected" {
+                    ids.len().saturating_sub(MAX_REJECTED)
+                } else {
+                    0
+                };
                 record[field] = json!(ids[extra..]);
             }
         })
+    }
+
+    /// One successful wording per track. Only the artist part can be reused across tracks.
+    pub fn remember_ai_search(
+        &self,
+        track_id: &str,
+        candidate_id: &str,
+        artist_key: Option<&str>,
+        title: &str,
+        artist: &str,
+        song: Option<&str>,
+    ) -> Result<()> {
+        if title.chars().count() > 200 || artist.chars().count() > 200 {
+            return Ok(());
+        }
+        self.change_ai_match_record(track_id, |record| {
+            if !record["rejectedByUser"].as_array().is_some_and(|ids|ids.iter().any(|id|id==candidate_id)) {
+                record["search"] = json!({"id":candidate_id,"artistKey":artist_key,"title":title,"artist":artist,"song":song});
+            }
+        })
+    }
+
+    pub fn ai_search_artist(&self, key: &str) -> Result<Option<String>> {
+        self.lock_read_connection()?
+            .query_row(
+                "SELECT json_extract(payload,'$.search.artist') FROM provider_cache
+             WHERE namespace=?1 AND json_extract(payload,'$.search.artistKey')=?2
+             ORDER BY rowid DESC LIMIT 1",
+                params![NAMESPACE, key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)
     }
 
     /// The AI service (`service`) already answered that nothing fits this song.
@@ -127,6 +178,14 @@ impl Store {
         service: &str,
         ttl_seconds: u64,
     ) -> Result<()> {
+        // A definitive refusal can extend the scheduled debit's initial cooldown.
+        // A spent retry is permanent, even if another refusal is recorded.
+        let until =
+            chrono::Utc::now() + chrono::Duration::seconds(ttl_seconds.min(315_576_000) as i64);
+        self.lock_connection()?.execute(
+            "UPDATE provider_cache SET expires_at=?3 WHERE namespace=?1 AND key=?2 AND payload='0'",
+            params![NEXT_REQUESTS, retry_key(track_id, service), until.to_rfc3339()],
+        ).map_err(err)?;
         self.set_provider_cache(NOTHING, track_id, &json!({"service":service}), ttl_seconds)
     }
 
@@ -172,16 +231,18 @@ impl Store {
             .map_err(err)
     }
 
-    /// Keep this device's usage, requests, guest songs and Soulseek refusals across a restore.
+    /// Preserve local usage, cooldowns, guest songs, listener refusals and Soulseek decisions.
     /// None of them travel with a backup.
     pub fn carry_ai_limits_into(&self, restored: &Store) -> Result<()> {
         let rows = {
             let conn = self.lock_read_connection()?;
             let mut statement = conn
                 .prepare(
-                    "SELECT namespace,key,payload,expires_at FROM provider_cache WHERE namespace IN (?1,?2,?3)
-                     OR (namespace=?4 AND expires_at>?5)
-                     OR (namespace=?6 AND key GLOB 'soulseek-refused:*')",
+                    "SELECT namespace,key,payload,expires_at FROM provider_cache WHERE namespace IN (?1,?2,?3,?4)
+                     OR (namespace=?6 AND expires_at>?7)
+                     OR (namespace=?5 AND key GLOB 'soulseek-refused:*')
+                     UNION ALL SELECT namespace,key,json_object('rejectedByUser',json_extract(payload,'$.rejectedByUser')),expires_at
+                     FROM provider_cache WHERE namespace=?5 AND key NOT GLOB 'soulseek-refused:*' AND json_array_length(payload,'$.rejectedByUser')>0",
                 )
                 .map_err(err)?;
             let rows = statement
@@ -190,9 +251,10 @@ impl Store {
                         REQUESTS,
                         GUEST_SONGS,
                         NEXT_REQUESTS,
+                        NOTHING,
+                        NAMESPACE,
                         SOULSEEK_QUESTIONS,
-                        chrono::Utc::now().to_rfc3339(),
-                        NAMESPACE
+                        chrono::Utc::now().to_rfc3339()
                     ],
                     |row| {
                         Ok((
@@ -227,17 +289,23 @@ impl Store {
         Self::debit_ai_request(&conn, task, maximum)
     }
 
-    /// Recheck the saved opt-in and reserve the request in one transaction. A scheduled
-    /// request covers later playback too, even if the upload fails verification.
-    /// None means no question is needed, Some(false) means the daily limit was reached.
+    /// Callers without a recording identity cannot claim a foreground retry.
     pub fn spend_ai_match_request(
         &self,
         track_id: &str,
         service: &str,
         scheduled: bool,
-        maximum: u32,
-    ) -> Result<Option<bool>> {
-        use sha2::{Digest, Sha256};
+    ) -> Result<bool> {
+        self.spend_ai_match_for_recording(track_id, service, scheduled, None)
+    }
+
+    pub fn spend_ai_match_for_recording(
+        &self,
+        track_id: &str,
+        service: &str,
+        scheduled: bool,
+        identity: Option<&str>,
+    ) -> Result<bool> {
         let key = format!("{:x}:{}", Sha256::digest(service.as_bytes()), track_id);
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -249,37 +317,71 @@ impl Store {
             )
             .optional()
             .map_err(err)?;
-        let Some(raw) = raw else { return Ok(None) };
+        let Some(raw) = raw else { return Ok(false) };
         let ai =
             burrata_core::models::Settings::from_persisted_value(super::decode(raw)?)?.ai_matching;
         if !ai.enabled || ai.validate().is_err() {
-            return Ok(None);
+            return Ok(false);
         }
-        // Any previous request rules out scheduled spending. Only a scheduled request
-        // (payload 1) blocks foreground use, which can ask again after finding original names.
-        let asked: bool = tx
+        // A scheduled debit survives expiry of its refusal. Allow exactly one foreground
+        // debit for that recording after cooldown, including markers from older versions.
+        let previous: Option<String> = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2
-                 AND (?3 OR payload<>'0'))",
-                params![NEXT_REQUESTS, key, scheduled],
+                "SELECT payload FROM provider_cache WHERE namespace=?1 AND key=?2",
+                params![NEXT_REQUESTS, key],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(err)?;
-        if asked {
-            return Ok(None);
+        let retry = previous.as_deref().is_some_and(|value| value != "0");
+        if scheduled && previous.is_some() {
+            return Ok(false);
         }
-        let spent = Self::debit_ai_request(&tx, "song-matching", maximum)?;
-        if spent {
-            let marker = if scheduled { "1" } else { "0" };
+        let (key, marker) = if retry {
+            let Some(identity) = identity else {
+                return Ok(false);
+            };
+            let marker = format!("retry:{:x}", Sha256::digest(identity.as_bytes()));
+            let recording = retry_key(track_id, identity);
+            let cooling: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2
+                 AND expires_at>?3 AND json_extract(payload,'$.service')=?4)
+                 OR EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?5 AND key=?6 AND expires_at>?3)",
+                    params![NOTHING, track_id, chrono::Utc::now().to_rfc3339(), identity, NEXT_REQUESTS, recording],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if cooling || previous.as_ref() == Some(&marker) {
+                return Ok(false);
+            }
+            (recording, "1")
+        } else {
+            (key, if scheduled { "1" } else { "0" })
+        };
+
+        if let Some(identity) = identity.filter(|_| scheduled) {
+            // Protect even a transport failure or cancellation immediately after debit.
+            let until = chrono::Utc::now()
+                + chrono::Duration::seconds(Self::AI_MATCH_UNSURE_SECONDS as i64);
             tx.execute(
+                "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,'0',?3)",
+                params![
+                    NEXT_REQUESTS,
+                    retry_key(track_id, identity),
+                    until.to_rfc3339()
+                ],
+            )
+            .map_err(err)?;
+        }
+        tx.execute(
                 "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(namespace,key) DO NOTHING",
+                 ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,expires_at=excluded.expires_at",
                 params![NEXT_REQUESTS, key, marker, PERMANENT],
             )
             .map_err(err)?;
-        }
         tx.commit().map_err(err)?;
-        Ok(Some(spent))
+        Ok(true)
     }
 
     fn debit_ai_request(conn: &rusqlite::Connection, task: &str, maximum: u32) -> Result<bool> {
@@ -436,15 +538,15 @@ mod tests {
     fn scheduled_requests_are_service_specific_and_need_readable_settings() {
         let (_directory, store) = store();
         let spend = |service: &str, scheduled| {
-            store.spend_ai_match_request("spotify:1", service, scheduled, 2)
+            store.spend_ai_match_request("spotify:1", service, scheduled)
         };
-        assert_eq!(spend("a", true).unwrap(), None);
+        assert_eq!(spend("a", true).unwrap(), false);
         let mut settings = store.settings().unwrap();
         settings.ai_matching.enabled = true;
         store.save_settings(&settings).unwrap();
-        assert_eq!(spend("a", true).unwrap(), Some(true));
+        assert_eq!(spend("a", true).unwrap(), true);
         store.prune_provider_cache(1).unwrap();
-        assert_eq!(spend("a", false).unwrap(), None);
+        assert_eq!(spend("a", false).unwrap(), false);
         store
             .lock_connection()
             .unwrap()
@@ -456,9 +558,94 @@ mod tests {
             .unwrap();
         assert!(spend("b", true).is_err());
         store.save_settings(&settings).unwrap();
-        assert_eq!(spend("b", true).unwrap(), Some(true));
-        assert_eq!(spend("a", true).unwrap(), None);
-        assert_eq!(spend("c", true).unwrap(), Some(false));
+        assert_eq!(spend("b", true).unwrap(), true);
+        assert_eq!(spend("a", true).unwrap(), false);
+        assert_eq!(spend("c", true).unwrap(), true);
+    }
+
+    #[test]
+    fn scheduled_cooldown_and_one_retry_survive_restart_and_restore() {
+        let (dir, original) = store();
+        let mut settings = original.settings().unwrap();
+        settings.ai_matching.enabled = true;
+        original.save_settings(&settings).unwrap();
+        assert_eq!(
+            original
+                .spend_ai_match_for_recording("t", "s", true, Some("identity"))
+                .unwrap(),
+            true
+        );
+        assert_eq!(
+            original
+                .spend_ai_match_for_recording("t", "s", false, Some("identity"))
+                .unwrap(),
+            false
+        );
+        original
+            .remember_ai_match_nothing("t", "identity", 7 * 86400)
+            .unwrap();
+        original
+            .reject_ai_match("t", "youtube:aaaaaaaaaaa", true)
+            .unwrap();
+        let expires: String = original
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT expires_at FROM provider_cache WHERE namespace=?1 AND key=?2",
+                params![NEXT_REQUESTS, retry_key("t", "identity")],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let remaining = chrono::DateTime::parse_from_rfc3339(&expires)
+            .unwrap()
+            .timestamp()
+            - chrono::Utc::now().timestamp();
+        assert!((7 * 86400 - 60..=7 * 86400).contains(&remaining));
+        original.prune_provider_cache(1).unwrap();
+        assert!(!original.ai_match_found_nothing("t", "identity").unwrap());
+        drop(original);
+        let reopened = Store::open(
+            &dir.path().join("ai.sqlite"),
+            std::sync::Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let (restore_dir, restored) = store();
+        restored.save_settings(&settings).unwrap();
+        reopened.carry_ai_limits_into(&restored).unwrap();
+        assert_eq!(
+            restored.ai_match_record("t").unwrap()["rejectedByUser"],
+            json!(["youtube:aaaaaaaaaaa"])
+        );
+        let ask = |scheduled| {
+            restored
+                .spend_ai_match_for_recording("t", "s", scheduled, Some("identity"))
+                .unwrap()
+        };
+        assert_eq!(ask(false), false);
+        restored
+            .remember_ai_match_nothing("t", "identity", 0)
+            .unwrap();
+        assert_eq!(ask(true), false);
+        assert_eq!(ask(false), true);
+        assert_eq!(ask(false), false);
+        assert_eq!(
+            restored
+                .spend_ai_match_for_recording("t", "s", false, Some("corrected"))
+                .unwrap(),
+            true
+        );
+        drop(restored);
+        let restarted = Store::open(
+            &restore_dir.path().join("ai.sqlite"),
+            std::sync::Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        assert_eq!(
+            restarted
+                .spend_ai_match_for_recording("t", "s", false, Some("identity"))
+                .unwrap(),
+            false
+        );
     }
 
     #[test]

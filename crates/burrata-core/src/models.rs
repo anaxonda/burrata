@@ -256,9 +256,24 @@ pub struct AudioFormat {
     pub lossless: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SearchHints {
+    pub snippet: Option<String>,
+    pub tags: Vec<String>,
+    pub year: Option<String>,
+    pub version: Option<String>,
+    pub album: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
+    /// Bounded search hints for AI only. Never expose on the wire or save with a job.
+    #[serde(skip)]
+    pub search_hints: Option<Box<SearchHints>>,
+    /// In-process authorization to admit a suggested Soulseek file as a job.
+    #[serde(skip)]
+    pub soulseek_grant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_metadata: Option<serde_json::Value>,
     pub id: String,

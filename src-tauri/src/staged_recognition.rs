@@ -186,6 +186,9 @@ pub(crate) async fn verify_staged_file(
             check(store, queued_consent, level, cancel)
         })
         .await?;
+        if second.is_none() {
+            return Err("Second audio excerpt was not identified".into());
+        }
         let recognition = crate::autotag::consistent_songrec_excerpts(first, second)
             .ok_or("Audio excerpts did not identify one consistent recording")?;
         crate::download_verification::verify_recognized_recording(

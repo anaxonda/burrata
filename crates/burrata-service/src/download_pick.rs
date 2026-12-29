@@ -436,6 +436,8 @@ mod tests {
             confidence: "high".into(),
             score,
             reasons: vec![],
+            soulseek_grant: None,
+            search_hints: None,
             official: false,
             source: (provider == "slskd").then(|| CandidateSource::Soulseek {
                 username: "peer".into(),
