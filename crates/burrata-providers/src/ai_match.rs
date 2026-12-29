@@ -79,9 +79,13 @@ pub fn is_ai_match(candidate: &Candidate) -> bool {
 /// enough: it may come from outside.
 pub(super) fn is_remembered(store: &Store, track: &Track, candidate: &Candidate) -> bool {
     is_ai_match(candidate)
-        && store
-            .ai_match_record(&track.id)
-            .is_ok_and(|record| record["match"]["id"] == candidate.id)
+        && store.ai_match_record(&track.id).is_ok_and(|record| {
+            let saved = &record["match"];
+            saved["id"] == candidate.id
+                && (candidate.provider != "monochrome"
+                    || monochrome_title(candidate)
+                        .is_some_and(|title| saved["catalogTitle"] == title))
+        })
 }
 
 /// The user says the unverified upload that plays is not this song. The AI never chooses it for the
@@ -821,9 +825,14 @@ fn version_label() -> &'static regex::Regex {
     })
 }
 
-// Unlike upload captions, server titles have separate artist credits. Only
+fn monochrome_title(candidate: &Candidate) -> Option<&str> {
+    let title = candidate.source_metadata.as_ref()?["catalogTitle"].as_str()?;
+    (candidate.provider == "monochrome" && !title.trim().is_empty()).then_some(title)
+}
+
+// Unlike upload captions, structured titles have separate artist credits. Only
 // a recognized version suffix may be absent on one side of the comparison.
-fn same_server_title(title: &str, found: &str) -> bool {
+fn same_structured_title(title: &str, found: &str) -> bool {
     use burrata_core::recording_identity::title_search_fold;
     let wanted = title_search_fold(title);
     let found = title_search_fold(found);
@@ -1074,15 +1083,22 @@ impl Fitness {
         if !names_artist(candidate, names) || !performer_agrees(candidate, names, true) {
             return false;
         }
-        // Server titles are structured credits. Compare the complete title, even
-        // across scripts, and run diagnostics against the matching catalog spelling.
-        let server = is_server(&candidate.provider);
+        // A Monochrome caption includes the artist. Never fall back to it for
+        // old saved choices that lack the separate catalog title.
+        let structured = if candidate.provider == "monochrome" {
+            let Some(title) = monochrome_title(candidate) else {
+                return false;
+            };
+            Some(title)
+        } else {
+            is_server(&candidate.provider).then_some(candidate.title.as_str())
+        };
         let mut alternate;
-        let reference = if server {
+        let reference = if let Some(found_title) = structured {
             let Some(title) = self
                 .titles
                 .iter()
-                .find(|title| same_server_title(title, &candidate.title))
+                .find(|title| same_structured_title(title, found_title))
             else {
                 return false;
             };
@@ -1116,7 +1132,7 @@ impl Fitness {
             store,
         );
         use crate::recording_match::Comparison::Conflict;
-        (!server || compared.dimensions.title != Conflict)
+        (structured.is_none() || compared.dimensions.title != Conflict)
             && compared.dimensions.isrc != Conflict
             && compared.dimensions.runtime != Conflict
             && ((kinds_fit && compared.dimensions.version != Conflict)
@@ -1283,6 +1299,7 @@ impl Asker {
                         "id": upload.id, "provider": upload.provider, "url": upload.url,
                         "title": clip(&upload.title, 200), "uploader": upload.uploader,
                         "durationSeconds": upload.duration_seconds,
+                        "catalogTitle": monochrome_title(upload).filter(|title| title.chars().count() <= 512),
                         "serverTrack": upload.source_metadata.as_ref().and_then(|m|m.get("serverTrack")),
                         "reason": reason,
                         "model": self.connection.model,
@@ -1932,7 +1949,11 @@ fn remembered_choice(track: &Track, record: &Value) -> Option<Candidate> {
         title: saved["title"].as_str()?.to_owned(),
         uploader: saved["uploader"].as_str().map(str::to_owned),
         duration_seconds: saved["durationSeconds"].as_f64(),
-        source_metadata: is_server(provider).then(|| json!({"serverTrack":saved["serverTrack"]})),
+        source_metadata: if provider == "monochrome" {
+            Some(json!({"catalogTitle":saved["catalogTitle"].as_str()?}))
+        } else {
+            is_server(provider).then(|| json!({"serverTrack":saved["serverTrack"]}))
+        },
         permission: "unknown".into(),
         confidence: "review".into(),
         ..Candidate::default()

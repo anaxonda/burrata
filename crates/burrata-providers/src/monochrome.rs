@@ -632,7 +632,7 @@ pub fn validate_url(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn catalog_entry(raw: &Value, base: &str) -> Option<(Track, Candidate)> {
+pub(crate) fn catalog_entry(raw: &Value, base: &str) -> Option<(Track, Candidate)> {
     let id = raw.get("trackId").or_else(|| raw.get("id"))?.as_str()?;
     if !(17..=20).contains(&id.len())
         || !id.bytes().all(|b| b.is_ascii_digit())

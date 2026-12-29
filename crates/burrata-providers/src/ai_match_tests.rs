@@ -1623,6 +1623,68 @@ fn search_words_are_not_aliases_and_listener_rejections_do_not_rotate() {
     ));
 }
 
+fn monochrome_row(id: &str, title: &str, artist: &str) -> Candidate {
+    let raw = json!({
+        "trackId": id, "title": title, "artistNames": [artist], "duration": 228900
+    });
+    crate::monochrome::catalog_entry(&raw, "https://tracks.monochrome.st")
+        .unwrap()
+        .1
+}
+
+#[tokio::test]
+async fn monochrome_requires_the_complete_catalog_title_before_open_and_replay() {
+    let (_dir, store) = store();
+    let mut settings = store.settings().unwrap();
+    settings.preferred_streaming_source = "monochrome".into();
+    let mut wanted = named("monochrome-home");
+    wanted.title = "Home".into();
+    let ai = FakeAi::new(&[r#"{"match":1}"#, r#"{"match":2}"#]);
+    let ask = asker(&store, ai.clone(), wanted.clone());
+    let rows = [
+        monochrome_row("155142501534011392", "Coming Home", &wanted.artist),
+        monochrome_row("155142501534011393", "Home", &wanted.artist),
+    ];
+    let steps = FakeSteps {
+        dispatch: Some(ask.clone()),
+        found: rows.to_vec(),
+        ..Default::default()
+    };
+    // FakeSteps::open always succeeds, so Nothing proves it was never called.
+    assert!(matches!(help(&steps).await, Help::Nothing));
+    assert!(store.ai_match_record(&wanted.id).unwrap()["match"].is_null());
+    assert!(matches!(help(&steps).await, Help::Chosen(id) if id == rows[1].id));
+    assert_eq!(ai.calls.load(Ordering::SeqCst), 2);
+    let mut record = store.ai_match_record(&wanted.id).unwrap();
+    let replay = |record: &Value| ask.fitness.replay(&store, &wanted, record, &settings);
+    let mut replayed = replay(&record).unwrap();
+    assert_eq!(replayed.id, rows[1].id);
+    mark(&mut replayed);
+    assert!(is_remembered(&store, &wanted, &replayed));
+    record["match"]["id"] = json!(rows[0].id);
+    record["match"]["url"] = json!(rows[0].url);
+    record["match"]["title"] = json!(rows[0].title);
+    record["match"]["catalogTitle"] = json!("Coming Home");
+    assert!(replay(&record).is_none());
+    record["match"]
+        .as_object_mut()
+        .unwrap()
+        .remove("catalogTitle");
+    assert!(replay(&record).is_none());
+    store
+        .remember_ai_match(&wanted.id, &rows[0].id, &record["match"])
+        .unwrap();
+    let mut stale = rows[0].clone();
+    mark(&mut stale);
+    assert!(!is_remembered(&store, &wanted, &stale));
+
+    let translated = monochrome_row("155142501534011394", "故郷", &wanted.artist);
+    let mut catalog = ask.fitness.clone();
+    assert!(!catalog.fits(&store, &wanted, &translated));
+    catalog.titles.push("故郷".into());
+    assert!(catalog.fits(&store, &wanted, &translated));
+}
+
 #[tokio::test]
 async fn jellyfin_substring_hits_cannot_be_chosen_or_replayed_as_the_same_song() {
     let (_dir, store) = store();
@@ -1700,12 +1762,14 @@ async fn only_metadata_crosses_the_server_boundary_and_own_copies_win_ties() {
     assert_eq!(first["discNumber"], 2);
     assert_eq!(first["trackNumber"], 3);
     assert_eq!(first["year"], "2004");
-    for (provider, id) in [("bandcamp", "123"), ("monochrome", "155142501534011392")] {
-        let candidate = Candidate {
-            provider: provider.into(),
-            id: format!("{provider}:{id}"),
+    for candidate in [
+        Candidate {
+            provider: "bandcamp".into(),
+            id: "bandcamp:123".into(),
             ..right()
-        };
+        },
+        monochrome_row("155142501534011392", &ask.track.title, &ask.track.artist),
+    ] {
         assert!(ask.fitness.fits(&store, &ask.track, &candidate));
         rows.push(candidate);
     }
@@ -1932,6 +1996,9 @@ fn explicit_tribute_credits_never_pass_on_a_new_source() {
                 id.into()
             }
         );
+        if provider == "monochrome" {
+            row.source_metadata = Some(json!({"catalogTitle":track.title}));
+        }
         assert!(fitness(&track).fits(&store, &track, &row), "{provider}");
         row.uploader = Some("Han Seo-Bin Tribute".into());
         assert!(!fitness(&track).fits(&store, &track, &row), "{provider}");
