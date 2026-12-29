@@ -437,7 +437,7 @@ impl Store {
         // subtracted as it goes instead of scanning every payload again.
         const BYTES: &str = "COALESCE(SUM(length(CAST(payload AS BLOB))),0)";
         const EXPIRED: &str =
-            "expires_at<=?1 AND expires_at<>?2 AND namespace NOT LIKE 'library.%'";
+            "expires_at<=?1 AND expires_at<>?2 AND (namespace NOT LIKE 'library.%' OR namespace=?3)";
         const BATCH: usize = 500;
         let conn = self.lock_connection()?;
         let tx = conn.unchecked_transaction().map_err(err)?;
@@ -455,7 +455,7 @@ impl Store {
         let expired_bytes = tx
             .query_row(
                 &format!("SELECT {BYTES} FROM provider_cache WHERE {EXPIRED}"),
-                params![now, PERMANENT],
+                params![now, PERMANENT, super::ai_match::SOULSEEK_QUESTIONS],
                 |row| row.get::<_, i64>(0),
             )
             .map(|bytes| bytes as u64)
@@ -463,7 +463,7 @@ impl Store {
         report.expired_deleted = tx
             .execute(
                 &format!("DELETE FROM provider_cache WHERE {EXPIRED}"),
-                params![now, PERMANENT],
+                params![now, PERMANENT, super::ai_match::SOULSEEK_QUESTIONS],
             )
             .map_err(err)?;
         let mut size = bytes_before.saturating_sub(expired_bytes);

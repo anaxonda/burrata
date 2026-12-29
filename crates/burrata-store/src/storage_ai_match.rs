@@ -535,6 +535,26 @@ mod tests {
     }
 
     #[test]
+    fn maintenance_only_prunes_expired_soulseek_questions() {
+        let (_dir, store) = store();
+        for (key, ttl) in [("old", 0), ("rotated", 0), ("active", 3600)] {
+            store
+                .set_provider_cache(SOULSEEK_QUESTIONS, key, &json!(0), ttl)
+                .unwrap();
+        }
+        store.refuse_soulseek_file("file").unwrap();
+        let report = store.prune_provider_cache(1).unwrap();
+        assert_eq!(report.expired_deleted, 2);
+        assert_eq!(
+            store
+                .get_provider_cache(SOULSEEK_QUESTIONS, "active")
+                .unwrap(),
+            Some(json!(0))
+        );
+        assert!(store.soulseek_file_refused("file").unwrap());
+    }
+
+    #[test]
     fn scheduled_requests_are_service_specific_and_need_readable_settings() {
         let (_directory, store) = store();
         let spend = |service: &str, scheduled| {
@@ -542,8 +562,12 @@ mod tests {
         };
         assert_eq!(spend("a", true).unwrap(), false);
         let mut settings = store.settings().unwrap();
+        settings.ai_matching.enabled = false;
+        store.save_settings(&settings).unwrap();
+        assert!(!spend("a", false).unwrap());
         settings.ai_matching.enabled = true;
         store.save_settings(&settings).unwrap();
+        // A foreground debit would have left a marker blocking this reservation.
         assert_eq!(spend("a", true).unwrap(), true);
         store.prune_provider_cache(1).unwrap();
         assert_eq!(spend("a", false).unwrap(), false);

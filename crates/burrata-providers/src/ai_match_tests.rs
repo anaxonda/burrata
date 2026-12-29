@@ -1212,6 +1212,8 @@ async fn a_skip_stops_the_request_and_a_late_answer_is_kept_for_next_time() {
 
 #[derive(Default)]
 struct FakeSteps {
+    dispatch: Option<Arc<Asker>>,
+    during_search: Option<Box<dyn Fn() + Send + Sync>>,
     found: Vec<Candidate>,
     found_after: Option<Clock>,
     answers: Mutex<Vec<Judged>>,
@@ -1233,7 +1235,10 @@ impl Steps for FakeSteps {
     fn results_ready(&self) -> bool {
         self.found_after.is_none()
     }
-    async fn ask(&self, uploads: Vec<Candidate>, _: bool) -> Option<Judged> {
+    async fn ask(&self, uploads: Vec<Candidate>, names_count: bool) -> Option<Judged> {
+        if let Some(dispatch) = &self.dispatch {
+            return Some(dispatch.ask(&uploads, names_count).await.unwrap());
+        }
         self.asked
             .lock()
             .unwrap()
@@ -1242,6 +1247,9 @@ impl Steps for FakeSteps {
     }
     async fn search(&self, words: &[(String, String)]) -> Option<(Option<String>, Vec<Candidate>)> {
         assert_eq!(words, &[("파란 종이배".to_owned(), "한서빈".to_owned())]);
+        if let Some(change) = &self.during_search {
+            change();
+        }
         Some((self.verified.map(str::to_owned), self.more.clone()))
     }
     fn nothing(&self) {
@@ -1263,6 +1271,46 @@ fn picks(choice: Candidate) -> Judged {
     Judged {
         choice: Some(choice),
         names: vec![],
+    }
+}
+
+#[tokio::test]
+async fn alternate_server_results_require_consent_at_the_second_debit() {
+    for enabled in [false, true] {
+        let (_dir, store) = store();
+        let ai = FakeAi::new(&[
+            r#"{"match":0,"title":"파란 종이배","artist":"한서빈"}"#,
+            r#"{"match":0}"#,
+        ]);
+        let dispatch = asker(&store, ai.clone(), named("second-consent"));
+        let row = server_candidate(Track {
+            provider: "jellyfin".into(),
+            id: "jellyfin:local".into(),
+            title: "Private alternate recording".into(),
+            ..song()
+        })
+        .unwrap();
+        let steps = FakeSteps {
+            dispatch: Some(dispatch.clone()),
+            during_search: Some(Box::new(move || {
+                let mut settings = store.settings().unwrap();
+                settings.ai_matching.enabled = enabled;
+                store.save_settings(&settings).unwrap();
+            })),
+            more: vec![row],
+            ..Default::default()
+        };
+        assert!(matches!(help(&steps).await, Help::Nothing));
+        assert_eq!(ai.calls.load(Ordering::SeqCst), if enabled { 2 } else { 1 });
+        assert_eq!(dispatch.sent.load(Ordering::Relaxed), usize::from(enabled));
+        assert_eq!(
+            ai.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|body| body.to_string().contains("Private alternate recording")),
+            enabled
+        );
     }
 }
 

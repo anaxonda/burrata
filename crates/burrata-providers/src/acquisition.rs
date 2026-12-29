@@ -14941,6 +14941,7 @@ mod tests {
         let track = Track {
             id: "spotify:fallback".into(),
             provider: "spotify".into(),
+            provider_id: "fallback".into(),
             title: "Paper Boat".into(),
             artist: "Example".into(),
             duration_seconds: Some(200.),
@@ -14958,6 +14959,8 @@ mod tests {
             "createdAt":"","outputProfile":"source","flexibleMatching":settings.flexible_matching
         }))
         .unwrap();
+        // Queue admission creates the catalog listing that acquire reads first.
+        store.save_job(&job).unwrap();
         for provider in ["slskd", "youtube"] {
             let key = search_cache_key(&track, &[provider.into()], &settings, 10);
             manager

@@ -16,6 +16,9 @@ use std::{
 #[derive(Default)]
 struct Stub(Mutex<Vec<(String, f64, f64)>>);
 
+// Each daemon writes its own setting to the process-wide recognition pause.
+static DETECTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 impl SourceSliceHost for Stub {
     fn capture_slice<'a>(
         &'a self,
@@ -75,6 +78,7 @@ fn detect(position: f64) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn position_reads_the_twelve_seconds_before_it_from_the_source() {
+    let _guard = DETECTION.lock().await;
     let (_dir, _daemon, stub, t) = setup().await;
     t.call(
         &t.full_token,
@@ -108,6 +112,7 @@ async fn position_reads_the_twelve_seconds_before_it_from_the_source() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn disabled_detection_never_touches_the_source() {
+    let _guard = DETECTION.lock().await;
     let (_dir, _daemon, stub, t) = setup().await;
     let failure = t
         .call(&t.full_token, "detect_playing_track_segment", detect(300.0))
@@ -119,6 +124,7 @@ async fn disabled_detection_never_touches_the_source() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invalid_position_is_refused() {
+    let _guard = DETECTION.lock().await;
     let (_dir, _daemon, stub, t) = setup().await;
     let mut args = detect(0.0);
     args["position"] = json!(-5.0);
@@ -131,7 +137,8 @@ async fn an_invalid_position_is_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_host_uses_the_chosen_pause_after_a_refusal() {
-    let (_dir, daemon, _stub, t) = setup().await;
+    let _guard = DETECTION.lock().await;
+    let (_dir, daemon, stub, t) = setup().await;
     t.call(
         &t.full_token,
         "set_track_detection_enabled",
@@ -140,13 +147,14 @@ async fn a_fresh_host_uses_the_chosen_pause_after_a_refusal() {
     .await
     .unwrap();
     let store = &daemon.service.ctx.store;
-    for minutes in [1, 15, 30, 5] {
+    for (index, minutes) in [1, 15, 30, 5].into_iter().enumerate() {
         let mut settings = store.settings().unwrap();
         settings.recognition_pause_minutes = minutes;
         store.save_settings(&settings).unwrap();
-        let _ = t
-            .call(&t.full_token, "detect_playing_track_segment", detect(300.0))
-            .await;
+        t.call(&t.full_token, "detect_playing_track_segment", detect(300.0))
+            .await
+            .unwrap_err();
+        assert_eq!(stub.0.lock().unwrap().len(), index + 1);
         assert_eq!(
             burrata_providers::recognition_pause::chosen_pause().as_secs(),
             60 * u64::from(minutes)
