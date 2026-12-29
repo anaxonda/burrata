@@ -1950,6 +1950,60 @@ async fn confirmed_empty_search_asks_while_rules_run_and_skips_late_search() {
 }
 
 #[tokio::test]
+async fn prompt_upgrade_preserves_scheduled_cooldowns_and_spent_retries() {
+    let (dir, old) = store();
+    let service = "https://ai.example/v1 test/model";
+    let tracks = [
+        named("upgrade-scheduled"),
+        named("upgrade-cooling"),
+        named("upgrade-spent"),
+    ];
+    for (index, track) in tracks.iter().enumerate() {
+        // Seed exactly what the previous prompt wrote, independent of today's key helpers.
+        let legacy = format!(
+            "v3 {service} {}",
+            json!([recording_identity_fingerprint(track), track.album])
+        );
+        assert!(old
+            .spend_ai_match_for_recording(&track.id, service, true, Some(&legacy))
+            .unwrap());
+        if index != 0 {
+            old.remember_ai_match_nothing(&track.id, &legacy, if index == 1 { 86400 } else { 0 })
+                .unwrap();
+        }
+        if index == 2 {
+            assert!(old
+                .spend_ai_match_for_recording(&track.id, service, false, Some(&legacy))
+                .unwrap());
+        }
+    }
+    drop(old);
+    let reopened =
+        Arc::new(crate::test_support::open_store(&dir.path().join("ai.sqlite")).unwrap());
+    let (_restore_dir, restored) = store();
+    let ai = FakeAi::new(&[]);
+    for stage in 0..3 {
+        if stage == 1 {
+            reopened.prune_provider_cache(1).unwrap();
+        }
+        if stage == 2 {
+            reopened.carry_ai_limits_into(&restored).unwrap();
+        }
+        let db = if stage == 2 { &restored } else { &reopened };
+        for track in &tracks {
+            let mut judge = Arc::into_inner(asker(db, ai.clone(), track.clone())).unwrap();
+            assert!(!db
+                .ai_match_found_nothing(&track.id, &nothing_key(&judge.connection, track))
+                .unwrap());
+            assert_eq!(judge.ask(&[], true).await.unwrap().outcome, "debit_refused");
+            judge.still_next = Some(Arc::new(|_| true));
+            assert_eq!(judge.ask(&[], true).await.unwrap().outcome, "debit_refused");
+        }
+        assert_eq!(ai.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
 async fn a_scheduled_transport_failure_allows_one_paid_retry_after_expiry() {
     let (_dir, store) = store();
     let track = named("transport");
@@ -1962,7 +2016,14 @@ async fn a_scheduled_transport_failure_allows_one_paid_retry_after_expiry() {
     next.still_next = None;
     next.ask(&[], true).await.unwrap();
     assert_eq!(ai.calls.load(Ordering::SeqCst), 1);
-    store.remember_ai_match_nothing(&track.id, &key, 0).unwrap();
+    store
+        .remember_ai_match_refusal(
+            &track.id,
+            &key,
+            &billing_identity(&next.connection, &track),
+            0,
+        )
+        .unwrap();
     next.still_next = Some(Arc::new(|_| true));
     next.ask(&[], true).await.unwrap();
     next.still_next = None;
@@ -2270,6 +2331,82 @@ async fn closest_checked_upload_wins_even_if_the_model_picks_another() {
         .choice
         .unwrap();
     assert_eq!(chosen.id, near.id);
+}
+
+#[tokio::test]
+async fn closer_live_upload_never_replaces_the_studio_pick_on_open_or_replay() {
+    let (_dir, store) = store();
+    let mut settings = store.settings().unwrap();
+    settings.yt_dlp_path = "/unused-recovery-fixture".into();
+    settings.preferred_streaming_source = "youtube".into();
+    store.save_settings(&settings).unwrap();
+    let track = Track {
+        title: "Song".into(),
+        album: Some("Paris".into()),
+        duration_seconds: Some(230.),
+        ..named("studio-paris")
+    };
+    let channel = "Han Seo-Bin - Topic";
+    let studio = upload("aaaaaaaaaaa", "Song", channel, 231.);
+    let live = upload("bbbbbbbbbbb", "Song (Live in Paris)", channel, 230.);
+    let judge = asker(&store, FakeAi::new(&[r#"{"match":1}"#]), track.clone());
+    let choice = judge
+        .ask(&[studio.clone(), live.clone()], true)
+        .await
+        .unwrap()
+        .choice
+        .unwrap();
+    assert_eq!(choice.id, studio.id);
+    assert!(!judge.fitness.fits(&store, &track, &live));
+    let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+    let mut fixture = extraction(&track, deadline, 231.);
+    let audio = &mut Arc::get_mut(&mut fixture).unwrap().audio;
+    audio.resolved_title = Some(studio.title.clone());
+    audio.source_metadata = Some(json!({"channel":channel}));
+    let manager = playback_manager(&store, "https://ai.example/v1".into())
+        .with_recovery_fixture_for_test(fixture);
+    let (_stop, cancel) = watch::channel(false);
+    let source = open(
+        &store,
+        &manager,
+        &track,
+        choice,
+        cancel,
+        &SourceTrace::new(None, None, None),
+        deadline,
+        |fresh| judge.fitness.check(&store, &track, fresh),
+    )
+    .await
+    .unwrap();
+    assert_eq!(source.candidate.unwrap().id, studio.id);
+    let record = store.ai_match_record(&track.id).unwrap();
+    assert_eq!(
+        judge
+            .fitness
+            .replay(&store, &track, &record, &settings)
+            .unwrap()
+            .id,
+        studio.id
+    );
+
+    // Even where the album exception permits both choices, keep the chosen take.
+    let concert = Track {
+        id: "spotify:concert-paris".into(),
+        album: Some("Live in Paris".into()),
+        ..track
+    };
+    let judge = asker(&store, FakeAi::new(&[r#"{"match":1}"#]), concert);
+    assert!(judge.fitness.fits(&store, &judge.track, &live));
+    assert_eq!(
+        judge
+            .ask(&[studio.clone(), live], true)
+            .await
+            .unwrap()
+            .choice
+            .unwrap()
+            .id,
+        studio.id
+    );
 }
 
 #[tokio::test(start_paused = true)]

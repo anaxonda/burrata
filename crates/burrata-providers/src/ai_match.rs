@@ -955,6 +955,7 @@ fn missing_label(track: &Track, candidate: &Candidate, names: &[String]) -> bool
     let album = plain_words(track.album.as_deref().unwrap_or_default());
     let upload = if let Some((song, location)) = upload.rsplit_once(" live in ") {
         if version.is_empty()
+            && album.trim() != location
             && !album.contains(" studio ")
             && album.ends_with(&format!(" {location} "))
         {
@@ -1262,13 +1263,21 @@ fn service_identity(connection: &LyricsTranslationConnection) -> String {
     format!("{} {}", connection.base_url, connection.model)
 }
 
-// Expire refusals from the old prompt without resetting scheduled request limits.
-fn nothing_key(connection: &LyricsTranslationConnection, track: &Track) -> String {
+fn recording_key(connection: &LyricsTranslationConnection, track: &Track) -> String {
     format!(
-        "v4 {} {}",
+        "{} {}",
         service_identity(connection),
         json!([recording_identity_fingerprint(track), track.album])
     )
+}
+
+// The v3 bytes already identify persisted cooldowns and spent retries.
+fn billing_identity(connection: &LyricsTranslationConnection, track: &Track) -> String {
+    format!("v3 {}", recording_key(connection, track))
+}
+
+fn nothing_key(connection: &LyricsTranslationConnection, track: &Track) -> String {
+    format!("v4 {}", recording_key(connection, track))
 }
 
 impl Asker {
@@ -1276,7 +1285,7 @@ impl Asker {
         self.request_sent.store(false, Ordering::Relaxed);
         self.sent.store(0, Ordering::Relaxed);
         let service = service_identity(&self.connection);
-        let identity = nothing_key(&self.connection, &self.track);
+        let identity = billing_identity(&self.connection, &self.track);
         // Count the escaped outer envelope as the transport does, before reserving a debit.
         let prepare = |n: usize, extras: bool| {
             body(
@@ -1332,8 +1341,12 @@ impl Asker {
         }
         let nothing = |seconds: u64| {
             run_store_on_blocking_worker(|| {
-                self.store
-                    .remember_ai_match_nothing(&self.track.id, &identity, seconds)
+                self.store.remember_ai_match_refusal(
+                    &self.track.id,
+                    &nothing_key(&self.connection, &self.track),
+                    &identity,
+                    seconds,
+                )
             })
         };
         if self.still_next.is_some() {
@@ -1370,15 +1383,16 @@ impl Asker {
                         - self.track.duration_seconds.unwrap_or_default())
                     .abs()
                 };
-                // Only compare the same caption and credit. Never replace a pick with
-                // an unchecked upload or use the model's explanation for a substitute.
+                // Compare the uploads directly. The concert-album exception in
+                // missing_label must never make live and studio takes interchangeable.
                 let mut best = picked;
                 for row in uploads {
                     if distance(row) < distance(best)
                         && row.provider == picked.provider
                         && row.uploader == picked.uploader
                         && (row.title == picked.title
-                            || (missing_label(&self.track, row, &self.fitness.artist_names)
+                            || (same_structured_title(&row.title, &picked.title)
+                                && missing_label(&self.track, row, &self.fitness.artist_names)
                                 && missing_label(&self.track, picked, &self.fitness.artist_names)))
                         && self.fitness.fits(&self.store, &self.track, row)
                     {
@@ -1955,9 +1969,10 @@ impl Steps for Playback<'_> {
 
     fn nothing(&self) {
         let service = nothing_key(&self.asker.connection, self.track);
-        let _ = self.store.remember_ai_match_nothing(
+        let _ = self.store.remember_ai_match_refusal(
             &self.track.id,
             &service,
+            &billing_identity(&self.asker.connection, self.track),
             if self.normal_finished.load(Ordering::Relaxed) {
                 NOTHING_TTL
             } else {
