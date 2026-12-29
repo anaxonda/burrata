@@ -5,11 +5,11 @@ use base64::Engine as _;
 use serde_json::json;
 use std::{collections::HashSet, time::Duration};
 
-const CACHE: &str = "radio.station-artwork.v2";
+const CACHE: &str = "radio.station-artwork.v3";
 const MAX_HTML: usize = 256 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
 /// Full-screen station art: separate cache, larger inputs and output.
-const LARGE_CACHE: &str = "radio.station-artwork-large.v4";
+const LARGE_CACHE: &str = "radio.station-artwork-large.v5";
 const MAX_LARGE_IMAGE: usize = 4 * 1024 * 1024;
 const MAX_MANIFEST: usize = 128 * 1024;
 const LARGE_EDGE: u32 = 1200;
@@ -51,58 +51,79 @@ pub async fn resolve_station_artwork(
     let Ok(_permit) = LIMIT.acquire().await else {
         return Ok(None);
     };
-    let work = async {
-        let homepage = station
-            .homepage_url
-            .as_deref()
-            .ok_or("Station has no authoritative homepage")?;
-        let (final_homepage, headers, html) =
-            fetch_bounded(validate_stream_url(homepage)?, ArtworkResource::Homepage).await?;
-        let mime = headers
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        if !mime.to_ascii_lowercase().starts_with("text/html") {
-            return Err("Station homepage is not HTML".to_owned());
-        }
-        let html = String::from_utf8_lossy(&html);
-        let icons = discover_icons(&html, &final_homepage);
-        for icon in icons.into_iter().take(3) {
-            let Ok((_, headers, bytes)) = fetch_bounded(icon, ArtworkResource::Icon).await else {
-                continue;
-            };
-            let mime = headers
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default();
-            if !supported_raster(mime, &bytes) {
-                continue;
-            }
-            if let Ok(png) = decode_thumbnail(&bytes).await {
-                return Ok(format!(
-                    "data:image/png;base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(png)
-                ));
-            }
-        }
-        Err("Station homepage has no usable artwork".to_owned())
-    };
-    // Failure is a clean placeholder. Cache it briefly so navigating does not
-    // continually retry a dead homepage; successful sanitized thumbnails last 7d.
-    let data = tokio::time::timeout(Duration::from_secs(15), work)
-        .await
-        .ok()
-        .and_then(Result::ok);
+    let (data, from_homepage) = find_thumbnail(
+        station.homepage_url.as_deref(),
+        station.favicon_url.as_deref(),
+        fetch_bounded,
+    )
+    .await;
     let _ = store.set_provider_cache(
         CACHE,
         &key,
-        &json!({"dataUrl":data}),
+        &json!({"dataUrl":data, "fromHomepage":from_homepage}),
         if data.is_some() { 7 * 86400 } else { 600 },
     );
-    if let (Some(site_key), Some(_)) = (&site_key, &data) {
+    if let (Some(site_key), true) = (&site_key, from_homepage) {
         let _ = store.set_provider_cache(CACHE, site_key, &json!({"dataUrl":data}), 7 * 86400);
     }
     Ok(data)
+}
+
+type ArtworkResponse = (url::Url, reqwest::header::HeaderMap, Vec<u8>);
+
+async fn find_thumbnail<F: std::future::Future<Output = Result<ArtworkResponse, String>>>(
+    homepage: Option<&str>,
+    favicon: Option<&str>,
+    fetch: impl Fn(url::Url, ArtworkResource) -> F,
+) -> (Option<String>, bool) {
+    let from_page = async {
+        let url = validate_stream_url(homepage?).ok()?;
+        let (base, headers, html) = fetch(url, ArtworkResource::Homepage).await.ok()?;
+        let mime = headers.get(reqwest::header::CONTENT_TYPE)?.to_str().ok()?;
+        if !mime.to_ascii_lowercase().starts_with("text/html") {
+            return None;
+        }
+        for icon in discover_icons(&String::from_utf8_lossy(&html), &base)
+            .into_iter()
+            .take(3)
+        {
+            if let Some(image) = thumbnail_response(fetch(icon, ArtworkResource::Icon).await).await
+            {
+                return Some(image);
+            }
+        }
+        None
+    };
+    // Reserve time for the station's own icon even when its website stalls.
+    let page_budget = if favicon.is_some() { 8 } else { 15 };
+    if let Ok(Some(image)) = tokio::time::timeout(Duration::from_secs(page_budget), from_page).await
+    {
+        return (Some(image), true);
+    }
+    let fallback = async {
+        let url = validate_stream_url(&unescape_html_ampersands(favicon?)).ok()?;
+        thumbnail_response(fetch(url, ArtworkResource::StationIcon).await).await
+    };
+    (
+        tokio::time::timeout(Duration::from_secs(7), fallback)
+            .await
+            .ok()
+            .flatten(),
+        false,
+    )
+}
+
+async fn thumbnail_response(response: Result<ArtworkResponse, String>) -> Option<String> {
+    let (_, headers, bytes) = response.ok()?;
+    let mime = headers.get(reqwest::header::CONTENT_TYPE)?.to_str().ok()?;
+    if !supported_raster(mime, &bytes) {
+        return None;
+    }
+    let png = decode_thumbnail(&bytes).await.ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    ))
 }
 
 enum CachedLogo {
@@ -114,9 +135,12 @@ enum CachedLogo {
 
 fn cached_logo(store: &Store, key: &str, site_key: Option<&str>) -> Result<CachedLogo, String> {
     let own = store.get_provider_cache(CACHE, key)?;
-    if let Some(data) = own.as_ref().and_then(|c| c["dataUrl"].as_str()) {
+    if let Some((entry, data)) = own
+        .as_ref()
+        .and_then(|c| c["dataUrl"].as_str().map(|data| (c, data)))
+    {
         // Share it with the station's siblings, which may have cached a failure of their own.
-        if let Some(site_key) = site_key {
+        if let Some(site_key) = site_key.filter(|_| entry["fromHomepage"] == true) {
             if store.get_provider_cache(CACHE, site_key)?.is_none() {
                 let _ =
                     store.set_provider_cache(CACHE, site_key, &json!({"dataUrl": data}), 7 * 86400);
@@ -853,6 +877,7 @@ fn png_edge(png: &[u8]) -> Option<u32> {
 
 enum ArtworkResource {
     Homepage,
+    StationIcon,
     Icon,
     LargeIcon,
     Manifest,
@@ -862,22 +887,28 @@ enum ArtworkResource {
 async fn fetch_bounded(
     mut url: url::Url,
     resource: ArtworkResource,
-) -> Result<(url::Url, reqwest::header::HeaderMap, Vec<u8>), String> {
+) -> Result<ArtworkResponse, String> {
     // A homepage is only read for its icon link declarations. Images must
     // fit in full before decoding, whereas a long homepage can be truncated.
     let allow_prefix = matches!(resource, ArtworkResource::Homepage);
     let max = match resource {
         ArtworkResource::Homepage => MAX_HTML,
-        ArtworkResource::Icon => MAX_IMAGE,
+        ArtworkResource::Icon | ArtworkResource::StationIcon => MAX_IMAGE,
         ArtworkResource::LargeIcon => MAX_LARGE_IMAGE,
         ArtworkResource::Manifest => MAX_MANIFEST,
         ArtworkResource::Json => 1024 * 1024,
     };
+    // Only an explicitly saved HTTP favicon may start in cleartext. Never downgrade HTTPS.
+    let mut allow_http = allow_prefix
+        || (matches!(resource, ArtworkResource::StationIcon) && url.scheme() == "http");
     let mut seen = HashSet::new();
     for hop in 0..=3 {
         url = validate_stream_url(url.as_str())?;
-        if !allow_prefix && url.scheme() != "https" {
+        if !allow_http && url.scheme() != "https" {
             return Err("Station artwork must use HTTPS".into());
+        }
+        if !allow_prefix && url.scheme() == "https" {
+            allow_http = false;
         }
         url.set_fragment(None);
         if !seen.insert(url.to_string()) {
@@ -999,6 +1030,9 @@ fn supported_raster(mime: &str, bytes: &[u8]) -> bool {
         .to_ascii_lowercase();
     match mime.as_str() {
         "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/x-icon" | "image/vnd.microsoft.icon" | "image/ico" => {
+            bytes.starts_with(b"\x00\x00\x01\x00") && bytes.len() >= 22 && bytes[4..6] != [0, 0]
+        }
         "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
         "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
         "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
@@ -1057,7 +1091,7 @@ async fn decode_scaled(
             "-protocol_whitelist",
             "file",
             "-format_whitelist",
-            "image2,png_pipe,jpeg_pipe,webp_pipe,gif,bmp_pipe,tiff_pipe,ico",
+            "image2,png_pipe,jpeg_pipe,webp_pipe,gif,gif_pipe,bmp_pipe,tiff_pipe,ico",
             "-i",
         ])
         .arg(file.path())
@@ -1146,7 +1180,7 @@ mod tests {
             .set_provider_cache(
                 CACHE,
                 "main",
-                &json!({"dataUrl": "data:image/png;base64,BB"}),
+                &json!({"dataUrl": "data:image/png;base64,BB", "fromHomepage":true}),
                 600,
             )
             .unwrap();
@@ -1161,6 +1195,92 @@ mod tests {
             cached_logo(&store, "mellow", Some("site2")).unwrap(),
             CachedLogo::Found(d) if d.ends_with("BB")
         ));
+    }
+
+    #[test]
+    fn old_misses_expire_and_station_favicons_are_never_shared() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &directory.path().join("library.db"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        for (old, new) in [
+            ("radio.station-artwork.v2", CACHE),
+            ("radio.station-artwork-large.v4", LARGE_CACHE),
+        ] {
+            store
+                .set_provider_cache(old, "own", &json!({"dataUrl":null}), 3600)
+                .unwrap();
+            assert!(store.get_provider_cache(new, "own").unwrap().is_none());
+        }
+        store
+            .set_provider_cache(
+                CACHE,
+                "own",
+                &json!({"dataUrl":"image", "fromHomepage":false}),
+                600,
+            )
+            .unwrap();
+        assert!(matches!(
+            cached_logo(&store, "own", Some("site")).unwrap(),
+            CachedLogo::Found(_)
+        ));
+        assert!(matches!(
+            cached_logo(&store, "other", Some("site")).unwrap(),
+            CachedLogo::Miss
+        ));
+    }
+
+    #[tokio::test]
+    async fn missing_or_unusable_homepage_falls_back_to_saved_icon_and_decodes_png() {
+        for (homepage, favicon) in [
+            (None, "http://www.mprnews.org/apple-touch-icon.png"),
+            (
+                Some("https://offline.test/"),
+                "https://www.franceinter.fr/favicon.ico",
+            ),
+            (
+                Some("https://empty.test/"),
+                "https://www.franceinter.fr/favicon.ico",
+            ),
+        ] {
+            let (image, shared) =
+                find_thumbnail(homepage, Some(favicon), |url, resource| async move {
+                    let mut headers = reqwest::header::HeaderMap::new();
+                    let (mime, bytes) = match resource {
+                        ArtworkResource::Homepage if url.host_str() == Some("offline.test") => {
+                            return Err("offline".into())
+                        }
+                        ArtworkResource::Homepage => (
+                            "text/html",
+                            br#"<link rel="icon" href="/bad.png">"#.to_vec(),
+                        ),
+                        ArtworkResource::Icon => ("image/png", b"<html>".to_vec()),
+                        ArtworkResource::StationIcon => {
+                            assert_eq!(url.as_str(), favicon);
+                            if url.scheme() == "http" {
+                                (
+                                    "image/png",
+                                    include_bytes!("../../../extension/icons/burrata-16.png")
+                                        .to_vec(),
+                                )
+                            } else {
+                                (
+                                    "image/x-icon",
+                                    include_bytes!("../../../src-tauri/icons/icon.ico").to_vec(),
+                                )
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    headers.insert(reqwest::header::CONTENT_TYPE, mime.parse().unwrap());
+                    Ok((url, headers, bytes))
+                })
+                .await;
+            assert!(!shared);
+            assert!(image.unwrap().starts_with("data:image/png;base64,iVBOR"));
+        }
     }
 
     #[test]
@@ -1319,6 +1439,7 @@ mod tests {
     fn image_type_must_match_raster_signature_and_active_formats_are_rejected() {
         assert!(supported_raster("image/png", b"\x89PNG\r\n\x1a\nfixture"));
         assert!(!supported_raster("image/png", b"<html>error</html>"));
+        assert!(!supported_raster("image/x-icon", b"<html>error</html>"));
         assert!(!supported_raster("image/svg+xml", b"<svg/>"));
         assert!(!supported_raster("text/html", b"\x89PNG\r\n\x1a\n"));
     }

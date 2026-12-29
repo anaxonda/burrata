@@ -104,6 +104,19 @@ class Contracts(unittest.TestCase):
                 self.assertTrue((source.parent/include).is_file(),f'Missing include source: {source}: {include}')
 
 class AndroidRelease(unittest.TestCase):
+    def test_android_ffmpeg_station_artwork_profile(self):
+        recipe = (ROOT / "scripts/android/build-ffmpeg.sh").read_text()
+        components = {kind: set(names.split(",")) for kind, names in
+                      re.findall(r'^FF_(\w+)="([^"]+)"', recipe, re.M)}
+        # Configure uses image_*_pipe, while the runtime format whitelist uses *_pipe.
+        pipes = {f"image_{fmt}_pipe" for fmt in ("png", "jpeg", "webp", "gif", "bmp", "tiff")}
+        self.assertLessEqual(pipes | {"gif", "ico"}, components["DEMUXERS"])
+        self.assertLessEqual({"png", "mjpeg", "webp", "gif", "bmp", "tiff"}, components["DECODERS"])
+        self.assertLessEqual({"png", "mjpeg", "webp", "gif", "bmp"}, components["PARSERS"])
+        self.assertIn("scale", components["FILTERS"])
+        self.assertIn("png", components["ENCODERS"])
+        self.assertIn("image2pipe", components["MUXERS"])
+
     def test_release_manifest_and_sources_have_no_debug_test_folder(self):
         main = ROOT / "android-shell/gen/android/app/src/main"
         self.assertNotIn("testdocs", (main / "AndroidManifest.xml").read_text())

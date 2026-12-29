@@ -81,8 +81,8 @@ jobs:
   android:
     name: Android APK
     needs: changes
-    # Full tier only (release candidates, nightly, full_matrix dispatch, full-ci PR label), or an explicit dispatch.
-    if: ${{ !cancelled() && needs.changes.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.android) || (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true' && !inputs.linux_only && !inputs.tests_only && !inputs.live_only)) }}
+    # Also exercise the NDK configure checks on pushes changing the FFmpeg profile.
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.android_ffmpeg == 'true' || (github.event_name == 'workflow_dispatch' && inputs.android) || (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true' && !inputs.linux_only && !inputs.tests_only && !inputs.live_only)) }}
     uses: ./.github/workflows/android.yml
     with:
       release: ${{ inputs.android_release || false }}
@@ -96,6 +96,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      android_ffmpeg: ${{ github.event_name == 'push' && steps.paths.outputs.android_ffmpeg == 'true' }}
       native: ${{ steps.paths.outcome == 'skipped' || steps.paths.outputs.native == 'true' }}
       extension: ${{ steps.paths.outputs.extension }}
       webui: ${{ (steps.paths.outcome == 'skipped' && github.event_name == 'workflow_dispatch') || steps.paths.outputs.webui == 'true' }}
@@ -115,6 +116,8 @@ jobs:
           base: ${{ github.ref_name }}
           predicate-quantifier: every
           filters: |
+            android_ffmpeg:
+              - 'scripts/android/build-ffmpeg.sh'
             native:
               - '**'
               - '!docs/**'
