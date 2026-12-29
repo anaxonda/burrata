@@ -3017,6 +3017,17 @@ async fn unrelated_save_and_stale_ai_edit_cannot_reactivate_imported_key() {
             .unwrap(),
         "copied"
     );
+    // An older tab submits its whole pre-import form for a Discogs edit.
+    let mut legacy = loaded["settings"].clone();
+    legacy["discogsEnabled"] = json!(false);
+    assert!(call(
+        ctx,
+        "save_connections",
+        json!({"update":{"settings":legacy,"sessionOnly":false}})
+    )
+    .await
+    .is_err());
+    assert!(ctx.connections.settings().unwrap().discogs_enabled);
     let saved = call(
         ctx,
         "save_connections",
@@ -3027,6 +3038,17 @@ async fn unrelated_save_and_stale_ai_edit_cannot_reactivate_imported_key() {
     assert_eq!(saved["settings"]["discogsEnabled"], false);
     assert!(loaded["aiRevision"].is_string());
     assert_ne!(saved["aiRevision"], loaded["aiRevision"]);
+    let language = call(
+        ctx,
+        "save_connections",
+        json!({"settings":{"lyricsTranslation":{"targetLanguage":"fr"}}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        language["settings"]["lyricsTranslation"]["targetLanguage"],
+        "fr"
+    );
     let stale = json!({"update":{"aiRevision":loaded["aiRevision"],"settings":{"lyricsTranslation":{"enabled":true,"artistTexts":"on"}}}});
     assert!(call(ctx, "save_connections", stale).await.is_err());
     let ai = ctx.connections.settings().unwrap().lyrics_translation;
@@ -3035,6 +3057,11 @@ async fn unrelated_save_and_stale_ai_edit_cannot_reactivate_imported_key() {
     // Neither the paid fallback nor the missing-artist path can obtain a request.
     assert!(ctx.connections.song_translation(true).unwrap().is_none());
     assert!(ctx.connections.ai_connection(AiTask::Information).is_err());
+    let enabled = call(ctx, "save_connections", json!({"update":{"aiRevision":language["aiRevision"],"settings":{"lyricsTranslation":{"artistTexts":"on"}}}})).await.unwrap();
+    assert_eq!(
+        enabled["settings"]["lyricsTranslation"]["artistTexts"],
+        "on"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

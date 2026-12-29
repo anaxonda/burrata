@@ -4,8 +4,11 @@ use crate::{
     support::{dry_run_requested, planned_change},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
-use burrata_providers::connections::{ConnectionSettings, ConnectionUpdate};
+use burrata_providers::connections::{
+    ArtistTexts, ConnectionSettings, ConnectionUpdate, LyricsTranslationProvider,
+};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 pub(super) const NAMES: &[&str] = &[
     "save_connections",
@@ -69,7 +72,7 @@ pub(super) fn merge_settings(
     Ok(())
 }
 
-fn flat(value: &Value, prefix: &str, out: &mut Vec<(String, Value)>) {
+fn flat(value: &Value, prefix: &str, out: &mut BTreeMap<String, Value>) {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
@@ -81,7 +84,9 @@ fn flat(value: &Value, prefix: &str, out: &mut Vec<(String, Value)>) {
                 flat(child, &path, out);
             }
         }
-        other => out.push((prefix.to_owned(), other.clone())),
+        other => {
+            out.insert(prefix.to_owned(), other.clone());
+        }
     }
 }
 
@@ -126,6 +131,23 @@ pub(crate) async fn save_connections_value(
     }
     let next: ConnectionSettings =
         serde_json::from_value(after).map_err(|e| invalid(e.to_string()))?;
+    // The snapshot revision protects the merge against a concurrent import,
+    // but it cannot establish consent from a form opened before that import.
+    let old_ai = &current.lyrics_translation;
+    let ai = &next.lyrics_translation;
+    if a.get("aiRevision").is_none()
+        && ((!old_ai.enabled && ai.enabled)
+            || (!old_ai.ai_first && ai.ai_first)
+            || (ai.artist_texts != old_ai.artist_texts && ai.artist_texts == ArtistTexts::On)
+            || (ai.enabled
+                && old_ai.provider == LyricsTranslationProvider::GoogleFree
+                && ai.provider != old_ai.provider))
+        && connections.has_synced_ai_key().map_err(fail)?
+    {
+        return Err(fail(
+            "AI settings changed. Reopen Connections and try again.",
+        ));
+    }
     let after = serde_json::to_value(&next).map_err(fail)?;
     if next.slskd.enabled || !next.slskd.base_url.is_empty() {
         let url = next.slskd.base_url.trim();
@@ -160,14 +182,14 @@ pub(crate) async fn save_connections_value(
     update.session_only = session_only;
     update.settings = next;
     if dry_run_requested(a)? {
-        let (mut old_flat, mut new_flat) = (Vec::new(), Vec::new());
+        let (mut old_flat, mut new_flat) = (BTreeMap::new(), BTreeMap::new());
         flat(&before, "", &mut old_flat);
         flat(&after, "", &mut new_flat);
         let changes: Vec<Value> = old_flat
-            .iter()
-            .zip(&new_flat)
-            .filter(|(old, new)| old.1 != new.1)
-            .map(|(old, new)| json!({"key": old.0, "from": old.1, "to": new.1}))
+            .keys()
+            .chain(new_flat.keys().filter(|key| !old_flat.contains_key(*key)))
+            .filter(|key| old_flat.get(*key) != new_flat.get(*key))
+            .map(|key| json!({"key": key, "from": old_flat.get(key), "to": new_flat.get(key)}))
             .collect();
         // Credentials are named, never echoed.
         let credential_changes: Vec<Value> = credentials

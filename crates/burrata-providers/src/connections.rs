@@ -577,6 +577,10 @@ impl ConnectionManager {
         Ok((self.settings()?, revision.clone()))
     }
 
+    pub fn has_synced_ai_key(&self) -> Result<bool, String> {
+        self.store.json_preference_exists(SYNCED_AI_URL)
+    }
+
     pub fn status(&self) -> Result<ConnectionStatus, String> {
         let revision = self.ai_lock.lock().map_err(|e| e.to_string())?;
         self.status_locked(&revision)
@@ -1074,7 +1078,7 @@ impl ConnectionManager {
             .lyrics_translation;
         // A queued match (including look-ahead) can still have a policy
         // captured before import. Recheck local consent with the key locked.
-        if !explicit && self.store.json_preference_exists(SYNCED_AI_URL)? {
+        if !explicit && self.has_synced_ai_key()? {
             let enabled = match task {
                 AiTask::SongMatching => self.store.settings()?.ai_matching.enabled,
                 AiTask::Information => settings.artist_texts == ArtistTexts::On,
