@@ -1384,9 +1384,12 @@ pub(super) fn call<'a>(
                 let edit = playlist_edit(ctx)?;
                 let _guard = ctx.mutations.lock().await;
                 let _library_write = ctx.store.try_library_write().map_err(failed)?;
-                let target = edit
-                    .ensure_editable_collection(&ctx.store, &id)
-                    .map_err(failed)?;
+                let target = if crate::shared::remove_in_place(&ctx.store, &id).map_err(failed)? {
+                    id
+                } else {
+                    edit.ensure_editable_collection(&ctx.store, &id)
+                        .map_err(failed)?
+                };
                 ctx.store
                     .remove_from_collection(&target, &track_ids)
                     .map_err(failed)?;

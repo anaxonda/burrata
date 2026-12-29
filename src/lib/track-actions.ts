@@ -161,6 +161,7 @@ const PLAYLIST: readonly ActionDef[] = [
   d("file", "Playlist file…", "export", "download"),
   d("export", "Save as file…", "export", "download", { contexts: ["file"] }),
   d("mirror", "Keep a copy up to date…", "swap", "download", { contexts: ["file"] }),
+  d("restoreSongs", "Restore removed songs", "refresh", "remove", { contexts: ["captured"] }),
   d("refresh", "Refresh playlist", "refresh", "remove", { contexts: ["remote"] }),
   d("delete", "Delete playlist", "trash", "remove", { destructive: true, confirm: "Delete this playlist? It can be restored from Deleted playlists." }),
 ];

@@ -325,6 +325,23 @@ pub(super) fn call<'a>(
             "restore_collection" => {
                 let id = str_arg(&a, "collectionId", 300)?;
                 let _guard = ctx.mutations.lock().await;
+                if a.get("removedSongs").and_then(Value::as_bool) == Some(true) {
+                    let ids = a
+                        .get("entryIds")
+                        .map(|_| string_array(&a, "entryIds", 5000))
+                        .transpose()?;
+                    let dry = dry_run_requested(&a)?;
+                    let _library_write = ctx.store.try_library_write().map_err(fail)?;
+                    let collection = ctx
+                        .store
+                        .restore_captured_songs(&id, ids.as_deref(), dry)
+                        .map_err(fail)?;
+                    if dry {
+                        return Ok(planned_change("restore_collection", json!(collection)));
+                    }
+                    ctx.notify_library();
+                    return Ok(json!(collection));
+                }
                 if dry_run_requested(&a)? {
                     let deleted = ctx.store.list_deleted_collections().map_err(fail)?;
                     let found = deleted.iter().find(|c| c.id == id);
