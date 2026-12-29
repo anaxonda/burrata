@@ -819,7 +819,7 @@ pub(super) fn call<'a>(
                 if a["includeRadioLinks"] == true {
                     let links = ctx.store.radio_recording_links(true).map_err(failed)?;
                     return Ok(
-                        json!({"items": ids, "total": ids.len(), "hasMore": false, "radioLinks": links}),
+                        json!({"items": ids, "total": ids.len(), "hasMore": false, "radioLinks": links.by_id, "radioLinksByIsrc": links.by_isrc}),
                     );
                 }
                 to_json(ids)
@@ -1303,16 +1303,38 @@ pub(super) fn call<'a>(
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("value must be a boolean"))?;
                 // A liked radio song is stored as its catalog recording so it plays on every device.
-                let linked = if track.provider == "radio_song" {
-                    // An unresolved like may still live on the radio track even after a later lookup.
-                    let links = ctx.store.radio_recording_links(!value).map_err(failed)?;
-                    match links.get(&track.id) {
-                        Some(id) => ctx.store.get_track(id).map_err(failed)?,
-                        None => None,
+                let mut fallback = None;
+                let mut linked = None;
+                if track.provider == "radio_song" {
+                    let store = &ctx.store;
+                    let links = store.radio_recording_links(!value).map_err(failed)?;
+                    if let Some(id) = links.recording(&track) {
+                        if !store
+                            .recording_has_another_isrc(&track, id)
+                            .map_err(failed)?
+                        {
+                            linked = store.get_track(id).map_err(failed)?;
+                        }
                     }
-                } else {
-                    None
-                };
+                    // A fallback like can coexist with the later catalog like.
+                    if !value {
+                        if !store
+                            .recording_has_another_isrc(&track, &track.id)
+                            .map_err(failed)?
+                        {
+                            fallback = store
+                                .get_track(&track.id)
+                                .map_err(failed)?
+                                .filter(|saved| saved.favorite);
+                        }
+                        if linked.is_none() {
+                            let Some(saved) = fallback.take() else {
+                                return Ok(Value::Null);
+                            };
+                            track = saved;
+                        }
+                    }
+                }
                 if let Some(catalog) = linked {
                     track = catalog;
                 } else if value {
@@ -1337,6 +1359,11 @@ pub(super) fn call<'a>(
                     burrata_providers::playlist_preferences::set_favorite_membership(
                         &store, &track, value,
                     )?;
+                    if let Some(fallback) = fallback {
+                        burrata_providers::playlist_preferences::set_favorite_membership(
+                            &store, &fallback, false,
+                        )?;
+                    }
                     if value {
                         burrata_providers::source_preparation::schedule(acquisition, vec![track]);
                     }

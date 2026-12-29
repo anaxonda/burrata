@@ -7,7 +7,7 @@ use rusqlite::{
     functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{
@@ -294,6 +294,26 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
         });
     }
     Ok(())
+}
+
+#[derive(Default)]
+pub struct RadioRecordingLinks {
+    pub by_id: HashMap<String, String>,
+    // An entry (even an empty one) requires an exact match for coded observations.
+    pub by_isrc: HashMap<String, HashMap<String, String>>,
+}
+
+impl RadioRecordingLinks {
+    pub fn recording(&self, song: &Track) -> Option<&String> {
+        let code = song
+            .isrc
+            .as_deref()
+            .and_then(burrata_core::recording_identity::normalize_isrc);
+        match (code, self.by_isrc.get(&song.id)) {
+            (Some(code), Some(links)) => links.get(&code),
+            _ => self.by_id.get(&song.id),
+        }
+    }
 }
 
 pub struct Store {
@@ -4108,23 +4128,80 @@ impl Store {
             .map_err(err);
         ids
     }
-    /// Only visit linked listings, including observations saved before multiple IDs were kept.
-    pub fn radio_recording_links(&self, favorites_only: bool) -> Result<HashMap<String, String>> {
+    /// Inspect only recordings with a saved observation. Resolve ambiguity before
+    /// filtering favorites so an unliked alternative cannot make a match look unique.
+    pub fn radio_recording_links(&self, favorites_only: bool) -> Result<RadioRecordingLinks> {
         let conn = self.lock_read_connection()?;
         let mut stmt = conn.prepare(
-            "SELECT recording_id,json_extract(metadata,'$.provenance.radioObservation')
-             FROM catalog_listings INDEXED BY catalog_radio_observations
-             WHERE json_valid(metadata) AND json_extract(metadata,'$.provenance.radioObservation.trackId') IS NOT NULL
-             AND (NOT ?1 OR EXISTS (SELECT 1 FROM recordings r WHERE r.id=catalog_listings.recording_id AND r.favorite=1))
-             ORDER BY updated_at,id",
+            "SELECT l.recording_id,l.metadata,r.favorite,r.disposition,r.manual_metadata
+             FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
+             WHERE l.recording_id IN (
+               SELECT recording_id FROM catalog_listings INDEXED BY catalog_radio_observations
+               WHERE json_valid(metadata) AND json_extract(metadata,'$.provenance.radioObservation.trackId') IS NOT NULL
+             )",
         ).map_err(err)?;
-        let mut rows = stmt.query([favorites_only]).map_err(err)?;
-        let mut links = HashMap::new();
+        let mut rows = stmt.query([]).map_err(err)?;
+        let mut candidates = HashMap::<String, BTreeSet<String>>::new();
+        let mut codes = HashMap::<String, BTreeSet<String>>::new();
+        let mut liked = BTreeSet::new();
         while let Some(row) = rows.next().map_err(err)? {
             let recording: String = row.get(0).map_err(err)?;
-            let observation: serde_json::Value = decode(row.get(1).map_err(err)?)?;
-            for id in radio_observation_ids(&observation) {
-                links.insert(id.to_owned(), recording.clone());
+            let track: Track = decode(row.get(1).map_err(err)?)?;
+            for id in radio_observation_ids(&track.provenance["radioObservation"]) {
+                candidates
+                    .entry(id.to_owned())
+                    .or_default()
+                    .insert(recording.clone());
+            }
+            if row.get::<_, bool>(2).map_err(err)? {
+                liked.insert(recording.clone());
+            }
+            let manual: String = row.get(4).map_err(err)?;
+            let track = if manual == "{}" {
+                track
+            } else {
+                apply_hydration_metadata(track, (false, row.get(3).map_err(err)?, manual))?.0
+            };
+            // As in recording_has_another_isrc, every listing with codes must agree.
+            let known = burrata_core::recording_identity::known_isrcs(&track);
+            if !known.is_empty() {
+                codes
+                    .entry(recording)
+                    .and_modify(|common| common.retain(|code| known.contains(code)))
+                    .or_insert(known);
+            }
+        }
+        let mut links = RadioRecordingLinks::default();
+        let include = |id: &String| !favorites_only || liked.contains(id);
+        for (radio, ids) in candidates {
+            if !ids.iter().any(include) {
+                continue;
+            }
+            if ids.len() == 1 {
+                links
+                    .by_id
+                    .insert(radio.clone(), ids.first().unwrap().clone());
+            }
+            let mut matches = HashMap::<String, Option<String>>::new();
+            for id in ids {
+                if let Some(known) = codes.get(&id) {
+                    links.by_isrc.entry(radio.clone()).or_default();
+                    for code in known {
+                        matches
+                            .entry(code.clone())
+                            .and_modify(|found| *found = None)
+                            .or_insert_with(|| Some(id.clone()));
+                    }
+                }
+            }
+            for (code, id) in matches {
+                if let Some(id) = id.filter(include) {
+                    links
+                        .by_isrc
+                        .entry(radio.clone())
+                        .or_default()
+                        .insert(code, id);
+                }
             }
         }
         Ok(links)

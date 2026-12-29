@@ -14,7 +14,10 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::start_in(tempfile::tempdir().unwrap()).await
+    }
+
+    async fn start_in(dir: tempfile::TempDir) -> Self {
         let mut config = DaemonConfig::new(dir.path().join("data"));
         config.use_memory_credentials();
         config.start_playback = false;
@@ -495,6 +498,124 @@ async fn radio_favorites_share_one_catalog_membership() {
         .await
         .unwrap();
     assert!(members().is_empty());
+    // When both representations were liked, one click must clear both.
+    burrata_providers::playlist_preferences::set_favorite_membership(store, &songs[0], true)
+        .unwrap();
+    burrata_providers::playlist_preferences::set_favorite_membership(store, &catalog, true)
+        .unwrap();
+    assert_eq!(members().len(), 2);
+    h.full("set_favorite", json!({"track":songs[0],"value":false}))
+        .await
+        .unwrap();
+    assert!(members().is_empty());
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_favorites_distinguish_recordings_after_catalog_refresh_and_restart() {
+    use burrata_providers::radio::radio_song_track;
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+
+    let station = serde_json::from_value(json!({
+        "id":"fixture", "name":"Fixture", "sourceUrl":"", "streamUrl":""
+    }))
+    .unwrap();
+    let [(a, studio), (b, live)] = ["USABC1234567", "USABC1234568"].map(|code| {
+        let metadata = serde_json::from_value(json!({
+            "stationId":"fixture", "artist":"Fixture Artist", "title":"Fixture Song",
+            "sourceUrl":"", "metadataConfidence":"high", "identifiers":{"isrc":code}
+        }))
+        .unwrap();
+        let song = radio_song_track(&station, &metadata);
+        assert_eq!(song.isrc.as_deref(), Some(code));
+        let catalog = Track {
+            id: format!("musicbrainz:{code}"),
+            provider: "musicbrainz".into(),
+            provider_id: code.into(),
+            title: song.title.clone(),
+            artist: song.artist.clone(),
+            isrc: song.isrc.clone(),
+            provenance: json!({"catalog":{"verified":true}}),
+            ..Default::default()
+        };
+        (song, catalog)
+    });
+    assert_eq!(a.id, b.id);
+    let mut h = Harness::start().await;
+    for (song, catalog) in [(&a, &studio), (&b, &live)] {
+        assert!(matches!(
+            CatalogAnswers::default().adopt(
+                &h.daemon.service.ctx.store,
+                song,
+                &mut vec![catalog.clone()],
+                "musicbrainz"
+            ),
+            Some(Resolution::Resolved(_))
+        ));
+        if song.isrc == a.isrc {
+            h.full("set_favorite", json!({"track":a,"value":true}))
+                .await
+                .unwrap();
+            let listed = h
+                .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+                .await
+                .unwrap();
+            let codes = &listed["radioLinksByIsrc"][a.id.as_str()];
+            assert_eq!(codes["USABC1234567"], studio.id);
+            assert!(codes["USABC1234568"].is_null());
+            assert!(h
+                .daemon
+                .service
+                .ctx
+                .store
+                .radio_recording_links(false)
+                .unwrap()
+                .recording(&b)
+                .is_none());
+            h.full("set_favorite", json!({"track":b,"value":false}))
+                .await
+                .unwrap();
+            assert_eq!(
+                h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+                json!([studio.id])
+            );
+        }
+    }
+    for reopen in [false, true] {
+        if reopen {
+            h.daemon.service.ctx.store.cache_track(&studio).unwrap();
+            h.daemon.shutdown().await;
+            h = Harness::start_in(h._dir).await;
+        }
+        let links = h
+            .daemon
+            .service
+            .ctx
+            .store
+            .radio_recording_links(false)
+            .unwrap();
+        assert_eq!(links.recording(&b), Some(&live.id));
+        assert_eq!(links.recording(&a), Some(&studio.id));
+        assert!(!links.by_id.contains_key(&a.id));
+        h.full("set_favorite", json!({"track":b,"value":true}))
+            .await
+            .unwrap();
+        let listed = h
+            .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+            .await
+            .unwrap();
+        assert_eq!(listed["total"], 2);
+        let codes = &listed["radioLinksByIsrc"][a.id.as_str()];
+        assert_eq!(codes["USABC1234567"], studio.id);
+        assert_eq!(codes["USABC1234568"], live.id);
+        h.full("set_favorite", json!({"track":b,"value":false}))
+            .await
+            .unwrap();
+        assert_eq!(
+            h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+            json!([studio.id])
+        );
+    }
     h.daemon.shutdown().await;
 }
 

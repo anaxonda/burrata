@@ -368,7 +368,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     });
   }
   import { artistCorroboratedByAlbum, artistFromSong, createTrackArtistInformationLoader } from "./lib/track-information";
-  import { createRecordingInformationLoader, type RecordingReleaseInfo } from "./lib/recording-information";
+  import { createRecordingInformationLoader, normalizeRecordingIsrc, type RecordingReleaseInfo } from "./lib/recording-information";
   import { requestSoulseekHelp } from "./lib/soulseek-help";
   import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
   import TransportIcon from "./TransportIcon.svelte";
@@ -1410,33 +1410,33 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let includeYtdlpSearchDefault = $state(false);
   let ytdlpSearchPreferenceReady = $state(false);
   let savedFavoriteIds = $state<Set<string> | null>(null);
-  let pendingFavorites = $state(new Map<string, boolean>());
-  let radioLinks = $state(new Map<string, string>());
-  function favoriteId(id: string) {
-    return webDevice.active?.guest ? id : radioLinks.get(id) ?? id;
+  let pendingFavorites = $state(new Map<Track, boolean>());
+  type RadioLinks = { radioLinks: Record<string, string>; radioLinksByIsrc?: Record<string, Record<string, string>> };
+  let links = $state.raw<RadioLinks>({ radioLinks: {} });
+  function favoriteId(track: Track) {
+    if (webDevice.active?.guest || track.provider !== "radio_song") return track.id;
+    const code = normalizeRecordingIsrc(track.isrc);
+    const matches = links.radioLinksByIsrc?.[track.id];
+    const recording = code && matches ? matches[code] : links.radioLinks[track.id];
+    // Keep optimistic writes for distinct observations separate until the server resolves them.
+    return recording ?? (code && !savedFavoriteIds?.has(track.id) ? track.id + "#" + code : track.id);
   }
   const favoriteRecordingIds = $derived.by(() => {
     const ids = new Set(savedFavoriteIds);
-    for (const [id, value] of pendingFavorites) {
-      if (value) ids.add(favoriteId(id));
-      else ids.delete(favoriteId(id));
+    for (const [track, value] of pendingFavorites) {
+      if (value) ids.add(favoriteId(track));
+      else ids.delete(favoriteId(track));
     }
     return ids;
   });
-  // Row indicators also need the radio IDs. Only recordings count towards Liked Songs.
-  const favoriteTrackIds = $derived.by(() => {
-    const ids = [...favoriteRecordingIds];
-    if (!webDevice.active?.guest) for (const [radio, recording] of radioLinks) {
-      if (favoriteRecordingIds.has(recording)) ids.push(radio);
-    }
-    return ids;
-  });
+  const favoriteTrackIds = $derived([...favoriteRecordingIds]);
   let favoriteWriteRevision = 0;
   let favoriteReadRequest = 0;
   function isFavorite(track: Track) {
     // A track's own mark is the host's: a guest sees only the likes kept in this browser.
-    if (!savedFavoriteIds && !pendingFavorites.has(favoriteId(track.id))) return !webDevice.active?.guest && track.favorite;
-    return favoriteRecordingIds.has(favoriteId(track.id));
+    const id = favoriteId(track);
+    if (!savedFavoriteIds && ![...pendingFavorites.keys()].some(pending => favoriteId(pending) === id)) return !webDevice.active?.guest && track.favorite;
+    return favoriteRecordingIds.has(id);
   }
   setContext<FavoriteMembership>(FAVORITE_MEMBERSHIP, isFavorite);
   // Phone landscape Now Playing: the seek bar stays beside the controls (compact) or spans the screen bottom (full width). Device-local.
@@ -3003,7 +3003,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const boundKey=playingTrackDetectionOwnerKey(playingTrackDetectionOwner);
     if(currentKey!==boundKey)untrack(()=>{void refreshPlayingTrackDetection();});
   });
-  const previousRadioQueue = $derived(previousRadioDetections(sessionRadioQueueHistory, radioSessionId, radioSessionStationId, radioOccurrenceId).map(item=>({...item,track:{...item.track,favorite:favoriteTrackIds.includes(item.track.id)}})));
+  const previousRadioQueue = $derived(previousRadioDetections(sessionRadioQueueHistory, radioSessionId, radioSessionStationId, radioOccurrenceId).map(item=>({...item,track:{...item.track,favorite:isFavorite(item.track)}})));
   onMount(()=>{if(desktop())afterStartup(()=>{for(const provider of ["spotify","youtube"] as const)void call<{writeSyncEnabled?:boolean;connected?:boolean}>("remote_playlist_connection_status",{provider}).then(status=>{remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:status?.writeSyncEnabled===true};if(status?.connected===true&&!signedInSidebarSources.includes(provider))signedInSidebarSources=[...signedInSidebarSources,provider];}).catch(()=>{});});});
   // Online sources appear in the sidebar only after an import or sign-in.
   let signedInSidebarSources = $state<string[]>([]);
@@ -7432,13 +7432,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const isCurrent = () => request === favoriteReadRequest && revision === favoriteWriteRevision;
     const result = webDevice.active?.guest
       ? await call<string[]>("list_favorite_track_ids")
-      : await call<string[] | { items: string[]; radioLinks: Record<string, string> }>("list_favorite_track_ids", { includeRadioLinks: true });
+      : await call<string[] | ({ items: string[] } & RadioLinks)>("list_favorite_track_ids", { includeRadioLinks: true });
     // Guest writes update one heart locally. Recover the other hearts if a write overtook this read.
     if (retryGuestRead && webDevice.active?.guest && request === favoriteReadRequest && revision !== favoriteWriteRevision) {
       return refreshFavorites(false);
     }
     if (!isCurrent()) return;
-    radioLinks = new Map(Array.isArray(result) ? [] : Object.entries(result.radioLinks));
+    links = Array.isArray(result) ? { radioLinks: {} } : result;
     savedFavoriteIds = new Set(Array.isArray(result) ? result : result.items);
     // Liking changes none of a guest's playlists.
     if (webDevice.active?.guest) return;
@@ -7555,8 +7555,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function favorite(track: Track) {
     let saved = isFavorite(track);
     // A refresh can discover the link while the first write is still in flight.
-    const id = favoriteId(track.id);
-    const key = [...pendingFavorites.keys()].find(pending => favoriteId(pending) === id) ?? id;
+    const id = favoriteId(track);
+    const key = [...pendingFavorites.keys()].find(pending => favoriteId(pending) === id) ?? track;
     const alreadySaving = pendingFavorites.has(key);
     pendingFavorites = new Map(pendingFavorites).set(key, !saved);
     if (alreadySaving) return;

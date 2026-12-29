@@ -31,7 +31,7 @@
   import { buildActionGroups } from "./lib/track-actions";
   import SetTracks from "./SetTracks.svelte";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
-  import { tick, untrack, onDestroy } from "svelte";
+  import { getContext, tick, untrack, onDestroy } from "svelte";
   import type { Chapter, Track } from "./lib/types";
   import { activeChapter, chapterRelativePosition } from "./lib/chapters";
   import type { PlaybackRange, RangedTrack } from "./lib/chapters";
@@ -203,6 +203,8 @@
   } = $props();
 
   let panel: HTMLElement;
+  import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
+  const favoriteMembership = getContext<FavoriteMembership | undefined>(FAVORITE_MEMBERSHIP);
   const favoriteIds = $derived(favoriteTrackIds ? new Set(favoriteTrackIds) : null);
   let queueFilter = $state("");
   const queueNeedle = $derived(searchFold(queueFilter.trim()));
@@ -574,7 +576,7 @@
               playback={{ index: index + queueOffset, paused, buffering, onKey: event => moveSelectionKey(event, index),
                 onClick: event => (phone && selecting) || event.ctrlKey || event.metaKey || event.shiftKey ? selectQueueRow(index, event) : onPlay(index) }}>
               {#snippet actions()}
-                {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
+                {#if favoriteMembership?.(track) ?? favoriteIds?.has(track.id) ?? track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
                 {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
               {/snippet}
             </QueueRow>

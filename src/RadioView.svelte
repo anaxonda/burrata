@@ -225,7 +225,7 @@
       if (request !== historyRequest || stationId !== selectedStationId) return;
       savedHistoryTotal = page.total;
       savedHistory = page.total ? page.items.map(entry => ({ ...entry.track,
-        favorite: favoriteTrackIds.includes(entry.track.id),
+        favorite: isFavorite(entry.track),
         provenance: { ...(entry.track.provenance && typeof entry.track.provenance === "object" ? entry.track.provenance as Record<string, unknown> : {}), observedAt: entry.playedAt },
       })) : null;
       if (page.total > 0 && pageIndex > 0 && pageIndex * historyPageSize >= page.total) historyPage = Math.max(0, Math.ceil(page.total / historyPageSize) - 1);
@@ -354,7 +354,10 @@
   }
 
   function metadataKey(item: RadioTrackMetadata) { return `${item.artist}\u0000${item.title}\u0000${item.album ?? ""}`.toLocaleLowerCase(); }
-  function radioIdentityKey(item: Pick<RadioTrackMetadata, "artist" | "title">) { return `${item.artist.trim().toLocaleLowerCase()}\n${item.title.trim().toLocaleLowerCase()}`; }
+  function radioIdentityKey(item: Pick<RadioTrackMetadata, "artist" | "title" | "identifiers"> & { isrc?: string | null }) {
+    const code = normalizeRecordingIsrc(item.isrc ?? item.identifiers?.isrc);
+    return `${item.artist.trim().toLocaleLowerCase()}\n${item.title.trim().toLocaleLowerCase()}${code ? "\n" + code : ""}`;
+  }
   function boundedRecognitionIdentifiers(raw: unknown) {
     if (typeof raw !== "object" || !raw) return undefined;
     const fields = raw as Record<string, unknown>;
@@ -379,7 +382,7 @@
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
     return {
       ...track,
-      favorite: favoriteTrackIds.includes(track.id),
+      favorite: isFavorite(track),
       isrc: normalizeRecordingIsrc(track.isrc) ?? normalizeRecordingIsrc(item.identifiers?.isrc) ?? undefined,
       provenance: { ...provenance, stationId: item.stationId, observedAt: item.observedAt ?? null, radioStationId: item.stationId, radioStationName: stationNames[item.stationId] ?? provenance.radioStationName ?? "Radio", radioObservedAt: item.observedAt ?? provenance.radioObservedAt ?? null, radioMetadataConfidence: item.metadataConfidence ?? provenance.radioMetadataConfidence, recognitionIdentifiers: boundedRecognitionIdentifiers(item.identifiers ?? provenance.recognitionIdentifiers) },
     };
@@ -469,7 +472,7 @@
     return sortTracks(tracks, historyTrackSort, historyTrackSortDirection);
   });
   const historyTotal = $derived(savedHistory === null ? stationHistoryTracks.length : savedHistoryTotal);
-  const displayedHistoryTracks = $derived((savedHistory ?? stationHistoryTracks.slice(historyPage * historyPageSize, (historyPage + 1) * historyPageSize)).map(track => ({ ...track, favorite: favoriteTrackIds.includes(track.id) })));
+  const displayedHistoryTracks = $derived((savedHistory ?? stationHistoryTracks.slice(historyPage * historyPageSize, (historyPage + 1) * historyPageSize)).map(track => ({ ...track, favorite: isFavorite(track) })));
   function historyTimestamp(track: Track) {
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
     const observedAt = provenance.observedAt ?? provenance.radioObservedAt;
