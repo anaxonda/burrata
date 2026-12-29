@@ -80,6 +80,18 @@ impl Harness {
         self.call_with(&token, name, arguments).await
     }
 
+    async fn favorite(&self, song: &Track, value: bool) {
+        self.full("set_favorite", json!({"track":song,"value":value}))
+            .await
+            .unwrap();
+    }
+
+    async fn radio_favorites(&self) -> Value {
+        self.full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
+            .await
+            .unwrap()
+    }
+
     async fn read_only(&self, name: &str, arguments: Value) -> Result<Value, String> {
         let token = self.daemon.tokens.read_only.clone();
         self.call_with(&token, name, arguments).await
@@ -518,15 +530,14 @@ async fn radio_favorites_distinguish_recordings_after_catalog_refresh_and_restar
     check_radio_favorites(false, true).await;
 }
 
-async fn check_radio_favorites(studio_has_isrc: bool, uncoded_first: bool) {
+fn radio_versions() -> [(Track, Track); 2] {
     use burrata_providers::radio::radio_song_track;
-    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
 
     let station = serde_json::from_value(json!({
         "id":"fixture", "name":"Fixture", "sourceUrl":"", "streamUrl":""
     }))
     .unwrap();
-    let [(a, mut studio), (b, live)] = ["USABC1234567", "USABC1234568"].map(|code| {
+    ["USABC1234567", "USABC1234568"].map(|code| {
         let metadata = serde_json::from_value(json!({
             "stationId":"fixture", "artist":"Fixture Artist", "title":"Fixture Song",
             "sourceUrl":"", "metadataConfidence":"high", "identifiers":{"isrc":code}
@@ -545,7 +556,130 @@ async fn check_radio_favorites(studio_has_isrc: bool, uncoded_first: bool) {
             ..Default::default()
         };
         (song, catalog)
-    });
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_likes_keep_uncoded_and_recognized_versions_separate() {
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+    std::env::set_var("BURRATA_NO_RADIO_RESOLUTION", "1");
+    let [(mut station, mut studio), (b, live)] = radio_versions();
+    station.isrc = None;
+    station.provenance["recognitionIdentifiers"] = json!({});
+    studio.isrc = None;
+    let fallback = format!("{}#USABC1234568", b.id);
+    for station_first in [true, false] {
+        let mut h = Harness::start().await;
+        for uncoded in [station_first, !station_first] {
+            let song = if uncoded {
+                assert!(matches!(
+                    CatalogAnswers::default().adopt(
+                        &h.daemon.service.ctx.store,
+                        &station,
+                        &mut vec![studio.clone()],
+                        "musicbrainz"
+                    ),
+                    Some(Resolution::Resolved(_))
+                ));
+                &station
+            } else {
+                &b
+            };
+            h.favorite(song, true).await;
+        }
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let list = h.radio_favorites().await;
+        assert_eq!(list["total"], 2);
+        assert!(list["items"].as_array().unwrap().contains(&json!(fallback)));
+        assert_eq!(list["radioLinks"][station.id.as_str()], studio.id);
+        assert!(list["radioLinksByIsrc"][b.id.as_str()]["USABC1234568"].is_null());
+        h.favorite(&b, false).await;
+        assert_eq!(h.radio_favorites().await["items"], json!([studio.id]));
+
+        // Supply the ordinary search's competing rows offline, in both orders.
+        let mut hits = vec![studio.clone(), live.clone()];
+        if !station_first {
+            hits.reverse();
+        }
+        assert!(matches!(CatalogAnswers::default().adopt(
+            &h.daemon.service.ctx.store, &b, &mut hits, "musicbrainz"
+        ), Some(Resolution::Resolved(saved)) if saved.id == live.id));
+        h.favorite(&b, true).await;
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let list = h.radio_favorites().await;
+        assert_eq!(list["total"], 2);
+        assert_eq!(list["radioLinks"][station.id.as_str()], studio.id);
+        assert_eq!(
+            list["radioLinksByIsrc"][b.id.as_str()]["USABC1234568"],
+            live.id
+        );
+        let (remove, keep) = if station_first {
+            (&b, &studio)
+        } else {
+            (&station, &live)
+        };
+        h.favorite(remove, false).await;
+        assert_eq!(h.radio_favorites().await["items"], json!([keep.id]));
+        h.daemon.shutdown().await;
+    }
+
+    // A bare station favorite must remain removable after a coded lookup.
+    let h = Harness::start().await;
+    h.favorite(&station, true).await;
+    assert!(matches!(
+        CatalogAnswers::default().adopt(
+            &h.daemon.service.ctx.store,
+            &b,
+            &mut vec![live.clone()],
+            "musicbrainz"
+        ),
+        Some(Resolution::Resolved(_))
+    ));
+    h.favorite(&b, true).await;
+    h.favorite(&station, false).await;
+    assert_eq!(h.radio_favorites().await["items"], json!([live.id]));
+    h.daemon.shutdown().await;
+
+    // Two unresolved songs, including a favorite saved with the old bare ID.
+    let [(a, _), (b, _)] = radio_versions();
+    for legacy in [true, false] {
+        let mut h = Harness::start().await;
+        if legacy {
+            burrata_providers::playlist_preferences::set_favorite_membership(
+                &h.daemon.service.ctx.store,
+                &a,
+                true,
+            )
+            .unwrap();
+        } else {
+            h.favorite(&a, true).await;
+        }
+        h.favorite(&b, false).await;
+        h.favorite(&b, true).await;
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let listed = h.radio_favorites().await;
+        assert_eq!(listed["total"], 2);
+        if legacy {
+            assert_eq!(
+                listed["radioLinksByIsrc"][a.id.as_str()]["USABC1234567"],
+                a.id
+            );
+        }
+        h.favorite(&a, false).await;
+        assert_eq!(
+            h.radio_favorites().await["items"],
+            json!([format!("{}#USABC1234568", b.id)])
+        );
+        h.daemon.shutdown().await;
+    }
+}
+
+async fn check_radio_favorites(studio_has_isrc: bool, uncoded_first: bool) {
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+    let [(a, mut studio), (b, live)] = radio_versions();
     assert_eq!(a.id, b.id);
     if !studio_has_isrc {
         studio.isrc = None;
@@ -578,6 +712,16 @@ async fn check_radio_favorites(studio_has_isrc: bool, uncoded_first: bool) {
                     h.full("list_favorite_track_ids", json!({})).await.unwrap(),
                     json!([studio.id])
                 );
+                // Only a real catalog answer may add recognition evidence to A.
+                assert!(matches!(
+                    CatalogAnswers::default().adopt(
+                        &h.daemon.service.ctx.store,
+                        &a,
+                        &mut vec![studio.clone()],
+                        "musicbrainz"
+                    ),
+                    Some(Resolution::Resolved(_))
+                ));
             }
             h.full("set_favorite", json!({"track":a,"value":true}))
                 .await

@@ -1401,6 +1401,21 @@ fn verified_source_mapping_fingerprint_tx(
 }
 
 impl Store {
+    /// Only the background workers build the partial index. Opening an older
+    /// database must not parse every listing. Reads also work before it exists.
+    pub fn background_catalog_batch(&self, limit: usize) -> Result<usize> {
+        let updated = self.backfill_sort_availability_batch(limit)?;
+        if updated == 0 {
+            let _permit = self.try_library_write()?;
+            self.lock_connection()?.execute_batch(
+                "CREATE INDEX IF NOT EXISTS catalog_radio_observations
+                 ON catalog_listings(recording_id)
+                 WHERE json_valid(metadata) AND json_extract(metadata,'$.provenance.radioObservation.trackId') IS NOT NULL;",
+            ).map_err(err)?;
+        }
+        Ok(updated)
+    }
+
     /// Recompute a bounded batch of cached sort-field masks for listings that
     /// have no local assets or exactly one local asset. Asset-free rows cache
     /// the exact raw-plus-manual JSON used by SQL sorting; single-asset rows
@@ -1993,9 +2008,6 @@ impl Store {
         // a covering index every page request reads the whole table.
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS catalog_listings_library_cover ON catalog_listings(in_library,id,recording_id,sort_availability_revision,sort_availability_mask,sort_projection_revision,search_text);
-             CREATE INDEX IF NOT EXISTS catalog_radio_observations
-             ON catalog_listings(updated_at,id,recording_id,json_extract(metadata,'$.provenance.radioObservation'))
-             WHERE json_valid(metadata) AND json_extract(metadata,'$.provenance.radioObservation.trackId') IS NOT NULL;
              CREATE INDEX IF NOT EXISTS catalog_listings_dup_key ON catalog_listings(dup_key,dup_pref) WHERE dup_key IS NOT NULL AND dup_key<>'';",
         )
         .map_err(err)?;
@@ -4136,18 +4148,26 @@ impl Store {
             "SELECT l.recording_id,l.metadata,r.favorite,r.disposition,r.manual_metadata
              FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
              WHERE l.recording_id IN (
-               SELECT recording_id FROM catalog_listings INDEXED BY catalog_radio_observations
+               SELECT recording_id FROM catalog_listings
                WHERE json_valid(metadata) AND json_extract(metadata,'$.provenance.radioObservation.trackId') IS NOT NULL
              )",
         ).map_err(err)?;
         let mut rows = stmt.query([]).map_err(err)?;
         let mut candidates = HashMap::<String, BTreeSet<String>>::new();
+        let mut uncoded = HashMap::<String, BTreeSet<String>>::new();
         let mut codes = HashMap::<String, BTreeSet<String>>::new();
         let mut liked = BTreeSet::new();
         while let Some(row) = rows.next().map_err(err)? {
             let recording: String = row.get(0).map_err(err)?;
             let track: Track = decode(row.get(1).map_err(err)?)?;
-            for id in radio_observation_ids(&track.provenance["radioObservation"]) {
+            let observation = &track.provenance["radioObservation"];
+            for id in radio_observation_ids(observation) {
+                if observation["isrcByTrackId"][id].is_null() {
+                    uncoded
+                        .entry(id.to_owned())
+                        .or_default()
+                        .insert(recording.clone());
+                }
                 candidates
                     .entry(id.to_owned())
                     .or_default()
@@ -4177,10 +4197,13 @@ impl Store {
             if !ids.iter().any(include) {
                 continue;
             }
-            if ids.len() == 1 {
-                links
-                    .by_id
-                    .insert(radio.clone(), ids.first().unwrap().clone());
+            // A second, coded recording must not hide a prior station-only like.
+            let station = uncoded.get(&radio).unwrap_or(&ids);
+            if station.len() == 1 {
+                let id = station.first().unwrap();
+                if include(id) {
+                    links.by_id.insert(radio.clone(), id.clone());
+                }
             }
             let mut matches = HashMap::<String, Option<String>>::new();
             for id in ids {
@@ -4202,6 +4225,34 @@ impl Store {
                         .or_default()
                         .insert(code, id);
                 }
+            }
+        }
+        // Pre-existing radio favorites have no suffix. Only their own code
+        // can match them, and a resolved catalog link takes precedence.
+        let mut legacy = conn
+            .prepare(
+                "SELECT l.id,json_extract(l.metadata,'$.isrc') FROM catalog_listings l
+             JOIN recordings r ON r.id=l.id WHERE l.id GLOB 'radio_song:*'
+             AND instr(l.id,'#')=0 AND r.favorite=1",
+            )
+            .map_err(err)?;
+        let mut rows = legacy.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let id: String = row.get(0).map_err(err)?;
+            let raw: Option<String> = row.get(1).map_err(err)?;
+            if let Some(code) = raw
+                .as_deref()
+                .and_then(burrata_core::recording_identity::normalize_isrc)
+            {
+                links
+                    .by_isrc
+                    .entry(id.clone())
+                    .or_default()
+                    .entry(code)
+                    .or_insert(id);
+            } else if !uncoded.contains_key(&id) {
+                // A bare station favorite is independent of a coded-only link.
+                links.by_id.remove(&id);
             }
         }
         Ok(links)
@@ -26521,6 +26572,36 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(store.list_favorite_track_ids().unwrap(), expected);
         assert_eq!(expected, vec![favorite.id]);
+    }
+
+    #[test]
+    fn radio_index_waits_for_background_work_on_upgrade() {
+        let (dir, store) = db();
+        let mut song = track("linked", "");
+        song.provenance = serde_json::json!({"radioObservation":{"trackId":"radio_song:x"}});
+        store.save_track(&song).unwrap();
+        store.set_favorite(&song, true).unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute_batch("DROP INDEX IF EXISTS catalog_radio_observations")
+            .unwrap();
+        drop(store);
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
+        for ready in [false, true] {
+            if ready {
+                while store.background_catalog_batch(250).unwrap() != 0 {}
+            }
+            let exists: bool = store.lock_connection().unwrap().query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='catalog_radio_observations')",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(exists, ready);
+            assert_eq!(
+                store.radio_recording_links(true).unwrap().by_id["radio_song:x"],
+                song.id
+            );
+        }
     }
 
     #[test]

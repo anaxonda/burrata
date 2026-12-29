@@ -1419,7 +1419,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const matches = links.radioLinksByIsrc?.[track.id];
     const recording = code ? matches?.[code] : links.radioLinks[track.id];
     // Keep optimistic writes for distinct observations separate until the server resolves them.
-    return recording ?? (code && !savedFavoriteIds?.has(track.id) ? track.id + "#" + code : track.id);
+    return recording ?? (code && !track.id.endsWith("#" + code) ? track.id + "#" + code : track.id);
   }
   const favoriteRecordingIds = $derived.by(() => {
     const ids = new Set(savedFavoriteIds);

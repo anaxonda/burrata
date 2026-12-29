@@ -1305,6 +1305,7 @@ pub(super) fn call<'a>(
                 // A liked radio song is stored as its catalog recording so it plays on every device.
                 let mut fallback = None;
                 let mut linked = None;
+                let mut fallback_suffix = None;
                 if track.provider == "radio_song" {
                     let store = &ctx.store;
                     let links = store.radio_recording_links(!value).map_err(failed)?;
@@ -1315,35 +1316,40 @@ pub(super) fn call<'a>(
                         {
                             linked = store.get_track(id).map_err(failed)?;
                         }
-                    } else if value && !links.by_isrc.contains_key(&track.id) {
-                        // A unique uncoded link is only a candidate. Recheck the saved
-                        // catalog row and record this observation before using it.
-                        if let Some(id) = links.by_id.get(&track.id) {
-                            if let Some(row) = store.get_track(id).map_err(failed)? {
-                                let provider = row.provider.clone();
-                                if let Some(crate::radio_song::Resolution::Resolved(saved)) =
-                                    burrata_providers::radio_song::CatalogAnswers::default().adopt(
-                                        store,
-                                        &track,
-                                        &mut vec![row],
-                                        &provider,
-                                    )
-                                {
-                                    linked = Some(*saved);
-                                }
-                            }
-                        }
                     }
+                    // A cached name match cannot stand in for a catalog search.
+                    // Keep the original observation ID for lookup and link_back.
+                    let code = track
+                        .isrc
+                        .as_deref()
+                        .and_then(burrata_core::recording_identity::normalize_isrc);
+                    fallback_suffix = code
+                        .as_ref()
+                        .map(|code| format!("#{code}"))
+                        .filter(|suffix| !track.id.ends_with(suffix.as_str()));
                     // A fallback like can coexist with the later catalog like.
                     if !value {
-                        if !store
-                            .recording_has_another_isrc(&track, &track.id)
+                        let fallback_id = format!(
+                            "{}{}",
+                            track.id,
+                            fallback_suffix.as_deref().unwrap_or_default()
+                        );
+                        fallback = store
+                            .get_track(&fallback_id)
                             .map_err(failed)?
+                            .filter(|saved| saved.favorite);
+                        // Older coded favorites used the bare station ID.
+                        if fallback.is_none()
+                            && fallback_suffix.is_some()
+                            && linked.as_ref().is_some_and(|row| row.id != track.id)
                         {
-                            fallback = store
-                                .get_track(&track.id)
-                                .map_err(failed)?
-                                .filter(|saved| saved.favorite);
+                            fallback =
+                                store.get_track(&track.id).map_err(failed)?.filter(|saved| {
+                                    saved.favorite
+                                        && saved.isrc.as_deref().and_then(
+                                            burrata_core::recording_identity::normalize_isrc,
+                                        ) == code
+                                });
                         }
                         if linked.is_none() {
                             let Some(saved) = fallback.take() else {
@@ -1367,6 +1373,9 @@ pub(super) fn call<'a>(
                         .await
                     {
                         track = *catalog;
+                    } else if let Some(suffix) = fallback_suffix {
+                        track.id.push_str(&suffix);
+                        track.provider_id.push_str(&suffix);
                     }
                 }
                 let _guard = ctx.mutations.lock().await;

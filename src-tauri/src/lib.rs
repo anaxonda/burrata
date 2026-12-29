@@ -3750,8 +3750,7 @@ impl SortAvailabilityBackfill {
 
             let store = self.store.clone();
             let result =
-                tokio::task::spawn_blocking(move || store.backfill_sort_availability_batch(250))
-                    .await;
+                tokio::task::spawn_blocking(move || store.background_catalog_batch(250)).await;
             let updated = match result {
                 Ok(Ok(updated)) => updated,
                 // A failed batch is left pending. A later explicit first-page

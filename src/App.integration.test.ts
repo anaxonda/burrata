@@ -14506,7 +14506,7 @@ describe("native playback frontend", () => {
     expectNoPlaybackStart();
   });
 
-  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link"])("shares the radio heart with the catalog recording (%s)", async scenario => {
+  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link", "legacy fallback"])("shares the radio heart with the catalog recording (%s)", async scenario => {
     const original = mocks.call.getMockImplementation()!;
     let finishFavorite!: () => void;
     const favoriteWrite = new Promise<void>(resolve => { finishFavorite = resolve; });
@@ -14523,8 +14523,8 @@ describe("native playback frontend", () => {
         const radioLinks: Record<string, string> = linked ? { [otherRadioTrack.id]: catalogId } : {};
         const byCode: Record<string, string> = {};
         if (linked) byCode.USABC1234567 = catalogId;
-        if (scenario === "different ISRC") byCode.USABC1234568 = studioId;
-        if (!linked && conflict) radioLinks[currentRadioTrack.id] = studioId;
+        if (scenario === "different ISRC" || scenario === "legacy fallback") byCode.USABC1234568 = studioId;
+        if (!linked && conflict && scenario !== "legacy fallback") radioLinks[currentRadioTrack.id] = studioId;
         if (linked && !conflict) radioLinks[currentRadioTrack.id] = catalogId;
         return args?.includeRadioLinks ? { items, radioLinks, radioLinksByIsrc: {
           ...(Object.keys(byCode).length ? { [currentRadioTrack.id]: byCode } : {}),
@@ -14546,8 +14546,8 @@ describe("native playback frontend", () => {
     const otherHash = "b".repeat(64);
     const otherRadioTrack = { ...currentRadioTrack, id: `radio_song:${otherHash}`, providerId: otherHash, title: "Earlier broadcast" };
     historyEntries = [{ id: "prior", track: otherRadioTrack, provider: "radio", sessionId: "prior", playedAt: "2026-10-12T10:00:00Z" }];
-    const conflict = scenario === "different ISRC" || scenario === "uncoded link";
-    const studioId = "musicbrainz:studio";
+    const conflict = scenario === "different ISRC" || scenario === "uncoded link" || scenario === "legacy fallback";
+    const studioId = scenario === "legacy fallback" ? currentRadioTrack.id : "musicbrainz:studio";
     if (conflict) favoriteTrackIds.add(studioId);
     let linked = scenario === "already liked";
     if (linked) favoriteTrackIds.add(catalogId);
@@ -14574,7 +14574,7 @@ describe("native playback frontend", () => {
       addFavorite.click();
       await tick();
       expect(addFavorite.getAttribute("aria-pressed")).toBe("true");
-      expect(favoriteTrackIds.has(currentRadioTrack.id)).toBe(false);
+      expect(favoriteTrackIds.has(currentRadioTrack.id)).toBe(scenario === "legacy fallback");
       if (scenario === "undo during lookup") {
         addFavorite.click();
         await tick();
