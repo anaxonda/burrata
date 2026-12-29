@@ -458,12 +458,16 @@ async fn resolve_recording_albums(
         declared_credit_names, normalize_isrc, parse_title, RecordingIdentity,
     };
     let title = parse_title(&track.title);
-    let isrc = track.isrc.as_deref().and_then(normalize_isrc);
+    let identity = RecordingIdentity::from_track(track);
+    let isrc = identity.isrc;
     if track.playback_range.is_some()
         || title.title.trim().is_empty()
         || title.title.chars().count() > 120
-        || track.isrc.is_some() && isrc.is_none()
-        || RecordingIdentity::from_track(track).identifier_conflict
+        || track
+            .isrc
+            .as_deref()
+            .is_some_and(|code| normalize_isrc(code).is_none())
+        || identity.identifier_conflict
         || !radio_without_duration(track)
             && isrc.is_none()
             && !track
@@ -1674,6 +1678,24 @@ mod tests {
             panic!("expected the original verified album")
         };
         assert_eq!(destination.release.title, "Talking Timbuktu");
+        // A saved identification can carry just a recognition ISRC, without duration or album.
+        let mut identified = track.clone();
+        identified.album = None;
+        identified.provenance = json!({"recognitionIdentifiers":{"isrc":"USBB40581215"}});
+        let mut coded = search.clone();
+        coded["recordings"][1]["isrcs"] = json!(["USBB40581215"]);
+        store
+            .set_provider_cache(
+                "navigation.recording-search.musicbrainz.v1",
+                r#"recording:"Diaraby" AND artist:"Ali Farka Touré" AND artist:"Ry Cooder" AND isrc:"USBB40581215""#,
+                &coded,
+                60,
+            )
+            .unwrap();
+        assert!(matches!(
+            resolve_recording_albums(&artists, &credentials, &identified).await,
+            Some(AlbumResolution::Resolved { .. })
+        ));
         // Only a verified option recorded for this track can become the saved destination.
         let fingerprint = cache_key(&track);
         assert!(cached_resolution(&store, &track).unwrap().is_none());

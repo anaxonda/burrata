@@ -51,7 +51,7 @@ export function singleCatalogCreditedArtist(
 }
 
 // Keep in sync with burrata-core credit_roles::is_performer_credit_role.
-function performerRole(role: unknown): boolean {
+export function performerRole(role: unknown): boolean {
   if (role == null) return true;
   return typeof role === "string" && [
     "artist", "artist credit", "primary", "primary artist", "main", "main artist", "performer",
@@ -167,7 +167,7 @@ export function composerArtistNameMatches(
 }
 
 /** Without accents on Latin and Greek letters and without Arabic and Hebrew vowel signs. Marks that make another letter ("が", "й", "ला") stay. */
-function foldCreditName(value: string): string {
+export function foldCreditName(value: string): string {
   return normalizeArtistLookup(value).normalize("NFD")
     .replace(/([\p{Script=Latin}\p{Script=Greek}])\p{M}+/gu, "$1")
     .replace(/[\u064B-\u0652\u0670\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]/g, "")

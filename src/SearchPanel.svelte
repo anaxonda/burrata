@@ -324,7 +324,7 @@
     const preset = searchPreset;
     if (!navigationReady || !initialized || !preset || preset.requestId === 0 || preset.requestId === lastPresetRequestId) return;
     lastPresetRequestId = preset.requestId;
-    if (!sourceEnabled(preset.sourceId)) return;
+    if (preset.sourceId !== "all" && !sourceEnabled(preset.sourceId)) return;
     presetRequestPending = true;
     if (preset.sourceId === "library") searchMode = "library";
     else { searchMode = "online"; sourceChoice = preset.sourceId; }
