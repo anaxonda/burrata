@@ -132,6 +132,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   if (listed("PLAYLIST_EDIT_TOOLS")) return perms.editPlaylists?.mode !== "none" || (tool === "add_tracks_to_playlist" && perms.savePlaylistsOnServer);
   if (listed("EXPORT_TOOLS")) return perms.exportPlaylists;
   if (listed("SERVER_DOWNLOAD_TOOLS")) return perms.downloadOnServer;
+  if (tool === "select_lyric_candidate" && (args.text != null || args.candidateId === "paste" || args.candidateId === "online")) return false;
   if (Object.prototype.hasOwnProperty.call(NAMED_TRACK_TOOLS, tool)) return perms.searchOnline && Boolean(args[NAMED_TRACK_TOOLS[tool]!]);
   if (listed("CATALOG_PAGE_TOOLS") || listed("CATALOG_MORE_TOOLS")) {
     return listed("SPOTIFY_ACCOUNT_TOOLS") || JSON.stringify(args).toLowerCase().includes("spotify") ? spotifySearch : perms.searchOnline;

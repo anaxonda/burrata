@@ -375,6 +375,7 @@ describe("HttpTransport web parity commands", () => {
       await http.call("get_current_track_lyrics", {visibleTrack});
       await http.call("search_current_track_lyric_candidates", {visibleTrack});
       await http.call("select_current_track_lyric_candidate", {visibleTrack, scopeId:"s", candidateId:"c"});
+      await http.call("select_current_track_lyric_candidate", {visibleTrack, scopeId:"s", candidateId:"paste", text:"[00:01]Example"});
       await http.call("translate_current_track_lyrics", {visibleTrack, sourceHash:"h", lineStart:0, lineEnd:3});
       const scope = usesDaemonPlayback ? {} : {visibleTrack:{provider:"radio", trackId:"radio:main", radio:true,
         artistName:"Singer", trackName:"Song", albumName:"Record", durationSeconds:205, playbackRange:null}};
@@ -382,6 +383,7 @@ describe("HttpTransport web parity commands", () => {
         { name:"get_lyrics", arguments:scope },
         { name:"search_lyric_candidates", arguments:scope },
         { name:"select_lyric_candidate", arguments:{...scope, scopeId:"s", candidateId:"c"} },
+        { name:"select_lyric_candidate", arguments:{...scope, scopeId:"s", candidateId:"paste", text:"[00:01]Example"} },
         { name:"translate_lyrics", arguments:{...scope, sourceHash:"h", lineStart:0, lineEnd:3} },
       ]);
     }

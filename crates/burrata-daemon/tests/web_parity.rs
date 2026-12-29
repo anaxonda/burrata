@@ -215,6 +215,50 @@ async fn lyrics_accept_a_visible_track_and_validate_it() {
             "{tool}"
         );
     }
+    let track = h.save_track("lyrics");
+    let visible = json!({"trackId":track.id,"provider":track.provider,"trackName":track.title,
+        "artistName":track.artist,"durationSeconds":200});
+    let (scope, _, _) = burrata_providers::lyrics_discovery::context(
+        &Value::Null,
+        Some(serde_json::from_value(visible.clone()).unwrap()),
+    )
+    .unwrap();
+    let paste = |text: &str| json!({"visibleTrack":visible,"scopeId":scope,"candidateId":"paste","text":text});
+    let text = "[00:03]Example";
+    let result = h.full("select_lyric_candidate", paste(text)).await.unwrap();
+    assert_eq!(result["status"], "synced");
+    assert_eq!(result["lines"][0]["text"], "Example");
+    assert!(h
+        .full("select_lyric_candidate", paste("   "))
+        .await
+        .is_err());
+    let loaded = h
+        .full("get_lyrics", json!({"visibleTrack":visible}))
+        .await
+        .unwrap();
+    assert_eq!(loaded["pastedText"], text);
+    // An owner editing the displayed paste must return its exact scope.
+    let mut edit = paste("Second draft");
+    edit["scopeId"] = loaded["scopeId"].clone();
+    let updated = h
+        .full("select_lyric_candidate", edit.clone())
+        .await
+        .unwrap();
+    assert_eq!(updated["pastedText"], "Second draft");
+    assert_ne!(updated["scopeId"], loaded["scopeId"]);
+    edit["text"] = json!("Stale draft");
+    assert!(h.full("select_lyric_candidate", edit).await.is_err());
+    let reloaded = h
+        .full("get_lyrics", json!({"visibleTrack":visible}))
+        .await
+        .unwrap();
+    assert_eq!(reloaded["pastedText"], "Second draft");
+    assert!(
+        burrata_providers::lyrics_discovery::for_download(&h.daemon.service.ctx.store, &track)
+            .await
+            .is_none()
+    );
+
     // Embedding writes into the file of what the server is playing, never a client-named track.
     assert_eq!(
         h.full(

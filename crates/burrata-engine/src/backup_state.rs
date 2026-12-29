@@ -5291,9 +5291,14 @@ fn lyrics_choice_scope_from_key(key: &str) -> Option<&str> {
     .then_some(scope)
 }
 
-/// Keep only the explicit LRCLIB selection. Provider URLs are reconstructed
+/// Keep only pasted text or the explicit LRCLIB selection. Provider URLs are reconstructed
 /// from a canonical numeric record ID, never copied from the stored candidate.
 fn sanitize_lyrics_choice(value: Value) -> Option<Value> {
+    if value["provider"] == "pasted" {
+        let text = value["text"].as_str()?;
+        return Store::valid_pasted_lyrics(text)
+            .then(|| serde_json::json!({"provider":"pasted","text":text}));
+    }
     let object = value.as_object()?;
     if object
         .get("schemaVersion")
@@ -10099,6 +10104,19 @@ mod tests {
                 "apiToken": "private"
             }
         })
+    }
+
+    #[test]
+    fn pasted_lyrics_backup_keeps_only_bounded_text() {
+        let key = format!("lyrics.choice.v1.{}", "a".repeat(64));
+        let choice =
+            |text: String| serde_json::json!({"provider":"pasted","text":text,"extra":true});
+        let body = "é".repeat(100 * 1024);
+        assert_eq!(
+            sanitize_preference(&key, choice(body.clone())).unwrap(),
+            serde_json::json!({"provider":"pasted","text":body})
+        );
+        assert!(sanitize_preference(&key, choice(body + "x")).is_none());
     }
 
     #[test]

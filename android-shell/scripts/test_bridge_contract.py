@@ -42,7 +42,7 @@ class BridgeContract(unittest.TestCase):
         self.assertCountEqual(dispatch, [(name, name) for name in methods])
         policy = (MAIN / "java/org/burrata/discovery/BridgeRequests.kt").read_text().split("fun remoteAllowed")[1]
         allowed = set(re.findall(r'"(\w+)"', policy))
-        self.assertEqual(allowed, {"setBarsLight", "keepScreenOn", "remoteInfo", "forgetRemote"})
+        self.assertEqual(allowed, {"setBarsLight", "keepScreenOn", "remoteInfo", "forgetRemote", "searchLyrics"})
         self.assertIn("else -> false", policy)
         self.assertIn("remoteOrigin != null && !remoteAllowed(method)", source.split("val method = request")[1].split("val kind")[0])
         self.assertEqual(set(methods) - allowed, {

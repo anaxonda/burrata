@@ -3,7 +3,7 @@ export type AndroidPort = {
   onmessage?: (event: { data: string }) => void;
 };
 export type AndroidHost = { BurrataAndroid?: AndroidPort };
-type Method = "setBarsLight" | "keepScreenOn" | "connectRemote" | "scanQr" | "remoteInfo" |
+type Method = "searchLyrics" | "setBarsLight" | "keepScreenOn" | "connectRemote" | "scanQr" | "remoteInfo" |
   "forgetRemote" | "outputRoute" | "micAllowed" | "requestMic" | "batteryExempt" |
   "requestBatteryExemption" | "exportFolder" | "clearExportFolder" | "pickLibraryFolder" |
   "pickBackupFile" | "saveBackupFile" | "saveTextFile" | "pickFolder";

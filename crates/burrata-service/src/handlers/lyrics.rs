@@ -118,8 +118,8 @@ async fn current_document(
     visible: Option<lyrics::LyricsRequestInput>,
 ) -> lyrics::LyricsResponse {
     // The chosen candidate (this session or remembered) wins over the automatic match.
-    if let Some(selected) = lyrics_discovery::selected(snapshot, visible.clone())
-        .or_else(|| lyrics_discovery::remembered(&ctx.store, snapshot, visible.clone()))
+    if let Some(selected) = lyrics_discovery::remembered(&ctx.store, snapshot, visible.clone())
+        .or_else(|| lyrics_discovery::selected(snapshot, visible.clone()))
     {
         return selected.document;
     }
@@ -184,9 +184,35 @@ pub(super) fn call<'a>(
                 let scope_id = str_arg(&a, "scopeId", 128)?;
                 let candidate_id = str_arg(&a, "candidateId", 64)?;
                 let (snapshot, visible) = lyric_scope(ctx, &a)?;
-                let result = lyrics_discovery::choose(&snapshot, visible, &scope_id, &candidate_id)
+                if matches!(candidate_id.as_str(), "paste" | "online") {
+                    let text = if candidate_id == "paste" {
+                        Some(a["text"].as_str().ok_or_else(|| {
+                            CommandError::invalid_argument("Lyrics text is required")
+                        })?)
+                    } else {
+                        None
+                    };
+                    lyrics_discovery::change_pasted(
+                        &ctx.store,
+                        &snapshot,
+                        visible.clone(),
+                        &scope_id,
+                        text,
+                    )
                     .map_err(failed)?;
-                lyrics_discovery::remember(&ctx.store, &scope_id, &candidate_id).map_err(failed)?;
+                    return encode(
+                        &lyrics_discovery::current(&snapshot, visible, &ctx.store, &ctx.artists)
+                            .await,
+                    );
+                }
+                let result = lyrics_discovery::select_candidate(
+                    Some(&ctx.store),
+                    &snapshot,
+                    visible,
+                    &scope_id,
+                    &candidate_id,
+                )
+                .map_err(failed)?;
                 encode(&result)
             }
             "translate_lyrics" => {

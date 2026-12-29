@@ -2492,6 +2492,36 @@ impl Store {
         Ok(())
     }
 
+    /// Check the current value under the same SQLite write lock as the update.
+    pub fn set_checked_json_preference(
+        &self,
+        key: &str,
+        value: &serde_json::Value,
+        check: impl FnOnce(Option<&serde_json::Value>) -> Result<()>,
+    ) -> Result<()> {
+        if key.trim().is_empty() || key.chars().count() > 100 {
+            return Err("Preference key must contain 1–100 characters".into());
+        }
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let current = tx
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(err)?
+            .map(decode)
+            .transpose()?;
+        check(current.as_ref())?;
+        tx.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value",
+            params![key, encode(value)?],
+        ).map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
     /// Read `key` and then the one other preference `follow` names from it, in
     /// one snapshot, so an index and the record it points at always agree.
     pub fn get_linked_json_preference(
