@@ -5761,8 +5761,8 @@ describe("saved recording navigation", () => {
     query.value = track.title; query.dispatchEvent(new Event("input", { bubbles: true })); submitSearch(); await settle();
     const row = [...document.querySelectorAll<HTMLElement>(".result-row")].find(item => item.textContent?.includes(track.title))!;
     row.querySelector<HTMLElement>(".track-list-viewport li")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 360, clientY: 220 })); await settle();
-    const goToAlbum = [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.trim() === "Go to album")!;
-    expect(goToAlbum).toBeTruthy(); goToAlbum.click(); await settle();
+    const findAlbum = [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.trim() === "Find album")!;
+    expect(findAlbum).toBeTruthy(); findAlbum.click(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_album_tracks", expect.objectContaining({ albumId, cursor: null }));
     expect(mocks.call.mock.calls.some(([command]) => command === "browse_remote_artist")).toBe(false);
     expect(document.querySelector(".spotify-artist")?.getAttribute("aria-label")).toBe("Spotify album");
