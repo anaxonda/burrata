@@ -132,8 +132,11 @@ async fn join(initiator: &Node, responder: &Node, categories: Value) {
 }
 
 async fn join_with_status(initiator: &Node, responder: &Node, categories: Value) -> Value {
+    join_service(&initiator.sync(), responder, categories).await
+}
+
+async fn join_service(initiator: &DeviceSyncService, responder: &Node, categories: Value) -> Value {
     initiator
-        .sync()
         .start(&responder.name, cats(categories), false)
         .await
         .unwrap();
@@ -148,11 +151,7 @@ async fn join_with_status(initiator: &Node, responder: &Node, categories: Value)
         .as_str()
         .unwrap()
         .to_owned();
-    initiator
-        .sync()
-        .confirm(&responder.name, &code)
-        .await
-        .unwrap()
+    initiator.confirm(&responder.name, &code).await.unwrap()
 }
 
 async fn sync_all(nodes: &[&Node]) {
@@ -2115,16 +2114,27 @@ async fn a_replayed_older_record_does_not_widen_what_is_shared() {
         .unwrap()
         .unwrap()
         .1;
-    desktop
-        .store()
-        .sync_delete_local("sealed_secret", &format!("slskd/{phone_id}"))
-        .unwrap();
     // The phone narrows itself; the desktop learns the newer record.
     phone
         .sync()
         .use_connections(vec!["spotify".into()])
         .unwrap();
     sync_all(&[&desktop, &phone]).await;
+    // Keep the control envelope until the restriction is known. Otherwise
+    // a background exchange can legitimately replace it under the old grant.
+    let narrow = desktop
+        .store()
+        .sync_record("device", &phone_id)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert_eq!(narrow["connectionProviders"], json!(["spotify"]));
+    assert!(narrow["seq"].as_u64().unwrap() > old["seq"].as_u64().unwrap());
+    desktop
+        .store()
+        .sync_delete_local("sealed_secret", &format!("slskd/{phone_id}"))
+        .unwrap();
+    assert!(!sealed_for(&desktop, "slskd", &phone_id));
     // A relay replays the old (wider) record with a newer clock.
     desktop
         .store()
@@ -3347,11 +3357,13 @@ async fn a_second_sync_request_during_a_running_sync_is_not_an_error() {
             .unwrap();
     }
     let service = desktop.sync();
-    let (a, b) = tokio::join!(
+    // One running turn and one queued turn must still admit a third caller.
+    let (a, b, c) = tokio::join!(
+        service.sync_now(Some("Phone")),
         service.sync_now(Some("Phone")),
         service.sync_now(Some("Phone"))
     );
-    for report in [a.unwrap(), b.unwrap()] {
+    for report in [a.unwrap(), b.unwrap(), c.unwrap()] {
         assert_eq!(report["peers"][0]["ok"], true, "{report}");
     }
     assert!(service.already_syncing(Some("Phone")).is_empty());
@@ -4158,14 +4170,17 @@ async fn another_device_at_the_found_address_is_never_used() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_that_finds_nothing_keeps_the_address_and_backs_off() {
     let (desktop, _phone, dir, stale) = moved().await;
+    // Pairing can leave an automatic exchange queued. A manual search
+    // bypasses its backoff, so count only the search started below.
+    let sync = desktop.sync();
+    desktop.daemon.shutdown().await;
+    let directory = StoredPeerDirectory::new(desktop.dir.path(), desktop.keyring.clone());
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     silent.set_nonblocking(true).unwrap();
-    desktop
-        .sync()
-        .set_discovery_targets(vec![silent.local_addr().unwrap()]);
-    let report = desktop.sync().sync_now(None).await.unwrap();
+    sync.set_discovery_targets(vec![silent.local_addr().unwrap()]);
+    let report = sync.sync_now(None).await.unwrap();
     assert_eq!(report["peers"][0]["ok"], false, "{report}");
-    assert_eq!(saved_address(&desktop, &dir), stale);
+    assert_eq!(directory.connection(&dir).unwrap().address, stale);
     let mut buffer = [0u8; 128];
     let mut probes = 0;
     while silent.recv(&mut buffer).is_ok() {
@@ -4214,10 +4229,18 @@ fn meta(node: &Node, key: &str) -> Option<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_pairing_does_not_replace_a_pinned_identity() {
     let (server, phone) = (node("Home server", true).await, node("Phone", false).await);
-    phone.pair_to(&server, Tier::Manage);
+    let (dir, token) = phone.pair_to_with_token(&server, Tier::Manage);
     phone.sync().join_group(&server.name).await.unwrap();
     let id = phone.sync().device_id().unwrap();
     let pinned = meta(&server, &format!("member:{id}")).unwrap();
+    // Leave an exchange on the old connection waiting for a reply as the
+    // replacement is confirmed. It must end without using the revoked token again.
+    let mut old = relay(&server, &token).await;
+    dial_through(&phone, &dir, &old.address);
+    old.hold.send_replace(true);
+    let sync = phone.sync();
+    let exchange = tokio::spawn(async move { sync.sync_now(None).await.unwrap() });
+    within(30, old.holding.wait_for(|n| *n > 0)).await.unwrap();
     lose_sync_key(&phone);
     let (again, _) = phone.pair_as("Phone (2)", &server, Tier::Manage);
     let joined = phone.sync().join_group(&again).await.unwrap();
@@ -4249,7 +4272,11 @@ async fn a_fresh_pairing_does_not_replace_a_pinned_identity() {
         .as_str()
         .unwrap()
         .to_owned();
-    phone.sync().confirm(&again, &code).await.unwrap();
+    within(60, phone.sync().confirm(&again, &code))
+        .await
+        .unwrap();
+    within(10, exchange).await.unwrap();
+    old.hold.send_replace(false);
     let keys = keys_of(&phone);
     let now = meta(&server, &format!("member:{id}")).unwrap();
     assert!(now.starts_with(&format!(
@@ -4270,7 +4297,9 @@ async fn a_fresh_pairing_does_not_replace_a_pinned_identity() {
         .store()
         .set_note("artist", "name:after", "After", "still syncs", None)
         .unwrap();
-    sync_all(&[&phone]).await;
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], true, "{report}");
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
     assert!(server
         .store()
         .get_note("artist", "name:after")
@@ -4411,6 +4440,13 @@ async fn sync_by_a_shared_name_never_resumes_a_stopped_link() {
 /// exchange leaves no trace on the link after `stop` has returned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_running_exchange_does_not_touch_a_link_that_was_stopped() {
+    within(
+        300,
+        a_running_exchange_does_not_touch_a_link_that_was_stopped_(),
+    )
+    .await;
+}
+async fn a_running_exchange_does_not_touch_a_link_that_was_stopped_() {
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     desktop.pair_to(&phone, Tier::Manage);
     join(&desktop, &phone, all()).await;
@@ -4531,4 +4567,1156 @@ async fn a_damaged_revocation_list_is_kept_and_reported() {
         "{status}"
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"[");
+}
+
+/// Measurement, not a check: how long one edit takes to reach the other devices when nothing but the
+/// background loops moves it, and how many exchange calls idle links make. Prints its numbers.
+/// `BURRATA_SYNC_FIXTURE_TRACE=1` makes every exchange round a line on stderr, to be counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement, takes minutes"]
+async fn measure_edit_delay_and_idle_calls() {
+    use std::time::{Duration, Instant};
+    let samples: usize = std::env::var("BURRATA_SYNC_SAMPLES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(20)
+        .max(1);
+    let (desktop, hub, phone) = (
+        node("Desktop", false).await,
+        node("Hub", true).await,
+        node("Phone", false).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    // The two loops of real devices do not start together.
+    tokio::time::sleep(Duration::from_millis(11_300)).await;
+    phone.pair_to(&hub, Tier::Manage);
+    join(&phone, &hub, all()).await;
+    sync_all(&[&desktop, &phone]).await;
+    let has = |node: &Node, pid: &str| {
+        node.store()
+            .list_collections()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == pid)
+    };
+    let (mut direct, mut relayed) = (Vec::new(), Vec::new());
+    for n in 0..samples {
+        tokio::time::sleep(Duration::from_millis(1_000 + 7_919 * n as u64 % 29_000)).await;
+        let started = Instant::now();
+        let pid = desktop
+            .store()
+            .create_collection(&format!("E{n}"))
+            .unwrap()
+            .id;
+        while !has(&hub, &pid) {
+            assert!(started.elapsed().as_secs() < 120);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        direct.push(started.elapsed().as_secs_f64());
+        while !has(&phone, &pid) {
+            assert!(started.elapsed().as_secs() < 180);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        relayed.push(started.elapsed().as_secs_f64());
+        eprintln!(
+            "[measure] edit {n}: hub {:.2}s, phone {:.2}s",
+            direct[n], relayed[n]
+        );
+    }
+    for (label, mut all) in [("desktop to hub", direct), ("desktop to phone", relayed)] {
+        all.sort_by(f64::total_cmp);
+        eprintln!(
+            "[measure] {label}: mean {:.2}s, median {:.2}s, p95 {:.2}s, max {:.2}s",
+            all.iter().sum::<f64>() / all.len() as f64,
+            all[all.len() / 2],
+            all[(95 * all.len()).div_ceil(100) - 1],
+            all[all.len() - 1]
+        );
+    }
+    eprintln!("[measure] idle start");
+    tokio::time::sleep(Duration::from_secs(180)).await;
+    eprintln!("[measure] idle end");
+}
+
+/// Measurement, not a check: the first sync of about 19,000 records, 10,000 of them one playlist.
+/// `BURRATA_DB_METRICS=1` adds the long waits for and holds of the database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement, takes minutes"]
+async fn measure_first_sync_of_a_large_playlist() {
+    use std::time::Instant;
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    phone.pair_to(&desktop, Tier::Manage);
+    let songs = |prefix: &str, count: usize| -> Vec<Track> {
+        (0..count)
+            .map(|i| desktop.track(&format!("{prefix}-{i}")))
+            .collect()
+    };
+    let list = |name: &str, tracks: &[Track]| {
+        let pid = desktop.store().create_collection(name).unwrap().id;
+        desktop
+            .store()
+            .replace_playlist_entries(&pid, tracks)
+            .unwrap();
+        pid
+    };
+    let big = list("Big", &songs("big", 10_000));
+    let mut small = Vec::new();
+    for n in 0..76 {
+        small.push(list(&format!("Small {n}"), &songs(&format!("s{n}"), 60)));
+    }
+    desktop
+        .store()
+        .save_library_tracks(&songs("lib", 4_300))
+        .unwrap();
+    phone
+        .sync()
+        .set_first_sync_wait(std::time::Duration::from_secs(1_800));
+    let started = Instant::now();
+    join(&phone, &desktop, all()).await;
+    eprintln!("[measure] first sync: {:?}", started.elapsed());
+    assert_eq!(phone.playlist_ids(&big), desktop.playlist_ids(&big));
+    for pid in &small {
+        assert_eq!(phone.playlist_ids(pid).len(), 60);
+    }
+    // One song more in one of 77 playlists.
+    desktop
+        .store()
+        .append_playlist_entries(&small[0], &[desktop.track("extra")])
+        .unwrap();
+    let started = Instant::now();
+    let collected = desktop.store().sync_collect().unwrap();
+    eprintln!(
+        "[measure] collect after one added song: {:?}, {collected} records",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    desktop.store().sync_collect().unwrap();
+    eprintln!("[measure] second collect: {:?}", started.elapsed());
+    let started = Instant::now();
+    desktop.store().sync_collect().unwrap();
+    eprintln!("[measure] idle collect: {:?}", started.elapsed());
+}
+
+/// An exchange that reaches its page limit says so, goes on without waiting for the
+/// timer, and tells the open pages about it only a few times.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exchange_over_the_page_limit_goes_on_by_itself() {
+    within(300, an_exchange_over_the_page_limit_goes_on_by_itself_()).await;
+}
+async fn an_exchange_over_the_page_limit_goes_on_by_itself_() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    phone.pair_to(&desktop, Tier::Manage);
+    let store = desktop.store();
+    let lists: Vec<String> = (0..20)
+        .map(|p| {
+            let pid = store.create_collection(&format!("List {p}")).unwrap().id;
+            let tracks: Vec<Track> = (0..120)
+                .map(|i| desktop.track(&format!("{p}-{i}")))
+                .collect();
+            store.replace_playlist_entries(&pid, &tracks).unwrap();
+            pid
+        })
+        .collect();
+    let mut told = phone.daemon.bus.subscribe(
+        Some(phone.daemon.bus.last_seq()),
+        burrata_service::events::NameFilter::parse(Some("automation-library-changed")),
+    );
+    // The first request uploads nothing, but both replies can carry a page.
+    phone.sync().set_max_rounds(2);
+    phone
+        .sync()
+        .set_first_sync_wait(std::time::Duration::from_millis(1));
+    phone
+        .sync()
+        .start(&desktop.name, cats(all()), false)
+        .await
+        .unwrap();
+    desktop.sync().accept(None, true, None).unwrap();
+    let code = desktop.sync().status().unwrap()["incoming"][0]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    phone.sync().confirm(&desktop.name, &code).await.unwrap();
+    // Nothing but the exchange itself starts the next one.
+    let started = std::time::Instant::now();
+    let mut said_incomplete = false;
+    loop {
+        let incomplete = peer_field(&phone, "Desktop", "incomplete") == true;
+        said_incomplete |= incomplete;
+        if !incomplete && lists.iter().all(|pid| phone.playlist_ids(pid).len() == 120) {
+            break;
+        }
+        // Bound convergence independently of the relay test for immediate continuation.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(120),
+            "the exchange did not go on by itself"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        said_incomplete,
+        "the status never said that it was incomplete"
+    );
+    assert_eq!(phone.sync().status().unwrap()["unappliedChanges"], 0);
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], true, "{report}");
+
+    // One more song in one list: no folder or section changed, the open page still hears of it.
+    phone.sync().set_max_rounds(200);
+    let count = |sub: burrata_service::events::Subscription| async move {
+        let (mut sub, mut seen) = (sub, 0);
+        // Library and history share a coalescer with a maximum 16-second gap.
+        // Observe the whole window, including late duplicates and quiet syncs.
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(18);
+        while let Ok(Some(message)) = tokio::time::timeout_at(until, sub.next()).await {
+            let message = message.to_json();
+            assert_eq!(message["payload"]["source"], "sync", "{message}");
+            assert!(
+                message["payload"].as_object().unwrap().len() == 2,
+                "{message}"
+            );
+            seen += 1;
+        }
+        (sub, seen)
+    };
+    let (sub, seen) = count(told).await;
+    assert!(
+        (1..=10).contains(&seen),
+        "{seen} reloads for one first sync"
+    );
+    told = sub;
+    phone.sync().sync_now(None).await.unwrap();
+    let (sub, seen) = count(told).await;
+    assert_eq!(seen, 0, "a sync without changes reloads nothing");
+    // An interrupted entry rebuild is retried in the initiator's preparation,
+    // before the first reply. With no new records that is the only notification.
+    let marker = format!("unmat:entries|{}", lists[0]);
+    phone.store().sync_set_meta(&marker, "1").unwrap();
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
+    assert!(meta(&phone, &marker).is_none());
+    let (sub, seen) = count(sub).await;
+    assert_eq!(seen, 1, "the successful retry refreshes the open playlist");
+    store
+        .add_to_collection(&lists[0], &[desktop.track("late")])
+        .unwrap();
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
+    assert_eq!(phone.playlist_ids(&lists[0]).len(), 121);
+    assert_eq!(count(sub).await.1, 1);
+
+    // A play recorded on one device reaches the other's open history page.
+    let sub = phone.daemon.bus.subscribe(
+        Some(phone.daemon.bus.last_seq()),
+        burrata_service::events::NameFilter::parse(Some("play-history-changed")),
+    );
+    assert!(desktop
+        .daemon
+        .service
+        .ctx
+        .history
+        .record_enriched(&store, "play-1", "fixture", &desktop.track("late"), None)
+        .unwrap());
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
+    assert!(phone
+        .daemon
+        .service
+        .ctx
+        .history
+        .sync_export()
+        .unwrap()
+        .iter()
+        .any(|(id, _)| id == "play-1"));
+    assert_eq!(count(sub).await.1, 1);
+}
+
+/// Stopping a link in the middle of a long exchange that goes on by itself: nothing more
+/// arrives, the link stays as the stop left it, and naming it finishes the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_ends_an_exchange_that_goes_on_by_itself() {
+    within(300, a_stop_ends_an_exchange_that_goes_on_by_itself_()).await;
+}
+async fn a_stop_ends_an_exchange_that_goes_on_by_itself_() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    phone.pair_to(&desktop, Tier::Manage);
+    join(&phone, &desktop, all()).await;
+    let id = phone.store().sync_peers().unwrap()[0].peer_id.clone();
+    phone.sync().stop(&id).await.unwrap();
+    let store = desktop.store();
+    let lists: Vec<String> = (0..30)
+        .map(|p| {
+            let pid = store.create_collection(&format!("List {p}")).unwrap().id;
+            let tracks: Vec<Track> = (0..120)
+                .map(|i| desktop.track(&format!("{p}-{i}")))
+                .collect();
+            store.replace_playlist_entries(&pid, &tracks).unwrap();
+            pid
+        })
+        .collect();
+    let arrived = || -> usize { lists.iter().map(|pid| phone.playlist_ids(pid).len()).sum() };
+    phone.sync().set_max_rounds(2);
+    let report = phone.sync().sync_now(Some(&id)).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], false, "{report}");
+    assert_eq!(peer_field(&phone, "Desktop", "incomplete"), true);
+    // The next exchanges run in the background, one page each.
+    let started = std::time::Instant::now();
+    while arrived() == 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    phone.sync().stop(&id).await.unwrap();
+    let state = || {
+        let store = phone.store();
+        (
+            store.sync_peers().unwrap(),
+            store.sync_meta(&format!("incomplete:{id}")).unwrap(),
+            store.sync_vv_for(&id).unwrap(),
+            arrived(),
+        )
+    };
+    let before = state();
+    assert!(before.3 < 3_600, "the stop came too late to test anything");
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert_eq!(state(), before);
+    assert_eq!(peer_field(&phone, "Desktop", "incomplete"), false);
+    phone.sync().set_max_rounds(200);
+    let report = phone.sync().sync_now(Some(&id)).await.unwrap();
+    assert_eq!(report["peers"][0]["complete"], true, "{report}");
+    assert_eq!(arrived(), 3_600);
+}
+
+/// A sync that waits for itself must fail a test, not hang it.
+async fn within<T>(seconds: u64, work: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(seconds), work)
+        .await
+        .expect("this never ended")
+}
+
+/// Stands between a device and the one it dials. It can hold the replies of exchanges
+/// back, and claim after a real reply that there is more to come.
+struct Relay {
+    address: String,
+    hold: tokio::sync::watch::Sender<bool>,
+    holding: tokio::sync::watch::Receiver<usize>,
+    more: Arc<std::sync::atomic::AtomicUsize>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+async fn relay(server: &Node, token: &str) -> Relay {
+    relay_version(server, token, false).await
+}
+
+async fn relay_version(server: &Node, token: &str, old: bool) -> Relay {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let client = Arc::new(remote_client(server, token));
+    let (hold, held) = tokio::sync::watch::channel(false);
+    let (holding_tx, holding) = tokio::sync::watch::channel(0);
+    let holding_tx = Arc::new(holding_tx);
+    let more = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (pages, seen) = (more.clone(), asked.clone());
+    let router = axum::Router::new().fallback(move |body: axum::body::Bytes| {
+        let (client, mut held) = (client.clone(), held.clone());
+        let (holding, pages, seen) = (holding_tx.clone(), pages.clone(), seen.clone());
+        async move {
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let op = request["arguments"]["op"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            seen.lock().unwrap().push(op.clone());
+            let reply = client
+                .fetch("POST", "/v1/call", Some(body.to_vec()))
+                .await
+                .unwrap();
+            let mut value: Value = serde_json::from_slice(&reply.body).unwrap();
+            if op == "exchange_v4" {
+                if old {
+                    let result = value["structuredContent"]["result"]
+                        .as_object_mut()
+                        .unwrap();
+                    result.remove("wait");
+                    result.remove("at");
+                }
+                if *held.borrow() {
+                    holding.send_modify(|n| *n += 1);
+                    let _ = held.wait_for(|hold| !*hold).await;
+                }
+                let left = pages
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .unwrap_or(0);
+                if left > 0 {
+                    let result = &mut value["structuredContent"]["result"];
+                    result["more"] = json!(true);
+                    result["vv"]["page"] = json!(left.to_string());
+                }
+            }
+            (
+                axum::http::StatusCode::from_u16(reply.status).unwrap(),
+                axum::Json(value),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Relay {
+        address,
+        hold,
+        holding,
+        more,
+        asked,
+    }
+}
+
+fn dial_through(node: &Node, dir: &str, address: &str) {
+    StoredPeerDirectory::new(node.dir.path(), node.keyring.clone())
+        .set_address(dir, address)
+        .unwrap();
+}
+
+/// `count` lists of 400 songs each.
+fn fill(node: &Node, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|p| {
+            let name = format!("{} {p}", node.name);
+            let pid = node.store().create_collection(&name).unwrap().id;
+            let tracks: Vec<Track> = (0..400)
+                .map(|i| node.track(&format!("{name}-{i}")))
+                .collect();
+            node.store()
+                .replace_playlist_entries(&pid, &tracks)
+                .unwrap();
+            pid
+        })
+        .collect()
+}
+
+/// Several pages each way with the normal page limit: everything arrives, the store is
+/// free again and another device gets its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn several_pages_each_way_do_not_block_the_store() {
+    within(300, async {
+        let (phone, desktop, tablet) = (
+            node("Phone", false).await,
+            node("Desktop", false).await,
+            node("Tablet", false).await,
+        );
+        for other in [&desktop, &tablet] {
+            phone.pair_to(other, Tier::Manage);
+            join(&phone, other, all()).await;
+        }
+        let (mine, theirs) = (fill(&phone, 2), fill(&desktop, 3));
+        let report = within(240, phone.sync().sync_now(None)).await.unwrap();
+        for peer in report["peers"].as_array().unwrap() {
+            assert_eq!(peer["ok"], true, "{report}");
+            assert_eq!(peer["complete"], true, "{report}");
+        }
+        within(10, phone.sync().wait_for_store_idle()).await;
+        let has = |node: &Node, lists: &[String]| {
+            lists.iter().all(|pid| node.playlist_ids(pid).len() == 400)
+        };
+        assert!(has(&phone, &theirs) && has(&desktop, &mine) && has(&tablet, &mine));
+        assert_eq!(peer_field(&phone, "Desktop", "incomplete"), false);
+        // A second sync has nothing left to move.
+        within(60, phone.sync().sync_now(None)).await.unwrap();
+        assert_eq!(peer_field(&phone, "Desktop", "pendingLocal"), 0);
+    })
+    .await;
+}
+
+/// More pages than one exchange moves: it says so, and the background loop goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn more_than_two_hundred_pages_go_on_in_the_next_exchange() {
+    within(300, async {
+        use std::sync::atomic::Ordering;
+        let (phone, desktop) = (node("Phone", false).await, node("Desktop", false).await);
+        let (dir, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
+        join(&phone, &desktop, all()).await;
+        // Only the named resume can start consuming the 210 pages. Once it
+        // reaches the limit, the normal background loop must finish them.
+        let id = phone.store().sync_peers().unwrap()[0].peer_id.clone();
+        phone.sync().stop(&id).await.unwrap();
+        let relay = relay(&desktop, &token).await;
+        dial_through(&phone, &dir, &relay.address);
+        relay.more.store(210, Ordering::SeqCst);
+        let report = within(150, phone.sync().sync_now(Some(&id))).await.unwrap();
+        assert_eq!(report["peers"][0]["ok"], true, "{report}");
+        assert_eq!(report["peers"][0]["resumed"], true, "{report}");
+        assert_eq!(report["peers"][0]["complete"], false, "{report}");
+        let started = std::time::Instant::now();
+        while relay.more.load(Ordering::SeqCst) > 0
+            || peer_field(&phone, "Desktop", "incomplete") == true
+        {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(25),
+                "it waited for the timer"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        within(10, phone.sync().wait_for_store_idle()).await;
+    })
+    .await;
+}
+
+/// Stopping again while a stopped link is being resumed: the reply that was on its way
+/// changes nothing, and nothing more is asked of the other device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_during_a_resume_is_final() {
+    within(300, async {
+        let (phone, desktop) = (node("Phone", false).await, node("Desktop", false).await);
+        let (dir, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
+        join(&phone, &desktop, all()).await;
+        let relay = relay(&desktop, &token).await;
+        dial_through(&phone, &dir, &relay.address);
+        let id = phone.store().sync_peers().unwrap()[0].peer_id.clone();
+        let phone_id = phone.sync().device_id().unwrap();
+        let lists = fill(&desktop, 3);
+        // On an active link and on one that is being resumed, at the first and a later page.
+        for (resume, skip) in [(false, 0), (true, 0), (true, 1)] {
+            if resume {
+                phone.sync().stop(&id).await.unwrap();
+            }
+            let mut holding = relay.holding.clone();
+            let already = *holding.borrow_and_update();
+            relay.hold.send_replace(skip == 0);
+            let sync = phone.sync();
+            let named = id.clone();
+            let running = tokio::spawn(async move { sync.sync_now(Some(&named)).await.unwrap() });
+            if skip > 0 {
+                let asked = relay.asked.clone();
+                let before = asked.lock().unwrap().len();
+                while asked.lock().unwrap().len() <= before {
+                    tokio::task::yield_now().await;
+                }
+                relay.hold.send_replace(true);
+            }
+            within(60, holding.wait_for(|n| *n > already))
+                .await
+                .unwrap();
+            // Poll a named request into the queue before stopping. Even a
+            // request capable of resuming the link must keep its original count.
+            let service = phone.sync();
+            let queued = service.sync_now(Some(&id));
+            tokio::pin!(queued);
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            within(60, phone.sync().stop(&id)).await.unwrap();
+            let cancelled = within(60, queued).await.unwrap();
+            assert_eq!(cancelled["peers"][0]["peerId"], id);
+            assert_eq!(cancelled["peers"][0]["ok"], false, "{cancelled}");
+            assert_eq!(
+                cancelled["peers"][0]["error"],
+                "Sync with this device was stopped."
+            );
+            let state = || {
+                let of = |node: &Node, peer: &str| {
+                    let store = node.store();
+                    let row = store.sync_peer(peer).unwrap().unwrap();
+                    let marker = store.sync_meta(&format!("incomplete:{peer}")).unwrap();
+                    (row, marker, store.sync_vv_for(peer).unwrap())
+                };
+                let arrived: usize = lists.iter().map(|l| phone.playlist_ids(l).len()).sum();
+                let asked = relay.asked.lock().unwrap().len();
+                (of(&phone, &id), of(&desktop, &phone_id), arrived, asked)
+            };
+            let before = state();
+            assert_eq!(before.0 .0.state, "stopped");
+            assert_eq!(before.1 .0.state, "stopped");
+            relay.hold.send_replace(false);
+            let report = within(60, running).await.unwrap();
+            assert_eq!(report["peers"][0]["ok"], false, "{report}");
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            assert_eq!(state(), before, "resume {resume}, page {skip}");
+        }
+        // Naming it takes it up again, also when the other device never heard of the stop.
+        dial_through(&phone, &dir, &vacated_address());
+        phone.sync().stop(&id).await.unwrap();
+        dial_through(&phone, &dir, &relay.address);
+        for _ in 0..2 {
+            let report = within(120, phone.sync().sync_now(Some(&id))).await.unwrap();
+            assert_eq!(report["peers"][0]["complete"], true, "{report}");
+        }
+        assert_eq!(peer_state(&phone, "Desktop"), "active");
+        assert_eq!(peer_state(&desktop, "Phone"), "active");
+        assert!(lists.iter().all(|l| phone.playlist_ids(l).len() == 400));
+    })
+    .await;
+}
+
+/// The other side of the same: once it has confirmed an unlink, an exchange that was
+/// already with it leaves nothing behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlink_ends_an_exchange_on_the_other_device_too() {
+    within(300, async {
+        let (phone, desktop) = (node("Phone", false).await, node("Desktop", false).await);
+        phone.pair_to(&desktop, Tier::Manage);
+        join(&phone, &desktop, all()).await;
+        let id = phone.store().sync_peers().unwrap()[0].peer_id.clone();
+        let phone_id = phone.sync().device_id().unwrap();
+        for ms in [0, 2, 5, 10, 20, 40, 80] {
+            phone
+                .store()
+                .create_collection(&format!("After {ms}"))
+                .unwrap();
+            let (sync, named) = (phone.sync(), id.clone());
+            let running = tokio::spawn(async move { sync.sync_now(Some(&named)).await });
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            phone.sync().stop(&id).await.unwrap();
+            let state = || {
+                let store = desktop.store();
+                (
+                    store.sync_peer(&phone_id).unwrap(),
+                    store.sync_vv_for(&phone_id).unwrap(),
+                )
+            };
+            let before = state();
+            assert_eq!(before.0.as_ref().unwrap().state, "stopped", "{ms} ms");
+            running.await.unwrap().unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert_eq!(state(), before, "{ms} ms");
+            phone.sync().sync_now(Some(&id)).await.unwrap();
+            assert_eq!(peer_state(&desktop, "Phone"), "active", "{ms} ms");
+        }
+    })
+    .await;
+}
+
+// One end speaks the wire protocol directly so the normal client cannot
+// race the fixture for the server's single wait slot.
+async fn wait_fixture() -> (Node, burrata_remote::RemoteClient, Value) {
+    let server = node("Server", true).await;
+    let (client, args) = wait_link(&server, "fixture-reader", "Reader").await;
+    (server, client, args)
+}
+
+async fn wait_link(server: &Node, id: &str, name: &str) -> (burrata_remote::RemoteClient, Value) {
+    let (info, token) = server.daemon.devices.create(name, Tier::Manage).unwrap();
+    let store = server.store();
+    store
+        .sync_peer_activate(id, name, &cats(all()), "responder")
+        .unwrap();
+    store
+        .sync_set_meta(&format!("link:{id}"), &info.id)
+        .unwrap();
+    let client = remote_client(&server, &token);
+    let reply = client
+        .call_tool(
+            "device_sync_peer",
+            json!({
+                "op":"exchange_v4","protocol":4,"from":id,"continue":true,
+                "vv":{"@library-enabled":"~1"},"ops":[]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["wait"], true, "{reply}");
+    let args = json!({"op":"wait","from":id,"seen":reply["at"]});
+    (client, args)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_wait_refuses_a_second_waiter_and_rechecks_rights_stop_unlink_and_shutdown() {
+    use std::time::Duration;
+    for action in [
+        "permissions",
+        "removed",
+        "rebound",
+        "revoke",
+        "narrow",
+        "stop",
+        "unlink",
+        "shutdown",
+        "change",
+    ] {
+        within(20, async {
+            let (server, client, args) = wait_fixture().await;
+            let call = client.call_tool("device_sync_peer", args.clone());
+            tokio::pin!(call);
+            assert!(tokio::time::timeout(Duration::from_millis(200), &mut call)
+                .await
+                .is_err());
+            let busy = within(3, client.call_tool("device_sync_peer", args.clone()))
+                .await
+                .unwrap_err();
+            assert!(busy.to_string().contains("busy"), "{busy}");
+            match action {
+                "permissions" => set_peer_sync_permissions(&server, "Reader", false, true),
+                "removed" => server
+                    .store()
+                    .sync_set_meta("removed:fixture-reader", "1")
+                    .unwrap(),
+                "rebound" => server
+                    .store()
+                    .sync_set_meta("link:fixture-reader", "another")
+                    .unwrap(),
+                "revoke" => {
+                    server.daemon.devices.revoke("Reader").unwrap();
+                }
+                "narrow" => server
+                    .store()
+                    .sync_peer_activate(
+                        "fixture-reader",
+                        "Reader",
+                        &cats(json!(["history"])),
+                        "responder",
+                    )
+                    .unwrap(),
+                "stop" => {
+                    server.sync().stop("fixture-reader").await.unwrap();
+                }
+                "unlink" => {
+                    client
+                        .call_tool(
+                            "device_sync_peer",
+                            json!({"op":"unlink","deviceId":"fixture-reader"}),
+                        )
+                        .await
+                        .unwrap();
+                }
+                "shutdown" => server.daemon.request_shutdown(),
+                _ => {
+                    server.store().create_collection("New").unwrap();
+                }
+            }
+            let result = within(4, &mut call).await;
+            if action == "change" {
+                let reply = result.unwrap();
+                assert_eq!(reply.as_object().unwrap().len(), 2);
+                assert_eq!(reply["changed"], true);
+                assert_ne!(reply["at"], args["seen"]);
+                // A change before the next subscription must not be lost.
+                let again = within(2, client.call_tool("device_sync_peer", args))
+                    .await
+                    .unwrap();
+                assert_eq!(again, reply);
+            } else {
+                assert!(result.is_err(), "{action}: {result:?}");
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_rejects_extra_fields_foreign_links_and_unbounded_cursors() {
+    within(15, async {
+        let (_server, client, mut args) = wait_fixture().await;
+        for (key, value) in [
+            ("from", "foreign".to_owned()),
+            ("seen", "x".repeat(129)),
+            ("ops", "".to_owned()),
+        ] {
+            let mut invalid = args.clone();
+            invalid[key] = json!(value);
+            assert!(client.call_tool("device_sync_peer", invalid).await.is_err());
+        }
+        args["seen"] = json!("previous-process");
+        let reply = client.call_tool("device_sync_peer", args).await.unwrap();
+        assert_eq!(reply["changed"], true);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_awake_hub_relays_an_edit_without_manual_sync_or_a_timer() {
+    within(60, async {
+        let (a, hub, b) = (
+            node("Writer", false).await,
+            node("Hub", true).await,
+            node("Reader", false).await,
+        );
+        for peer in [&a, &b] {
+            peer.pair_to(&hub, Tier::Manage);
+            join(peer, &hub, all()).await;
+        }
+        sync_all(&[&a, &b]).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        within(2, async {
+            let id = a.store().create_collection("Relayed").unwrap().id;
+            for peer in [&hub, &b] {
+                while !peer
+                    .store()
+                    .list_collections()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c.id == id)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_batch_does_not_hold_the_other_exchange() {
+    within(60, async {
+        let (a, slow, quick) = (
+            node("Writer", false).await,
+            node("A slow", false).await,
+            node("Z quick", false).await,
+        );
+        let (dir, token) = a.pair_to_with_token(&slow, Tier::Manage);
+        join(&a, &slow, all()).await;
+        a.pair_to(&quick, Tier::Manage);
+        join(&a, &quick, all()).await;
+        let mut proxy = relay(&slow, &token).await;
+        dial_through(&a, &dir, &proxy.address);
+        proxy.hold.send_replace(true);
+        let id = a.store().create_collection("Independent").unwrap().id;
+        let sync = a.sync();
+        let run = tokio::spawn(async move { sync.sync_now(None).await });
+        within(8, proxy.holding.wait_for(|n| *n > 0)).await.unwrap();
+        within(8, async {
+            while !quick
+                .store()
+                .list_collections()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == id)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(!run.is_finished());
+        proxy.hold.send_replace(false);
+        run.await.unwrap().unwrap();
+    })
+    .await;
+}
+
+// A restartable initiator without a background collector or scheduler.
+fn manual_initiator() -> (
+    Arc<StoredPeerDirectory>,
+    impl Fn() -> (Arc<burrata_store::storage::Store>, Arc<DeviceSyncService>),
+) {
+    use burrata_daemon::sync_peers::CredentialSecrets;
+    use burrata_service::device_sync::connections::NoConnections;
+    use burrata_store::{hooks::NoopStoreHooks, storage::Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryKeyring::default());
+    let directory = Arc::new(StoredPeerDirectory::new(dir.path(), keys.clone()));
+    let peers = directory.clone();
+    let open = move || {
+        let store = Arc::new(
+            Store::open(&dir.path().join("local.sqlite"), Arc::new(NoopStoreHooks)).unwrap(),
+        );
+        let sync = DeviceSyncService::new(
+            store.clone(),
+            peers.clone(),
+            Arc::new(CredentialSecrets(keys.clone())),
+            Arc::new(NoConnections),
+            "Local",
+            false,
+        );
+        (store, sync)
+    };
+    (directory, open)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn received_removal_stops_a_concurrent_upload_and_its_queued_resume() {
+    within(60, async {
+        let (directory, open) = manual_initiator();
+        let (store, sync) = open();
+        let phone = node("Phone", false).await;
+        let owner = node("Owner", false).await;
+        let mut proxies = Vec::new();
+        for peer in [&phone, &owner] {
+            let (_, token) = peer.daemon.devices.create("Local", Tier::Manage).unwrap();
+            let proxy = relay(peer, &token).await;
+            directory
+                .add(&peer.name, &proxy.address, None, &token)
+                .unwrap();
+            join_service(&sync, peer, json!(["library"])).await;
+            proxies.push(proxy);
+        }
+        sync.sync_now(None).await.unwrap();
+        let id = phone.sync().device_id().unwrap();
+        let local = sync.device_id().unwrap();
+        owner.sync().remove_device(&id).await.unwrap();
+        assert!(!store.sync_device_removed(&id).unwrap());
+        let private = store.create_collection("Private").unwrap().id;
+        let before = store.sync_peer(&id).unwrap().unwrap().vv;
+        for proxy in &proxies {
+            proxy.asked.lock().unwrap().clear();
+            proxy.hold.send_replace(true);
+        }
+        let run = tokio::spawn({
+            let sync = sync.clone();
+            async move { sync.sync_now(None).await }
+        });
+        for proxy in &mut proxies {
+            proxy.holding.wait_for(|n| *n > 0).await.unwrap();
+        }
+        let receipts = phone.store().sync_vv_for(&local).unwrap();
+        {
+            let queued = sync.sync_now(Some(&id));
+            tokio::pin!(queued);
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            // Only the owner's reply can arrive. Release the phone as soon as
+            // the signed certificate commits, without waiting for enforcement.
+            proxies[1].hold.send_replace(false);
+            while store.sync_record("device_removal", &id).unwrap().is_none() {
+                tokio::task::yield_now().await;
+            }
+            proxies[0].hold.send_replace(false);
+            run.await.unwrap().unwrap();
+            let cancelled = queued.await.unwrap();
+            assert_eq!(
+                cancelled["peers"][0]["error"],
+                "Sync with this device was stopped."
+            );
+        }
+        assert_eq!(
+            proxies[0]
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|op| op.as_str() == "exchange_v4")
+                .count(),
+            1
+        );
+        assert_eq!(phone.store().sync_vv_for(&local).unwrap(), receipts);
+        assert!(phone
+            .store()
+            .sync_record("playlist", &private)
+            .unwrap()
+            .is_none());
+        assert!(owner
+            .store()
+            .sync_record("playlist", &private)
+            .unwrap()
+            .is_some());
+        assert_eq!(store.sync_peer(&id).unwrap().unwrap().vv, before);
+        drop((store, sync));
+        let (store, _sync) = open();
+        assert!(store.sync_device_removed(&id).unwrap());
+        assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "stopped");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_peer_collects_a_local_rename_before_merging_an_older_one() {
+    use burrata_store::storage::Store;
+
+    within(60, async {
+        let (directory, open) = manual_initiator();
+        let (store, sync) = open();
+        let id = store.create_collection("Original").unwrap().id;
+        let in_flight = store.create_collection("Second").unwrap().id;
+        let a = node("A", false).await;
+        let b = node("B", false).await;
+        let queued = node("C", false).await;
+        let mut proxies = Vec::new();
+        for peer in [&a, &b, &queued] {
+            let (_, token) = peer.daemon.devices.create("Local", Tier::Manage).unwrap();
+            let proxy = relay(peer, &token).await;
+            directory
+                .add(&peer.name, &proxy.address, None, &token)
+                .unwrap();
+            join_service(&sync, peer, json!(["library"])).await;
+            proxies.push(proxy);
+        }
+        sync.sync_now(None).await.unwrap();
+        b.store().rename_collection(&in_flight, "Older B").unwrap();
+        b.store().sync_collect().unwrap();
+        let older = b
+            .store()
+            .sync_record("playlist", &in_flight)
+            .unwrap()
+            .unwrap();
+        assert_eq!(older.1["name"], "Older B");
+        assert!(
+            older.0
+                > store
+                    .sync_record("playlist", &in_flight)
+                    .unwrap()
+                    .unwrap()
+                    .0
+        );
+        queued.store().rename_collection(&id, "Earlier").unwrap();
+        queued.store().sync_collect().unwrap();
+        let record = |s: &Store| s.sync_record("playlist", &id).unwrap().unwrap();
+        assert_eq!(record(&queued.store()).1["name"], "Earlier");
+        assert!(record(&queued.store()).0 > record(&store).0);
+
+        // Links are admitted in name order. Hold both permits after selection.
+        for proxy in &proxies {
+            proxy.hold.send_replace(true);
+        }
+        proxies[2].asked.lock().unwrap().clear();
+        let run = tokio::spawn({
+            let sync = sync.clone();
+            async move { sync.sync_now(None).await }
+        });
+        for proxy in &mut proxies[..2] {
+            within(8, proxy.holding.wait_for(|n| *n > 0)).await.unwrap();
+        }
+        assert!(proxies[2].asked.lock().unwrap().is_empty());
+        assert_eq!(record(&store).1["name"], "Original");
+        // A new list still needs collection by C even though renames of
+        // existing lists now publish in the edit transaction.
+        let fresh = store.create_collection("Just created").unwrap().id;
+        assert!(store.sync_record("playlist", &fresh).unwrap().is_none());
+        store.rename_collection(&id, "Latest").unwrap();
+        store.rename_collection(&in_flight, "Latest B").unwrap();
+        let check_b = |s: &Store| {
+            assert_eq!(
+                s.sync_record("playlist", &in_flight).unwrap().unwrap().1["name"],
+                "Latest B"
+            );
+            assert!(s
+                .list_collections()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == in_flight && c.name == "Latest B"));
+        };
+        check_b(&store);
+        // B has already selected its earlier rename. It must finish before C
+        // can collect, while A's reply stays held.
+        proxies[1].hold.send_replace(false);
+        within(8, proxies[2].holding.wait_for(|n| *n > 0))
+            .await
+            .unwrap();
+        // C's first collection has run, but its reply cannot yet merge.
+        assert!(store.sync_record("playlist", &fresh).unwrap().is_some());
+        assert_eq!(record(&store).1["name"], "Latest");
+        check_b(&store);
+        for proxy in &proxies {
+            proxy.hold.send_replace(false);
+        }
+        let report = run.await.unwrap().unwrap();
+        assert_eq!(report["peers"][2]["ok"], true, "{report}");
+        assert_eq!(report["peers"][1]["ok"], true, "{report}");
+        let check = |s: &Store| {
+            check_b(s);
+            assert_eq!(record(s).1["name"], "Latest");
+            assert!(s
+                .list_collections()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == id && c.name == "Latest"));
+        };
+        check(&store);
+        check(&queued.store());
+        drop(sync);
+        drop(store);
+        let (store, sync) = open();
+        check(&store);
+        for _ in 0..2 {
+            sync.sync_now(None).await.unwrap();
+        }
+        for peer in [&a, &b, &queued] {
+            check(&peer.store());
+        }
+        check(&store);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_v4_peer_without_wait_still_gets_local_edits() {
+    within(40, async {
+        let (a, b) = (node("Writer", false).await, node("Old", false).await);
+        let (dir, token) = a.pair_to_with_token(&b, Tier::Manage);
+        let proxy = relay_version(&b, &token, true).await;
+        dial_through(&a, &dir, &proxy.address);
+        join(&a, &b, all()).await;
+        let id = a.store().create_collection("For old device").unwrap().id;
+        within(5, async {
+            while !b
+                .store()
+                .list_collections()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == id)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        let calls = proxy.asked.lock().unwrap();
+        assert!(calls.iter().any(|op| op == "exchange_v4"));
+        assert!(!calls.iter().any(|op| op == "wait"));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_wait_limit_leaves_room_for_normal_calls() {
+    within(40, async {
+        let server = node("Server", true).await;
+        let mut held = Vec::new();
+        for n in 0..32 {
+            let (client, args) =
+                wait_link(&server, &format!("link-{n}"), &format!("Reader{n}")).await;
+            held.push(tokio::spawn(async move {
+                client.call_tool("device_sync_peer", args).await
+            }));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // This includes an ordinary exchange while all wait slots are in use.
+        let (client, args) = within(5, wait_link(&server, "extra", "Extra")).await;
+        let err = within(3, client.call_tool("device_sync_peer", args))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("busy"), "{err}");
+        assert!(held.iter().all(|task| !task.is_finished()));
+        server.daemon.request_shutdown();
+        for task in held {
+            assert!(task.await.unwrap().is_err());
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_final_page_cannot_hide_entries_past_the_first_deadline() {
+    within(30, async {
+        let (sender, server) = (node("Writer", false).await, node("Server", true).await);
+        let id = sender.sync().device_id().unwrap();
+        let (client, _) = wait_link(&server, &id, "Writer").await;
+        let store = sender.store();
+        let pid = store.create_collection("Deferred").unwrap().id;
+        store
+            .replace_playlist_entries(&pid, &[sender.track("a"), sender.track("a")])
+            .unwrap();
+        store.sync_collect().unwrap();
+        let (ops, more) = store
+            .sync_ops_for(&Default::default(), &cats(all()), 500)
+            .unwrap();
+        assert!(!more);
+        let page = json!({"op":"exchange_v4","protocol":4,"from":id,"continue":true,"more":true,
+            "vv":{"@library-enabled":"~1"},"ops":ops});
+        client
+            .call_tool("device_sync_peer", page.clone())
+            .await
+            .unwrap();
+        let deadline = server.store().sync_next_rebuild().unwrap();
+        assert!(server.playlist_ids(&pid).is_empty());
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        client.call_tool("device_sync_peer", page).await.unwrap();
+        assert_eq!(server.store().sync_next_rebuild(), Some(deadline));
+        within(5, async {
+            while server.playlist_ids(&pid).len() != 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        assert!(server
+            .store()
+            .sync_meta(&format!("unmat:entries|{pid}"))
+            .unwrap()
+            .is_none());
+    })
+    .await;
 }

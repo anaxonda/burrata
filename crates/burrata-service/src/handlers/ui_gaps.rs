@@ -604,7 +604,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 .map(|v| v as u32);
             let has_note = a.get("hasNote").and_then(Value::as_bool).unwrap_or(false);
             let (rows, total) = blocking(move || {
-                store.list_track_prefix_filtered(
+                let (rows, total, _, _) = store.track_page_rows_filtered(
                     if view == "collections" {
                         "collection"
                     } else {
@@ -612,6 +612,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                     },
                     collection.as_deref(),
                     limit,
+                    0,
                     query.as_deref(),
                     sort.as_deref(),
                     direction.as_deref(),
@@ -621,13 +622,17 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                     provider.as_deref(),
                     added.as_deref(),
                     has_note,
-                )
+                    false,
+                    false,
+                    false,
+                )?;
+                let rows: Vec<Value> = rows.into_iter().map(|row| json!(row)).collect();
+                Ok((rows, total))
             })
             .await?;
             let rows = rows
                 .into_iter()
-                .map(|t| {
-                    let mut row = json!(t);
+                .map(|mut row| {
                     strip_native_playback_fields(&mut row);
                     row
                 })

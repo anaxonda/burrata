@@ -1,0 +1,716 @@
+//! Short-lived scheduling state. Durable progress is always the link's receipts.
+use super::*;
+use futures_util::{stream::FuturesUnordered, FutureExt};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::{watch, Notify, Semaphore};
+
+#[derive(Default)]
+pub(super) struct Queue {
+    pub turn: tokio::sync::Mutex<()>,
+    pub next: tokio::sync::Mutex<()>,
+    pub accepted: std::sync::atomic::AtomicBool,
+    last_page: Mutex<Option<tokio::time::Instant>>,
+    retry: Mutex<Option<(Duration, Instant)>>,
+    empty: Mutex<(usize, Option<Instant>)>,
+}
+
+impl Queue {
+    pub fn cooling(&self) -> bool {
+        self.retry
+            .lock()
+            .unwrap()
+            .is_some_and(|(_, until)| until > Instant::now())
+    }
+    pub fn failed(&self) {
+        let mut retry = self.retry.lock().unwrap();
+        let delay = retry.map_or(TICK, |(old, _)| (old * 2).min(Duration::from_secs(600)));
+        *retry = Some((delay, Instant::now() + delay));
+    }
+    pub fn start(&self) {
+        self.accepted.store(false, Ordering::Relaxed);
+        *self.last_page.lock().unwrap() = Some(tokio::time::Instant::now());
+    }
+    pub fn page(&self) {
+        *self.last_page.lock().unwrap() = Some(tokio::time::Instant::now());
+        *self.retry.lock().unwrap() = None;
+    }
+    pub fn progress(&self, signalled: bool, advanced: bool) {
+        let mut empty = self.empty.lock().unwrap();
+        if advanced {
+            *empty = (0, None);
+        } else if signalled {
+            empty.0 += 1;
+            if empty.0 >= 3 {
+                *empty = (0, Some(Instant::now() + Duration::from_secs(300)));
+            }
+        }
+    }
+    pub(super) fn polling(&self) -> bool {
+        self.empty
+            .lock()
+            .unwrap()
+            .1
+            .is_some_and(|t| t > Instant::now())
+    }
+}
+
+struct Cursor {
+    version: watch::Sender<u64>,
+    categories: Vec<String>,
+    epoch: u64,
+    generation: u64,
+}
+
+#[derive(Clone)]
+struct Offer {
+    running: Running,
+    seen: String,
+    epoch: u64,
+}
+
+pub(super) struct Fast {
+    enabled: std::sync::atomic::AtomicBool,
+    permits: Semaphore,
+    waiting: AtomicUsize,
+    contention: Notify,
+    cancelled: Mutex<std::collections::HashSet<String>>,
+    queues: Mutex<BTreeMap<String, Arc<Queue>>>,
+    start: String,
+    cursors: Mutex<BTreeMap<String, Cursor>>,
+    held: Mutex<std::collections::HashSet<String>>,
+    offers: Mutex<BTreeMap<String, Offer>>,
+    changed: Notify,
+    pub rebuild: Notify,
+    writes: Arc<Notify>,
+    outbox: Arc<Notify>,
+}
+
+impl Fast {
+    pub fn new() -> Self {
+        Self {
+            enabled: Default::default(),
+            permits: Semaphore::new(2),
+            waiting: Default::default(),
+            contention: Notify::new(),
+            cancelled: Default::default(),
+            queues: Default::default(),
+            start: hex(&ring_random::<16>().expect("sync cursor")),
+            cursors: Default::default(),
+            held: Default::default(),
+            offers: Default::default(),
+            changed: Notify::new(),
+            rebuild: Notify::new(),
+            writes: Arc::new(Notify::new()),
+            outbox: Arc::new(Notify::new()),
+        }
+    }
+    pub fn ready(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+    pub fn queue(&self, id: &str) -> Arc<Queue> {
+        self.queues
+            .lock()
+            .unwrap()
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
+    }
+    pub async fn permit(&self) -> Result<tokio::sync::SemaphorePermit<'_>, CommandError> {
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        let _waiting = Waiting(&self.waiting);
+        self.contention.notify_waiters();
+        self.permits.acquire().await.map_err(|_| fail(STOPPED))
+    }
+
+    pub async fn stalled(&self, queue: &Queue) {
+        loop {
+            let last = queue.last_page.lock().unwrap().expect("exchange started");
+            tokio::time::sleep_until(last + TICK).await;
+            if *queue.last_page.lock().unwrap() != Some(last) {
+                continue;
+            }
+            tokio::time::sleep_until(last + TICK * 2).await;
+            let waiting = self.contention.notified();
+            if *queue.last_page.lock().unwrap() != Some(last) {
+                continue;
+            }
+            if self.waiting.load(Ordering::Relaxed) > 0 {
+                return;
+            }
+            waiting.await;
+        }
+    }
+    fn at(&self, epoch: u64, generation: u64, n: u64) -> String {
+        format!("{}-{epoch}-{generation}-{n}", self.start)
+    }
+    pub fn snapshot(&self, running: &Running, categories: Vec<String>, epoch: u64) -> String {
+        let mut cursors = self.cursors.lock().unwrap();
+        let cursor = cursors
+            .entry(running.peer.clone())
+            .or_insert_with(|| Cursor {
+                version: watch::channel(0).0,
+                categories: vec![],
+                epoch,
+                generation: running.admitted,
+            });
+        cursor.categories = categories;
+        cursor.epoch = epoch;
+        cursor.generation = running.admitted;
+        let n = *cursor.version.borrow();
+        self.at(epoch, running.admitted, n)
+    }
+    pub fn offer(&self, running: &Running, reply: &Value, epoch: u64) {
+        let mut offers = self.offers.lock().unwrap();
+        if let Some(at) = reply["at"]
+            .as_str()
+            .filter(|a| reply["wait"] == true && a.len() <= 128)
+        {
+            let mut running = running.clone();
+            running.active = true;
+            offers.insert(
+                running.peer.clone(),
+                Offer {
+                    running,
+                    seen: at.to_owned(),
+                    epoch,
+                },
+            );
+        } else {
+            offers.remove(&running.peer);
+        }
+        self.changed.notify_one();
+    }
+}
+
+// A cancelled future cannot await the gate. Leave only local materialization
+// to the worker, which waits for any detached transaction first.
+pub(super) struct Finish<'a>(&'a Fast, Option<&'a str>);
+impl<'a> Finish<'a> {
+    pub fn new(fast: &'a Fast, id: &'a str) -> Self {
+        Self(fast, Some(id))
+    }
+    pub fn done(&mut self) {
+        self.1 = None;
+    }
+}
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.1 {
+            self.0.cancelled.lock().unwrap().insert(id.to_owned());
+            self.0.rebuild.notify_one();
+        }
+    }
+}
+
+struct Held<'a>(&'a Fast, &'a str);
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.held.lock().unwrap().remove(self.1);
+    }
+}
+
+fn jitter(seconds: u64) -> Duration {
+    let byte = ring_random::<1>().unwrap_or([128])[0];
+    Duration::from_millis(seconds * (800 + u64::from(byte) * 400 / 255))
+}
+
+impl DeviceSyncService {
+    pub(super) fn wait_rights(
+        &self,
+        caller: &Caller,
+        running: &Running,
+    ) -> Result<(Vec<String>, u8, bool, bool), CommandError> {
+        running.check().map_err(fail)?;
+        self.require_link_owner(caller, &running.peer)?;
+        let link = self.link(&running.peer)?;
+        let tokens = self
+            .minter
+            .get()
+            .cloned()
+            .or_else(|| self.embedded_permissions.lock().ok()?.as_ref()?.upgrade());
+        let Some((tier, rights)) = tokens.and_then(|t| t.wait_permissions(&caller.device_id))
+        else {
+            return Err(denied("Sync access was withdrawn."));
+        };
+        if !self.fast.ready()
+            || !eligible()
+            || caller.connections_only
+            || !rights.library
+            || self
+                .store
+                .sync_device_removed(&running.peer)
+                .map_err(fail)?
+            || !link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS)
+        {
+            return Err(denied("Sync access was withdrawn."));
+        }
+        Ok((link.categories, tier, rights.library, rights.connections))
+    }
+
+    pub(super) async fn peer_wait(
+        &self,
+        caller: &Caller,
+        args: &Value,
+    ) -> Result<Value, CommandError> {
+        // Include time queued behind a store step in the server deadline.
+        tokio::time::timeout(
+            Duration::from_secs(50),
+            self.wait_until_change(caller, args),
+        )
+        .await
+        .map_err(|_| fail("busy"))?
+    }
+
+    async fn wait_until_change(
+        &self,
+        caller: &Caller,
+        args: &Value,
+    ) -> Result<Value, CommandError> {
+        let invalid = || CommandError::invalid_argument("Invalid sync wait.");
+        let id = args["from"].as_str().ok_or_else(invalid)?;
+        let seen = args["seen"].as_str().ok_or_else(invalid)?;
+        if id.is_empty()
+            || id.len() > 128
+            || seen.len() > 128
+            || args.as_object().map(|o| o.len()) != Some(3)
+        {
+            return Err(invalid());
+        }
+        if caller.connections_only {
+            return Err(denied("Sync access was withdrawn."));
+        }
+        self.require_link_owner(caller, id)?;
+        let running = self.stops.admit(id);
+        let _held = {
+            let mut held = self.fast.held.lock().unwrap();
+            if held.len() >= 32 || !held.insert(id.to_owned()) {
+                return Err(fail("busy"));
+            }
+            Held(&self.fast, id)
+        };
+        let mut restored = self.store.sync_watch_restore();
+        let (rights, epoch, mut version) = {
+            let _gate = self.gate.lock().await;
+            let rights = self.wait_rights(caller, &running)?;
+            let epoch = self.store.sync_restore_epoch();
+            let mut cursors = self.fast.cursors.lock().unwrap();
+            let cursor = cursors.entry(id.to_owned()).or_insert_with(|| Cursor {
+                version: watch::channel(0).0,
+                categories: vec![],
+                generation: running.admitted,
+                epoch,
+            });
+            (rights, epoch, cursor.version.subscribe())
+        };
+        let mut count = running.count.clone();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(49);
+        loop {
+            let at = self
+                .fast
+                .at(epoch, running.admitted, *version.borrow_and_update());
+            if seen != at || tokio::time::Instant::now() >= deadline {
+                let _gate = self.gate.lock().await;
+                if self.wait_rights(caller, &running)? != rights
+                    || epoch != self.store.sync_restore_epoch()
+                {
+                    return Err(denied("Sync access was withdrawn."));
+                }
+                return Ok(json!({"changed":seen!=at,"at":at}));
+            }
+            tokio::select! {
+                _=count.wait_for(|n|*n!=running.admitted)=>return Err(fail(STOPPED)),
+                _=restored.changed()=>return Err(fail(STOPPED)),
+                _=version.changed()=>continue,
+                _=tokio::time::sleep_until(deadline)=>continue,
+                _=tokio::time::sleep(Duration::from_secs(1))=>{},
+            }
+            // Drop the select outputs (including wait_for's watch guard) before awaiting.
+            let _gate = self.gate.lock().await;
+            if self.wait_rights(caller, &running)? != rights
+                || epoch != self.store.sync_restore_epoch()
+            {
+                return Err(denied("Sync access was withdrawn."));
+            }
+        }
+    }
+
+    // A single writer transaction can produce many wakeups. Wait for quiet, but
+    // never let a continuous import keep moving the deadline.
+    async fn collect_loop(&self) {
+        loop {
+            self.fast.writes.notified().await;
+            if !eligible() {
+                continue;
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+            loop {
+                tokio::select! {
+                    biased;
+                    _=tokio::time::sleep_until(deadline)=>break,
+                    _=tokio::time::sleep(Duration::from_millis(300))=>break,
+                    _=self.fast.writes.notified()=>{},
+                }
+            }
+            let gate = self.gate.clone().lock_owned().await;
+            if eligible()
+                && self
+                    .store
+                    .sync_peers()
+                    .is_ok_and(|ps| ps.iter().any(|p| p.state == "active"))
+            {
+                let _ = on_store_gated(&self.store, gate, |s| s.sync_collect()).await;
+            }
+        }
+    }
+
+    async fn signals(&self) -> Vec<Running> {
+        self.fast.outbox.notified().await;
+        let _gate = self.gate.lock().await;
+        let mut jobs = vec![];
+        let Ok(changes) = self.store.sync_take_changes() else {
+            return jobs;
+        };
+        if !eligible() {
+            return jobs;
+        }
+        for link in self.store.sync_peers().unwrap_or_default() {
+            if link.state != "active" {
+                continue;
+            }
+            let mut running = self.stops.admit(&link.peer_id);
+            running.active = true;
+            if running.step(&self.store).is_err()
+                || self
+                    .store
+                    .sync_device_removed(&link.peer_id)
+                    .unwrap_or(true)
+            {
+                continue;
+            }
+            let Ok(rights) = self.peer_permissions(&link.peer_id) else {
+                continue;
+            };
+            let cursors = self.fast.cursors.lock().unwrap();
+            let cursor = cursors.get(&link.peer_id);
+            let negotiated = cursor.map_or(&link.categories, |c| &c.categories);
+            let categories: Vec<_> = negotiated
+                .iter()
+                .filter(|c| {
+                    link.categories.contains(c)
+                        && if c.as_str() == CATEGORY_CONNECTIONS {
+                            rights.connections
+                        } else {
+                            rights.library
+                        }
+                })
+                .cloned()
+                .collect();
+            if changes.pending(&link, &categories) {
+                if let Some(c) = cursor.filter(|c| {
+                    c.epoch == self.store.sync_restore_epoch() && c.generation == running.admitted
+                }) {
+                    c.version.send_modify(|n| *n += 1);
+                }
+                if link.role == "initiator" && !self.fast.queue(&link.peer_id).polling() {
+                    jobs.push(running);
+                }
+            }
+        }
+        jobs
+    }
+
+    async fn client_wait(&self, offer: Offer) -> Option<Running> {
+        let mut restored = self.store.sync_watch_restore();
+        let running = offer.running;
+        let mut count = running.count.clone();
+        let id = &running.peer;
+        let (client, me) = {
+            let _gate = self.gate.lock().await;
+            running.step(&self.store).ok()?;
+            let dir = self.store.sync_meta(&format!("peer_ref:{id}")).ok()??;
+            (
+                self.dial(&dir)
+                    .ok()?
+                    .with_call_timeout(Duration::from_secs(65)),
+                self.device_id().ok()?,
+            )
+        };
+        let mut delay = 1;
+        loop {
+            if !eligible()
+                || !self.fast.offers.lock().unwrap().contains_key(id)
+                || self.store.sync_restore_epoch() != offer.epoch
+                || running.check().is_err()
+            {
+                return None;
+            }
+            let message = json!({"op":"wait","from":me,"seen":offer.seen});
+            let started = Instant::now();
+            let result = tokio::select! {
+                _=restored.changed()=>return None,
+                _=count.wait_for(|n|*n!=running.admitted)=>return None,
+                reply=tokio::time::timeout(Duration::from_secs(65),client.call_tool("device_sync_peer",message))=>reply,
+            };
+            match result {
+                Ok(Ok(reply)) if reply["changed"] == true => {
+                    if reply["at"]
+                        .as_str()
+                        .and_then(|s| s.split_once('-'))
+                        .map(|p| p.0)
+                        != offer.seen.split_once('-').map(|p| p.0)
+                    {
+                        tokio::time::sleep(jitter(1)).await;
+                    }
+                    return (self.store.sync_restore_epoch() == offer.epoch).then_some(running);
+                }
+                Ok(Ok(reply))
+                    if reply["changed"] == false
+                        && started.elapsed() >= Duration::from_secs(45) =>
+                {
+                    delay = 1
+                }
+                Ok(Err(e)) if e.to_string().contains("busy") => return None,
+                _ => {
+                    // Repeated short proxy closes never reset the delay. Once it
+                    // reaches the cap let ordinary exchanges renegotiate.
+
+                    tokio::select! {
+                        _=count.wait_for(|n|*n!=running.admitted)=>return None,
+                        _=restored.changed()=>return None,
+                        _=tokio::time::sleep(jitter(delay))=>{},
+                    }
+                    if delay == 60 {
+                        return None;
+                    }
+                    delay = (delay * 2).min(60);
+                }
+            }
+        }
+    }
+
+    async fn wait_loop(&self) {
+        let mut waits = FuturesUnordered::new();
+        let mut active = std::collections::HashSet::new();
+        let mut runs = FuturesUnordered::new();
+        loop {
+            if eligible() {
+                for (id, offer) in self.fast.offers.lock().unwrap().iter() {
+                    if offer.running.check().is_err()
+                        || self.fast.queue(id).polling()
+                        || !active.insert(id.clone())
+                    {
+                        continue;
+                    }
+                    let (id, offer) = (id.clone(), offer.clone());
+                    waits.push(async move { (id, self.client_wait(offer).await) });
+                }
+            } else {
+                waits.clear();
+                active.clear();
+            }
+            tokio::select! {
+                _=self.fast.changed.notified()=>{},
+                _=mobile_changed()=>{
+                    waits.clear();
+                    active.clear();
+                },
+                Some((id,ready))=waits.next(), if !waits.is_empty()=>{
+                    self.fast.offers.lock().unwrap().remove(&id);
+                    if let Some(running)=ready.filter(|r|eligible() && r.check().is_ok()){
+                        runs.push(async move{let _=self.run_links(None,"signal",Some(vec![running])).await;id});
+                    }else{active.remove(&id);}
+                }
+                Some(id)=runs.next(), if !runs.is_empty()=>{active.remove(&id);}
+            }
+        }
+    }
+
+    pub(super) fn finish_pages(&self, peer: Option<&str>) {
+        if self.store.sync_finish_pages(peer).unwrap_or(false) {
+            if let Ok((_, _, change)) = self.store.sync_retry_unmaterialized_with_changes() {
+                if let Some(shown) = self.shown.get() {
+                    shown.note(change);
+                }
+            }
+        }
+    }
+
+    async fn rebuild_loop(&self) {
+        loop {
+            let cancelled = std::mem::take(&mut *self.fast.cancelled.lock().unwrap());
+            if !cancelled.is_empty() {
+                let _gate = self.gate.lock().await;
+                for id in cancelled {
+                    inline(|| self.finish_pages(Some(&id)));
+                }
+            }
+            let Some(next) = self.store.sync_next_rebuild() else {
+                self.fast.rebuild.notified().await;
+                continue;
+            };
+            tokio::select! {
+                _=self.fast.rebuild.notified()=>continue,
+                _=tokio::time::sleep_until(next.into())=>{},
+            }
+            let _gate = self.gate.lock().await;
+            inline(|| self.finish_pages(None));
+        }
+    }
+
+    async fn scheduler(&self) {
+        let (mut changed, mut any) =
+            burrata_providers::connections::watch_connections_changed(&self.store);
+        let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut jobs = FuturesUnordered::new();
+        let signals = self.signals();
+        tokio::pin!(signals);
+        loop {
+            tokio::select! {
+                _=timer.tick()=>{},
+                _=self.wake.notified()=>{},
+                _=changed.changed()=>{if !eligible(){continue;}},
+                _=any.changed()=>{if !eligible(){continue;}},
+                Some(_)=jobs.next(), if !jobs.is_empty()=>continue,
+                links=&mut signals=>{
+                    if !links.is_empty(){
+                        jobs.push(self.run_links(None,"signal",Some(links)).boxed());
+                    }
+                    signals.set(self.signals());
+                    continue;
+                }
+            }
+            inline(|| self.flush_revocations());
+            jobs.push(self.run_links(None, "background", None).boxed());
+        }
+    }
+
+    pub(super) fn background(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let service = self.clone();
+        let (writes, outbox) = (self.fast.writes.clone(), self.fast.outbox.clone());
+        let installed = self.store.sync_watch_writes(Arc::new(move |outgoing| {
+            if outgoing {
+                outbox.notify_one()
+            } else {
+                writes.notify_one()
+            }
+        }));
+        self.fast
+            .enabled
+            .store(installed.is_ok(), Ordering::Release);
+        tokio::spawn(async move {
+            tokio::join!(
+                service.scheduler(),
+                service.collect_loop(),
+                service.wait_loop(),
+                service.rebuild_loop()
+            );
+        })
+    }
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn allowed(visible: bool, unmetered: Option<bool>, age: Duration) -> bool {
+    visible && unmetered == Some(true) && age < Duration::from_secs(15)
+}
+
+#[cfg(target_os = "android")]
+static MOBILE: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+#[cfg(target_os = "android")]
+static MOBILE_CHANGE: Notify = Notify::const_new();
+
+#[cfg(target_os = "android")]
+pub fn mobile_state(visible: bool, unmetered: bool) {
+    let mut state = MOBILE.lock().unwrap();
+    let enabled = allowed(visible, Some(unmetered), Duration::ZERO);
+    if state.is_none_or(|(old, at)| {
+        old != enabled || (enabled && at.elapsed() >= Duration::from_secs(15))
+    }) {
+        MOBILE_CHANGE.notify_one();
+    }
+    *state = Some((enabled, Instant::now()));
+}
+
+pub(super) fn eligible() -> bool {
+    #[cfg(target_os = "android")]
+    return MOBILE
+        .lock()
+        .unwrap()
+        .is_some_and(|(enabled, at)| allowed(enabled, Some(enabled), at.elapsed()));
+    #[cfg(not(target_os = "android"))]
+    true
+}
+
+async fn mobile_changed() {
+    #[cfg(target_os = "android")]
+    {
+        loop {
+            let expiry = MOBILE
+                .lock()
+                .unwrap()
+                .and_then(|(enabled, at)| enabled.then_some(at + Duration::from_secs(15)));
+            let Some(end) = expiry.filter(|end| *end > Instant::now()) else {
+                MOBILE_CHANGE.notified().await;
+                return;
+            };
+            tokio::select! {
+                _=MOBILE_CHANGE.notified()=>return,
+                _=tokio::time::sleep_until(end.into())=>{
+                    // An unchanged network is refreshed without disturbing the wait.
+                    if !eligible(){return;}
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    std::future::pending::<()>().await;
+}
+
+#[test]
+fn mobile_requires_visible_and_recent_unmetered_network() {
+    assert!(allowed(true, Some(true), Duration::ZERO));
+    assert!(!allowed(false, Some(true), Duration::ZERO));
+    assert!(!allowed(true, None, Duration::ZERO));
+    assert!(!allowed(true, Some(false), Duration::ZERO));
+    assert!(!allowed(true, Some(true), Duration::from_secs(15)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_stalled_permits_yield_to_the_oldest_waiter() {
+    let fast = Fast::new();
+    let a = fast.queue("a");
+    let b = fast.queue("b");
+    let first = fast.permit().await.unwrap();
+    let second = fast.permit().await.unwrap();
+    a.start();
+    b.start();
+    let start = tokio::time::Instant::now();
+    let third = fast.permit();
+    tokio::pin!(third);
+    tokio::select! {
+        biased;
+        _=&mut third=>panic!("third permit granted too early"),
+        _=fast.stalled(&a)=>drop(first),
+        _=tokio::time::sleep(Duration::from_secs(61))=>panic!("stalled exchange kept its permit"),
+    }
+    assert_eq!(start.elapsed().as_secs(), 60);
+    let _third = tokio::time::timeout(Duration::from_secs(1), third)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(second);
+    a.failed();
+    assert!(a.cooling() && !b.cooling());
+    a.page();
+    assert!(!a.cooling());
+    for _ in 0..3 {
+        a.progress(true, false);
+    }
+    assert!(a.polling() && !b.polling());
+}

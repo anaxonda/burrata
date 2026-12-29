@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { GuestCollections, isGuestCollection } from "./guest-collections";
 import { GuestPlaylists, MemoryBackend, parseGuestExport } from "./guest-playlists";
 import { HttpTransport } from "./http-transport";
+import { entryToRemove, occurrenceRows } from "./playlist-rows";
 import type { Track } from "./types";
 
 const track = (id: string) => ({ id, title: `T${id}`, artist: "A" }) as unknown as Track;
@@ -75,8 +76,11 @@ describe("browser playlists as ordinary collections", () => {
 it("removes exactly the named copy of a repeated recording, as the normal playlist page asks", async () => {
   const c = new GuestCollections(new GuestPlaylists(new MemoryBackend()));
   const made = (await c.handle("create_collection", { name: "Repeats" })).value as { id: string };
-  await c.handle("append_playlist_entries", { collectionId: made.id, trackIds: ["1", "2", "1"], tracks: [track("1"), track("2")] });
-  expect((await c.handle("remove_playlist_entries", { playlistId: made.id, entries: [{ trackId: "1", ordinal: 1 }] })).value).toEqual({ playlistId: made.id, removed: [2] });
+  await c.handle("append_playlist_entries", { collectionId: made.id, trackIds: ["1", "2", "1"], tracks: [{ ...track("1"), playlistEntryId: "host-entry" }, track("2")] });
+  const page = (await c.handle("list_tracks_page", { collectionId: made.id })).value as { tracks: Track[] };
+  const entry = entryToRemove(occurrenceRows(page.tracks, true, true)[2]);
+  expect(entry).toEqual({ trackId: "1", ordinal: 1 });
+  expect((await c.handle("remove_playlist_entries", { playlistId: made.id, entries: [entry] })).value).toEqual({ playlistId: made.id, removed: [2] });
   const after = (await c.handle("list_tracks_page", { view: "collection", collectionId: made.id })).value as { tracks: Track[] };
   expect(after.tracks.map(item => item.id)).toEqual(["1", "2"]);
 });

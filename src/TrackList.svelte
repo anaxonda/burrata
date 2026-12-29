@@ -671,6 +671,7 @@
       pointer = event.pointerId; startY = event.clientY; row = node.closest("li");
       node.draggable = false;
       try { node.setPointerCapture(pointer); } catch { /* synthetic pointers */ }
+      row?.classList.add("touch-dragging");
       if (row) Object.assign(row.style, { position: "relative", zIndex: "2", pointerEvents: "none" });
     };
     const move = (event: PointerEvent) => { if (event.pointerId === pointer && row) row.style.transform = `translateY(${event.clientY - startY}px)`; };
@@ -679,6 +680,7 @@
       pointer = -1; node.draggable = true;
       const hit = drop ? document.elementsFromPoint(event.clientX, event.clientY)
         .find((element): element is HTMLElement => element instanceof HTMLElement && element.dataset.playlistPosition !== undefined && element.parentElement === row?.parentElement) : undefined;
+      row?.classList.remove("touch-dragging");
       if (row) for (const property of ["position", "z-index", "pointer-events", "transform"]) row.style.removeProperty(property);
       if (!hit || current.from === null) return;
       const bounds = hit.getBoundingClientRect();

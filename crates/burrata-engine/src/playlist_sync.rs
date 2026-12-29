@@ -318,7 +318,8 @@ fn sync_incremental(
             return Err(error);
         }
     };
-    if store.playlist_sync_revisions()?.generation == revisions.generation
+    if store.sync_pending_playlists()?.is_empty()
+        && store.playlist_sync_revisions()?.generation == revisions.generation
         && history.map(|h| h.mirror_revision()).transpose()? == history_revision
     {
         // Keep the *input* file token: concurrent edits can never be mistaken for our own writes.
@@ -1474,6 +1475,7 @@ fn portable_playlist_input_for_purpose(
         .into_iter()
         .find(|item| item.id == collection_id)
         .ok_or("Playlist not found")?;
+    require_finished_playlist(store, collection_id)?;
     let tracks = store.list_tracks("collection", Some(collection_id))?;
     let mut input =
         portable_playlist_input_for_tracks_base(store, collection_id, collection.name, &tracks)?;
@@ -2642,6 +2644,7 @@ fn portable_import_target(
                 .into_iter()
                 .find(|collection| collection.id == id)
                 .ok_or("Destination playlist was deleted or is unavailable")?;
+            require_finished_playlist(store, id)?;
             let sync_state = read_state(store)?;
             if sync_state
                 .sources
@@ -3642,6 +3645,14 @@ fn write_dj_xml(
     let mut playlists = Vec::new();
     if !selected.is_empty() {
         let mut collections = store.list_collections()?;
+        // The XML file is shared by all selected playlists.
+        if store
+            .sync_pending_playlists()?
+            .iter()
+            .any(|id| selected.contains(id.as_str()))
+        {
+            return Ok(0);
+        }
         collections.sort_unstable_by(|left, right| left.id.cmp(&right.id));
         for collection in collections {
             if selected.contains(collection.id.as_str()) {
@@ -3887,7 +3898,15 @@ fn safe_playlist_filename(title: &str) -> String {
     }
 }
 
+fn require_finished_playlist(store: &Store, collection_id: &str) -> Result<()> {
+    if store.sync_pending_playlists()?.contains(collection_id) {
+        return Err("This playlist is still syncing. Try again shortly.".into());
+    }
+    Ok(())
+}
+
 fn current_collection_tracks(store: &Store, collection_id: &str) -> Result<Vec<Track>> {
+    require_finished_playlist(store, collection_id)?;
     let snapshots = store.browser_snapshots_for_collection(collection_id)?;
     current_collection_tracks_from_snapshots(store, collection_id, &snapshots)
 }
@@ -4008,10 +4027,21 @@ pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<
     Ok(editable_collection(store, collection_id)?.0)
 }
 
-/// As `ensure_editable_collection`, with the revision of the copy when this call made it.
-fn editable_collection(store: &Store, collection_id: &str) -> Result<(String, Option<String>)> {
+/// The translation exists only for the operation which creates the copy.
+pub fn editable_collection_entries(
+    store: &Store,
+    collection_id: &str,
+) -> Result<(String, HashMap<String, String>)> {
+    let (id, _, ids) = editable_collection(store, collection_id)?;
+    Ok((id, ids))
+}
+
+fn editable_collection(
+    store: &Store,
+    collection_id: &str,
+) -> Result<(String, Option<String>, HashMap<String, String>)> {
     if let Some(existing) = existing_editable_collection(store, collection_id)? {
-        return Ok((existing, None));
+        return Ok((existing, None, HashMap::new()));
     }
     let mut state = read_state(store)?;
     let binding_path = state
@@ -4021,7 +4051,7 @@ fn editable_collection(store: &Store, collection_id: &str) -> Result<(String, Op
         .map(|(path, _)| path.clone());
     let is_browser = store.is_browser_source_collection(collection_id)?;
     if binding_path.is_none() && !is_browser {
-        return Ok((collection_id.to_owned(), None));
+        return Ok((collection_id.to_owned(), None, HashMap::new()));
     }
     let existing_copy = binding_path
         .as_ref()
@@ -4038,7 +4068,7 @@ fn editable_collection(store: &Store, collection_id: &str) -> Result<(String, Op
             .iter()
             .any(|collection| collection.id == personal_id)
         {
-            return Ok((personal_id, None));
+            return Ok((personal_id, None, HashMap::new()));
         }
     }
     let original = store
@@ -4049,7 +4079,7 @@ fn editable_collection(store: &Store, collection_id: &str) -> Result<(String, Op
     let tracks = current_collection_tracks(store, collection_id)?;
     let copy = store.create_collection(&playlist_name(&original.name, " (Personal copy)"))?;
     store.copy_guest_playlist_entries(collection_id, &copy.id)?;
-    store.replace_playlist_entries(&copy.id, &tracks)?;
+    let ids = store.populate_personal_copy(collection_id, &copy.id, &tracks)?;
     crate::playlist_hierarchy::copy_layout(store, collection_id, &copy.id)?;
     let revision = store.playlist_revision(&copy.id)?;
     state
@@ -4065,7 +4095,7 @@ fn editable_collection(store: &Store, collection_id: &str) -> Result<(String, Op
             .insert(collection_id.to_owned(), copy.id.clone());
     }
     persist_state(store, &state)?;
-    Ok((copy.id, Some(revision)))
+    Ok((copy.id, Some(revision), ids))
 }
 
 fn read_playlist(path: &Path) -> Result<String> {
@@ -5354,6 +5384,7 @@ fn write_mirrors(
     };
     let mirror_policy = crate::playlist_mirror_options::get_playlist_mirror_policy(store)?;
     let collections = store.list_collections()?;
+    let pending = store.sync_pending_playlists()?;
     let has_included_collection = collections.iter().any(|collection| {
         mirror_policy
             .playlists
@@ -5395,6 +5426,13 @@ fn write_mirrors(
     let mut publication_index = Publications::new(&dir, store.playlist_snapshot_retention());
     for collection in collections {
         std::thread::yield_now();
+        // Skip recovery and file edits too. Neither side has a baseline yet.
+        if pending.contains(&collection.id)
+            || mapped_personal_collection_id(state, &collection.id)
+                .is_some_and(|id| pending.contains(id))
+        {
+            continue;
+        }
         let mirror_options = mirror_policy
             .playlists
             .get(&collection.id)
@@ -6522,7 +6560,7 @@ fn apply_mirror_edit_with_options(
     let title = playlist_title(&contents)
         .filter(|name| *name != collection.name)
         .map(|name| playlist_name(&name, ""));
-    let (target_id, created) = editable_collection(store, collection_id)?;
+    let (target_id, created, _) = editable_collection(store, collection_id)?;
     // The playlist's own file, or the file of the protected original whose edits go to its personal copy.
     let own_file = target_id == collection_id;
     let current = if own_file {
@@ -8691,6 +8729,77 @@ mod tests {
             sync_playlists(&store, &settings).unwrap();
         }
         (dir, store, settings, a, b)
+    }
+
+    #[test]
+    fn mirrors_wait_for_the_first_device_sync_rebuild() {
+        let (dir, receiver, settings, _, _) = incremental_fixture();
+        let sender = crate::storage_open::open_store(&dir.path().join("sender.sqlite")).unwrap();
+        let id = sender.create_collection("Incoming").unwrap().id;
+        let song = Track {
+            id: "fixture:one".into(),
+            provider: "fixture".into(),
+            provider_id: "one".into(),
+            artist: "Artist".into(),
+            title: "One".into(),
+            ..Default::default()
+        };
+        sender
+            .replace_playlist_entries(&id, &[song.clone(), song])
+            .unwrap();
+        sender.sync_collect().unwrap();
+        let categories = vec!["library".to_owned()];
+        let peer = sender.sync_device_id().unwrap();
+        let (ops, _) = sender
+            .sync_ops_for(&receiver.sync_vv().unwrap(), &categories, 500)
+            .unwrap();
+        let (entries, header): (Vec<_>, Vec<_>) =
+            ops.into_iter().partition(|op| op.kind == "playlist_entry");
+        assert_eq!(entries.len(), 2);
+        receiver
+            .sync_apply_page(&peer, true, &header, &categories, true, true)
+            .unwrap();
+        let update = PortablePlaylistImportOptions {
+            mode: PortablePlaylistImportMode::Update,
+            target_collection_id: Some(id.clone()),
+            ..Default::default()
+        };
+        for page in [&[][..], entries.as_slice()] {
+            receiver
+                .sync_apply_page(&peer, true, page, &categories, false, true)
+                .unwrap();
+            force_sync(&receiver, &settings);
+            assert!(!read_state(&receiver)
+                .unwrap()
+                .mirror_paths
+                .contains_key(&id));
+            assert!(export_playlist_path(&receiver, &settings, &id).is_err());
+            assert!(portable_import_target(&receiver, &update).is_err());
+            assert!(receiver.list_playlist_occurrences(&id).unwrap().is_empty());
+        }
+        assert!(receiver.sync_finish_pages(Some(&peer)).unwrap());
+        force_sync(&receiver, &settings);
+        assert!(!read_state(&receiver)
+            .unwrap()
+            .mirror_paths
+            .contains_key(&id));
+        receiver.sync_retry_unmaterialized().unwrap();
+        sync_playlists(&receiver, &settings).unwrap();
+        assert_eq!(
+            portable_import_target(&receiver, &update)
+                .unwrap()
+                .unwrap()
+                .1,
+            2
+        );
+        let body = fs::read_to_string(&read_state(&receiver).unwrap().mirror_paths[&id]).unwrap();
+        assert_eq!(
+            crate::portable_playlist::parse(&body)
+                .unwrap()
+                .entries
+                .len(),
+            2
+        );
     }
 
     #[test]

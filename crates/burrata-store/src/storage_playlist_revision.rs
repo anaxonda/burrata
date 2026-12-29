@@ -255,9 +255,13 @@ impl Store {
                 assignments,
                 guard,
             ),
-            None => {
-                self.replace_playlist_entries_inner(collection_id, tracks, &HashMap::new(), guard)
-            }
+            None => self.replace_playlist_entries_inner(
+                collection_id,
+                tracks,
+                &HashMap::new(),
+                guard,
+                None,
+            ),
         }
     }
 }
@@ -383,6 +387,7 @@ impl ReplaceGuard<'_> {
                 params![name, collection_id],
             )
             .map_err(err)?;
+            Store::record_playlist_rename(conn, collection_id, name)?;
         }
         if self.revision.is_none() {
             return Ok(String::new());

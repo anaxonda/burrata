@@ -19,6 +19,8 @@ export type SyncPeerRow = {
   pendingLocal?: number;
   /** What the sync running right now has moved (a long first sync); null when idle. */
   syncing?: { received: number; sent: number; rounds: number; toSend?: number; active?: boolean } | null;
+  /** The last exchange ended with more to come; it goes on by itself. */
+  incomplete?: boolean;
   /** Hubs that carry this device's changes when there is no direct link (state via-hub). */
   viaHubs?: string[] | null;
   conflictsResolved?: number;
@@ -27,6 +29,8 @@ export type SyncPeerRow = {
   canLinkAgain?: boolean;
   /** When this link last moved changes (the last time the other device was seen). */
   lastAttemptAt?: string | null;
+  /** Some records do not sync although the link works. */
+  deliveryWarning?: string | null;
   /** Why the link is not moving right now, in plain words. */
   blockedReason?: string | null;
   /** The one-tap fix: "turnOnSharing" makes this computer visible on the network. */
@@ -65,6 +69,8 @@ export type DeviceSyncStatus = {
   /** This device's own key fingerprint, to compare with the other device. */
   fingerprint?: string;
   unappliedRecords?: number;
+  /** Received changes that could not be written here yet, without source hints. */
+  unappliedChanges?: number;
   trash?: TrashItem[];
   /** Notes changed on two devices at once: both texts were kept; newest first. */
   conflictLog?: { total: number; items: { at: string; kind: string; label: string; otherDevice: string; keptBoth: boolean }[] };
@@ -86,6 +92,23 @@ export function categoriesLabel(categories: SyncCategory[]): string {
   const labels: Record<SyncCategory, string> = { library: "Library data", history: "Play history", settings: "Settings", connections: "Connections", sources: "Source matches" };
   const names = categories.map((c) => labels[c] ?? c);
   return names.join(" and ") || "Nothing";
+}
+
+/** What a working link has not finished yet, for the device's line; empty when all is done. */
+export function unfinishedLine(peer: SyncPeerRow): string {
+  if (peer.state !== "active") return "";
+  const { active = false, received = 0, sent = 0, toSend = 0 } = peer.syncing ?? {};
+  // An ordinary exchange is over in a moment; only a long one is worth telling.
+  if ((peer.incomplete || (active && toSend > 500)) && received + sent > 0)
+    return `Still syncing · ${received.toLocaleString("en-US")} received, ${sent.toLocaleString("en-US")} sent`;
+  return peer.incomplete ? "Not everything is synced yet · continues by itself" : "";
+}
+
+/** Received changes this device could not apply. Records of a running sync wait too, but only for a moment. */
+export function unappliedLine(status: DeviceSyncStatus | null): string {
+  const waiting = status?.unappliedChanges ?? 0;
+  if (!waiting) return "";
+  return `${waiting.toLocaleString("en-US")} received change${waiting === 1 ? "" : "s"} not applied yet · tries again at every sync`;
 }
 
 export function peerLine(peer: SyncPeerRow, now = Date.now()): string {

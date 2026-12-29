@@ -703,7 +703,7 @@ pub(super) fn call<'a>(
                 }
                 let (tracks, total, availability, sort_pending) = ctx
                     .store
-                    .list_tracks_page_filtered(
+                    .track_page_rows_filtered(
                         view_name(&args.view),
                         args.collection_id.as_deref(),
                         limit,
@@ -717,6 +717,9 @@ pub(super) fn call<'a>(
                         args.provider.as_deref(),
                         args.added_from.as_deref(),
                         args.has_note.unwrap_or(false),
+                        true,
+                        args.offset.unwrap_or(0) == 0 && view_name(&args.view) != "works",
+                        true,
                     )
                     .map_err(failed)?;
                 let pending = matches!(
@@ -736,8 +739,18 @@ pub(super) fn call<'a>(
                 }
                 let mut sort_availability = to_json(sort_availability)?;
                 strip_file_fields_for(ctx.caller, &mut sort_availability);
+                let tracks: Vec<_> = tracks
+                    .into_iter()
+                    .filter_map(|row| {
+                        let mut track = track_for(ctx.caller, row.track?);
+                        if let Some(id) = row.playlist_entry_id {
+                            track["playlistEntryId"] = json!(id);
+                        }
+                        Some(track)
+                    })
+                    .collect();
                 Ok(json!({
-                    "tracks": tracks_json(ctx, tracks), "total": total, "offset": args.offset.unwrap_or(0),
+                    "tracks": tracks, "total": total, "offset": args.offset.unwrap_or(0),
                     "limit": limit, "sortAvailability": sort_availability,
                     "sortAvailabilityPending": pending, "sortPending": sort_pending
                 }))

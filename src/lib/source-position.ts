@@ -35,3 +35,11 @@ export function storedPlaylistOrdinals(tracks: Track[], displayIsStoredOrder: bo
     return (byId.get(track.id) ?? []).filter(other => other < p).length;
   });
 }
+
+/** New details for a row. Which playlist entry the row is never comes from another copy of the song. */
+export function withDetails(row: Track, details: Partial<Track>): Track {
+  const merged = { ...row, ...details, playlistEntryId: row.playlistEntryId };
+  const position = playlistPosition(row);
+  if (position !== null && merged.provenance && typeof merged.provenance === "object") merged.provenance = { ...merged.provenance as Record<string, unknown>, playlistPosition: position };
+  return merged;
+}

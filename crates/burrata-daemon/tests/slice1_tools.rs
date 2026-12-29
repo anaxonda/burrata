@@ -653,6 +653,18 @@ async fn playlists_are_renamed_reordered_and_trimmed_on_a_headless_host() {
     .await
     .unwrap();
     assert_eq!(order(), ["Song c", "Song a"]);
+    // Both list readings of the interface name the same entries.
+    let args = json!({"view": "collections", "collectionId": list.id, "limit": 10});
+    let page = h.full("ui_list_tracks_page", args.clone()).await.unwrap();
+    let prefix = h.full("list_track_prefix", args).await.unwrap();
+    let ids = |rows: &Value| -> Vec<Value> {
+        let rows = rows.as_array().unwrap();
+        rows.iter().map(|r| r["playlistEntryId"].clone()).collect()
+    };
+    assert_eq!(ids(&page["tracks"]), ids(&prefix["rows"]));
+    assert!(ids(&page["tracks"])
+        .iter()
+        .all(|id| id.as_str().is_some_and(|id| !id.is_empty())));
     h.full(
         "remove_from_collection",
         json!({"collectionId": list.id, "trackIds": [tracks[0].id]}),

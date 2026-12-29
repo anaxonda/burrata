@@ -88,4 +88,19 @@ describe("sync progress and hub membership lines", () => {
     const peer = { peerId: "p", name: "Desktop", state: "via-hub", categories: [], viaHubs: ["Home server"] };
     expect(peerLine(peer)).toContain("Syncs through Home server");
   });
+
+  it("says on the device's line what is not finished or not applied yet", () => {
+    const peer = (id: string, more: object = {}) => ({ peerId: id, name: id, state: "active", categories: ["library" as const], role: "initiator", ...more });
+    const lines = (status: object) => buildDeviceRows([], { ...sync([]), ...status }).map((row) => row.unfinished);
+    expect(lines({ peers: [peer("a")] })).toEqual([undefined]);
+    expect(lines({ peers: [peer("a", { incomplete: true })] })).toEqual(["Not everything is synced yet · continues by itself"]);
+    expect(lines({ peers: [peer("a", { incomplete: true, syncing: { received: 1200, sent: 5, rounds: 4, active: true } })] })).toEqual(["Still syncing · 1,200 received, 5 sent"]);
+    // Told once, even while another peer receives records.
+    expect(lines({ unappliedChanges: 3, peers: [peer("a"), peer("b", { hub: true })] })).toEqual([undefined, "3 received changes not applied yet · tries again at every sync"]);
+    expect(lines({ unappliedChanges: 3, peers: [peer("a", { syncing: { received: 9, sent: 0, rounds: 1, active: true } }), peer("b", { hub: true })] })).toEqual([undefined, "3 received changes not applied yet · tries again at every sync"]);
+    // Another device that is not finished does not hide it.
+    expect(lines({ unappliedChanges: 1, peers: [peer("a"), peer("b", { incomplete: true })] })).toEqual(["1 received change not applied yet · tries again at every sync", "Not everything is synced yet · continues by itself"]);
+    expect(lines({ unappliedChanges: 1, peers: [peer("a", { incomplete: true })] })).toEqual(["Not everything is synced yet · continues by itself · 1 received change not applied yet · tries again at every sync"]);
+    expect(lines({ unappliedChanges: 1, peers: [peer("a")] })).toEqual(["1 received change not applied yet · tries again at every sync"]);
+  });
 });

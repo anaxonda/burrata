@@ -597,3 +597,6 @@ The API lacks a reason for an unsupported route or a size limit. It also cannot 
 - Browser guests can use only the dictionaries installed on the host.
   `lookup_word_online` is denied to them, because the host's connection would
   send what a guest types to Wiktionary.
+## Playlist entries (2026-12-28)
+
+- [api] Done: `ui_list_tracks_page` and `list_track_prefix` rows carry `playlistEntryId`, and `remove_playlist_entries` takes `entries:[{trackId, entryId}]`, so a changed list never makes it remove another copy. `get_playlist` and the automation-shaped `list_tracks_page` do not carry it yet, and `move_playlist_entry` still goes by position.

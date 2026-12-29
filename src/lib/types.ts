@@ -31,6 +31,8 @@ export interface Track {
   isrc?: string | null;
   catalogNumber?: string | null;
   rank?: number | null;
+  /** Which entry of the open playlist this row is; it stays the same when the list changes. */
+  playlistEntryId?: string | null;
   previewUrl?: string | null;
   favorite: boolean;
   disposition?: string | null;

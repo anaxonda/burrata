@@ -152,10 +152,15 @@ pub enum SortAvailabilityState {
     Pending,
     Ready(std::collections::BTreeMap<String, bool>),
 }
-struct TrackPageRow {
-    listing_id: String,
-    playlist_position: Option<i64>,
-    track: Option<Track>,
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackPageRow {
+    pub listing_id: String,
+    pub playlist_position: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist_entry_id: Option<String>,
+    #[serde(skip)]
+    pub track: Option<Track>,
 }
 
 /// Expand immutable snapshot references for runtime and portable backup readers.
@@ -308,6 +313,9 @@ pub struct Store {
     sync_domains: Mutex<Vec<Arc<dyn device_sync::SyncDomain>>>,
     sync_verifier: Mutex<Option<device_sync::RecordVerifier>>,
     sync_flips: Mutex<device_sync::FlipWatch>,
+    sync_deferred: Mutex<device_sync::Deferred>,
+    sync_flush: Mutex<()>,
+    sync_epoch: tokio::sync::watch::Sender<u64>,
     /// Last fully compared saved-track revision, external data version and schema version.
     sync_saved_tracks_clean: Mutex<Option<(i64, i64, i64)>>,
     sync_playlist_entries_clean: Mutex<device_sync::PlaylistEntrySnapshotState>,
@@ -2089,6 +2097,9 @@ impl Store {
             sync_domains: Mutex::new(Vec::new()),
             sync_verifier: Mutex::new(None),
             sync_flips: Mutex::new(Default::default()),
+            sync_deferred: Default::default(),
+            sync_flush: Default::default(),
+            sync_epoch: tokio::sync::watch::channel(0).0,
             sync_saved_tracks_clean: Mutex::new(None),
             sync_playlist_entries_clean: Mutex::new(Default::default()),
             sync_history_clean: Mutex::new(None),
@@ -2162,6 +2173,8 @@ impl Store {
             return Err("Restore permit belongs to another library profile".into());
         }
         let connection = self.lock_connection()?;
+        self.sync_epoch.send_modify(|epoch| *epoch += 1);
+        self.sync_deferred.lock().map_err(err)?.reset();
         // A SQLite restore can replace pages without firing row triggers.
         *self.sync_saved_tracks_clean.lock().map_err(err)? = None;
         *self.sync_history_clean.lock().map_err(err)? = None;
@@ -4972,7 +4985,7 @@ impl Store {
             allow_sort_pending,
         )
     }
-    fn track_page_rows_filtered(
+    pub fn track_page_rows_filtered(
         &self,
         view: &str,
         collection_id: Option<&str>,
@@ -5894,6 +5907,9 @@ impl Store {
             has_page_effective_metadata,
             bpm_projection_coverage,
         );
+        // Carry the occurrence through both sorts in the same statement as the listing.
+        let ordered = position_expr == "e.position";
+        let occurrence = if ordered { "e.occurrence_id" } else { "NULL" };
         let page_sql = if use_bpm_projection_index {
             indexed_bpm_page_sql(
                 metadata_projection,
@@ -5930,14 +5946,14 @@ impl Store {
             });
             let name_order: &str = name_order;
             format!(
-                "WITH page_candidates AS MATERIALIZED (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,{sort_expr} AS sort_value,{name_projection}{tie_projection} {from_sql} WHERE {where_sql}), page_ids AS (SELECT page_rowid,playlist_position,ROW_NUMBER() OVER (ORDER BY (sort_value IS NULL) ASC,sort_value {direction},{name_order}{tie_order}) AS page_rank FROM page_candidates ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
+                "WITH page_candidates AS MATERIALIZED (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,{occurrence} AS entry_id,{sort_expr} AS sort_value,{name_projection}{tie_projection} {from_sql} WHERE {where_sql}), page_ids AS (SELECT page_rowid,playlist_position,entry_id,ROW_NUMBER() OVER (ORDER BY (sort_value IS NULL) ASC,sort_value {direction},{name_order}{tie_order}) AS page_rank FROM page_candidates ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position,page_ids.entry_id FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
             )
         } else {
             // Order and cut the page using only row IDs, then read metadata for
             // the returned rows. Sorting with the metadata column attached made
             // SQLite read every matching row's JSON to return one page.
             format!(
-                "WITH page_ids AS (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,ROW_NUMBER() OVER (ORDER BY {order}) AS page_rank {from_sql} WHERE {where_sql} ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
+                "WITH page_ids AS (SELECT l.rowid AS page_rowid,{position_expr} AS playlist_position,{occurrence} AS entry_id,ROW_NUMBER() OVER (ORDER BY {order}) AS page_rank {from_sql} WHERE {where_sql} ORDER BY page_rank LIMIT ? OFFSET ?) SELECT l.id,{metadata_projection},page_ids.playlist_position,page_ids.entry_id FROM page_ids JOIN catalog_listings l ON l.rowid=page_ids.page_rowid ORDER BY page_ids.page_rank"
             )
         };
         #[cfg(test)]
@@ -5951,6 +5967,11 @@ impl Store {
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,
                     r.get::<_, Option<i64>>(2).unwrap_or(None),
+                    if ordered {
+                        Some(r.get::<_, String>(3)?)
+                    } else {
+                        None
+                    },
                 ))
             })
             .map_err(err)?
@@ -5986,7 +6007,7 @@ impl Store {
         let mut hydrated = if hydrate_tracks && batch_hydration {
             let tracks = raw
                 .iter()
-                .map(|(_, metadata, _)| {
+                .map(|(_, metadata, _, _)| {
                     decode(
                         metadata
                             .clone()
@@ -6003,7 +6024,7 @@ impl Store {
         };
         let rows = raw
             .into_iter()
-            .map(|(listing_id, raw, position)| {
+            .map(|(listing_id, raw, position, playlist_entry_id)| {
                 let playlist_position = position.map(|position| position + 1);
                 let track = if hydrate_tracks {
                     let mut track = if let Some(hydrated) = hydrated.as_mut() {
@@ -6023,6 +6044,7 @@ impl Store {
                     None
                 };
                 Ok(TrackPageRow {
+                    playlist_entry_id,
                     listing_id,
                     playlist_position,
                     track,
@@ -6925,11 +6947,13 @@ impl Store {
         Ok(c)
     }
     pub fn rename_collection(&self, collection_id: &str, name: &str) -> Result<Collection> {
+        self.before_playlist_edit(collection_id)?;
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 120 {
             return Err("Collection name must contain 1–120 characters".into());
         }
-        let conn = self.lock_connection()?;
+        let mut writer = self.lock_connection()?;
+        let conn = writer.transaction().map_err(err)?;
         let changed = conn
             .execute(
                 "UPDATE collections SET name=?1 WHERE id=?2 AND deleted_at IS NULL",
@@ -6946,6 +6970,8 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(err)?;
+        Self::record_playlist_rename(&conn, collection_id, name)?;
+        conn.commit().map_err(err)?;
         Ok(Collection {
             id: collection_id.into(),
             name: name.into(),
@@ -6984,6 +7010,7 @@ impl Store {
     }
     /// Soft-delete a collection without removing its entries, source bindings, or audio assets.
     pub fn delete_collection(&self, collection_id: &str) -> Result<Collection> {
+        self.before_playlist_edit(collection_id)?;
         let conn = self.lock_connection()?;
         let changed = conn
             .execute(
@@ -7009,6 +7036,7 @@ impl Store {
     }
     /// Restore a soft-deleted collection under the same stable ID and ordered entries.
     pub fn restore_collection(&self, collection_id: &str) -> Result<Collection> {
+        self.before_playlist_edit(collection_id)?;
         let conn = self.lock_connection()?;
         let changed = conn
             .execute(
@@ -7066,6 +7094,7 @@ impl Store {
         tracks: &[Track],
         fill_evidence: bool,
     ) -> Result<()> {
+        self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let mut ordered_changed = false;
@@ -7131,6 +7160,7 @@ impl Store {
         reviewed_sources: &HashMap<usize, serde_json::Value>,
         fill_evidence: bool,
     ) -> Result<()> {
+        self.before_playlist_edit(collection_id)?;
         if tracks.len() > 100_000 {
             return Err("A playlist append is limited to 100000 occurrences".into());
         }
@@ -7207,22 +7237,7 @@ impl Store {
         &self,
         collection_id: &str,
     ) -> Result<Vec<OrderedPlaylistOccurrence>> {
-        let conn = self.lock_connection()?;
-        let mut statement = conn.prepare(
-            "SELECT occurrence_id,listing_id,position FROM playlist_ordered_entries WHERE collection_id=?1 ORDER BY position",
-        ).map_err(err)?;
-        let rows = statement
-            .query_map([collection_id], |row| {
-                Ok(OrderedPlaylistOccurrence {
-                    occurrence_id: row.get(0)?,
-                    listing_id: row.get(1)?,
-                    position: row.get(2)?,
-                })
-            })
-            .map_err(err)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(err)?;
-        Ok(rows)
+        ordered_occurrence_rows(&*self.lock_connection()?, collection_id)
     }
 
     /// Establish occurrence identities for an existing membership-only playlist.
@@ -7505,6 +7520,7 @@ impl Store {
         from: usize,
         to: usize,
     ) -> Result<bool> {
+        self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let mut rows = ordered_occurrence_rows(&tx, collection_id)?;
@@ -7556,6 +7572,7 @@ impl Store {
         collection_id: &str,
         occurrence_ids: &[String],
     ) -> Result<Vec<String>> {
+        self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let rows = ordered_occurrence_rows(&tx, collection_id)?;
@@ -7613,6 +7630,7 @@ impl Store {
             tracks,
             reviewed_sources,
             ReplaceGuard::default(),
+            None,
         )
         .map(|_| ())
     }
@@ -7632,16 +7650,36 @@ impl Store {
             contents: Some(expected),
             ..Default::default()
         };
-        self.replace_playlist_entries_inner(collection_id, tracks, &HashMap::new(), guard)
+        self.replace_playlist_entries_inner(collection_id, tracks, &HashMap::new(), guard, None)
             .map(|replaced| matches!(replaced, Replacement::Committed(_)))
     }
+    /// Only the creator of a personal copy may translate source entry ids.
+    pub fn populate_personal_copy(
+        &self,
+        source: &str,
+        target: &str,
+        tracks: &[Track],
+    ) -> Result<HashMap<String, String>> {
+        let mut ids = HashMap::new();
+        self.replace_playlist_entries_inner(
+            target,
+            tracks,
+            &HashMap::new(),
+            ReplaceGuard::default(),
+            Some((source, &mut ids)),
+        )?;
+        Ok(ids)
+    }
+
     fn replace_playlist_entries_inner(
         &self,
         collection_id: &str,
         tracks: &[Track],
         reviewed_sources: &HashMap<usize, serde_json::Value>,
         guard: ReplaceGuard<'_>,
+        copy: Option<(&str, &mut HashMap<String, String>)>,
     ) -> Result<Replacement> {
+        self.before_playlist_edit(collection_id)?;
         validate_reviewed_portable_sources(tracks, reviewed_sources)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -7680,6 +7718,23 @@ impl Store {
                 .zip(&occurrence_ids)
                 .map(|(track, occurrence)| (track.id.as_str(), occurrence.as_str())),
         )?;
+        if let Some((source, ids)) = copy {
+            // The new rows have no independent history. Bind their generated ids
+            // to the source order in this transaction, never to a later read.
+            let original = ordered_occurrence_rows(&tx, source)?;
+            if original
+                .iter()
+                .map(|row| &row.listing_id)
+                .eq(tracks.iter().map(|track| &track.id))
+            {
+                ids.extend(
+                    original
+                        .into_iter()
+                        .map(|row| row.occurrence_id)
+                        .zip(occurrence_ids),
+                );
+            }
+        }
         let committed = guard.finish(&tx, collection_id)?;
         tx.commit().map_err(err)?;
         Ok(Replacement::Committed(committed))
@@ -7727,6 +7782,7 @@ impl Store {
         assignments: &[Option<String>],
         guard: ReplaceGuard<'_>,
     ) -> Result<Replacement> {
+        self.before_playlist_edit(collection_id)?;
         const MAX_SECTIONS: usize = 256;
         if sections.len() > MAX_SECTIONS
             || assignments.len() != tracks.len()
@@ -7858,6 +7914,7 @@ impl Store {
     /// Remove selected recordings from one collection while preserving their catalog entries
     /// and memberships in every other collection.
     pub fn remove_from_collection(&self, collection_id: &str, track_ids: &[String]) -> Result<()> {
+        self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let exists: bool = tx

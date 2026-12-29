@@ -194,6 +194,31 @@ mod tests {
         assert_eq!(*tokens.0.lock().unwrap(), ["old-link", "old-grant"]);
         assert!(peers.revocations().unwrap().is_empty());
     }
+    #[tokio::test]
+    async fn a_stop_is_only_confirmed_once_the_running_step_has_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync = service(&dir.path().join("library.db"), Arc::new(NoPeers::default()));
+        sync.store
+            .sync_peer_activate("phone", "Phone", &["library".into()], "initiator")
+            .unwrap();
+        let running = sync.stops.admit("phone");
+        let step = Arc::clone(&sync.gate).lock_owned().await;
+        assert!(sync.stop("phone").await.is_err());
+        // Not confirmed, but the exchange already knows and starts no other step.
+        assert!(running.step(&sync.store).is_err());
+        assert_eq!(
+            sync.store.sync_peer("phone").unwrap().unwrap().state,
+            "stopped"
+        );
+        drop(step);
+        assert_eq!(sync.stop("phone").await.unwrap()["state"], "stopped");
+        // An exchange admitted while the link was stopped ends with the next stop.
+        let resuming = sync.stops.admit("phone");
+        assert!(resuming.step(&sync.store).is_ok());
+        sync.stop("phone").await.unwrap();
+        assert!(resuming.step(&sync.store).is_err());
+        assert!(sync.stops.admit("other").step(&sync.store).is_ok());
+    }
     #[test]
     fn a_sign_in_two_devices_use_is_kept_until_both_are_removed() {
         let dir = tempfile::tempdir().unwrap();

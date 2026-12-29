@@ -91,7 +91,8 @@ export class GuestCollections {
           const track = snapshots.get(trackId);
           // `guestPosition` is the entry's place in the stored order, so removing or moving one copy of a repeated track is exact.
           // The list reorders by the 1-based `playlistPosition`.
-          return track ? [{ ...track, guestPosition: position, provenance: { ...(track.provenance as object), playlistPosition: position + 1 } }] : [];
+          // A snapshot can come from a host playlist. Its entry id belongs only there.
+          return track ? [{ ...track, playlistEntryId: undefined, guestPosition: position, provenance: { ...(track.provenance as object), playlistPosition: position + 1 } }] : [];
         });
         const folded = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase();
         const needle = folded(String(args.query ?? "").trim());

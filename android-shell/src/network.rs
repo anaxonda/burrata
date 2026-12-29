@@ -72,3 +72,14 @@ mod tests {
         assert_eq!(current_target().quality, StreamingQuality::Best);
     }
 }
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_burrata_discovery_MainActivity_syncNetwork(
+    _: jni::JNIEnv,
+    _: jni::objects::JObject,
+    visible: jni::sys::jboolean,
+    unmetered: jni::sys::jboolean,
+) {
+    burrata_service::device_sync::mobile_state(visible != 0, unmetered != 0);
+}

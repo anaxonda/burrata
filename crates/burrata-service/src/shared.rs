@@ -399,20 +399,35 @@ pub fn remove_playlist_entries(
     Ok(json!({"playlistId":id,"removed":removed,"absent":absent}))
 }
 
-/// Removes specific playlist entries: the `ordinal`-th (0-based, in playlist
-/// order) occurrence of each track. Other copies of the same track stay.
+/// One playlist entry to remove.
+pub struct EntryToRemove {
+    pub track_id: String,
+    /// The `playlistEntryId` of a listed row. It alone decides, wherever the entry is now.
+    pub entry_id: Option<String>,
+    /// Without an id: the n-th (0-based, in playlist order) copy of the track.
+    pub ordinal: Option<usize>,
+}
+
+/// Removes specific playlist entries. Other copies of the same track stay.
 /// Entries that do not exist are reported as absent. Returns
-/// `{playlistId, removed:[{trackId, ordinal, occurrenceId}], absent:[{trackId, ordinal}]}`.
+/// `{playlistId, removed:[{trackId, ordinal, occurrenceId}], absent:[{trackId, ordinal}]}`,
+/// with `entryId` for entries named by id.
 pub fn remove_playlist_occurrence_entries(
     store: &Store,
     collection_id: &str,
-    entries: &[(String, usize)],
+    entries: &[EntryToRemove],
     dry_run: bool,
-    resolve: impl FnOnce(&Store, &str) -> Result<String, String>,
+    resolve: impl FnOnce(
+        &Store,
+        &str,
+    ) -> Result<(String, std::collections::HashMap<String, String>), String>,
 ) -> Result<Value, String> {
     let _library_write = store.try_library_write()?;
-    let id = if dry_run {
-        previewed_collection(store, collection_id)?
+    let (id, copied) = if dry_run {
+        (
+            previewed_collection(store, collection_id)?,
+            Default::default(),
+        )
     } else {
         resolve(store, collection_id)?
     };
@@ -420,22 +435,40 @@ pub fn remove_playlist_occurrence_entries(
         store.ensure_playlist_occurrence_ids(&id)?;
     }
     let occurrences = store.list_playlist_occurrences(&id)?;
+    // Only a freshly created copy shares the source order and has an ID map.
+    // For an existing copy, return its playlistId so the caller can reselect.
+    let can_use_ordinal = id == collection_id || !copied.is_empty();
     let mut removed = Vec::new();
     let mut absent = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (track_id, ordinal) in entries {
-        if !seen.insert((track_id.clone(), *ordinal)) {
+    for entry in entries {
+        let track_id = &entry.track_id;
+        let found = match (&entry.entry_id, entry.ordinal) {
+            (Some(wanted), _) => occurrences
+                .iter()
+                .position(|row| &row.occurrence_id == copied.get(wanted).unwrap_or(wanted))
+                .filter(|place| &occurrences[*place].listing_id == track_id),
+            (None, Some(ordinal)) if can_use_ordinal => occurrences
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| &row.listing_id == track_id)
+                .nth(ordinal)
+                .map(|(place, _)| place),
+            (None, _) => None,
+        };
+        if !seen.insert((track_id, &entry.entry_id, entry.ordinal)) {
             continue;
         }
-        match occurrences
-            .iter()
-            .filter(|row| &row.listing_id == track_id)
-            .nth(*ordinal)
-        {
-            Some(row) => removed.push(
-                json!({"trackId":track_id,"ordinal":ordinal,"occurrenceId":row.occurrence_id}),
-            ),
-            None => absent.push(json!({"trackId":track_id,"ordinal":ordinal})),
+        let mut row = json!({"trackId":track_id,"ordinal":entry.ordinal});
+        if let Some(wanted) = &entry.entry_id {
+            row["entryId"] = json!(wanted);
+        }
+        match found {
+            Some(place) => {
+                row["occurrenceId"] = json!(occurrences[place].occurrence_id);
+                removed.push(row);
+            }
+            None => absent.push(row),
         }
     }
     if !dry_run && !removed.is_empty() {
@@ -961,11 +994,250 @@ mod tests {
         assert_eq!(plan["absent"], json!(["catalog:b"]));
         let done = remove_playlist_entries(&store, &original, &ids, false, to_copy).unwrap();
         assert_eq!(plan, done);
-        let entry = [("catalog:b".to_string(), 0)];
+        let entry = [entry("b", 0)];
         let plan =
-            remove_playlist_occurrence_entries(&store, &original, &entry, true, to_copy).unwrap();
+            remove_playlist_occurrence_entries(&store, &original, &entry, true, editable).unwrap();
         assert_eq!(plan["playlistId"], json!(copy));
         assert_eq!(plan["removed"], json!([]));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn entry(track: &str, ordinal: usize) -> EntryToRemove {
+        EntryToRemove {
+            track_id: format!("catalog:{track}"),
+            entry_id: None,
+            ordinal: Some(ordinal),
+        }
+    }
+
+    fn editable(
+        store: &Store,
+        id: &str,
+    ) -> Result<(String, std::collections::HashMap<String, String>), String> {
+        burrata_engine::playlist_sync::editable_collection_entries(store, id)
+    }
+
+    fn protect(store: &Store, id: &str) {
+        store
+            .set_json_preference(
+                "playlistSync.v1",
+                &json!({"sources":{"fixture":{"collectionId":id,"snapshots":[]}}}),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn original_ids_and_ordinals_cannot_remove_reordered_duplicates_from_an_existing_copy() {
+        let (store, dir) = test_store();
+        let original = playlist_of(&store, &["a", "a", "b"]);
+        protect(&store, &original);
+        let source = store.list_playlist_occurrences(&original).unwrap();
+        let (copy, map) = editable(&store, &original).unwrap();
+        assert_eq!(map.len(), 3);
+        let tracks = store.list_tracks("collection", Some(&copy)).unwrap();
+        store
+            .replace_playlist_entries_with_portable_sections(
+                &copy,
+                &tracks,
+                &[burrata_core::portable_playlist::NamedItem {
+                    id: "s1".into(),
+                    name: "Intro".into(),
+                    ..Default::default()
+                }],
+                &[Some("s1".into()), None, None],
+            )
+            .unwrap();
+        let keys = [0, 1].map(|i| format!("{copy}/{}", map[&source[i].occurrence_id]));
+        for (key, body) in keys.iter().zip(["first", "second"]) {
+            store
+                .set_note("playlist_entry", key, "A", body, None)
+                .unwrap();
+        }
+        store.move_playlist_occurrence(&copy, 0, 1).unwrap();
+        let before = store.list_playlist_occurrences(&copy).unwrap();
+        assert_eq!(before[0].occurrence_id, map[&source[1].occurrence_id]);
+        let layout = store.playlist_contents(&copy).unwrap();
+        assert!(layout.iter().any(|line| line.starts_with("entry 1 ")));
+        let entries = [0, 1].map(|i| EntryToRemove {
+            entry_id: Some(source[i].occurrence_id.clone()),
+            ..entry("a", i)
+        });
+        let ordinals = [entry("a", 0), entry("a", 1)];
+        drop(store);
+        for (request, dry_run) in [
+            (&entries[..1], false),
+            (&entries[..], false),
+            (&ordinals[..1], true),
+            (&ordinals[..1], false),
+            (&ordinals[..1], false),
+            (&ordinals[..], false),
+            (&ordinals[..], false),
+        ] {
+            let store = Store::open(
+                &dir.join("library.sqlite"),
+                std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap();
+            let result =
+                remove_playlist_occurrence_entries(&store, &original, request, dry_run, editable)
+                    .unwrap();
+            assert_eq!(result["playlistId"], copy);
+            assert_eq!(result["removed"], json!([]));
+            assert_eq!(result["absent"].as_array().unwrap().len(), request.len());
+            assert_eq!(store.list_playlist_occurrences(&copy).unwrap(), before);
+            assert_eq!(store.playlist_contents(&copy).unwrap(), layout);
+            for (key, body) in keys.iter().zip(["first", "second"]) {
+                assert_eq!(
+                    store.get_note("playlist_entry", key).unwrap().unwrap().body,
+                    body
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn ordinals_work_when_creating_a_copy_and_when_addressing_it_directly() {
+        let (store, dir) = test_store();
+        let original = playlist_of(&store, &["a", "b", "a"]);
+        protect(&store, &original);
+        let remove_first = |id: &str| {
+            remove_playlist_occurrence_entries(&store, id, &[entry("a", 0)], false, editable)
+                .unwrap()
+        };
+        let result = remove_first(&original);
+        let copy = result["playlistId"].as_str().unwrap();
+        assert_ne!(copy, original);
+        assert_eq!(order(&store, copy), ["b", "a"]);
+        assert_eq!(remove_first(&original)["removed"], json!([]));
+        assert_eq!(order(&store, copy), ["b", "a"]);
+        remove_first(copy);
+        assert_eq!(order(&store, copy), ["b"]);
+        assert_eq!(order(&store, &original), ["a", "b", "a"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn page_and_prefix_keep_their_ids_across_a_boundary_insertion() {
+        let (store, dir) = test_store();
+        let id = playlist_of(&store, &["a", "b", "a"]);
+        let read = |offset, hydrate| {
+            store
+                .track_page_rows_filtered(
+                    "collection",
+                    Some(&id),
+                    2,
+                    offset,
+                    None,
+                    Some("sourceOrder"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    hydrate,
+                    false,
+                    false,
+                )
+                .unwrap()
+                .0
+        };
+        let first = read(0, true);
+        let last = read(2, false);
+        let key = format!("{id}/{}", first[0].playlist_entry_id.as_ref().unwrap());
+        store
+            .set_note("playlist_entry", &key, "A", "keep", None)
+            .unwrap();
+        store
+            .append_playlist_entries(&id, &[cached(&store, "a")])
+            .unwrap();
+        store.move_playlist_occurrence(&id, 3, 0).unwrap();
+        let next = read(2, true);
+        assert_eq!(first[1].playlist_entry_id, next[0].playlist_entry_id);
+        assert_eq!(last[0].playlist_entry_id, next[1].playlist_entry_id);
+        let before = store.list_playlist_occurrences(&id).unwrap();
+        let batch = [&first[1], &last[0]].map(|row| EntryToRemove {
+            track_id: row.listing_id.clone(),
+            entry_id: row.playlist_entry_id.clone(),
+            ordinal: None,
+        });
+        let result =
+            remove_playlist_occurrence_entries(&store, &id, &batch, false, editable).unwrap();
+        assert_eq!(result["removed"].as_array().unwrap().len(), 2);
+        assert_eq!(store.list_playlist_occurrences(&id).unwrap(), before[..2]);
+        assert_eq!(
+            store
+                .get_note("playlist_entry", &key)
+                .unwrap()
+                .unwrap()
+                .body,
+            "keep"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_entry_named_by_id_is_removed_wherever_it_is_now() {
+        let (store, dir) = test_store();
+        let id = playlist_of(&store, &["a", "b", "a"]);
+        let read = |hydrate| {
+            store
+                .track_page_rows_filtered(
+                    "collection",
+                    Some(&id),
+                    3,
+                    0,
+                    None,
+                    Some("sourceOrder"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    hydrate,
+                    false,
+                    false,
+                )
+                .unwrap()
+                .0
+        };
+        let page = read(true);
+        let prefix = read(false);
+        let ids = [0, 2].map(|i| page[i].playlist_entry_id.clone().unwrap());
+        assert_eq!(prefix[2].playlist_entry_id.as_ref(), Some(&ids[1]));
+        assert_ne!(ids[0], ids[1]);
+        // Another copy of the song now stands where the wanted one was.
+        store.move_playlist_occurrence(&id, 0, 2).unwrap();
+        let named = |track: &str, entry_id: &str| EntryToRemove {
+            track_id: format!("catalog:{track}"),
+            entry_id: Some(entry_id.to_owned()),
+            ordinal: Some(0),
+        };
+        let wrong = [named("b", &ids[0]), named("a", "unknown")];
+        let none =
+            remove_playlist_occurrence_entries(&store, &id, &wrong, false, editable).unwrap();
+        assert_eq!(none["removed"], json!([]));
+        let wanted = [named("a", &ids[0])];
+        for removed in [1, 0] {
+            let done =
+                remove_playlist_occurrence_entries(&store, &id, &wanted, false, editable).unwrap();
+            assert_eq!(done["removed"].as_array().unwrap().len(), removed);
+            let left = store.list_playlist_occurrences(&id).unwrap();
+            assert_eq!(left.len(), 2);
+            assert!(left.iter().any(|row| row.occurrence_id == ids[1]));
+        }
+        // An edit that first makes a personal copy finds the entry at the same place.
+        protect(&store, &id);
+        let last = [named("a", &ids[1])];
+        let done = remove_playlist_occurrence_entries(&store, &id, &last, false, editable).unwrap();
+        let copy = done["playlistId"].as_str().unwrap().to_owned();
+        assert_ne!(id, copy);
+        assert_eq!(order(&store, &copy), ["b"]);
+        assert_eq!(order(&store, &id), ["b", "a"]);
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -973,24 +1245,25 @@ mod tests {
     fn removing_one_entry_keeps_other_copies_and_is_repeatable() {
         let (store, dir) = test_store();
         let id = playlist_of(&store, &["a", "b", "a"]);
-        let entry = |track: &str, ordinal: usize| (format!("catalog:{track}"), ordinal);
         let plan = remove_playlist_occurrence_entries(
             &store,
             &id,
             &[entry("a", 1), entry("a", 2)],
             true,
-            same,
+            editable,
         )
         .unwrap();
         assert_eq!(plan["removed"].as_array().unwrap().len(), 1);
         assert_eq!(plan["absent"], json!([{"trackId":"catalog:a","ordinal":2}]));
         assert_eq!(order(&store, &id), ["a", "b", "a"]);
         let done =
-            remove_playlist_occurrence_entries(&store, &id, &[entry("a", 1)], false, same).unwrap();
+            remove_playlist_occurrence_entries(&store, &id, &[entry("a", 1)], false, editable)
+                .unwrap();
         assert_eq!(done["removed"].as_array().unwrap().len(), 1);
         assert_eq!(order(&store, &id), ["a", "b"]);
         let again =
-            remove_playlist_occurrence_entries(&store, &id, &[entry("a", 1)], false, same).unwrap();
+            remove_playlist_occurrence_entries(&store, &id, &[entry("a", 1)], false, editable)
+                .unwrap();
         assert_eq!(again["removed"], json!([]));
         assert_eq!(order(&store, &id), ["a", "b"]);
         std::fs::remove_dir_all(dir).ok();
