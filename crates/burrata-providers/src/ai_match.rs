@@ -642,6 +642,53 @@ fn names_song(candidate: &Candidate, titles: &[String]) -> bool {
         })
 }
 
+// A substring can name the act being covered. Require a whole credit from
+// the catalog, even when the AI supplied another spelling.
+fn performer_agrees(candidate: &Candidate, names: &[String], prefix: bool) -> bool {
+    let credited = |value: &str| {
+        let name = search_fold(value);
+        !name.is_empty() && names.iter().any(|artist| search_fold(artist) == name)
+    };
+    let meta = candidate.source_metadata.as_ref().unwrap_or(&Value::Null);
+    let mut performer = prefix;
+    for channel in [
+        candidate.uploader.as_deref(),
+        meta["channel"].as_str(),
+        meta["uploader"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let channel = channel.trim();
+        if let Some(topic) = channel.strip_suffix(" - Topic") {
+            if !credited(topic) {
+                return false;
+            }
+            performer = true;
+        } else {
+            performer |= credited(channel);
+        }
+    }
+    for credit in [meta["artist"].as_str(), meta["catalogArtist"].as_str()]
+        .into_iter()
+        .flatten()
+        .chain(
+            meta["artists"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .filter(|value| !value.trim().is_empty())
+    {
+        if !credited(credit) {
+            return false;
+        }
+        performer = true;
+    }
+    performer
+}
+
 // Only a missing label can excuse a version conflict. Account for the entire caption
 // so a named mix, a different edit or another song cannot hide behind a familiar suffix.
 fn missing_label(track: &Track, candidate: &Candidate, names: &[String]) -> bool {
@@ -698,12 +745,13 @@ fn missing_label(track: &Track, candidate: &Candidate, names: &[String]) -> bool
     }
     let base = search_fold(base);
     let title = search_fold(title);
-    if base.chars().filter(|c| c.is_alphanumeric()).count() < 2
-        || !(title == base
-            || names
-                .iter()
-                .any(|artist| title == format!("{} {base}", search_fold(artist))))
-    {
+    if base.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+        return false;
+    }
+    let prefix = names
+        .iter()
+        .any(|artist| title == format!("{} {base}", search_fold(artist)));
+    if (title != base && !prefix) || !performer_agrees(candidate, names, prefix) {
         return false;
     }
     // Recheck the extracted upload too. A separate mix or a different track field
@@ -794,7 +842,10 @@ impl Fitness {
         compared.dimensions.isrc != Conflict
             && compared.dimensions.runtime != Conflict
             && ((kinds_fit && compared.dimensions.version != Conflict)
-                || (can_omit && artist && missing_label(track, candidate, &names)))
+                || (can_omit
+                    && artist
+                    && compared.dimensions.artists != Conflict
+                    && missing_label(track, candidate, &self.artist_names)))
     }
 }
 

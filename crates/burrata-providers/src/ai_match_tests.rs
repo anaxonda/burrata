@@ -669,6 +669,95 @@ fn a_missing_label_needs_both_names_and_at_most_two_seconds() {
     }
 }
 
+#[tokio::test]
+async fn a_missing_edit_cannot_hide_a_tribute_at_selection_or_playback() {
+    let original = "Dur-Dur Band - Topic";
+    let tribute = "Dur-Dur Band Tribute - Topic";
+    for (index, (channel, credits, accepted)) in [
+        (tribute, json!({}), false),
+        (
+            tribute,
+            json!({"artist":"Dur-Dur Band Tribute","artists":["Dur-Dur Band Tribute"]}),
+            false,
+        ),
+        (original, json!({"artist":"Dur-Dur Band Tribute"}), false),
+        (
+            original,
+            json!({"artist":"Dur-Dur Band","artists":["Dur-Dur Band Tribute"]}),
+            false,
+        ),
+        (
+            original,
+            json!({"artist":"Dur-Dur Band","artists":["Dur-Dur Band"]}),
+            true,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_directory, store) = store();
+        let mut settings = store.settings().unwrap();
+        settings.yt_dlp_path = "/unused-recovery-fixture".into();
+        store.save_settings(&settings).unwrap();
+        let track = Track {
+            title: "Dooyo (Radio Edit)".into(),
+            artist: "Dur-Dur Band".into(),
+            album: Some("Volume 5".into()),
+            duration_seconds: Some(203.),
+            ..named(&format!("dooyo{index}"))
+        };
+        let mut selected = upload("WyKA8p7Vkyc", "Dooyo", channel, 203.);
+        selected.source_metadata = Some(credits.clone());
+        let ai = || FakeAi::new(&[r#"{"match":1}"#]);
+        let judged = asker(&store, ai(), track.clone())
+            .ask(&[selected], true)
+            .await
+            .unwrap();
+        assert_eq!(judged.choice.is_some(), accepted, "{index}");
+        assert_eq!(
+            store.ai_match_record(&track.id).unwrap()["match"].is_object(),
+            accepted
+        );
+
+        // Search named the original band. Only the fresh extraction reveals the credit.
+        let mut fresh_track = track.clone();
+        fresh_track.id.push_str("fresh");
+        let search = upload("WyKA8p7Vkyc", "Dooyo", original, 203.);
+        let judge = asker(&store, ai(), fresh_track.clone());
+        let choice = judge.ask(&[search], true).await.unwrap().choice.unwrap();
+        let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+        let mut fixture = extraction(&fresh_track, deadline, 203.);
+        let audio = &mut Arc::get_mut(&mut fixture).unwrap().audio;
+        audio.resolved_title = Some(choice.title.clone());
+        audio.resolved_provider_id = Some("WyKA8p7Vkyc".into());
+        let mut metadata = credits;
+        metadata["channel"] = json!(channel);
+        audio.source_metadata = Some(metadata);
+        let manager = playback_manager(&store, "https://ai.example/v1".into())
+            .with_recovery_fixture_for_test(fixture);
+        let (_stop, cancel) = watch::channel(false);
+        let played = open(
+            &store,
+            &manager,
+            &fresh_track,
+            choice,
+            cancel,
+            &SourceTrace::new(None, None, None),
+            deadline,
+            |fresh| judge.fitness.fits(&store, &fresh_track, fresh, ""),
+        )
+        .await;
+        let record = store.ai_match_record(&fresh_track.id).unwrap();
+        assert_eq!(played.is_some(), accepted, "{index}");
+        assert_eq!(record["match"].is_object(), accepted);
+        if let Some(source) = played {
+            assert!(is_ai_match(source.candidate.as_ref().unwrap()));
+        } else {
+            assert_eq!(record["rejected"], json!(["youtube:WyKA8p7Vkyc"]));
+        }
+    }
+}
+
 #[test]
 fn official_videos_are_known_by_their_name() {
     for title in [
