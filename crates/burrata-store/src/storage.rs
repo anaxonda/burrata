@@ -299,7 +299,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
 #[derive(Default)]
 pub struct RadioRecordingLinks {
     pub by_id: HashMap<String, String>,
-    // An entry (even an empty one) requires an exact match for coded observations.
+    // An empty entry means listings have codes but no unambiguous match.
     pub by_isrc: HashMap<String, HashMap<String, String>>,
 }
 
@@ -309,9 +309,9 @@ impl RadioRecordingLinks {
             .isrc
             .as_deref()
             .and_then(burrata_core::recording_identity::normalize_isrc);
-        match (code, self.by_isrc.get(&song.id)) {
-            (Some(code), Some(links)) => links.get(&code),
-            _ => self.by_id.get(&song.id),
+        match code {
+            Some(code) => self.by_isrc.get(&song.id)?.get(&code),
+            None => self.by_id.get(&song.id),
         }
     }
 }

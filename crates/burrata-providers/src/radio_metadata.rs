@@ -1151,25 +1151,41 @@ async fn run_songrec_cancellable(
         permit = tokio::time::timeout_at(expires, service.gate.lock()) => permit
             .map_err(|_| "SongRec was busy for too long".to_owned())?,
     };
-    if *cancel.borrow() {
-        return Err("Audio identification was cancelled".into());
-    }
-    service.admit(automatic)?;
-    if !wanted() {
-        return Err("Song recognition was turned off".into());
-    }
-    let mut child = tokio::process::Command::new(songrec);
-    tools::configure_no_console_tokio(&mut child);
-    let mut child = child
+    let mut command = tokio::process::Command::new(songrec);
+    tools::configure_no_console_tokio(&mut command);
+    command
         .arg("recognize")
         .arg("--json")
         .arg(wav)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| "SongRec could not start recognition.".to_owned())?;
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    let retry_until = expires.min(tokio::time::Instant::now() + Duration::from_millis(250));
+    let mut child = loop {
+        if *cancel.borrow() {
+            return Err("Audio identification was cancelled".into());
+        }
+        service.admit(automatic)?;
+        if !wanted() {
+            return Err("Song recognition was turned off".into());
+        }
+        match command.spawn() {
+            Ok(child) => break child,
+            // A concurrent fork can briefly inherit a writer to a newly installed executable.
+            #[cfg(unix)]
+            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
+                tokio::select! {
+                    biased;
+                    _ = recognition_cancelled(&mut cancel) => return Err("Audio identification was cancelled".into()),
+                    _ = tokio::time::sleep_until(retry_until) => return Err("SongRec could not start recognition.".into()),
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+            }
+            Err(_) => return Err("SongRec could not start recognition.".into()),
+        }
+    };
     let stdout = child.stdout.take().ok_or("SongRec output is unavailable")?;
     let stderr = child.stderr.take().ok_or("SongRec output is unavailable")?;
     // Recognition JSON is small. Bound hostile/broken recognizer output while
@@ -1696,6 +1712,28 @@ mod tests {
         );
         std::fs::remove_file(&wav).unwrap();
         assert!(service.gate.try_lock().is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn songrec_waits_for_a_transient_executable_writer() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-songrec");
+        fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let writer = fs::OpenOptions::new().write(true).open(&script).unwrap();
+        let (_keep, cancel) = watch::channel(false);
+        let service = Service::default();
+        let (result, ()) = tokio::join!(
+            biased;
+            run_songrec_cancellable(
+                &script, Path::new("unused.wav"), cancel, &service, false, &|| true,
+                Duration::from_secs(5),
+            ),
+            async { drop(writer) }
+        );
+        assert!(result.unwrap().is_empty());
     }
 
     #[cfg(unix)]

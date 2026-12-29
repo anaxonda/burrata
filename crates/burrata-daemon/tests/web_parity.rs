@@ -513,11 +513,12 @@ async fn radio_favorites_share_one_catalog_membership() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn radio_favorites_distinguish_recordings_after_catalog_refresh_and_restart() {
-    check_radio_favorites(true).await;
-    check_radio_favorites(false).await;
+    check_radio_favorites(true, false).await;
+    check_radio_favorites(false, false).await;
+    check_radio_favorites(false, true).await;
 }
 
-async fn check_radio_favorites(studio_has_isrc: bool) {
+async fn check_radio_favorites(studio_has_isrc: bool, uncoded_first: bool) {
     use burrata_providers::radio::radio_song_track;
     use burrata_providers::radio_song::{CatalogAnswers, Resolution};
 
@@ -550,7 +551,12 @@ async fn check_radio_favorites(studio_has_isrc: bool) {
         studio.isrc = None;
     }
     let mut h = Harness::start().await;
-    for (song, catalog) in [(&a, &studio), (&b, &live)] {
+    let mut first = a.clone();
+    if uncoded_first {
+        first.isrc = None;
+        first.provenance["recognitionIdentifiers"] = json!({});
+    }
+    for (song, catalog) in [(&first, &studio), (&b, &live)] {
         assert!(matches!(
             CatalogAnswers::default().adopt(
                 &h.daemon.service.ctx.store,
@@ -560,7 +566,19 @@ async fn check_radio_favorites(studio_has_isrc: bool) {
             ),
             Some(Resolution::Resolved(_))
         ));
-        if song.isrc == a.isrc {
+        if catalog.id == studio.id {
+            if uncoded_first {
+                h.full("set_favorite", json!({"track":first,"value":true}))
+                    .await
+                    .unwrap();
+                h.full("set_favorite", json!({"track":b,"value":false}))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+                    json!([studio.id])
+                );
+            }
             h.full("set_favorite", json!({"track":a,"value":true}))
                 .await
                 .unwrap();

@@ -1315,6 +1315,24 @@ pub(super) fn call<'a>(
                         {
                             linked = store.get_track(id).map_err(failed)?;
                         }
+                    } else if value && !links.by_isrc.contains_key(&track.id) {
+                        // A unique uncoded link is only a candidate. Recheck the saved
+                        // catalog row and record this observation before using it.
+                        if let Some(id) = links.by_id.get(&track.id) {
+                            if let Some(row) = store.get_track(id).map_err(failed)? {
+                                let provider = row.provider.clone();
+                                if let Some(crate::radio_song::Resolution::Resolved(saved)) =
+                                    burrata_providers::radio_song::CatalogAnswers::default().adopt(
+                                        store,
+                                        &track,
+                                        &mut vec![row],
+                                        &provider,
+                                    )
+                                {
+                                    linked = Some(*saved);
+                                }
+                            }
+                        }
                     }
                     // A fallback like can coexist with the later catalog like.
                     if !value {

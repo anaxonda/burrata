@@ -14506,7 +14506,7 @@ describe("native playback frontend", () => {
     expectNoPlaybackStart();
   });
 
-  it.each(["fresh", "already liked", "undo during lookup", "different ISRC"])("shares the radio heart with the catalog recording (%s)", async scenario => {
+  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link"])("shares the radio heart with the catalog recording (%s)", async scenario => {
     const original = mocks.call.getMockImplementation()!;
     let finishFavorite!: () => void;
     const favoriteWrite = new Promise<void>(resolve => { finishFavorite = resolve; });
@@ -14523,10 +14523,13 @@ describe("native playback frontend", () => {
         const radioLinks: Record<string, string> = linked ? { [otherRadioTrack.id]: catalogId } : {};
         const byCode: Record<string, string> = {};
         if (linked) byCode.USABC1234567 = catalogId;
-        if (conflict) byCode.USABC1234568 = studioId;
+        if (scenario === "different ISRC") byCode.USABC1234568 = studioId;
         if (!linked && conflict) radioLinks[currentRadioTrack.id] = studioId;
         if (linked && !conflict) radioLinks[currentRadioTrack.id] = catalogId;
-        return args?.includeRadioLinks ? { items, radioLinks, radioLinksByIsrc: { [currentRadioTrack.id]: byCode } } : items;
+        return args?.includeRadioLinks ? { items, radioLinks, radioLinksByIsrc: {
+          ...(Object.keys(byCode).length ? { [currentRadioTrack.id]: byCode } : {}),
+          ...(linked ? { [otherRadioTrack.id]: { USABC1234567: catalogId } } : {}),
+        } } : items;
       }
       return original(command, args);
     });
@@ -14543,7 +14546,7 @@ describe("native playback frontend", () => {
     const otherHash = "b".repeat(64);
     const otherRadioTrack = { ...currentRadioTrack, id: `radio_song:${otherHash}`, providerId: otherHash, title: "Earlier broadcast" };
     historyEntries = [{ id: "prior", track: otherRadioTrack, provider: "radio", sessionId: "prior", playedAt: "2026-10-12T10:00:00Z" }];
-    const conflict = scenario === "different ISRC";
+    const conflict = scenario === "different ISRC" || scenario === "uncoded link";
     const studioId = "musicbrainz:studio";
     if (conflict) favoriteTrackIds.add(studioId);
     let linked = scenario === "already liked";

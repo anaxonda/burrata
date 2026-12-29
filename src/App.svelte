@@ -1417,7 +1417,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (webDevice.active?.guest || track.provider !== "radio_song") return track.id;
     const code = normalizeRecordingIsrc(track.isrc);
     const matches = links.radioLinksByIsrc?.[track.id];
-    const recording = code && matches ? matches[code] : links.radioLinks[track.id];
+    const recording = code ? matches?.[code] : links.radioLinks[track.id];
     // Keep optimistic writes for distinct observations separate until the server resolves them.
     return recording ?? (code && !savedFavoriteIds?.has(track.id) ? track.id + "#" + code : track.id);
   }
