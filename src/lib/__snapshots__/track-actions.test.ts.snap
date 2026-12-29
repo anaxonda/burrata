@@ -26,6 +26,7 @@ exports[`buildActionGroups > snapshot of the full album menu 1`] = `
   {
     "entries": [
       "Go to artist [user]",
+      "Browse catalog [search]",
       "Open album [album]",
     ],
     "group": "goto",
@@ -70,18 +71,21 @@ exports[`buildActionGroups > snapshot of the full artist menu 1`] = `
   },
   {
     "entries": [
+      "Play next [next]",
       "Add to queue [queue]",
     ],
     "group": "queue",
   },
   {
     "entries": [
+      "Add to playlist… [playlist-add]",
       "Save artist [heart]",
     ],
     "group": "library",
   },
   {
     "entries": [
+      "Browse catalog [search]",
       "Open artist [user]",
       "Show merged artist [user]",
     ],

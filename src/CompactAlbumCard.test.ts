@@ -38,6 +38,14 @@ describe("quiet grid card", () => {
     target.querySelector<HTMLElement>(".card-cover")!.click();
     expect(onTitle).toHaveBeenCalledTimes(2);
   });
+  it.each(["grid", "list"])("omits empty menus in %s layout", async layout => {
+    const target = render({ layout, actions: {} });
+    await tick();
+    expect(target.querySelector(".release-more")).toBeNull();
+    target.querySelector("article")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    await tick();
+    expect(document.querySelector("dialog")).toBeNull();
+  });
   it("Detailed cards restores the verbose line without the button row", async () => {
     gridCardPrefs.detailed = true;
     const target = render({ quietMeta: "1990" });

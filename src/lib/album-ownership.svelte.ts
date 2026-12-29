@@ -1,5 +1,6 @@
 import { createOwnershipCache, ownedTrackIds } from "./local-ownership";
 import { call } from "./api";
+import { webDevice } from "./web-device.svelte";
 import type { ArtistReleaseRef } from "./artist-types";
 import type { Track } from "./types";
 
@@ -30,12 +31,12 @@ export function albumOwnershipCounts(albums: () => readonly AlbumOwnershipInput[
   });
   $effect(() => {
     void revision;
-    const loaded = albums().filter(item => item.tracks.length);
+    const loaded = webDevice.hostTool("local_ownership") ? albums().filter(item => item.tracks.length) : [];
     let active = true;
     const check = () => void Promise.all([
       cache.read(loaded.flatMap(item => item.tracks)),
       Promise.all(loaded.map(item => {
-        if (!item.release || item.tracks.length > 500) return [];
+        if (!item.release || item.tracks.length > 500 || !webDevice.hostTool("list_release_owned_tracks")) return [];
         return call<string[]>("list_release_owned_tracks", {
           provider: item.release.provider, releaseId: item.release.id,
           listingIds: item.tracks.map(track => track.id),

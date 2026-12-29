@@ -190,6 +190,7 @@ describe("PartyGuest", () => {
     await settle();
     const tabs = [...target.querySelectorAll(".tabs button")].map((b) => b.textContent);
     expect(tabs).toEqual(["Search", "Queue", "Now Playing"]);
+    expect(target.querySelector('[aria-label="Page options"], .library-browser')).toBeNull();
     target.querySelectorAll<HTMLButtonElement>(".tabs button")[1]!.click();
     await settle();
     expect(target.querySelector<HTMLElement>('[aria-label="Queue"]')!.hidden).toBe(false);

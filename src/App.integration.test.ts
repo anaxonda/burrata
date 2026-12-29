@@ -14373,6 +14373,68 @@ describe("native playback frontend", () => {
     });
   });
 
+  it.each(["online", "offline", "local", "host", "catalog"])("routes the phone album link and shows progress for %s", async role => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    mocks.webPhone = true;
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.stubGlobal("innerWidth", 320);
+    vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
+    const track = { ...savedTrack, provenance: role === "online" ? { albumId: "1234567890123456789012" } : {}, id: role === "local" ? "local:one" : "spotify:one", provider: role === "local" ? "local" : "spotify", album: "Test Album" };
+    const artist = { provider: "musicbrainz", id: "11111111-1111-4111-8111-111111111111" };
+    const release = { release: { ...artist, id: "22222222-2222-4222-8222-222222222222" }, title: track.album,
+      sourceUrl: "https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222", credits: [{ name: track.artist, artist }], tracks: [] };
+    const original = mocks.call.getMockImplementation()!;
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => finish = resolve);
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_library_entities") return { items: [{ id: "guest-album:" + track.id, kind: "album", name: track.album, artist: track.artist, provider: "spotify", trackCount: 1 }], total: 1 };
+      if (command === "get_library_entity") return { id: args.id, kind: "album", name: track.album, artist: track.artist, trackCount: 1 };
+      if (command === "list_library_entity_tracks") return { tracks: [track], total: 1 };
+      if (command === "get_cached_track_album") return null;
+      if (command === "resolve_track_album") {
+        await pending;
+        return { status: "resolved", destination: { release, artist } };
+      }
+      if (command === "get_release_tracks") return [track, { ...track, id: "second", title: "Second song" }];
+      return original(command, args);
+    });
+    if (role !== "host") {
+      webDevice.active = { player: {} as never, http: {} as never, guest: true };
+      webDevice.me = { kind: "guest", permissions: { library: { mode: "all" }, searchOnline: role !== "offline", playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    }
+    try {
+      mountNative(makeNativeSnapshot({ status: "playing", track, trackId: track.id, queue: [track], currentIndex: 0, paused: false }));
+      await settle();
+      if (role === "catalog") {
+        [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")].find(b => /Albums/.test(b.textContent ?? ""))!.click();
+        await waitFor(() => expect(document.querySelector(".entity-card .album-title")).toBeTruthy());
+        document.querySelector<HTMLButtonElement>(".entity-card .album-title")!.click(); await settle();
+        document.querySelector<HTMLButtonElement>('[aria-label="More album actions for Test Album"]')!.click(); await settle();
+        expect(document.querySelector('[data-testid="album-page-options"]')).toBeNull();
+        mocks.call.mockClear();
+        [...document.querySelectorAll<HTMLButtonElement>(".sheet-row")].find(b => b.textContent?.trim() === "Find complete album")!.click();
+      } else {
+        document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
+        await settle();
+        mocks.call.mockClear();
+        document.querySelector<HTMLButtonElement>("footer .phone-recording-links .album-link")!.click();
+      }
+      await settle();
+      expect(document.querySelector(".phone-np")).toBeNull();
+      if (role === "local" || role === "offline") {
+        expect(mocks.call).toHaveBeenCalledWith("get_library_entity", { id: "guest-album:" + track.id });
+        expect(mocks.call.mock.calls.some(([command]) => command === "resolve_track_album")).toBe(false);
+      } else {
+        expect(document.querySelector(".banner.notice")?.textContent).toContain("Finding album…");
+        expect(mocks.call.mock.calls.some(([command]) => command === "get_library_entity")).toBe(false);
+        if (role === "online") expect(mocks.call.mock.calls.some(([command]) => command === "get_managed_provider_session_status")).toBe(false);
+        finish();
+        await waitFor(() => expect(document.querySelector(".release-view")?.textContent).toContain("Second song"));
+        if (role !== "host") expect(mocks.call.mock.calls.some(([command]) => ["local_ownership", "list_release_owned_tracks"].includes(command))).toBe(false);
+      }
+    } finally { finish(); webDevice.active = null; webDevice.me = null; }
+  });
+
   it.each(["row", "Now Playing"])("opens artist and album pages from the web phone %s", async (surface) => {
     mocks.webPhone = true;
     if (surface === "row") localStorage.setItem("burrata.phone.library", "tracks");
@@ -16133,6 +16195,36 @@ describe("narrow phone navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>('dialog[aria-label="Page options"] button')].find(button => button.textContent?.trim() === label)!.click(); await settle();
     expect(document.querySelector(dialog)).not.toBeNull();
   });
+  it.each(["online", "offline", "host"])("keeps Full screen accessible without a one-item menu for %s", async role => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    mocks.webPhone = true;
+    Object.defineProperty(document, "fullscreenEnabled", { value: true, configurable: true });
+    const request = vi.fn(async () => {});
+    document.documentElement.requestFullscreen = request;
+    if (role !== "host") {
+      webDevice.active = { player: {} as never, http: {} as never, guest: true };
+      webDevice.me = { kind: "guest", permissions: { library: { mode: "all" }, searchOnline: role === "online", playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    }
+    try {
+      await mountPhone();
+      await openHome("Tracks");
+      expect(Boolean(document.querySelector('[aria-label="Page options"]'))).toBe(role === "host");
+      if (role === "host") {
+        document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click(); await settle();
+        expect(document.querySelector('dialog[aria-label="Page options"]')?.textContent).toContain("Full screen");
+      } else {
+        document.querySelector<HTMLButtonElement>('.phone-tab[aria-label="Settings"], [aria-label="Library settings"]')!.click();
+        await settle();
+        [...document.querySelectorAll<HTMLButtonElement>(".guest-settings button")].find(b => b.textContent === "Full screen")!.click();
+        expect(request).toHaveBeenCalledOnce();
+      }
+    } finally {
+      Reflect.deleteProperty(document, "fullscreenEnabled");
+      Reflect.deleteProperty(document.documentElement, "requestFullscreen");
+      webDevice.active = null; webDevice.me = null;
+    }
+  });
+
   it("opens Settings as a category list; a category is its own page and Back returns to the list", async () => {
     await mountPhone();
     document.querySelector<HTMLButtonElement>('.phone-tab[aria-label="Settings"], [aria-label="Library settings"]')!.click();

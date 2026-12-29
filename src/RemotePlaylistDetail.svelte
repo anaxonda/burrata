@@ -9,7 +9,8 @@
   import ActionMenu from "./ActionMenu.svelte";
   import CollectionActions from "./CollectionActions.svelte";
   import MenuIcon from "./MenuIcon.svelte";
-  import { requestPageOptions } from "./lib/page-options";
+  import { pageOptionsAvailable, requestPageOptions } from "./lib/page-options";
+  const hasPageOptions = pageOptionsAvailable();
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import TrackList from "./TrackList.svelte";
@@ -385,7 +386,7 @@
       {/if}
       <button disabled={!visibleTracks.length} onclick={() => queueAll("next")}><MenuIcon name="play" /><span>Play {actionScope} next</span></button>
       <button disabled={!visibleTracks.length} onclick={() => queueAll("append")}><MenuIcon name="queue" /><span>Queue {actionScope}</span></button>
-      {#if mobileListActions}<button onclick={() => { queueAnchor = null; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
+      {#if mobileListActions && hasPageOptions()}<button onclick={() => { queueAnchor = null; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
     </ActionMenu>
   {/if}
   <!-- Nothing to filter once a load has ended with no tracks. -->
