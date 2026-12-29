@@ -1,5 +1,7 @@
 //! Playback orchestration for the shared policy evaluator. Transport verification
 //! stays here; provider-specific matching decisions belong to recording_match.
+#[path = "playback_caption.rs"]
+mod caption;
 use super::*;
 use crate::recording_match::{
     self, Comparison, MatchAction, MatchAssessment, MatchLevel, MatchRelationship, MatchStage,
@@ -205,7 +207,7 @@ fn assessment_with_options(
     stage: MatchStage,
     options: crate::recording_match::FlexibleMatchingOptions,
 ) -> MatchAssessment {
-    assess_scoped_comparison(
+    let mut result = assess_scoped_comparison(
         store,
         track,
         aliases,
@@ -218,7 +220,34 @@ fn assessment_with_options(
         level,
         stage,
         options,
-    )
+    );
+    if candidate.provider != "youtube" {
+        return result;
+    }
+    if level != MatchLevel::Exact && result.action != MatchAction::Accept {
+        if let Some((mut request, comparison)) =
+            caption::comparison(track, candidate, stage, &result)
+        {
+            if request.isrc.is_none() && track.provenance["manualFields"]["isrc"] != true {
+                request.isrc = known_isrc.map(str::to_owned);
+            }
+            let mut found =
+                recording_match::assess_with_options(&request, &comparison, level, stage, &options);
+            if found.dimensions.artists == Comparison::Agree
+                && found.dimensions.title == Comparison::Agree
+                && matches!(found.action, MatchAction::Accept | MatchAction::Inspect)
+                && found.relationship != MatchRelationship::Alternative
+            {
+                found.playback_only = true;
+                result = crate::recording_match_context::cap_playback_only(track, level, found);
+            }
+        }
+    }
+    if caption::exercise(track, candidate) {
+        result.playback_only = true;
+        result = crate::recording_match_context::cap_playback_only(track, level, result);
+    }
+    result
 }
 
 struct ScopedComparison<'a> {
@@ -1144,6 +1173,9 @@ pub fn candidate_order_reason(
     candidate: &Candidate,
     result: CandidateGateResult,
 ) -> &'static str {
+    if caption::exercise(track, candidate) {
+        return "exercise_last";
+    }
     let is_topic = candidate_uploader_authority_rank(track, candidate) == 0;
     let runtime_conflict = candidate_runtime_rank(track, candidate) == 2;
     let version_conflict = candidate_unrequested_version_rank(track, candidate) == 1;
@@ -1325,7 +1357,11 @@ pub fn priority(
     let plausibility = recording_match::search_plausibility_penalty(_track, candidate);
     (
         (
-            candidate_music_song_rank(_track, candidate, result.path.accepted()),
+            if caption::exercise(_track, candidate) {
+                2
+            } else {
+                candidate_music_song_rank(_track, candidate, result.path.accepted())
+            },
             candidate_music_video_penalty(_track, candidate),
             gate_class,
             uploader_authority,
@@ -1959,7 +1995,10 @@ fn finish_accepted_verification(
     extractor: bool,
     expected_id: &str,
 ) -> VerifiedRecordingProof {
-    let playback_only = a.playback_only || crate::radio_song::is_playback_lead(track);
+    let playback_only = a.playback_only
+        || crate::radio_song::is_playback_lead(track)
+        || caption::exercise(track, candidate)
+        || caption::exercise(track, &resolved);
     if playback_only {
         crate::radio_song::mark_unverified(&mut resolved);
     }
@@ -2285,6 +2324,9 @@ pub fn cached_direct_allowed(
     level: MatchLevel,
     options: crate::recording_match::FlexibleMatchingOptions,
 ) -> bool {
+    if caption::exercise(track, candidate) || crate::radio_song::is_playback_only(candidate) {
+        return false;
+    }
     if !crate::youtube_recording_metadata::catalog_context_matches_request(
         track,
         candidate.source_metadata.as_ref().unwrap_or(&Value::Null),
@@ -2370,6 +2412,245 @@ fn cached_exact_fingerprint_allows_direct(
 
 #[cfg(test)]
 mod tests {
+    mod caption_tests {
+        use super::*;
+
+        fn upload(title: &str, channel: &str, seconds: f64) -> Value {
+            json!({
+                "id":"abcdefghijk", "title":title, "channel":channel, "uploader":channel,
+                "duration":seconds, "webpage_url":"https://www.youtube.com/watch?v=abcdefghijk"
+            })
+        }
+
+        fn resolve(
+            store: &Store,
+            song: &Track,
+            flat: &Candidate,
+            info: &Value,
+            level: MatchLevel,
+        ) -> Option<Candidate> {
+            let fresh = acquisition::extractor_identity_fields(flat, info);
+            let mut extracted = audio("", Value::Null);
+            extracted.duration_seconds = fresh.duration_seconds;
+            extracted.source_metadata = fresh.source_metadata;
+            extracted.resolved_title = fresh.resolved_title;
+            extracted.resolved_provider_id = fresh.resolved_provider_id;
+            let mut row = flat.clone();
+            verify_with_discogs_credit_variant_and_options(
+                song,
+                &[],
+                &[],
+                None,
+                &mut row,
+                &extracted,
+                true,
+                level,
+                store,
+                None,
+                Default::default(),
+            )?;
+            Some(row)
+        }
+
+        #[test]
+        fn youtube_caption_search_and_fresh_extraction() {
+            let (_dir, store) = store();
+            for (id, title, artist, wanted, caption, channel, actual) in [
+                (
+                    "3624936022",
+                    "انت عمري",
+                    "Umm Kulthum",
+                    3551.,
+                    "انت عمري",
+                    "Om Kolthoum - Topic",
+                    3552.,
+                ),
+                (
+                    "1101967232",
+                    "Nassam Aleina El Hawa",
+                    "Fairuz",
+                    229.,
+                    "Fairuz / Nassam Alayna el Hawa",
+                    "ferfecirkara",
+                    229.,
+                ),
+                (
+                    "1584126722",
+                    "Ana Wa Laila",
+                    "Kadim Al Sahir",
+                    808.,
+                    "Kadim Al Saher Ana Wa Laila كاظم الساهر - انا وليلى",
+                    "Fawaz Alhassani",
+                    808.,
+                ),
+                (
+                    "78459307",
+                    "הפרח בגני",
+                    "Zohar Argov",
+                    220.,
+                    "זוהר ארגוב הפרח בגני",
+                    "Zoharargovofficial",
+                    219.,
+                ),
+                (
+                    "3488801021",
+                    "ความเชื่อ (feat. แอ๊ด คาราบาว)",
+                    "Bodyslam",
+                    297.,
+                    "ความเชื่อ",
+                    "bodyslam",
+                    298.,
+                ),
+                (
+                    "2914900221",
+                    "เหงา เหงา (Insomnia)",
+                    "Ink Waruntorn",
+                    292.,
+                    "Ngao Ngao (Insomnia)",
+                    "INK WARUNTORN",
+                    293.,
+                ),
+                (
+                    "3489034801",
+                    "สบาย สบาย",
+                    "เบิร์ด ธงไชย",
+                    219.,
+                    "สบาย สบาย -​ เบิร์ด ธงไชย อัลบั้ม สบาย สบาย [Official Audio]",
+                    "Bird Thongchai",
+                    220.,
+                ),
+                (
+                    "62528193",
+                    "ส้มตำ",
+                    "พุ่มพวง ดวงจันทร์ ( ท็อปไลน์ )",
+                    212.,
+                    "ส้มตำ - พุ่มพวง ดวงจันทร์ [OFFICIAL Audio]",
+                    "Topline Digital Network",
+                    213.,
+                ),
+            ] {
+                let song = Track {
+                    id: format!("deezer:{id}"),
+                    provider: "deezer".into(),
+                    provider_id: id.into(),
+                    artist: artist.into(),
+                    title: title.into(),
+                    duration_seconds: Some(wanted),
+                    ..Track::default()
+                };
+                let info = upload(caption, channel, actual);
+                let flat = acquisition::flat_search_candidate(&info, "youtube");
+                let level = MatchLevel::Balanced;
+                let (gate, diagnostic) =
+                    evaluate_with_diagnostics(&song, &[], &[], None, &flat, level, &store);
+                assert!(gate.accepted(), "{title}: {diagnostic:?}");
+                let found = resolve(&store, &song, &flat, &info, level)
+                    .unwrap_or_else(|| panic!("{title}"));
+                assert_eq!(found.title, caption);
+                for suffix in ["Cover", "Live", "Karaoke", "حفلة", "קריוקי", "คาราโอเกะ"]
+                {
+                    let changed = upload(&format!("{caption} ({suffix})"), channel, actual);
+                    assert!(
+                        resolve(&store, &song, &flat, &changed, level).is_none(),
+                        "{title}: {suffix}"
+                    );
+                }
+                let mut conflict = info.clone();
+                conflict["artists"] = json!(["Somebody Else"]);
+                assert!(
+                    resolve(&store, &song, &flat, &conflict, level).is_none(),
+                    "{title}"
+                );
+                let other = upload(caption, channel, wanted + 3.);
+                assert!(
+                    resolve(&store, &song, &flat, &other, level).is_none(),
+                    "{title}"
+                );
+                if title.contains("feat.") || title.contains("Insomnia") {
+                    let other = upload(caption, "Unrelated singer", actual);
+                    assert!(
+                        resolve(&store, &song, &flat, &other, level).is_none(),
+                        "{title}"
+                    );
+                    let queries = acquisition::playback_search_queries(&song, None);
+                    assert!(
+                        queries
+                            .iter()
+                            .any(|q| q.contains(if title.contains("feat.") {
+                                "ความเชื่อ"
+                            } else {
+                                "Insomnia"
+                            }) && !q.contains('(')),
+                        "{queries:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn exercise_is_last_and_never_saved_even_when_the_caption_matches() {
+            let (_dir, store) = store();
+            let song = Track {
+                title: "Tudo Bom".into(),
+                artist: "Static & Ben El Tavori".into(),
+                duration_seconds: Some(189.),
+                ..request()
+            };
+            let class = upload(
+                "TUDO BOM (Funk, Pop, Samba y Belly Dance)- Static & Ben El Tavori  /ZUMBA con MELISSA DA CRUZ",
+                "GIRONA DANCE",
+                187.,
+            );
+            let flat = acquisition::flat_search_candidate(&class, "youtube");
+            let level = MatchLevel::Flexible;
+            let gate = |row| evaluate(&song, &[], &[], None, row, level, &store);
+            assert!(gate(&flat).accepted());
+            let found = resolve(&store, &song, &flat, &class, level).unwrap();
+            assert!(crate::radio_song::is_playback_only(&found));
+            assert!(!cached_direct_allowed(
+                &store,
+                &song,
+                &found,
+                level,
+                Default::default()
+            ));
+            let official = upload(
+                "Static & Ben El Tavori - Tudo Bom",
+                "Static & Ben El Tavori",
+                200.,
+            );
+            let row = acquisition::flat_search_candidate(&official, "youtube");
+            assert!(gate(&row).accepted());
+            assert!(
+                priority(&song, &row, gate(&row), level)
+                    < priority(&song, &flat, gate(&flat), level)
+            );
+            assert!(resolve(&store, &song, &row, &official, level).is_some());
+            assert!(resolve(&store, &song, &row, &official, MatchLevel::Balanced).is_none());
+            let other_release = Track {
+                duration_seconds: Some(201.),
+                ..song.clone()
+            };
+            assert!(resolve(
+                &store,
+                &other_release,
+                &row,
+                &official,
+                MatchLevel::Balanced
+            )
+            .is_some());
+            for marker in ["Zumba", "dance class", "workout", "choreography"] {
+                let exercise = Candidate {
+                    title: format!("Tudo Bom ({marker})"),
+                    ..flat.clone()
+                };
+                assert!(
+                    priority(&song, &row, gate(&row), level)
+                        < priority(&song, &exercise, gate(&flat), level)
+                );
+            }
+        }
+    }
     use super::*;
 
     #[test]

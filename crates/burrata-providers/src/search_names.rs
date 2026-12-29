@@ -423,7 +423,7 @@ const VERSION_STEMS: &[&str] = &[
     "อะคูสติก",
 ];
 
-fn names_a_version(text: &str) -> bool {
+pub(crate) fn names_a_version(text: &str) -> bool {
     let key = crate::matching::normalize(text);
     VERSION_STEMS.iter().any(|stem| key.contains(stem))
         || key

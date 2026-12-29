@@ -3794,7 +3794,15 @@ fn playback_queries_with_release_year(
             }
         }
         let artist = matching::normalize(&planned.artist);
-        let title = planned.title.trim();
+        // Spend only the spare precision query on the base title or its
+        // alternate script. The first query retains the complete credit.
+        let parsed = crate::recording_identity::parse_title(&planned.title);
+        let alternate = if parsed.featured_credit.is_some() && parsed.version.is_none() {
+            Some(parsed.title)
+        } else {
+            crate::search_names::script_spellings(&planned.title).map(|[_, other]| other)
+        };
+        let title = alternate.as_deref().unwrap_or(&planned.title).trim();
         if !artist.is_empty() && !title.is_empty() {
             let precision = format!("\"{artist}\" \"{title}\"");
             if !queries.contains(&precision) {
