@@ -1440,6 +1440,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const code = normalizeRecordingIsrc(track.isrc);
     const matches = links.radioLinksByIsrc?.[track.id];
     const recording = code ? matches?.[code] : links.radioLinks[track.id];
+    // A coded legacy favorite may already own the bare ID.
+    if (!recording && !code && (Object.values(matches ?? {}).includes(track.id) || savedFavoriteIds?.has(track.id + "#uncoded"))) {
+      return track.id + "#uncoded";
+    }
     // Keep optimistic writes for distinct observations separate until the server resolves them.
     return recording ?? (code && !track.id.endsWith("#" + code) ? track.id + "#" + code : track.id);
   }

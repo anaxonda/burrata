@@ -4217,6 +4217,7 @@ impl Store {
         let mut rows = stmt.query([]).map_err(err)?;
         let mut candidates = HashMap::<String, BTreeSet<String>>::new();
         let mut uncoded = HashMap::<String, BTreeSet<String>>::new();
+        let mut mixed = BTreeSet::new();
         let mut codes = HashMap::<String, BTreeSet<String>>::new();
         let mut liked = BTreeSet::new();
         while let Some(row) = rows.next().map_err(err)? {
@@ -4224,6 +4225,9 @@ impl Store {
             let track: Track = decode(row.get(1).map_err(err)?)?;
             let observation = &track.provenance["radioObservation"];
             for id in radio_observation_ids(observation) {
+                if observation["alsoUncoded"][id] == true {
+                    mixed.insert(id.to_owned());
+                }
                 if observation["isrcByTrackId"][id].is_null() {
                     uncoded
                         .entry(id.to_owned())
@@ -4259,9 +4263,12 @@ impl Store {
             if !ids.iter().any(include) {
                 continue;
             }
-            // A second, coded recording must not hide a prior station-only like.
-            let station = uncoded.get(&radio).unwrap_or(&ids);
-            if station.len() == 1 {
+            // Only a real uncoded lookup can establish a station link. A sole
+            // coded hit may be a different performance with the same title.
+            let station = uncoded
+                .get(&radio)
+                .or_else(|| mixed.contains(&radio).then_some(&ids));
+            if let Some(station) = station.filter(|set| set.len() == 1) {
                 let id = station.first().unwrap();
                 if include(id) {
                     links.by_id.insert(radio.clone(), id.clone());
@@ -13471,6 +13478,17 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
                         .filter(|id| Some(*id) != observation["trackId"].as_str())
                         .map(str::to_owned)
                         .collect();
+                    // Preserve both observations when the same station ID was
+                    // resolved with and without a code to this recording.
+                    for id in radio_observation_ids(previous) {
+                        if previous["alsoUncoded"][id] == true
+                            || (radio_observation_ids(observation).any(|incoming| incoming == id)
+                                && previous["isrcByTrackId"][id].is_null()
+                                    != observation["isrcByTrackId"][id].is_null())
+                        {
+                            observation["alsoUncoded"][id] = serde_json::json!(true);
+                        }
+                    }
                     observation["previousTrackIds"] = serde_json::json!(ids);
                     if let Some(previous_codes) = previous["isrcByTrackId"].as_object() {
                         let mut codes = previous_codes.clone();

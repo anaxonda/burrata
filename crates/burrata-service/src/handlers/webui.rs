@@ -1344,6 +1344,22 @@ pub(super) fn call<'a>(
                         .as_ref()
                         .map(|code| format!("#{code}"))
                         .filter(|suffix| !track.id.ends_with(suffix.as_str()));
+                    // If a legacy coded favorite owns the bare ID, keep an
+                    // unresolved station like separate even after the legacy unlike.
+                    if code.is_none() && !track.id.contains('#') && (!value || linked.is_none()) {
+                        let separate = store
+                            .get_track(&format!("{}#uncoded", track.id))
+                            .map_err(failed)?;
+                        if separate.is_some_and(|saved| saved.favorite)
+                            || (value
+                                && links
+                                    .by_isrc
+                                    .get(&track.id)
+                                    .is_some_and(|codes| codes.values().any(|id| id == &track.id)))
+                        {
+                            fallback_suffix = Some("#uncoded".into());
+                        }
+                    }
                     // A fallback like can coexist with the later catalog like.
                     if !value {
                         let fallback_id = format!(
@@ -1351,22 +1367,29 @@ pub(super) fn call<'a>(
                             track.id,
                             fallback_suffix.as_deref().unwrap_or_default()
                         );
+                        // A bare ID may belong to a different pre-upgrade favorite.
+                        let compatible = |saved: &Track| {
+                            saved.favorite
+                                && saved
+                                    .isrc
+                                    .as_deref()
+                                    .and_then(burrata_core::recording_identity::normalize_isrc)
+                                    == code
+                        };
                         fallback = store
                             .get_track(&fallback_id)
                             .map_err(failed)?
-                            .filter(|saved| saved.favorite);
+                            .filter(compatible);
                         // Older coded favorites used the bare station ID.
                         if fallback.is_none()
+                            && code.is_some()
                             && fallback_suffix.is_some()
                             && linked.as_ref().is_some_and(|row| row.id != track.id)
                         {
-                            fallback =
-                                store.get_track(&track.id).map_err(failed)?.filter(|saved| {
-                                    saved.favorite
-                                        && saved.isrc.as_deref().and_then(
-                                            burrata_core::recording_identity::normalize_isrc,
-                                        ) == code
-                                });
+                            fallback = store
+                                .get_track(&track.id)
+                                .map_err(failed)?
+                                .filter(compatible);
                         }
                         if linked.is_none() {
                             let Some(saved) = fallback.take() else {

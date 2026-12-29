@@ -604,9 +604,98 @@ fn radio_versions() -> [(Track, Track); 2] {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn uncoded_unlike_preserves_a_coded_legacy_favorite() {
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+    let [(mut station, studio), (legacy, _)] = radio_versions();
+    station.isrc = None;
+    station.provenance["recognitionIdentifiers"] = json!({});
+    assert_eq!(station.id, legacy.id);
+    let mut h = Harness::start().await;
+    let store = &h.daemon.service.ctx.store;
+    burrata_providers::playlist_preferences::set_favorite_membership(store, &legacy, true).unwrap();
+    assert!(matches!(
+        CatalogAnswers::default().adopt(store, &station, &mut vec![studio.clone()], "musicbrainz"),
+        Some(Resolution::Resolved(_))
+    ));
+    h.favorite(&studio, true).await;
+    h.daemon.shutdown().await;
+    h = Harness::start_in(h._dir).await;
+    let list = h.radio_favorites().await;
+    assert_eq!(list["total"], 2);
+    assert_eq!(list["radioLinks"][station.id.as_str()], studio.id);
+    for _ in 0..2 {
+        h.favorite(&station, false).await;
+        let list = h.radio_favorites().await;
+        assert_eq!(list["items"], json!([legacy.id]));
+        assert_eq!(
+            list["radioLinksByIsrc"][legacy.id.as_str()]["USABC1234568"],
+            legacy.id
+        );
+        let store = &h.daemon.service.ctx.store;
+        let playlist = burrata_providers::playlist_preferences::load(store)
+            .unwrap()
+            .favorites_playlist_id;
+        let members = store.list_tracks("collection", Some(&playlist)).unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].id, legacy.id);
+        assert_eq!(members[0].isrc, legacy.isrc);
+    }
+    h.daemon.shutdown().await;
+}
+
+async fn coded_playback_does_not_choose_the_album_for_an_uncoded_like() {
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+    let [(a, mut studio), (mut station, mut live)] = radio_versions();
+    studio.album = Some("Studio".into());
+    live.album = Some("Concert".into());
+    station.album = live.album.clone();
+    station.isrc = None;
+    station.provenance["recognitionIdentifiers"] = json!({});
+    assert_eq!(a.id, station.id);
+    let mut h = Harness::start().await;
+    let store = &h.daemon.service.ctx.store;
+    assert!(matches!(
+        CatalogAnswers::default().adopt(store, &a, &mut vec![studio.clone()], "musicbrainz"),
+        Some(Resolution::Resolved(_))
+    ));
+    assert!(store
+        .radio_recording_links(false)
+        .unwrap()
+        .recording(&station)
+        .is_none());
+    // With lookup offline, the handler must save the observation, never studio.
+    h.favorite(&station, true).await;
+    assert_eq!(h.radio_favorites().await["items"], json!([station.id]));
+    h.favorite(&station, false).await;
+    h.favorite(&a, true).await;
+    assert!(h.radio_favorites().await["radioLinks"][station.id.as_str()].is_null());
+    h.favorite(&station, false).await;
+    assert_eq!(h.radio_favorites().await["items"], json!([studio.id]));
+    h.favorite(&a, false).await;
+
+    // Feed the resolver competing rows without contacting a provider.
+    assert!(matches!(CatalogAnswers::default().adopt(
+        store, &station, &mut vec![studio.clone(), live.clone()], "musicbrainz"
+    ), Some(Resolution::Resolved(saved)) if saved.id == live.id));
+    h.favorite(&station, true).await;
+    store.cache_track(&live).unwrap();
+    h.daemon.shutdown().await;
+    h = Harness::start_in(h._dir).await;
+    let list = h.radio_favorites().await;
+    assert_eq!(list["items"], json!([live.id]));
+    assert_eq!(list["radioLinks"][station.id.as_str()], live.id);
+    h.favorite(&a, false).await;
+    assert_eq!(h.radio_favorites().await["items"], json!([live.id]));
+    h.favorite(&station, false).await;
+    assert_eq!(h.radio_favorites().await["total"], 0);
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn radio_likes_keep_uncoded_and_recognized_versions_separate() {
     use burrata_providers::radio_song::{CatalogAnswers, Resolution};
     std::env::set_var("BURRATA_NO_RADIO_RESOLUTION", "1");
+    coded_playback_does_not_choose_the_album_for_an_uncoded_like().await;
     let [(mut station, mut studio), (b, live)] = radio_versions();
     station.isrc = None;
     station.provenance["recognitionIdentifiers"] = json!({});
@@ -748,8 +837,16 @@ async fn radio_likes_keep_uncoded_and_recognized_versions_separate() {
                 listed["radioLinksByIsrc"][a.id.as_str()]["USABC1234567"],
                 a.id
             );
+            h.favorite(&station, true).await;
+            assert_eq!(h.radio_favorites().await["total"], 3);
+            h.daemon.shutdown().await;
+            h = Harness::start_in(h._dir).await;
         }
         h.favorite(&a, false).await;
+        if legacy {
+            assert_eq!(h.radio_favorites().await["total"], 2);
+            h.favorite(&station, false).await;
+        }
         assert_eq!(
             h.radio_favorites().await["items"],
             json!([format!("{}#USABC1234568", b.id)])
@@ -827,6 +924,9 @@ async fn check_radio_favorites(studio_has_isrc: bool, uncoded_first: bool) {
                 .full("list_favorite_track_ids", json!({"includeRadioLinks":true}))
                 .await
                 .unwrap();
+            if uncoded_first {
+                assert_eq!(listed["radioLinks"][first.id.as_str()], studio.id);
+            }
             let codes = &listed["radioLinksByIsrc"][a.id.as_str()];
             assert_eq!(codes["USABC1234567"], studio.id);
             assert!(codes["USABC1234568"].is_null());

@@ -14872,8 +14872,10 @@ describe("native playback frontend", () => {
     expectNoPlaybackStart();
   });
 
-  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link", "legacy fallback"])("shares the radio heart with the catalog recording (%s)", async scenario => {
+  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link", "legacy fallback", "uncoded with legacy"])("shares the radio heart with the catalog recording (%s)", async scenario => {
     const original = mocks.call.getMockImplementation()!;
+    const uncoded = scenario === "uncoded with legacy";
+    const legacy = uncoded || scenario === "legacy fallback";
     let finishFavorite!: () => void;
     const favoriteWrite = new Promise<void>(resolve => { finishFavorite = resolve; });
     mocks.call.mockImplementation(async (command, args) => {
@@ -14888,10 +14890,10 @@ describe("native playback frontend", () => {
         const items = [...favoriteTrackIds];
         const radioLinks: Record<string, string> = linked ? { [otherRadioTrack.id]: catalogId } : {};
         const byCode: Record<string, string> = {};
-        if (linked) byCode.USABC1234567 = catalogId;
-        if (scenario === "different ISRC" || scenario === "legacy fallback") byCode.USABC1234568 = studioId;
-        if (!linked && conflict && scenario !== "legacy fallback") radioLinks[currentRadioTrack.id] = studioId;
-        if (linked && !conflict) radioLinks[currentRadioTrack.id] = catalogId;
+        if (linked && !uncoded) byCode.USABC1234567 = catalogId;
+        if (scenario === "different ISRC" || legacy) byCode.USABC1234568 = studioId;
+        if (!linked && conflict && !legacy) radioLinks[currentRadioTrack.id] = studioId;
+        if (linked && (!conflict || uncoded)) radioLinks[currentRadioTrack.id] = catalogId;
         return args?.includeRadioLinks ? { items, radioLinks, radioLinksByIsrc: {
           ...(Object.keys(byCode).length ? { [currentRadioTrack.id]: byCode } : {}),
           ...(linked ? { [otherRadioTrack.id]: { USABC1234567: catalogId } } : {}),
@@ -14910,12 +14912,16 @@ describe("native playback frontend", () => {
     };
     const catalogId = "musicbrainz:recording";
     const otherHash = "b".repeat(64);
+    if (uncoded) {
+      currentRadioTrack.isrc = null;
+      currentRadioTrack.provenance = { sourceKind: "radioSong", radioStationId: "station-1" };
+    }
     const otherRadioTrack = { ...currentRadioTrack, id: `radio_song:${otherHash}`, providerId: otherHash, title: "Earlier broadcast" };
     historyEntries = [{ id: "prior", track: otherRadioTrack, provider: "radio", sessionId: "prior", playedAt: "2026-10-12T10:00:00Z" }];
-    const conflict = scenario === "different ISRC" || scenario === "uncoded link" || scenario === "legacy fallback";
-    const studioId = scenario === "legacy fallback" ? currentRadioTrack.id : "musicbrainz:studio";
+    const conflict = legacy || scenario === "different ISRC" || scenario === "uncoded link";
+    const studioId = legacy ? currentRadioTrack.id : "musicbrainz:studio";
     if (conflict) favoriteTrackIds.add(studioId);
-    let linked = scenario === "already liked";
+    let linked = uncoded || scenario === "already liked";
     if (linked) favoriteTrackIds.add(catalogId);
     savedChartTracks = [savedTrack, currentRadioTrack];
     radioStationState = [{ id: "station-1", name: "Test Station", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
@@ -14925,7 +14931,7 @@ describe("native playback frontend", () => {
       radioNowPlaying: {
         id: currentRadioTrack.id, title: currentRadioTrack.title, artist: currentRadioTrack.artist,
         stationName: "Test Station", track: currentRadioTrack,
-        metadata: { stationId: "station-1", title: currentRadioTrack.title, artist: currentRadioTrack.artist, sourceUrl: "https://example.test/song", metadataConfidence: "high", identifiers: {isrc: "US-ABC-12-34567"} },
+        metadata: { stationId: "station-1", title: currentRadioTrack.title, artist: currentRadioTrack.artist, sourceUrl: "https://example.test/song", metadataConfidence: "high", identifiers: uncoded ? {} : {isrc: "US-ABC-12-34567"} },
       },
     });
     mountNative(snapshot);
