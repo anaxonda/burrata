@@ -51,7 +51,7 @@ export function singleCatalogCreditedArtist(
 }
 
 // Keep in sync with burrata-core credit_roles::is_performer_credit_role.
-function performerRole(role: unknown): boolean {
+export function performerRole(role: unknown): boolean {
   if (role == null) return true;
   return typeof role === "string" && [
     "artist", "artist credit", "primary", "primary artist", "main", "main artist", "performer",
@@ -167,7 +167,7 @@ export function composerArtistNameMatches(
 }
 
 /** Without accents on Latin and Greek letters and without Arabic and Hebrew vowel signs. Marks that make another letter ("が", "й", "ला") stay. */
-function foldCreditName(value: string): string {
+export function foldCreditName(value: string): string {
   return normalizeArtistLookup(value).normalize("NFD")
     .replace(/([\p{Script=Latin}\p{Script=Greek}])\p{M}+/gu, "$1")
     .replace(/[\u064B-\u0652\u0670\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]/g, "")
@@ -196,7 +196,7 @@ function creditRefs(track: Track, name: string, fold: (value: string) => string)
     if (fold(credit.name) === wanted) refs.set(`spotify:${credit.id}`, { provider: "spotify", id: credit.id });
   }
   const provenance = track.provenance as { artistCredits?: unknown; catalog?: TrackCatalogProvenance } | undefined;
-  const raw = [provenance?.artistCredits, provenance?.catalog?.artists].find(Array.isArray) as unknown[] | undefined;
+  const raw = [provenance?.artistCredits, provenance?.catalog?.artists].find(value => Array.isArray(value) && value.length > 0) as unknown[] | undefined;
   for (const row of raw?.slice(0, 32) ?? []) {
     const credit = (row && typeof row === "object" ? row : {}) as { name?: unknown; artist?: unknown };
     const artist = (credit.artist && typeof credit.artist === "object" ? credit.artist : row) as { provider?: unknown; id?: unknown; name?: unknown };
@@ -211,5 +211,7 @@ function creditRefs(track: Track, name: string, fold: (value: string) => string)
 
 /** A name-only copy of a track for opening a performer without a known ref. */
 export function performerNameTrack(track: Track, name: string): Track {
-  return { ...track, artist: name, providerId: "", provenance: undefined };
+  // A single performer is not the original radio song. Never resolve it for playback.
+  const provider = track.provider === "radio_song" ? "unknown" : track.provider;
+  return { ...track, provider, artist: name, providerId: "", provenance: undefined };
 }

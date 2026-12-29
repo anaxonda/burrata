@@ -218,13 +218,15 @@
   import { translateSongLyrics, type TranslationProgress } from "./lib/lyrics-translation-progress";
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
-  import { showSpotifyLinkNote, soleExactArtistMatch } from "./lib/artist-fallback";
-  import { ALBUM_LOOKUP_PENDING, albumLookupTimeout, albumHint, albumLookupArtist, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget, youtubeMusicLeadArtist } from "./lib/album-navigation";
+  import { showSpotifyLinkNote } from "./lib/artist-fallback";
+  import { performerChoices, resolveSongArtist, storedArtist, type ArtistChoice } from "./lib/song-artist";
+  import { withDeadline } from "./lib/deadline";
+  import { ALBUM_LOOKUP_PENDING, albumLookupTimeout, albumHint, albumLookupArtist, youtubeMusicLeadArtist, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack } from "./lib/album-navigation";
   import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
   import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice, releaseArtist } from "./lib/artist-sources";
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
   import { heroRow } from "./lib/hero-row";
-  import { canBrowseArtistCredit as canBrowseArtistCreditForSources, performerNameTrack, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
+  import { canBrowseArtistCredit as canBrowseArtistCreditForSources, performerNameTrack, trackCreditArtistRef, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
   import { playbackOperationTrace, type PlaybackOperationTrace, type PlayFromView } from "./lib/native-playback";
 import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate, bpmNumber } from "./lib/live-bpm";
 import { readLiveMeasurementCache, saveLiveMeasurements, type LiveMeasurementCacheRecord, type LiveMeasurementCacheApi, type LiveMeasurementResource } from "./lib/live-measurement-cache";
@@ -378,7 +380,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     });
   }
   import { artistCorroboratedByAlbum, artistFromSong, createTrackArtistInformationLoader } from "./lib/track-information";
-  import { createRecordingInformationLoader, type RecordingReleaseInfo } from "./lib/recording-information";
+  import { createRecordingInformationLoader, isrcFromTrack, type RecordingReleaseInfo } from "./lib/recording-information";
   import { requestSoulseekHelp } from "./lib/soulseek-help";
   import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
   import TransportIcon from "./TransportIcon.svelte";
@@ -673,7 +675,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import type { CurrentTrackLyrics } from "./LyricsPanel.svelte";
   import { guestLyricsChoice, rememberGuestLyrics, guestPaste, setGuestPaste, writeGuestLyrics } from "./lib/guest-lyrics";
-  import { leadArtistName, sameRecording, youtubeSeed } from "./lib/guest-radio";
+  import { sameRecording, youtubeSeed } from "./lib/guest-radio";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits } from "./lib/artist-catalog";
@@ -857,7 +859,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "artistLookup" | "queueUndo" | "playlistUndo" | "bookmarkAdded" | "beatCorrection" | "monochromeCheck" | "albumSources" | "albumSourceRefused" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "queueUndo" | "playlistUndo" | "bookmarkAdded" | "beatCorrection" | "monochromeCheck" | "albumSources" | "albumSourceRefused" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
   let albumMissingSearch = $state("");
@@ -2454,10 +2456,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function openTrackAlbum(track: Track, { allowExternal = true, preferLocal = true } = {}) {
     leaveNowPlaying();
+    const isrc = isrcFromTrack(track);
+    if (isrc && !track.isrc && (track.provenance as { manualFields?: { isrc?: boolean } } | null)?.manualFields?.isrc !== true) track = { ...track, isrc };
     let target = trackAlbumTarget(track);
     if (!hostTools) {
       if (!webDevice.allowed.search || track.provider === "subsonic" || track.provider === "jellyfin"
-          || preferLocal && localAlbumTrack(track)) return openGuestEntity(track, "album");
+          || preferLocal && localAlbumTrack(track)) return void await openGuestEntity(track, "album");
       allowExternal = false;
       // The host looks an album up by title and artist, so without an artist only an exact album link can open.
       if (!track.artist?.trim() && target?.kind !== "catalog") { setNotice(NO_ARTIST_ALBUM); return; }
@@ -2696,6 +2700,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (track.provider === "radio" && !(track.provenance as {radioMetadata?:unknown}|null)?.radioMetadata) return null;
     const profile = (await trackArtistInformation.load(track))?.profile ?? null;
     if (!profile) return null;
+    if (normalizeArtistLookup(track.artist) === normalizeArtistLookup(profile.artist.name)) rememberSongArtist(track, profile.artist.artist);
     const key = `${profile.artist.artist.provider}:${profile.artist.artist.id}`;
     return applyArtistSources(profile, {
       biographyOrder: settings.artistBiographySourceOrder, imageOrder: settings.artistImageSourceOrder,
@@ -3287,7 +3292,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let mirrorStatus = $state("");
   let spotifyArtistId = $state("");
   let spotifyAlbumId = $state("");
-  let spotifyTrackArtistChoices = $state<SpotifyTrackArtistRef[]>([]);
+  let artistChoices = $state<ArtistChoice[]>([]);
   type SpotifyArtistSearchFallback = { id: string; title: string; url: string | null; artworkUrl: string | null };
   let spotifyArtistSearchFallback = $state<SpotifyArtistSearchFallback | null>(null);
   let artistScroll = $state(0);
@@ -6713,6 +6718,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function navigate(next: View, recordRoute = true, cacheCurrent = true,
     { waitForSearchSources = true, localRoute }: { waitForSearchSources?: boolean; localRoute?: Route } = {},
   ) {
+    artistLookup?.abort();
+    artistLookup = undefined;
+    findingArtist = false;
+    artistChoices = [];
     downloadsRedownloadConfirmation = null;
     cancelAlbumLookup();
     const liked = next === "favorites" ? likedPlaylistId : "";
@@ -8133,9 +8142,33 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let spotifyArtistRetryTrackId = $state("");
   let artistBandcampOrigin = $state<{ trackId: string; name: string; url: string; label: boolean } | null>(null);
   let artistLinkRequest = 0;
+  let findingArtist = $state(false);
+  let artistLookup: AbortController | undefined;
+  const resolvedArtists = new Map<string, ArtistRef>();
+  function artistSongKey(track: Track) {
+    return JSON.stringify([hostTools, track.id, track.artist, track.title, isrcFromTrack(track)]);
+  }
+  function rememberSongArtist(track: Track, artist: ArtistRef) {
+    resolvedArtists.set(artistSongKey(track), artist);
+    if (resolvedArtists.size > 500) resolvedArtists.delete(resolvedArtists.keys().next().value!);
+  }
+  async function libraryArtist(name: string): Promise<ArtistRef | null> {
+    if (!page.library) return null;
+    const result = await call<{items: LibraryEntity[]; total: number}>("list_library_entities", {
+      kind: "artist", query: name, sort: "name", descending: false, limit: 20, offset: 0, artistGrouping: "individual",
+    });
+    if (result.total > result.items.length) return null;
+    const exact = result.items.filter(item => normalizeArtistLookup(item.name) === normalizeArtistLookup(name));
+    if (exact.length !== 1) return null;
+    const entry = exact[0]!;
+    const ref = entry.id.match(/^artist:ref:(musicbrainz|discogs|spotify):(.+)$/);
+    const provider = ref?.[1] ?? entry.provider, id = ref?.[2] ?? entry.providerId;
+    return id && (canBrowseArtistCredit(provider) || provider === "spotify" && isSpotifyTrackId(id))
+      ? { provider: provider as ArtistRef["provider"], id } : null;
+  }
   async function openSharedArtistByName(name: string, track: Track | null = null, artistRef: ArtistRef | null = null) {
     leaveNowPlaying();
-    rememberRoute();
+    if (!findingArtist) rememberRoute();
     spotifyArtistId = ""; spotifyAlbumId = "";
     spotifyArtistSearchFallback = null;
     artistSection = "overview"; restoreArtistScroll(0);
@@ -8147,13 +8180,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function openSavedAlbumArtist(name: string, savedTracks: readonly Track[]) {
     if (!hostTools) {
       const track = savedTracks.find(row => row.artist.trim() === name.trim()) ?? savedTracks[0];
-      if (track) await openGuestEntity(track, "artist");
+      if (track) await discoverArtist(track);
       else setNotice("Could not find this artist.");
       return;
     }
     const ref = savedAlbumArtistRef(name, savedTracks, availableSources);
     if (ref) return discoverArtistRef(ref, "overview", [], name);
-    await openSharedArtistByName(name);
+    await discoverArtistByName(name);
   }
   async function addSpotifyChooserDetails(choices: readonly SpotifyTrackArtistRef[], request: number) {
     const detailed = await Promise.all(choices.map(async (choice, index) => {
@@ -8165,92 +8198,87 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         topRelease: page.releases.items[0]?.title ?? choice.topRelease,
       } : choice;
     }));
-    if (request === artistLinkRequest && spotifyTrackArtistChoices.length === choices.length
-      && spotifyTrackArtistChoices.every((choice, index) => choice.id === choices[index]?.id)) {
-      spotifyTrackArtistChoices = detailed;
+    if (request === artistLinkRequest && artistChoices.length === choices.length
+      && artistChoices.every((choice, index) => choice.id === choices[index]?.id)) {
+      artistChoices = detailed;
     }
   }
-  // A web guest opens what an online song names itself; other artist and album pages are those of the library shared with it.
-  async function openGuestEntity(track: Track, kind: "artist" | "album") {
-    if (kind === "artist" && webDevice.allowed.search) {
-      const exact = youtubeMusicArtist(track) ?? singleCatalogCreditedArtist(track, availableSources);
-      if (exact) { await discoverArtistRef(exact, "overview", [], track.artist); return; }
-      const lead = youtubeMusicLeadArtist(track);
-      if (lead) { await discoverArtistRef(lead.artist, "overview", [], lead.name); return; }
-    }
-    const owner = navigationRequest, request = ++artistLinkRequest;
+  // Only an online artist lookup can continue after a shared-library miss.
+  async function openGuestEntity(track: Track, kind: "artist" | "album", online = false): Promise<boolean> {
+    const owner = navigationRequest, request = online ? artistLinkRequest : ++artistLinkRequest;
     const current = () => owner === navigationRequest && request === artistLinkRequest;
-    const entity = page.library ? await call<LibraryEntity | null>("get_library_entity", { id: `guest-${kind}:${track.id}` }).catch(() => null) : null;
-    if (!current()) return;
+    const lookup = page.library ? call<LibraryEntity | null>("get_library_entity", { id: `guest-${kind}:${track.id}` }) : Promise.resolve(null);
+    const entity = await (online ? withDeadline(lookup, 500, "") : lookup).catch(() => null);
+    if (!current()) return true;
     if (entity) {
-      navigateLibraryBrowser({ ...initialLibraryBrowserState(), tab: kind === "artist" ? "artists" : "albums", entity });
+      const next = { ...initialLibraryBrowserState(), tab: kind === "artist" ? "artists" as const : "albums" as const, entity };
+      if (findingArtist) libraryBrowser = next;
+      else navigateLibraryBrowser(next);
       if (view !== "library") await navigate("library", false);
-      return;
+      return true;
     }
-    // The whole credit first ("Earth, Wind & Fire"), then the first of several artists.
-    if (kind === "artist" && webDevice.allowed.search) for (const name of new Set([track.artist.trim(), leadArtistName(track.artist)])) {
-      if (!name) continue;
-      const found = await searchArtists(name, 1).catch(() => null);
-      if (!current()) return;
-      const match = found?.results.find(result => normalizeArtistLookup(result.name) === normalizeArtistLookup(name));
-      if (match) { await discoverArtistRef(match.artist, "overview", [], match.name); return; }
-    }
+    if (online) return false;
     setNotice(page.library || kind === "artist" ? `Could not find this ${kind}.` : "The host has not shared its library.");
+    return true;
   }
-  async function discoverArtist(track: Track, { resolveFromRecording = false } = {}) {
+  function discoverArtistByName(name: string, track?: Track | null): Promise<void> {
+    if (track && normalizeArtistLookup(name) === normalizeArtistLookup(track.artist)) return discoverArtist(track);
+    return discoverArtist({ id: "artist-name", provider: "unknown", providerId: "", sourceUrl: "", title: "", artist: name, favorite: false, provenance: {} });
+  }
+  async function discoverArtist(track: Track) {
     leaveNowPlaying();
-    if (!hostTools) return openGuestEntity(track, "artist");
-    if (track.provider === "subsonic" || track.provider === "jellyfin") return openSubsonicTrackScope(track, "artist");
+    artistLookup?.abort();
+    if (!hostTools && !webDevice.allowed.search) return void await openGuestEntity(track, "artist");
+    // Subsonic can scope by the cached song's artist name when the server omitted its ID.
+    if (hostTools && (serverLibraryEntityId(track, "artist")
+      || (track.provider === "subsonic" && track.providerId && mediaServerStatus("subsonic")?.visible
+        && !(track.provenance as { manualFields?: { artist?: boolean } } | null)?.manualFields?.artist))) {
+      return openSubsonicTrackScope(track, "artist");
+    }
     const nativeArtist = youtubeMusicArtist(track);
     if (nativeArtist) return discoverArtistRef(nativeArtist);
+    const lead = !hostTools && youtubeMusicLeadArtist(track);
+    if (lead) return discoverArtistRef(lead.artist, "overview", [], lead.name);
     const featuredArtist = youtubeFeaturedArtist(track);
-    if (featuredArtist) return openSharedArtistByName(featuredArtist);
+    if (featuredArtist) return discoverArtistByName(featuredArtist);
     if (!track.artist.trim()) return;
     const request = ++artistLinkRequest;
-    if (noticeState.owner === "artistLookup") setNotice("");
-    const provenance=track.provenance as {source?:string;artistRef?:ArtistRef;catalog?:{provider?:string;providerId?:string;artists?:Array<{provider:string;id:string;name?:string}>;artistCount?:number}} | undefined;
+    const provenance = track.provenance as { source?: string; artistRef?: ArtistRef } | undefined;
     const artistRef = provenance?.artistRef;
     if (track.provider === "lastfm" && provenance?.source === "Last.fm top tracks"
       && artistRef?.id && track.providerId === `${artistRef.id}:${track.title.toLowerCase()}`
       && canBrowseArtistCredit(artistRef.provider)) {
       return discoverArtistRef(artistRef);
     }
-    const owner = navigationRequest;
-    const isCurrent = () => request === artistLinkRequest && owner === navigationRequest;
-    const bandcampOrigin = bandcampReleaseArtist(track.sourceUrl);
-    if (track.provider === "bandcamp" || bandcampOrigin) {
-      const origin = bandcampOrigin;
-      if (origin) {
-        const profile = await getArtistProfile(origin).catch(() => null);
-        if (!isCurrent()) return;
-        const name = profile?.artist.name || new URL(origin.id).hostname;
-        const label = profile?.artist.artistType === "Label";
-        const creditedArtist = singleCatalogCreditedArtist(track, availableSources);
-        if (creditedArtist) {
-          artistBandcampOrigin = { trackId: track.id, name, url: origin.id, label };
-          await openSharedArtistByName(track.artist, track, creditedArtist);
-          return;
-        }
-        if (profile && !label && normalizeArtistLookup(name) === normalizeArtistLookup(track.artist)) {
-          await discoverArtistRef(origin, "overview", [], track.artist);
-          return;
-        }
-        artistBandcampOrigin = { trackId: track.id, name, url: origin.id, label };
-        await openSharedArtistByName(track.artist, track);
-        return;
-      }
-      const creditedArtist = singleCatalogCreditedArtist(track, availableSources);
-      await openSharedArtistByName(track.artist, track, creditedArtist);
-      return;
-    }
-    const singleCredited = singleCatalogCreditedArtist(track, availableSources);
-    if (singleCredited) {
-      return discoverArtistRef(singleCredited);
+    const origin = hostTools ? bandcampReleaseArtist(track.sourceUrl) : null;
+    const performers = track.provider === "spotify" ? [] : performerChoices(track, availableSources);
+    if (performers.length) { artistChoices = performers; return; }
+    const singleCredited = (track.provider === "spotify" ? null : storedArtist(track, availableSources)) ?? resolvedArtists.get(artistSongKey(track));
+    if (singleCredited && !origin) {
+      return discoverArtistRef(singleCredited, "overview", [], track.artist);
     }
     const uniqueSpotifyCredits = completeSpotifyTrackCredits(track);
     if (uniqueSpotifyCredits.length === 1) { await openSpotifyTrackArtist(uniqueSpotifyCredits[0]!); return; }
-    if (uniqueSpotifyCredits.length > 1) { spotifyTrackArtistChoices = uniqueSpotifyCredits; return; }
-    if (track.provider === "spotify") {
+    if (uniqueSpotifyCredits.length > 1) { artistChoices = uniqueSpotifyCredits; return; }
+    const started = Date.now();
+    void openSharedArtistByName(track.artist, track);
+    const owner = navigationRequest;
+    const isCurrent = () => request === artistLinkRequest && owner === navigationRequest;
+    findingArtist = true;
+    const controller = artistLookup = new AbortController();
+    if (origin) {
+      const profile = await withDeadline(getArtistProfile(origin), 700, "").catch(() => null);
+      if (!isCurrent() || controller.signal.aborted) return;
+      const name = profile?.artist.name || new URL(origin.id).hostname;
+      const label = profile?.artist.artistType === "Label";
+      artistBandcampOrigin = { trackId: track.id, name, url: origin.id, label };
+      if (singleCredited) return openSharedArtistByName(track.artist, track, singleCredited);
+      if (profile && !label && normalizeArtistLookup(name) === normalizeArtistLookup(track.artist)) {
+        return discoverArtistRef(origin, "overview", [], track.artist);
+      }
+    }
+    if (!hostTools && page.library && await openGuestEntity(track, "artist", true)) return;
+    if (track.provider === "spotify" && hostTools) {
       const enabled = availableSources.find(source => source.id === "spotify")?.enabled !== false;
       let choices: SpotifyTrackArtistRef[] = [];
       const hasTrackId = isSpotifyTrackId(track.providerId);
@@ -8268,55 +8296,57 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         });
         return page?.complete && !page.nextCursor ? exactSpotifyArtistCandidates(page.results, track.artist) : [];
       };
-      try { choices = await resolveChoices(); } catch {
-        // The page is not open yet, so no failure note can show while this retry is pending.
-        await new Promise(resolve => setTimeout(resolve, 1200));
+      try { choices = await withDeadline(resolveChoices(), 1000, ""); } catch {
         if (!isCurrent()) return;
-        try { choices = await resolveChoices(); } catch { failedTransiently = true; }
+        try { choices = await withDeadline(resolveChoices(), 600, ""); } catch { failedTransiently = true; }
       }
       if (!isCurrent()) return;
       if (choices.length === 1) {
-        await openSpotifyTrackArtist(choices[0]!);
+        rememberSongArtist(track, choices[0]!);
+        return openSpotifyTrackArtist(choices[0]!);
+      }
+      if (choices.length > 1) {
+        artistChoices = choices;
+        if (!hasTrackId) void addSpotifyChooserDetails(choices, request);
         return;
       }
-      if (choices.length > 1 && hasTrackId) {
-        spotifyTrackArtistChoices = choices;
-        return;
-      }
-      if (!choices.length) {
-        // Spotify could not resolve the artist: a single strong exact-name MusicBrainz match opens directly.
-        const page = await searchArtists(track.artist.trim(), 1).catch(() => null);
-        const sole = page && !page.hasMore ? soleExactArtistMatch(page.results, track.artist) : null;
-        if (!isCurrent()) return;
-        if (sole) {
-          spotifyArtistRetryTrackId = "";
-          await discoverArtistRef(sole.artist, "overview", [], track.artist);
-          return;
-        }
-      }
-      // Quiet retry note only after the final attempt failed transiently; a definitive miss shows nothing.
-      spotifyArtistRetryTrackId = showSpotifyLinkNote({ expected: true, pending: false, failedTransiently: !choices.length && failedTransiently, linkResolved: false }) ? track.id : "";
-      await openSharedArtistByName(track.artist, track);
-      if (request === artistLinkRequest && choices.length > 1) {
-        spotifyTrackArtistChoices = choices;
-        void addSpotifyChooserDetails(choices, request);
-      }
-      return;
+      spotifyArtistRetryTrackId = showSpotifyLinkNote({ expected: true, pending: false, failedTransiently, linkResolved: false }) ? track.id : "";
     }
-    if (resolveFromRecording) {
-      const ownerNavigation = navigationRequest;
-      setNotice("Finding artist…", "persistent", "artistLookup");
-      const information = await trackArtistInformation.load(track).catch(() => null).finally(() => {
-        if (request === artistLinkRequest && noticeState.owner === "artistLookup") setNotice("");
-      });
-      if (request !== artistLinkRequest || ownerNavigation !== navigationRequest || showFullNowPlaying || showPlayingInfo) return;
-      const primary = information?.primaryArtist;
-      if (primary && normalizeArtistLookup(primary.name) === normalizeArtistLookup(track.artist)) {
-        await discoverArtistRef(primary.artist);
-        return;
-      }
+    const result = await resolveSongArtist(track, {
+      search: name => searchArtists(name, 1),
+      library: () => libraryArtist(track.artist),
+      radio: async () => {
+        if (!hostTools || track.provider !== "radio_song") return null;
+        const [resolved] = await withCatalogRadioSongs([track], 0, false, controller.signal);
+        return resolved && normalizeArtistLookup(resolved.artist) === normalizeArtistLookup(track.artist)
+          ? storedArtist(resolved, availableSources) : null;
+      },
+      recording: async candidates => track.title.trim() ? artistFromSong(track, track.artist, candidates,
+        request => controller.signal.aborted ? Promise.resolve({ results: [] }) : call("search_source", { ...request, cursor: null })) : null,
+      releases: artist => call<ArtistReleasePage>("get_artist_releases", { artist, cursor: null }),
+    }, controller.signal, Math.max(1, 2900 - (Date.now() - started)));
+    if (!isCurrent() || controller.signal.aborted) return;
+    controller.abort();
+    if (result && "artist" in result) {
+      rememberSongArtist(track, result.artist);
+      if (origin) return openSharedArtistByName(track.artist, track, result.artist);
+      return discoverArtistRef(result.artist, "overview", [], track.artist);
     }
-    await openSharedArtistByName(track.artist, track);
+    if (result) { artistChoices = result.choices; return; }
+    query = track.artist.trim();
+    catalogSearchSource = "all";
+    catalogSearchKind = "artists";
+    catalogSearchRequest++;
+    automationSearch = null;
+    void navigate("search", false, true, { waitForSearchSources: false });
+    setNotice("Couldn’t confirm the artist for this song.");
+  }
+  function chooseArtist(choice: ArtistChoice) {
+    artistChoices = [];
+    if (!choice.provider) return discoverArtistByName(choice.name);
+    const artist = { provider: choice.provider, id: choice.id };
+    if (findingArtist && activeArtistTrack && choice.detail) rememberSongArtist(activeArtistTrack, artist);
+    return discoverArtistRef(artist, "overview", [], choice.name, false, choice.artworkUrl);
   }
   function canBrowseArtistCredit(provider: string | null | undefined): boolean {
     return canBrowseArtistCreditForSources(provider, availableSources);
@@ -8360,7 +8390,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function openSpotifyTrackArtist(artist: SpotifyTrackArtistRef) {
     if (!/^[A-Za-z0-9]{22}$/.test(artist.id)) return;
-    spotifyTrackArtistChoices = [];
+    artistChoices = [];
     await discoverArtistRef({ provider: "spotify", id: artist.id }, "overview", [], artist.name, false, artist.artworkUrl);
   }
   /**
@@ -8399,13 +8429,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     return browseArtistProvider(composer, "spotify");
   }
-  setContext<(artist: ArtistRef) => void>(OPEN_CREDIT_ARTIST, artist => void discoverArtistRef(artist));
+  setContext<(artist: ArtistRef) => void>(OPEN_CREDIT_ARTIST, artist => {
+    if (hostTools || webDevice.allowed.search) void discoverArtistRef(artist);
+  });
   async function discoverArtistRef(artist: ArtistRef, initialSection: typeof artistSection = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null, force = false) {
     leaveNowPlaying();
     // A proven-linked identity of the page already open is the same page: no new history entry.
     if (view === "artist" && !providerOnly && !artistProviderOnly && !spotifyArtistId && !spotifyAlbumId
       && !force && sameArtistPage(activeArtistRef, linkedArtistRefs, artist) && artistSection === initialSection) return;
-    rememberRoute();
+    if (!findingArtist) rememberRoute();
     spotifyNavigationSnapshotKey = null;
     spotifyArtistId = ""; // Spotify artists open on the shared artist page
     spotifyAlbumId = "";
@@ -12615,13 +12647,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const displayArtist = showSetTitleChoice ? playerDisplayText.artist : track.artist;
     const unbound = displayArtist !== track.artist || activeRecordingMatch?.assessment.relationship === "alternative";
     if (phone) closePhonePlayer(); else showFullNowPlaying = false;
-    void discoverArtist(unbound ? { ...track, artist: displayArtist, provider: "unknown", providerId: "" } : track, { resolveFromRecording: true });
+    void discoverArtist(unbound ? { ...track, artist: displayArtist, provider: "unknown", providerId: "" } : track);
   }
   function openPlayingArtistNamed(name: string) {
     const track = expandedPlayingTrack ?? playingTrack;
     if (!track) return;
     showFullNowPlaying = false;
-    void discoverArtist(performerNameTrack(track, name), { resolveFromRecording: true });
+    const ref = trackCreditArtistRef(track, name);
+    if (ref && (hostTools || webDevice.allowed.search)) void discoverArtistRef(ref, "overview", [], name);
+    else void discoverArtist(performerNameTrack(track, name));
   }
   const playingAlbumTarget = $derived.by(() => {
     const track = playbackActionTrack ?? playingTrack;
@@ -13851,7 +13885,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else if view === "artist"}
       <section class="artist-page-host">
         {#if spotifyAlbumId}<SpotifyArtist mobileListActions={phone ? mobileListActions : undefined} mobileBack={phone ? mobileListBack : undefined} onDownloadAlbum={queueAlbumWithOwnership} onSearchAlbumSoulseek={soulseekAlbumSearchAvailable ? (title, artist) => void openSoulseekAlbumSearchByTitle(title, artist).catch(failure => setNotice(String(failure))) : undefined} onSearchAlbumYouTube={(title, artists) => void openRegularYouTubeSearch(youtubeSearchText(title, artists.join(" ")))} showProviderCounts={!!spotifyArtistId && showProviderCounts} onSaveCompleteAlbum={async (entry, items, expected) => { await saveCompleteLibraryAlbum(call, entry, items, expected); requestLocalPrefixRefresh(undefined, true); }} onSaveToLibrary={saveTracksToLibrary} onTrackAlbum={(track) => void openTrackAlbum(track)} bind:this={spotifyArtistComponent} navigationSnapshotKey={spotifyNavigationSnapshotKey} artistId={spotifyArtistId || spotifyAlbumId} initialAlbumId={spotifyAlbumId || null} call={spotifyArtistCall} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} onPlay={playArtistTrack} onPlaylist={addArtistTrack} onAddSelectedToPlaylist={addTracksToPlaylist} onQueueSelected={items=>queueArtistTracks(items,"append")} onAddAlbumToPlaylist={addAlbumToPlaylist} onBrowseArtistProvider={browseArtistProvider} onFavorite={(track)=>void favorite(track)} onDownload={(track)=>void openDownloadChooser(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onArtist={(track)=>void discoverArtist(track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} onAlbumOpening={()=>rememberRoute()} initialScroll={artistScroll} onScroll={(value)=>artistScroll=value}/>{:else}
-        <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={{ ...artistPageProps, mobilePrelude: phone ? mobileListPrelude : undefined, mobileBack: phone ? mobileListBack : undefined }} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}
+        {#if findingArtist}
+          <div class="artist-page" aria-busy="true">
+            {#if phone}{@render mobileListBack()}{/if}
+            {#if safeArtworkUrl(activeArtistTrack?.artworkUrl)}<img width="128" height="128" alt="" src={safeArtworkUrl(activeArtistTrack?.artworkUrl) ?? undefined} />{/if}
+            <h2>{activeArtistName}</h2>
+            <p role="status">Finding artist…</p>
+          </div>
+        {:else}
+        <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={{ ...artistPageProps, mobilePrelude: phone ? mobileListPrelude : undefined, mobileBack: phone ? mobileListBack : undefined }} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}{/if}
       </section>
     {:else if view === "settings" && !playbackSettings}
       <GuestSettings display={fullscreenAction} theme={settings.theme ?? "system"} onTheme={value => { settings.theme = value; try { localStorage.setItem("burrata.guest.theme", value); } catch { /* storage unavailable */ } }} />
@@ -15016,9 +15058,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->
   <div class="queue-panel-resize" role="separator" tabindex="0" aria-label="Resize queue panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="420" aria-valuenow={infoPanelWidth} onpointerdown={resizeQueuePanel} onkeydown={(event)=>{if(event.key==="ArrowLeft"||event.key==="ArrowRight"){event.preventDefault();saveLayoutWidth("info",infoPanelWidth+(event.key==="ArrowLeft"?10:-10));}}}></div>{/if}<nav class="player-panel-tabs"><button class:active={showPlayingInfo} onclick={()=>openPlayerPanel("info")}>{showPlayingInfo && infoTrack && infoTrack.id !== playingTrack?.id ? "Track info" : "Now playing"}</button><button class:active={showQueue} onclick={()=>openPlayerPanel("queue")}>Queue</button><button aria-label="Close player panel" onclick={()=>openPlayerPanel(null)}>×</button></nav>
-  {#if showPlayingInfo && (infoTrack || playingTrack)}{@const shownTrack = infoTrack || playingTrack!}{@const shownActionTrack = shownTrack.id===playingTrack?.id ? playbackActionTrack??shownTrack : shownTrack}<PlayingInfo playlistOrigin={shownTrack.id === playingTrack?.id ? playingPlaylistOrigin : null} onOpenPlaylistOrigin={openPlayingPlaylist} correctedBpm={shownTrack.id===playingTrack?.id ? correctedBpm : null} musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => openPlayerPanel(null))} onArtistName={(name) => {openPlayerPanel(null);void openSharedArtistByName(name);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused && settings.liveBpmEnabled === true ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused && settings.liveKeyEnabled === true ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveKeyStatus={shownTrack.id===playingTrack?.id ? settings.liveKeyEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkFailed={shownTrack.id === playingTrack?.id && playingArtworkFailed} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} fallbackArtworkUrl={shownTrack.id === playingTrack?.id ? playingFallbackCover : null} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={hostTools ? ()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack) : undefined} favorite={isFavorite(shownActionTrack)} docked={true} current={shownTrack.id === playingTrack?.id} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={hostTools&&canIdentifyPlaying&&shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
+  {#if showPlayingInfo && (infoTrack || playingTrack)}{@const shownTrack = infoTrack || playingTrack!}{@const shownActionTrack = shownTrack.id===playingTrack?.id ? playbackActionTrack??shownTrack : shownTrack}<PlayingInfo playlistOrigin={shownTrack.id === playingTrack?.id ? playingPlaylistOrigin : null} onOpenPlaylistOrigin={openPlayingPlaylist} correctedBpm={shownTrack.id===playingTrack?.id ? correctedBpm : null} musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => openPlayerPanel(null))} onArtistName={(name) => {openPlayerPanel(null);void discoverArtistByName(name, shownTrack);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused && settings.liveBpmEnabled === true ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused && settings.liveKeyEnabled === true ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveKeyStatus={shownTrack.id===playingTrack?.id ? settings.liveKeyEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkFailed={shownTrack.id === playingTrack?.id && playingArtworkFailed} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} fallbackArtworkUrl={shownTrack.id === playingTrack?.id ? playingFallbackCover : null} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={hostTools ? ()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack) : undefined} favorite={isFavorite(shownActionTrack)} docked={true} current={shownTrack.id === playingTrack?.id} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={hostTools&&canIdentifyPlaying&&shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
     loudnessNormalization?: LoudnessPlaybackStatus;
-}) | null)?.loudnessNormalization ?? null : null} loudnessMode={loudnessSettings.mode} loudnessAnalysisJob={loudnessAnalysisJob} pendingLoudnessAnalysisCount={pendingLoudnessAssetIds.length} loudnessAnalysisMessage={loudnessAnalysisMessage} onAnalyzeLoudness={trackAsset(shownActionTrack) || shownActionTrack.localPath ? () => void analyzeLoudnessTracks([shownActionTrack]) : undefined} onCancelLoudnessAnalysis={cancelLoudnessAnalysis} onRetryLoudnessAnalysis={retryQueuedLoudnessAnalysis} analysisEstimate={shownTrack.id===playingTrack?.id ? currentPlaybackAnalysisEstimate ?? guestTempo : null} {playbackSettings} analysisStatus={shownTrack.id===playingTrack?.id ? currentLocalAnalysisStatus || streamMediaAnalysisStatus : ""} trackDetectionView={shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null ? playingTrackDetectionView : savedDetectionViewsByTrack[shownTrack.id] ?? null} trackDetectionStatus={shownTrack.id===playingTrack?.id ? playingTrackDetectionStatus : ""} trackDetectionDisabledReason={shownTrack.id===playingTrack?.id ? playingTrackDetectionDisabledReason : ""} trackDetectionAvailable={hostTools && desktop() && shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null} onTrackDetectionToggle={togglePlayingTrackDetection} trackDetectionKeepEnabledForQueue={keepTrackDetectionForQueue} onTrackDetectionKeepEnabledForQueueToggle={(enabled)=>keepTrackDetectionForQueue=enabled} trackDetectionMarkersEnabled={detectionMarkersEnabled} onTrackDetectionMarkersToggle={(enabled)=>detectionMarkersEnabled=enabled} onTrackDetectionSeek={(seconds)=>{if(shownTrack.id===playingTrack?.id)seekChapter(seconds);else void (async()=>{await startPreview(shownTrack);if(playingTrack?.id===shownTrack.id)seekChapter(seconds);})();}} onTrackDetectionOpen={(track)=>void startPreview(track)} onTrackDetectionAddToPlaylist={(track)=>void addArtistTrack(track,false)} onTrackDetectionsAddToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} track={shownTrack} trackLibrarySummary={trackLibrarySummaryTrackId === shownTrack.id && trackLibrarySummary ? { ...trackLibrarySummary, playlists: projectPlaylistMembershipsForDisplay(trackLibrarySummary.playlists, remotePlaylistBindings) } : null} trackLibrarySummaryLoading={trackLibrarySummaryLoading && trackLibrarySummaryTrackId === shownTrack.id} trackLibrarySummaryRequested={trackLibrarySummaryTrackId === shownTrack.id} onSaveLibraryArtistCredits={saveLibraryArtistCredits} asset={trackAsset(shownTrack)} verifyFilePresence availableFiles={trackInfoFiles?.trackId === shownTrack.id && (trackInfoFiles.files.length > 0 || !shownTrack.playbackRange) ? trackInfoFiles.files : filesForTrack(shownTrack)} preferredAssetId={shownTrack.assetId??null} onPreferredFile={(assetId)=>void preferTrackFile(shownTrack,assetId)} onLocateFile={assetId => void locateTrackInfoFile(shownTrack, assetId)} onRedownloadFile={() => void openDownloadChooser(shownTrack)} onRemoveFileRecord={assetId => void removeTrackInfoFileRecord(shownTrack, assetId)} streamQuality={shownTrack.id === playingTrack?.id && ((preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath)) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, bitDepth: nativeSnapshot?.quality?.bitDepth, qualityNote: nativeSnapshot?.quality?.qualityNote, live: Boolean(playingRadioStation) } : undefined} onUpgrade={()=>void openDownloadChooser(shownActionTrack)} onRadio={() => { showPlayingInfo = false; void startSongRadio(shownActionTrack); }} radioBusy={radioBusy === shownTrack.id} candidate={shownTrack.id === playingTrack?.id ? playingCandidate : null} onRejectMatch={hostTools && shownTrack.id === playingTrack?.id ? rejectPlayingMatch : undefined} libraryCopy={shownTrack.id === playingTrack?.id ? nativeSnapshot?.quality?.libraryCopy ?? null : null} onPlayOriginal={() => void startPreview({ ...shownTrack, provenance: { ...(shownTrack.provenance ?? {}), libraryCopyDeclined: true } })} onClose={() => { showPlayingInfo = false; infoTrack = null; }} onArtist={() => { const track = shownTrack; openPlayerPanel(null); void discoverArtist(track, { resolveFromRecording: true }); }} onDownload={() => { showPlayingInfo = false; void openDownloadChooser(shownActionTrack); }} onPlaylist={() => { showPlayingInfo = false; void addArtistTrack(shownActionTrack); }} onHistoryOccurrence={(sessionId)=>void openHistoryOccurrence(sessionId)} onPlaylistMembership={(playlistId,trackId)=>void openPlaylistMembership(playlistId,trackId)} onMoreInfo={() => searchMoreInfo(shownTrack,shownTrack.id===playingTrack?.id?playingCandidate:null,shownTrack.id===playingTrack?.id?activeChapter?.title:undefined)} />{/if}
+}) | null)?.loudnessNormalization ?? null : null} loudnessMode={loudnessSettings.mode} loudnessAnalysisJob={loudnessAnalysisJob} pendingLoudnessAnalysisCount={pendingLoudnessAssetIds.length} loudnessAnalysisMessage={loudnessAnalysisMessage} onAnalyzeLoudness={trackAsset(shownActionTrack) || shownActionTrack.localPath ? () => void analyzeLoudnessTracks([shownActionTrack]) : undefined} onCancelLoudnessAnalysis={cancelLoudnessAnalysis} onRetryLoudnessAnalysis={retryQueuedLoudnessAnalysis} analysisEstimate={shownTrack.id===playingTrack?.id ? currentPlaybackAnalysisEstimate ?? guestTempo : null} {playbackSettings} analysisStatus={shownTrack.id===playingTrack?.id ? currentLocalAnalysisStatus || streamMediaAnalysisStatus : ""} trackDetectionView={shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null ? playingTrackDetectionView : savedDetectionViewsByTrack[shownTrack.id] ?? null} trackDetectionStatus={shownTrack.id===playingTrack?.id ? playingTrackDetectionStatus : ""} trackDetectionDisabledReason={shownTrack.id===playingTrack?.id ? playingTrackDetectionDisabledReason : ""} trackDetectionAvailable={hostTools && desktop() && shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null} onTrackDetectionToggle={togglePlayingTrackDetection} trackDetectionKeepEnabledForQueue={keepTrackDetectionForQueue} onTrackDetectionKeepEnabledForQueueToggle={(enabled)=>keepTrackDetectionForQueue=enabled} trackDetectionMarkersEnabled={detectionMarkersEnabled} onTrackDetectionMarkersToggle={(enabled)=>detectionMarkersEnabled=enabled} onTrackDetectionSeek={(seconds)=>{if(shownTrack.id===playingTrack?.id)seekChapter(seconds);else void (async()=>{await startPreview(shownTrack);if(playingTrack?.id===shownTrack.id)seekChapter(seconds);})();}} onTrackDetectionOpen={(track)=>void startPreview(track)} onTrackDetectionAddToPlaylist={(track)=>void addArtistTrack(track,false)} onTrackDetectionsAddToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} track={shownTrack} trackLibrarySummary={trackLibrarySummaryTrackId === shownTrack.id && trackLibrarySummary ? { ...trackLibrarySummary, playlists: projectPlaylistMembershipsForDisplay(trackLibrarySummary.playlists, remotePlaylistBindings) } : null} trackLibrarySummaryLoading={trackLibrarySummaryLoading && trackLibrarySummaryTrackId === shownTrack.id} trackLibrarySummaryRequested={trackLibrarySummaryTrackId === shownTrack.id} onSaveLibraryArtistCredits={saveLibraryArtistCredits} asset={trackAsset(shownTrack)} verifyFilePresence availableFiles={trackInfoFiles?.trackId === shownTrack.id && (trackInfoFiles.files.length > 0 || !shownTrack.playbackRange) ? trackInfoFiles.files : filesForTrack(shownTrack)} preferredAssetId={shownTrack.assetId??null} onPreferredFile={(assetId)=>void preferTrackFile(shownTrack,assetId)} onLocateFile={assetId => void locateTrackInfoFile(shownTrack, assetId)} onRedownloadFile={() => void openDownloadChooser(shownTrack)} onRemoveFileRecord={assetId => void removeTrackInfoFileRecord(shownTrack, assetId)} streamQuality={shownTrack.id === playingTrack?.id && ((preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath)) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, bitDepth: nativeSnapshot?.quality?.bitDepth, qualityNote: nativeSnapshot?.quality?.qualityNote, live: Boolean(playingRadioStation) } : undefined} onUpgrade={()=>void openDownloadChooser(shownActionTrack)} onRadio={() => { showPlayingInfo = false; void startSongRadio(shownActionTrack); }} radioBusy={radioBusy === shownTrack.id} candidate={shownTrack.id === playingTrack?.id ? playingCandidate : null} onRejectMatch={hostTools && shownTrack.id === playingTrack?.id ? rejectPlayingMatch : undefined} libraryCopy={shownTrack.id === playingTrack?.id ? nativeSnapshot?.quality?.libraryCopy ?? null : null} onPlayOriginal={() => void startPreview({ ...shownTrack, provenance: { ...(shownTrack.provenance ?? {}), libraryCopyDeclined: true } })} onClose={() => { showPlayingInfo = false; infoTrack = null; }} onArtist={() => { const track = shownTrack; openPlayerPanel(null); void discoverArtist(track); }} onDownload={() => { showPlayingInfo = false; void openDownloadChooser(shownActionTrack); }} onPlaylist={() => { showPlayingInfo = false; void addArtistTrack(shownActionTrack); }} onHistoryOccurrence={(sessionId)=>void openHistoryOccurrence(sessionId)} onPlaylistMembership={(playlistId,trackId)=>void openPlaylistMembership(playlistId,trackId)} onMoreInfo={() => searchMoreInfo(shownTrack,shownTrack.id===playingTrack?.id?playingCandidate:null,shownTrack.id===playingTrack?.id?activeChapter?.title:undefined)} />{/if}
   {#if showQueue}<PlaybackQueuePanel compactTools={showFullNowPlaying && !phone} hostActions={!capabilities().guest} onSelectionAction={(action, picked) => action === "playlist" ? addTracksToPlaylist(picked) : action === "download" ? void queueSelected(picked) : likeTracks(picked)} {phone} inline={phoneNowPlaying} partyItems={partyQueueItems} onPartyBlock={(id, name) => void blockPartyGuest(id, name)} {favoriteTrackIds} onVisibleTrack={loadSavedTrackDetections} {detectionsByTrack} onSeekDetection={(parent,observation,index)=>{void (async()=>{if(parent.id!==playingTrack?.id)await startPreview(parent,true,false,queueTracks,index);if(playingTrack?.id===parent.id)seekChapter(observation.detectedAtSeconds);})();}} onInfoDetection={(track)=>void startPreview(track)} onAddDetectionToPlaylist={(track)=>void addArtistTrack(track,false)} onAddDetectionsToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} queueRevision={nativeSnapshot?.queueRevision} onInteractionMove={queueUiMove??undefined} interactionSignal={queueUiController?.signal} paused={paused} buffering={playbackLoading} activePlaybackTrack={playbackActionTrack} {chapterRangesByTrack} radioNowPlaying={currentRadioSong} radioStationName={playingRadioStation?.name??""} radioQueueHistory={previousRadioQueue} {radioRecognizing} radioIdentifyProgress={radioIdentifyProgress} onIdentifyRadio={hostTools&&playingRadioStation?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingRadio()):undefined} onCancelIdentifyRadio={undefined} onIdentifyCurrent={hostTools && canIdentifyPlaying && playingTrack && !playingRadioStation ? () => void (radioRecognizing ? cancelRadioIdentification() : identifyPlayingTrack()) : undefined} onCancelIdentifyCurrent={()=>cancelRadioIdentification()} identifyingCurrentAudio={radioRecognizing} onPlayRadioTrack={(track)=>void startPreview(track)} onDownloadRadioTrack={(track)=>void openDownloadChooser(track)} onFavoriteRadioTrack={(track)=>void favorite(track)} onArtistRadioTrack={(track)=>void discoverArtist(track)} onInfoRadioTrack={(track)=>openPlayerPanel("info",track)} onContextRadioTrack={(track)=>{actionTrack=track;actionAnchor=null;}} onInfoTrack={(track)=>openPlayerPanel("info",track)} onAddToPlaylist={(track)=>void addArtistTrack(track,false)} {chaptersByTrack} onPlayChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)playChapter(parent,candidate,chapter);}} onQueueChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)queueChapter(parent,candidate,chapter,"append");}} onAddChapterToPlaylist={(parent,chapter)=>void addChapterToPlaylist(parent,chapter)} onDownloadChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)void downloadChapter(parent,candidate,chapter);}} onInfoChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate){const virtual=virtualChapterTrack(parent,candidate,chapter);if(virtual)searchMoreInfo(virtual,candidate,chapter.title);}}} onQueueAllChapters={(parent,chapters)=>queueAllChapters(parent,chapters)} onInspectChapters={(parent)=>void inspectQueueChapters(parent)} tracks={queueTracks} queueOffset={queueOffset} queueTotal={queueTotal} queueLimit={queueLimit} onPageChange={loadQueuePage} onClearQueue={clearQueueExceptCurrent} onClearBelow={clearQueueBelow} entryIds={nativeSnapshot?.queueEntryIds} userQueuedEntryIds={nativeSnapshot?.queueUserQueuedEntryIds} contextName={nativeSnapshot?.queueContextName ?? null} undoNotice={queueUndoInPanel ? {message:notice,canUndo:Boolean(queueUndoToken)} : null} onUndoReplacement={() => void undoQueueReplacement()} onDismissUndoNotice={() => { noticeHeld = false; setNotice(""); }} onHoldUndoNotice={(held) => noticeHeld = held} currentIndex={queueIndex-queueOffset} chapters={currentSourceChapters} {position} chapterPosition={playingTrack?.playbackRange ? chapterAbsolutePosition(playingTrack, position) : position} {repeatMode} {shuffleEnabled} onClose={() => openPlayerPanel(null)} onPlay={playQueueIndex} onMove={moveQueueItem} onSortUpcoming={sortUpcoming} onRemove={removeQueueItem} onRemoveMany={removeQueueItems} onSeek={seekChapter} onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat} />{/if}
   </section>{/if}
   {/snippet}
@@ -15040,15 +15082,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/each}
     </ActionMenu>
   {/if}
-  {#if spotifyTrackArtistChoices.length}
+  {#if artistChoices.length}
     <!-- "Go to artist" with several credited artists: the same anchored menu / bottom sheet as every other action, provider-neutral rows. -->
-    <ActionSheet class="artist-choice-menu" label="Go to artist" title="Go to artist" closeLabel="Close artist choices" anchor={actionAnchor} {playerHeight} onClose={() => spotifyTrackArtistChoices = []}
-      groups={[{ id: "goto", title: "Go to artist", entries: spotifyTrackArtistChoices.map((artist, index) => ({
+    <ActionSheet class="artist-choice-menu" label="Go to artist" title="Go to artist" closeLabel="Close artist choices" anchor={actionAnchor} {playerHeight} closeAfterRun={false} onClose={() => { artistChoices = []; if (findingArtist) void pageBack(); }}
+      groups={[{ id: "goto", title: "Go to artist", entries: artistChoices.map((artist, index) => ({
         id: `artist:${artist.id}`, label: artist.name, icon: "user" as const, destructive: false, primary: false, disabled: false,
         image: safeArtworkUrl(artist.artworkUrl) || undefined,
-        detail: [index === 0 ? "Main artist" : "Featured", artist.followers != null ? `${artist.followers.toLocaleString()} followers` : "", artist.topRelease ?? ""].filter(Boolean).join(" · "),
-        ariaLabel: `Open artist ${artist.name}`,
-        run: () => void openSpotifyTrackArtist(artist) })) }]} />
+        detail: artist.detail ?? [index === 0 ? "Main artist" : "Featured", artist.followers != null ? `${artist.followers.toLocaleString()} followers` : "", artist.topRelease ?? ""].filter(Boolean).join(" · "),
+        ariaLabel: artist.detail ? `Open artist ${artist.name}, ${artist.detail}` : `Open artist ${artist.name}`,
+        run: () => void chooseArtist(artist) })) }]} />
   {/if}
   {#if showReleaseSetup}
     <dialog use:modalDialog={() => showReleaseSetup = false} class="release-onboarding" aria-label="Welcome to Burrata">
@@ -15118,7 +15160,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={tapArtwork} onArtworkTouchSettled={artworkTouchSettled} artworkClickTaps={phone && immersedNowPlaying}
       artworkTransport={{ togglePlay: toggleCurrentPlayback, previous: () => void advanceQueue(-1), next: () => void advanceQueue(1), seek: (value) => void seekPlayer(value), position: () => heldSeekSeconds ?? playerPosition, duration: () => liveRadioPlayback ? 0 : playerDuration, canSeek: () => Boolean(nativeSnapshot?.canSeek), identity: () => seekIdentity }}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex - queueOffset + 1] ?? (repeatMode === "all" && queueOffset === 0 ? queueTracks[0] : null) ?? null}
-      loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => { showFullNowPlaying=false; })} onArtistName={(name) => {showFullNowPlaying=false;void openSharedArtistByName(name);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
+      loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => { showFullNowPlaying=false; })} onArtistName={(name) => {showFullNowPlaying=false;void discoverArtistByName(name, expandedPlayingTrack ?? playingTrack);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
       onArtist={openPlayingArtist}
       onAlbum={playingAlbumTarget ? openPlayingAlbum : undefined}
       onQueue={() => openPlayerPanel("queue")} onFavorite={() => void favorite(playbackActionTrack ?? playingTrack!)} />

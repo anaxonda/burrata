@@ -37,17 +37,22 @@ export function createRadioSongResolver(resolve: (track: Track) => Promise<{ sta
   const pending = new Map<string, Lookup>();
   const waiting: Lookup[] = [];
   let active = 0;
-  function remember(id: string, match: Track) {
-    resolved.delete(id);
-    resolved.set(id, match);
+  function remember(key: string, match: Track) {
+    resolved.delete(key);
+    resolved.set(key, match);
     if (resolved.size > RADIO_SONG_CACHE_LIMIT) resolved.delete(resolved.keys().next().value!);
   }
-  function known(id: string): Track | undefined {
-    const match = resolved.get(id);
-    if (match) remember(id, match);
+  function known(key: string): Track | undefined {
+    const match = resolved.get(key);
+    if (match) remember(key, match);
     return match;
   }
-  async function lookup(track: Track, own: Lookup): Promise<Track | null> {
+  // Edits and recognition can change the recording evidence without changing the row ID.
+  function recordingKey(track: Track) {
+    return JSON.stringify([track.id, track.provider, track.providerId, track.artist, track.title, track.version,
+      track.album, track.durationSeconds, track.isrc, track.provenance]);
+  }
+  async function lookup(track: Track, key: string, own: Lookup): Promise<Track | null> {
     if (active < RADIO_SONG_RESOLVE_LIMIT) active++;
     else {
       const start = await new Promise<boolean>(go => { own.go = go; waiting.push(own); });
@@ -57,7 +62,7 @@ export function createRadioSongResolver(resolve: (track: Track) => Promise<{ sta
     try {
       const result = await withDeadline(resolve(track), RADIO_SONG_LOOKUP_TIMEOUT_MS, "").catch(() => null);
       if (result?.status !== "resolved" || !result.track) return null;
-      remember(track.id, result.track);
+      remember(key, result.track);
       return result.track;
     } finally {
       const next = waiting.shift();
@@ -73,13 +78,14 @@ export function createRadioSongResolver(resolve: (track: Track) => Promise<{ sta
   }
   function one(track: Track, chosen = false, signal?: AbortSignal): Promise<Track> {
     if (track.provider !== "radio_song" || (track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified === true) return Promise.resolve(track);
-    const cached = known(track.id);
+    const key = recordingKey(track);
+    const cached = known(key);
     if (cached) return Promise.resolve(cached);
-    let request = pending.get(track.id);
+    let request = pending.get(key);
     if (!request) {
       const own = request = { users: 0 } as Lookup;
-      pending.set(track.id, own);
-      own.match = lookup(track, own).finally(() => { if (pending.get(track.id) === own) pending.delete(track.id); });
+      pending.set(key, own);
+      own.match = lookup(track, key, own).finally(() => { if (pending.get(key) === own) pending.delete(key); });
     }
     const asked = request;
     asked.users++;
@@ -87,7 +93,7 @@ export function createRadioSongResolver(resolve: (track: Track) => Promise<{ sta
     if (unqueue(asked)) waiting.unshift(asked);
     signal?.addEventListener("abort", () => {
       if (--asked.users || !unqueue(asked)) return;
-      pending.delete(track.id);
+      pending.delete(key);
       asked.go!(false);
     }, { once: true });
     return withDeadline(asked.match, RADIO_SONG_LOOKUP_TIMEOUT_MS, "").catch(() => null).then(match => match ?? track);
@@ -97,7 +103,10 @@ export function createRadioSongResolver(resolve: (track: Track) => Promise<{ sta
     const chosen = tracks[first] ? one(tracks[first], !rest, signal) : null;
     if (!rest) {
       const match = await chosen;
-      return tracks.map((track, index) => index === first && match ? match : known(track.id) ?? track);
+      return tracks.map((track, index) => {
+        if (index === first && match) return match;
+        return track.provider === "radio_song" ? known(recordingKey(track)) ?? track : track;
+      });
     }
     return Promise.all(tracks.map((track, index) => index === first && chosen ? chosen : one(track)));
   };

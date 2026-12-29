@@ -48,6 +48,17 @@ describe("radio song resolver", () => {
     expect(result.map(t => t.id)).toEqual([...Array.from({ length: 98 }, (_, i) => `mb:s${i % 49}`), "none", "none"]);
   });
 
+  it("separates pending and cached matches when recognition changes on the same row", async () => {
+    const identified = (isrc: string) => song("same", { provenance: { recognitionIdentifiers: { isrc } } });
+    const resolve = createRadioSongResolver(async track => ({
+      status: "resolved", track: { ...track, id: (track.provenance as { recognitionIdentifiers: { isrc: string } }).recognitionIdentifiers.isrc },
+    }));
+    const first = identified("USAAA2600001"), second = identified("USAAA2600002"), third = identified("USAAA2600003");
+    expect((await resolve([first, second])).map(t => t.id)).toEqual(["USAAA2600001", "USAAA2600002"]);
+    expect((await resolve([second, third], 0, false)).map(t => t.id)).toEqual(["USAAA2600002", "same"]);
+    expect((await resolve([third]))[0].id).toBe("USAAA2600003");
+  });
+
   it("caches matches, asks again for a song without one, and leaves other tracks alone", async () => {
     const h = held();
     const other = song("x", { provider: "local" }), verified = song("v", { provenance: { catalog: { verified: true } } });
