@@ -181,7 +181,7 @@
   $effect(() => { if (!(phone && filtersOpen)) return; return pushLayer(() => { filtersOpen = false; }); });
   let searchInputElement: HTMLInputElement | null = null;
   let searchHistoryIndex = $state(-1);
-  import { groupArtistResults, type ArtistResultEntry, type ArtistResultInput } from "./lib/artist-result-grouping";
+  import { groupArtistResults, type ArtistResultInput } from "./lib/artist-result-grouping";
   import ProviderLogo from "./ProviderLogo.svelte";
   import { mergeArtistSuggestions, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
   let artistSuggestions = $state<FederatedArtistSuggestion[]>([]);
@@ -1355,9 +1355,9 @@
   const catalogLinkQueue: { generation: number; run: () => Promise<void> }[] = [];
   let activeCatalogLookups = 0;
   function drainCatalogLookups() {
-    while (activeCatalogLookups < 4 && catalogLinkQueue.length) {
+    while (mergedMode && activeCatalogLookups < 4 && catalogLinkQueue.length) {
       const next = catalogLinkQueue.shift()!;
-      if (next.generation !== generation || navigationDestroyed || !mergedMode) continue;
+      if (next.generation !== generation || navigationDestroyed) continue;
       activeCatalogLookups++;
       void next.run().finally(() => {
         activeCatalogLookups--;
@@ -1419,7 +1419,7 @@
       for (let attempt = 0; attempt < 2 && request === generation && !navigationDestroyed && mergedMode; attempt++) {
         try {
           const result = await call<Record<string, string[]>>(command, args);
-          return request === generation && !navigationDestroyed && mergedMode ? result : undefined;
+          return request === generation && !navigationDestroyed ? result : undefined;
         } catch { /* Retry a transient command failure once for this candidate. */ }
       }
     }
@@ -1453,6 +1453,8 @@
   let checkedPlaybackInputs = new Map<string, Track>();
   let playbackMappingRevision = -1;
   $effect(() => {
+    // Source grouping only changes presentation. Reconcile inputs when merging resumes.
+    if (groupedBySource) return;
     const revision = searchLibraryRevision;
     const rows = Object.values(rowsBySource).flat();
     const hasYouTubeMusicTracks = rows.some(row => row.kind === "track" && row.sourceId === "youtube-music");
@@ -1638,12 +1640,12 @@
     group.items.map(row => [identity(row), group] as const))));
   // Unproven same-name artist cards sit together under a label; they are never merged.
   const artistGrouping = $derived.by(() => {
-    const ranked = rankedMergedRows;
+    const artists = rankedMergedRows.filter(row => row.kind === "artist");
+    const placed = keepPlaces(phone ? orderResults(artists, effectiveSort, effectiveDirection) : artists, rowPlaces, holdPlaces, identity);
     const rowByMember = new Map<string, SearchRow>();
     const inputs: ArtistResultInput[] = [];
     const proof: [string, string][] = [];
-    for (const row of ranked) {
-      if (row.kind !== "artist") continue;
+    for (const row of placed) {
       const items = mergedGroupByRow.get(identity(row))?.items ?? [row];
       items.forEach((item, position) => {
         const id = identity(item);
@@ -1654,35 +1656,39 @@
     }
     const entries = groupArtistResults(inputs, proof);
     const entryByMember = new Map(entries.flatMap(entry => entry.ids.map(id => [id, entry] as const)));
-    const rowOf = (entry: ArtistResultEntry) => rowByMember.get(entry.ids[0]!)!;
-    const ordered: SearchRow[] = [];
-    const emitted = new Set<number>();
-    const leads = new Set<string>();
-    for (const row of ranked) {
-      if (row.kind !== "artist") { ordered.push(row); continue; }
-      const entry = entryByMember.get(identity(row))!;
-      if (entry.possibleGroup === null) { ordered.push(rowOf(entry)); continue; }
-      if (emitted.has(entry.possibleGroup)) continue;
-      emitted.add(entry.possibleGroup);
-      for (const member of entries.filter(item => item.possibleGroup === entry.possibleGroup)) {
-        ordered.push(rowOf(member));
-        if (member.leadsPossibleGroup) leads.add(identity(rowOf(member)));
-      }
-    }
-    return { ordered, leads };
+    // Preserve active targets. Once safe, restore adjacency and remember the grouped positions.
+    const ordered = interacting ? placed
+      : keepPlaces(entries.map(entry => rowByMember.get(entry.ids[0]!)!), rowPlaces, false, identity);
+    return { ordered, entryByMember };
   });
-  const mergedRows = $derived(artistGrouping.ordered);
   // Where every row stands (per type). Answers that come in while the person is in the list go after the rows it has.
   let rowPlaces = new Map<string, number>();
+  let interacting = $state(false);
   let holdPlaces = $state(false);
   const sections = $derived.by(() => {
     const places = rowPlaces, hold = holdPlaces;
-    if (mergedMode) return resultSections([{ id: "merged", name: "Merged catalogs", rows: mergedRows }],
-      { arrange: rows => keepPlaces(phone ? orderResults(rows, effectiveSort, effectiveDirection) : rows, places, hold, identity) });
+    if (mergedMode) return resultSections([{ id: "merged", name: "Merged catalogs", rows: rankedMergedRows }],
+      { arrange: rows => rows[0]?.kind === "artist" ? artistGrouping.ordered
+        : keepPlaces(phone ? orderResults(rows, effectiveSort, effectiveDirection) : rows, places, hold, identity) });
     return resultSections(displayedSources.map(source => ({ ...source, rows: rowsBySource[source.id] ?? [] })),
       { shown: matchesLoadedResult, field: effectiveSort, direction: effectiveDirection, bySource: groupedBySource, arrange: rows => keepPlaces(rows, places, hold, identity) });
   });
-  function holdRows() { if (!holdPlaces && sections.length) holdPlaces = true; }
+  function holdRows() {
+    if (!holdPlaces && sections.length) holdPlaces = true;
+    interacting = true;
+  }
+  async function releaseRows(event: Event & { currentTarget: HTMLElement }) {
+    const container = event.currentTarget;
+    await tick();
+    interacting = container.matches(":hover, :focus-within");
+  }
+  function possibleGroup(row?: SearchRow) {
+    return mergedMode && row?.kind === "artist" ? artistGrouping.entryByMember.get(identity(row))?.possibleGroup : null;
+  }
+  function leadsArtistGroup(rows: SearchRow[], index: number) {
+    const group = possibleGroup(rows[index]);
+    return group != null && possibleGroup(rows[index - 1]) !== group && possibleGroup(rows[index + 1]) === group;
+  }
   const searching = $derived(Object.values(statuses).some(status => status.endsWith("…")));
   /** Under "All" a block shows its first rows; a page with nothing but tracks shows them all. */
   function previewed(section: { id: ResultType; rows: SearchRow[] }) {
@@ -1867,13 +1873,14 @@
   const selectedLoadedSearchRows = $derived(loadedSearchTrackRows.filter(isSearchTrackSelected));
   const selectedSearchTracks = $derived(selectedLoadedSearchRows
     .flatMap(row => row.track ? [row.track] : []));
+  const selectedDownloadTracks = $derived(selectedLoadedSearchRows.map(row => resolvePlaybackRow(row).track ?? row.track!));
   /** The same action list as every other track list: only what Search can do. */
   const searchSelectionActions = $derived.by(() => {
     const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
     if (onQueueTracks) actions.queue = () => onQueueTracks(selectedLoadedSearchRows.flatMap(row => row.track ? [queueSearchTrack(row.track, row)] : []), "append");
     if (onPlaylistTracks) actions.playlist = () => onPlaylistTracks(selectedSearchTracks);
-    if (onDownloadTracks) actions.download = () => onDownloadTracks(selectedSearchTracks);
-    if (webDevice.canZip && !webDevice.active?.guest) actions.zip = () => void webDevice.downloadSelection(selectedSearchTracks);
+    if (onDownloadTracks) actions.download = () => onDownloadTracks(selectedDownloadTracks);
+    if (webDevice.canZip && !webDevice.active?.guest) actions.zip = () => void webDevice.downloadSelection(selectedDownloadTracks);
     actions.selectAll = () => { selectedTrackRows = loadedSearchTrackRows; };
     actions.invert = () => { selectedTrackRows = loadedSearchTrackRows.filter(row => !isSearchTrackSelected(row)); };
     return actions;
@@ -2538,7 +2545,7 @@
   {#if collectingSearch || collectionProgress}<div class="collection-status" role="status">{collectionProgress}{#if collectingSearch}<button type="button" onclick={cancelCollection}>Cancel collection</button>{/if}</div>{/if}
   {#if selectedSourceUnsupported}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
 
-  <div class="source-results" aria-live="polite" role="presentation" onpointermove={holdRows} onpointerdown={holdRows} onfocusin={holdRows} onwheel={holdRows}>
+  <div class="source-results" aria-live="polite" role="presentation" onpointermove={holdRows} onpointerdown={holdRows} onfocusin={holdRows} onwheel={holdRows} onpointerleave={releaseRows} onfocusout={releaseRows}>
     {#if searchMode === "online" && (kind === "tracks" || kind === "all") && ownedLocalCopies.length}
     <section class="results-section local-copies" aria-label="Your local copies">
       <h3>Your local copies</h3>
@@ -2567,7 +2574,7 @@
             {@const phoneRowKind = phone && !track && ["album", "artist", "playlist", "profile", "channel"].includes(row.kind)}
             <article class="result-row" use:observeOwnershipCard={ownershipRelease ? { key: ownershipRelease.sourceUrl, observe: ownershipVisibility.observe } : undefined} data-merged-row-key={mergedMode ? resultKey(row) : undefined} onfocusin={() => noteMergedFocus(row)} use:observeMusicBrainzArtwork={row} class:expanded={expanded[identity(row)]} oncontextmenu={track && onContext ? (event) => { event.preventDefault(); openResultActions(track, row, event); } : (event) => openAlbumSourceMenu(row, event)}>
               <div class="result-main">
-                {#if mergedMode && artistGrouping.leads.has(identity(row))}<p class="possible-artist-label">Possibly the same artist</p>{/if}
+                {#if leadsArtistGroup(shown, _index)}<p class="possible-artist-label">Possibly the same artist</p>{/if}
                 {#if phoneRowKind}{@const release = row.kind === "album" ? rowAlbum(row) : null}
                   <ListRow title={row.title} round={["artist", "profile", "channel"].includes(row.kind)} offline={release ? albumOwnership.label(release.sourceUrl) ?? "" : ""} device={(row as { device?: string | null }).device ?? ""}
                     subtitle={(release?.credits.length ? release.credits.map(credit => credit.name).join(", ") : row.subtitle) ?? ""}
