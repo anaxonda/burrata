@@ -213,7 +213,7 @@
     onAddAlbumToPlaylist={onAddAlbumToPlaylist}
     onSaveAlbum={onSaveCompleteAlbum ? (_items => saveAlbumToLibrary(true)) : undefined} saveAlbumLabel="Save album"
     saving={savingToLibrary}
-    ownershipTotal={release.trackCount} ownershipRelease={release.release} analysisScopeComplete={release.trackCount == null || albumTracks.length === release.trackCount} analysisUnavailableReason={`Album loudness needs all ${release.trackCount ?? "catalog"} release tracks. ${albumTracks.length} are currently loaded.`} {trackListProps}
+    ownershipTotal={release.trackCount} ownershipRelease={release.release} {trackListProps}
     filterValue={filter} onFilterChange={value => filter = value}
     sortValue={sort} {sortOptions} onSortChange={value => sort = value as TrackSortField}
     {sortDirection} onDirectionChange={value => sortDirection = value}

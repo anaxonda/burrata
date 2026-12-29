@@ -375,7 +375,7 @@
         trackCountLabel: trackCursor || (albumPage.total != null && tracks.length < albumPage.total) ? `${tracks.length}${albumPage.total != null ? ` of ${albumPage.total}` : ""} tracks loaded` : null }}
       albumTracks={tracks} analysisIdentity={`spotify:${album.id}:${tracks.length}`} loading={busy && !tracks.length} ownsScroll={false}
       actionTrackCount={Math.max(trackTotal, tracks.length)} resolveAlbumTracks={() => resolveActionTracks(album.id)}
-      ownershipTotal={album.totalTracks ?? albumPage.total ?? null} analysisScopeComplete={albumTracksComplete}
+      ownershipTotal={album.totalTracks ?? albumPage.total ?? null}
       onArtistClick={onArtist || onBrowseArtistProvider ? openAlbumArtist : undefined}
       onPlayAlbum={items => { if (items.length) onPlay(items[0]!, items, 0); }}
       onQueueAlbum={items => onQueueSelected?.(items)}

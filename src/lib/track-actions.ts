@@ -121,7 +121,6 @@ const ALBUM: readonly ActionDef[] = [
   d("zip", ZIP_LABEL, "device", "download"),
   d("soulseek", "Search on Soulseek", "search", "download"),
   d("searchYouTube", "Search on YouTube", "video", "download"),
-  d("analyze", "Measure the whole album now", "list-check", "info"),
   d("removeFromLibrary", "Remove from Library", "trash", "remove", { destructive: true, contexts: ["library"] }),
 ];
 

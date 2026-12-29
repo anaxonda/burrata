@@ -214,30 +214,15 @@ describe("ReleaseView", () => {
     expect(onDownloadAlbum).toHaveBeenCalledWith([tracks[1], tracks[0]]);
   });
 
-  it("offers Measure the whole album now, reports progress, cancels, and never asks for local files", async () => {
+  it("omits manual measurement and restores focus on Escape", async () => {
     vi.clearAllMocks();
-    vi.mocked(call).mockImplementation(async (command: string) => command === "measure_album_loudness"
-      ? { jobId: "album-job", state: "running", total: 2, completed: 0, results: [], summary: null }
-      : command === "get_loudness_analysis_status"
-        ? { jobId: "album-job", state: "running", total: 2, completed: 1, results: [], summary: { measured: 1, total: 2, complete: false, missingTrackIds: [] } }
-        : null);
     const localMatchCandidates = tracks.map(track => ({ ...track, localAvailability: "missing" as const }));
     const target = render({ tracks: localMatchCandidates, onDownloadAlbum: vi.fn() });
     const trigger = moreButton(target);
     trigger.focus(); trigger.click(); await settle();
     const menu = albumMenu()!;
     expect(menu).not.toBeNull();
-    expect(menu.textContent).not.toContain("Requires local files for every track");
-    expect(menuAction("analyze")!.textContent).toContain("Measure the whole album now");
-    menuAction("analyze")!.click(); await settle();
-    expect(call).toHaveBeenCalledWith("measure_album_loudness", { tracks: expect.any(Array) });
-    expect(target.textContent).toContain("Album loudness: 1 of 2 tracks measured");
-    if (!albumMenu()) { trigger.click(); await settle(); }
-    expect(menuAction("analyze")!.textContent).toContain("Measuring album");
-    const cancel = [...albumMenu()!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Cancel measuring"))!;
-    cancel.click(); await settle();
-    expect(call).toHaveBeenCalledWith("cancel_loudness_analysis", { jobId: "album-job" });
-    if (!albumMenu()) { trigger.click(); await settle(); }
+    expect(menuAction("analyze")).toBeNull();
     albumMenu()!.querySelector<HTMLButtonElement>("button:not(.action-menu-close)")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await settle();
     expect(albumMenu()).toBeNull();
@@ -248,10 +233,7 @@ describe("ReleaseView", () => {
     vi.clearAllMocks();
     const target = render({ release: { ...release, trackCount: 10 } });
     moreButton(target).click(); await settle();
-    const measure = menuAction("analyze")!;
-    expect(measure.disabled).toBe(true);
-    expect(albumMenu()!.textContent).toContain("Album loudness needs all 10 release tracks. 2 are currently loaded.");
-    measure.click(); await settle();
+    expect(menuAction("analyze")).toBeNull();
     expect(call).not.toHaveBeenCalledWith("measure_album_loudness", expect.anything());
   });
 

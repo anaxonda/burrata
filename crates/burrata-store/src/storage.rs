@@ -8665,6 +8665,19 @@ impl Store {
         }
         Ok(jobs)
     }
+    /// Keep background listeners from materializing every pending download.
+    pub fn download_pending_for_track(&self, track_id: &str) -> Result<bool> {
+        self.lock_connection()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM download_jobs
+                 WHERE (state IS NULL OR state NOT IN ('completed','failed','cancelled','interrupted'))
+                 AND json_extract(payload, '$.track.id') = ?1)",
+                [track_id],
+                |row| row.get(0),
+            )
+            .map_err(err)
+    }
+
     /// Jobs whose state is not terminal. Startup only needs these, and decoding
     /// the whole download history there delayed every launch.
     pub fn list_unfinished_jobs(&self) -> Result<Vec<DownloadJob>> {

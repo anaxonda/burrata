@@ -26,7 +26,6 @@
   import { musicBrainzCover, trackArtworkSources, trackArtworkLookup } from "./lib/catalog-artwork";
   import type { ComponentProps, Snippet } from "svelte";
   import { onDestroy } from "svelte";
-  import { call } from "./lib/api";
   import { transport } from "./lib/transport";
   import { albumLidarrStanding, destinationAvailability, downloadAlbumOnServer, hostName, serverLabel, lidarrBadgeLabel, type LidarrStanding } from "./lib/server-downloads";
   import { serverDownloads } from "./lib/server-downloads.svelte";
@@ -46,7 +45,7 @@
   import { buildActionGroups } from "./lib/track-actions";
   import { classicalTrackListRows, type WorkProgramme } from "./lib/classical-works";
   import type { AlbumDetailMetadata, AlbumDetailSelectOption } from "./lib/album-detail-view";
-  import { albumTrackContext, type AlbumMeasureJob, type LoudnessResourceIdentity } from "./lib/loudness-normalization";
+  import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
   import type { Track } from "./lib/types";
   import { NOTES_CHANGED_EVENT, notedTrackIds, noteFor } from "./lib/notes";
   import { openNoteEditor } from "./lib/note-editor";
@@ -54,7 +53,7 @@
 
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
   let {
-    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisScopeComplete = true, analysisUnavailableReason = "Album loudness needs the complete album track list.", analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
+    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
     onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶︎ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false,
     onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", saving = false,
     trackListProps,
@@ -63,7 +62,7 @@
     minDuration = "", maxDuration = "", onDurationChange,
     headerActions, moreActions, scopeHelp, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
   }: {
-    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; ownershipRelease?: ArtistReleaseRef["release"]; analysisScopeComplete?: boolean; analysisUnavailableReason?: string; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
+    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; ownershipRelease?: ArtistReleaseRef["release"]; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
     artworkLookup?: ArtworkLookup;
     onArtistClick?: (artist: string) => void;
     onPlayAlbum: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>;
@@ -88,7 +87,7 @@
   }]);
   // Connected to a server (web UI or remote mode) an album downloads on the server; the desktop app in
   // local mode downloads to this device. A guest session cannot download.
-  // A guest listens: saving, notes, measuring and Soulseek act on the host, so its album page has none of them.
+  // A guest listens: saving, notes and Soulseek act on the host, so its album page has none of them.
   const hostTools = $derived(!webDevice.active?.guest);
   const saveAlbum = $derived(hostTools ? onSaveAlbum : undefined);
   const soulseekSearch = $derived(hostTools && soulseekSearchAvailable ? onSearchAlbumSoulseek : undefined);
@@ -97,11 +96,6 @@
   const deviceAlbum = !transport().capabilities().web && !webDevice.active;
   const downloadAllowed = $derived(Boolean(onDownloadAlbum) && (serverAlbum || deviceAlbum));
   let lidarrStanding = $state<LidarrStanding>("absent");
-  let loudnessAnalysisJobId = $state("");
-  let loudnessAnalysisState = $state<"idle" | "running" | "completed" | "failed" | "cancelled">("idle");
-  let loudnessAnalysisProgress = $state("");
-  let loudnessAnalysisError = $state("");
-  let loudnessAnalysisGeneration = 0;
   let activeAnalysisIdentity = "";
   let localActionStatus = $state("");
   let actionOwnerGeneration = 0;
@@ -187,10 +181,6 @@
     toolsOpen = false;
     actionOwnerGeneration++;
     localActionStatus = "";
-    if (loudnessAnalysisJobId) void call("cancel_loudness_analysis", { jobId: loudnessAnalysisJobId }).catch(() => {});
-    loudnessAnalysisGeneration++;
-    loudnessAnalysisJobId = ""; loudnessAnalysisState = "idle"; loudnessAnalysisProgress = "";
-    loudnessAnalysisError = "";
   }
   $effect(() => resetAnalysis(analysisIdentity));
   // "In Lidarr" / "Wanted in Lidarr", when the server has Lidarr set up.
@@ -203,10 +193,7 @@
   });
   onDestroy(() => {
     destroyed = true;
-    const jobId = loudnessAnalysisJobId;
     actionOwnerGeneration++;
-    loudnessAnalysisGeneration++;
-    if (jobId) void call("cancel_loudness_analysis", { jobId }).catch(() => {});
   });
 
   function openAlbumContextMenu(event: MouseEvent) {
@@ -215,59 +202,6 @@
     openAlbumMenu(document.querySelector(".album-detail .collection-more, .album-detail .more-trigger"));
   }
 
-  /** "Measure the whole album now": the host fetches the tracks that have no measurement yet, quietly and at low priority. */
-  async function measureAlbumLoudness() {
-    if (!analysisScopeComplete || loading || actionTrackCount < 2 || loudnessAnalysisState === "running") return;
-    const generation = ++loudnessAnalysisGeneration;
-    loudnessAnalysisState = "running"; loudnessAnalysisError = "";
-    loudnessAnalysisProgress = "Measuring the album quietly in the background…";
-    try {
-      const actionTracks = await resolveActionTracks();
-      if (generation !== loudnessAnalysisGeneration) return;
-      if (!analysisScopeComplete) throw new Error(analysisUnavailableReason);
-      if (actionTracks.length < 2) throw new Error("At least two complete album tracks are required.");
-      if (ownershipTotal != null && actionTracks.length !== ownershipTotal) throw new Error("The complete album track list is not available yet. Refresh the album and try again.");
-      const started = await call<AlbumMeasureJob>("measure_album_loudness", { tracks: actionTracks.map(track => albumTrackContext(track, ownershipTotal)) });
-      if (generation !== loudnessAnalysisGeneration) {
-        void call("cancel_loudness_analysis", { jobId: started.jobId }).catch(() => {});
-        return;
-      }
-      loudnessAnalysisJobId = started.jobId;
-      while (generation === loudnessAnalysisGeneration) {
-        const status = await call<AlbumMeasureJob>("get_loudness_analysis_status", { jobId: started.jobId });
-        if (generation !== loudnessAnalysisGeneration) return;
-        const measured = status.summary?.measured ?? status.completed;
-        const total = status.summary?.total ?? status.total;
-        loudnessAnalysisProgress = `Album loudness: ${measured} of ${total} tracks measured`;
-        if (status.state === "completed") {
-          loudnessAnalysisState = "completed"; loudnessAnalysisJobId = "";
-          const failed = status.results.filter(item => item.status === "failed").length;
-          loudnessAnalysisProgress = status.summary?.complete
-            ? "Album loudness measured. Album mode now uses it."
-            : `Album loudness: ${measured} of ${total} tracks measured${failed ? `. ${failed} could not be measured; try again later.` : ""}`;
-          return;
-        }
-        if (status.state === "failed") throw new Error("Album loudness measurement failed.");
-        if (status.state === "cancelled") {
-          loudnessAnalysisState = "cancelled"; loudnessAnalysisProgress = "Measuring cancelled."; loudnessAnalysisJobId = ""; return;
-        }
-        await new Promise(resolve => setTimeout(resolve, 1500));
-      }
-    } catch (failure) {
-      if (generation === loudnessAnalysisGeneration) {
-        loudnessAnalysisState = "failed";
-        loudnessAnalysisError = failure instanceof Error ? failure.message : String(failure);
-        loudnessAnalysisProgress = ""; loudnessAnalysisJobId = "";
-      }
-    }
-  }
-  async function cancelAlbumLoudnessAnalysis() {
-    const jobId = loudnessAnalysisJobId;
-    loudnessAnalysisGeneration++;
-    loudnessAnalysisJobId = ""; loudnessAnalysisState = "cancelled";
-    loudnessAnalysisProgress = "Measuring cancelled.";
-    if (jobId) await call("cancel_loudness_analysis", { jobId }).catch(() => {});
-  }
   async function playAlbum() {
     localActionStatus = "";
     try {
@@ -350,7 +284,6 @@
     searchYouTube: youtubeSearch ? () => youtubeSearch?.() : undefined,
     soulseek: soulseekSearch ? { run: () => void searchSoulseek(), ariaLabel: `Search album ${metadata.title} on Soulseek` } : undefined,
     source: metadata.sourceUrl ? { run: () => { window.open(metadata.sourceUrl!, "_blank", "noopener,noreferrer"); }, label: metadata.sourceLabel ? `Open ${metadata.sourceLabel} source` : "Open album source" } : undefined,
-    analyze: !hostTools ? undefined : { run: () => void measureAlbumLoudness(), label: loudnessAnalysisState === "running" ? "Measuring album…" : "Measure the whole album now", disabled: !analysisScopeComplete || actionTrackCount < 2 || loading || loudnessAnalysisState === "running", reason: !analysisScopeComplete ? analysisUnavailableReason : undefined },
   }, { hideDisabled: true, contexts: [] }));
   // The header resolves artwork exactly as the track rows below it do, so it never shows a placeholder over covered rows.
   const headerArtwork = $derived(metadata.artworkUrl || albumTracks.flatMap(trackArtworkSources).find(Boolean) || null);
@@ -368,7 +301,7 @@
       {#if lidarrStanding !== "absent"}<p class="album-meta"><span class="lidarr-badge" data-standing={lidarrStanding}>{lidarrBadgeLabel(lidarrStanding)}</span></p>{/if}
       {@render headerActions?.()}
     {/snippet}
-    {#if actionStatus || localActionStatus}<p class="album-action-status" role="status">{localActionStatus || actionStatus}</p>{/if}{#if loudnessAnalysisProgress}<p class="album-action-status" role="status">{loudnessAnalysisProgress}</p>{/if}{#if loudnessAnalysisError}<p class="album-action-status" role="alert">{loudnessAnalysisError}</p>{/if}
+    {#if actionStatus || localActionStatus}<p class="album-action-status" role="status">{localActionStatus || actionStatus}</p>{/if}
     {#if metadata.trackCountLabel}
       <div class="album-track-scope"><span>{metadata.trackCountLabel}</span>{@render scopeHelp?.()}</div>
     {/if}
@@ -378,8 +311,6 @@
       {#snippet extra()}
         {#if hostTools && albumTracks[0]?.album}<button type="button" class="sheet-row" data-testid="album-note-action" onclick={() => { albumMenuOpen = false; editAlbumNote(); }}><MenuIcon name="note" /><span>{albumHasNote ? "Edit album note" : "Add album note"}</span></button>{/if}
         {#if mobileListActions}<button type="button" class="sheet-row" data-testid="album-page-options" onclick={() => { albumMenuOpen = false; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
-        {#if hostTools && !analysisScopeComplete}<p class="sheet-note" role="note">{analysisUnavailableReason}</p>{/if}
-        {#if loudnessAnalysisState === "running"}<button type="button" class="sheet-row" onclick={() => void cancelAlbumLoudnessAnalysis()}><MenuIcon name="close" /><span>Cancel measuring</span></button>{/if}
         {@render moreActions?.(() => albumMenuOpen = false)}
       {/snippet}
     </ActionSheet>

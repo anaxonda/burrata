@@ -2,7 +2,7 @@
 // @ts-expect-error Node types are not part of the app config.
 import { readFileSync } from "node:fs";
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
-import { mount, unmount } from "../node_modules/svelte/src/index-client.js";
+import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { createRawSnippet } from "svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
@@ -63,6 +63,22 @@ it("finds settings that moved into Connections and Advanced sections", async () 
   expect(findSettings("preview delay", true)).toEqual([]);
   expect(findSettings("wait for preferred source", true)).toEqual([]);
   expect(findSettings("backup", false)).toEqual([]);
+});
+
+it.each([false, true])("finds online measurement only in Album mode (%s)", async albumMode => {
+  const target = document.createElement("div");
+  const onchange = vi.fn();
+  const instance = mount(SettingsNavigation, { target, props: { active: "general", albumMode, onchange } });
+  const input = target.querySelector("input")!;
+  input.value = "Measure online songs";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await tick();
+  expect(target.textContent?.includes("Measure online songs")).toBe(albumMode);
+  if (albumMode) {
+    target.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(onchange).toHaveBeenCalledWith("playback", "loudness-online-setting");
+  }
+  unmount(instance);
 });
 
 it("marks Troubleshooting when YouTube support needs attention", () => {
