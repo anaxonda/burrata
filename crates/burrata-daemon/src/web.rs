@@ -2604,7 +2604,15 @@ async fn sign_stream(
             public_only,
             guest,
             &format!("device:{device_id}"),
-            crate::stream::Purpose::of_listener(owner, !body.preload),
+            if guest {
+                if body.preload {
+                    crate::stream::Purpose::GuestWithoutAsking
+                } else {
+                    crate::stream::Purpose::GuestListens
+                }
+            } else {
+                crate::stream::Purpose::of_listener(owner, !body.preload)
+            },
         )
         .await
         {
@@ -2629,10 +2637,12 @@ async fn sign_stream(
                 if let Some(id) = info.analysis_source_id {
                     answer["info"]["analysisSourceId"] = json!(id);
                 }
-                if owner {
-                    if let Some(upload) = info.unverified {
+                if let Some(upload) = info.unverified {
+                    if owner || (guest && upload["sourceMetadata"]["aiMatched"] == true) {
                         answer["info"]["unverified"] = upload;
                     }
+                }
+                if owner {
                     let url = answer["url"].as_str().unwrap_or_default();
                     answer["url"] = json!(format!("{url}&src={}", info.source_tag));
                 }

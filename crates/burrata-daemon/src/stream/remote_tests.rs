@@ -3300,6 +3300,114 @@ async fn a_site_that_breaks_off_after_every_byte_is_not_asked_forever() {
 
 const SONG: &str = "youtube:abcdefghijk";
 
+#[tokio::test]
+async fn guest_probe_marks_the_match_without_service_details() {
+    let guest = Guest::new().await;
+    let mut chosen = plan(song("http://127.0.0.1:1/"));
+    chosen.candidate = Some(Arc::new(burrata_core::models::Candidate {
+        id: "youtube:bbbbbbbbbbb".into(),
+        provider: "youtube".into(),
+        source_metadata: Some(
+            serde_json::json!({"aiMatched":true,"playbackOnly":true,"model":"private"}),
+        ),
+        ..Default::default()
+    }));
+    guest.knows(&chosen);
+    let base = format!("http://{}", guest.daemon.addr);
+    let answer: serde_json::Value = reqwest::Client::new()
+        .post(format!("{base}/v1/stream/sign"))
+        .header("cookie", format!("burrata_session={}", guest.token))
+        .header("origin", &base[..])
+        .header("x-burrata-request", "1")
+        .json(&serde_json::json!({"trackId": SONG, "probe":true}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        answer["info"]["unverified"]["sourceMetadata"],
+        serde_json::json!({"aiMatched":true, "playbackOnly":true})
+    );
+    assert!(!answer.to_string().contains("private"));
+    guest.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_live_authorized_listeners_can_spend_the_shared_matching_allowance() {
+    use crate::guest_access::GuestPermissions;
+    let guest = Guest::new().await;
+    let devices = &guest.daemon.devices;
+    let store = &guest.daemon.service.ctx.store;
+    let mut permissions = GuestPermissions::new_guest_default();
+    permissions.daily_ai_requests = Some(1);
+    devices
+        .set_guest_sharing(Some(permissions.clone()), None, None, false)
+        .unwrap();
+    devices
+        .set_guest_permissions(&guest.id, permissions.clone())
+        .unwrap();
+    let spend = |id: &str, song: &str| {
+        store
+            .spend_playback_match(song, "test", false, None, Some(id))
+            .unwrap()
+    };
+    assert!(!spend(&guest.id, "monochrome:1")); // server off
+    let mut settings = store.settings().unwrap();
+    settings.ai_matching.enabled = true;
+    store.save_settings(&settings).unwrap();
+    let (expired, _) = devices
+        .create_guest(
+            "guest-expired",
+            crate::tokens::Tier::Read,
+            Some(chrono::Utc::now() - chrono::Duration::seconds(1)),
+            Some(permissions.clone()),
+        )
+        .unwrap();
+    assert!(!spend(&expired.id, "monochrome:1"));
+    assert!(!spend(&guest.id, "local:private"));
+    permissions.ai_matching = false;
+    devices
+        .set_guest_permissions(&guest.id, permissions.clone())
+        .unwrap();
+    assert!(!spend(&guest.id, "monochrome:1"));
+    permissions.ai_matching = true;
+    devices
+        .set_guest_permissions(&guest.id, permissions.clone())
+        .unwrap();
+    assert!(spend(&guest.id, "monochrome:1"));
+    let (second, _) = devices
+        .create_guest(
+            "guest-second",
+            crate::tokens::Tier::Read,
+            None,
+            Some(permissions.clone()),
+        )
+        .unwrap();
+    assert!(!spend(&second.id, "monochrome:2"));
+    assert!(store
+        .spend_ai_match_request("monochrome:2", "test", false)
+        .unwrap());
+    permissions.daily_ai_requests = None;
+    devices
+        .set_guest_sharing(Some(permissions), None, None, true)
+        .unwrap();
+    assert!(!spend(&guest.id, "monochrome:3"));
+    let (fresh, _) = devices
+        .create_guest(
+            "guest-fresh",
+            crate::tokens::Tier::Read,
+            None,
+            Some(GuestPermissions::new_guest_default()),
+        )
+        .unwrap();
+    assert!(spend(&fresh.id, "monochrome:4"));
+    guest.daemon.service.stream.close();
+    assert!(!spend(&fresh.id, "monochrome:5"));
+    guest.daemon.shutdown().await;
+}
+
 /// A daemon with one public online song and a guest who may keep it.
 struct Guest {
     dir: tempfile::TempDir,

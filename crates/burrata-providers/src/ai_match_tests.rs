@@ -206,7 +206,7 @@ async fn cancelling_or_another_failure_never_asks() {
 // --- who may ask ----------------------------------------------------------------------------
 
 #[tokio::test]
-async fn only_the_owners_playback_with_the_setting_on_may_ask() {
+async fn only_authorized_playback_with_the_setting_on_may_ask() {
     let mut settings = Settings::default();
     assert!(!settings.ai_matching.enabled);
     let track = song();
@@ -217,7 +217,7 @@ async fn only_the_owners_playback_with_the_setting_on_may_ask() {
     assert!(!may(&track, &settings).await);
     settings.ai_matching.enabled = true;
     assert!(may(&track, &settings).await);
-    // A guest's, a public or a background lookup.
+    // An unscoped lookup.
     assert!(!eligible(&track, false, &[], &settings));
     let owner = |selected: bool, failed: Vec<FailedPlaybackCandidate>| {
         let (track, settings) = (track.clone(), settings.clone());
@@ -314,6 +314,58 @@ async fn album_recheck_never_spends_a_request() {
     tokio::time::resume();
     finished.await.unwrap();
     assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn guest_stream_uses_the_server_connection_and_remembers_refusals_across_public_stores() {
+    let (_dir, server) = store();
+    let (address, asked) = service(json!({"match":0})).await;
+    let manager = Arc::new(playback_manager(&server, address));
+    let permitted = Arc::new(AtomicBool::new(true));
+    let live = permitted.clone();
+    server.set_guest_ai_gate(Arc::new(move |device, _, _| {
+        (device == "listener" && live.load(Ordering::SeqCst)).then_some(2)
+    }));
+    let settings = server.settings().unwrap();
+    for (id, purpose, withdraw, count) in [
+        ("guest-a", Purpose::GuestWithoutAsking, false, 0),
+        ("guest-a", Purpose::GuestListens, false, 1),
+        ("guest-a", Purpose::GuestListens, false, 1),
+        ("guest-b", Purpose::GuestListens, true, 1),
+        ("guest-b", Purpose::GuestListens, false, 2),
+        ("guest-c", Purpose::GuestListens, false, 2),
+    ] {
+        let (_public_dir, public) = store();
+        let isolated = playback_manager(&public, "http://127.0.0.1:1/v1".into());
+        let track = named(id);
+        let trace = SourceTrace::new(None, None, None);
+        let (_stop, cancel) = watch::channel(false);
+        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+        let finished = Arc::new(AtomicBool::new(false));
+        permitted.store(true, Ordering::SeqCst);
+        let lookup = ask_for_playback(
+            &public,
+            &isolated,
+            &track,
+            &settings,
+            cancel,
+            &trace,
+            deadline,
+            deadline.instant(),
+            finished.clone(),
+        );
+        let finish_search = async {
+            tokio::task::yield_now().await;
+            permitted.store(!withdraw, Ordering::SeqCst);
+            finished.store(true, Ordering::SeqCst);
+        };
+        let (help, ()) = tokio::join!(
+            guest_stream("listener".into(), manager.clone(), purpose.scope(lookup)),
+            finish_search
+        );
+        assert!(matches!(help, Help::Nothing));
+        assert_eq!(asked.load(Ordering::SeqCst), count, "{id}");
+    }
 }
 
 #[tokio::test]
@@ -899,6 +951,7 @@ impl ChatCompletionTransport for FakeAi {
 
 pub(super) fn asker(store: &Arc<Store>, ai: Arc<FakeAi>, track: Track) -> Arc<Asker> {
     Arc::new(Asker {
+        listener: None,
         store: store.clone(),
         connection: LyricsTranslationConnection {
             provider: crate::connections::LyricsTranslationProvider::OpenaiCompatible,

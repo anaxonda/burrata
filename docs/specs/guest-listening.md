@@ -9,6 +9,8 @@ plain switches, and the server enforces every one. A guest starts with nothing.
 | Jellyfin, Subsonic | on/off each | The same views over that server's catalogue |
 | Playlists | None, Selected, All | The host's playlists and the tracks in them |
 | Search online | on/off | Search YouTube, SoundCloud, Bandcamp through the host's matching (never the host's own accounts); works with the library hidden |
+| Use AI to find songs | on/off, default on | Let the server ask its configured matching service for songs the guest may play. This can send song details and cost money. |
+| Most AI requests a day | No limit or a positive whole number | One server allowance for all guests, including party guests. Resets at midnight UTC. |
 | Your playback | Listen on their own device | Ordinary guests cannot control host playback or add to the host queue, even with a saved playback grant. Party guests use the existing Party routes for host queue interactions. |
 | Playlists in their browser | on/off | The guest keeps playlists in their own browser (no server effect) |
 | Save their playlists on your server | on/off | The guest may create a playlist on the host (`create_playlist`) and add tracks to that playlist only; it is not a way to edit other host playlists |
@@ -30,6 +32,12 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
 * `crates/burrata-daemon/src/guest_access.rs` holds the switches and `gate`: deny by default, an explicit tool list per
   switch, arguments checked (playlist ids, search sources, provider). `filter_result` trims `list_playlists`;
   `may_stream` decides streams and the download route.
+* `aiMatching` defaults on for older records and both presets. The party has its own owner-controlled
+  switch. The daily value `dailyAiRequests` comes only from the default policy. A missing or null value
+  means no limit. Only a live guest playing an authorized song can use the server's normal resolver.
+  It rechecks the grant and server switch before spending, including when a party song plays on the host.
+  Browser preloads and signed links never ask. Guests see the unverified mark but cannot reject a match
+  because that changes the server's choice. The guest receives no prompt, model, price or credential.
 * The switches live on the guest's token record (additive field). The host's default for new guests is stored in the
   token file (`guestPolicy`). With no policy set, a new guest gets `new_guest_default()`, which is what the settings
   page shows: search online, connected Jellyfin and Subsonic libraries, playlists in the browser, for today.

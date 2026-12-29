@@ -126,7 +126,10 @@ impl Active {
             "end" if host => return Ok(true),
             "settings" if host => {
                 let patch = object(&args["settings"], SETTING_KEYS)?;
-                if patch.contains_key("libraryAccess") || patch.contains_key("shareLibrary") {
+                if patch.contains_key("aiMatching")
+                    || patch.contains_key("libraryAccess")
+                    || patch.contains_key("shareLibrary")
+                {
                     return Err(denied());
                 }
                 let mut rules = self.rules.clone();
@@ -406,7 +409,7 @@ mod tests {
             );
         }
         CALLER.scope(d,async{
-            for settings in [json!({"shareLibrary":true}),json!({"libraryAccess":{"savedLibrary":true}})]{
+            for settings in [json!({"aiMatching":true}),json!({"shareLibrary":true}),json!({"libraryAccess":{"savedLibrary":true}})]{
                 assert!(p.control(None,&json!({"action":"settings","partyId":"first","revision":0,"settings":settings})).is_err());
             }
             assert!(p.control(None,&json!({"action":"reclaim","partyId":"first","revision":0})).is_err());

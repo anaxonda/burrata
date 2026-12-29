@@ -408,6 +408,7 @@ pub const HOST_ADDER: &str = "Host";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PartySettings {
+    pub ai_matching: bool,
     /// Guests may put a track at the top of Next up.
     pub allow_play_next: bool,
     pub skip_mode: SkipMode,
@@ -439,6 +440,7 @@ pub struct PartySettings {
 impl Default for PartySettings {
     fn default() -> Self {
         Self {
+            ai_matching: true,
             allow_play_next: false,
             skip_mode: SkipMode::Vote,
             single_guest_skip: true,
@@ -465,6 +467,7 @@ impl PartySettings {
         for (key, value) in patch {
             match key.as_str() {
                 "singleGuestSkip" => self.single_guest_skip = boolean(key, value)?,
+                "aiMatching" => self.ai_matching = boolean(key, value)?,
                 "allowPlayNext" => self.allow_play_next = boolean(key, value)?,
                 "explicitFilter" => self.explicit_filter = boolean(key, value)?,
                 "autoStart" => self.auto_start = boolean(key, value)?,
@@ -1141,6 +1144,7 @@ fn object(arguments: &Value, allowed: &[&str]) -> Result<Map<String, Value>, Com
 }
 
 const SETTING_KEYS: &[&str] = &[
+    "aiMatching",
     "allowPlayNext",
     "skipMode",
     "voteThreshold",
@@ -1193,6 +1197,17 @@ impl Party {
         self.lock().as_mut().map_or(0, |active| {
             self.prune(active);
             active.connected_count()
+        })
+    }
+
+    pub(crate) fn ai_allowed(&self, id: &str) -> bool {
+        let mut state = self.lock();
+        self.expire_roles(&mut state);
+        state.as_ref().is_some_and(|a| {
+            a.rules.ai_matching
+                && a.guests.get(id).is_some_and(|g| {
+                    g.last_seen.elapsed() < CONNECTED_WINDOW || a.starter.as_deref() == Some(id)
+                })
         })
     }
 
@@ -2275,7 +2290,7 @@ impl Party {
         }
         let adding = Adding(self);
         ctx.store
-            .remember_guest_songs([track_id.as_str()])
+            .remember_guest_songs_from([track_id.as_str()], &device.id)
             .map_err(CommandError::failed)?;
         let receipt = frontend
             .queue_tracks(
@@ -3124,8 +3139,23 @@ mod tests {
             )
             .await
             .unwrap();
-        // Playing it on the host asks no AI service the host pays for.
+        // Both the server queue and the guest's own stream follow the current party rule.
         assert!(ctx.store.is_guest_song(&row.id).unwrap());
+        let mut settings = ctx.store.settings().unwrap();
+        settings.ai_matching.enabled = true;
+        ctx.store.save_settings(&settings).unwrap();
+        let spend = |listener| {
+            ctx.store
+                .spend_playback_match(&row.id, "test", false, None, listener)
+                .unwrap()
+        };
+        assert!(spend(None));
+        assert!(spend(Some(&guest.id)));
+        party
+            .set_settings(ctx, &json!({"aiMatching":false}))
+            .unwrap();
+        assert!(!spend(None));
+        assert!(!spend(Some(&guest.id)));
         let devices = TokenStore::open(&dir.path().join("grants")).unwrap();
         let grant = |download| {
             crate::stream::authorize_stream(

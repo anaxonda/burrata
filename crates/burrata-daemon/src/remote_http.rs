@@ -55,6 +55,7 @@ impl RemoteState {
         policy: RemotePolicy,
         signer: Arc<crate::stream::StreamSigner>,
     ) -> Self {
+        crate::stream::install_guest_ai_gate(&service, &devices);
         Self {
             service,
             devices,
@@ -1160,7 +1161,10 @@ async fn gated_call(
     };
     // Marks the whole call as a guest's: no host account, key, note or station is used.
     let guest_caller = if device.is_guest() || device.is_party_guest() {
-        let mut scope = burrata_store::storage::GuestSearchScope::default();
+        let mut scope = burrata_store::storage::GuestSearchScope {
+            device_id: device.id.clone(),
+            ..Default::default()
+        };
         if device.is_party_guest() && call.name == "search_source" {
             let ctx = &state.service.ctx;
             let settings = crate::party::current_settings(ctx);

@@ -1110,8 +1110,17 @@ type Stamp = [String; 2];
 async fn source_stamp(service: &Arc<DaemonService>, id: &str, public_only: bool) -> Option<Stamp> {
     let quality = format!("{:?}", burrata_core::audio_quality::current_target());
     if public_only {
-        // Found without anything of the owner's; the track itself is compared.
-        return Some([quality, String::new()]);
+        // Public catalog sources stay isolated, but a changed AI switch or a
+        // rejected match must invalidate a public playback plan too.
+        let store = service.ctx.store.clone();
+        let id = id.to_owned();
+        return tokio::task::spawn_blocking(move || {
+            let enabled = store.playback_settings().ok()?.ai_matching.enabled;
+            let rejected = store.ai_match_record(&id).ok()?["rejected"].clone();
+            Some([quality, serde_json::json!([enabled, rejected]).to_string()])
+        })
+        .await
+        .ok()?;
     }
     let service = service.clone();
     let id = id.to_owned();
@@ -1527,6 +1536,61 @@ pub(crate) async fn guest_has_shared_listing(
         .is_ok()
 }
 
+/// Recheck the live grant at dispatch, including tracks queued for later native playback.
+/// Do not consume another online lookup or fetch the listing again.
+pub(crate) fn install_guest_ai_gate(
+    service: &Arc<DaemonService>,
+    devices: &Arc<crate::tokens::TokenStore>,
+) {
+    let weak = Arc::downgrade(service);
+    let devices = Arc::downgrade(devices);
+    service
+        .ctx
+        .store
+        .set_guest_ai_gate(Arc::new(move |id, song, queued| {
+            let service = weak.upgrade()?;
+            if service.stream.lookups.is_closed()
+                || service
+                    .share_manager
+                    .get()
+                    .is_some_and(|manager| !manager.sharing_active())
+            {
+                return None;
+            }
+            let devices = devices.upgrade()?;
+            let device = devices.lookup(id)?;
+            let party = &service.party;
+            let ctx = &service.ctx;
+            let allowed = if device.is_party_guest() {
+                party.ai_allowed(id) && party.stream_allowed(ctx, &device, song)
+            } else {
+                let p = devices.listening_guest_permissions(id)??;
+                if !p.ai_matching {
+                    return None;
+                }
+                if party.starter_stream(&device, song) {
+                    p.can_start_party && party.ai_allowed(id)
+                } else {
+                    // Only party members may queue on the host.
+                    if queued {
+                        return None;
+                    }
+                    crate::guest_access::may_stream_online(&p, song, false)
+                        || crate::guest_access::may_stream_spotify(&p, song, false)
+                        || shared_store_listing(&ctx.store, p.library_access.as_ref()?, song)
+                            .ok()?
+                            .is_some()
+                }
+            };
+            allowed.then(|| {
+                devices
+                    .guest_policy()
+                    .and_then(|p| p.daily_ai_requests)
+                    .unwrap_or(u32::MAX)
+            })
+        }));
+}
+
 /// Legacy playlist selections, expressed as explicit library access.
 fn explicit_scope(
     perms: &crate::guest_access::GuestPermissions,
@@ -1725,8 +1789,14 @@ async fn plan_for(
     });
     let lookup = {
         let (service, id) = (service.clone(), id.to_owned());
+        let listener = listener.strip_prefix("device:").map(str::to_owned);
+        let purpose = if guest && listener.is_none() && purpose != Purpose::Download {
+            Purpose::Other
+        } else {
+            purpose
+        };
         async move {
-            let planned = Box::pin(plan_uncached(
+            let lookup = Box::pin(plan_uncached(
                 &service,
                 &id,
                 owner,
@@ -1735,8 +1805,18 @@ async fn plan_for(
                 guest,
                 budget,
                 purpose,
-            ))
-            .await?;
+            ));
+            let planned = match (guest, listener, purpose) {
+                (true, Some(device), Purpose::GuestListens | Purpose::GuestWithoutAsking) => {
+                    burrata_providers::playback_sources::ai_match::guest_stream(
+                        device,
+                        service.ctx.acquisition.clone(),
+                        lookup,
+                    )
+                    .await?
+                }
+                _ => lookup.await?,
+            };
             let stamp = if planned.1.address().is_some() {
                 // A choice made while the song was looked up is not in the plan.
                 source_stamp(&service, &id, public_only)
@@ -1987,7 +2067,10 @@ struct PublicResolver {
 }
 
 impl PublicResolver {
-    fn new(track: &Track) -> Result<Self, String> {
+    fn new(
+        track: &Track,
+        matching: Option<&burrata_store::storage::Store>,
+    ) -> Result<Self, String> {
         use burrata_providers::connections::{ConnectionManager, MemoryCredentialStore};
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let store = Arc::new(burrata_store::storage::Store::open(
@@ -1995,6 +2078,21 @@ impl PublicResolver {
             crate::hooks::store_hooks(),
         )?);
         store.cache_missing_tracks(std::slice::from_ref(track))?;
+        // Apply the same search rules and deadline without copying paths or account settings.
+        if let Some(server) = matching {
+            let host = server.playback_settings()?;
+            if host.ai_matching.enabled {
+                let mut settings = store.settings()?;
+                settings.playback_startup_timeout_seconds = host.playback_startup_timeout_seconds;
+                settings.matching_level = host.matching_level;
+                settings.flexible_matching = host.flexible_matching;
+                settings.preferred_streaming_source = host.preferred_streaming_source;
+                settings.streaming_fallback_enabled = host.streaming_fallback_enabled;
+                settings.streaming_fallback_sources = host.streaming_fallback_sources;
+                settings.ai_matching = host.ai_matching;
+                store.save_settings(&settings)?;
+            }
+        }
         let connections = Arc::new(ConnectionManager::with_keyring(
             store.clone(),
             MemoryCredentialStore::new(),
@@ -2073,8 +2171,10 @@ async fn plan_uncached(
     }
     let isolated = if public_only {
         let listing = track.clone();
+        let matching = matches!(purpose, Purpose::GuestListens | Purpose::GuestWithoutAsking)
+            .then(|| ctx.store.clone());
         Some(
-            tokio::task::spawn_blocking(move || PublicResolver::new(&listing))
+            tokio::task::spawn_blocking(move || PublicResolver::new(&listing, matching.as_deref()))
                 .await
                 .map_err(|_| unavailable())?
                 .map_err(|_| unavailable())?,
@@ -2144,6 +2244,7 @@ async fn plan_uncached(
     let attempts = Arc::new(Mutex::new(Vec::new()));
     let purpose = match purpose {
         Purpose::Download => Purpose::Download,
+        Purpose::GuestListens | Purpose::GuestWithoutAsking if guest => purpose,
         _ if guest || public_only => Purpose::Other,
         purpose => purpose,
     };
@@ -2686,6 +2787,13 @@ async fn serve_authorized(
         patient: download && (query.preparing() || query.zip),
         purpose: match download {
             true => Purpose::Download,
+            false if caller.device.as_ref().is_some_and(Device::is_guest) => {
+                if query.sig.is_some() {
+                    Purpose::GuestWithoutAsking
+                } else {
+                    Purpose::GuestListens
+                }
+            }
             false => Purpose::of_listener(
                 caller.owner_diagnostics || caller.device.as_ref().is_some_and(owner_diagnostics),
                 caller.owner_diagnostics,

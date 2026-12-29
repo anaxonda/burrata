@@ -64,6 +64,7 @@ export function sharingText(sharing: PartySharing | undefined): string {
 }
 
 export interface PartySettings {
+  aiMatching?: boolean;
   allowPlayNext: boolean;
   skipMode: SkipMode;
   voteThreshold: number | null;

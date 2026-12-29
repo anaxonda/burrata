@@ -9,10 +9,13 @@ use std::{fs, path::PathBuf};
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-// Only the separate saved-defaults reader permits missing keys. Resuming
-// a party must never fill a damaged permission record with defaults.
+// Only aiMatching may be absent in a pre-matching checkpoint. Keep rejecting
+// incomplete permission records for all other fields.
 pub(super) fn rules<'de, D: Deserializer<'de>>(d: D) -> Result<PartySettings, D::Error> {
-    let value = Value::deserialize(d)?;
+    let mut value = Value::deserialize(d)?;
+    if let Some(object) = value.as_object_mut() {
+        object.entry("aiMatching").or_insert(json!(true));
+    }
     let mut rules = PartySettings::default();
     let patch = value
         .as_object()
@@ -135,7 +138,9 @@ impl Journal {
         let (mut a, queue): (Active, Vec<(String, String)>) = serde_json::from_slice(body).ok()?;
         let now = now_unix();
         let left = a.code_expires_at.checked_sub(now)?;
-        if a.rules.library_access != load_settings(ctx).ok()?.library_access
+        let defaults = load_settings(ctx).ok()?;
+        a.rules.ai_matching = defaults.ai_matching;
+        if a.rules.library_access != defaults.library_access
             || a.started_at > now
             || uuid::Uuid::parse_str(&a.id).is_err()
             || a.items.values().any(|i| {
@@ -479,6 +484,16 @@ mod tests {
         let j = p.recovery.get().unwrap();
         let active = p.lock().take().unwrap();
         let mut saved = json!([active, []]);
+        saved[0]["rules"]
+            .as_object_mut()
+            .unwrap()
+            .remove("aiMatching");
+        let mut damaged = saved[0].clone();
+        damaged["rules"]
+            .as_object_mut()
+            .unwrap()
+            .remove("libraryAccess");
+        assert!(serde_json::from_value::<Active>(damaged).is_err());
         saved[0]["log"] = json!({
             "log":[{"track_id":"t","artist":"Band","title":"Waiting","added_by":"Ann"}],
             "index":{"entry":0},"earlier":[],"detached":false
@@ -491,6 +506,7 @@ mod tests {
         bound.web.invites.revoke_role(Role::Party);
         let recovered = j.read(&host.service.ctx, bound).await.unwrap();
         assert_eq!(recovered.id, active.id);
+        assert!(recovered.rules.ai_matching);
         assert!(recovered.history().is_empty());
         host.shutdown().await;
     }

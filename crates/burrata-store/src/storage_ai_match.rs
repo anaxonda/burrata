@@ -35,7 +35,19 @@ fn retry_key(track_id: &str, identity: &str) -> String {
     format!("retry:{:x}:{track_id}", Sha256::digest(identity.as_bytes()))
 }
 
+/// A live guest's shared daily allowance. Missing authorization fails closed.
+pub type GuestAiGate = std::sync::Arc<dyn Fn(&str, &str, bool) -> Option<u32> + Send + Sync>;
+
 impl Store {
+    pub fn set_guest_ai_gate(&self, gate: GuestAiGate) {
+        *self.guest_ai.write().unwrap_or_else(|e| e.into_inner()) = Some(gate);
+    }
+
+    fn guest_ai_limit(&self, device: &str, track: &str, queued: bool) -> Option<u32> {
+        let gate = self.guest_ai.read().ok()?.clone()?;
+        gate(device, track, queued)
+    }
+
     pub const AI_MATCH_UNSURE_SECONDS: u64 = 24 * 60 * 60;
 
     /// `{"match": {...} | null, "rejected": ["youtube:..."]}` for one song.
@@ -189,9 +201,19 @@ impl Store {
         self.set_provider_cache(NOTHING, track_id, &json!({"service":service}), ttl_seconds)
     }
 
-    /// These songs were put in the host's queue by a guest: playing them asks no AI service, which
-    /// the host pays for.
+    /// Keep the requesting session for the later native lookup. Old anonymous markers fail closed.
     pub fn remember_guest_songs<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        let guest = super::guest_search_scope()
+            .map(|s| s.device_id)
+            .unwrap_or_default();
+        self.remember_guest_songs_from(ids, &guest)
+    }
+
+    pub fn remember_guest_songs_from<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+        device: &str,
+    ) -> Result<()> {
         let now = chrono::Utc::now();
         let expires = (now + chrono::Duration::days(GUEST_SONG_DAYS)).to_rfc3339();
         let mut conn = self.lock_connection()?;
@@ -208,9 +230,9 @@ impl Store {
         for id in ids {
             transaction
                 .execute(
-                    "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,'1',?3)
-                     ON CONFLICT(namespace,key) DO UPDATE SET expires_at=excluded.expires_at",
-                    params![GUEST_SONGS, id, expires],
+                    "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?4,?3)
+                     ON CONFLICT(namespace,key) DO UPDATE SET expires_at=excluded.expires_at,payload=excluded.payload",
+                    params![GUEST_SONGS, id, expires, json!(device).to_string()],
                 )
                 .map_err(err)?;
         }
@@ -218,16 +240,22 @@ impl Store {
     }
 
     pub fn is_guest_song(&self, track_id: &str) -> Result<bool> {
+        Ok(self.guest_song_device(track_id)?.is_some())
+    }
+
+    fn guest_song_device(&self, track_id: &str) -> Result<Option<String>> {
         // Not `get_provider_cache`: that one drops a row whose time is over.
         self.lock_read_connection()?
             .query_row(
                 &format!(
-                    "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2
-                     AND (expires_at>?3 OR {STILL_QUEUED}))"
+                    "SELECT payload FROM provider_cache WHERE namespace=?1 AND key=?2
+                     AND (expires_at>?3 OR {STILL_QUEUED})"
                 ),
                 params![GUEST_SONGS, track_id, chrono::Utc::now().to_rfc3339()],
-                |row| row.get(0),
+                |row| row.get::<_, String>(0),
             )
+            .optional()
+            .map(|v| v.map(|raw| serde_json::from_str(&raw).unwrap_or_default()))
             .map_err(err)
     }
 
@@ -306,6 +334,57 @@ impl Store {
         scheduled: bool,
         identity: Option<&str>,
     ) -> Result<bool> {
+        self.spend_playback_match(track_id, service, scheduled, identity, None)
+    }
+
+    // None is the owner's own request. Zero denies spending without changing remembered choices.
+    fn playback_limit(
+        &self,
+        track: &str,
+        listener: Option<&str>,
+        scheduled: bool,
+    ) -> Result<Option<u32>> {
+        let queued = if listener.is_none() {
+            self.guest_song_device(track)?
+        } else {
+            None
+        };
+        let Some(device) = listener.or(queued.as_deref()) else {
+            return Ok(None);
+        };
+        if scheduled || device.is_empty() {
+            return Ok(Some(0));
+        }
+        Ok(Some(
+            self.guest_ai_limit(device, track, queued.is_some())
+                .unwrap_or(0),
+        ))
+    }
+
+    pub fn may_ask_for_playback(
+        &self,
+        track: &str,
+        listener: Option<&str>,
+        scheduled: bool,
+    ) -> bool {
+        matches!(
+            self.playback_limit(track, listener, scheduled),
+            Ok(None | Some(1..))
+        )
+    }
+
+    pub fn spend_playback_match(
+        &self,
+        track_id: &str,
+        service: &str,
+        scheduled: bool,
+        identity: Option<&str>,
+        listener: Option<&str>,
+    ) -> Result<bool> {
+        let limit = self.playback_limit(track_id, listener, scheduled)?;
+        if limit == Some(0) {
+            return Ok(false);
+        }
         let key = format!("{:x}:{}", Sha256::digest(service.as_bytes()), track_id);
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -360,6 +439,18 @@ impl Store {
             (key, if scheduled { "1" } else { "0" })
         };
 
+        if let Some(max) = limit {
+            if !Self::debit_ai_request(&tx, "guest-match", max)? {
+                return Ok(false);
+            }
+            // A cancelled request or failed open must not let a replay spend again.
+            if let Some(identity) = identity {
+                let until = chrono::Utc::now()
+                    + chrono::Duration::seconds(Self::AI_MATCH_UNSURE_SECONDS as i64);
+                tx.execute("INSERT OR REPLACE INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)",
+                    params![NOTHING, track_id, json!({"service":identity}).to_string(), until.to_rfc3339()]).map_err(err)?;
+            }
+        }
         if let Some(identity) = identity.filter(|_| scheduled) {
             // Protect even a transport failure or cancellation immediately after debit.
             let until = chrono::Utc::now()

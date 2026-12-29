@@ -94,6 +94,7 @@ const settings: Setting[] = [
   { category: "downloads", label: "Tag new downloads", target: "autotag-title", keywords: "automatic tagging metadata fingerprint acoustid" },
   { category: "downloads", label: "Use Shazam as a fallback", target: "autotag-shazam-setting", keywords: "advanced tagging fingerprint" },
   { category: "downloads", label: "Soulseek download policy", target: "soulseek-policy-settings", keywords: "advanced wait unavailable upgrade lossless" },
+  { category: "connections", label: "Use AI to find songs", target: "guest-permissions", keywords: "guest party permissions Most AI requests a day matching limit" },
   { category: "connections", label: "Keep guest access open after restart", target: "guest-resume", keywords: "guest site page link qr always start launch startup automatically persistent same address code reboot" },
   { category: "connections", label: "Devices & Sharing", target: "devices-sharing-title", keywords: "Listen only Trusted friend Downloads playlists and parties Sync library and connections Sync my library and sign-ins Sync saved sign-ins and keys Sync library history and settings Full access Allow all except deletion Delete things Allow deleting files and library items lan server start stop local network visible tailscale guest qr code party pairing sync" },
   { category: "connections", label: "Spotify and YouTube accounts", target: "remote-account-title", keywords: "music accounts libraries sign in login playlist sync write access sidebar playlists show hide" },
