@@ -35,7 +35,7 @@ fn right() -> Candidate {
     upload("aaaaaaaaaaa", "파란 종이배", "한서빈 - Topic", 229.)
 }
 
-fn store() -> (tempfile::TempDir, Arc<Store>) {
+pub(super) fn store() -> (tempfile::TempDir, Arc<Store>) {
     let directory = tempfile::tempdir().unwrap();
     let store = crate::test_support::open_store(&directory.path().join("ai.sqlite")).unwrap();
     let mut settings = Settings::default();
@@ -844,15 +844,15 @@ fn an_upload_that_does_not_name_the_artist_needs_the_songs_title() {
 
 // --- requests -------------------------------------------------------------------------------
 
-struct FakeAi {
+pub(super) struct FakeAi {
     answers: Mutex<Vec<String>>,
-    sent: Mutex<Vec<Value>>,
+    pub(super) sent: Mutex<Vec<Value>>,
     wait: Duration,
     calls: AtomicUsize,
 }
 
 impl FakeAi {
-    fn new(answers: &[&str]) -> Arc<Self> {
+    pub(super) fn new(answers: &[&str]) -> Arc<Self> {
         Self::slow(answers, 0)
     }
     fn slow(answers: &[&str], seconds: u64) -> Arc<Self> {
@@ -896,7 +896,7 @@ impl ChatCompletionTransport for FakeAi {
     }
 }
 
-fn asker(store: &Arc<Store>, ai: Arc<FakeAi>, track: Track) -> Arc<Asker> {
+pub(super) fn asker(store: &Arc<Store>, ai: Arc<FakeAi>, track: Track) -> Arc<Asker> {
     Arc::new(Asker {
         store: store.clone(),
         connection: LyricsTranslationConnection {
@@ -917,7 +917,7 @@ fn asker(store: &Arc<Store>, ai: Arc<FakeAi>, track: Track) -> Arc<Asker> {
     })
 }
 
-fn named(id: &str) -> Track {
+pub(super) fn named(id: &str) -> Track {
     let mut track = song();
     track.id = format!("spotify:{id}");
     track

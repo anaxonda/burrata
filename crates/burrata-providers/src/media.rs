@@ -5445,7 +5445,9 @@ async fn finalize_download_inner(
         }
     }
     let mut source_track = track.clone();
-    if track.provider == "slskd" || candidate.provider == "slskd" {
+    if (track.provider == "slskd" || candidate.provider == "slskd")
+        && track.provenance["aiMatched"] != true
+    {
         let source_path = path.to_path_buf();
         let original_track = source_track.clone();
         let duration = Some(original.duration);

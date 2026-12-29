@@ -16,6 +16,7 @@ const STILL_QUEUED: &str =
 const NOTHING: &str = "playback.ai-match-nothing.v1";
 const NEXT_REQUESTS: &str = "library.ai-next-requests.v1";
 const REQUESTS: &str = "library.ai-requests.v1";
+pub const SOULSEEK_QUESTIONS: &str = "library.soulseek-questions.v1";
 const PERMANENT: &str = "9999-12-31T23:59:59Z";
 const MAX_REJECTED: usize = 20;
 
@@ -63,6 +64,17 @@ impl Store {
         )
         .map_err(err)?;
         Ok(())
+    }
+
+    /// One permanent refusal per song and peer file. No peer locator leaves the device.
+    pub fn refuse_soulseek_file(&self, digest: &str) -> Result<()> {
+        self.change_ai_match_record(&format!("soulseek-refused:{digest}"), |record| {
+            record["refused"] = json!(true)
+        })
+    }
+
+    pub fn soulseek_file_refused(&self, digest: &str) -> Result<bool> {
+        Ok(self.ai_match_record(&format!("soulseek-refused:{digest}"))?["refused"] == true)
     }
 
     /// Remember the AI's choice, unless that upload was rejected in the meantime.
@@ -160,25 +172,37 @@ impl Store {
             .map_err(err)
     }
 
-    /// Keep this device's daily usage, per-song requests and guest songs across a restore.
+    /// Keep this device's usage, requests, guest songs and Soulseek refusals across a restore.
     /// None of them travel with a backup.
     pub fn carry_ai_limits_into(&self, restored: &Store) -> Result<()> {
         let rows = {
             let conn = self.lock_read_connection()?;
             let mut statement = conn
                 .prepare(
-                    "SELECT namespace,key,payload,expires_at FROM provider_cache WHERE namespace IN (?1,?2,?3)",
+                    "SELECT namespace,key,payload,expires_at FROM provider_cache WHERE namespace IN (?1,?2,?3)
+                     OR (namespace=?4 AND expires_at>?5)
+                     OR (namespace=?6 AND key GLOB 'soulseek-refused:*')",
                 )
                 .map_err(err)?;
             let rows = statement
-                .query_map(params![REQUESTS, GUEST_SONGS, NEXT_REQUESTS], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                })
+                .query_map(
+                    params![
+                        REQUESTS,
+                        GUEST_SONGS,
+                        NEXT_REQUESTS,
+                        SOULSEEK_QUESTIONS,
+                        chrono::Utc::now().to_rfc3339(),
+                        NAMESPACE
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )
                 .map_err(err)?
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(err)?;

@@ -209,6 +209,9 @@ impl AcquisitionManager {
         if !request.track.provenance.is_object() {
             request.track.provenance = serde_json::json!({});
         }
+        if self.withholds_host_accounts() || crate::storage::is_guest_call() {
+            request.track.provenance["guestDownload"] = serde_json::json!(true);
+        }
         request.track.provenance["downloadMatchingLevel"] =
             serde_json::to_value(settings.matching_level).map_err(|e| e.to_string())?;
         // A saved source choice cannot authorize an unrelated future peer file.
@@ -578,8 +581,9 @@ impl AcquisitionManager {
             .find_slskd_candidates_for_track(&item.request.track)
             .await?;
         let mut review = false;
-        for candidate in candidates {
+        for candidate in &candidates {
             if candidate.provider != "slskd"
+                || soulseek_ai::refused(&self.inner.store, &item.request.track, candidate)
                 || candidate.permission == "restricted"
                 || (item.request.requires_lossless && !candidate.formats.iter().any(|f| f.lossless))
             {
@@ -588,15 +592,33 @@ impl AcquisitionManager {
             let assessment = crate::recording_match_context::assess(
                 &self.inner.store,
                 &item.request.track,
-                &candidate,
+                candidate,
                 item.matching_level,
                 crate::recording_match::MatchStage::Resolved,
             );
             if assessment.action == crate::recording_match::MatchAction::Accept {
-                return Ok(Some(candidate));
+                return Ok(Some(candidate.clone()));
             }
             if assessment.action != crate::recording_match::MatchAction::Reject {
                 review = true;
+            }
+        }
+        if item.target_asset_id.is_none() {
+            let mut settings = self.inner.store.settings()?;
+            settings.matching_level = item.matching_level;
+            let (_keep, cancel) = watch::channel(false);
+            if let Some(row) = soulseek_ai::automatic(
+                self,
+                &item.request.track,
+                candidates,
+                &settings,
+                item.request.requires_lossless,
+                &[],
+                cancel,
+            )
+            .await
+            {
+                return Ok(Some(row));
             }
         }
         if review {

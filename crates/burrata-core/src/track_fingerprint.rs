@@ -38,6 +38,9 @@ pub fn request_fingerprint(track: &Track, level: MatchLevel) -> String {
 }
 
 pub fn recording_identity_fingerprint(track: &Track) -> Option<String> {
+    if track.provenance["aiMatched"] == true {
+        return None;
+    }
     let normalize = |value: Option<&str>| {
         value
             .unwrap_or_default()

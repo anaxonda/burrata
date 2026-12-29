@@ -16,6 +16,7 @@ it.each([
   ["Trusted friend", "devices-sharing-title"], ["Sync connections", "devices-sharing-title"],
   ["Allow downloads and audio analysis", "assistant-permissions-settings"],
   ["Daily copies", "backup-settings"], ["Free first · AI fallback", "lyrics-translation-connection"],
+  ["Soulseek file names", "ai-matching-setting"],
   ["Ask AI when a song isn't found", "ai-matching-setting"], ["Time lyrics on radio", "radio-lyrics-timing-setting"],
   ["Search suggestions", "search-suggestions-setting"], ["Use this server's Jellyfin key", "jellyfin-settings"],
 ])("keeps the old search phrase %s", (query, target) => {

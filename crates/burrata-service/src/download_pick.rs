@@ -174,6 +174,13 @@ pub trait SourceOps: Send + Sync {
         track: &'a Track,
         provider: &'a str,
     ) -> BoxFuture<'a, Result<Vec<Candidate>, String>>;
+    fn soulseek_help<'a>(
+        &'a self,
+        _track: &'a Track,
+        _rows: Vec<Candidate>,
+    ) -> BoxFuture<'a, Option<Candidate>> {
+        Box::pin(async { None })
+    }
     /// Fill in formats/chapters of a non-Soulseek candidate.
     fn inspect<'a>(
         &'a self,
@@ -277,6 +284,8 @@ pub async fn resolve_source(
         }
     }
 
+    let mut unresolved = None;
+    let mut waiting_for_soulseek = false;
     for provider in providers {
         if ops.cancelled() {
             break;
@@ -312,11 +321,11 @@ pub async fn resolve_source(
                 })
                 .collect(),
         );
-        let window: Vec<Candidate> = ranked.into_iter().take(INSPECT_WINDOW).collect();
+        let window = &ranked[..ranked.len().min(INSPECT_WINDOW)];
         if window.is_empty() {
             failures.push(format!("{provider}: no suitable source found"));
         }
-        for candidate in &window {
+        for candidate in window {
             let before = failures.len();
             if let Some(found) = verify(ops, track, candidate, &mut failures).await {
                 return Resolution {
@@ -336,18 +345,27 @@ pub async fn resolve_source(
                 ));
             }
         }
-        if provider == "slskd" && wait_for_soulseek && !ops.cancelled() {
-            return Resolution {
-                candidate: None,
-                failures,
-                waiting_for_soulseek: true,
-            };
+        if provider == "slskd" {
+            if soulseek_album.is_none() {
+                unresolved = Some(ranked);
+            }
+            if wait_for_soulseek {
+                waiting_for_soulseek = true;
+                break;
+            }
         }
     }
+    let candidate = match unresolved {
+        Some(rows) if !ops.cancelled() => ops
+            .soulseek_help(track, rows)
+            .await
+            .filter(|c| !ops.cancelled() && is_usable_soulseek(c)),
+        _ => None,
+    };
     Resolution {
-        candidate: None,
+        waiting_for_soulseek: waiting_for_soulseek && candidate.is_none() && !ops.cancelled(),
+        candidate,
         failures,
-        waiting_for_soulseek: false,
     }
 }
 
@@ -485,10 +503,20 @@ mod tests {
         verdicts: HashMap<String, MatchAssessment>,
         searched: Mutex<Vec<String>>,
         inspected: Mutex<Vec<String>>,
+        suggestion: Option<Candidate>,
+        asked: Mutex<bool>,
         cancelled: bool,
     }
 
     impl SourceOps for Fake {
+        fn soulseek_help<'a>(
+            &'a self,
+            _: &'a Track,
+            _: Vec<Candidate>,
+        ) -> BoxFuture<'a, Option<Candidate>> {
+            *self.asked.lock().unwrap() = true;
+            Box::pin(async { self.suggestion.clone() })
+        }
         fn find<'a>(
             &'a self,
             _: &'a Track,
@@ -719,6 +747,69 @@ mod tests {
             .failures
             .iter()
             .any(|f| f == "soundcloud: no suitable source found"));
+    }
+
+    #[tokio::test]
+    async fn automatic_choice_only_uses_help_when_the_rules_have_no_file() {
+        for ordinary in [true, false] {
+            let mut fake = Fake::default();
+            fake.suggestion = Some(candidate("slskd", "suggested", 0.));
+            fake.found.insert(
+                "slskd".into(),
+                Ok(vec![
+                    candidate("slskd", "normal", 1.),
+                    candidate("slskd", "suggested", 0.),
+                ]),
+            );
+            fake.verdicts
+                .insert("normal".into(), if ordinary { exact() } else { rejected() });
+            fake.verdicts.insert("suggested".into(), rejected());
+            let result = resolve_source(
+                &fake,
+                &Track::default(),
+                &order(&["slskd"]),
+                None,
+                None,
+                true,
+            )
+            .await;
+            assert_eq!(
+                result.candidate.unwrap().id,
+                if ordinary { "normal" } else { "suggested" }
+            );
+            assert_eq!(*fake.asked.lock().unwrap(), !ordinary);
+        }
+    }
+
+    #[tokio::test]
+    async fn accepted_fallback_precedes_soulseek_help_unless_waiting() {
+        for wait in [false, true] {
+            let mut fake = Fake::default();
+            let peer = candidate("slskd", "suggested", 0.);
+            fake.suggestion = Some(peer.clone());
+            fake.found.insert("slskd".into(), Ok(vec![peer]));
+            fake.verdicts.insert("suggested".into(), rejected());
+            fake.found.insert(
+                "youtube".into(),
+                Ok(vec![candidate("youtube", "normal", 1.)]),
+            );
+            fake.verdicts.insert("normal".into(), exact());
+            let result = resolve_source(
+                &fake,
+                &Track::default(),
+                &order(&["slskd", "youtube"]),
+                None,
+                None,
+                wait,
+            )
+            .await;
+            assert_eq!(
+                result.candidate.unwrap().id,
+                if wait { "suggested" } else { "normal" }
+            );
+            assert_eq!(*fake.asked.lock().unwrap(), wait);
+            assert!(!result.waiting_for_soulseek);
+        }
     }
 
     #[tokio::test]

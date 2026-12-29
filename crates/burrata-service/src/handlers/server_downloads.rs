@@ -735,7 +735,8 @@ pub(super) fn call<'a>(
                         }
                     }
                 }
-                let track = crate::tracks::track_arg(&ctx.store, &a)?;
+                let track =
+                    download_ops::download_caller(crate::tracks::track_arg(&ctx.store, &a)?);
                 let destination = ctx
                     .downloads
                     .check_destination(optional_str_arg(&a, "destination", 16)?.as_deref())?;
@@ -784,7 +785,18 @@ pub(super) fn call<'a>(
                     None => {
                         let (_stop, cancel) = tokio::sync::watch::channel(false);
                         let _ = download_ops::prepare_identity(ctx, &track, cancel.clone()).await;
-                        let ops = download_ops::CtxSourceOps::new(ctx, settings.clone(), cancel);
+                        let mut policy = settings.clone();
+                        if dry_run_requested(&a)?
+                            || chapter_ids.is_some()
+                            || format_id.is_some()
+                            || matches!(
+                                &disposition,
+                                Some(burrata_core::models::ReplacementDisposition::Replace { .. })
+                            )
+                        {
+                            policy.ai_matching.enabled = false;
+                        }
+                        let ops = download_ops::CtxSourceOps::new(ctx, policy, cancel);
                         let providers = download_pick::provider_order(
                             &settings,
                             source_provider(&a)?.as_deref(),

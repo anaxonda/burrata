@@ -987,3 +987,10 @@ it("styles the full album video like a playlist link", async () => {
   await settle();
   expect(target.querySelector('a.playlist-membership-link')?.textContent).toContain("Full album video: Green LP, from 2:00");
 });
+
+it("keeps an AI Soulseek download unverified without a playback upload to reject", async () => {
+  const target = render({ ...radioTrack, id: "slskd:ai-file", provider: "slskd", provenance: { aiMatched: true } }, { onRejectMatch: vi.fn() });
+  await settle();
+  expect(target.querySelector('[data-testid="match-note"]')?.textContent).toBe("Matched by AI, not verified");
+  expect(target.querySelector('[data-testid="reject-match"]')).toBeNull();
+});

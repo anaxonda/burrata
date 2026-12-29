@@ -3,6 +3,7 @@
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Candidate, LocalAsset } from "./lib/types";
+import { requestSoulseekHelp } from "./lib/soulseek-help";
 import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
 import { chip as listChip, durationInput, typeDuration } from "./test-list-controls";
 import { bestCandidate, candidateBadges, candidateSizeLabel, filterBySources, groupDownloadCandidates, sourceChips, whyBest } from "./lib/download-source-chooser";
@@ -206,5 +207,43 @@ describe("unified download sheet", () => {
     expect(target.textContent).not.toMatch(/Source available|Availability unknown/);
     expect(candidateBadges(candidate("x", "youtube")).map(badge => badge.label)).toEqual(["Medium match"]);
     expect(candidateBadges(candidate("x", "youtube", { permission: "restricted" })).map(badge => badge.label)).toContain("Restricted");
+  });
+});
+
+
+describe("Soulseek help in the open download chooser", () => {
+  const source = { kind: "soulseek" as const, username: "peer", filename: "Music/Album/Track.flac", size_bytes: 42 };
+  const normal = candidate("first", "slskd", { source });
+  const suggested = candidate("second", "slskd", { source, score: 0.1 });
+
+  it("pins a suggestion without selecting or starting it, even when it came from an empty search", async () => {
+    const onSelect = vi.fn();
+    const target = document.createElement("div");
+    document.body.append(target);
+    await requestSoulseekHelp(async () => [normal, { ...suggested, aiSuggestion: true }], () => true,
+      (candidates, soulseekSuggestion) => {
+        expect(candidates).toEqual([normal, suggested]);
+        const instance = mount(DownloadSourceChooser, { target, props: { candidates, soulseekSuggestion, selected: normal, onSelect } });
+        destroy = () => unmount(instance);
+      });
+    await tick();
+    expect(target.querySelector(".best-label")?.textContent).toBe("AI suggestion");
+    const first = target.querySelector<HTMLButtonElement>(".candidate")!;
+    expect(first.textContent).toContain("second");
+    expect(first.getAttribute("aria-pressed")).toBe("false");
+    expect(target.querySelector('[aria-pressed="true"].candidate')?.textContent).toContain("first");
+    expect(onSelect).not.toHaveBeenCalled();
+    first.click();
+    expect(onSelect).toHaveBeenCalledWith(suggested);
+  });
+
+  it("drops late rows and labels after closing or changing songs and ignores failures", async () => {
+    const show = vi.fn();
+    let generation = 1;
+    const pending = requestSoulseekHelp(async () => [{ ...suggested, aiSuggestion: true }], () => generation === 1, show);
+    generation++;
+    await pending;
+    await requestSoulseekHelp(async () => { throw new Error("offline"); }, () => true, show);
+    expect(show).not.toHaveBeenCalled();
   });
 });

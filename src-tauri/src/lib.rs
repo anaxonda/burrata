@@ -7652,21 +7652,23 @@ async fn find_candidates(
     track: Track,
     provider_ids: Vec<String>,
     request_generation: Option<u64>,
-) -> Result<Vec<Candidate>> {
+    soulseek_help: Option<bool>,
+) -> Result<serde_json::Value> {
     if let Some(generation) = request_generation {
         cancel_preview_warmup(&state.preview_warmup_cancel);
         return state
             .acquisition
             .find_preview_candidates(&track, &provider_ids, &state.store.settings()?, generation)
-            .await;
+            .await
+            .map(|rows| serde_json::json!(rows));
     }
     let found = service_tool(
         &state,
         "search_audio_sources",
-        serde_json::json!({"track": track, "providerIds": provider_ids}),
+        serde_json::json!({"track": track, "providerIds": provider_ids, "soulseekHelp":soulseek_help.unwrap_or(false)}),
     )
     .await?;
-    serde_json::from_value(found["items"].clone()).map_err(|error| error.to_string())
+    Ok(found["items"].clone())
 }
 
 #[tauri::command]

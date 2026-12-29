@@ -369,6 +369,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   }
   import { artistCorroboratedByAlbum, artistFromSong, createTrackArtistInformationLoader } from "./lib/track-information";
   import { createRecordingInformationLoader, type RecordingReleaseInfo } from "./lib/recording-information";
+  import { requestSoulseekHelp } from "./lib/soulseek-help";
   import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
   import TransportIcon from "./TransportIcon.svelte";
   import AlbumDownloadOwnership from "./AlbumDownloadOwnership.svelte";
@@ -841,6 +842,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     downloadMetadata = $state({ artist: "", title: "", version: "", album: "", label: "", genre: "", bpm: "", key: "", releaseDate: "", isrc: "", catalogNumber: "" }),
     downloadLoading = $state(false),
     downloadSoulseekStatus = $state(""),
+    soulseekSuggestion = $state<string | undefined>(),
     rowDownloadBusy = $state<Record<string, boolean>>({}),
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
@@ -9320,6 +9322,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     downloadCandidates = cached ? [cached] : [];
     downloadCandidate = cached ?? null;
     downloadSoulseekStatus = "";
+    soulseekSuggestion = undefined;
     downloadMetadata = {
       artist: track.artist, title: track.title, version: track.version ?? "", album: track.album ?? "",
       label: track.label ?? "", genre: track.genre ?? "", bpm: track.bpm == null ? "" : String(track.bpm),
@@ -9385,7 +9388,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (!isSoulseekConfigured(connection)) return;
             downloadSoulseekStatus = "Searching Soulseek…";
             const count = await findProvider("slskd");
-            if (currentDownload()) downloadSoulseekStatus = count ? "" : "Soulseek returned no files for this search.";
+            if (!currentDownload()) return;
+            downloadSoulseekStatus = count ? "" : "Soulseek returned no files for this search.";
+            if (hostTools && settings.aiMatching?.enabled) {
+              void requestSoulseekHelp(
+                () => call("find_candidates", { track, providerIds: ["slskd"], soulseekHelp: true }),
+                () => currentDownload() && hostTools && !!settings.aiMatching?.enabled,
+                (rows, suggestion) => {
+                  if (!count && rows.length) {
+                    downloadCandidates = [...downloadCandidates, ...rows];
+                    downloadSoulseekStatus = "";
+                  }
+                  soulseekSuggestion = suggestion;
+                },
+              );
+            }
           } catch {
             if (currentDownload()) downloadSoulseekStatus = "Soulseek search failed. Check your connection in Settings.";
           }
@@ -14821,7 +14838,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <DownloadDestination bind:value={downloadDestination} />
         {#if error}<p class="banner error download-error" role="alert" data-testid="download-error">{cleanErrorText(error)}</p>{/if}
         {#if downloadLoading}<p role="status">{downloadCandidate ? "Checking quality and additional sources…" : "Finding a source…"}</p>{/if}
-        <DownloadSourceChooser candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??defaultDownloadFallbackSources)} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
+        <DownloadSourceChooser {soulseekSuggestion} candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??defaultDownloadFallbackSources)} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
         {#if downloadDisposition.mode==="replace"}<div class="download-replacement" role="status">Replace selected file after validation. A recoverable backup will be kept. <button onclick={()=>downloadDisposition={mode:"keep"}}>Keep existing files instead</button></div>{/if}
         {#if !downloadLoading && !downloadCandidates.length}<p>No source found. Try searching for this recording.</p>{/if}
         {#if downloadCandidate}
