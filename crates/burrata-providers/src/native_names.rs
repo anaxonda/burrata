@@ -549,7 +549,7 @@ pub(crate) async fn discover(store: &Store, track: &Track) -> Result<(), String>
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn remember_for_test(store: &Store, track: &Track, titles: &[&str], artists: &[&str]) {
     store
         .set_provider_cache(

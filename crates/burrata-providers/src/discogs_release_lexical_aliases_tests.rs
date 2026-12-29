@@ -352,6 +352,15 @@ fn request_rejects_manual_range_version_malformed_isrc_and_bad_credit_claims() {
     assert!(spotify_request(&track).is_none());
 }
 
+pub fn seed_warm_playback_proof(store: &Store, fixture: &Fixture) {
+    seed_warm_proof(store, fixture);
+    assert!(has_cached_lexical_alias(store, &fixture.track));
+    // Artist proof alone still leaves playback free to ask Spotify for the original title.
+    assert!(crate::native_names::title_unknown(store, &fixture.track));
+    crate::native_names::remember_for_test(store, &fixture.track, &[], &[]);
+    assert!(!crate::native_names::title_unknown(store, &fixture.track));
+}
+
 pub fn seed_warm_proof(store: &Store, fixture: &Fixture) {
     let now = chrono::Utc::now().timestamp();
     for (index, credit) in fixture.request.credits.iter().enumerate() {

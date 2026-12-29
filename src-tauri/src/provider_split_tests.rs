@@ -222,14 +222,14 @@ async fn lossless_guard_checks_decoded_file_codec_not_filename_claims() {
 #[tokio::test]
 async fn cached_lexical_proof_lookup_uses_pre_hydration_path() {
     use burrata_providers::discogs_release_lexical_aliases::tests::{
-        make_fixture, seed_warm_proof,
+        make_fixture, seed_warm_playback_proof,
     };
     let fixture = make_fixture();
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
         crate::storage_open::open_store(&directory.path().join("lexical.sqlite")).unwrap(),
     );
-    seed_warm_proof(&store, &fixture);
+    seed_warm_playback_proof(&store, &fixture);
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
     let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections);
     let trace = crate::playback_sources::SourceTrace::new(None, None, None);
