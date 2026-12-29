@@ -12405,7 +12405,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onTrackContext: (track: Track, event: MouseEvent) => { actionAnchor = { x: event.clientX, y: event.clientY }; actionTrack = track; },
     onDownloadTrack: (track: Track) => openDownloadChooser(track), onFavoriteTrack: (track: Track) => void favorite(track),
     onAddTrackToPlaylist: addArtistTrack, onAddSelectedToPlaylist: addTracksToPlaylist, onArtistNavigate: discoverRelatedArtist,
-    onOpenAlbumPage: (release: ArtistReleaseRef) => void openSpotifyAlbum(release.release.id, release.title),
+    onOpenAlbumPage: webDevice.active?.guest && !webDevice.allowed.search ? undefined
+      : (release: ArtistReleaseRef, artist: ArtistRef) => release.release.provider === "spotify"
+        ? openSpotifyAlbum(release.release.id, release.title)
+        : openSearchAlbum(release, artist),
     onOpenDiscogsRelease: (ref: { kind: "release" | "master"; id: string }, title: string) => void openSearchAlbum({ release: { provider: "discogs", id: ref.id }, title: title || "Release", sourceUrl: `https://www.discogs.com/${ref.kind}/${ref.id}`, tracks: [], credits: [] }, null),
     onSearchCatalogByName: searchArtistCatalogByName,
   });

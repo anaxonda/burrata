@@ -1663,6 +1663,14 @@ import { compareTrackText } from "./lib/track-sort";
     }
   }
 
+  function albumPageAction(release: ArtistReleaseRef) {
+    const { provider, id } = release.release;
+    if (!onOpenAlbumPage || !selectedArtist || !id.trim() || !identityProviders.includes(provider)) return;
+    if (!phone && provider !== "spotify") return;
+    const primary = selectedArtist.artist;
+    return () => void onOpenAlbumPage?.(release, releaseArtist(release, primary));
+  }
+
   async function toggleRelease(group: { key: string; editions: ArtistReleaseRef[] }) {
     if (expandedRelease === group.key) { expandedEditionUrl = ""; return; }
     const generation = requestGeneration;
@@ -2459,7 +2467,12 @@ import { compareTrackText } from "./lib/track-sort";
       {#snippet overviewAlbum(group: { key: string; editions: ArtistReleaseRef[] }, wide: boolean)}
         {@const edition = selectedEdition(group)}
         {@const cover = safeArtworkUrls([...(edition.artworkUrls ?? []), musicBrainzCover(edition.sourceUrl)])[0]}
-        <button type="button" class="overview-album" class:wide onclick={() => { if (!releaseGroups.some(item => item.key === group.key)) releaseFilter = "All"; void loadSection("releases").then(() => toggleRelease(group)); }}>
+        <button type="button" class="overview-album" class:wide onclick={() => {
+          const open = phone && albumPageAction(edition);
+          if (open) return open();
+          if (!releaseGroups.some(item => item.key === group.key)) releaseFilter = "All";
+          void loadSection("releases").then(() => toggleRelease(group));
+        }}>
           <span class="overview-cover">{#if cover}<img src={cover} alt="" loading="lazy" onerror={event => event.currentTarget.remove()} />{:else}<span aria-hidden="true">♫</span>{/if}</span>
           <span class="overview-album-title">{splitAlbumEdition(edition.title).title}</span>
           <small>{[releaseYear(edition.releaseDate) || edition.year, edition.primaryType].filter(Boolean).join(" · ")}</small>
@@ -2634,7 +2647,7 @@ import { compareTrackText } from "./lib/track-sort";
           artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl] || albumLoading)}
           playDisabled={!getReleaseTracks || !onPlayTrack || !playbackEditions.length} onPlay={() => void playRelease(playbackEditions)}
           onTracks={() => void toggleRelease(group)}
-          onTitle={onOpenAlbumPage && release.release.provider === "spotify" ? () => void onOpenAlbumPage(release) : undefined}>
+          openArea={phone ? "card" : "cover"} onTitle={albumPageAction(release)}>
           {#snippet metadata()}
             {#if selectedArtist}<AlbumNoteBadge artist={selectedArtist.name} album={displayTitle} />{/if}
             {#if sharedRow}

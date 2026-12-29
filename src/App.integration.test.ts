@@ -15440,6 +15440,57 @@ describe("remote occurrence save wiring", () => {
     expect(mocks.call.mock.calls.some(([command]) => ["playback_command", "resolve_preview", "resolve_playback_track", "play_tracks", "play_tracks_queued", "automation_queued_playback", "add_remote_playlist_tracks", "write_remote_playlist"].includes(String(command)))).toBe(false);
   });
 
+  it.each([false, true])("phone discography opens the album and Back restores filtered rows and scroll without refetch (guest %s)", async guest => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const artist = { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" };
+    const id = "223e4567-e89b-12d3-a456-426614174001";
+    const album = { release: { provider: "musicbrainz", id }, title: "Route Album", primaryType: "Album",
+      sourceUrl: `https://musicbrainz.org/release/${id}`, tracks: [], credits: [] };
+    const page = { artist, items: [album], nextCursor: null, sourceCoverage: [], warnings: [] };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "get_artist_profile") return { ...await original(command, args), releases: page };
+      if (command === "get_artist_discography" || command === "get_artist_releases") return page;
+      if (command === "get_release_tracks") return [savedTrack];
+      return original(command, args);
+    });
+    if (guest) {
+      webDevice.active = { player: {} as never, http: {} as never, guest: true };
+      webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
+    }
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
+        requestId: "phone-artist", target: { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: "releases" },
+      } });
+      await settle(); await settle();
+      const filter = () => document.querySelector<HTMLInputElement>('[aria-label="Search discography"]')!;
+      filter().value = "Route";
+      filter().dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      const pane = document.querySelector<HTMLElement>(".artist-page")!;
+      pane.scrollTop = 275;
+      pane.dispatchEvent(new Event("scroll"));
+      const reads = () => mocks.call.mock.calls.filter(([name]) => ["get_artist_profile", "get_artist_discography"].includes(name)).length;
+      const before = reads();
+      pane.querySelector<HTMLElement>(".release-card .card-art")!.click();
+      await settle(); await settle();
+      expect(document.querySelector(".release-view")?.textContent).toContain(savedTrack.title);
+      expect(mocks.call).toHaveBeenCalledWith("get_release_tracks", expect.objectContaining({ artist, release: expect.objectContaining({ release: album.release }) }));
+      document.querySelector<HTMLButtonElement>(".release-view .mobile-list-back")!.click();
+      await settle(); await settle();
+      expect(filter().value).toBe("Route");
+      expect(document.querySelector<HTMLElement>(".artist-page")?.scrollTop).toBe(275);
+      expect(reads()).toBe(before);
+    } finally {
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
   it("records a nested Spotify album before mutation so toolbar back and forward restore artist and release state", async () => {
     const original = mocks.call.getMockImplementation()!;
     const artistId = "1234567890123456789012";
