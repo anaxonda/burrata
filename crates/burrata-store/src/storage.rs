@@ -6939,7 +6939,12 @@ impl Store {
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        ensure_track(&tx, track)?;
+        if value && bare_radio_song(track) {
+            // History may have cached a different performance under this name.
+            upsert_track(&tx, track, false)?;
+        } else {
+            ensure_track(&tx, track)?;
+        }
         if value {
             promote_track(&tx, &track.id)?;
         }
@@ -12879,6 +12884,10 @@ fn radio_observation_ids(observation: &serde_json::Value) -> impl Iterator<Item 
         .filter(|id| id.starts_with("radio_song:"))
 }
 
+fn bare_radio_song(track: &Track) -> bool {
+    track.provider == "radio_song" && !track.provider_id.contains('#')
+}
+
 fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     if track.id.is_empty() || track.provider_id.is_empty() || track.provider.is_empty() {
         return Err("Track identity is missing".into());
@@ -12908,6 +12917,22 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     if let Some(old) = old {
         let mut old: serde_json::Value = decode(old)?;
+        if bare_radio_song(track) && old["isrc"] != metadata["isrc"] {
+            // The bare ID hashes only artist and title. A favorite owns its
+            // original observation, including the absence of a recording code.
+            let favorite: bool = conn
+                .query_row(
+                    "SELECT favorite FROM recordings WHERE id=?1",
+                    [&track.id],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if favorite {
+                return Ok(());
+            }
+            // Do not merge a previous broadcast's code into an uncoded song.
+            old["isrc"] = serde_json::Value::Null;
+        }
         repair_legacy_youtube_caption(&mut old);
         burrata_core::import_evidence::merge_evidence(&old, &mut metadata);
         burrata_core::metadata_normalization::preserve_structured_youtube_search_fields(

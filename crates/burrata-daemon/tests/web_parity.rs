@@ -642,8 +642,45 @@ async fn radio_likes_keep_uncoded_and_recognized_versions_separate() {
     assert_eq!(h.radio_favorites().await["items"], json!([live.id]));
     h.daemon.shutdown().await;
 
-    // Two unresolved songs, including a favorite saved with the old bare ID.
     let [(a, _), (b, _)] = radio_versions();
+    // History caches the same bare ID before or after the favorite is saved.
+    for original in [&station, &a] {
+        let mut h = Harness::start().await;
+        h.daemon.service.ctx.store.cache_track(&b).unwrap();
+        if original.isrc.is_some() {
+            // Older versions saved coded favorites without a suffix.
+            burrata_providers::playlist_preferences::set_favorite_membership(
+                &h.daemon.service.ctx.store,
+                original,
+                true,
+            )
+            .unwrap();
+        } else {
+            h.favorite(original, true).await;
+        }
+        let store = &h.daemon.service.ctx.store;
+        let saved = store.get_track(&original.id).unwrap().unwrap();
+        assert_eq!(saved.isrc, original.isrc);
+        store.cache_track(&b).unwrap();
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let list = h.radio_favorites().await;
+        let codes = &list["radioLinksByIsrc"][b.id.as_str()];
+        assert!(codes["USABC1234568"].is_null());
+        if original.isrc.is_some() {
+            assert_eq!(codes["USABC1234567"], original.id);
+        }
+        h.favorite(&b, false).await;
+        assert_eq!(h.radio_favorites().await["items"], json!([original.id]));
+        let store = &h.daemon.service.ctx.store;
+        let saved = store.get_track(&original.id).unwrap().unwrap();
+        assert_eq!(saved.isrc, original.isrc);
+        h.favorite(original, false).await;
+        assert_eq!(h.radio_favorites().await["total"], 0);
+        h.daemon.shutdown().await;
+    }
+
+    // Two unresolved songs, including a favorite saved with the old bare ID.
     for legacy in [true, false] {
         let mut h = Harness::start().await;
         if legacy {
