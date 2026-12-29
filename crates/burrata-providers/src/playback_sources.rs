@@ -5202,9 +5202,6 @@ impl Drop for AbortOnDropAliasTask {
 
 #[derive(Default)]
 struct AliasResolutionPass {
-    // The provider race cancels both branches on exit. A lookup needed by
-    // the subsequent retry belongs to the enclosing request.
-    request_cancel: Option<watch::Receiver<bool>>,
     equivalent_uploads: std::sync::Mutex<Option<Vec<Candidate>>>,
     retry: bool,
     implicit_failed: std::sync::Mutex<Vec<FailedPlaybackCandidate>>,
@@ -5289,22 +5286,6 @@ fn start_catalog_alias_preparation(
 }
 
 impl AliasResolutionPass {
-    fn native_name_lookahead(
-        &self,
-        store: &Store,
-        track: &Track,
-        provider: &str,
-        spare_query: bool,
-        ranked: &[OrderedGateCandidate],
-    ) -> Option<watch::Receiver<bool>> {
-        let cancel = self.request_cancel.as_ref()?;
-        (provider == "youtube"
-            && spare_query
-            && ranked.is_empty()
-            && crate::native_names::unknown(store, track))
-        .then(|| cancel.clone())
-    }
-
     fn start_alias_lookahead(
         &self,
         work: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
@@ -5851,9 +5832,6 @@ async fn resolve_inner_prepared(
     {
         return Ok(source);
     }
-    if !pinned && !trace.catalog_duration_enriched && crate::artist_alias_lookup::enabled() {
-        pass.request_cancel = Some(cancel.clone());
-    }
     let alias_preparation_skip_reason = catalog_alias_preparation_skip_reason(
         store,
         track,
@@ -5946,7 +5924,10 @@ async fn resolve_inner_prepared(
             && empty_search_may_be_repeated(track))
         // A title in another script blocks every upload before its artist is compared.
         || crate::native_names::unknown(store, track);
-    if !plausible {
+    // With no rejection, has_remaining_alias_attempt guarantees a spare
+    // query. Another request may have supplied names since that search.
+    let cached_retry = !plausible && !crate::native_names::cached(store, track).is_empty();
+    if !plausible && !cached_retry {
         trace.event(
             "alias_lookup_skipped",
             &track.provider,
@@ -5958,7 +5939,7 @@ async fn resolve_inner_prepared(
         pass.wait_for_alias_lookahead(cancel.clone(), deadline)
             .await
             .unwrap_or(Ok(()))
-    } else if pass.has_fresh_alias_attempt() {
+    } else if pass.has_fresh_alias_attempt() || cached_retry {
         Ok(())
     } else {
         crate::artist_alias_lookup::lookup(acquisition, track, cancel.clone(), deadline, trace)
@@ -9825,20 +9806,6 @@ async fn resolve_serial(
                 global_attempt_cap,
                 provider_attempt_count,
             );
-            // When nothing can play, overlap the one name lookup with the
-            // remaining providers. The retry joins it under the original deadline.
-            if let Some(request_cancel) =
-                alias_pass.native_name_lookahead(store, track, &provider, spare, &ranked_entries)
-            {
-                start_catalog_alias_preparation(
-                    alias_pass,
-                    acquisition,
-                    track,
-                    request_cancel,
-                    deadline,
-                    trace,
-                );
-            }
             let alias_lookahead_candidate = ranked_entries
                 .first()
                 .filter(|entry| {
@@ -15962,104 +15929,203 @@ mod tests {
         serde_json::from_value(fixture["tracks"][0].clone()).unwrap()
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn cold_dragonfly_skips_the_slowed_mix_and_overlaps_the_name_lookup() {
-        use crate::recording_match::{MatchAction, MatchLevel, MatchStage};
-        let directory = tempfile::tempdir().unwrap();
-        let store = crate::test_support::open_store(&directory.path().join("cold.sqlite")).unwrap();
-        let track = Track {
-            id: "spotify:2eZg33VpsTjutaD3mpcY4D".into(),
-            provider: "spotify".into(),
-            provider_id: "2eZg33VpsTjutaD3mpcY4D".into(),
-            artist: "Cho Yong Pil".into(),
-            title: "Red Dragonfly".into(),
-            album: Some("30th Anniversary Greatest Hits, Pt. 2".into()),
-            duration_seconds: Some(327.026),
-            ..Track::default()
-        };
-        let slowed = Candidate {
-            id: "youtube:CJqcTs4Z40g".into(),
-            provider: "youtube".into(),
-            title: "Cho Yong Pil - Red Dragonfly (Slowed - Reverb)".into(),
-            duration_seconds: Some(358.0),
-            ..Candidate::default()
-        };
-        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
-        let delay = |ms| tokio::time::sleep(Duration::from_millis(ms));
-        delay(1678).await;
-        let gate = policy_matching::evaluate(
-            &track,
-            &[],
-            &[],
-            None,
-            &slowed,
-            MatchLevel::Balanced,
-            &store,
-        );
-        assert!(!gate.accepted(), "the only original lead cost 6440 ms");
-        let mut pass = AliasResolutionPass::default();
-        let (_stop, cancel) = watch::channel(false);
-        pass.request_cancel = Some(cancel.clone());
-        let request = pass
-            .native_name_lookahead(&store, &track, "youtube", true, &[])
-            .unwrap();
-        assert!(pass.claim_fresh_alias_attempt());
-        assert!(pass.start_alias_lookahead(async move {
+    impl acquisition::NativeRetryFixture {
+        pub(crate) async fn lookup(&self, store: &Store, track: &Track) {
+            self.lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(7512)).await;
-            assert!(!*request.borrow());
-            Ok(())
-        }));
-        // Other providers finish while the original names are still pending.
-        delay(2541).await;
-        assert_eq!(
-            pass.wait_for_alias_lookahead(cancel, deadline).await,
-            Some(Ok(()))
-        );
-        assert!(!pass.claim_fresh_alias_attempt());
-        assert!(deadline.remaining() > Duration::from_secs(20));
-        crate::native_names::remember_for_test(&store, &track, &["고추잠자리"], &["조용필"]);
-        let retry = PlaybackDeadline::after(provider_opportunity_budget(deadline.remaining(), 3));
-        delay(1884).await;
-        let upload = Candidate {
-            id: "youtube:gGIxqajS4Zk".into(),
-            provider: "youtube".into(),
-            title: "고추잠자리 (Red Dragonfly)".into(),
-            uploader: Some("조용필 - Topic".into()),
-            duration_seconds: Some(328.0),
-            ..Candidate::default()
-        };
-        assert!(policy_matching::evaluate(
-            &track,
-            &[],
-            &[],
-            None,
-            &upload,
-            MatchLevel::Balanced,
-            &store
-        )
-        .accepted());
-        delay(4545).await;
-        let resolved = Candidate {
-            duration_seconds: Some(327.0),
-            source_metadata: Some(json!({
-                "provider":"youtube","resolvedProviderId":"gGIxqajS4Zk",
-                "sourceMetadataOrigin":"ytDlpFullInfo","artists":["조용필"],"artist":"조용필",
-                "channel":"조용필 - Topic","channelId":"UC-cnCe5zradDZlcI8YZboBg",
-                "track":upload.title,"duration":327.0
-            })),
-            ..upload
-        };
-        let checked = crate::recording_match_context::assess_with_context(
-            &store,
-            &track,
-            &resolved,
-            MatchLevel::Balanced,
-            MatchStage::Resolved,
-            &mut crate::recording_match_context::AssessmentContext::default().for_playback(),
-        );
-        assert_eq!(checked.action, MatchAction::Accept, "{checked:#?}");
-        delay(108).await;
-        assert!(direct_youtube_recovery_deadline(retry).is_some());
+            crate::native_names::remember_for_test(store, track, &["고추잠자리"], &["조용필"]);
+        }
+
+        pub(crate) async fn search(
+            &self,
+            store: &Store,
+            track: &Track,
+            provider: &str,
+            titles: Vec<String>,
+        ) -> Result<Vec<Candidate>, String> {
+            use std::sync::atomic::Ordering;
+            let delay = |ms| tokio::time::sleep(Duration::from_millis(ms));
+            self.searches.fetch_add(1, Ordering::SeqCst);
+            if provider == "soundcloud" {
+                delay(4219).await;
+                assert_eq!(
+                    self.lookups.load(Ordering::SeqCst),
+                    0,
+                    "discovery started before ordinary playback finished"
+                );
+                if self.ordinary {
+                    return Ok(vec![self.upload.clone()]);
+                }
+                if self.shared {
+                    // Another request finished discovery while this search was pending.
+                    crate::native_names::remember_for_test(
+                        store,
+                        track,
+                        &["고추잠자리"],
+                        &["조용필"],
+                    );
+                }
+                return Err("SoundCloud search timed out".into());
+            }
+            assert_eq!(provider, "youtube");
+            if track.artist == "조용필" {
+                assert!(titles.iter().any(|name| name == "고추잠자리"));
+                delay(1884).await;
+                return Ok(vec![self.upload.clone()]);
+            }
+            delay(1678).await;
+            if self.ordinary {
+                return Ok(vec![]);
+            }
+            Ok(vec![Candidate {
+                id: "youtube:CJqcTs4Z40g".into(),
+                provider: "youtube".into(),
+                url: "https://www.youtube.com/watch?v=CJqcTs4Z40g".into(),
+                title: if self.shared {
+                    "Unrelated song"
+                } else {
+                    "Cho Yong Pil - Red Dragonfly (Slowed - Reverb)"
+                }
+                .into(),
+                duration_seconds: Some(358.0),
+                ..Candidate::default()
+            }])
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cold_dragonfly_waits_for_ordinary_providers_and_uses_new_names_once() {
+        use std::sync::atomic::Ordering;
+        for (ordinary, shared) in [(true, false), (false, true), (false, false)] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(
+                crate::test_support::open_store(&directory.path().join("cold.sqlite")).unwrap(),
+            );
+            let mut settings = store.settings().unwrap();
+            settings.preferred_streaming_source = "youtube".into();
+            settings.streaming_fallback_enabled = true;
+            settings.streaming_fallback_sources = vec!["soundcloud".into()];
+            settings.yt_dlp_path = "/unused-dragonfly-fixture".into();
+            let mut track = Track {
+                id: "spotify:2eZg33VpsTjutaD3mpcY4D".into(),
+                provider: "spotify".into(),
+                provider_id: "2eZg33VpsTjutaD3mpcY4D".into(),
+                artist: "Cho Yong Pil".into(),
+                title: "Red Dragonfly".into(),
+                album: Some("30th Anniversary Greatest Hits, Pt. 2".into()),
+                duration_seconds: Some(327.026),
+                ..Track::default()
+            };
+            if shared {
+                track.id = "deezer:2956451511".into();
+                track.provider = "deezer".into();
+                track.provider_id = "2956451511".into();
+            }
+            assert!(crate::native_names::unknown(&store, &track));
+            let (upload, metadata) = if ordinary {
+                let metadata = json!({"provider":"soundcloud","uploader":track.artist,
+                    "resolvedProviderId":"424242","sourceMetadataOrigin":"ytDlpFullInfo",
+                    "track":track.title,"artist":track.artist,"artists":[track.artist],"duration":327.0});
+                (
+                    Candidate {
+                        id: "soundcloud:424242".into(),
+                        provider: "soundcloud".into(),
+                        url: "https://soundcloud.com/fixture/red-dragonfly".into(),
+                        title: track.title.clone(),
+                        uploader: Some(track.artist.clone()),
+                        duration_seconds: Some(327.0),
+                        source_metadata: Some(metadata.clone()),
+                        ..Candidate::default()
+                    },
+                    metadata,
+                )
+            } else {
+                let upload = Candidate {
+                    id: "youtube:gGIxqajS4Zk".into(),
+                    provider: "youtube".into(),
+                    url: "https://www.youtube.com/watch?v=gGIxqajS4Zk".into(),
+                    title: "고추잠자리 (Red Dragonfly)".into(),
+                    uploader: Some("조용필 - Topic".into()),
+                    duration_seconds: Some(328.0),
+                    ..Candidate::default()
+                };
+                let metadata = json!({
+                    "provider":"youtube","resolvedProviderId":"gGIxqajS4Zk",
+                    "sourceMetadataOrigin":"ytDlpFullInfo","artists":["조용필"],"artist":"조용필",
+                    "channel":"조용필 - Topic","channelId":"UC-cnCe5zradDZlcI8YZboBg",
+                    "track":upload.title,"duration":327.0
+                });
+                (upload, metadata)
+            };
+            let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+            let io = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio: acquisition::PreviewAudio {
+                    url: "https://fixture.invalid/audio.m4a".into(),
+                    mime_type: "audio/mp4".into(),
+                    codec: Some("aac".into()),
+                    bitrate_kbps: None,
+                    duration_seconds: Some(327.0),
+                    source_metadata: Some(metadata),
+                    resolved_title: Some(upload.title.clone()),
+                    resolved_provider_id: Some(upload.id.split_once(':').unwrap().1.into()),
+                    chapters: None,
+                    selected_format_id: None,
+                    selected_format_has_video: false,
+                    expected_content_length: None,
+                    provider_session: None,
+                    headers: vec![],
+                },
+                roles: None,
+                request: track.clone(),
+                deadline: deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let fixture = Arc::new(acquisition::NativeRetryFixture {
+                ordinary,
+                shared,
+                upload,
+                lookups: Default::default(),
+                searches: Default::default(),
+            });
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(io.clone());
+            manager.set_app_service(Some(fixture.clone()));
+            let (_stop, cancel) = watch::channel(false);
+            let trace = SourceTrace::new(None, None, None);
+            let source = Box::pin(resolve_inner_prepared(
+                &store,
+                &manager,
+                &track,
+                None,
+                cancel,
+                settings,
+                &trace,
+                &[],
+                deadline,
+                2,
+            ))
+            .await
+            .unwrap();
+            assert_eq!(source.candidate.unwrap().id, fixture.upload.id);
+            assert_eq!(
+                fixture.lookups.load(Ordering::SeqCst),
+                if ordinary || shared { 0 } else { 1 }
+            );
+            assert_eq!(
+                fixture.searches.load(Ordering::SeqCst),
+                if ordinary { 2 } else { 3 }
+            );
+            assert_eq!(io.extractions.load(Ordering::SeqCst), 1);
+            assert_eq!(io.validations.load(Ordering::SeqCst), 1);
+            assert!(deadline.remaining() > Duration::from_secs(11));
+        }
     }
 
     fn alias_lookahead_gate() -> CandidateGateResult {

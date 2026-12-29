@@ -168,6 +168,11 @@ pub async fn lookup(
     deadline: PlaybackDeadline,
     trace: &dyn SourceTraceSink,
 ) -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(fixture) = acquisition.app_service::<crate::acquisition::NativeRetryFixture>() {
+        fixture.lookup(&acquisition.alias_store(), track).await;
+        return Ok(());
+    }
     let elapsed = Duration::from_millis(trace.elapsed_ms().min(u64::MAX as u128) as u64);
     let until = original_names_until(deadline, elapsed);
     lookup_names(acquisition, track, cancel, deadline, trace, Some(until)).await

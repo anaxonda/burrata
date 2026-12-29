@@ -9143,6 +9143,15 @@ pub struct RecoveryAcquisitionFixture {
     pub extraction_started: tokio::sync::Notify,
 }
 
+#[cfg(test)]
+pub(crate) struct NativeRetryFixture {
+    pub ordinary: bool,
+    pub shared: bool,
+    pub upload: Candidate,
+    pub lookups: AtomicU64,
+    pub searches: AtomicU64,
+}
+
 pub struct Inner {
     host: Arc<dyn AcquisitionHost>,
     events: Option<Arc<dyn EventSink>>,
@@ -11149,6 +11158,17 @@ impl AcquisitionManager {
         trace: Option<crate::trace_sink::TraceHandle>,
         observe_flat_batch: Option<Box<dyn FnOnce(Vec<Candidate>) + Send>>,
     ) -> Result<Vec<Candidate>, String> {
+        #[cfg(test)]
+        if let Some(fixture) = self.app_service::<NativeRetryFixture>() {
+            return fixture
+                .search(
+                    &self.inner.store,
+                    track,
+                    &provider_ids[0],
+                    trace.unwrap().verified_search_titles(),
+                )
+                .await;
+        }
         let search_track = track_for_playback_source_search(track);
         let edition_query = provider_ids
             .iter()
@@ -11707,6 +11727,10 @@ impl AcquisitionManager {
                 deadline.instant() == fixture.deadline
                     || fixture.allow_earlier_deadline && deadline.instant() < fixture.deadline
             );
+            #[cfg(test)]
+            if self.app_service::<NativeRetryFixture>().is_some() {
+                tokio::time::sleep(Duration::from_millis(4545)).await;
+            }
             fixture.extractions.fetch_add(1, Ordering::SeqCst);
             fixture.extraction_started.notify_one();
             if fixture.hold_extraction {
