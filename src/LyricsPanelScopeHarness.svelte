@@ -10,6 +10,7 @@
   let radio = $state.raw(untrack(()=>initialRadio));
   export function replaceRadio(next: RadioLyrics | null) { radio = next; }
   let playbackIdentity = $state("first");
+  export function replacePlaybackIdentity(next: string) { playbackIdentity = next; }
   export function replacePlaying(next:boolean) { playing=next; }
   export function seek(next:number) { position=next; playbackIdentity=`seek-${next}`; }
   export function replaceTrack(next: Track) { track = next; }

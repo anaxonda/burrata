@@ -148,9 +148,7 @@ describe("lyrics on radio", () => {
       await click('[aria-label^="Shift lyrics earlier"]');
       expect(shift()).toBe("0.1 s earlier");
       expect(view.target.textContent).not.toContain("Remembered for this song");
-      view.instance.replaceRadio(null); await settle();
-      view.instance.replaceTrack(shown("other"));
-      view.instance.replaceRadio({ ...recording, clock }); await settle();
+      view.instance.replacePlaybackIdentity("other"); await settle();
       expect(shift()).toBe("0.0 s");
       await click(".lyrics-align-action");
       await click(".lyrics-set-line");

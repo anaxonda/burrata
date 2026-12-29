@@ -612,12 +612,7 @@ pub async fn for_download(store: &Store, track: &crate::models::Track) -> Option
         return Some(saved.document);
     }
     let (_, request, _) = context(&snapshot, None)?;
-    let document = tokio::time::timeout(
-        Duration::from_secs(6),
-        lyrics::get_current_track_lyrics(request),
-    )
-    .await
-    .ok()?;
+    let document = lyrics::cached_track_lyrics(request, None, Duration::from_secs(6)).await;
     matches!(document.status.as_str(), "synced" | "unsynced").then_some(document)
 }
 /// YouTube Music, for a full song no other source has lyrics for.

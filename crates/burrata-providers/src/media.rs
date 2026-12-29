@@ -4315,6 +4315,71 @@ mod lyric_tag_tests {
             crate::local_lyrics::read(&mp3).await.unwrap().text,
             "Synthetic saved lyrics"
         );
+
+        // A different song has no remembered choice. Its exact text must
+        // survive a stalled optional search inside the six-second budget.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoints = (
+            url::Url::parse(&format!("http://{address}/get")).unwrap(),
+            url::Url::parse(&format!("http://{address}/search")).unwrap(),
+        );
+        let server = tokio::spawn(async move {
+            let (mut exact, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            let n = exact.read(&mut bytes).await.unwrap();
+            assert!(bytes[..n].starts_with(b"GET /get"));
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let body = r#"{"trackName":"Slow fixture","artistName":"Synthetic Artist","duration":1,"instrumental":false,"plainLyrics":"Exact text"}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            exact.write_all(reply.as_bytes()).await.unwrap();
+            let (mut search, _) = listener.accept().await.unwrap();
+            let n = search.read(&mut bytes).await.unwrap();
+            assert!(bytes[..n].starts_with(b"GET /search"));
+            // No reply until the client cancels the upgrade.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(3500),
+                search.read_to_end(&mut Vec::new()),
+            )
+            .await
+            .expect("upgrade exceeded the remaining download budget");
+        });
+        let slow = Track {
+            id: "local:slow-lyrics".into(),
+            provider_id: "slow-lyrics".into(),
+            title: "Slow fixture".into(),
+            ..track
+        };
+        let downloaded = crate::lyrics::TEST_ENDPOINTS
+            .scope(
+                endpoints,
+                finalize_download_with_lyrics(
+                    &path,
+                    &slow,
+                    &candidate,
+                    &settings,
+                    "source",
+                    "auto-slow",
+                    DownloadLayout::Flat,
+                    None,
+                    &store,
+                    &crate::test_support::stub_key_analyzer(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::local_lyrics::read(&downloaded).await.unwrap().text,
+            "Exact text"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
     #[tokio::test]
     async fn managed_lyric_write_updates_hash_and_recovers_without_changing_recording_metadata() {

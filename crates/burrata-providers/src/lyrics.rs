@@ -15,6 +15,11 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_LYRICS_BYTES: usize = 64 * 1024;
 const MAX_LINES: usize = 800;
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const LOOKUP_BUDGET: Duration = Duration::from_secs(14);
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_ENDPOINTS: (Url, Url);
+}
 const CACHE_LIMIT: usize = 128;
 
 #[derive(Debug, Clone)]
@@ -352,7 +357,7 @@ pub fn valid_request(request: &LyricsRequest) -> bool {
 /// The public sources alone, without the host's remembered choices, files or recognition cache:
 /// LRCLIB, and YouTube Music for a song LRCLIB does not have.
 pub async fn public_lyrics(request: &LyricsRequest) -> LyricsResponse {
-    let primary = lrclib_lyrics(request).await;
+    let primary = lrclib_lyrics(request, LOOKUP_BUDGET).await;
     if !missing(&primary) {
         return primary;
     }
@@ -369,16 +374,26 @@ pub fn missing(found: &LyricsResponse) -> bool {
     )
 }
 
-async fn lrclib_lyrics(request: &LyricsRequest) -> LyricsResponse {
+async fn lrclib_lyrics(request: &LyricsRequest, budget: Duration) -> LyricsResponse {
+    #[cfg(test)]
+    if let Ok((get, search)) = TEST_ENDPOINTS.try_with(Clone::clone) {
+        return public_lyrics_at(request, get, &search, budget).await;
+    }
     public_lyrics_at(
         request,
         Url::parse(ENDPOINT).expect("static LRCLIB endpoint"),
         &Url::parse(SEARCH_ENDPOINT).expect("static LRCLIB search endpoint"),
+        budget,
     )
     .await
 }
 
-async fn public_lyrics_at(request: &LyricsRequest, mut url: Url, search: &Url) -> LyricsResponse {
+async fn public_lyrics_at(
+    request: &LyricsRequest,
+    mut url: Url,
+    search: &Url,
+    budget: Duration,
+) -> LyricsResponse {
     if !valid_request(request) {
         return response("invalidRequest");
     }
@@ -392,16 +407,17 @@ async fn public_lyrics_at(request: &LyricsRequest, mut url: Url, search: &Url) -
     url.query_pairs_mut()
         .append_pair("duration", &format!("{:.0}", request.duration_seconds));
 
-    tokio::time::timeout(
-        Duration::from_secs(14),
-        lookup_with_search(&url, search, request),
+    let deadline = tokio::time::Instant::now() + budget;
+    tokio::time::timeout_at(
+        deadline,
+        lookup_with_search(&url, search, request, deadline),
     )
     .await
     .unwrap_or_else(|_| response("providerUnavailable"))
 }
 
 pub async fn get_current_track_lyrics(request: LyricsRequest) -> LyricsResponse {
-    cached_track_lyrics(request, None).await
+    cached_track_lyrics(request, None, LOOKUP_BUDGET).await
 }
 
 fn track_cache_key(request: &LyricsRequest, radio: Option<&Value>) -> String {
@@ -412,7 +428,11 @@ fn track_cache_key(request: &LyricsRequest, radio: Option<&Value>) -> String {
     }
 }
 
-async fn cached_track_lyrics(request: LyricsRequest, radio: Option<&Value>) -> LyricsResponse {
+pub(crate) async fn cached_track_lyrics(
+    request: LyricsRequest,
+    radio: Option<&Value>,
+    budget: Duration,
+) -> LyricsResponse {
     if !valid_request(&request) {
         return response("invalidRequest");
     }
@@ -424,7 +444,7 @@ async fn cached_track_lyrics(request: LyricsRequest, radio: Option<&Value>) -> L
         }
     }
 
-    let primary = lrclib_lyrics(&request).await;
+    let primary = lrclib_lyrics(&request, budget).await;
     let result = shazam_fallback(&request, primary);
     if !matches!(
         result.status.as_str(),
@@ -726,7 +746,8 @@ pub async fn get_current_track_lyrics_with_catalog(
     }
     if let Some(request) = radio_request(snapshot, visible.as_ref()) {
         if let Some(recording) = radio_recording_request(snapshot) {
-            let timed = cached_track_lyrics(recording, Some(&snapshot["radioLyrics"])).await;
+            let timed =
+                cached_track_lyrics(recording, Some(&snapshot["radioLyrics"]), LOOKUP_BUDGET).await;
             // Reuse plain LRCLIB text only if it also satisfies the station's
             // full-credit rule. Avoid repeating the same search after a plain hit.
             if timed.status == "synced"
@@ -1186,6 +1207,7 @@ async fn lookup_with_search(
     url: &Url,
     search_url: &Url,
     request: &LyricsRequest,
+    deadline: tokio::time::Instant,
 ) -> LyricsResponse {
     let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(3))
@@ -1247,10 +1269,15 @@ async fn lookup_with_search(
     if classified.status == "unmatched" {
         search_fallback(&client, search_url, request).await
     } else if classified.status == "unsynced" {
-        // One artist-and-title search only. Keep the exact text on a miss,
-        // rate limit or timeout, within the overall 14-second lookup budget.
+        // Leave time to return the exact text before the caller's deadline.
+        let remaining = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .saturating_sub(Duration::from_millis(50));
+        if remaining.is_zero() {
+            return classified;
+        }
         match tokio::time::timeout(
-            Duration::from_secs(4),
+            remaining.min(Duration::from_secs(4)),
             search_records(&client, search_url, request, true),
         )
         .await
@@ -1379,7 +1406,12 @@ async fn search_records(
                 .find(|result| result.status == "synced")
                 .unwrap_or_else(|| response("notFound"));
         }
-        if let Some(best) = matches.next() {
+        if let Some(first) = matches.next() {
+            let best = if missing(&first) {
+                matches.find(|result| !missing(result)).unwrap_or(first)
+            } else {
+                first
+            };
             if best.status != "unsynced" {
                 return best;
             }
@@ -1950,7 +1982,7 @@ mod tests {
                 value: super::response("private"),
             },
         );
-        let result = super::public_lyrics_at(&request, get, &search).await;
+        let result = super::public_lyrics_at(&request, get, &search, LOOKUP_BUDGET).await;
         assert_eq!(
             super::cache()
                 .lock()
@@ -2157,17 +2189,20 @@ mod tests {
         request: &LyricsRequest,
         exact: Option<Value>,
         rows: Value,
+        expected_requests: usize,
     ) -> LyricsResponse {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            for index in 0..2 {
+        let mut requests = 0;
+        let server = async {
+            loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut bytes = [0u8; 4096];
                 let n = socket.read(&mut bytes).await.unwrap();
                 let incoming = String::from_utf8_lossy(&bytes[..n]);
-                let (status, body) = if index == 0 {
+                requests += 1;
+                let (status, body) = if requests == 1 {
                     assert!(incoming.starts_with("GET /get"));
                     match &exact {
                         Some(record) => ("200 OK", record.to_string()),
@@ -2177,21 +2212,35 @@ mod tests {
                         ),
                     }
                 } else {
+                    assert!(incoming.starts_with("GET /search"));
                     assert!(incoming.contains("artist_name=Example+Artist"));
                     ("200 OK", rows.to_string())
                 };
                 let reply=format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",body.len());
                 socket.write_all(reply.as_bytes()).await.unwrap();
             }
-        });
+        };
         let get = Url::parse(&format!("http://{address}/get")).unwrap();
         let search = Url::parse(&format!("http://{address}/search")).unwrap();
-        let result = lookup_with_search(&get, &search, request).await;
-        tokio::time::timeout(Duration::from_secs(2), server)
-            .await
-            .unwrap()
-            .unwrap();
+        let result = tokio::select! {
+            result = public_lyrics_at(request, get, &search, LOOKUP_BUDGET) => result,
+            _ = server => unreachable!(),
+        };
+        assert_eq!(requests, expected_requests);
         result
+    }
+
+    #[tokio::test]
+    async fn unusable_closest_search_row_does_not_hide_synced_runner_up() {
+        let valid = serde_json::json!({"trackName":"Example Song","artistName":"Example Artist","duration":181,"instrumental":false,"syncedLyrics":"[00:01.00] Timed"});
+        for raw in ["[offset:bad]\n[00:01.00] Broken", ""] {
+            let mut bad = valid.clone();
+            bad["duration"] = serde_json::json!(180);
+            bad["syncedLyrics"] = serde_json::json!(raw);
+            let found = lookup_example(&request(), None, serde_json::json!([bad, valid]), 2).await;
+            assert_eq!(found.status, "synced");
+            assert_eq!(found.matched.unwrap().duration_seconds, 181.);
+        }
     }
 
     #[tokio::test]
@@ -2200,7 +2249,7 @@ mod tests {
                     {"bad":"provider row without required fields"},
                     {"trackName":"Example Song","artistName":"Wrong Artist","duration":180,"instrumental":false,"plainLyrics":"Wrong source"},
                     {"trackName":"Example Song","artistName":"Example Artist","duration":180,"instrumental":false,"syncedLyrics":"[00:01.00] Synthetic matching line","plainLyrics":"Synthetic matching line"}
-                ])).await;
+                ]), 2).await;
         assert_eq!(result.status, "synced");
         assert_eq!(result.matched.unwrap().artist_name, "Example Artist");
     }
@@ -2218,14 +2267,16 @@ mod tests {
             "radioLyrics": {"title":"Example Song","artist":"Example Artist","durationSeconds":180}
         }))
         .unwrap();
+        let exact = lookup_example(&radio, Some(synced.clone()), serde_json::json!([]), 1).await;
+        assert_eq!(exact.status, "synced");
         let invalid = serde_json::json!([live, long]);
-        let kept = lookup_example(&radio, Some(plain.clone()), invalid).await;
+        let kept = lookup_example(&radio, Some(plain.clone()), invalid, 2).await;
         assert_eq!(kept.status, "unsynced");
         assert_eq!(kept.plain_lyrics.as_deref(), Some("Exact"));
 
         synced["duration"] = serde_json::json!(181);
         let rows = serde_json::json!([plain, live, long, synced]);
-        let upgraded = lookup_example(&radio, Some(plain), rows).await;
+        let upgraded = lookup_example(&radio, Some(plain), rows, 2).await;
         assert_eq!(upgraded.status, "synced");
         assert_eq!(upgraded.matched.unwrap().duration_seconds, 181.);
     }
