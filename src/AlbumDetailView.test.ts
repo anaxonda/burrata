@@ -53,6 +53,7 @@ describe("AlbumDetailView", () => {
     expect(target.querySelectorAll(".collection-actions")).toHaveLength(1);
     const play = target.querySelector<HTMLButtonElement>('[aria-label="Play Example Album"]')!;
     const shuffle = target.querySelector<HTMLButtonElement>('[aria-label="Shuffle Example Album"]')!;
+    expect(target.querySelector(".artist-name button")).toBeNull();
     expect(play.closest(".artist-banner")).not.toBeNull();
     expect(play.classList.contains("collection-play")).toBe(true);
     vi.spyOn(Math, "random").mockReturnValue(0);
@@ -60,6 +61,29 @@ describe("AlbumDetailView", () => {
     expect(onPlayAlbum).toHaveBeenLastCalledWith([trackA, trackB], null);
     shuffle.click(); await settle();
     expect(onPlayAlbum).toHaveBeenLastCalledWith([trackB, trackA], null);
+  });
+
+  it("combines small-phone album facts and reveals the full title on tap without playing", async () => {
+    vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
+    vi.spyOn(phoneLayout, "isPhoneLandscape").mockReturnValue(false);
+    try {
+      const title = "A very long album title that won't fit beside the cover (Expanded Edition)";
+      const onPlayAlbum = vi.fn();
+      const target = render({ mobileBack: vi.fn(), onPlayAlbum,
+        metadata: { title, artist: "Example", year: 2026, trackCountLabel: "12 tracks", scopeLabel: "Saved album" } });
+      await settle();
+      const hero = target.querySelector(".album-hero")!;
+      expect(hero.querySelector(".release-meta")?.textContent).toBe("2026 · 12 tracks · Saved album");
+      expect(hero.querySelector(".album-track-scope")).toBeNull();
+      const heading = hero.querySelector<HTMLButtonElement>("h1 button")!;
+      expect(heading.getAttribute("aria-expanded")).toBe("false");
+      heading.click(); await settle();
+      expect(heading.getAttribute("aria-expanded")).toBe("true");
+      expect(heading.textContent).toBe(title);
+      heading.click(); await settle();
+      expect(heading.getAttribute("aria-expanded")).toBe("false");
+      expect(onPlayAlbum).not.toHaveBeenCalled();
+    } finally { vi.restoreAllMocks(); }
   });
 
   it("on a small phone keeps Play and more in the header and moves Shuffle into the menu", async () => {

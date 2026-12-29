@@ -4,9 +4,10 @@
   import { observeArtwork, type ArtworkLookup } from "./lib/visible-artwork";
 
   let {
-    name, originalName, label, artworkUrl, artworkFallback, artworkLookup, heading = "h2", class: className = "", details, actions, back, portraitTools, onArtworkError, ariaLabel, oncontextmenu,
+    name, nameContent, originalName, label, artworkUrl, artworkFallback, artworkLookup, heading = "h2", class: className = "", details, actions, back, portraitTools, onArtworkError, ariaLabel, oncontextmenu,
   }: {
     name: string;
+    nameContent?: Snippet;
     originalName?: string;
     label?: string;
     artworkUrl?: string | null;
@@ -50,7 +51,7 @@
   {#if portraitTools}<div class="portrait-tools">{@render portraitTools()}</div>{/if}
   <div class="identity">
     {#if label}<p class="eyebrow">{label}</p>{/if}
-    <svelte:element this={heading} class="artist-name">{name}</svelte:element>
+    <svelte:element this={heading} class="artist-name">{#if nameContent}{@render nameContent()}{:else}{name}{/if}</svelte:element>
     {#if originalName}<small class="original-name">{originalName}</small>{/if}
     {@render details?.()}
     {#if actions}<div class="artist-actions">{@render actions()}</div>{/if}

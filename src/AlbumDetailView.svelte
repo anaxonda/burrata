@@ -338,9 +338,10 @@
   }
 
   const hasMoreActions = $derived(Boolean(metadata.sourceUrl || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable) || true));
+  const compactHeader = $derived(Boolean(mobileBack) && isSmallPhone() && !isPhoneLandscape());
   const albumGroups = $derived(buildActionGroups("album", {
     // The one-row header of a small phone has no room for it.
-    shuffle: Boolean(mobileBack) && isSmallPhone() && !isPhoneLandscape() ? { run: () => void shuffleAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
+    shuffle: compactHeader ? { run: () => void shuffleAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
     queue: { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
     save: saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel === "Save album" ? "Save to Library" : saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
@@ -358,8 +359,8 @@
 </script>
 
 <section class="album-detail" class:tools-open={toolsOpen} class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>
-  <AlbumHeader back={mobileBack} title={metadata.title} artists={metadata.artistNames?.length ? metadata.artistNames : metadata.artist ? [metadata.artist] : []} onArtist={onArtistClick}
-    meta={[metadata.year, metadata.scopeLabel, ownership.label(analysisIdentity)]}
+  <AlbumHeader compact={compactHeader} back={mobileBack} title={metadata.title} artists={metadata.artistNames?.length ? metadata.artistNames : metadata.artist ? [metadata.artist] : []} onArtist={onArtistClick}
+    meta={[metadata.year, compactHeader && metadata.trackCountLabel, metadata.scopeLabel, ownership.label(analysisIdentity)]}
     artworkUrl={headerArtwork} artworkFallback={musicBrainzCover(metadata.sourceUrl)} artworkLookup={headerLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
     disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶︎\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
     onSave={saveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel === "Save album" ? "Save album to library" : saveAlbumLabel} saving={saving}
@@ -369,7 +370,9 @@
       {@render headerActions?.()}
     {/snippet}
     {#if actionStatus || localActionStatus}<p class="album-action-status" role="status">{localActionStatus || actionStatus}</p>{/if}{#if loudnessAnalysisProgress}<p class="album-action-status" role="status">{loudnessAnalysisProgress}</p>{/if}{#if loudnessAnalysisError}<p class="album-action-status" role="alert">{loudnessAnalysisError}</p>{/if}
-    {#if metadata.trackCountLabel}
+    {#if compactHeader && metadata.trackCountLabel}
+      {@render scopeHelp?.()}
+    {:else if metadata.trackCountLabel}
       <div class="album-track-scope"><span>{metadata.trackCountLabel}</span>{@render scopeHelp?.()}</div>
     {/if}
   </AlbumHeader>
