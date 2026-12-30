@@ -1829,7 +1829,11 @@ pub async fn call_response(
         }
         outcome.await
     };
-    let outcome = if let Some(mut shutdown) = state.shutdown.clone().filter(|_| wait) {
+    let outcome = if let Some(mut shutdown) = state
+        .shutdown
+        .clone()
+        .filter(|_| wait || (name == "device_sync_peer" && call.arguments["op"] == "sealed_wait"))
+    {
         tokio::select! {
             biased;
             _=shutdown.wait_for(|stop|*stop)=>Err(CommandError::new(ErrorCode::RemoteForbidden,"Sync server stopped.")),

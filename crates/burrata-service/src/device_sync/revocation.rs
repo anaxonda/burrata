@@ -326,6 +326,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_relay_upload_cannot_reuse_a_previous_page_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = Arc::new(NoPeers::default());
+        let sender = service(&dir.path().join("sender.db"), peers.clone());
+        let phone = service(&dir.path().join("phone.db"), peers);
+        let categories = [CATEGORY_CONNECTIONS.to_owned()];
+        for device in [&sender, &phone] {
+            device.set_token_minter(Arc::new(Tokens::default()));
+            device
+                .store
+                .sync_peer_activate("relay", "Relay", &categories, "responder")
+                .unwrap();
+            device.store.sync_set_meta("link:relay", "token").unwrap();
+        }
+        let from = sender.device_id().unwrap();
+        let to = phone.device_id().unwrap();
+        let keys = sender.keys().unwrap();
+        phone
+            .pin_member(&from, &keys.public_hex(), &keys.sign_public_hex(), false, 0)
+            .unwrap();
+        let keys = phone.keys().unwrap();
+        sender
+            .pin_member(&to, &keys.public_hex(), &keys.sign_public_hex(), false, 0)
+            .unwrap();
+        phone.set_connections_enabled(true).unwrap();
+        let (records, _) = phone
+            .store
+            .sync_ops_for(&BTreeMap::new(), &categories, BATCH)
+            .unwrap();
+        sender.store.sync_apply(&records, &categories).unwrap();
+        let key = format!("lastfm/{to}");
+        sender
+            .store
+            .sync_put_local(
+                KIND_SEALED,
+                &key,
+                &json!({"from":from,"provider":"lastfm","sealed":"fixture","sig":"fixture"}),
+            )
+            .unwrap();
+        let (ops, _) = sender
+            .store
+            .sync_ops_for(&BTreeMap::new(), &categories, BATCH)
+            .unwrap();
+        let mut op = ops.into_iter().find(|o| o.kind == KIND_SEALED).unwrap();
+        op.delivery = Some(("relay".into(), 1));
+        let caller = Caller {
+            device_id: "token".into(),
+            name: "Relay".into(),
+            owner: true,
+            connections_only: false,
+            local: false,
+        };
+        let probe = json!({"protocol":PROTOCOL,"from":"relay","continue":true,"vv":{"@connections-enabled":"~1"},"ops":[]});
+        let first = phone.peer_exchange(&caller, &probe).await.unwrap();
+        let mut query =
+            json!({"op":"sealed_check","from":"relay","nonce":first["challenge"],"slots":{}});
+        query["slots"][&key] = json!(op.hlc);
+        let mut upload = probe.clone();
+        upload["ops"] = json!([op]);
+        upload["releases"] = sender.relay_call(&caller, &query).await.unwrap();
+        assert!(upload["releases"][&key].is_string());
+        // The first response was lost. Even the exact same version needs a fresh release.
+        phone.peer_exchange(&caller, &probe).await.unwrap();
+        let retry = phone.peer_exchange(&caller, &upload).await.unwrap();
+        assert!(phone
+            .store
+            .sync_record(KIND_SEALED, &key)
+            .unwrap()
+            .is_none());
+        query["nonce"] = retry["challenge"].clone();
+        upload["releases"] = sender.relay_call(&caller, &query).await.unwrap();
+        phone.peer_exchange(&caller, &upload).await.unwrap();
+        assert!(phone
+            .store
+            .sync_record(KIND_SEALED, &key)
+            .unwrap()
+            .is_some());
+    }
+
+    #[tokio::test]
     async fn withdrawing_library_after_selection_blocks_the_responder_reply() {
         let dir = tempfile::tempdir().unwrap();
         let sync = service(&dir.path().join("library.db"), Arc::new(NoPeers::default()));

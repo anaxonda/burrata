@@ -2155,6 +2155,14 @@ impl Store {
             .map(|(_, hlc, payload)| (hlc, serde_json::from_str(&payload).unwrap_or(Value::Null))))
     }
 
+    /// A sender can answer live release requests for ciphertext held here.
+    pub fn sync_has_relay_for(&self, origin: &str) -> Result<bool> {
+        let suffix = format!("/{}", self.sync_device_id()?);
+        self.lock_connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_records WHERE kind=?1 AND origin=?2 AND deleted=0 AND substr(key,-length(?3))<>?3)",
+            params![KIND_SEALED,origin,suffix], |row|row.get(0)).map_err(err)
+    }
+
     pub fn sync_records_of_kind(&self, kind: &str) -> Result<Vec<(String, String, Value)>> {
         let conn = self.lock_connection()?;
         let mut stmt = conn

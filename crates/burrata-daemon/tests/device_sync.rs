@@ -46,8 +46,21 @@ struct Node {
 }
 
 async fn node(name: &str, hub: bool) -> Node {
-    let dir = tempfile::tempdir().unwrap();
-    let keyring = Arc::new(MemoryKeyring::default());
+    node_at(
+        name,
+        hub,
+        tempfile::tempdir().unwrap(),
+        Arc::new(MemoryKeyring::default()),
+    )
+    .await
+}
+
+async fn node_at(
+    name: &str,
+    hub: bool,
+    dir: tempfile::TempDir,
+    keyring: Arc<MemoryKeyring>,
+) -> Node {
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
@@ -1027,6 +1040,109 @@ fn all_bytes(dir: &std::path::Path) -> Vec<u8> {
         }
     }
     out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn offline_withdrawal_blocks_first_delivery_from_a_restarted_relay() {
+    use burrata_daemon::sync_peers::CredentialSecrets;
+    use burrata_providers::connections::{ConnectionManager, ConnectionUpdate};
+    use burrata_store::{
+        hooks::NoopStoreHooks,
+        storage::{device_sync::KIND_SEALED, Store},
+    };
+    const AI: &str = "lyrics_translation";
+    // No scheduler on either client. Only the calls below advance their receipts.
+    let hub = node("Hub", true).await;
+    let client = |name: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Arc::new(MemoryKeyring::default());
+        let peers = Arc::new(StoredPeerDirectory::new(dir.path(), keys.clone()));
+        let token = hub.daemon.devices.create(name, Tier::Manage).unwrap().1;
+        let id = hub.add_to(&peers, &token);
+        let store = Arc::new(
+            Store::open(&dir.path().join("local.sqlite"), Arc::new(NoopStoreHooks)).unwrap(),
+        );
+        let manager = Arc::new(ConnectionManager::with_keyring(store.clone(), keys.clone()));
+        let sync = DeviceSyncService::new(
+            store.clone(),
+            peers.clone(),
+            Arc::new(CredentialSecrets(keys.clone())),
+            Arc::new(BuiltinConnections {
+                store: store.clone(),
+                manager: manager.clone(),
+                sign_ins: None,
+            }),
+            name,
+            false,
+        );
+        sync.set_ai_key_enabled(true).unwrap();
+        (dir, peers, id, store, manager, sync, keys)
+    };
+    let (_d, dp, di, ds, source, desktop, _dk) = client("Desktop");
+    let (_p, pp, pi, ps, _target, phone, keys) = client("Phone");
+    join_service(&desktop, &hub, all()).await;
+    join_service(&phone, &hub, all()).await;
+    desktop.sync_now(None).await.unwrap();
+    phone.sync_now(None).await.unwrap();
+    desktop.approve_device("Phone").await.unwrap();
+    phone.approve_device("Desktop").await.unwrap();
+    let mut settings = source.settings().unwrap();
+    settings.lyrics_translation.base_url = "https://service.example.test/v1".into();
+    settings.lyrics_translation.model = "main".into();
+    source
+        .update(ConnectionUpdate {
+            settings,
+            lyrics_translation_api_key: Some("fixture-relay-ai".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    desktop.reseal(false).await.unwrap();
+    desktop.sync_now(None).await.unwrap();
+    let slot = format!("{AI}/{}", phone.device_id().unwrap());
+    let clock = |hub: &Node| {
+        hub.store()
+            .sync_record(KIND_SEALED, &slot)
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let original = clock(&hub);
+    let empty = || {
+        assert!(ps.sync_record(KIND_SEALED, &slot).unwrap().is_none());
+        assert!(keys.get(AI).unwrap().is_none());
+    };
+    empty();
+    desktop.set_ai_key_enabled(false).unwrap();
+    assert!(ds.sync_record(KIND_SEALED, &slot).unwrap().is_none());
+    phone.sync_now(None).await.unwrap();
+    empty();
+    assert_eq!(clock(&hub), original);
+    hub.store().sync_compact().unwrap();
+    hub.daemon.shutdown().await;
+    let hub = node_at("Hub", true, hub.dir, hub.keyring).await;
+    let address = format!(
+        "https://127.0.0.1:{}",
+        hub.daemon.network_addr.unwrap().port()
+    );
+    pp.set_address(&pi, &address).unwrap();
+    dp.set_address(&di, &address).unwrap();
+    assert_eq!(clock(&hub), original);
+    hub.store()
+        .set_note("artist", "name:restart", "Restart", "After restart", None)
+        .unwrap();
+    phone.sync_now(None).await.unwrap();
+    assert!(ps.get_note("artist", "name:restart").unwrap().is_some());
+    empty();
+    desktop.set_ai_key_enabled(true).unwrap();
+    desktop.reseal(false).await.unwrap();
+    desktop.sync_now(None).await.unwrap();
+    assert_ne!(clock(&hub), original);
+    phone.sync_now(None).await.unwrap();
+    assert_eq!(
+        ps.sync_record(KIND_SEALED, &slot).unwrap().unwrap().0,
+        clock(&hub)
+    );
+    assert!(keys.get(AI).unwrap().is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
