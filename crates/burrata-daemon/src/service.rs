@@ -78,6 +78,10 @@ impl DaemonService {
         })
     }
 
+    pub(crate) fn window_handler(&self) -> burrata_service::policy::WindowHandler<'_> {
+        burrata_service::policy::WindowHandler::new(self, &self.audit)
+    }
+
     pub fn permissions(&self) -> Result<Permissions, CommandError> {
         // Runs on request workers: a busy store (a large sync holding every
         // connection) must not pin one, so hand the worker's queue to another.
@@ -230,10 +234,7 @@ impl Handler for DaemonService {
         if spec.name == "query_tracks" {
             burrata_service::policy::check_query_tracks(principal, arguments)?;
         }
-        Ok(())
-    }
-
-    fn check_permission(&self, spec: &CommandSpec) -> Result<(), CommandError> {
+        // Host availability applies to the embedded window too.
         // Anything `lists` offers to the host itself may be called. A host with no login window also
         // takes the sign-in call: its handler answers with a hint to sign in on a device and sync.
         let login_hint = spec.name == LOGIN_WINDOW_TOOL && self.ctx.provider_session.is_some();
@@ -243,6 +244,10 @@ impl Handler for DaemonService {
                 spec.name
             )));
         }
+        Ok(())
+    }
+
+    fn check_permission(&self, spec: &CommandSpec) -> Result<(), CommandError> {
         if spec.name == "reject_ai_match"
             && crate::party::CALLER
                 .try_with(|device| {

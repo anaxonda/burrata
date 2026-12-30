@@ -784,6 +784,31 @@ async fn embedded_owner_runs_local_only_tools_on_loopback_only() {
             "{name} for a paired device on loopback"
         );
     }
+    // Even with all assistant switches off, only the app on loopback is the window.
+    net.daemon
+        .service
+        .ctx
+        .store
+        .set_json_preference(
+            PERMISSIONS_KEY,
+            &json!({"read":false,"control":false,"manage":false}),
+        )
+        .unwrap();
+    assert!(local_call(embedded.clone(), "list_playlists", json!({}))
+        .await
+        .is_ok());
+    assert_eq!(
+        local_call(ordinary.clone(), "list_playlists", json!({}))
+            .await
+            .unwrap_err(),
+        "PERMISSION_DENIED"
+    );
+    assert_eq!(
+        net.call(&embedded, "list_playlists", json!({}))
+            .await
+            .unwrap_err(),
+        "PERMISSION_DENIED"
+    );
     // The embedded session on loopback reaches the tool's own two-step.
     let planned = local_call(
         embedded.clone(),

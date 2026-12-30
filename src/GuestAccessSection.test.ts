@@ -17,11 +17,13 @@ let admission: { expiresAt: number | null; code: string | null } | null = null;
 let resumeAfterRestart: boolean | undefined;
 let denial: { code: string; message: string } | null = null;
 let slowFirstRead = false;
+let refusedTool = "";
 let collections: { id: string; name: string }[] = [{ id: "p1", name: "Road" }];
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
   call: async (command: string, args?: Record<string, unknown>) => {
     calls.push({ command, args });
+    if (command === refusedTool) throw "OPERATION_FAILED: Restore in progress.";
     if (command === "get_guest_access" && denial) throw Object.assign(new Error(denial.message), { code: denial.code });
     if (command === "get_guest_access" && slowFirstRead) { slowFirstRead = false; await new Promise((r) => setTimeout(r, 30)); }
     if (command === "get_guest_access") return { libraryAccessVersion, policy, admission, ...(resumeAfterRestart !== undefined ? { resumeAfterRestart } : {}), link: available ? "https://burrata.example/#guest" : null, qrSvg: "<svg></svg>", lanGuestLink, lanGuestQrSvg: lanGuestLink ? '<svg aria-label="Local guest QR"></svg>' : null, guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions }] };
@@ -39,7 +41,7 @@ vi.mock("./lib/api", () => ({
 import GuestAccessSection from "./GuestAccessSection.svelte";
 
 let instance: unknown;
-afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; denial = null; slowFirstRead = false; collections = [{ id: "p1", name: "Road" }]; });
+afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; denial = null; refusedTool = ""; slowFirstRead = false; collections = [{ id: "p1", name: "Road" }]; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render(props: Record<string, unknown>) {
   const target = document.createElement("div");
@@ -65,6 +67,41 @@ describe("GuestAccessSection", () => {
     expect(byId("guest-read-only")?.textContent?.trim()).toBe("Guest access can only be changed on the server itself, or from a device it lets manage it.");
     expect(document.querySelector<HTMLElement>(".guest-summary")?.hidden).toBe(true);
     expect(byId("guest-permissions")).toBeNull();
+  });
+
+  it("shows the window refusal in Permissions and clears it after retry", async () => {
+    refusedTool = "get_guest_access";
+    await render({ running: false });
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(document.querySelector("dialog")?.textContent).toContain("Could not load guest permissions: Restore in progress.");
+    refusedTool = "";
+    Array.from(document.querySelectorAll<HTMLButtonElement>("dialog button")).find(button => button.textContent?.trim() === "Try again")!.click();
+    await settle();
+    expect(byId("guest-access")).not.toBeNull();
+    expect(document.body.textContent).not.toContain("Restore in progress.");
+  });
+
+  it("shows the window refusal when saving guest defaults", async () => {
+    refusedTool = "set_guest_access";
+    await render({ running: false });
+    byId("guest-permissions")!.click();
+    await settle();
+    byId("guest-preset-listen")!.click();
+    await settle();
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(document.querySelector("dialog [role=alert]")?.textContent).toBe("Restore in progress.");
+  });
+
+  it("shows the window refusal when removing a guest", async () => {
+    refusedTool = "revoke_paired_device";
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    byId("guest-remove")!.click();
+    await settle();
+    expect(document.querySelector("dialog [role=alert]")?.textContent).toBe("Restore in progress.");
   });
 
   it("names the failing step when the read fails for another reason", async () => {

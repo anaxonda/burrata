@@ -1,7 +1,9 @@
 //! The user-permission switches, the bounded audit ring and the
 //! `query_tracks` private-field rule, shared by the desktop app and the
 //! headless daemon.
-use crate::{AuditGuard, CommandError, ErrorCode, Principal, Scope};
+use crate::{
+    AuditGuard, BoxFuture, CallCtx, CommandError, CommandSpec, ErrorCode, Handler, Principal, Scope,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::VecDeque, sync::Mutex};
@@ -30,6 +32,22 @@ impl Default for Permissions {
 }
 
 impl Permissions {
+    /// Desktop HTTP automation checks the tier before the independent UI switch.
+    pub fn check_assistant(
+        self,
+        spec: &CommandSpec,
+        ui_enabled: impl FnOnce() -> bool,
+    ) -> Result<(), CommandError> {
+        self.check(spec.scope)?;
+        if spec.drives_ui() && !ui_enabled() {
+            return Err(CommandError::new(
+                ErrorCode::UiControlDisabled,
+                "Agents may not drive the app's UI. Use discover_music, search_tracks or search_library for data, or ask the user to turn on \"Allow agents to drive the UI\" in Settings > Automation.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn check(self, scope: Scope) -> Result<(), CommandError> {
         let allowed = match scope {
             Scope::Read => self.read,
@@ -84,6 +102,10 @@ pub struct PendingAudit<'a> {
 impl Audit {
     /// Control and manage tools are recorded; reads are not.
     pub fn begin(&self, tool: &str, principal: Principal) -> PendingAudit<'_> {
+        self.begin_with_scope(tool, principal.as_str())
+    }
+
+    fn begin_with_scope(&self, tool: &str, token_scope: &'static str) -> PendingAudit<'_> {
         let entry = matches!(
             crate::catalog::registry()
                 .lookup(tool)
@@ -92,7 +114,7 @@ impl Audit {
         )
         .then(|| AuditEntry {
             tool: tool.to_owned(),
-            token_scope: principal.as_str(),
+            token_scope,
             at: chrono::Utc::now(),
             outcome_code: "INCOMPLETE",
         });
@@ -138,5 +160,43 @@ impl Drop for PendingAudit<'_> {
             }
             entries.push_back(entry);
         }
+    }
+}
+
+/// Selected by the local Tauri command or Android's authenticated embedded
+/// loopback session only. No request option or principal selects this handler.
+pub struct WindowHandler<'a> {
+    service: &'a dyn Handler,
+    audit: &'a Audit,
+}
+
+impl<'a> WindowHandler<'a> {
+    pub fn new(service: &'a dyn Handler, audit: &'a Audit) -> Self {
+        Self { service, audit }
+    }
+}
+
+impl Handler for WindowHandler<'_> {
+    fn begin_audit<'a>(&'a self, tool: &str, _: Principal) -> Box<dyn AuditGuard + 'a> {
+        Box::new(self.audit.begin_with_scope(tool, "window"))
+    }
+
+    fn check_arguments(
+        &self,
+        spec: &CommandSpec,
+        principal: Principal,
+        arguments: &Value,
+    ) -> Result<(), CommandError> {
+        self.service.check_arguments(spec, principal, arguments)
+    }
+
+    // Keep Handler's default check_permission: assistant switches don't govern the owner.
+    fn call<'a>(
+        &'a self,
+        spec: &'a CommandSpec,
+        arguments: Value,
+        ctx: &'a CallCtx,
+    ) -> BoxFuture<'a, Result<Value, CommandError>> {
+        self.service.call(spec, arguments, ctx)
     }
 }
