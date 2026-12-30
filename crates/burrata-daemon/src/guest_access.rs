@@ -827,6 +827,15 @@ pub fn gate(
     let perms = &perms.clone().mapped();
     refuse_listening_sort(args)?;
     refuse_private_page_arguments(name, args)?;
+    if name == "resolve_youtube_link" {
+        return (perms.search_online
+            || perms.shares_saved_library()
+            || perms.shares_media_server("jellyfin")
+            || perms.shares_media_server("subsonic")
+            || perms.playlists_access().mode != Reach::None)
+            .then_some(())
+            .ok_or_else(|| not_shared(name));
+    }
     if BASELINE.contains(&name) {
         return Ok(());
     }
@@ -2389,6 +2398,7 @@ mod tests {
     fn shared_library_reads_follow_the_shared_scopes() {
         let mut p = GuestPermissions::default();
         p.library_access = Some(GuestLibraryAccess::default());
+        assert!(!ok(&p, "resolve_youtube_link", json!({"trackId": "x"})));
         assert!(!ok(&p, "get_track", json!({"trackId": "x"})));
         assert!(!ok(&p, "get_playlist", json!({"playlistId": "a"})));
         p.library_access = Some(GuestLibraryAccess {
@@ -2398,6 +2408,7 @@ mod tests {
             },
             ..Default::default()
         });
+        assert!(ok(&p, "resolve_youtube_link", json!({"trackId": "x"})));
         assert!(ok(&p, "get_track", json!({"trackId": "x"})));
         assert!(ok(&p, "get_tracks", json!({"ids": ["x"]})));
         assert!(ok(&p, "get_playlist", json!({"playlistId": "a"})));

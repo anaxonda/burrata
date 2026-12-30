@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn bundled_catalog_loads_with_unique_names() {
         let registry = load().unwrap();
-        assert_eq!(registry.len(), 512);
+        assert_eq!(registry.len(), 513);
         assert!(std::ptr::eq(registry_ref(), registry_ref()));
     }
 
@@ -99,7 +99,7 @@ mod tests {
         for spec in registry().list() {
             *counts.entry(spec.scope.as_str()).or_default() += 1;
         }
-        assert_eq!(counts["read"], 247);
+        assert_eq!(counts["read"], 248);
         assert_eq!(counts["control"], 139);
         assert_eq!(counts["manage"], 126);
     }
@@ -164,6 +164,7 @@ mod tests {
             "get_artist_tracks",
             "get_artist_profile",
             "get_song_radio",
+            "resolve_youtube_link",
             "search_tracks",
             "discover_music",
             "inspect_source_chapters",
@@ -220,6 +221,7 @@ mod tests {
                 ("retry_import_failures", 120_000),
                 ("apply_portable_playlist_import", 120_000),
                 ("preview_portable_playlist_import", 120_000),
+                ("resolve_youtube_link", 60_000),
                 ("resolve_portable_playback_candidate", 60_000),
                 ("sync_playlists", 120_000),
                 ("translate_lyrics", 120_000),

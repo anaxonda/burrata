@@ -93,6 +93,7 @@ const TRACK: readonly ActionDef[] = [
   d("download", "Download…", "download", "download", { showDisabled: "Download is not available here." }),
   d("deviceDownload", "Download to this device", "device", "download"),
   d("share", "Share on Soulseek", "share", "download"),
+  d("copyYouTube", "Copy YouTube link", "copy", "download"),
   d("source", "Open source", "external", "download"),
   d("mpv", "Open in mpv", "window", "download"),
   d("locate", "Locate file…", "reveal", "download"),

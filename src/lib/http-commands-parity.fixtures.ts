@@ -140,6 +140,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   repair_soulseek_metadata: {},
   repair_spotify_durations_public: {},
   rescan_slskd_shares: {},
+  resolve_youtube_link: { track },
   resolve_portable_playback_candidate: { track },
   restore_collection: { collectionId: "c1" },
   resume_playlist_mirror: { collectionId: "c1" },

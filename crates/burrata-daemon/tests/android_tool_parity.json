@@ -1540,6 +1540,10 @@
       "reason": "",
       "status": "supported"
     },
+    "resolve_youtube_link": {
+      "reason": "",
+      "status": "supported"
+    },
     "resolve_youtube_display_artist": {
       "reason": "",
       "status": "supported"

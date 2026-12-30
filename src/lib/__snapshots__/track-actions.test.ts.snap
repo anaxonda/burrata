@@ -335,6 +335,7 @@ exports[`buildActionGroups > snapshot of the full track menu 1`] = `
       "Download… [download]",
       "Download to this device [device]",
       "Share on Soulseek [share]",
+      "Copy YouTube link [copy]",
       "Open source [external]",
       "Open in mpv [window]",
       "Locate file… [reveal]",

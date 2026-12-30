@@ -24,6 +24,7 @@ pub(super) const NAMES: &[&str] = &[
     "match_artist_playback_sources",
     "list_artist_local_assets_page",
     "list_release_owned_tracks",
+    "resolve_youtube_link",
     "catalog_search_verified_playback_links",
     "inspect_youtube_source",
     "load_youtube_video_description",
@@ -230,6 +231,23 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 blocking(move || store.release_owned_listings(&provider, &release, &listings))
                     .await?;
             Ok(json!(owned))
+        }
+        "resolve_youtube_link" => {
+            use burrata_providers::playback_purpose::Purpose;
+            let track = super::navigation::listing(&ctx.store, &a)?;
+            let purpose = if crate::dispatch::may_spend() {
+                Purpose::OwnerListens
+            } else {
+                Purpose::Other
+            };
+            burrata_providers::playback_sources::youtube_link::resolve(
+                &ctx.store,
+                &ctx.acquisition,
+                &track,
+                purpose,
+            )
+            .await
+            .map_err(failed)
         }
         "catalog_search_verified_playback_links" => {
             let tracks: Vec<Track> = decode(&a, "tracks")?;

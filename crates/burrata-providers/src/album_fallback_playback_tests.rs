@@ -241,3 +241,24 @@ async fn a_second_playlist_cannot_replay_a_rejected_upload_after_maintenance() {
     replay(&reopened, &track).await;
     replay(&restored, &track).await;
 }
+
+#[tokio::test]
+async fn youtube_links_skip_a_remembered_album_video_rejected_for_this_song() {
+    let (_dir, store) = album::store(vec![album::source("playlist", "abcdefg", &[(0, true)])]);
+    let track = album::song("deezer:1", "Low Tide", 214.0);
+    album::note_refused(&store, &track, 1);
+    let (settings, _, fixture, manager) = playback_fixture(&store, &track);
+    manager
+        .seed_empty_playback_search_for_test(&track, &settings)
+        .await;
+    let link = || youtube_link::resolve(&store, &manager, &track, Purpose::Other);
+    assert_eq!(
+        link().await.unwrap(),
+        json!({"videoId":VIDEO,"verified":false})
+    );
+    store
+        .reject_ai_match(&track.id, &format!("youtube:{VIDEO}"), true)
+        .unwrap();
+    assert!(link().await.unwrap().is_null());
+    assert_eq!(fixture.extractions.load(Ordering::SeqCst), 0);
+}
