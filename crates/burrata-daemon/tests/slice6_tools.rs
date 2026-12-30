@@ -129,10 +129,16 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn detect_again_previews_and_defers_one_stream() {
+async fn detect_again_previews_then_clears_a_stopped_stream_immediately() {
     let h = Harness::start().await;
     let track = h.save_track("detect");
     let args = json!({"trackId":track.id});
+    h.full(
+        "set_beat_correction",
+        json!({"track":track,"referenceMs":150,"periodMs":500}),
+    )
+    .await
+    .unwrap();
     let audio = burrata_core::analysis_model::AnalysisResource::Stream {
         recording_id: track.id,
         provider: track.provider.clone(),
@@ -148,14 +154,108 @@ async fn detect_again_previews_and_defers_one_stream() {
         h.dry("detect_beat_again", args.clone()).await.unwrap()["dryRun"],
         true
     );
-    assert!(!h.store().beat_reset_pending(&audio));
+    assert_eq!(h.store().beat_clock(&audio), None);
+    assert_eq!(
+        h.full("get_beat_correction", args.clone()).await.unwrap()["correction"]["referenceMs"],
+        150.0
+    );
     for _ in 0..2 {
         assert_eq!(
             h.full("detect_beat_again", args.clone()).await.unwrap()["status"],
             "The beat is detected the next time it plays."
         );
-        assert!(h.store().beat_reset_pending(&audio));
+        assert!(h.store().beat_clock(&audio).is_some());
+        assert!(h.full("get_beat_correction", args.clone()).await.unwrap()["correction"].is_null());
     }
+}
+
+#[tokio::test]
+async fn a_catalog_song_without_audio_clears_only_its_own_tap() {
+    let h = Harness::start().await;
+    let track = Track {
+        provider: "beatport".into(),
+        provider_id: "1".into(),
+        id: "beatport:1".into(),
+        ..h.save_track("catalog")
+    };
+    h.store().save_track(&track).unwrap();
+    let args = json!({"track": track});
+    h.full(
+        "set_beat_correction",
+        json!({"track":track,"referenceMs":150,"periodMs":500}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        h.full("detect_beat_again", args.clone()).await.unwrap()["status"],
+        "The beat is detected the next time it plays."
+    );
+    assert!(h.full("get_beat_correction", args).await.unwrap()["correction"].is_null());
+}
+
+#[tokio::test]
+async fn reset_refuses_conflicting_files_and_only_removes_the_selected_offline_tap() {
+    let h = Harness::start().await;
+    let song = h.save_track("two");
+    let file = |id: &str| {
+        let path = h.dir.path().join(format!("{id}.flac"));
+        std::fs::write(&path, id.as_bytes()).unwrap();
+        let track = Track {
+            asset_id: Some(id.into()),
+            ..song.clone()
+        };
+        let asset = serde_json::from_value(json!({
+            "id":id, "recordingId":song.id, "path":path,
+            "hash":burrata_core::file_identity::hash_file(&path).unwrap(),
+            "sourceCodec":"flac", "finalCodec":"flac", "processing":"fixture", "track":track,
+            "sizeBytes":id.len(),
+        }))
+        .unwrap();
+        h.store().save_asset(&asset).unwrap();
+        track
+    };
+    let (a, b) = (file("first"), file("second"));
+    for (track, at) in [(&a, 100), (&b, 200)] {
+        h.full(
+            "set_beat_correction",
+            json!({"track":track,"referenceMs":at,"periodMs":500}),
+        )
+        .await
+        .unwrap();
+    }
+    let read = |track: &Track| h.full("get_beat_correction", json!({"track":track}));
+    assert_eq!(read(&a).await.unwrap()["correction"]["referenceMs"], 100.0);
+    assert_eq!(read(&b).await.unwrap()["correction"]["referenceMs"], 200.0);
+    assert!(h
+        .full("detect_beat_again", json!({"track":a,"assetId":"second"}))
+        .await
+        .is_err());
+    assert_eq!(read(&a).await.unwrap()["correction"]["referenceMs"], 100.0);
+    assert_eq!(read(&b).await.unwrap()["correction"]["referenceMs"], 200.0);
+    let peer = Harness::start().await;
+    let sync = || {
+        let page = h.store().beat_sync_page("peer", "").unwrap();
+        peer.store().beat_sync_apply("owner", &page).unwrap();
+    };
+    let key_a = burrata_service::shared::beat_correction_key(h.store(), &a).unwrap();
+    let key_b = burrata_service::shared::beat_correction_key(h.store(), &b).unwrap();
+    sync();
+    assert!(peer.store().beat_correction(&key_b).unwrap().is_some());
+    let path = h.dir.path().join("second.flac");
+    let offline = h.dir.path().join("offline");
+    std::fs::rename(&path, &offline).unwrap();
+    assert_eq!(
+        h.full("detect_beat_again", json!({"track":b,"assetId":"second"}))
+            .await
+            .unwrap()["status"],
+        "The beat is detected the next time it plays."
+    );
+    std::fs::rename(&offline, &path).unwrap();
+    assert_eq!(read(&a).await.unwrap()["correction"]["referenceMs"], 100.0);
+    assert!(read(&b).await.unwrap()["correction"].is_null());
+    sync();
+    assert!(peer.store().beat_correction(&key_a).unwrap().is_some());
+    assert!(peer.store().beat_correction(&key_b).unwrap().is_none());
 }
 
 fn no_paths(value: &Value, harness: &Harness) {

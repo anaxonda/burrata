@@ -164,6 +164,13 @@ pub(crate) struct Song {
     remote: Option<Remote>,
 }
 impl Song {
+    fn cache_key(&self, store: &Store) -> String {
+        match store.beat_clock(&self.source) {
+            Some(clock) => format!("{:x}", Sha256::digest(format!("{}-{clock}", self.key))),
+            None => self.key.clone(),
+        }
+    }
+
     /// Without a known variant the same ID can be served in another encoding.
     fn names_exact_audio(&self) -> bool {
         self.source.names_exact_audio()
@@ -226,6 +233,7 @@ struct Offer {
     fetch_failed: bool,
     checked: Option<Mode>,
     ready: Option<(Uuid, Mode, Option<Grid>)>,
+    beat_clock: Option<i64>,
     guest: Option<Guard>,
     shared: Option<Shared>,
     /// Guest views that already looked for an answer without analysis.
@@ -380,6 +388,7 @@ impl Jobs {
                 fetched: None,
                 fetch_failed: false,
                 ready: None,
+                beat_clock: None,
                 checked: None,
                 guest,
                 shared: None,
@@ -721,7 +730,8 @@ impl Jobs {
             .ok_or(StatusCode::NOT_FOUND)?;
         // Drop an earlier answer when the owner starts a new pass. An empty
         // answer for this client is final too, so a failed pass stops polling.
-        let resetting = !guest && store.beat_reset_pending(&offer.song.source);
+        let clock = store.beat_clock(&offer.song.source);
+        let resetting = !guest && offer.beat_clock != clock;
         if let Some((client, mode, grid)) = offer
             .ready
             .as_ref()
@@ -786,6 +796,7 @@ impl Jobs {
         if resetting {
             if let Some(offer) = s.offers.get_mut(&req.key) {
                 offer.ready = None;
+                offer.beat_clock = clock;
             }
         }
         s.views.insert(
@@ -1084,11 +1095,6 @@ fn saved(store: &Store, song: &Song, active: &dyn Fn() -> bool) -> Option<Grid> 
         }
         grid
     };
-    if let Some(grid) = store.replacement_beats(&song.source, |d| (d - song.duration).abs() < 0.1) {
-        if matches!(&song.source, Source::Stream { .. }) {
-            return Some(served(grid));
-        }
-    }
     let identity = match &song.source {
         Source::RegisteredAsset {
             asset_id,
@@ -1100,8 +1106,12 @@ fn saved(store: &Store, song: &Song, active: &dyn Fn() -> bool) -> Option<Grid> 
         }
         Source::Stream { .. } => song.source.cache_identity().ok()?,
     };
-    let read = |ns, key| store.read_analysis_cache_record(ns, key).ok().flatten();
-    let native = read("stream-analysis-v2", &identity)
+    let read = |ns: &str, key: &str| store.read_analysis_cache_record(ns, key).ok().flatten();
+    let native = store
+        .beat_clock(&song.source)
+        .is_none()
+        .then(|| read("stream-analysis-v2", &identity))
+        .flatten()
         .and_then(|v| serde_json::from_value::<WholeTrackAnalysis>(v).ok())
         .filter(|a| {
             a.validate().is_ok()
@@ -1110,7 +1120,7 @@ fn saved(store: &Store, song: &Song, active: &dyn Fn() -> bool) -> Option<Grid> 
         })
         .and_then(|a| a.beat_grid)
         .map(served);
-    let web = read(CACHE, &song.key)
+    let web = read(CACHE, &song.cache_key(store))
         .and_then(|v| serde_json::from_value::<Grid>(v).ok())
         .filter(|g| g.validate(song.duration).is_ok());
     // Found by another device of the owner.
@@ -1144,8 +1154,7 @@ fn analyze(
         return Some(grid);
     }
     let _slot = beat_detection::song_slot(active)?;
-    let fresh = store.beat_reset_pending(&song.source);
-    let best = (!fresh).then(|| saved(store, song, active)).flatten();
+    let best = saved(store, song, active);
     if best
         .as_ref()
         .is_some_and(|g| model.is_none_or(|n| beat_detection::sufficient(g, n)))
@@ -1180,33 +1189,17 @@ fn analyze(
     }
     // A source that is not proven to be the song only shows its beat while it plays.
     if !song.source.is_playback_only() {
+        let _ =
+            store.write_analysis_cache_record(CACHE, &song.cache_key(store), &json!(grid), None);
         // For the owner's other devices, on the clock of the source.
         let mut own = grid.clone();
         own.levels = None;
         if song.aac {
             shift(&mut own, -1024. * 1000. / 48000.);
         }
-        if fresh {
-            let result = WholeTrackAnalysis {
-                schema_version: stream_analysis::SCHEMA_VERSION,
-                analyzer_version: stream_analysis::ANALYZER_VERSION.into(),
-                resource: song.source.clone(),
-                duration_seconds: song.duration,
-                scope: "wholeTrack".into(),
-                coverage: 1.,
-                measured_at: chrono::Utc::now().to_rfc3339(),
-                bpm: None,
-                key: None,
-                waveform: None,
-                beat_grid: Some(own),
-            };
-            if !store.finish_beat_reset(&result).ok()? {
-                return None;
-            }
-        } else if song.names_exact_audio() && own.first_beat_ms >= 0. {
+        if song.names_exact_audio() && own.first_beat_ms >= 0. {
             let _ = store.offer_beats(&song.source, song.duration, &own);
         }
-        let _ = store.write_analysis_cache_record(CACHE, &song.key, &json!(grid), None);
     }
     Some(grid)
 }
@@ -1418,9 +1411,7 @@ mod tests {
     fn owner_reset_ignores_a_ready_ticket_and_reports_an_empty_result_once() {
         let (_dir, store) = test_store();
         let song = Song::from_plan(&fixture(), Format::Auto).unwrap();
-        store
-            .request_beat_reset(&song.source, "tap", false)
-            .unwrap();
+        store.reset_beats(&song.source, "tap", false).unwrap();
         let jobs = Arc::new(Jobs::default());
         let key = jobs.offer("owner".into(), song, None).unwrap();
         let client_id = Uuid::new_v4();

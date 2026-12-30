@@ -592,12 +592,9 @@ impl ObservedAnalysis {
             .map_err(|_| "Stream analysis cache is unavailable")?;
         let resource = record.resource.clone();
         let duration = record.duration_seconds;
-        if self.store.beat_reset_pending(&resource) {
-            if resource.is_playback_only() || !self.store.finish_beat_reset(&record)? {
-                return Err("No steady beat found".into());
-            }
+        let clocked = self.store.beat_clock(&resource).is_some();
+        if clocked {
             cache.forget_audio(&resource);
-            return cache.insert(record).map_err(|error| error.to_string());
         }
         cache.insert(record).map_err(|error| error.to_string())?;
         let saved = cache
@@ -606,7 +603,13 @@ impl ObservedAnalysis {
             .ok_or("Analysis cache record is unavailable")?;
         drop(cache);
         drop(captures);
-        persist(&self.store, &saved)
+        persist(&self.store, &saved)?;
+        if clocked {
+            if let Some(grid) = &saved.beat_grid {
+                self.store.offer_beats(&resource, duration, grid)?;
+            }
+        }
+        Ok(())
     }
 
     // Once the file decoder has verified the whole resource, release the
@@ -679,9 +682,6 @@ impl ObservedAnalysis {
         resource: &AnalysisResource,
         duration: f64,
     ) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
-        if self.store.beat_reset_pending(resource) {
-            return None;
-        }
         self.store.synced_beats(resource, |found| {
             cache_duration_matches(resource, duration, found)
         })
@@ -836,7 +836,6 @@ impl ObservedAnalysis {
                 Some(record),
             )
         });
-        let cached = cached.filter(|_| !self.store.beat_reset_pending(&resource));
         tap.ahead.register(
             generation,
             candidate.map(|c| c.id.as_str()).unwrap_or_default(),
@@ -1126,7 +1125,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_replaces_the_in_memory_model_only_after_a_new_grid_is_saved() {
+    fn a_reset_immediately_invalidates_the_in_memory_model() {
         let dir = tempfile::tempdir().unwrap();
         let observed = ObservedAnalysis::new(Arc::new(
             crate::open_test_store(&dir.path().join("beats.db")).unwrap(),
@@ -1147,17 +1146,12 @@ mod tests {
         observed.cache_record(record.clone()).unwrap();
         observed
             .store
-            .request_beat_reset(&record.resource, "tap", false)
+            .reset_beats(&record.resource, "tap", false)
             .unwrap();
-        record.beat_grid = None;
-        assert!(observed.cache_record(record.clone()).is_err());
-        assert_eq!(
-            observed
-                .cached_resource(&record.resource)
-                .unwrap()
-                .beat_grid,
-            Some(grid.clone())
-        );
+        assert!(observed
+            .cached_resource(&record.resource)
+            .and_then(|r| r.beat_grid)
+            .is_none());
         grid.version = 2;
         record.beat_grid = Some(grid.clone());
         observed.cache_record(record.clone()).unwrap();

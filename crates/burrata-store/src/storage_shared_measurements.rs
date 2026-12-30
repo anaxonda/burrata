@@ -196,7 +196,7 @@ fn offer(
 pub(super) fn offer_track(conn: &Connection, key: &str, record: &WholeTrackAnalysis) -> Result<()> {
     let d = record.duration_seconds;
     if let Some(grid) = &record.beat_grid {
-        put_own(conn, key, d, grid)?;
+        put_own(conn, key, d, grid, Some(&record.measured_at))?;
     }
     if let Some(b) = &record.bpm {
         offer(

@@ -1724,8 +1724,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // that may not save there keep it for this listening session only. It needs no beats: until there are any, or where they
   // contradict the taps, the taps are the beat (trackWithBeatCorrection).
   /** The audio that is playing, whose positions the beat times count from. */
-  const beatAudioTrack = $derived.by(() => activeRecordingMatch?.assessment.relationship === "alternative" ? expandedPlayingTrack ?? playingTrack : playingTrack);
-  const beatSongKey = $derived.by(() => playingTrack ? JSON.stringify([beatAudioTrack?.id, beatAudioTrack?.playbackRange?.startTime ?? null, currentRadioSong?.title ?? null]) : "");
+  const beatAudioTrack = $derived.by(() => {
+    const track = activeRecordingMatch?.assessment.relationship === "alternative" ? expandedPlayingTrack ?? playingTrack : playingTrack;
+    if (!track || liveRadioPlayback || playingRadioStation) return track;
+    const source = currentObservedStreamIdentity();
+    const assetId = nativeSnapshot?.quality?.assetId;
+    if (!source && !assetId) return track;
+    const audioCandidate = source ? { provider: source.provider, id: source.sourceId, durationSeconds: activeAnalysisSource()?.durationSeconds } : { provider: "local", id: assetId };
+    return { ...track, assetId: source ? null : assetId, provenance: { ...(track.provenance as object), audioCandidate } } as Track;
+  });
+  const beatSongKey = $derived.by(() => playingTrack ? JSON.stringify([beatAudioTrack?.id, beatAudioTrack?.assetId, currentObservedStreamIdentity()?.sourceId, beatAudioTrack?.playbackRange?.startTime ?? null, currentRadioSong?.title ?? null]) : "");
   const beatSessionOnly = () => Boolean(liveRadioPlayback || playingRadioStation || capabilities().guest);
   let beatFixRequest = 0;
   let beatFix = $state.raw<{ key: string; correction: BeatCorrection } | null>(null);
@@ -1899,7 +1907,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       sessionOnly = true;
     }
     if (sessionOnly && correction) sessionBeatFixes.set(key, correction); else sessionBeatFixes.delete(key);
-    if (key === beatSongKey) { beatFix = correction ? { key, correction } : null; liveBeatFix = null; applyLiveBeatFix(); }
+    if (key === beatSongKey) { ++beatFixRequest; beatFix = correction ? { key, correction } : null; liveBeatFix = null; applyLiveBeatFix(); }
     return true;
   }
   async function removeBeatCorrection() {
@@ -1972,25 +1980,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       beatDetectionResult = { id, status: "No steady beat found" };
       return;
     }
-    ++beatFixRequest;
-    beatFix = liveBeatFix = npFixedLock = null;
-    sessionBeatFixes.delete(beatSongKey);
-    shownBeatGrid = null;
-    tapUndo = null;
     beatDetectionResult = { id, status: status ?? `Beat detected (${Math.round(bpm)} BPM)`, audio: key, grid };
   }
   let beatDetectionResult = $state.raw<{ id: string; status: string; audio?: string; grid?: import("./lib/stream-grid").StreamGridAnalysis } | null>(null);
   function detectAction(track: Track | null) {
     if (!track || capabilities().guest || track.playbackRange || !supports("detect_beat_again")) return;
-    const current = track.id === playingTrack?.id;
+    const current = track.id === playingTrack?.id && (!track.assetId || track.assetId === playingTrack.assetId);
     if (current && beatOnRadio || ["radio","internet-radio","radioparadise"].includes(track.provider)) return;
     const audio = current ? beatAudioTrack ?? track : track;
     const source = current && nativeSnapshot?.quality?.sourceKind !== "localAsset" ? currentObservedStreamIdentity() : null;
     const assetId = source ? null : (current && nativeSnapshot?.quality?.assetId) || audio.assetId;
     if (!assetId && !source && !audio.providerId && !parseBeatGrid(audio.provenance)) return;
-    const status = beatDetectionResult?.id === audio.id ? beatDetectionResult.status : "";
+    const status = beatDetectionResult?.id === audio.id && (!beatDetectionResult.audio || beatDetectionResult.audio === beatAudioKey) ? beatDetectionResult.status : "";
     return { status, run: async () => {
       const key = current ? beatAudioKey : null;
+      const correctionRequest = beatFixRequest;
       const pending = { id: audio.id, status: "Detecting…" };
       beatDetectionResult = pending;
       try {
@@ -1999,6 +2003,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             audioVariantSha256: await streamAudioVariantSha256(source.audioVariant) ?? undefined } : {}),
         });
         if (beatDetectionResult !== pending) return;
+        if (key && beatAudioKey === key) {
+          shownBeatGrid = null;
+          clearedBeat = { key, generation: nativeSnapshot?.generation, model: selectedModel, cached: cachedStreamAnalysis, ahead: currentAhead, served: servedBeats };
+          if (correctionRequest === beatFixRequest) {
+            ++beatFixRequest;
+            beatFix = liveBeatFix = npFixedLock = null;
+            sessionBeatFixes.delete(beatSongKey);
+            tapUndo = null;
+          }
+        }
         if (key && beatAudioKey === key && !result.beatGrid && result.deferred) {
           if (browserBeatKey && capabilities().browserAudio && beatDetectionOn) {
             webReset = browserBeatKey;
@@ -2007,6 +2021,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           const resource = currentStreamMediaResource();
           if (resource && resource.audioVariant && !["jellyfin", "subsonic"].includes(resource.provider)
               && supports("start_stream_media_analysis") && !capabilities().browserAudio) {
+            if (streamMediaAnalysisStartingKey === resource.key ||
+                (streamMediaAnalysisJob?.resourceKey === resource.key && !["completed", "failed", "cancelled"].includes(streamMediaAnalysisJob.state))) {
+              beatDetectionResult = { id: audio.id, status: result.status };
+              return;
+            }
             await startStreamMediaAnalysis(resource);
             if (beatDetectionResult !== pending) return;
             if (beatAudioKey !== key) { beatDetectionResult = null; return; }
@@ -2111,14 +2130,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const cached = cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis?.beatGrid : null;
     return [servedBeats?.beatGrid, local, cached, currentAhead?.beatGrid].find(g => g && "method" in g && g.method === "beat-this-small0" && [2, 3, 4].includes(g.version ?? 0));
   });
+  let clearedBeat = $state.raw<{ key: string; generation?: number; model: unknown; cached: unknown; ahead: unknown; served: unknown } | null>(null);
   let shownBeatGrid = $state.raw<{ key: string; chosen: ChosenGrid } | null>(null);
-  const beatAudioKey = $derived.by(() => { const source = activeAnalysisSource(); return JSON.stringify([beatSongKey, beatDetectionMode, nativeSnapshot?.quality?.assetId ?? null, source?.provider ?? null, source?.id ?? null]); });
+  const beatAudioKey = $derived.by(() => { const source = activeAnalysisSource(); return JSON.stringify([beatSongKey, beatDetectionMode, nativeSnapshot?.quality?.assetId ?? null, source?.provider ?? null, source?.id ?? null, currentStreamAudioVariant()]); });
   $effect(() => { if (npBeatGrid.origin && shownBeatGrid?.chosen.track !== npBeatGrid.raw) shownBeatGrid = { key: beatAudioKey, chosen: { track: npBeatGrid.raw!, origin: npBeatGrid.origin } }; });
   /** Apart from `npBeatGrid`: it makes a new track each time, and must not run again because the shown grid was remembered. */
   const foundBeatGrid = $derived.by(() => {
     if (!playingTrack || !beatDetectionOn) return null;
     const analysis = cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis : null;
     if (beatDetectionResult?.audio === beatAudioKey && beatDetectionResult.grid) return trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, beatDetectionResult.grid, true);
+    if (clearedBeat?.key === beatAudioKey && clearedBeat.generation === nativeSnapshot?.generation &&
+        clearedBeat.model === selectedModel && clearedBeat.cached === cachedStreamAnalysis &&
+        clearedBeat.ahead === currentAhead && clearedBeat.served === servedBeats) {
+      return trackWithStreamGrid({ ...playingTrack, provenance: {} }, null);
+    }
     return servedBeats?.beatGrid
       ? trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, servedBeats, true)
       : trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, streamGridForPlayback(

@@ -84,100 +84,101 @@ async fn detect_again(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     {
         return Err(CommandError::invalid_argument("Choose a whole song"));
     }
+    let invalid = || CommandError::invalid_argument("Choose a file for this song");
+    let saved = &track.provenance["audioCandidate"];
+    let provider = saved["provider"].as_str().unwrap_or(&track.provider);
+    let source = saved["id"].as_str().unwrap_or(&track.provider_id);
     let mut asset_id = optional_str_arg(a, "assetId", 300)?;
-    if asset_id.is_none() && a.get("provider").is_none() {
-        asset_id = track
-            .asset_id
-            .clone()
-            .or_else(|| (track.provider == "local").then(|| track.provider_id.clone()));
-        if asset_id.is_none() && track.provenance.get("audioCandidate").is_none() {
-            let files = ctx
-                .store
-                .list_track_files(&track.id)
-                .map_err(CommandError::failed)?;
-            if let [only] = files.as_slice() {
-                if ctx
-                    .store
-                    .owned_track_file(&track.id, &only.id)
-                    .map_err(CommandError::failed)?
-                    .is_some()
-                {
-                    asset_id = Some(only.id.clone());
-                }
-            }
+    let stream = optional_str_arg(a, "provider", 64)?;
+    let source_id = optional_str_arg(a, "sourceId", 512)?;
+    let variant = optional_str_arg(a, "audioVariantSha256", 64)?;
+    if stream.is_some() != source_id.is_some()
+        || stream.as_deref().is_some_and(|v| v != provider)
+        || source_id.as_deref().is_some_and(|v| v != source)
+        || a.get("trackId")
+            .and_then(Value::as_str)
+            .is_some_and(|v| v != track.id)
+    {
+        return Err(invalid());
+    }
+    let named = track
+        .asset_id
+        .as_deref()
+        .or_else(|| (provider == "local").then_some(source));
+    if let Some(id) = named {
+        if asset_id.as_deref().is_some_and(|v| v != id) {
+            return Err(invalid());
+        }
+        asset_id = Some(id.to_owned());
+    } else if asset_id.is_none() && stream.is_none() && saved.is_null() {
+        let files = ctx
+            .store
+            .list_track_files(&track.id)
+            .map_err(CommandError::failed)?;
+        match files.as_slice() {
+            [only] => asset_id = Some(only.id.clone()),
+            [] => (),
+            _ => return Err(invalid()),
         }
     }
     let later = json!({"deferred":true,"status":"The beat is detected the next time it plays."});
     let dry = dry_run_requested(a)?;
-    let defer = || {
-        if dry {
-            return Ok(planned_change("detect_beat_again", later.clone()));
-        }
-        let _writer = ctx
-            .store
-            .try_library_write()
-            .map_err(CommandError::failed)?;
-        let (tap, shared) = crate::shared::beat_correction_audio(&ctx.store, &track)
-            .map_err(CommandError::failed)?;
-        ctx.store
-            .defer_beat_reset(&track.id, &tap, shared)
-            .map_err(CommandError::failed)?;
-        Ok(later.clone())
-    };
     let audio = if let Some(id) = asset_id {
-        let Some(asset) = ctx
-            .store
-            .get_asset_by_id(&id)
-            .map_err(CommandError::failed)?
-        else {
-            return defer();
-        };
-        if asset.track.playback_range.is_some()
-            || (asset.track.id != track.id
-                && asset.recording_id != track.id
-                && ctx
-                    .store
-                    .owned_track_file(&track.id, &id)
-                    .map_err(CommandError::failed)?
-                    .is_none())
+        if stream.is_some()
+            || variant.is_some()
+            || (!saved.is_null() && (provider != "local" || source != id))
         {
-            return Err(CommandError::invalid_argument(
-                "Choose a file for this song",
-            ));
+            return Err(invalid());
         }
+        let asset = ctx
+            .store
+            .owned_track_file(&track.id, &id)
+            .map_err(CommandError::failed)?
+            .filter(|asset| asset.track.playback_range.is_none())
+            .ok_or_else(invalid)?;
         AnalysisResource::RegisteredAsset {
             asset_id: id,
             recording_id: asset.recording_id,
             file_hash: asset.hash,
         }
     } else {
-        let saved = &track.provenance["audioCandidate"];
         let candidate = Candidate {
-            provider: optional_str_arg(a, "provider", 64)?.unwrap_or_else(|| {
-                saved["provider"]
-                    .as_str()
-                    .unwrap_or(&track.provider)
-                    .to_owned()
-            }),
-            id: optional_str_arg(a, "sourceId", 512)?.unwrap_or_else(|| {
-                saved["id"]
-                    .as_str()
-                    .unwrap_or(&track.provider_id)
-                    .to_owned()
-            }),
+            provider: provider.to_owned(),
+            id: source.to_owned(),
             ..Default::default()
         };
         let Some(mut resource) =
             burrata_engine::observed_analysis::resource_for(&track, Some(&candidate))
         else {
-            return defer();
+            // A catalog listing with no resolved audio can only have a local
+            // tap. Never guess which future stream or file it will play.
+            if stream.is_some() || variant.is_some() || !saved.is_null() {
+                return Err(invalid());
+            }
+            let (tap, exact) = crate::shared::beat_correction_audio(&ctx.store, &track)
+                .map_err(CommandError::failed)?;
+            if exact {
+                return Err(invalid());
+            }
+            if dry {
+                return Ok(planned_change("detect_beat_again", later));
+            }
+            let _guard = ctx.mutations.lock().await;
+            let _writer = ctx
+                .store
+                .try_library_write()
+                .map_err(CommandError::failed)?;
+            ctx.store
+                .set_beat_correction(&tap, None)
+                .map_err(CommandError::failed)?;
+            return Ok(later);
         };
         if let AnalysisResource::Stream {
             audio_variant_sha256,
             ..
         } = &mut resource
         {
-            *audio_variant_sha256 = optional_str_arg(a, "audioVariantSha256", 64)?;
+            *audio_variant_sha256 = variant;
         }
         resource
     };
@@ -191,13 +192,30 @@ async fn detect_again(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
         ));
     }
     let store = ctx.store.clone();
+    {
+        let _guard = ctx.mutations.lock().await;
+        let _writer = store.try_library_write().map_err(CommandError::failed)?;
+        let (tap, shared) = match &audio {
+            AnalysisResource::RegisteredAsset { file_hash, .. } => {
+                // Use the registered bytes even while offline. The transaction
+                // checks that the selected file still has exactly this hash.
+                let key =
+                    burrata_providers::playing_track_detections::DetectionResourceKey::for_track(
+                        &track,
+                        Some(file_hash),
+                    )
+                    .ok_or_else(|| CommandError::invalid_argument("Invalid audio identity"))?;
+                (key.as_str().to_owned(), true)
+            }
+            AnalysisResource::Stream { .. } => crate::shared::beat_correction_audio(&store, &track)
+                .map_err(CommandError::failed)?,
+        };
+        store
+            .reset_beats(&audio, &tap, shared)
+            .map_err(CommandError::failed)?;
+    }
     tokio::task::spawn_blocking(move || {
         let _writer = store.try_library_write().map_err(CommandError::failed)?;
-        let (tap, shared) =
-            crate::shared::beat_correction_audio(&store, &track).map_err(CommandError::failed)?;
-        store
-            .request_beat_reset(&audio, &tap, shared)
-            .map_err(CommandError::failed)?;
         let AnalysisResource::RegisteredAsset {
             asset_id,
             file_hash,
@@ -225,9 +243,6 @@ async fn detect_again(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
         let Some(grid) =
             burrata_engine::stream_analysis::registered_grid(&store, asset_id, model, &|| true)
         else {
-            store
-                .cancel_beat_reset(&audio)
-                .map_err(CommandError::failed)?;
             return Ok(json!({"status":"No steady beat found"}));
         };
         let bpm = if grid.accurate() {

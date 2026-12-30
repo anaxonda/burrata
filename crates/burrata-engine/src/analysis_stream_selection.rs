@@ -882,8 +882,7 @@ async fn analyze_one(
     let _ = store.bind_stream_audio(&resource);
     let duration_precision = analysis_duration_precision(duration, trusted_active_handoff);
     if let Some(cached) = observed.cached_resource(&resource).filter(|cached| {
-        !observed.store().beat_reset_pending(&resource)
-            && duration_precision.accepts(duration, cached.duration_seconds)
+        duration_precision.accepts(duration, cached.duration_seconds)
             && (!fields.contains(&AnalysisMetric::Bpm) || cached.bpm.is_some())
             && (!fields.contains(&AnalysisMetric::Key) || cached.key.is_some())
             && (!include_waveform

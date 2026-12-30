@@ -15286,15 +15286,63 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>('.player-overflow-item[data-action="timing"]')!.click(); await settle();
     }
     const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
-    it("keeps the tap available after detection finds no beat", async () => {
+    it("clears the old tap even when detection finds no beat", async () => {
       await openTiming(gridTrack, 200, command => {
         if (command === "get_beat_correction") return { correction: { referenceMs: 100, periodMs: 500 } };
         if (command === "detect_beat_again") return { status: "No steady beat found" };
       });
+      expect(button("Remove beat correction")).toBeDefined();
       button("Detect again")!.click(); await settle();
       expect(document.querySelector(".dm")?.textContent).toContain("No steady beat found");
-      expect(button("Remove beat correction")).toBeDefined();
+      expect(button("Remove beat correction")).toBeUndefined();
       expect(button("Detect again")!.disabled).toBe(false);
+    });
+
+    it("keeps a tap saved while detection is running", async () => {
+      let finish!: (result: unknown) => void;
+      const snapshot = await openTiming(gridTrack, 200, command => command === "detect_beat_again"
+        ? new Promise(resolve => { finish = resolve; }) : undefined);
+      button("Detect again")!.click(); await settle();
+      button("Tap to the beat")!.click(); await settle();
+      await tapSong(snapshot);
+      expect(sent("set_beat_correction")).toHaveLength(1);
+      finish({ status: "Beat detected (120 BPM)", beatGrid: gridTrack.provenance.bpmAnalysis.beatGrid });
+      await settle();
+      await openSheet();
+      expect(button("Remove beat correction")).toBeDefined();
+    });
+
+    it("drops the retained detection when the same source plays in another encoding", async () => {
+      const track = { ...savedTrack, durationSeconds: 240 };
+      const snapshot = await openTiming(track, 200, command => command === "detect_beat_again"
+        ? { status: "Beat detected (120 BPM)", beatGrid: gridTrack.provenance.bpmAnalysis.beatGrid } : undefined);
+      const candidate = youtubeCandidate(track);
+      const play = async (formatId: string) => {
+        emitNative({ ...snapshot, revision: ++revision, candidate, quality: { sourceKind: "stream", formatId } });
+        await settle();
+      };
+      await play("251");
+      button("Detect again")!.click();
+      await vi.waitFor(() => expect(beatInfo()).toContain("Analysed beat grid"));
+      expect(sent("detect_beat_again")[0]?.track.provenance.audioCandidate.id).toBe(candidate.id);
+      await play("140");
+      expect(beatInfo()).not.toContain("Analysed beat grid");
+      expect(document.querySelector(".dm")?.textContent).not.toContain("Beat detected (120 BPM)");
+    });
+
+    it("does not report a failed beat for a running stream analysis", async () => {
+      const preference = "burrata.stream-media-analysis-enabled.v1";
+      localStorage.setItem(preference, "true");
+      onTestFinished(() => localStorage.removeItem(preference));
+      const snapshot = await openTiming(gridTrack, 200, command => {
+        if (command === "start_stream_media_analysis") return new Promise(() => {});
+        if (command === "detect_beat_again") return { deferred: true, status: "The beat is detected the next time it plays." };
+      });
+      emitNative({ ...snapshot, revision: ++revision, candidate: youtubeCandidate(gridTrack), quality: { sourceKind: "stream", formatId: "251" } });
+      await vi.waitFor(() => expect(sent("start_stream_media_analysis")).toHaveLength(1));
+      button("Detect again")!.click();
+      await vi.waitFor(() => expect(document.querySelector(".dm")?.textContent).toContain("The beat is detected the next time it plays."));
+      expect(sent("start_stream_media_analysis")).toHaveLength(1);
     });
 
     it("detects again from Timing and Track info without applying BPM metadata", async () => {

@@ -5,7 +5,9 @@
 //! the record log, its fingerprints or its snapshots. Both sides name a song by
 //! `AnalysisResource::shared_beat_key`, a correction by its audio key.
 //!
-//! * Explicit re-detections carry a millisecond clock in origin and beat ordinary results.
+//! * A reset starts a new generation (millisecond clock in origin) with an empty grid.
+//!   New measurements inherit it. Older readers skip clocked rows, so read them
+//!   again on upgrade.
 //!   For ordinary beat grids, the greater of (method, model context, bytes) wins,
 //!   whatever the order of arrival. A lost result is computed again, so removing
 //!   one is not an event.
@@ -81,7 +83,6 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             rank INTEGER NOT NULL,origin TEXT NOT NULL DEFAULT '',payload BLOB NOT NULL,
             via INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,key)) WITHOUT ROWID;
          CREATE UNIQUE INDEX IF NOT EXISTS beat_sync_seq ON beat_sync(seq);
-         CREATE TABLE IF NOT EXISTS beat_reset(audio TEXT PRIMARY KEY,tap TEXT NOT NULL,shared INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS beat_stream_audio(id TEXT PRIMARY KEY,key TEXT NOT NULL);
          CREATE INDEX IF NOT EXISTS beat_stream_key ON beat_stream_audio(key);
          CREATE TABLE IF NOT EXISTS beat_sort_file(id TEXT PRIMARY KEY,key TEXT NOT NULL) WITHOUT ROWID;
@@ -238,11 +239,23 @@ fn put(conn: &Connection, kind: i64, key: &str, new: &Row, via: i64) -> Result<(
 
 /// A result of this device. One of the same level that is already here stays,
 /// so a second analysis of the same song is not news.
-fn put_own(conn: &Connection, key: &str, duration: f64, grid: &BeatGridMeasurement) -> Result<()> {
+fn put_own(
+    conn: &Connection,
+    key: &str,
+    duration: f64,
+    grid: &BeatGridMeasurement,
+    measured_at: Option<&str>,
+) -> Result<()> {
     let rank = level(grid);
-    if grid.validate(duration).is_err()
-        || row(conn, ANALYSIS, key)?
-            .is_some_and(|(old, origin, _)| !origin.is_empty() || old >= rank)
+    let (old, origin, _) = row(conn, ANALYSIS, key)?.unwrap_or_default();
+    // A late cache note (including upgrade backfill) may describe the old
+    // analysis. It cannot acquire the reset clock just by being read later.
+    if measured_at.is_some_and(|at| {
+        origin
+            .parse::<i64>()
+            .is_ok_and(|clock| timestamp_ms(at) < clock)
+    }) || grid.validate(duration).is_err()
+        || old >= rank
     {
         return Ok(());
     }
@@ -250,7 +263,7 @@ fn put_own(conn: &Connection, key: &str, duration: f64, grid: &BeatGridMeasureme
     if payload.len() > MAX_ITEM_BYTES {
         return Ok(());
     }
-    put(conn, ANALYSIS, key, &(rank, String::new(), payload), 0)
+    put(conn, ANALYSIS, key, &(rank, origin, payload), 0)
 }
 
 // -------------------------------------------------------------- local notes
@@ -534,7 +547,7 @@ fn peer_mark(peer: &str) -> i64 {
 /// With the method: a version that knows a newer one reads everything again,
 /// including what the one before it could not check.
 fn position_key(peer: &str) -> String {
-    format!("beats-have:fields1:{BEAT_METHOD}:{peer}")
+    format!("beats-have:fields2:{BEAT_METHOD}:{peer}")
 }
 
 fn valid_key(kind: i64, key: &str) -> bool {
@@ -594,7 +607,7 @@ impl Store {
         match resource.shared_beat_key() {
             Some(key) => {
                 let conn = self.lock_connection()?;
-                put_own(&conn, &key, duration, grid)?;
+                put_own(&conn, &key, duration, grid, None)?;
                 trim(&conn, MAX_RESULTS)
             }
             None => Ok(()),
@@ -633,7 +646,7 @@ impl Store {
         let mut stmt = conn
             .prepare_cached(
                 "SELECT seq,kind,key,rank,origin,payload FROM beat_sync
-                 WHERE seq>?1 AND via<>?2 ORDER BY seq",
+                 WHERE seq>?1 AND via<>?2 AND (kind<>0 OR length(key)=32) ORDER BY seq",
             )
             .map_err(err)?;
         let mut rows = stmt.query(params![after, peer_mark(peer)]).map_err(err)?;
@@ -730,7 +743,17 @@ impl Store {
             if kind == ANALYSIS && !new.1.is_empty() {
                 tx.execute("DELETE FROM beat_prints WHERE key=?1", [&key])
                     .map_err(err)?;
-                tx.execute("DELETE FROM beat_levels WHERE file_hash IN (SELECT hash FROM local_assets WHERE id IN (SELECT id FROM beat_sort_file WHERE key=?1))",[&key]).map_err(err)?;
+                // The sort index may predate a file replacement.
+                let mut files = tx.prepare_cached("SELECT a.hash FROM beat_sort_file b JOIN local_assets a ON a.id=b.id WHERE b.key=?1").map_err(err)?;
+                for hash in files
+                    .query_map([&key], |r| r.get::<_, String>(0))
+                    .map_err(err)?
+                {
+                    let hash = hash.map_err(err)?;
+                    if file_beat_key(&hash).as_ref() == Some(&key) {
+                        clear_file_beats(&tx, &hash)?;
+                    }
+                }
             }
             put(&tx, kind, &key, &new, peer_mark(peer))?;
             changed += 1;
@@ -760,172 +783,101 @@ impl Store {
     }
 }
 
-// A stream without a known encoding targets the next rendition of that source.
-// Once known, only that encoding receives the result.
-fn reset_keys(resource: &AnalysisResource) -> Result<(String, String)> {
-    let source = resource.cache_identity().map_err(err)?;
-    let exact = resource.shared_beat_key().unwrap_or_else(|| source.clone());
-    Ok((exact, source))
+fn clear_file_beats(conn: &Connection, hash: &str) -> Result<()> {
+    conn.execute("DELETE FROM beat_levels WHERE file_hash=?1", [hash])
+        .map_err(err)?;
+    conn.execute(
+        "DELETE FROM asset_analyses WHERE file_hash=?1 AND version=?2",
+        params![hash, ASSET_ANALYSIS_VERSION],
+    )
+    .map(drop)
+    .map_err(err)
+}
+
+// A source without a proven encoding only has a local cache identity. Never
+// send these 64-character keys to another device.
+fn beat_key(audio: &AnalysisResource) -> Result<String> {
+    audio
+        .shared_beat_key()
+        .map(Ok)
+        .unwrap_or_else(|| audio.cache_identity().map_err(err))
 }
 
 impl Store {
-    pub fn cancel_beat_reset(&self, audio: &AnalysisResource) -> Result<()> {
-        let (key, source) = reset_keys(audio)?;
-        self.lock_connection()?
-            .execute(
-                "DELETE FROM beat_reset WHERE audio IN (?1,?2)",
-                params![key, source],
-            )
-            .map(drop)
-            .map_err(err)
+    pub fn beat_clock(&self, audio: &AnalysisResource) -> Option<i64> {
+        let key = beat_key(audio).ok()?;
+        let conn = self.lock_read_connection().ok()?;
+        conn.query_row(
+            "SELECT origin FROM beat_sync WHERE kind=0 AND key=?1",
+            [key],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()?
+        .parse()
+        .ok()
     }
 
-    // A catalog row may have no source until playback resolves it. Claim
-    // the request only from a whole-song analysis of that row.
-    pub fn defer_beat_reset(&self, id: &str, tap: &str, shared: bool) -> Result<()> {
-        self.queue_beat_reset(&format!("track:{id}"), tap, shared)
-    }
-
-    pub fn request_beat_reset(
-        &self,
-        audio: &AnalysisResource,
-        tap: &str,
-        shared: bool,
-    ) -> Result<()> {
-        let (key, _) = reset_keys(audio)?;
-        self.queue_beat_reset(&key, tap, shared)
-    }
-    fn queue_beat_reset(&self, key: &str, tap: &str, shared: bool) -> Result<()> {
-        self.lock_connection()?
-            .execute(
-                "INSERT OR REPLACE INTO beat_reset(audio,tap,shared) VALUES(?1,?2,?3)",
-                params![key, tap, shared],
-            )
-            .map(drop)
-            .map_err(err)
-    }
-
-    pub fn beat_reset_pending(&self, audio: &AnalysisResource) -> bool {
-        let Ok((key, source)) = reset_keys(audio) else {
-            return false;
-        };
-        self.lock_read_connection()
-            .ok()
-            .and_then(|c| {
-                c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM beat_reset WHERE audio IN (?1,?2,?3))",
-                    params![key, source, format!("track:{}", audio.recording_id())],
-                    |r| r.get(0),
-                )
-                .ok()
-            })
-            .unwrap_or(false)
-    }
-
-    /// An explicit result takes precedence over every ordinary cached copy, even
-    /// a longer model pass retained by a peer or in memory before sync.
-    pub fn replacement_beats(
-        &self,
-        audio: &AnalysisResource,
-        matches: impl Fn(f64) -> bool,
-    ) -> Option<BeatGridMeasurement> {
-        let key = audio.shared_beat_key()?;
-        let (_, origin, payload) =
-            row(&*self.lock_read_connection().ok()?, ANALYSIS, &key).ok()??;
-        if origin.is_empty() {
-            return None;
-        }
-        unpack(&payload)
-            .filter(|(d, _)| matches(*d))
-            .map(|(_, g)| g)
-    }
-
-    // The cache, the edit clock and the correction tombstone commit together.
-    pub fn finish_beat_reset(&self, record: &WholeTrackAnalysis) -> Result<bool> {
-        record.validate().map_err(err)?;
-        let Some(grid) = record.beat_grid.as_ref().filter(|g| {
-            g.beat_count > 1
-                && (!g.accurate()
-                    || g.beat_count >= 3
-                        && g.beat_deltas_ms.iter().any(|d| (231..=1500).contains(d)))
-        }) else {
-            return Ok(false);
-        };
-        let audio = &record.resource;
-        let (key, source) = reset_keys(audio)?;
+    pub fn reset_beats(&self, audio: &AnalysisResource, tap: &str, shared: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        let pending = tx
-            .query_row(
-                "SELECT tap,shared FROM beat_reset WHERE audio IN (?1,?2,?3)
-             ORDER BY audio=?1 DESC,audio=?2 DESC LIMIT 1",
-                params![key, source, format!("track:{}", audio.recording_id())],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
-            )
-            .optional()
-            .map_err(err)?;
-        let Some((tap, shared)) = pending else {
-            return Ok(false);
-        };
-        let now = chrono::Utc::now();
-        if let Some(id) = audio.shared_beat_key() {
-            let old = row(&tx, ANALYSIS, &id)?
-                .and_then(|r| r.1.parse::<i64>().ok())
-                .unwrap_or(0);
-            let clock = now.timestamp_millis().max(old + 1);
-            let bytes = pack(record.duration_seconds, grid)?;
-            if bytes.len() > MAX_ITEM_BYTES {
-                return Err("Beat grid is too large".into());
-            }
-            put(
-                &tx,
-                ANALYSIS,
-                &id,
-                &(level(grid), format!("{clock:013}"), bytes),
-                0,
-            )?;
-            tx.execute("DELETE FROM beat_prints WHERE key=?1", [&id])
-                .map_err(err)?;
-        }
-        match audio {
-            AnalysisResource::RegisteredAsset {
-                asset_id,
-                file_hash,
-                ..
-            } => {
-                let mut saved = record.clone();
-                let levels = saved.beat_grid.as_mut().and_then(|g| g.levels.take());
-                tx.execute("DELETE FROM beat_levels WHERE file_hash=?1", [file_hash])
-                    .map_err(err)?;
-                if let Some(levels) = levels {
-                    Self::save_beat_levels_in(&tx, file_hash, &levels)?;
-                }
+        let mut key = beat_key(audio)?;
+        if matches!(audio, AnalysisResource::Stream { .. }) {
+            // A stopped stream can still have a single saved rendition. Check
+            // its source and, when specified, encoding before deleting it.
+            let source = audio.cache_identity().map_err(err)?;
+            let raw: Option<String> = tx.query_row(
+                "SELECT payload FROM analysis_cache_records WHERE namespace=?1 AND cache_key=?2",
+                params![STREAMS,source], |r| r.get(0)
+            ).optional().map_err(err)?;
+            if let Some(saved) = raw
+                .and_then(|v| serde_json::from_str::<WholeTrackAnalysis>(&v).ok())
+                .filter(|r| {
+                    r.resource.cache_identity().ok().as_ref() == Some(&source)
+                        && (!audio.names_exact_audio()
+                            || r.resource.shared_beat_key().as_ref() == Some(&key))
+                })
+            {
+                key = beat_key(&saved.resource)?;
                 tx.execute(
-                    "DELETE FROM asset_analyses WHERE file_hash=?1 AND version=?2",
-                    params![file_hash, ASSET_ANALYSIS_VERSION],
+                    "DELETE FROM analysis_cache_records WHERE namespace=?1 AND cache_key=?2",
+                    params![STREAMS, source],
                 )
                 .map_err(err)?;
-                let inserted = tx.execute("INSERT INTO asset_analyses(asset_id,file_hash,version,status,payload,updated_at)
-                    SELECT id,hash,?3,'completed',?4,?5 FROM local_assets WHERE id=?1 AND hash=?2",
-                    params![asset_id, file_hash, ASSET_ANALYSIS_VERSION, encode(&json!({"analysis":saved}))?, now.to_rfc3339()]).map_err(err)?;
-                if inserted != 1 {
-                    return Err("Audio changed".into());
-                }
-            }
-            AnalysisResource::Stream { recording_id, .. } => {
-                Self::write_cache_in(&tx, STREAMS, &source, &json!(record), Some(recording_id))?;
             }
         }
-        tx.execute("DELETE FROM beat_corrections WHERE source_key=?1", [&tap])
+        let now = chrono::Utc::now();
+        let old = row(&tx, ANALYSIS, &key)?
+            .and_then(|r| r.1.parse::<i64>().ok())
+            .unwrap_or(0);
+        let clock = now.timestamp_millis().max(old + 1);
+        put(&tx, ANALYSIS, &key, &(0, format!("{clock:013}"), vec![]), 0)?;
+        tx.execute("DELETE FROM beat_prints WHERE key=?1", [&key])
             .map_err(err)?;
-        if shared || is_shared_tap(&tx, &tap)? {
-            tx.execute("INSERT OR IGNORE INTO beat_tap_shared VALUES(?1)", [&tap])
+        if let AnalysisResource::RegisteredAsset {
+            asset_id,
+            file_hash,
+            recording_id,
+        } = audio
+        {
+            let valid: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_assets WHERE id=?1 AND hash=?2 AND recording_id=?3)",
+                params![asset_id,file_hash,recording_id], |r| r.get(0)
+            ).map_err(err)?;
+            if !valid {
+                return Err("Audio changed".into());
+            }
+            clear_file_beats(&tx, file_hash)?;
+        }
+        tx.execute("DELETE FROM beat_corrections WHERE source_key=?1", [tap])
+            .map_err(err)?;
+        if shared || is_shared_tap(&tx, tap)? {
+            tx.execute("INSERT OR IGNORE INTO beat_tap_shared VALUES(?1)", [tap])
                 .map_err(err)?;
-            let old = row(&tx, TAP, &tap)?.map_or(0, |r| r.0);
+            let old = row(&tx, TAP, tap)?.map_or(0, |r| r.0);
             put(
                 &tx,
                 TAP,
-                &tap,
+                tap,
                 &(
                     now.timestamp_millis().max(old + 1),
                     sync_device_id_in(&tx)?,
@@ -933,19 +885,10 @@ impl Store {
                 ),
                 0,
             )?;
-            tx.execute(
-                "DELETE FROM beat_sync_notes WHERE kind=1 AND key=?1",
-                [&tap],
-            )
-            .map_err(err)?;
+            tx.execute("DELETE FROM beat_sync_notes WHERE kind=1 AND key=?1", [tap])
+                .map_err(err)?;
         }
-        tx.execute(
-            "DELETE FROM beat_reset WHERE audio IN (?1,?2,?3)",
-            params![key, source, format!("track:{}", audio.recording_id())],
-        )
-        .map_err(err)?;
-        tx.commit().map_err(err)?;
-        Ok(true)
+        tx.commit().map_err(err)
     }
 }
 
@@ -964,12 +907,19 @@ fn checked(item: &Value) -> Option<(i64, String, Row)> {
         ));
     }
     let valid = match kind {
+        ANALYSIS
+            if !origin.is_empty()
+                && (origin.len() != 13
+                    || !origin.bytes().all(|b| b.is_ascii_digit())
+                    || origin.parse::<i64>().ok()? >= MAX_CLOCK_MS) =>
+        {
+            false
+        }
+        ANALYSIS if payload.is_empty() => rank == 0 && !origin.is_empty(),
         ANALYSIS => {
             // A newer method may use a grid this version cannot check: it is not kept.
             let (_, grid) = unpack(&payload)?;
-            (origin.is_empty()
-                || (origin.len() == 13 && origin.bytes().all(|b| b.is_ascii_digit())))
-                && rank % LEVELS == grid.model_frames().unwrap_or(0) as i64
+            rank % LEVELS == grid.model_frames().unwrap_or(0) as i64
                 && (1..=1_000).contains(&(rank / LEVELS))
         }
         _ => {
@@ -1365,7 +1315,53 @@ mod tests {
     }
 
     #[test]
-    fn reset_replaces_better_cached_grids_and_taps_in_either_order() {
+    fn stopped_stream_reset_uses_the_saved_encoding_and_preserves_other_encodings() {
+        let (_dir, store) = open();
+        let saved = song(1, "row", Some("a"));
+        let other = song(1, "row", Some("b"));
+        save(&store, &saved, 250., grid(3, 480));
+        store.beat_sync_page("peer", "").unwrap();
+        assert_eq!(beats(&store, &saved), Some(grid(3, 480)));
+        store.reset_beats(&other, "tap", false).unwrap();
+        let id = saved.cache_identity().unwrap();
+        assert!(store
+            .read_analysis_cache_record(STREAMS, &id)
+            .unwrap()
+            .is_some());
+        assert_eq!(beats(&store, &saved), Some(grid(3, 480)));
+        store
+            .reset_beats(&song(1, "row", None), "tap", false)
+            .unwrap();
+        assert!(store
+            .read_analysis_cache_record(STREAMS, &id)
+            .unwrap()
+            .is_none());
+        assert_eq!(beats(&store, &saved), None);
+    }
+
+    #[test]
+    fn upgrade_reads_clocked_grids_skipped_by_the_previous_reader() {
+        let ((_a, a), (_b, b)) = (open(), open());
+        let audio = song(1, "row", Some("c"));
+        a.reset_beats(&audio, "tap", true).unwrap();
+        a.offer_beats(&audio, 250., &grid(2, 475)).unwrap();
+        let page = a.beat_sync_page("old", "").unwrap();
+        let have = format!("{}:{}", page["epoch"].as_str().unwrap(), page["upto"]);
+        meta_set(
+            &*b.lock_connection().unwrap(),
+            &format!("beats-have:fields1:{BEAT_METHOD}:sender"),
+            &have,
+        )
+        .unwrap();
+        let page = a
+            .beat_sync_page("old", &b.beat_sync_position("sender").unwrap())
+            .unwrap();
+        b.beat_sync_apply("sender", &page).unwrap();
+        assert_eq!(beats(&b, &audio), Some(grid(2, 475)));
+    }
+
+    #[test]
+    fn reset_and_a_later_tap_survive_restart_analysis_and_sync_in_either_order() {
         for reverse in [false, true] {
             let ((_a, a), (_b, b)) = (open(), open());
             let audio = song(1, "a", Some("b"));
@@ -1378,17 +1374,13 @@ mod tests {
             set(&a, "tap", Some(tap(100.)));
             settle(&a, &b);
             let stale = b.beat_sync_page("third", "").unwrap();
-            a.request_beat_reset(&audio, "tap", true).unwrap();
-            let mut result = results(audio.clone(), None, false);
-            result.beat_grid = Some(grid(3, 0));
-            assert!(!a.finish_beat_reset(&result).unwrap());
-            assert_eq!(beats(&a, &audio), Some(old.clone()));
-            assert_eq!(a.beat_correction("tap").unwrap(), Some(tap(100.)));
-            assert!(!a.beat_reset_pending(&other));
-            result.beat_grid = Some(new.clone());
-            assert!(a.finish_beat_reset(&result).unwrap());
-            assert!(!a.beat_reset_pending(&audio));
+            a.reset_beats(&audio, "tap", true).unwrap();
+            assert_eq!(beats(&a, &audio), None);
+            assert_eq!(a.beat_correction("tap").unwrap(), None);
             assert!(a.beat_prints(&other).unwrap().is_empty());
+            set(&a, "tap", Some(tap(215.)));
+            drop(a);
+            let a = Store::open_for_test(&_a.path().join("beats.sqlite")).unwrap();
             if reverse {
                 settle(&b, &a)
             } else {
@@ -1396,10 +1388,23 @@ mod tests {
             }
             for store in [&a, &b] {
                 store.beat_sync_apply("third", &stale).unwrap();
-                store.offer_beats(&audio, 250., &old).unwrap();
+                assert_eq!(beats(store, &audio), None);
+                assert_eq!(store.beat_correction("tap").unwrap(), Some(tap(215.)));
+            }
+            save(&b, &audio, 250., old.clone());
+            settle(&a, &b);
+            assert_eq!(beats(&a, &audio), None);
+            a.offer_beats(&audio, 250., &new).unwrap();
+            if reverse {
+                settle(&b, &a)
+            } else {
+                settle(&a, &b)
+            }
+            for store in [&a, &b] {
+                store.beat_sync_apply("third", &stale).unwrap();
                 assert_eq!(beats(store, &audio), Some(new.clone()));
                 assert_eq!(beats(store, &other), Some(old.clone()));
-                assert_eq!(store.beat_correction("tap").unwrap(), None);
+                assert_eq!(store.beat_correction("tap").unwrap(), Some(tap(215.)));
             }
         }
     }

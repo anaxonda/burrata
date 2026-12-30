@@ -374,12 +374,7 @@ impl<'a> Versions<'a> {
         limit: usize,
         active: &dyn Fn() -> bool,
     ) -> Option<BeatGridMeasurement> {
-        if self.store.beat_reset_pending(self.resource)
-            || self
-                .store
-                .replacement_beats(self.resource, |_| true)
-                .is_some()
-        {
+        if self.store.beat_clock(self.resource).is_some() {
             return None;
         }
         let known = self.store.beat_prints(self.resource).ok()?;
@@ -392,8 +387,7 @@ impl<'a> Versions<'a> {
     /// Keep the result of a full analysis. Moved beats are not kept, so small
     /// errors cannot add up from version to version.
     pub fn keep(&self, duration: f64, grid: &BeatGridMeasurement) {
-        if !grid.accurate() || grid.beat_count == 0 || self.store.beat_reset_pending(self.resource)
-        {
+        if !grid.accurate() || grid.beat_count == 0 {
             return;
         }
         if let Some(print) = print(&self.onsets) {

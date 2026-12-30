@@ -294,9 +294,12 @@ pub(crate) fn with_shared(
         |d| duration.is_none_or(|expected| cache_duration_matches(resource, expected, d)),
         local,
     )?;
-    if let Some(mut grid) = store.replacement_beats(resource, |d| {
-        cache_duration_matches(resource, record.duration_seconds, d)
-    }) {
+    if store.beat_clock(resource).is_some() && resource.names_exact_audio() {
+        let Some(mut grid) = store.synced_beats(resource, |d| {
+            cache_duration_matches(resource, record.duration_seconds, d)
+        }) else {
+            return None;
+        };
         if let Some(mut previous) = record.beat_grid.take() {
             let levels = previous.levels.take();
             if previous == grid {
@@ -1745,14 +1748,22 @@ mod tests {
             let resource = AnalysisResource::RegisteredAsset {
                 asset_id: id.to_string(),
                 recording_id: asset.recording_id,
-                file_hash: asset.hash,
+                file_hash: asset.hash.clone(),
             };
-            store
-                .request_beat_reset(&resource, "fixture", true)
-                .unwrap();
+            store.reset_beats(&resource, "fixture", true).unwrap();
+            assert!(store
+                .list_analysis_records_for_assets(&[id.to_owned()])
+                .unwrap()
+                .is_empty());
+            assert!(store.beat_levels(&asset.hash).unwrap().is_none());
+            let newer = burrata_store::storage::beat_corrections::BeatCorrection {
+                reference_ms: 215.,
+                period_ms: 500.,
+            };
+            store.set_beat_correction("fixture", Some(newer)).unwrap();
             assert!(grid(id).is_some());
-            assert!(!store.beat_reset_pending(&resource));
-            assert!(store.replacement_beats(&resource, |_| true).is_some());
+            assert_eq!(store.beat_correction("fixture").unwrap(), Some(newer));
+            assert!(store.synced_beats(&resource, |_| true).is_some());
             assert!(grid(id).unwrap().levels.is_some());
 
             // Half a file is not the whole song.
@@ -2960,19 +2971,7 @@ pub fn registered_grid(
     }
     let matches = || file_matches(path, &asset.hash, active);
     matches()?;
-    let resource = AnalysisResource::RegisteredAsset {
-        asset_id: asset_id.into(),
-        recording_id: asset.recording_id.clone(),
-        file_hash: asset.hash.clone(),
-    };
-    let fresh = store.beat_reset_pending(&resource);
-    let read = || {
-        if fresh {
-            Some(None)
-        } else {
-            read_asset_cache(store, asset_id, &asset.hash).ok()
-        }
-    };
+    let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
     let enough = |g: &BeatGridMeasurement| {
         model_context.is_none_or(|n| crate::beat_detection::sufficient(g, n))
     };
@@ -2980,7 +2979,7 @@ pub fn registered_grid(
         return Some(grid);
     }
     // Another device's beats come without levels: the file is read once for them.
-    let synced = synced_file_grid(store, &asset).filter(|g| !fresh && enough(g));
+    let synced = synced_file_grid(store, &asset).filter(enough);
     let file = burrata_core::local_source::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mono =
@@ -3018,6 +3017,11 @@ pub fn registered_grid(
     {
         return None;
     }
+    let resource = AnalysisResource::RegisteredAsset {
+        asset_id: asset_id.into(),
+        recording_id: asset.recording_id.clone(),
+        file_hash: asset.hash.clone(),
+    };
     let mut grid = if let Some(grid) = synced {
         Some(grid)
     } else if let Some(limit) = model_context {
@@ -3057,13 +3061,11 @@ pub fn registered_grid(
     if !active() {
         return None;
     }
-    if fresh {
-        return store.finish_beat_reset(&record).ok()?.then_some(grid);
-    }
     keep_levels(store, &asset.hash, &mut record);
     store.save_analysis_record(asset_id,&asset.hash,ASSET_ANALYSIS_VERSION,"completed",&json!({
         "bpm":record.bpm.as_ref().map(|v|v.bpm),"key":record.key.as_ref().map(|v|&v.key),"analysis":record
     })).ok()?;
+    let _ = store.offer_beats(&record.resource, record.duration_seconds, &grid);
     Some(grid)
 }
 
