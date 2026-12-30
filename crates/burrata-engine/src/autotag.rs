@@ -4208,7 +4208,7 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let marker = fixture.path().join("output-path");
         let script = fixture.path().join("fake-ffmpeg");
-        std::fs::write(&script, format!("#!/bin/sh\nfor output do :; done\nprintf %s \"$output\" > '{}'\nprintf fixture > \"$output\"\nexec sleep 30\n", marker.display())).unwrap();
+        crate::test_script::write(&script, format!("#!/bin/sh\nfor output do :; done\nprintf %s \"$output\" > '{}'\nprintf fixture > \"$output\"\nexec sleep 30\n", marker.display())).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let task = tokio::spawn(async move {
             songrec_excerpt("unused-synthetic-input", 5.0, script.to_str().unwrap()).await

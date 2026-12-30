@@ -1,6 +1,10 @@
 //! Tauri-free provider clients for Burrata. Depends on `burrata-core` and
 //! `burrata-store`, never on the app or Tauri.
 
+#[cfg(all(test, unix))]
+#[path = "../../../tests/fixtures/test_script.rs"]
+mod test_script;
+
 pub mod artwork_cache;
 pub mod browser_snapshot;
 pub mod diagnostic_metrics;

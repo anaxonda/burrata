@@ -2,6 +2,10 @@
 //! Tauri-free audio engine pieces (output, resampling, crossfade, PCM tap).
 //! Dependency order: core, store, providers, engine, app.
 
+#[cfg(all(test, unix))]
+#[path = "../../../tests/fixtures/test_script.rs"]
+mod test_script;
+
 pub mod album_loudness;
 pub mod analysis;
 pub mod analysis_selection;

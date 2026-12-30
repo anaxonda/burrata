@@ -1,5 +1,9 @@
 //! The real binary: --help/--version, refusing a network listen, discovery
 //! file, serving, and graceful shutdown on SIGTERM and SIGINT.
+#[cfg(all(test, unix))]
+#[path = "../../../tests/fixtures/test_script.rs"]
+mod test_script;
+
 use std::{
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
@@ -214,7 +218,7 @@ async fn sigterm_reaps_bundled_bgutils() {
         ("yt-dlp", "#!/bin/sh\necho fixture\n"),
     ] {
         let path = root.join("tools").join(name);
-        fs::write(&path, body).unwrap();
+        crate::test_script::write(&path, body).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     fs::write(

@@ -421,7 +421,7 @@ fn ffmpeg_demand_then_track_change_reaps_stalled_child() {
     let marker = dir.path().join("started");
     let media = dir.path().join("fixture");
     std::fs::write(&media, [0; 32]).unwrap();
-    std::fs::write(
+    crate::test_script::write(
         &ffmpeg,
         r#"#!/bin/sh
 echo $$ > "$(dirname "$0")/started"

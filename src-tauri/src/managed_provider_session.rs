@@ -4321,7 +4321,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let args_file = temp.path().join("args");
         let binary = temp.path().join("fake-chromium");
-        fs::write(
+        crate::test_script::write(
             &binary,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}.tmp'\nsleep 0.05\nprintf 'XDG_CONFIG_HOME=%s\\nXDG_DATA_HOME=%s\\nXDG_CACHE_HOME=%s\\nXDG_STATE_HOME=%s\\nBURRATA_APP_DATA=%s\\n' \"$XDG_CONFIG_HOME\" \"$XDG_DATA_HOME\" \"$XDG_CACHE_HOME\" \"$XDG_STATE_HOME\" \"$BURRATA_APP_DATA\" >> '{}.tmp'\nmv '{}.tmp' '{}'\nsleep 30\n",

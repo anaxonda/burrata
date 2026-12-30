@@ -919,7 +919,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let fake_ffmpeg = directory.path().join("streaming-ffmpeg");
-        std::fs::write(
+        crate::test_script::write(
             &fake_ffmpeg,
             "#!/bin/sh\nprintf '\\000\\000\\000\\000'\nexec sleep 10\n",
         )

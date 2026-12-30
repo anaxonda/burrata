@@ -26582,7 +26582,7 @@ mod tests {
             "acodec":"aac","vcodec":"none","protocol":"https","ext":"m4a",
             "channel_id":"UC-cnCe5zradDZlcI8YZboBg","channel":"John Denver",
             "channel_is_verified":true,"track":"Matthew","artists":["John Denver","Wrong Guest"]});
-        std::fs::write(
+        crate::test_script::write(
             &executable,
             format!(
                 "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\ncat <<'FIXTURE'\n{output}\nFIXTURE\n"

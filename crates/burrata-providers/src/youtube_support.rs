@@ -3445,7 +3445,7 @@ mod tests {
     fn helper_test_manager(dir: &Path, python_body: &str) -> YouTubeSupportManager {
         use std::os::unix::fs::PermissionsExt;
         let node = dir.join("fake-node");
-        fs::write(&node, "#!/bin/sh\nexec python3 \"$@\"\n").unwrap();
+        crate::test_script::write(&node, "#!/bin/sh\nexec python3 \"$@\"\n").unwrap();
         fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
         let script = dir.join("server.py");
         fs::write(&script, python_body).unwrap();
@@ -3485,7 +3485,8 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let manager = helper_test_manager(dir.path(), "");
-        fs::write(dir.path().join("fake-node"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+        crate::test_script::write(dir.path().join("fake-node"), "#!/bin/sh\nexec sleep 60\n")
+            .unwrap();
 
         let (listener_tx, mut listener_rx) = tokio::sync::mpsc::channel(1);
         let readiness = manager.ensure_provider_with_probe_gate(|_| {
@@ -3581,7 +3582,7 @@ with http.server.HTTPServer(('127.0.0.1', int(sys.argv[2])), Handler) as server:
 
         let dir = tempfile::tempdir().unwrap();
         let manager = helper_test_manager(dir.path(), "");
-        fs::write(
+        crate::test_script::write(
             dir.path().join("fake-node"),
             r#"#!/bin/sh
 [ "$2" = "--port" ] && [ "$4" = "--host" ] && [ "$5" = "127.0.0.1" ] || exit 2

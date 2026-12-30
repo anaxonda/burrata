@@ -7,6 +7,10 @@
 #[link(name = "resource", kind = "static", modifiers = "-bundle")]
 extern "C" {}
 
+#[cfg(all(test, unix))]
+#[path = "../../tests/fixtures/test_script.rs"]
+mod test_script;
+
 pub use burrata_providers::acoustid_verification;
 pub use burrata_providers::acquisition;
 pub mod acquisition_host;

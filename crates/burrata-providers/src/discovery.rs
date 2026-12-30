@@ -3317,7 +3317,7 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let yt_dlp = temp.path().join("yt-dlp-fixture");
-        std::fs::write(
+        crate::test_script::write(
             &yt_dlp,
             "#!/bin/sh\nprintf '%s\\n' '{\"entries\":[{\"id\":\"fixture1234\",\"title\":\"Artist - Fixture Song\",\"artist\":\"Artist\",\"track\":\"Fixture Song\",\"duration\":180,\"webpage_url\":\"https://www.youtube.com/watch?v=fixture1234\"}]}'\n",
         )

@@ -231,7 +231,7 @@ else:
 "##,
             root = root.to_string_lossy()
         );
-        std::fs::write(&helper, script).unwrap();
+        crate::test_script::write(&helper, script).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
         let store =
             Arc::new(crate::storage_open::open_store(&root.join("fixture.sqlite")).unwrap());

@@ -178,7 +178,7 @@ else:
                     "False"
                 },
             );
-            std::fs::write(&helper, script).unwrap();
+            crate::test_script::write(&helper, script).unwrap();
             std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
             // Interpreter startup is fixture preparation, not the invariant
             // under test. Keep the exact helper path/interpreter and warm it
@@ -190,20 +190,7 @@ else:
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
-            // Concurrent test subprocesses can briefly inherit the script's
-            // write descriptor during fork, until they exec their own helper.
-            let mut warmup = loop {
-                match warmup_command.spawn() {
-                    Ok(child) => break child,
-                    Err(error)
-                        if error.raw_os_error() == Some(libc::ETXTBSY)
-                            && helper_warmup_started.elapsed() < Duration::from_secs(1) =>
-                    {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("fake extractor warmup must start: {error}"),
-                }
-            };
+            let mut warmup = warmup_command.spawn().expect("fake extractor warmup must start");
             loop {
                 if let Some(status) = warmup.try_wait().unwrap() {
                     assert!(status.success(), "fake extractor warmup failed");
