@@ -51,6 +51,7 @@
     onDownloads,
     activeJobs = 0,
     width = 200,
+    partyButton,
     compact = false,
     drawerMode = compact,
     onToggleCollapsed,
@@ -105,6 +106,7 @@
     onDownloads?: () => void;
     activeJobs?: number;
     width?: number;
+    partyButton?: import("svelte").Snippet;
     compact?: boolean;
     drawerMode?: boolean;
     onToggleCollapsed?: () => void;
@@ -428,6 +430,7 @@
     <div class="library-brand" aria-label="Burrata">
       <img class="brand-mark" src={burrataLogo} alt="" width="30" height="30" /><span>burrata</span>
     </div>
+    {@render partyButton?.()}
     <button type="button" class="header-settings" class:active={view === "settings"} title={settingsBadge ? "Settings: an update is available" : "Settings"} aria-label={settingsBadge ? "Settings, update available" : "Settings"} onclick={() => { onSettings(); closeDrawer(); }}>
       <SettingsIcon size={18} />{#if settingsBadge}<span class="settings-badge" aria-hidden="true"></span>{/if}
     </button>
@@ -624,6 +627,7 @@
   .resizing { user-select:none; }
   /* The name, Settings and the collapse button share the default 200px sidebar: the negative margin keeps "burrata" whole. */
   .library-topbar { display:flex; align-items:center; justify-content:space-between; gap:2px; margin:0 -4px 26px; }
+  .library-topbar > :global(button.party-button) { order: 0; }
   .library-brand {
     display: flex;
     align-items: center;

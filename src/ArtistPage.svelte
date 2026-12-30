@@ -75,7 +75,7 @@ import { compareTrackText } from "./lib/track-sort";
   let {
     activeTrack,
     artistName = null,
-    mobilePrelude, mobileBack, partyButton, findNameOnlyArtist, onUpgradeArtist,
+    mobilePrelude, mobileBack, findNameOnlyArtist, onUpgradeArtist,
     initialArtistRef = null,
     bandcampTrackOrigin = null,
     onRetrySpotifyArtist,
@@ -135,7 +135,7 @@ import { compareTrackText } from "./lib/track-sort";
     playingTrackId = "",
     bufferingTrackId = "",
     paused = false, showProviderCounts = true, albumPlaybackSourceOrder = [],
-  }: ArtistPageProps & { mobilePrelude?: Snippet; mobileBack?: Snippet; partyButton?: Snippet; hostFeatures?: boolean; findNameOnlyArtist?: (name: string, songTitle: string | null | undefined, signal: AbortSignal) => Promise<NameFallbackResult>; onUpgradeArtist?: (result: Extract<NameFallbackResult, { status: "resolved" }>) => void; artistBiographySourceOrder?: readonly string[]; artistImageSourceOrder?: readonly string[]; showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
+  }: ArtistPageProps & { mobilePrelude?: Snippet; mobileBack?: Snippet; hostFeatures?: boolean; findNameOnlyArtist?: (name: string, songTitle: string | null | undefined, signal: AbortSignal) => Promise<NameFallbackResult>; onUpgradeArtist?: (result: Extract<NameFallbackResult, { status: "resolved" }>) => void; artistBiographySourceOrder?: readonly string[]; artistImageSourceOrder?: readonly string[]; showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
 
   let query = $state("");
   let results = $state<ArtistSearchResult[]>([]);
@@ -2398,7 +2398,6 @@ import { compareTrackText } from "./lib/track-sort";
     {/snippet}
     <ArtistBanner class={`artist-heading ${oneRow ? "one-row" : ""}`} back={mobileBack} originalName={display.original} name={display.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : undefined} artworkUrl={shownProfile?.imageUrl} portraitTools={oneRow ? undefined : photoSource} details={oneRow ? undefined : artistFacts}>
       {#snippet actions()}
-        {@render partyButton?.()}
         {#if !bandcampLabel && onPlayTrack}
           {@const disabled = busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))}
           <CollectionActions name={display.name || "artist"} {disabled} onPlay={() => void playArtist(false)} onShuffle={oneRow ? undefined : () => void playArtist(true)} />

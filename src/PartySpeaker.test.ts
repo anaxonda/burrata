@@ -56,6 +56,21 @@ it("shows only the current host request and clears speaker notices on recovery f
     state.revision++;
     await poll();
     expect(bar()).toBeUndefined();
+    (instance as { show(): void }).show();
+    await vi.advanceTimersByTimeAsync(0);
+    const refuse = [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find(b => b.textContent === "Refuse")!;
+    state.request = null;
+    refuse.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bar()).toBeUndefined();
+    expect(document.querySelector("dialog")?.textContent).not.toContain("Refuse");
+    document.querySelector<HTMLButtonElement>('dialog [aria-label="Close"]')!.click();
+    // No speaker poll saw the empty interval.
+    state.request = "a";
+    state.revision++;
+    await poll();
+    expect(bar()).toBe("Ann wants to be host.");
+    document.querySelector<HTMLButtonElement>('.party-bar [aria-label="Close"]')!.click();
     state.request = "b";
     await poll();
     expect(bar()).toBe("Jo wants to be host.");

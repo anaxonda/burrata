@@ -13931,7 +13931,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {:else}
   {#if serverUnreachable}<div class="server-offline-notice" role="status"><span>{location.host}</span><span>&nbsp;not reachable — retrying…</span></div>{/if}
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
-  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} personalEntries={!hostTools && page.personal} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} showRadio={!hostTools && page.views!.includes("radio")} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
+  {#snippet partyTrigger()}
+    {#if partySpeaker && !showFullNowPlaying}
+      {@const label = partyWaiting ? "Party, request waiting" : "Party"}
+      <button type="button" class="icon-button party-button" class:waiting={partyWaiting} data-testid="party-controls-open" data-party-connected={remoteParty && partyState?.connected ? "" : undefined}
+        aria-label={label} title={label} aria-haspopup="dialog" onclick={() => partySpeaker?.show()}><PartyHat size={22} /></button>
+    {/if}
+  {/snippet}
+  <LibrarySidebar partyButton={!phone && !sidebarCompact ? partyTrigger : undefined} bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} personalEntries={!hostTools && page.personal} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} showRadio={!hostTools && page.views!.includes("radio")} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "radio") void openRadioDirectory(); else if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
@@ -13942,13 +13949,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} style:--party-bar-height={guestPartyBar || remoteParty ? `${partySpeaker ? partyBarHeight : 0}px` : null} tabindex="-1" inert={showFullNowPlaying}>
     {#snippet partyButton()}
       {#if !phoneHomeShown}{@render partyTrigger()}{/if}
-    {/snippet}
-    {#snippet partyTrigger()}
-      {#if partySpeaker && !showFullNowPlaying}
-        {@const label = partyWaiting ? "Party, request waiting" : "Party"}
-        <button type="button" class="icon-button party-button" class:waiting={partyWaiting} data-testid="party-controls-open"
-          aria-label={label} title={label} aria-haspopup="dialog" onclick={() => partySpeaker?.show()}><PartyHat size={22} /></button>
-      {/if}
     {/snippet}
     {#snippet mobileListBack()}
       <button type="button" class="icon-button mobile-list-navigation mobile-list-back" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
@@ -14025,7 +14025,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if phone && phoneRoot && (!playlistHeroVisible || phoneHomeShown)}
         <div class="phone-library-heading">
           <h1>{phoneHomeShown ? "Library" : sections[phoneRoot]}</h1>
-          {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
+          {#if phoneHomeShown}{@render partyTrigger()}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         </div>
       {:else if playlistHeroVisible}
         <h1 class="sr-only">{pageHeading}</h1>
@@ -14062,7 +14062,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if phone && hasPageOptions && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>
       {/if}
-      {#if !phone || view !== "search"}{@render partyTrigger()}{/if}
+      {#if phone ? view !== "search" && !phoneHomeShown : sidebarCompact}{@render partyTrigger()}{/if}
       {#if !phone}<div class="header-search-slot" data-testid="header-search-slot">
         <!-- A page's bar can read its own page state for one flush after that page goes away: contain that, and start fresh for the next owner. -->
         {#key headerDock.owner}<svelte:boundary onerror={() => {}}>{@render headerDock.content?.()}{#snippet failed()}{/snippet}</svelte:boundary>{/key}
@@ -14310,7 +14310,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <p role="status">Finding artist…</p>
           </div>
         {:else}
-        <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={{ ...artistPageProps, partyButton: phone ? partyButton : undefined, mobilePrelude: phone ? mobileListPrelude : undefined, mobileBack: phone ? mobileListBack : undefined }} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}{/if}
+        <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={{ ...artistPageProps, mobilePrelude: phone ? mobileListPrelude : undefined, mobileBack: phone ? mobilePartyBack : undefined }} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}{/if}
       </section>
     {:else if view === "settings"}
       <section class="settings" class:tab-page={phone && phoneTabPage} aria-label="Settings">
@@ -14741,7 +14741,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" componentProps={{ ...radioViewProps, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
     {:else if view === "source-browser"}
       {#if provider==="spotify" || provider==="youtube"}{#key `${provider}:${remoteOwner}:${remotePlaylistUrl}`}
-        {#if remotePlaylistUrl}<LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRemotePlaylistDetail} label="remote playlist" componentProps={{ ...remotePlaylistDetailProps, mobileListActions: phone ? mobileListActions : undefined, mobileBack: phone ? mobileListBack : undefined }} />
+        {#if remotePlaylistUrl}<LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRemotePlaylistDetail} label="remote playlist" componentProps={{ ...remotePlaylistDetailProps, mobileListActions: phone ? mobileListActions : undefined, mobileBack: phone ? mobilePartyBack : undefined }} />
         {:else if remoteOwner}<LazyView loader={loadRemotePlaylists} label="remote playlists" componentProps={remotePlaylistsProps} />
         {:else}<section class="provider-search-fallback"><h2>Search {provider === "spotify" ? "Spotify" : "YouTube"} playlists</h2><p>Use main Search to find public playlists. Saved account playlists stay in the sidebar.</p><button class="primary" onclick={() => void searchProviderPlaylists(provider as "spotify" | "youtube")}>Search playlists</button></section>{/if}
       {/key}{:else}<SourcePresets {provider} onImport={importPreset} onOpen={(url)=>void run(()=>call("open_external_url",{url}))} />{/if}
@@ -14799,7 +14799,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p>Enable the server in Connections to browse its library.</p>
       {/if}
     {:else if view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)}
-      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobileListBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), listeningSorts: hostTools, page, onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, ...(hostTools ? {} : { onSearchAlbumYouTube: undefined, onSearchAlbumSoulseek: undefined, soulseekSearchAvailable: false, onOpenComposerArtist: undefined }), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobilePartyBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), listeningSorts: hostTools, page, onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, ...(hostTools ? {} : { onSearchAlbumYouTube: undefined, onSearchAlbumSoulseek: undefined, soulseekSearchAvailable: false, onOpenComposerArtist: undefined }), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
     {:else}
       {#snippet mainTrackActions()}
       {#if view !== "library"}
@@ -14928,7 +14928,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/snippet}
       {#snippet playlistHeroHeader()}
                 <header class="playlist-header playlist-scroll-header" class:one-row={playlistOneRow}>
-      {#if phone}<div class="hero-back">{@render mobileListBack()}</div>{/if}
+      {#if phone}<div class="hero-back">{@render mobilePartyBack()}</div>{/if}
       <div class="playlist-identity">
         {#if playlistHeroVisible}<div class="playlist-hero-cover" aria-hidden="true">
           <PlaylistArtwork coverUrl={view === "collections" ? (currentCollection as { artworkUrl?: string | null } | undefined)?.artworkUrl : undefined} urls={playlistHeroArtwork} fallback={view === "favorites" ? "♥︎" : "♫"} />
@@ -15889,7 +15889,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   .party-ended h1 { margin: 0; color: var(--party); font-size: 1.4rem; }
   .app-shell { --party: #e879f9; }
   .app-shell.light { --party: #a21caf; }
-  .party-button { position: relative; flex: none; order: 4; margin-inline-start: auto; width: 36px; height: 36px; padding: 0; display: grid; place-items: center; }
+  .party-button { position: relative; flex: none; order: 4; margin-inline-start: auto; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
+  .phone-library-heading > .party-button { order: 0; }
   .party-button.waiting::after { content: ""; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--party); }
   .app-shell.phone .party-button { width: 44px; height: 44px; }
   main > header:has(> .party-button) { flex-wrap: nowrap; }

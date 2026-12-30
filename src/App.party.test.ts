@@ -93,8 +93,17 @@ it("uses only the party session for search, playback, history and ownership on t
   expect(button(".party-vote svg")).toBeTruthy();
   expect(button(".party-vote").getAttribute("aria-pressed")).toBe("false");
   expect(button(".party-bar")).toBeNull();
+  expect(button(".library-topbar .party-button + .header-settings")).toBeTruthy();
+  expect(button("main .party-button")).toBeNull();
+  vi.stubGlobal("innerWidth", 820);
+  window.dispatchEvent(new Event("resize"));
+  await vi.waitFor(() => expect(button("main > header > .party-button")).toBeTruthy());
+  expect(button(".library-sidebar .party-button")).toBeNull();
+  vi.stubGlobal("innerWidth", 1200);
+  window.dispatchEvent(new Event("resize"));
+  await vi.waitFor(() => expect(button(".library-topbar .party-button")).toBeTruthy());
   expect(button("main").style.getPropertyValue("--party-bar-height")).toBe("0px");
-  button('header [aria-label="Party"]').click();
+  button('.library-topbar [aria-label="Party"]').click();
   await vi.waitFor(() => expect(button("dialog h3")?.textContent).toBe("Party"));
   expect(button("dialog .party-name").textContent).toBe("Test party");
   expect(button("dialog .actions").textContent).toContain("1 of 3 queued");
@@ -271,7 +280,13 @@ it("restores a party search on hard reload after a slow first grant", async () =
   await vi.waitFor(() => expect(document.querySelector(".party-bar")?.textContent).toContain("Connecting to the party…"), { timeout: 3500 });
   expect(document.body.textContent).not.toContain("has not shared");
   expect(sources).toEqual([]);
+  const smoke = import.meta.glob("../scripts/dev/party-plain-http-check.mjs", { query: "?raw", import: "default", eager: true });
+  const selector = String(Object.values(smoke)[0]).match(/party-join.*?\n  await waitFor\("!!document.querySelector\('([^']+)'\)/)?.[1];
+  expect(selector).toBeTruthy();
+  expect(document.querySelector(".party-button")).toBeTruthy();
+  expect(document.querySelector(selector!)).toBeNull();
   ready();
+  await vi.waitFor(() => expect(document.querySelector(selector!)).toBeTruthy());
   await vi.waitFor(() => expect(sources).toEqual(["deezer"]), { timeout: 4000 });
   expect(document.querySelector<HTMLInputElement>(".search-form input")?.value).toBe("Glass");
   expect(calls.mock.calls.map(([name]) => name).filter(name => !http.allows(name))).toEqual([]);
@@ -303,10 +318,16 @@ it("opens the shared playlist list on a phone when the grant arrives before moun
   await webDevice.party!.refresh();
   await vi.waitFor(() => expect(document.querySelector(".phone-playlists-page")?.textContent).toContain("In the hills"));
   expect(document.body.textContent).not.toContain("By the water");
+  const playlist = [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-row .phone-row-main")].find(row => row.textContent?.includes("In the hills"));
+  playlist!.click();
+  await vi.waitFor(() => expect(document.querySelector(".playlist-header .hero-back .mobile-list-back ~ .party-button")).toBeTruthy());
+  expect(document.querySelector(".playlist-scroll-search[data-hero-row] .party-button")).toBeTruthy();
+  document.querySelector<HTMLButtonElement>(".playlist-header .mobile-list-back")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".phone-playlists-header .party-button")).toBeTruthy());
   // The playlists section stays mounted beneath Library home.
   document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
   await vi.waitFor(() => expect(document.querySelector(".phone-home-header .phone-home-settings")).toBeTruthy());
-  expect(document.querySelector(".phone-home-header .party-button")).toBeTruthy();
+  expect(document.querySelector(".phone-home-header .party-button + .phone-home-settings")).toBeTruthy();
   expect(document.querySelectorAll(".party-button")).toHaveLength(1);
 });
 

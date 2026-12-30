@@ -1350,7 +1350,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* ---- Hero pages: Back sits in the hero's top-left corner, no bar above it (ArtistBanner `back`, playlist headers). ---- */
 .app-shell.phone .hero-back { position: absolute; z-index: 3; top: 0; left: 0; display: flex; }
 /* 44px target, 36px disc: readable on any artwork. */
-.app-shell.phone .hero-back > .mobile-list-navigation {
+.app-shell.phone .hero-back > :is(.mobile-list-navigation, .party-button) {
   width: 44px; min-width: 0; height: 44px; min-height: 44px; padding: 0; border: 4px solid transparent; border-radius: 50%; box-shadow: none;
   background: color-mix(in srgb, var(--base) 72%, transparent) padding-box; color: var(--text);
 }
@@ -1677,8 +1677,20 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone :has(> .mobile-list-title) > .party-button { order: -1; }
 .app-shell.phone .phone-playlists-header:has(> .party-button) { gap: 2px; flex-wrap: nowrap; }
 .app-shell.phone .phone-playlists-header:has(> .party-button) > .list-header { flex: 1 1 0; min-width: 0; }
-/* Hero pages also render Back in the filter header. Keep Party there only. */
-.app-shell.phone .hero-back > .party-button { display: none; }
+.app-shell.phone .phone-library-heading > .party-button + .phone-home-settings { margin-left: 0; }
+/* Back and Party share the hero until its sticky row takes over. */
+.app-shell.phone [data-hero-row]:not([data-pinned]) .list-header > .party-button { display: none; }
+.app-shell.phone :has(> [data-hero-row][data-pinned]) .hero-back > .party-button { visibility: hidden; }
+.app-shell.phone .hero-back:has(> .party-button) { right: 0; pointer-events: none; }
+.app-shell.phone .hero-back:has(> .party-button) > button { pointer-events: auto; }
+.app-shell.phone .one-row > .hero-back > .party-button { position: absolute; top: 4px; right: 0; }
+.app-shell.phone :is(.artist-heading, .playlist-header).one-row:has(.party-button) { padding-right: 44px; }
+.app-shell.phone .album-hero.one-row:has(.party-button) .identity > .artist-name { margin-right: 44px; }
+/* Trade cover width for the button without changing the cover's layout height or rewrapping the text. */
+.app-shell.phone :is(.artist-banner, .playlist-header):not(.one-row):has(> .hero-back > .party-button) :is(.identity, .playlist-identity) { margin-right: 36px; }
+.app-shell.phone :is(.artist-banner, .playlist-header):not(.one-row):has(> .hero-back > .party-button) :is(.portrait, .playlist-hero-cover) {
+  margin-right: -36px; scale: .5; transform-origin: left bottom;
+}
 .app-shell.phone .station-page-options:has(.party-button) { display: flex; }
 .app-shell.phone .station-hero:has(.party-button) .eyebrow { visibility: hidden; height: 36px; }
 .app-shell.phone.phone-small :has(> .mobile-list-title) > .party-button { order: 4; }

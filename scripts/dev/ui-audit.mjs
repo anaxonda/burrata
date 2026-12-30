@@ -10,7 +10,7 @@ const arg = (n, f) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ?
 const OUT = path.resolve(arg("out", "audit-shots")), URL_BASE = arg("url", "http://127.0.0.1:14203");
 const layout = arg("layout", "");
 const ONLY = arg("only", "").split(",").filter(Boolean);
-const VPS = arg("vp", "320x568,360x760,390x844,844x390,820x1180,1440x900").split(",").map(s => s.split("x").map(Number));
+const VPS = arg("vp", "320x568,360x760,375x812,390x844,844x390,820x1180,1440x900").split(",").map(s => s.split("x").map(Number));
 const THEMES = arg("theme", "dark,light").split(",");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 fs.mkdirSync(OUT, { recursive: true });
@@ -63,7 +63,7 @@ function auditParty({ owner = false, active = true, delegated = false, speaker =
   const link = { display: "TIDE 4382", code: "TIDE4382", link: "https://music.example/#party=TIDE4382", expiresAt: Date.now()/1000+7200 };
   const defaults = { ...settings, hostName: "Lena’s party", queueLimit: 3, allowPlayNext: false, sharing: { savedMusic: false, playlists: 0 } };
   const artist = { provider: "musicbrainz", id: "mb-aurora" };
-  const release = { release: { provider: "discogs", id: "123" }, title: "Glass Harbour", sourceUrl: "https://www.discogs.com/release/123",
+  const release = { release: { provider: "discogs", id: "123" }, title: "Glass Harbour at the Observatory on a Long Winter Night", sourceUrl: "https://www.discogs.com/release/123",
     format: "Vinyl, LP, Album", artworkUrl: cover(0), tracks: [], credits: [{ name: "Aurora Vale", artist, role: "artist credit", sourceUrl: "https://musicbrainz.org/artist/mb-aurora" }] };
   const answer = async (name, args) => {
     switch (name) {
@@ -77,6 +77,10 @@ function auditParty({ owner = false, active = true, delegated = false, speaker =
       case "list_collections": case "list_playlists": return ["By the water", "Late nights at the Glass Harbour Observatory"].map((name,i) => ({ id: "c"+i, name, trackCount: 12, durationSeconds: 2964, artworkUrl: cover(i) }));
       case "ui_list_tracks_page": case "list_tracks_page": case "get_release_tracks": return { tracks: tracks.slice(1), total: 12, offset: 0, limit: 50 };
       case "get_release_editions": case "catalog_artist_suggestions": case "catalog_search_release_links": return [];
+      case "get_artist_profile": {
+        const profile = await invoke(name, args);
+        return { ...profile, imageUrl: cover(0), artist: { ...profile.artist, name: "Aurora Vale and the Glass Harbour Orchestra" } };
+      }
       case "get_artist_tracks": return { artist, items: tracks, warnings: [] };
       case "get_lyrics": return { status: "synced", provider: "lrclib", lines: [
         "The lighthouse counts the hours", "On the windows of the train", "We took the long way home",
@@ -130,10 +134,57 @@ async function visible(p, selector, text = "", inViewport = true) {
   throw new Error("Missing visible " + selector + " " + text);
 }
 
+// Serialized into the guest page. Removing the actual trigger also disables :has() layout rules.
+function partyPlacement(scene, pinned) {
+  const rect = el => el.getBoundingClientRect();
+  const phone = document.querySelector(".app-shell.phone");
+  const buttons = [...document.querySelectorAll(".party-button")].filter(el => {
+    const b = rect(el);
+    return b.width && b.bottom > 0 && b.top < innerHeight && getComputedStyle(el).visibility !== "hidden";
+  });
+  if (buttons.length !== 1) return "Expected one visible Party button";
+  const button = buttons[0], box = rect(button);
+  if (phone && (box.width < 44 || box.height < 44)) return "Party target too small";
+  if (![box.left + 2, box.right - 2].every(x => button.contains(document.elementFromPoint(x, box.top + box.height / 2)))) return "Party covered";
+  const header = button.closest("header, .library-topbar, .search-form, [data-hero-row], .phone-playlists-header") || button.parentElement;
+  const height = rect(header).height;
+  const marker = document.createComment("Party");
+  button.replaceWith(marker);
+  const without = rect(header).height;
+  marker.replaceWith(button);
+  if (height !== without) return "Party changed header height from " + without + " to " + height;
+  const sameLine = other => Math.abs(box.top + box.height / 2 - other.top - other.height / 2) <= 2;
+  const gear = document.querySelector(phone ? ".phone-home-settings" : ".library-sidebar:not(.compact) .header-settings");
+  if (phone && !phone.classList.contains("phone-landscape") && scene.name === "party-guest-home" && !gear?.getClientRects().length) return "Missing Library Settings";
+  if (gear?.getClientRects().length) {
+    const gap = rect(gear).left - box.right;
+    if (button.nextElementSibling !== gear || gap < 0 || gap > 8 || !sameLine(rect(gear))) return "Party must sit immediately left of Settings";
+  } else if (!phone && (!button.matches("main > header > .party-button") || !sameLine(rect(header.querySelector(".navigation-controls"))))) {
+    return "Party missing from the navigation row";
+  }
+  if (phone && scene.partyHero) {
+    const row = pinned ? "[data-hero-row][data-pinned]" : ".hero-back";
+    if (!button.closest(row) || !sameLine(rect(button.closest(row).querySelector(".mobile-list-back")))) return "Party must share the Back row";
+    if (!pinned && Math.abs(rect(header).right - box.right) > 5) return "Party missing from the top right";
+  }
+  for (const item of header.querySelectorAll("h1, h2, button, input, summary, [role=tab]")) {
+    if (item === button || item.contains(button)) continue;
+    const b = rect(item);
+    if (b.width && b.height && b.right > box.left && b.left < box.right && b.bottom > box.top && b.top < box.bottom) return "Party overlaps " + item.className;
+  }
+  return "ok";
+}
+
+async function checkParty(p, sc, pinned = false) {
+  const result = await p.eval(`(${partyPlacement})(${JSON.stringify(sc)}, ${pinned})`);
+  if (result !== "ok") throw new Error(result || "Party layout measurement failed");
+}
+
 const scenes = JSON.parse(fs.readFileSync(new URL("./ui-audit.scenes.json", import.meta.url), "utf8"));
 let failures = 0;
 for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
   if (ONLY.length && !ONLY.includes(sc.name)) continue;
+  if (w === 375 && !arg("vp", "") && !sc.name.startsWith("party-guest-")) continue;
   const p = await session({ name: `${w}x${h}`, width: w, height: h, mobile: w < 700 || h < 500 }, theme);
   try {
     await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const inv = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => ["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(c === "call_shared_tool" ? a.name : c) ? null : inv(c, a); })()` });
@@ -148,7 +199,7 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
         await visible(p, "#guest-permissions:not(:disabled)", "", false);
         await p.eval("document.querySelector('#guests-parties-title').scrollIntoView({block:'center'})");
         await sleep(400);
-      } else if (sc.name === "party-guest-album") {
+      } else if (sc.partyHero && sc.steps[0]?.click) {
         await visible(p, sc.steps[0].click, "", false);
       } else if (sc.name.startsWith("party-guest-")) {
         await visible(p, ".party-button");
@@ -171,14 +222,7 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
       if (sc.expectVisible) await visible(p, sc.expectVisible);
       if (sc.name.startsWith("party-guest-") && !await p.eval('!!document.querySelector(".np-open, dialog[open], .party-ended")')) {
         await visible(p, ".party-button");
-        const reachable = await p.eval(`(() => {
-          const buttons = [...document.querySelectorAll(".party-button")].filter(b => b.getClientRects().length);
-          if (buttons.length !== 1) return false;
-          const button = buttons[0], box = button.getBoundingClientRect();
-          if (button.closest(".phone") && (box.width < 44 || box.height < 44)) return false;
-          return [box.left + 2, box.right - 2].every(x => button.contains(document.elementFromPoint(x, box.top + box.height / 2)));
-        })()`);
-        if (!reachable) throw new Error("Party button is duplicated, too small or covered");
+        await checkParty(p, sc);
       }
       if (sc.expectAbsent && await p.eval(`!!document.querySelector(${JSON.stringify(sc.expectAbsent)})`)) {
         throw new Error("Unexpected element " + sc.expectAbsent);
@@ -188,16 +232,18 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
     await p.shot(file);
     const ov = await p.eval(`(() => { const o = []; for (const e of document.querySelectorAll("body *")) { const b = e.getBoundingClientRect(); if (b.width && (b.right > innerWidth + 1 || b.left < -1) && getComputedStyle(e).position !== "fixed" && !e.closest("[aria-hidden=true],.sr-only")) { o.push((e.className?.baseVal ?? e.className ?? "").toString().slice(0, 40) + "@" + Math.round(b.left) + "-" + Math.round(b.right)); if (o.length > 4) break; } } return o.join(" | "); })()`);
     console.log(path.basename(file), ov ? "OVERFLOW " + ov : "", p.errors().slice(0, 2), process.env.UNK ? await p.eval("JSON.stringify([...new Set(window.__unknown)])") : "");
-    if (sc.scroll) {
-      const status = await p.eval(`(${prepareScroll})(${JSON.stringify(sc.scroll)})`);
+    const partyScroll = sc.partyHero && await p.eval('!!document.querySelector(".app-shell.phone:not(.phone-landscape)")');
+    if (sc.scroll || partyScroll) {
+      const status = await p.eval(`(${prepareScroll})(${JSON.stringify(sc.scroll || sc.partyHero)})`);
       if (status !== "ready") {
         console.warn(sc.name, "scroll audit skipped:", status);
-        if (sc.scroll === ".station-history-toolbar" || !status || status === "missing") failures++;
+        if (partyScroll || sc.scroll === ".station-history-toolbar" || !status || status === "missing") failures++;
         continue;
       }
       for (const phase of ["pinned", "scrolled", "back"]) {
         await p.eval(`window.auditScroll("${phase}")`);
         await sleep(300);
+        if (partyScroll) await checkParty(p, sc, phase !== "back");
         const errors = await p.eval(`window.auditMeasure("${phase}")`);
         if (!errors || errors.length) {
           failures++;

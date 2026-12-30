@@ -67,6 +67,14 @@
   const request = $derived(pending ? roles?.request : null);
   let dismissed = $state<string | null>(null);
   $effect(() => { if (request !== dismissed) dismissed = null; });
+  function controlsChanged(action: string) {
+    if (action === "refuse" && roles) {
+      // Retire the old poll result even if the same person asks again before the next poll.
+      roles = { ...roles, request: null, pending: false };
+      dismissed = null;
+    }
+    onchange?.();
+  }
   const requester = $derived(request && request !== dismissed && roles?.members?.find(m => m.id === request)?.name);
   const offline = $derived(!connected || (starter && !roles) || (monitor && error));
   let connecting = $state(false);
@@ -100,7 +108,7 @@
     {/if}
   </div>
 {/if}
-<PartyControls bind:this={sheet} external integrated={!starter} {summary} name={guest?.partyName || guest?.settings?.hostName || roles?.settings?.hostName || "Party"} {onchange}>
+<PartyControls bind:this={sheet} external integrated={!starter} {summary} name={guest?.partyName || guest?.settings?.hostName || roles?.settings?.hostName || "Party"} onchange={controlsChanged}>
   {@render children?.()}
   {#if starter && trackId}
     {@const id = trackId}

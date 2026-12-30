@@ -26,7 +26,7 @@
     children?: import("svelte").Snippet;
     integrated?: boolean;
     owner?: boolean;
-    onchange?: () => void;
+    onchange?: (action: string) => void;
   } = $props();
   let open = $state(false);
   let editing = $state(false);
@@ -67,7 +67,7 @@
     try {
       await partyTool("party_control", { action, partyId: view.partyId, revision: view.revision, ...extra });
       if (action === "end") open = false;
-      onchange?.();
+      onchange?.(action);
     } catch (failure) {
       error = errorText(failure, "The party changed. Try again.");
       if (action === "settings") throw failure;
