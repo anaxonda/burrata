@@ -772,10 +772,12 @@ async fn analyze_one(
         }
     };
     let Some(candidate) = resolved.candidate.as_ref() else {
+        let _ = store.clear_stream_audio(&track.id);
         result.error = Some("Resolved source has no stable provider recording identity".into());
         return result;
     };
     if !matches_expected_source(candidate, exact_source) {
+        let _ = store.clear_stream_audio(&track.id);
         result.error = Some("Resolved playback source changed; no analysis was cached".into());
         return result;
     }
@@ -788,6 +790,7 @@ async fn analyze_one(
         .and_then(crate::stream_analysis::StreamAudioVariant::identity_sha256)
         .is_some_and(|expected| Some(expected) != resolved_variant_digest)
     {
+        let _ = store.clear_stream_audio(&track.id);
         result.error = Some("Resolved audio format changed; no analysis was cached".into());
         return result;
     }
@@ -797,6 +800,7 @@ async fn analyze_one(
         selected_candidate,
         resolved_variant.as_ref(),
     ) else {
+        let _ = store.clear_stream_audio(&track.id);
         result.error = Some("Resolved provider does not support stable stream analysis".into());
         return result;
     };
@@ -875,11 +879,14 @@ async fn analyze_one(
             Some("Resolved recording duration is outside the 8 second to 15 minute limit".into());
         return result;
     };
+    let _ = store.bind_stream_audio(&resource);
     let duration_precision = analysis_duration_precision(duration, trusted_active_handoff);
     if let Some(cached) = observed.cached_resource(&resource).filter(|cached| {
-        !include_waveform
-            || (duration_precision.accepts(duration, cached.duration_seconds)
-                && cached
+        duration_precision.accepts(duration, cached.duration_seconds)
+            && (!fields.contains(&AnalysisMetric::Bpm) || cached.bpm.is_some())
+            && (!fields.contains(&AnalysisMetric::Key) || cached.key.is_some())
+            && (!include_waveform
+                || cached
                     .waveform
                     .as_ref()
                     .is_some_and(|waveform| waveform.validate(cached.duration_seconds).is_ok()))
@@ -902,13 +909,14 @@ async fn analyze_one(
     } else {
         WholeTrackCapture::new(generation, resource, duration, 0.0)
     };
-    let capture = match capture_result {
+    let mut capture = match capture_result {
         Ok(capture) => capture,
         Err(_) => {
             result.error = Some("Could not initialize full-recording analysis".into());
             return result;
         }
     };
+    capture.reuse(observed.store(), None);
     match decode_resolved_stream(
         &resolved,
         capture,
@@ -1373,11 +1381,13 @@ mod tests {
             coverage: 1.0,
             measured_at: "2026-10-25T12:00:00Z".into(),
             bpm: Some(BpmMeasurement {
+                provenance: None,
                 bpm: 124.0,
                 confidence: 0.9,
                 related_tempo_alternative_bpm: Some(62.0),
             }),
             key: Some(KeyMeasurement {
+                provenance: None,
                 key: "Am".into(),
                 confidence: 0.8,
                 whole_track_key: "Am".into(),
@@ -2151,12 +2161,12 @@ mod tests {
             assert!(refused.unwrap_err().contains("not proven"));
         }
 
-        // The measurement serves this session, and nothing of it is stored.
+        // An unresolved playback-only source cannot authorize reuse or persistence.
         let observed = ObservedAnalysis::new(store.clone());
         let mut record = analysis();
         record.resource = marked.clone();
         observed.cache_record(record.clone()).unwrap();
-        assert_eq!(observed.cached(&song, Some(&by_name)), Some(record.clone()));
+        assert_eq!(observed.cached(&song, Some(&by_name)), None);
         assert_eq!(observed.cached(&song, Some(&proven)), None);
         drop((observed, store));
         let store = Arc::new(crate::open_test_store(&path).unwrap());

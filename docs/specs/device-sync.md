@@ -218,9 +218,9 @@ The local user tools (manage scope, owner only) are `start_device_sync` (`dryRun
 Status: peers (hub flag, state, categories, last sync, pending changes, conflicts), "synced via",
 group id, known devices, Trash, incoming request with code, connection outcomes. No tokens or keys.
 
-### Beats and tap corrections
+### Beats, key, tempo, loudness and tap corrections
 
-Whole-song beats and tap corrections travel in their own `exchange_v4` request, `op: "beats"`, not as sync records
+Whole-song measurements and tap corrections travel in their own `exchange_v4` request, `op: "beats"`, not as sync records
 (`storage_beat_sync.rs`): `"beats": {"have", "epoch", "upto", "more", "items": [[kind, key, rank, origin, payload]]}`.
 A hub says `"beats": true` in its ordinary answers; one without it is never sent the request. The protocol number stays.
 
@@ -236,6 +236,18 @@ A hub says `"beats": true` in its ordinary answers; one without it is never sent
 - **Analyses:** the greater (method, model context, bytes) wins; no clocks. Raise `BEAT_METHOD` with
   `ANALYZER_VERSION`. Synced beats stay in `beat_sync` (at most 50,000) and are used where the device's own are
   missing or from a shorter context.
+- **Other measurements.** Kinds 2, 3 and 4 carry tempo, musical key and loudness independently. A peer
+  that knows only grids (0) and taps (1) skips them. The new reader uses a fresh position so an upgrade
+  can retrieve fields an older reader skipped. The same library permissions, directions, page limits and
+  50,000-row cache apply. On upgrade, exchange visits existing cache keys in small batches.
+- Each field prefers the newer method, then confidence or completeness, then canonical payload bytes.
+  Only whole files and whole streams with proven audio identity qualify. A stream level needs at least
+  99% coverage. Older stream levels without a verified rendition stay local. No waveform, tags, paths,
+  file seals, decoder proofs or recording IDs travel. A device binds the result to its own asset or
+  resolved encoding. Local tags and manual edits including cleared fields take precedence.
+- Volume uses the level and peak, including a measured stereo mix when available. Album levels are
+  derived locally from the members. Playback still verifies local files and decoder capabilities.
+  Receiving a measurement never changes the gain of an active song.
 - **Corrections:** the later edit wins (time, then device ID), a removal leaves a dated marker. They always apply
   over an analysis because they live in their own table.
   `beat_tap_shared` remembers which ones name exact audio. Restoring a backup does not bring back a correction that was

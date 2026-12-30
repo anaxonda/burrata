@@ -3742,6 +3742,7 @@ impl PlaybackService {
             generation,
             track,
             candidate,
+            quality,
             station,
             cancel,
             active_opus_decoder_capability,
@@ -3773,6 +3774,7 @@ impl PlaybackService {
                         )?
                         .clone(),
                     preload.candidate.clone(),
+                    preload.quality.clone(),
                     crate::loudness::AudioRange {
                         start_seconds: preload.offset,
                         end_seconds: preload.end,
@@ -3789,6 +3791,7 @@ impl PlaybackService {
                 state.generation,
                 state.track().cloned(),
                 state.candidate.clone(),
+                state.quality.clone(),
                 state.station.clone(),
                 state.cancel.as_ref().map(|sender| sender.subscribe()),
                 state.opus_decoder_capability.clone(),
@@ -3813,6 +3816,7 @@ impl PlaybackService {
                 &settings,
                 track,
                 candidate.as_ref(),
+                &quality,
                 station.is_some(),
                 crate::loudness::AudioRange::WHOLE_FILE,
             )
@@ -3848,7 +3852,7 @@ impl PlaybackService {
                 _index,
                 _entry,
                 queued_track,
-                queued_candidate,
+                queued_candidate,queued_quality,
                 queued_range,
                 queued_album_context,
                 queued_opus_decoder_capability,
@@ -3869,7 +3873,7 @@ impl PlaybackService {
                 } else if let Some(plan) = self.stream_loudness_plan(
                     &settings,
                     queued_track,
-                    queued_candidate.as_ref(),
+                    queued_candidate.as_ref(),&queued_quality,
                     false,
                     *queued_range,
                 ) {
@@ -3914,7 +3918,7 @@ impl PlaybackService {
             }
             if let (
                 Some((queued_generation, queued_plan)),
-                Some((_, queued_index, queued_entry, _, _, _, _, _, _)),
+                Some((_, queued_index, queued_entry, ..)),
             ) = (queued_plan.as_ref(), queued_preload.as_ref())
             {
                 let occurrence_matches = preload_entry(&state, *queued_index) == Some(queued_entry);
@@ -4011,13 +4015,15 @@ impl PlaybackService {
         settings: &crate::loudness_manager::LoudnessSettings,
         track: &Track,
         candidate: Option<&Candidate>,
+        quality: &Value,
         has_station: bool,
         range: crate::loudness::AudioRange,
     ) -> Option<crate::loudness_manager::NativeNormalizationGainPlan> {
         if has_station || range != crate::loudness::AudioRange::WHOLE_FILE {
             return None;
         }
-        let lookup = crate::stream_loudness::lookup(&self.inner.store, track, candidate)?;
+        let lookup =
+            crate::stream_loudness::resolved_lookup(&self.inner.store, track, candidate, quality)?;
         let mut status = lookup.status(settings);
         if settings.mode != crate::loudness::NormalizationMode::Off {
             if let Some((members, expected)) = self.album_members_for(track) {
@@ -5538,17 +5544,34 @@ impl PlaybackService {
         }
         let server = crate::observed_analysis::server_identity(&state.quality);
         let candidate = state.candidate.as_ref().or(server.as_ref());
+        let variant =
+            crate::stream_analysis::StreamAudioVariant::from_resolver_quality(&state.quality);
+        let resource = crate::observed_analysis::resource_for_variant(
+            state.track()?,
+            candidate,
+            variant.as_ref(),
+        )?;
+        let session = if state.station.is_none() {
+            self.inner
+                .observed_analysis
+                .session_cached(generation, state.track()?, candidate)
+        } else {
+            None
+        };
+        let duration = state.duration;
+        drop(state);
         self.inner
             .observed_analysis
-            .cached(state.track()?, candidate)
-            .or_else(|| {
-                if state.station.is_some() {
-                    return None;
-                }
-                self.inner
-                    .observed_analysis
-                    .session_cached(generation, state.track()?, candidate)
+            .cached_resource(&resource)
+            .filter(|r| {
+                duration <= 0.
+                    || crate::stream_analysis::cache_duration_matches(
+                        &resource,
+                        duration,
+                        r.duration_seconds,
+                    )
             })
+            .or(session)
     }
 
     pub fn observed_analysis_manager(&self) -> Arc<crate::observed_analysis::ObservedAnalysis> {
@@ -7472,6 +7495,7 @@ impl PlaybackService {
                             &loudness_settings,
                             &track,
                             candidate.as_ref(),
+                            &quality,
                             station.is_some(),
                             range,
                         ) {
@@ -7596,22 +7620,24 @@ impl PlaybackService {
                         s.native_decoder_diagnostic = decoder_diagnostic.clone();
                         note_startup_source_ready(&mut s, Instant::now());
                         if station.is_none() && offset == 0.0 && end.is_none() {
-                            service.inner.stream_loudness.begin(
+                            service.inner.stream_loudness.begin_resolved(
                                 service.inner.output.tap(),
                                 g,
                                 &track,
                                 candidate.as_ref(),
                                 known_duration.unwrap_or(0.0),
+                                &quality,
                             );
                             let server = crate::observed_analysis::server_identity(&quality);
                             let source = candidate.as_ref().or(server.as_ref());
-                            service.inner.observed_analysis.begin(
+                            service.inner.observed_analysis.begin_resolved(
                                 service.inner.output.tap(),
                                 g,
                                 &track,
                                 source,
                                 known_duration.unwrap_or(0.0),
                                 position,
+                                &quality,
                             );
                             service.inner.observed_analysis.name_audio(
                                 &service.inner.output.tap(),
@@ -9573,6 +9599,7 @@ impl PlaybackService {
                     &loudness_settings,
                     &track,
                     resolved.candidate.as_ref(),
+                    &resolved.quality,
                     resolved.station.is_some(),
                     range,
                 ) {
@@ -9615,22 +9642,24 @@ impl PlaybackService {
                 automatic_source && service.must_open_lossless(&track, &resolved),
             );
             if resolved.station.is_none() && offset == 0.0 && end.is_none() {
-                service.inner.stream_loudness.begin(
+                service.inner.stream_loudness.begin_resolved(
                     service.inner.output.tap(),
                     generation,
                     &track,
                     resolved.candidate.as_ref(),
                     known_duration.unwrap_or(0.0),
+                    &resolved.quality,
                 );
                 let server = crate::observed_analysis::server_identity(&resolved.quality);
                 let source = resolved.candidate.as_ref().or(server.as_ref());
-                service.inner.observed_analysis.begin_preload(
+                service.inner.observed_analysis.begin_resolved(
                     service.inner.output.tap(),
                     generation,
                     &track,
                     source,
                     known_duration.unwrap_or(0.0),
                     offset,
+                    &resolved.quality,
                 );
                 service.inner.observed_analysis.name_audio(
                     &service.inner.output.tap(),

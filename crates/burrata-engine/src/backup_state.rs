@@ -9846,6 +9846,7 @@ mod tests {
             coverage: 1.0,
             measured_at: "2026-10-25T12:00:00Z".into(),
             bpm: Some(BpmMeasurement {
+                provenance: None,
                 bpm: 120.0,
                 confidence: 0.85,
                 related_tempo_alternative_bpm: Some(60.0),
