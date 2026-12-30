@@ -15272,6 +15272,7 @@ describe("native playback frontend", () => {
     }
     const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
     it("keeps speaker delay visible until the next refresh recovers the device", async () => {
+      mockClickAudio();
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       let offline = true;
       try {
@@ -15280,12 +15281,19 @@ describe("native playback frontend", () => {
         });
         expect(document.querySelector(".dm .od-error")?.textContent).toContain("Trying again shortly");
         expect(button("+0.01")!.disabled).toBe(true);
+        expect(button("Tapping")!.disabled).toBe(true);
+        button("Tapping")!.click(); await settle();
+        expect(mocks.call).not.toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
+        expect(document.querySelector("[data-tap-delay]")).toBeNull();
         offline = false;
         await vi.advanceTimersByTimeAsync(15_000);
         await settle();
         expect(document.querySelector(".dm .od-error")).toBeNull();
         expect(document.querySelector(".dm .od-line")?.textContent).toBe("Playing on: Speakers · 0.20 s late (measured)");
         expect(button("+0.01")!.disabled).toBe(false);
+        button("Tapping")!.click(); await settle();
+        expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
+        expect(overlay()).toContain("Speaker delay: tap along");
       } finally { vi.useRealTimers(); }
     });
     it("opens the same timing menu from lyrics and Now Playing with the current line", async () => {
@@ -15716,10 +15724,14 @@ describe("native playback frontend", () => {
       expect(mocks.call).not.toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
     });
 
-    it.each(["playing", "buffering"] as const)("measures the delay with steady clicks and pauses only for those (music %s)", async status => {
+    function mockClickAudio() {
       const node = () => ({ frequency: { value: 0 }, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, start() {}, stop() {}, set onended(f: () => void) { ended = f; } });
       vi.stubGlobal("AudioContext", class { currentTime = 0; destination = {}; resume = async () => {}; createOscillator = node; createGain = node; });
       onTestFinished(() => { vi.unstubAllGlobals(); });
+    }
+
+    it.each(["playing", "buffering"] as const)("measures the delay with steady clicks and pauses only for those (music %s)", async status => {
+      mockClickAudio();
       const snapshot = await openTiming(gridTrack, null);
       emitNative({ ...snapshot, revision: ++revision, status, paused: status !== "playing" }); await settle();
       button("Tapping")!.click(); await settle();

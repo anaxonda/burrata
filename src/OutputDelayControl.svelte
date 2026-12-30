@@ -54,7 +54,7 @@
         <div class="od-actions">
           <button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("signal")}>{busy ? "Listening…" : "Test sound"}</button>
           <button type="button" disabled={busy || Boolean(measureNote || musicNote)} onclick={() => onMeasure?.("music")}>Music</button>
-          <button type="button" disabled={busy || Boolean(clicksNote)} onclick={() => onTapClicks?.()}>Tapping</button>
+          <button type="button" disabled={busy || !record?.deviceKey || Boolean(clicksNote)} onclick={() => onTapClicks?.()}>Tapping</button>
         </div>
         {#if measureNote || musicNote}<small>{measureNote || musicNote}</small>{/if}
         {#if clicksNote}<small>{clicksNote}</small>{/if}
