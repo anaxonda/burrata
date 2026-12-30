@@ -2599,6 +2599,25 @@ impl Store {
         categories: &[String],
         collect: bool,
     ) -> Result<ApplyOutcome> {
+        self.sync_apply_peer_with_checked(
+            peer,
+            connections_allowed,
+            ops,
+            categories,
+            collect,
+            &|| Ok(()),
+        )
+    }
+
+    pub fn sync_apply_peer_with_checked(
+        &self,
+        peer: &str,
+        connections_allowed: bool,
+        ops: &[SyncOp],
+        categories: &[String],
+        collect: bool,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<ApplyOutcome> {
         // Refuse a new session before collecting or accepting any records.
         // Always let in-flight pages finish. No receipt advances on backoff.
         if collect {
@@ -2606,13 +2625,13 @@ impl Store {
         }
         let includes_connections = categories.iter().any(|c| c == CATEGORY_CONNECTIONS);
         if !includes_connections {
-            return self.sync_apply_with(ops, categories, collect);
+            return self.sync_apply_with_checked(ops, categories, collect, check);
         }
         let pending_key = format!("connections-withheld:{peer}");
         if (!connections_allowed && !ops.iter().any(|op| op.kind == KIND_SEALED))
             || (connections_allowed && self.sync_meta(&pending_key)?.is_none())
         {
-            return self.sync_apply_with(ops, categories, collect);
+            return self.sync_apply_with_checked(ops, categories, collect, check);
         }
         let mut incoming = Vec::new();
         {
@@ -2654,9 +2673,10 @@ impl Store {
                 tx.execute("INSERT INTO sync_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
                     params![pending_key, serde_json::to_string(&held).map_err(err)?]).map_err(err)?;
             }
+            check()?;
             tx.commit().map_err(err)?;
         }
-        let outcome = self.sync_apply_with(&incoming, categories, collect)?;
+        let outcome = self.sync_apply_with_checked(&incoming, categories, collect, check)?;
         if connections_allowed {
             let conn = self.lock_connection()?;
             conn.execute("DELETE FROM sync_meta WHERE key=?1", [&pending_key])
@@ -2671,7 +2691,18 @@ impl Store {
         categories: &[String],
         collect: bool,
     ) -> Result<ApplyOutcome> {
-        let (mut outcome, touched) = self.sync_apply_records(ops, categories, collect)?;
+        self.sync_apply_with_checked(ops, categories, collect, &|| Ok(()))
+    }
+
+    fn sync_apply_with_checked(
+        &self,
+        ops: &[SyncOp],
+        categories: &[String],
+        collect: bool,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<ApplyOutcome> {
+        let (mut outcome, touched) =
+            self.sync_apply_records_checked(ops, categories, collect, check)?;
         if !touched.is_empty() {
             outcome.playlist_organization_changed |= self.sync_materialize(&touched)?;
             for (kind, key) in &touched {
@@ -2685,11 +2716,23 @@ impl Store {
     /// (each chunk with its pending-materialization markers). Nothing reaches the
     /// live tables until `sync_materialize`.
     #[allow(clippy::type_complexity)]
+    #[cfg(test)]
     fn sync_apply_records(
         &self,
         ops: &[SyncOp],
         categories: &[String],
         collect: bool,
+    ) -> Result<(ApplyOutcome, Vec<(String, String)>)> {
+        self.sync_apply_records_checked(ops, categories, collect, &|| Ok(()))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn sync_apply_records_checked(
+        &self,
+        ops: &[SyncOp],
+        categories: &[String],
+        collect: bool,
+        check: &dyn Fn() -> Result<()>,
     ) -> Result<(ApplyOutcome, Vec<(String, String)>)> {
         // Fold in local edits first so they take part in the merge.
         let mut outcome = ApplyOutcome::default();
@@ -2714,6 +2757,7 @@ impl Store {
         let mut flips = Vec::new();
         for chunk in ops.chunks(APPLY_CHUNK) {
             let mut conn = self.lock_connection()?;
+            check()?;
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
             let now = chrono::Utc::now().timestamp_millis();
@@ -3027,6 +3071,8 @@ impl Store {
                 tx.execute("DELETE FROM temp.sync_source", [])
                     .map_err(err)?;
             }
+            // Roll back records and their delivery receipts together if access changed.
+            check()?;
             tx.commit().map_err(err)?;
             drop(conn);
             std::thread::sleep(std::time::Duration::from_millis(1));

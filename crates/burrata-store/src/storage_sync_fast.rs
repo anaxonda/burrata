@@ -104,6 +104,28 @@ impl Store {
         collect: bool,
         more: bool,
     ) -> Result<ApplyOutcome> {
+        self.sync_apply_page_checked(
+            peer,
+            connections,
+            ops,
+            categories,
+            collect,
+            more,
+            &|| Ok(()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_apply_page_checked(
+        &self,
+        peer: &str,
+        connections: bool,
+        ops: &[SyncOp],
+        categories: &[String],
+        collect: bool,
+        more: bool,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<ApplyOutcome> {
         if collect {
             self.sync_admit_peer(peer)?;
         }
@@ -111,7 +133,8 @@ impl Store {
         // A header may arrive alone. Keep it pending until the last page's
         // entries have their durable marker, even while that page is applying.
         let flush = more && self.sync_page_playlists(peer, ops, true)?;
-        let mut outcome = self.sync_apply_peer_with(peer, connections, ops, categories, collect)?;
+        let mut outcome =
+            self.sync_apply_peer_with_checked(peer, connections, ops, categories, collect, check)?;
         if flush || (!more && self.sync_page_playlists(peer, ops, false)?) {
             // The last page can be empty, or contain only records for another list.
             let (_, organization, shown) = self.sync_retry_unmaterialized_with_changes()?;

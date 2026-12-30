@@ -544,6 +544,15 @@ impl Store {
     /// Merge a page from `peer`. An item that does not check out is skipped.
     /// Returns how many changed something here.
     pub fn beat_sync_apply(&self, peer: &str, page: &Value) -> Result<usize> {
+        self.beat_sync_apply_checked(peer, page, &|| Ok(()))
+    }
+
+    pub fn beat_sync_apply_checked(
+        &self,
+        peer: &str,
+        page: &Value,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<usize> {
         let (Some(epoch), Some(upto), Some(items)) = (
             page["epoch"].as_str().filter(|e| {
                 (1..=32).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -570,6 +579,7 @@ impl Store {
         }
         let me = self.sync_device_id()?;
         let mut conn = self.lock_connection()?;
+        check()?;
         let tx = conn.transaction().map_err(err)?;
         let mut changed = 0;
         for item in items {
@@ -617,6 +627,7 @@ impl Store {
         }
         trim(&tx, MAX_RESULTS)?;
         meta_set(&tx, &position_key(peer), &have)?;
+        check()?;
         tx.commit().map_err(err)?;
         Ok(changed)
     }
