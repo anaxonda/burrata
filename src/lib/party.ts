@@ -275,3 +275,8 @@ export function partyPlaylistText(party: { name: string; date: string; tracks: P
   }
   return lines.join("\n") + "\n";
 }
+
+export async function savePartyPlaylist(saved: NonNullable<ReturnType<typeof lastParty>>) {
+  const { saveTextFile } = await import("./save-text-file");
+  await saveTextFile(`${saved.name} ${saved.date}.m3u8`.replace(/[\\/:*?"<>|]/g, "_"), partyPlaylistText(saved), "audio/x-mpegurl");
+}

@@ -244,3 +244,20 @@ it("reports time from the start of the song after loading a non-ranged stream", 
     player.destroy();
   }
 });
+
+it("restarts a converted stream at the outgoing speaker's actual position before unmuting", async () => {
+  const { audio, send, state } = setup();
+  const sign = vi.fn(async () => ({ url: "/audio", info: { mimeType: "audio/mpeg", duration: 100, transcoded: true } }));
+  audio.play.mockImplementation(async () => {
+    expect(audio.muted).toBe(true);
+    state.playback!.nowPlaying!.position = 17;
+  });
+  const player = new PartySpeaker(send, sign, vi.fn(), vi.fn(), () => audio as unknown as HTMLAudioElement);
+  try {
+    await player.poll(true);
+    expect(sign).toHaveBeenCalledOnce();
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    expect(audio).toMatchObject({ src: "/audio?start=17.000", currentTime: 0, muted: false });
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ action: "report", position: 17 }));
+  } finally { player.destroy(); }
+});

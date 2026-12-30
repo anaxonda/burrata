@@ -114,7 +114,7 @@
   async function browseLibraryEntity(entry: LibraryEntity, familyProvider?: string | null) {
     const sourceRoute = navigationRequest;
     const origin = libraryBrowser.entity?.id;
-    if (!hostTools && !webDevice.allowed.search) return;
+    if (!hostTools && !page.catalogPages) return;
     if (entry.provider === "local") {
       const canonical = entry.id.match(/^(?:album|artist):ref:(spotify|musicbrainz|discogs|monochrome):(.+)$/);
       if (canonical) entry = { ...entry, provider: canonical[1], providerId: canonical[2] };
@@ -175,6 +175,8 @@
   import { classicalWorkPlacement, composerIdentity } from "./lib/classical-works";
   import type { ComposerArtistTarget } from "./lib/classical-library";
   import LazyView from "./LazyView.svelte";
+  import PartyControls from "./PartyControls.svelte";
+  import { GUEST_SEARCH_SOURCES, limitText, lastParty, savePartyPlaylist, addBlockedReason } from "./lib/party";
   import PartySpeaker from "./PartySpeaker.svelte";
   let startedGuestParty = $state(false);
   let partyBarHeight = $state(0);
@@ -287,15 +289,43 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   });
   // What a guest may see arrives after the page and can change while it is open: show the lists anew.
   let guestPermissionRevision = 0;
-  const guestGrant = $derived(webDevice.active?.guest && webDevice.me?.kind === "guest" ? JSON.stringify(webDevice.me.permissions) : "");
+  const remoteParty = $derived(webDevice.party);
+  const partyView = $derived(webDevice.partyView);
+  const partyState = $derived(webDevice.partyState);
+  const partyActions = $derived.by(() => {
+    webDevice.partyBusy;
+    partyState;
+    return remoteParty?.actions;
+  });
+  // What the library pages offer this reader: a guest gets the same pages, with only what it was granted.
+  const page = $derived(webDevice.partyPage ?? pageCapabilities(Boolean(webDevice.active?.guest), webDevice.me));
+  const partyDetails = $derived(!remoteParty || page.catalogPages || page.library);
+  const guestGrant = $derived(remoteParty ? JSON.stringify([page.library, page.hostPlaylists, page.personal, page.sources, page.catalogPages, page.lyrics]) : webDevice.active?.guest && webDevice.me?.kind === "guest" ? JSON.stringify(webDevice.me.permissions) : "");
   $effect(() => {
     if (!guestGrant) return;
     untrack(() => {
       localPageRequest++;
       localPageLoading = false;
       guestPermissionRevision++;
+      if (remoteParty) {
+        collections = [];
+        actionTrack = null;
+        infoTrack = null;
+        showPlayingInfo = false;
+        if (!page.lyrics) { showFullscreenLyrics = false; inlineLyrics = false; }
+        if (view === "collections" || view === "artist" || view === "search") {
+          searchRelease = null;
+          void navigate("library", false);
+        }
+        if (page.hostPlaylists || page.browserPlaylists) {
+          const revision = guestPermissionRevision;
+          void call<Collection[]>("list_collections").then(rows => {
+            if (revision === guestPermissionRevision) collections = rows;
+          }).catch(() => {});
+        }
+      }
       webDevice.active?.http.guestPermissionsChanged?.();
-      void webDevice.active?.player.refreshGuestQueue?.();
+      void webDevice.active?.player?.refreshGuestQueue?.();
       const views = page.views ? pageViews.map(section => section.id) : [];
       if (view === "library" && !libraryBrowser.entity && views.length && !views.includes(libraryBrowser.tab as SectionId)) switchLibraryTab(views[0] as LibraryBrowserState["tab"]);
       else if (!page.library && libraryBrowser.entity) switchLibraryTab("tracks");
@@ -334,8 +364,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   });
   // A background read the host refused is not a failure the guest can act on.
   $effect(() => { if (error && isSilentRefusal(error)) error = ""; });
-  // What the library pages offer this reader: a guest gets the same pages, with only what it was granted.
-  const page = $derived(pageCapabilities(Boolean(webDevice.active?.guest), webDevice.me));
   // The one check for tools only the host's own app or a paired device can use: they are hidden from web guests.
   const hostTools = $derived(page.hostTools);
   const pageViews = $derived(page.views ? LIBRARY_VIEW_SECTIONS.filter(section => page.views!.includes(section.id)) : LIBRARY_VIEW_SECTIONS);
@@ -344,7 +372,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   // "Start a party": the host must allow this guest and be able to run one.
   const guestCanStartParty = $derived(page.profile === "listening" && page.startParty);
   const guestPartyBar = $derived((startedGuestParty || webDevice.me?.partyMember) && guestCanStartParty);
-  const guestSearchesLibrary = $derived(!webDevice.me?.permissions?.libraryAccess && webDevice.allowed.library === "all");
+  const guestSearchesLibrary = $derived(remoteParty ? page.library || page.hostPlaylists : !webDevice.me?.permissions?.libraryAccess && webDevice.allowed.library === "all");
   import { miniProgressTransform, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import LinkedDownloads from "./LinkedDownloads.svelte";
@@ -1243,7 +1271,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (hostTools) return call<CurrentTrackLyrics>("get_current_track_lyrics", { visibleTrack });
     const pasted = guestPaste(localStorage, visibleTrack);
     if (pasted) return pasted;
-    if (!webDevice.allowed.search) return { status:"unavailable", provider:"lrclib", scopeId:"guest" };
+    if (!page.lyrics) return { status:"unavailable", provider:"lrclib", scopeId:"guest" };
     const chosen = guestLyricsChoice(localStorage, visibleTrack);
     if (chosen) {
       try { return { ...await call<CurrentTrackLyrics>("select_current_track_lyric_candidate", { visibleTrack, scopeId: "guest", candidateId: chosen }), scopeId: "guest" }; }
@@ -2136,10 +2164,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let playerHeight = $state(96);
   let playerWidth = $state(0);
   const playbarLayout = $derived(playbarTier(playerWidth));
-  const barShows = (control: Parameters<typeof playbarInline>[1]) => phoneNowPlaying ? phoneNowPlayingInline.has(control) : playbarInline(playbarLayout, control);
+  const barShows = (control: Parameters<typeof playbarInline>[1]) => barAllowed(control) && (phoneNowPlaying ? phoneNowPlayingInline.has(control) : playbarInline(playbarLayout, control));
+  const barAllowed = (control: Parameters<typeof playbarInline>[1]) => !remoteParty ||
+    !["shuffle", "repeat", "autoplayRadio", "previous", "next", "volume"].includes(control) &&
+    (control !== "lyrics" || page.lyrics) && (control !== "heart" || page.personal);
   const playbarOverflowItems = $derived.by<OverflowItem[]>(() => {
     const t = playbarLayout, items: OverflowItem[] = [];
-    const add = (control: Parameters<typeof playbarInline>[1], item: OverflowItem) => { if (!barShows(control)) items.push(item); };
+    const add = (control: Parameters<typeof playbarInline>[1], item: OverflowItem) => { if (barAllowed(control) && !barShows(control)) items.push(item); };
     add("shuffle", { id: "shuffle", icon: "⤨", label: shuffleEnabled ? "Shuffle: on" : "Shuffle: off", pressed: shuffleEnabled, keepOpen: true, onSelect: toggleShuffle });
     add("autoplayRadio", { id: "autoplayRadio", icon: "∞", label: "Autoplay radio after queue", pressed: autoQueueRadio, keepOpen: true, onSelect: () => { autoQueueRadio = !autoQueueRadio; } });
     add("previous", { id: "previous", icon: "⏮︎", label: "Previous recording", onSelect: () => { void advanceQueue(-1); } });
@@ -2220,6 +2251,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   );
   let searchSourcesRevision = 0;
   async function refreshSearchSources(stillCurrent: () => boolean = () => true) {
+    if (remoteParty) return;
     const revision = ++searchSourcesRevision;
     try {
       const sources = await call<typeof availableSources>("list_search_sources");
@@ -2262,6 +2294,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return playerController.command({ action: "seek", position, expectedEntryId, ...playbackOperationTrace() });
   }
   async function seekPlayer(relative: number) {
+    if (remoteParty) return;
     const request = ++latestSeekRequest;
     const owner = seekIdentity;
     try {
@@ -2353,6 +2386,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return result;
   }
   async function openSearchAlbum(release:ArtistReleaseRef, artistHint?:ArtistRef|null, trackAlbumRequest?:number) {
+    if (remoteParty && !page.catalogPages) return;
     rememberRoute();
     const isSearchView = () => view === "search";
     if (!isSearchView()) {
@@ -2515,7 +2549,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return track.provider === "local" || track.provider !== "catalog" && track.assetId && filePresence(track) === "present" && !track.playbackRange;
   }
   function albumAction(track: Track) {
-    if ((!hostTools && !webDevice.allowed.search) || localAlbumTrack(track) || ["jellyfin", "subsonic"].includes(track.provider))
+    if ((!hostTools && !page.catalogPages) || localAlbumTrack(track) || ["jellyfin", "subsonic"].includes(track.provider))
       return track.album?.trim() ? { kind: "server" as const } : null;
     return trackAlbumTarget(track);
   }
@@ -2525,7 +2559,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (isrc && !track.isrc && (track.provenance as { manualFields?: { isrc?: boolean } } | null)?.manualFields?.isrc !== true) track = { ...track, isrc };
     let target = trackAlbumTarget(track);
     if (!hostTools) {
-      if (!webDevice.allowed.search || track.provider === "subsonic" || track.provider === "jellyfin"
+      if (!page.catalogPages || track.provider === "subsonic" || track.provider === "jellyfin"
           || preferLocal && localAlbumTrack(track)) return void await openGuestEntity(track, "album");
       allowExternal = false;
       // The host looks an album up by title and artist, so without an artist only an exact album link can open.
@@ -2762,6 +2796,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     lookupRecordingArtist: (track, name, sameName) => artistFromSong(track, name, sameName, request => call("search_source", {...request, cursor: null})),
   });
   async function loadNowPlayingArtist(track: Track): Promise<ArtistProfile | null> {
+    if (remoteParty && !page.catalogPages) return null;
     if (track.provider === "radio" && !(track.provenance as {radioMetadata?:unknown}|null)?.radioMetadata) return null;
     const profile = (await trackArtistInformation.load(track))?.profile ?? null;
     if (!profile) return null;
@@ -4283,6 +4318,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   onMount(() => onPlaybackTakeover(() => { cancelPendingArtistPlayback(); claimPlayback(); }));
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
+    if (remoteParty) {
+      if (!remoteParty.supports(command)) {
+        if ((command.action === "play" || command.action === "queue") && remoteParty.blocked) setNotice(remoteParty.blocked);
+        return false;
+      }
+      try {
+        await remoteParty.command(command);
+        if (command.action === "play" || command.action === "queue") setNotice("Added to the party queue");
+        return true;
+      } catch (failure) { setNotice(errorText(failure, "The party changed. Try again.")); return false; }
+    }
     if (!playerController.supports(command)) return false;
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
@@ -5953,7 +5999,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const heardHeld = $derived(heardSeconds > visualPosition - visualDelayMs / 1000 + 0.001);
   $effect(() => { if (seekTarget && seekSerial !== seekTarget.serial && playerPosition - visualDelayMs / 1000 >= seekTarget.seconds) seekTarget = null; });
   /** A new seek, track or output generation restarts the lyric clock. */
-  const lyricsClockIdentity = $derived(JSON.stringify([playingTrack?.id ?? null, nativeSnapshot?.generation ?? null, seekSerial, nativeSnapshot?.entryId ?? null]));
+  const lyricsClockIdentity = $derived(JSON.stringify([playingTrack?.id ?? null, partyState?.entryId, nativeSnapshot?.generation ?? null, seekSerial, nativeSnapshot?.entryId ?? null]));
   const liveRadioPlayback = $derived(isStationPlaybackTrack(playingTrack));
   const browserBeatKey = $derived(nativeSnapshot?.trackId === playingTrack?.id && capabilities().browserAudio && beatDetectionOn && !liveRadioPlayback
     ? webBeatKey(nativeSnapshot?.entryId) : null);
@@ -6765,7 +6811,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onError: url => { if (playingTrack?.id === id) void recoverDisplayArtwork(playingTrack, url); },
   } : undefined);
   $effect(() => {
-    const backend = webDevice.active?.player.backend;
+    const backend = webDevice.active?.player?.backend;
     const id = playingArtworkId;
     const cover = playingFallbackCover;
     if (!backend || !id || !cover) return;
@@ -6959,6 +7005,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   function select(t: Track, source: "click" | "navigation" = "click", displayedIndex?: number) {
+    if (remoteParty) {
+      if (source === "click") void startPreview(t);
+      return;
+    }
     if (radioBusy && radioBusy !== t.id) { radioRequest++; radioBusy = null; }
     selected = t;
     candidates = [];
@@ -7403,6 +7453,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     document.querySelector<HTMLButtonElement>("#burrata-playback-controls .play-button")?.focus();
   }
   const playerStatusMessage = $derived.by(() => {
+    if (remoteParty) return partyView?.nowPlaying?.addedBy ? `added by ${partyView.nowPlaying.addedBy}` : partyView?.partyName ?? "";
       if (pendingTrackResolution && !bufferingAudio) return "Finding audio…";
       switch (nativeSnapshot?.status) {
         case "failed": return worthTryingAgain(nativeSnapshot.playerMessage) ? nativeSnapshot.playerMessage! : "Playback unavailable";
@@ -7415,6 +7466,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
   });
   async function startPreview(t: Track, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null, resumeSavedPosition = false, failedQueueRun?: FailedQueueRun, loudnessAlbumResource: LoudnessResourceIdentity | null = null, advanceResumeFailure = false, trace = playbackOperationTrace()) {
+    if (remoteParty) return !fromQueue && !automaticContinuation && nativeCommand({ action: "play", tracks: [t], index: 0 });
     cancelPendingArtistPlayback();
     if (!automaticContinuation) clearPlaybackSkipNotice();
     const entryId = nativeSnapshot?.entryId;
@@ -7586,6 +7638,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     void playTrackList(displayedHistoryItems.map(item => item.track), shuffle);
   }
   async function playTrackList(tracks: Track[], shuffle: boolean) {
+    if (remoteParty) return;
     if (!tracks.length) return;
     const order = shuffle ? [...tracks] : tracks;
     if (shuffle) shuffleInPlace(order);
@@ -7658,6 +7711,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   function historySource(track:Track, index:number) {
     const provenance=(track.provenance??{}) as Record<string,unknown>;
+    if (typeof provenance.partyName === "string") return `Party · ${provenance.partyName}`;
     return typeof provenance.radioStationName === "string" ? `Via ${provenance.radioStationName}` : displayedHistoryItems[index]?.provider;
   }
   async function appendPlaylistItems(args: { collectionId: string; tracks: Track[] }) {
@@ -8212,6 +8266,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       e.altKey
     )
       return;
+    if (remoteParty && (e.code !== "Space" || e.repeat)) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       adjacent(e.key === "ArrowDown" ? 1 : -1);
@@ -8328,7 +8383,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function discoverArtist(track: Track) {
     leaveNowPlaying();
     artistLookup?.abort();
-    if (!hostTools && !webDevice.allowed.search) return void await openGuestEntity(track, "artist");
+    if (!hostTools && !page.catalogPages) return void await openGuestEntity(track, "artist");
     // Subsonic can scope by the cached song's artist name when the server omitted its ID.
     if (hostTools && (serverLibraryEntityId(track, "artist")
       || (track.provider === "subsonic" && track.providerId && mediaServerStatus("subsonic")?.visible
@@ -8530,7 +8585,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return browseArtistProvider(composer, "spotify");
   }
   setContext<(artist: ArtistRef) => void>(OPEN_CREDIT_ARTIST, artist => {
-    if (hostTools || webDevice.allowed.search) void discoverArtistRef(artist);
+    if (hostTools || page.catalogPages) void discoverArtistRef(artist);
   });
   async function discoverArtistRef(artist: ArtistRef, initialSection: typeof artistSection = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null, force = false) {
     leaveNowPlaying();
@@ -8592,11 +8647,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => { current = false; if (retry) clearTimeout(retry); };
   });
   async function playReleaseAlbum(tracks: Track[], resource: LoudnessResourceIdentity | null) {
+    if (remoteParty) return;
     if (!tracks.length) return;
     await playArtistTrack(tracks[0]!, tracks, 0, resource);
   }
 
   async function playArtistTrack(track: Track, displayed: Track[] = [track], index = 0, albumResource: LoudnessResourceIdentity | null = null) {
+    if (remoteParty) return void await startPreview(track);
     cancelPendingArtistPlayback();
     clearTimeout(autoTimer);
     cancelNaturalQueueRadioContinuation();
@@ -8799,7 +8856,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const artistNavigationReads = new ProviderReadCancellation(call);
   const guestSuggestions = createGuestArtistSuggestions(
     (tool, args, signal) => webDevice.active!.http.callTool(tool, args, false, signal),
-    () => availableSources, () => webDevice.me?.permissions,
+    () => availableSources, () => remoteParty ? "party" : webDevice.me?.permissions,
   );
   const runArtistSuggestions = createArtistSuggestionSearch();
   async function federatedArtistSuggestions(query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) {
@@ -10099,6 +10156,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return await queueSelected(items,onReceipt,undefined,isDisplayedImport ? undefined : savedPlaylistContext(id));
   }
   async function playCurrentPlaylist(mode: "play" | "queue" | "shuffle") {
+    if (remoteParty) return;
     const id = collectionId;
     if (view !== "collections" || !id || playlistPlaybackAction) return;
     const request = ++playlistPlaybackRequest;
@@ -11623,8 +11681,52 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     settings.musicDirectory = directory;
     void saveSettingsFields(["musicDirectory"], "Music folder saved.");
   }
+  let renamingParty = $state(false);
+  let partyNameDraft = $state("");
+  async function renamePartyGuest() {
+    if (!partyNameDraft.trim() || !remoteParty) return;
+    try {
+      await remoteParty.rename(partyNameDraft.trim());
+      renamingParty = false;
+    } catch (failure) { setNotice(errorText(failure, "Could not change your name.")); }
+  }
+
+  $effect(() => {
+    if (!remoteParty || !navigator.mediaSession) return;
+    const session = navigator.mediaSession;
+    const bind = (key: MediaSessionAction, action: "pause" | "resume" | "next") => {
+      try { session.setActionHandler(key, partyActions?.[action] && !partyActions[action]?.disabledReason
+        ? () => void nativeCommand({ action }) : null); } catch { /* unsupported browser */ }
+    };
+    bind("play", "resume");
+    bind("pause", "pause");
+    bind("nexttrack", "next");
+    return () => {
+      for (const key of ["play", "pause", "nexttrack"] as const) {
+        try { session.setActionHandler(key, null); } catch { /* unsupported browser */ }
+      }
+    };
+  });
+
   function initializeAppLifecycle(): () => void {
     startupMark("lifecycle.begin");
+    if (remoteParty) {
+      const session = remoteParty;
+      playbackControlsOwned = true;
+      const off = session.subscribe(state => {
+        playingTrack = state?.track ?? null;
+        queueTracks = state?.queue ?? [];
+        queueIndex = state?.currentIndex ?? -1;
+        queueTotal = state?.queueTotal ?? 0;
+        position = state?.position ?? 0;
+        duration = state?.duration ?? 0;
+        paused = state?.paused ?? true;
+        nativePlaybackStatus = state?.status ?? "idle";
+        visualSample = sampleClock.receive(undefined, false);
+        if (!playingTrack) showFullNowPlaying = false;
+      });
+      return () => { off(); if (webDevice.party === session) webDevice.detach(); };
+    }
     let disposed = false;
     // Restore local playback state first, then start native playback restore
     // before any other startup reads: it is the only IPC the shell waits on.
@@ -12639,7 +12741,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onTrackContext: (track: Track, event: MouseEvent) => { actionAnchor = { x: event.clientX, y: event.clientY }; actionTrack = track; },
     onDownloadTrack: (track: Track) => openDownloadChooser(track), onFavoriteTrack: (track: Track) => void favorite(track),
     onAddTrackToPlaylist: addArtistTrack, onAddSelectedToPlaylist: addTracksToPlaylist, onArtistNavigate: discoverRelatedArtist,
-    onOpenAlbumPage: webDevice.active?.guest && !webDevice.allowed.search ? undefined
+    onOpenAlbumPage: !page.catalogPages ? undefined
       : (release: ArtistReleaseRef, artist: ArtistRef) => release.release.provider === "spotify"
         ? openSpotifyAlbum(release.release.id, release.title)
         : openSearchAlbum(release, artist),
@@ -12647,7 +12749,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onSearchCatalogByName: searchArtistCatalogByName,
   });
 
+  $effect(() => {
+    if (!remoteParty) return;
+    const sources = [
+      ...(guestSearchesLibrary ? [{ id: "library", name: "My library" }] : []),
+      ...GUEST_SEARCH_SOURCES.filter(source => page.sources.includes(source.id)),
+    ];
+    if (JSON.stringify(sources) !== JSON.stringify(untrack(() => availableSources))) availableSources = sources;
+  });
   const searchPanelProps = $derived({
+    guest: !!remoteParty && !page.catalogPages,
+    searchSource: remoteParty ? (request: Record<string, unknown>) => webDevice.active!.http.callTool<import("./SearchPanel.svelte").SearchPage>("search_source", request) : undefined,
     showProviderCounts,
     hideLibrary: !hostTools && !guestSearchesLibrary,
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
@@ -12666,7 +12778,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onOpenBandcampPlaylist: (url: string) => void openBandcampPlaylist(url),
     onOpenSpotifyLink: (link: SpotifyLink) => void openSpotifyLink(link),
     onOpenYoutubePlaylist: (url: string) => void openRemotePlaylist("youtube", url),
-    onPlaylistTracks: addTracksToPlaylist, onQueueTracks: queueArtistTracks,
+    onPlaylistTracks: addTracksToPlaylist, onQueueTracks: remoteParty ? undefined : queueArtistTracks,
     onFavorite: (track: Track) => void favorite(track), availableSources, query,
     searchPreset: catalogSearchRequest ? { sourceId: catalogSearchSource, kind: catalogSearchKind, requestId: catalogSearchRequest } : undefined,
     // A guest cannot read the host's connection settings; the server's source list is already cut to what it may search.
@@ -12685,7 +12797,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const receipt = await queueSelected(items, undefined, "slskd");
       if (receipt.status === "busy") setNotice("Another download batch is already being queued.");
     },
-    onNext: (track: Track) => queueArtistTracks([track], "next"),
+    onNext: remoteParty && !page.playNext ? undefined : (track: Track) => queueArtistTracks([track], "next"),
     onQueue: (track: Track) => queueArtistTracks([track], "append"),
     onContext: (track: Track, event: MouseEvent, actions?: SearchTrackActions) => {
       searchTrackMenu = actions ? { trackId: track.id, actions } : null;
@@ -12758,7 +12870,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     playingTrackId: playingTrack?.id ?? "", bufferingTrackId: loadingPlaybackTrack?.id ?? "", paused,
     onPlay: async (track: Track, list: Track[], index: number) => { await startPreview(track, false, false, list, index); },
     onQueue: (track: Track) => queueArtistTracks([track], "append"),
-    onNext: (track: Track) => queueArtistTracks([track], "next"), onQueueTracks: queueArtistTracks,
+    onNext: remoteParty && !page.playNext ? undefined : (track: Track) => queueArtistTracks([track], "next"), onQueueTracks: queueArtistTracks,
     onDownload: openDownloadChooser, onFavorite: favorite, onPlaylist: addArtistTrack,
     onAddSelectedToPlaylist: addTracksToPlaylist, onArtist: discoverArtist,
     onAlbum: (track: Track) => void openTrackAlbum(track), onInfo: (track: Track) => void openPlayerPanel("info", track),
@@ -12793,10 +12905,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!track) return;
     showFullNowPlaying = false;
     const ref = trackCreditArtistRef(track, name);
-    if (ref && (hostTools || webDevice.allowed.search)) void discoverArtistRef(ref, "overview", [], name);
+    if (ref && (hostTools || page.catalogPages)) void discoverArtistRef(ref, "overview", [], name);
     else void discoverArtist(performerNameTrack(track, name));
   }
   const playingAlbumTarget = $derived.by(() => {
+    if (!partyDetails) return null;
     const track = playbackActionTrack ?? playingTrack;
     return track && activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(track) ? track : null;
   });
@@ -13710,7 +13823,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("settings", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={runningDownloads} />
-  <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} style:--party-bar-height={guestPartyBar ? `${partyBarHeight}px` : null} tabindex="-1" inert={showFullNowPlaying}>
+  <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} style:--party-bar-height={guestPartyBar || remoteParty ? `${partyBarHeight}px` : null} tabindex="-1" inert={showFullNowPlaying}>
     {#snippet mobileListBack()}
       <button type="button" class="icon-button mobile-list-navigation mobile-list-back" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
       {#if chromePrefs.forward}<button type="button" class="icon-button mobile-list-navigation mobile-list-forward" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>{/if}
@@ -13734,7 +13847,27 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
     {/if}
     <!-- Outside the tabs and Now Playing: the party's sound must not stop when the page changes. -->
-    {#if guestPartyBar}
+    {#if remoteParty && !webDevice.ended}
+      <div class="party-bar party-session" bind:offsetHeight={partyBarHeight}>
+        {#if partyView}
+          <strong>{partyView.partyName || "Party"}</strong>
+          {#if partyView.you}
+            {#if renamingParty}
+              <form onsubmit={event => { event.preventDefault(); void renamePartyGuest(); }}>
+                <input aria-label="Your name" maxlength="24" bind:value={partyNameDraft} />
+                <button>Save</button><button type="button" onclick={() => renamingParty = false}>Cancel</button>
+              </form>
+            {:else}
+              <button onclick={() => { partyNameDraft = partyView?.you?.name ?? ""; renamingParty = true; }}>{partyView.you.name}</button>
+            {/if}
+            {@const wait = partyState?.you?.nextAddInSeconds ?? 0}
+            <span>{wait ? addBlockedReason(partyView.you, wait) : limitText(partyView.you)}</span>
+          {/if}
+          {#if partyView.roles}<PartyControls integrated summary={partyView.roles} onchange={() => remoteParty?.refresh()} />{/if}
+          {#if partyView.speakerAvailable}<PartySpeaker />{/if}
+        {:else}<span role="status">Connecting to the party…</span>{/if}
+      </div>
+    {:else if guestPartyBar}
       <div class="party-bar" bind:offsetHeight={partyBarHeight}><PartySpeaker starter trackId={playingTrack?.id} beforePlay={() => { if (nativeSnapshot?.status === "playing") togglePlayback(); }} /></div>
     {/if}
     {#key activeWorkspaceTab}
@@ -13803,6 +13936,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#if !showFullNowPlaying}{@render deviceDownload()}{/if}
     {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>
+      {#if remoteParty && lastParty()}
+        {@const saved = lastParty()!}
+        <button type="button" onclick={() => void savePartyPlaylist(saved).catch(failure => setNotice(String(failure)))}>Save this party's playlist</button>
+      {/if}
     {:else if webDevice.active?.guest && webDevice.sharingClosed}<p class="banner error" role="status" data-testid="guest-sharing-closed">{SHARING_CLOSED_TEXT}</p>{/if}
     {#if phoneHomeShown}
       <PhoneLibraryHome views={page.views} empty={hostTools ? "" : webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…"} lastOpened={phoneSection} onOpen={id => void openHomeSection(id)} {runningDownloads} failedDownloads={failedDownloads.length} />
@@ -13814,7 +13951,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         and access local files.
       </div>{/if}
     {#if directoryBrowserVisited}<div hidden={view !== "directory-browser"} aria-hidden={view !== "directory-browser"}>
-      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), onPlayAll: (tracks: Track[], shuffle: boolean, view?: PlayFromView) => { const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks; if (!list.length) return; if (view && !capabilities().browserAudio) playViewOverride = { ...view, shuffle, startTrackId: list[0].id }; void startPreview(list[0], false, false, list, 0); }, onQueueAll: (tracks: Track[]) => queueArtistTracks(tracks, "append"), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
+      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), onPlayAll: (tracks: Track[], shuffle: boolean, view?: PlayFromView) => { const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks; if (!list.length) return; if (view && !capabilities().browserAudio) playViewOverride = { ...view, shuffle, startTrackId: list[0].id }; void startPreview(list[0], false, false, list, 0); }, onQueueAll: (tracks: Track[]) => queueArtistTracks(tracks, "append"), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: remoteParty && !page.playNext ? undefined : (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
     </div>{/if}
     {#if deletedCollections}<dialog use:modalDialog={() => { deletedCollections = null; }} aria-label="Deleted playlists" class="playlist-trash"><h2>Deleted playlists</h2><p>Restore a playlist with its tracks. Audio files are kept when playlists are deleted.</p>{#each deletedCollections as item (item.id)}<div class="trash-row"><span>{item.name}<small>{item.trackCount} tracks</small></span><button aria-label={`Restore ${item.name}`} onclick={() => void undoDeletePlaylist(item)}>Restore</button></div>{:else}<p>No deleted playlists.</p>{/each}<button onclick={() => (deletedCollections = null)}>Close</button></dialog>{/if}
     {#if showImport}
@@ -15216,7 +15353,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPlayingInfo && (infoTrack || playingTrack)}{@const shownTrack = infoTrack || playingTrack!}{@const shownActionTrack = shownTrack.id===playingTrack?.id ? playbackActionTrack??shownTrack : shownTrack}<PlayingInfo {livePair} pair={shownTrack.id === playingTrack?.id ? playingPair : null} onUseTempo={hostTools && shownTrack.id === playingTrack?.id && playingPair && (!taggedBpm || !beatOnRadio) ? useOtherTempo : undefined} playlistOrigin={shownTrack.id === playingTrack?.id ? playingPlaylistOrigin : null} onOpenPlaylistOrigin={openPlayingPlaylist} correctedBpm={shownTrack.id===playingTrack?.id ? correctedBpm : null} musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => openPlayerPanel(null))} onArtistName={(name) => {openPlayerPanel(null);void discoverArtistByName(name, shownTrack);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused && settings.liveBpmEnabled === true ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused && settings.liveKeyEnabled === true ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveKeyStatus={shownTrack.id===playingTrack?.id ? settings.liveKeyEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkFailed={shownTrack.id === playingTrack?.id && playingArtworkFailed} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} fallbackArtworkUrl={shownTrack.id === playingTrack?.id ? playingFallbackCover : null} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={hostTools ? ()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack) : undefined} favorite={isFavorite(shownActionTrack)} docked={true} current={shownTrack.id === playingTrack?.id} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={hostTools&&canIdentifyPlaying&&shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
     loudnessNormalization?: LoudnessPlaybackStatus;
 }) | null)?.loudnessNormalization ?? null : null} loudnessMode={loudnessSettings.mode} loudnessAnalysisJob={loudnessAnalysisJob} pendingLoudnessAnalysisCount={pendingLoudnessAssetIds.length} loudnessAnalysisMessage={loudnessAnalysisMessage} onAnalyzeLoudness={trackAsset(shownActionTrack) || shownActionTrack.localPath ? () => void analyzeLoudnessTracks([shownActionTrack]) : undefined} onCancelLoudnessAnalysis={cancelLoudnessAnalysis} onRetryLoudnessAnalysis={retryQueuedLoudnessAnalysis} analysisEstimate={shownTrack.id===playingTrack?.id ? currentPlaybackAnalysisEstimate ?? guestTempo : null} {playbackSettings} analysisStatus={shownTrack.id===playingTrack?.id ? currentLocalAnalysisStatus || streamMediaAnalysisStatus : ""} trackDetectionView={shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null ? playingTrackDetectionView : savedDetectionViewsByTrack[shownTrack.id] ?? null} trackDetectionStatus={shownTrack.id===playingTrack?.id ? playingTrackDetectionStatus : ""} trackDetectionDisabledReason={shownTrack.id===playingTrack?.id ? playingTrackDetectionDisabledReason : ""} trackDetectionAvailable={hostTools && desktop() && shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null} onTrackDetectionToggle={togglePlayingTrackDetection} trackDetectionKeepEnabledForQueue={keepTrackDetectionForQueue} onTrackDetectionKeepEnabledForQueueToggle={(enabled)=>keepTrackDetectionForQueue=enabled} trackDetectionMarkersEnabled={detectionMarkersEnabled} onTrackDetectionMarkersToggle={(enabled)=>detectionMarkersEnabled=enabled} onTrackDetectionSeek={(seconds)=>{if(shownTrack.id===playingTrack?.id)seekChapter(seconds);else void (async()=>{await startPreview(shownTrack);if(playingTrack?.id===shownTrack.id)seekChapter(seconds);})();}} onTrackDetectionOpen={(track)=>void startPreview(track)} onTrackDetectionAddToPlaylist={(track)=>void addArtistTrack(track,false)} onTrackDetectionsAddToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} track={shownTrack} trackLibrarySummary={trackLibrarySummaryTrackId === shownTrack.id && trackLibrarySummary ? { ...trackLibrarySummary, playlists: projectPlaylistMembershipsForDisplay(trackLibrarySummary.playlists, remotePlaylistBindings) } : null} trackLibrarySummaryLoading={trackLibrarySummaryLoading && trackLibrarySummaryTrackId === shownTrack.id} trackLibrarySummaryRequested={trackLibrarySummaryTrackId === shownTrack.id} onSaveLibraryArtistCredits={saveLibraryArtistCredits} asset={trackAsset(shownTrack)} verifyFilePresence availableFiles={trackInfoFiles?.trackId === shownTrack.id && (trackInfoFiles.files.length > 0 || !shownTrack.playbackRange) ? trackInfoFiles.files : filesForTrack(shownTrack)} preferredAssetId={shownTrack.assetId??null} onPreferredFile={(assetId)=>void preferTrackFile(shownTrack,assetId)} onLocateFile={assetId => void locateTrackInfoFile(shownTrack, assetId)} onRedownloadFile={() => void openDownloadChooser(shownTrack)} onRemoveFileRecord={assetId => void removeTrackInfoFileRecord(shownTrack, assetId)} streamQuality={shownTrack.id === playingTrack?.id && ((preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath)) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, bitDepth: nativeSnapshot?.quality?.bitDepth, qualityNote: nativeSnapshot?.quality?.qualityNote, live: Boolean(playingRadioStation) } : undefined} onUpgrade={()=>void openDownloadChooser(shownActionTrack)} onRadio={() => { showPlayingInfo = false; void startSongRadio(shownActionTrack); }} radioBusy={radioBusy === shownTrack.id} candidate={shownTrack.id === playingTrack?.id ? playingCandidate : null} onRejectMatch={hostTools && shownTrack.id === playingTrack?.id ? rejectPlayingMatch : undefined} libraryCopy={shownTrack.id === playingTrack?.id ? nativeSnapshot?.quality?.libraryCopy ?? null : null} onPlayOriginal={() => void startPreview({ ...shownTrack, provenance: { ...(shownTrack.provenance ?? {}), libraryCopyDeclined: true } })} onClose={() => { showPlayingInfo = false; infoTrack = null; }} onArtist={() => { const track = shownTrack; openPlayerPanel(null); void discoverArtist(track); }} onDownload={() => { showPlayingInfo = false; void openDownloadChooser(shownActionTrack); }} onPlaylist={() => { showPlayingInfo = false; void addArtistTrack(shownActionTrack); }} onHistoryOccurrence={(sessionId)=>void openHistoryOccurrence(sessionId)} onPlaylistMembership={(playlistId,trackId)=>void openPlaylistMembership(playlistId,trackId)} onMoreInfo={() => searchMoreInfo(shownTrack,shownTrack.id===playingTrack?.id?playingCandidate:null,shownTrack.id===playingTrack?.id?activeChapter?.title:undefined)} />{/if}
-  {#if showQueue}<PlaybackQueuePanel compactTools={showFullNowPlaying && !phone} hostActions={!capabilities().guest} onSelectionAction={(action, picked) => action === "playlist" ? addTracksToPlaylist(picked) : action === "download" ? void queueSelected(picked) : likeTracks(picked)} {phone} inline={phoneNowPlaying} partyItems={partyQueueItems} onPartyBlock={(id, name) => void blockPartyGuest(id, name)} {favoriteTrackIds} onVisibleTrack={loadSavedTrackDetections} {detectionsByTrack} onSeekDetection={(parent,observation,index)=>{void (async()=>{if(parent.id!==playingTrack?.id)await startPreview(parent,true,false,queueTracks,index);if(playingTrack?.id===parent.id)seekChapter(observation.detectedAtSeconds);})();}} onInfoDetection={(track)=>void startPreview(track)} onAddDetectionToPlaylist={(track)=>void addArtistTrack(track,false)} onAddDetectionsToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} queueRevision={nativeSnapshot?.queueRevision} onInteractionMove={queueUiMove??undefined} interactionSignal={queueUiController?.signal} paused={paused} buffering={playbackLoading} activePlaybackTrack={playbackActionTrack} {chapterRangesByTrack} radioNowPlaying={currentRadioSong} radioStationName={playingRadioStation?.name??""} radioQueueHistory={previousRadioQueue} {radioRecognizing} radioIdentifyProgress={radioIdentifyProgress} onIdentifyRadio={hostTools&&playingRadioStation?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingRadio()):undefined} onCancelIdentifyRadio={undefined} onIdentifyCurrent={hostTools && canIdentifyPlaying && playingTrack && !playingRadioStation ? () => void (radioRecognizing ? cancelRadioIdentification() : identifyPlayingTrack()) : undefined} onCancelIdentifyCurrent={()=>cancelRadioIdentification()} identifyingCurrentAudio={radioRecognizing} onPlayRadioTrack={(track)=>void startPreview(track)} onDownloadRadioTrack={(track)=>void openDownloadChooser(track)} onFavoriteRadioTrack={(track)=>void favorite(track)} onArtistRadioTrack={(track)=>void discoverArtist(track)} onInfoRadioTrack={(track)=>openPlayerPanel("info",track)} onContextRadioTrack={(track)=>{actionTrack=track;actionAnchor=null;}} onInfoTrack={(track)=>openPlayerPanel("info",track)} onAddToPlaylist={(track)=>void addArtistTrack(track,false)} {chaptersByTrack} onPlayChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)playChapter(parent,candidate,chapter);}} onQueueChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)queueChapter(parent,candidate,chapter,"append");}} onAddChapterToPlaylist={(parent,chapter)=>void addChapterToPlaylist(parent,chapter)} onDownloadChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)void downloadChapter(parent,candidate,chapter);}} onInfoChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate){const virtual=virtualChapterTrack(parent,candidate,chapter);if(virtual)searchMoreInfo(virtual,candidate,chapter.title);}}} onQueueAllChapters={(parent,chapters)=>queueAllChapters(parent,chapters)} onInspectChapters={(parent)=>void inspectQueueChapters(parent)} tracks={queueTracks} queueOffset={queueOffset} queueTotal={queueTotal} queueLimit={queueLimit} onPageChange={loadQueuePage} onClearQueue={clearQueueExceptCurrent} onClearBelow={clearQueueBelow} entryIds={nativeSnapshot?.queueEntryIds} userQueuedEntryIds={nativeSnapshot?.queueUserQueuedEntryIds} contextName={nativeSnapshot?.queueContextName ?? null} undoNotice={queueUndoInPanel ? {message:notice,canUndo:Boolean(queueUndoToken)} : null} onUndoReplacement={() => void undoQueueReplacement()} onDismissUndoNotice={() => { noticeHeld = false; setNotice(""); }} onHoldUndoNotice={(held) => noticeHeld = held} currentIndex={queueIndex-queueOffset} chapters={currentSourceChapters} {position} chapterPosition={playingTrack?.playbackRange ? chapterAbsolutePosition(playingTrack, position) : position} {repeatMode} {shuffleEnabled} onClose={() => openPlayerPanel(null)} onPlay={playQueueIndex} onMove={moveQueueItem} onSortUpcoming={sortUpcoming} onRemove={removeQueueItem} onRemoveMany={removeQueueItems} onSeek={seekChapter} onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat} />{/if}
+  {#if showQueue}<PlaybackQueuePanel compactTools={showFullNowPlaying && !phone} hostActions={!capabilities().guest} onSelectionAction={(action, picked) => action === "playlist" ? addTracksToPlaylist(picked) : action === "download" ? void queueSelected(picked) : likeTracks(picked)} {phone} inline={phoneNowPlaying} partyItems={partyQueueItems} onPartyBlock={(id, name) => void blockPartyGuest(id, name)} {favoriteTrackIds} onVisibleTrack={loadSavedTrackDetections} {detectionsByTrack} onSeekDetection={(parent,observation,index)=>{void (async()=>{if(parent.id!==playingTrack?.id)await startPreview(parent,true,false,queueTracks,index);if(playingTrack?.id===parent.id)seekChapter(observation.detectedAtSeconds);})();}} onInfoDetection={(track)=>void startPreview(track)} onAddDetectionToPlaylist={(track)=>void addArtistTrack(track,false)} onAddDetectionsToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} queueRevision={nativeSnapshot?.queueRevision} onInteractionMove={queueUiMove??undefined} interactionSignal={queueUiController?.signal} paused={paused} buffering={playbackLoading} activePlaybackTrack={playbackActionTrack} {chapterRangesByTrack} radioNowPlaying={currentRadioSong} radioStationName={playingRadioStation?.name??""} radioQueueHistory={previousRadioQueue} {radioRecognizing} radioIdentifyProgress={radioIdentifyProgress} onIdentifyRadio={hostTools&&playingRadioStation?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingRadio()):undefined} onCancelIdentifyRadio={undefined} onIdentifyCurrent={hostTools && canIdentifyPlaying && playingTrack && !playingRadioStation ? () => void (radioRecognizing ? cancelRadioIdentification() : identifyPlayingTrack()) : undefined} onCancelIdentifyCurrent={()=>cancelRadioIdentification()} identifyingCurrentAudio={radioRecognizing} onPlayRadioTrack={(track)=>void startPreview(track)} onDownloadRadioTrack={(track)=>void openDownloadChooser(track)} onFavoriteRadioTrack={(track)=>void favorite(track)} onArtistRadioTrack={(track)=>void discoverArtist(track)} onInfoRadioTrack={(track)=>openPlayerPanel("info",track)} onContextRadioTrack={(track)=>{actionTrack=track;actionAnchor=null;}} onInfoTrack={(track)=>openPlayerPanel("info",track)} onAddToPlaylist={(track)=>void addArtistTrack(track,false)} {chaptersByTrack} onPlayChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)playChapter(parent,candidate,chapter);}} onQueueChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)queueChapter(parent,candidate,chapter,"append");}} onAddChapterToPlaylist={(parent,chapter)=>void addChapterToPlaylist(parent,chapter)} onDownloadChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)void downloadChapter(parent,candidate,chapter);}} onInfoChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate){const virtual=virtualChapterTrack(parent,candidate,chapter);if(virtual)searchMoreInfo(virtual,candidate,chapter.title);}}} onQueueAllChapters={(parent,chapters)=>queueAllChapters(parent,chapters)} onInspectChapters={(parent)=>void inspectQueueChapters(parent)} tracks={queueTracks} queueOffset={queueOffset} queueTotal={queueTotal} queueLimit={queueLimit} onPageChange={remoteParty ? undefined : loadQueuePage} onClearQueue={clearQueueExceptCurrent} onClearBelow={clearQueueBelow} entryIds={partyState?.queueEntryIds ?? nativeSnapshot?.queueEntryIds} userQueuedEntryIds={nativeSnapshot?.queueUserQueuedEntryIds} contextName={nativeSnapshot?.queueContextName ?? null} undoNotice={queueUndoInPanel ? {message:notice,canUndo:Boolean(queueUndoToken)} : null} onUndoReplacement={() => void undoQueueReplacement()} onDismissUndoNotice={() => { noticeHeld = false; setNotice(""); }} onHoldUndoNotice={(held) => noticeHeld = held} currentIndex={queueIndex-queueOffset} chapters={currentSourceChapters} {position} chapterPosition={playingTrack?.playbackRange ? chapterAbsolutePosition(playingTrack, position) : position} {repeatMode} {shuffleEnabled} onClose={() => openPlayerPanel(null)} onPlay={playQueueIndex} onMove={moveQueueItem} onSortUpcoming={remoteParty ? undefined : sortUpcoming} onRemove={remoteParty ? index => void nativeCommand({ action: "remove", index }) : removeQueueItem} onRemoveMany={removeQueueItems} onSeek={seekChapter} onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat} />{/if}
   </section>{/if}
   {/snippet}
   {#if !phoneNowPlaying}{@render playerPanel()}{/if}
@@ -15277,7 +15414,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if playlistActions && hostTools}{@const menu = playlistActions}<PlaylistMenu subtitle={playlistOneRow && playlistMenuId === menu.collection.id ? playlistMenuFacts : undefined} extra={playlistOneRow && playlistMenuId === menu.collection.id ? playlistCreatorRow : !phone && view === "collections" && menu.collection.id === collectionId ? playlistNoteRow : undefined} onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRestoreSongs={savedOnlinePlaylist(menu.collection.id) ? () => void restoreRemovedSongs(menu.collection.id) : undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={!capabilities().web && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onZip={webDevice.canZip && menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void zipPlaylist(menu.collection):undefined} onDownloadServer={destinationAvailability().server && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylistToServer(menu.collection.id, menu.collection.name):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
   {#if playlistMenuOpen && view === "collections" && collectionId}
     <ActionSheet class="playlist-menu" label={`Actions for ${pageHeading}`} title={pageHeading} subtitle={playlistOneRow ? playlistMenuFacts : undefined} closeLabel="Close playlist actions" anchorRect={playlistMenuAnchor} groups={[]} onClose={() => playlistMenuOpen = false}>
-      {#snippet extra()}{#if playlistOneRow}<button type="button" class="sheet-row" data-testid="playlist-shuffle-action" disabled={(currentCollection?.trackCount ?? 0) === 0 || playlistPlaybackAction !== null} onclick={() => { playlistMenuOpen = false; void playCurrentPlaylist("shuffle"); }}><MenuIcon name="shuffle" /><span>Shuffle</span></button>{@render playlistCreatorRow()}{/if}{@render playlistNoteRow()}{/snippet}
+      {#snippet extra()}{#if !remoteParty && playlistOneRow}<button type="button" class="sheet-row" data-testid="playlist-shuffle-action" disabled={(currentCollection?.trackCount ?? 0) === 0 || playlistPlaybackAction !== null} onclick={() => { playlistMenuOpen = false; void playCurrentPlaylist("shuffle"); }}><MenuIcon name="shuffle" /><span>Shuffle</span></button>{@render playlistCreatorRow()}{/if}{@render playlistNoteRow()}{/snippet}
     </ActionSheet>
   {/if}
   {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = albumAction(menuTrack)}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={mayRemoveHere && view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={mayRemoveHere && (hostTools || ownsPlaylist(collectionId ?? "")) && view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" || albumTarget?.kind === "spotify" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={hostTools && !albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onRemoveFileRecord={menuTrack.localAvailability === "missing" ? () => void removeMissingFileRecords(menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
@@ -15307,7 +15444,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="lazy-view-status" role="status">Loading Now Playing…</p>
       </div>
     {:then NowPlayingView}
-    <NowPlayingView onStation={stationPlaying} {radioLyrics} onRadioLyricsShown={radioLyricsShown} playlistOrigin={playingPlaylistOrigin} onOpenPlaylistOrigin={openPlayingPlaylist} outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity} sample={visualSample} onOpenDisplay={(rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: beatDetectionOn ? npBeatPulse : "off", ring: beatDetectionOn ? npBeatRing : "off", latencyMs: visualDelayMs, live: npBeatLive?.estimate ?? null, liveAtMs: npBeatLive?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} spinLock={spinLockFor(npSpinSpeed, npSpinMultiplier)} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} onNoLyrics={none => npNoLyrics = none} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={loadCurrentLyrics} findLyrics={hostTools || webDevice.allowed.search ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} {translationFallbackAvailable} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} wordLookup={{ manage: hostTools, translate: hostTools, explain: hostTools && wordExplanationAvailable, words: hostTools && !lyricsTranslationByModel, ai: hostTools ? lyricsTranslationModel : null, reload: async () => setLyricsTranslation(await call<LyricsTranslationStatus>("get_connections")) }} openTranslationSettings={hostTools ? openTranslationSettings : undefined} syncLyrics={hostTools && canIdentifyPlaying ? (playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+    <NowPlayingView onStation={stationPlaying} {radioLyrics} onRadioLyricsShown={radioLyricsShown} playlistOrigin={playingPlaylistOrigin} onOpenPlaylistOrigin={openPlayingPlaylist} outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity} sample={visualSample} onOpenDisplay={(rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: beatDetectionOn ? npBeatPulse : "off", ring: beatDetectionOn ? npBeatRing : "off", latencyMs: visualDelayMs, live: npBeatLive?.estimate ?? null, liveAtMs: npBeatLive?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} spinLock={spinLockFor(npSpinSpeed, npSpinMultiplier)} backgroundMovement={npMovement} sideBySide={(!remoteParty || page.lyrics) && sideBySideActive(npSideLyrics, phone, screenWidth)} onNoLyrics={none => npNoLyrics = none} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={remoteParty ? undefined : seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={remoteParty && !page.lyrics ? undefined : loadCurrentLyrics} findLyrics={page.lyrics ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} {translationFallbackAvailable} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} wordLookup={remoteParty ? null : { manage: hostTools, translate: hostTools, explain: hostTools && wordExplanationAvailable, words: hostTools && !lyricsTranslationByModel, ai: hostTools ? lyricsTranslationModel : null, reload: async () => setLyricsTranslation(await call<LyricsTranslationStatus>("get_connections")) }} openTranslationSettings={hostTools ? openTranslationSettings : undefined} syncLyrics={hostTools && canIdentifyPlaying ? (playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkFailed={Boolean(artworkTrack.artworkUrl && failedArtwork[artworkTrack.artworkUrl])}
       onArtworkError={url => void recoverDisplayArtwork(artworkTrack, url)}
@@ -15315,8 +15452,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={tapArtwork} onArtworkTouchSettled={artworkTouchSettled} artworkClickTaps={phone && immersedNowPlaying}
       artworkTransport={{ togglePlay: toggleCurrentPlayback, previous: () => void advanceQueue(-1), next: () => void advanceQueue(1), seek: (value) => void seekPlayer(value), position: () => heldSeekSeconds ?? playerPosition, duration: () => liveRadioPlayback ? 0 : playerDuration, canSeek: () => Boolean(nativeSnapshot?.canSeek), identity: () => seekIdentity }}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex - queueOffset + 1] ?? (repeatMode === "all" && queueOffset === 0 ? queueTracks[0] : null) ?? null}
-      loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => { showFullNowPlaying=false; })} onArtistName={(name) => {showFullNowPlaying=false;void discoverArtistByName(name, expandedPlayingTrack ?? playingTrack);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
-      onArtist={openPlayingArtist}
+      loadRecording={remoteParty && !page.catalogPages ? undefined : recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => { showFullNowPlaying=false; })} onArtistName={(name) => {showFullNowPlaying=false;void discoverArtistByName(name, expandedPlayingTrack ?? playingTrack);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
+      onArtist={partyDetails ? openPlayingArtist : undefined}
       onAlbum={playingAlbumTarget ? openPlayingAlbum : undefined}
       onQueue={() => openPlayerPanel("queue")} onFavorite={() => void favorite(playbackActionTrack ?? playingTrack!)} />
     {:catch}
@@ -15328,14 +15465,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   {#snippet playerLyrics(inline: boolean)}
   {#if playingTrack}
-    <LyricsPanel outputDelayMs={visualDelayMs} onStation={stationPlaying} radio={radioLyrics} onRadioLyricsShown={radioLyricsShown} sample={visualSample} playing={!paused && !bufferingAudio} playbackIdentity={lyricsClockIdentity} transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={chapterAbsolutePosition(playingTrack, position)} fullscreenRequested={!inline} inlineRequested={inline} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
-      loadLyrics={loadCurrentLyrics} findLyrics={hostTools || webDevice.allowed.search ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined}
-      translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} {translationFallbackAvailable} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} wordLookup={{ manage: hostTools, translate: hostTools, explain: hostTools && wordExplanationAvailable, words: hostTools && !lyricsTranslationByModel, ai: hostTools ? lyricsTranslationModel : null, reload: async () => setLyricsTranslation(await call<LyricsTranslationStatus>("get_connections")) }} openTranslationSettings={hostTools ? openTranslationSettings : undefined} />
+    <LyricsPanel outputDelayMs={visualDelayMs} onStation={stationPlaying} radio={radioLyrics} onRadioLyricsShown={radioLyricsShown} sample={visualSample} playing={!paused && !bufferingAudio} playbackIdentity={lyricsClockIdentity} transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={remoteParty ? undefined : seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={chapterAbsolutePosition(playingTrack, position)} fullscreenRequested={!inline} inlineRequested={inline} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
+      loadLyrics={loadCurrentLyrics} findLyrics={page.lyrics ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined}
+      translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} {translationFallbackAvailable} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} wordLookup={remoteParty ? null : { manage: hostTools, translate: hostTools, explain: hostTools && wordExplanationAvailable, words: hostTools && !lyricsTranslationByModel, ai: hostTools ? lyricsTranslationModel : null, reload: async () => setLyricsTranslation(await call<LyricsTranslationStatus>("get_connections")) }} openTranslationSettings={hostTools ? openTranslationSettings : undefined} />
   {/if}
   {/snippet}
   {#if showFullscreenLyrics}{@render playerLyrics(false)}{/if}
   {#if phoneNowPlaying}
-    <PhonePlayerTabs active={phonePanel} select={selectPhonePanel} inert={npControlsInert}>
+    <PhonePlayerTabs lyrics={!remoteParty || page.lyrics} active={phonePanel} select={selectPhonePanel} inert={npControlsInert}>
       {#if phonePanel === "lyrics"}{@render playerLyrics(true)}{:else}{@render playerPanel()}{/if}
     </PhonePlayerTabs>
   {/if}
@@ -15357,8 +15494,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if guestCanStartParty}<div class="sheet-group">{@render startPartyEntry("sheet-row")}</div>{/if}
       {#if view === "history"}
         <div class="sheet-group">
-          <button type="button" class="sheet-row" disabled={!displayedHistoryItems.length} onclick={() => { pinPage = null; playHistoryList(false); }}><MenuIcon name="play" /><span>Play history · {historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</span></button>
-          <button type="button" class="sheet-row" disabled={!displayedHistoryItems.length} onclick={() => { pinPage = null; playHistoryList(true); }}><MenuIcon name="shuffle" /><span>Shuffle history</span></button>
+          {#if !remoteParty}<button type="button" class="sheet-row" disabled={!displayedHistoryItems.length} onclick={() => { pinPage = null; playHistoryList(false); }}><MenuIcon name="play" /><span>Play history · {historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</span></button>{/if}
+          {#if !remoteParty}<button type="button" class="sheet-row" disabled={!displayedHistoryItems.length} onclick={() => { pinPage = null; playHistoryList(true); }}><MenuIcon name="shuffle" /><span>Shuffle history</span></button>{/if}
           {#if hostTools}<button type="button" class="sheet-row" onclick={() => { pinPage = null; showPortableHistory = true; }}><MenuIcon name="download" /><span>Export history…</span></button>{/if}
           {#if supports("clear_playback_history")}<button type="button" class="sheet-row danger" disabled={!(historyStored ?? historyItems.length)} onclick={clearListeningHistory}><MenuIcon name="remove" /><span>Clear history</span></button>{/if}
         </div>
@@ -15443,7 +15580,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <div class="player-track-copy">
           <strong class="player-track-title">{playerDisplayText.title}</strong>
           <div class="phone-recording-links">
-            {#if playerArtistLine.text}<button class="artist-link" title={playerArtistLine.full} onclick={openPlayingArtist}>{playerArtistLine.text}</button>{/if}
+            {#if playerArtistLine.text && !partyDetails}{playerArtistLine.text}{:else if playerArtistLine.text}<button class="artist-link" title={playerArtistLine.full} onclick={openPlayingArtist}>{playerArtistLine.text}</button>{/if}
             {#if phonePlayingAlbumCaption}<button class="album-link" title={phonePlayingAlbumCaption} onclick={openPlayingAlbum}>{phonePlayingAlbumCaption}</button>{/if}
           </div>
           {#if playingPlaylistOrigin}<div class="np-origin"><PlaylistOriginLine origin={playingPlaylistOrigin} onOpen={() => void openPlayingPlaylist(playingPlaylistOrigin.target)} /></div>{/if}
@@ -15458,7 +15595,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if !phone && playingTrack && playingAlbumTarget && !liveRadioPlayback}
           <strong class="player-track-title"><button type="button" class="playbar-link" title={`Open album: ${playingAlbumTarget.album}`} onclick={event => { event.stopPropagation(); openPlayingAlbum(); }}>{playerDisplayText.title}</button></strong>
         {:else}<strong class="player-track-title">{playerDisplayText.title}</strong>{/if}
-        {#if !phone && playingTrack && playerArtistLine.text && (!liveRadioPlayback || currentRadioSong?.artist)}
+        {#if !phone && partyDetails && playingTrack && playerArtistLine.text && (!liveRadioPlayback || currentRadioSong?.artist)}
           {@const names = [...new Map(artistCreditNames(playerArtistLine.full).map(name => [name.toLowerCase(), name])).values()]}
           <small class="player-track-artist">{#if names.length > 1 && !playerArtistLine.truncated}{#each names as name, index (index)}{#if index > 0}<span aria-hidden="true">{", "}</span>{/if}<button type="button" class="playbar-link" aria-label={`Go to artist ${name}`} onclick={event => { event.stopPropagation(); openPlayingArtistNamed(name); }}>{name}</button>{/each}{:else}<button type="button" class="playbar-link" aria-label={`Go to artist ${playerArtistLine.full}`} title={playerArtistLine.truncated ? playerArtistLine.full : undefined} onclick={event => { event.stopPropagation(); openPlayingArtist(); }}>{playerArtistLine.text}</button>{/if}{#if playbackDisplay.title === "full" && showSetTitleChoice && activeChapter}<span class="player-chapter-caption"> · Chapter: {activeChapter.title}</span>{/if}</small>
         {:else}
@@ -15488,7 +15625,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if barShows("shuffle")}<button class="icon-button transport-mode" title={shuffleEnabled ? "Shuffle: on. Turn off shuffle." : "Shuffle: off. Turn on shuffle."} aria-label="Shuffle" aria-pressed={shuffleEnabled} onclick={toggleShuffle}><TransportIcon name="shuffle" /></button>{/if}
         {#if barShows("autoplayRadio")}<button class="icon-button transport-mode" aria-label="Autoplay radio after queue" title={autoQueueRadio ? "Autoplay radio: on. Turn off related tracks after the queue." : "Autoplay radio: off. Turn on related tracks after the queue."} aria-pressed={autoQueueRadio} onclick={()=>autoQueueRadio=!autoQueueRadio}>∞ Radio</button>{/if}
         {#if barShows("previous")}<button class="icon-button" title="Previous recording" aria-label="Previous recording" onclick={() => { void advanceQueue(-1); }}><TransportIcon name="previous" /></button>{/if}
-        {@render playButton()}
+        {#if !remoteParty || partyActions?.pause || partyActions?.resume}{@render playButton()}{/if}
+        {#if partyActions?.next}
+          <button class="party-vote" disabled={!!partyActions.next.disabledReason} onclick={() => void advanceQueue(1)}>{partyActions.next.label}</button>
+        {/if}
         {#if barShows("next")}<button class="icon-button" title="Next recording" aria-label="Next recording" onclick={() => { void advanceQueue(1); }}><TransportIcon name="next" /></button>{/if}
         {#if barShows("repeat")}<button class="icon-button transport-mode" title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true">↻</span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>{/if}
       </div>
@@ -15552,17 +15692,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           }}
         />
       </label>{/snippet}
-        {#if webDevice.active?.player.output && !webDevice.active.guest && !phoneNowPlaying}<div class="player-output-volume"><OutputSelector output={webDevice.active.player.output} variant="bar" />{@render volumeControl()}</div>{:else}{@render volumeControl()}{/if}{/if}
+        {#if webDevice.active?.player?.output && !webDevice.active.guest && !phoneNowPlaying}<div class="player-output-volume"><OutputSelector output={webDevice.active.player.output} variant="bar" />{@render volumeControl()}</div>{:else}{@render volumeControl()}{/if}{/if}
       {#if !phoneNowPlaying && barShows("lyrics")}<button class="icon-button" bind:this={lyricsButton} title="Fullscreen lyrics" aria-label="Open fullscreen lyrics" disabled={!playingTrack} onclick={()=>showFullscreenLyrics=true}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></button>{/if}
       {#if !phoneNowPlaying && barShows("info")}<button class="icon-button" title="Track info" aria-label="Show track info" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}>ⓘ</button>{/if}
-      {#if phoneNowPlaying}
-        <PhoneOutput output={webDevice.active?.guest ? undefined : webDevice.active?.player.output}
+      {#if phoneNowPlaying && !remoteParty}
+        <PhoneOutput output={webDevice.active?.guest ? undefined : webDevice.active?.player?.output}
           browser={capabilities().web} />
       {/if}
       {#if playbarLayout !== "wide" || playbarOverflowItems.length}
         <PlayerOverflowMenu items={playbarOverflowItems}
-          volume={{ value: volume, disabled: !nativeSnapshot?.canVolume, onInput: (value) => { volume = value; void nativeCommand({action:"volume",volume:value}); } }}>
-          {#snippet extra()}{#if webDevice.active?.player.output && !webDevice.active.guest && !phoneNowPlaying && playbarLayout !== "wide"}<OutputSelector output={webDevice.active.player.output} variant="menu" />{/if}{#if showSetTitleChoice || segmentDisplayArtwork}
+          volume={remoteParty ? undefined : { value: volume, disabled: !nativeSnapshot?.canVolume, onInput: (value) => { volume = value; void nativeCommand({action:"volume",volume:value}); } }}>
+          {#snippet extra()}{#if webDevice.active?.player?.output && !webDevice.active.guest && !phoneNowPlaying && playbarLayout !== "wide"}<OutputSelector output={webDevice.active.player.output} variant="menu" />{/if}{#if showSetTitleChoice || segmentDisplayArtwork}
             <PlaybackDisplayChoices titleMode={playbackDisplay.title} artworkMode={playbackDisplay.artwork === "both" ? "detected" : playbackDisplay.artwork}
               onTitleModeChange={showSetTitleChoice ? title => selectPlaybarDisplay({ title }) : undefined}
               onArtworkModeChange={segmentDisplayArtwork ? artwork => selectPlaybarDisplay({ artwork }) : undefined} />
@@ -15588,6 +15728,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
 <style>
   .party-bar { flex: none; display: flow-root; }
+  .app-shell { --party: #e879f9; }
+  .app-shell.light { --party: #a21caf; }
+  .party-session { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .35rem .75rem; background: color-mix(in srgb, var(--party) 12%, var(--base)); }
+  .party-session strong { color: var(--party); overflow-wrap: anywhere; }
+  .party-vote { font-size: .78rem; max-width: 8rem; white-space: normal; line-height: 1.15; }
   .now-playing-load-state {
     position: fixed;
     inset: 0;

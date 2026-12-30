@@ -301,7 +301,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone > footer.player .player-live-pill,
 .app-shell.phone > footer.player > .player-right { display: none; }
 .app-shell.phone > footer.player .player-transport { display: flex; gap: 0; align-items: center; }
-.app-shell.phone:not(.phone-np) > footer.player .player-transport > button:not(.play-button) { display: none; }
+.app-shell.phone:not(.phone-np) > footer.player .player-transport > button:not(.play-button):not(.party-vote) { display: none; }
 .app-shell.phone > footer.player .player-transport button { min-width: 48px; min-height: 48px; }
 .app-shell.phone > footer.player .player-transport .play-button { width: 48px; height: 48px; }
 

@@ -19,8 +19,9 @@
     output: { remote: boolean; target: string | null; otherQueue?: boolean };
     outputError?: string;
   };
-  let { summary, owner = false, onchange }: {
+  let { summary, integrated = false, owner = false, onchange }: {
     summary: RoleSummary;
+    integrated?: boolean;
     owner?: boolean;
     onchange?: () => void;
   } = $props();
@@ -114,14 +115,14 @@
               <button disabled={busy} onclick={() => send("refuse")}>Refuse</button>
             </div>
           {/if}
-          {#if now}
+          {#if now && !integrated}
             <strong>{trackLine(now.track)}</strong>
             <div class="actions">
               <button disabled={busy} onclick={() => send("pause", { entryId: now.entryId, paused: !now.paused })}>{now.paused ? "Resume" : "Pause"}</button>
               <button disabled={busy} onclick={() => send("drop", { entryId: now.entryId })}>Skip</button>
             </div>
           {/if}
-          {#if s.playback.queue?.length}
+          {#if !integrated && s.playback.queue?.length}
             <details class="permission-group">
               <summary>Up next</summary>
               {#each s.playback.queue as row (row.entryId)}

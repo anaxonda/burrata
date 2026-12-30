@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { webDevice } from "./lib/web-device.svelte";
   import { collectionPlay } from "./lib/collection-play.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import HeartIcon from "./HeartIcon.svelte";
@@ -30,19 +31,21 @@
   });
   $effect(() => {
     // On a phone the header Play button is never pinned into the top bar: it scrolls away with the header.
-    if (visible || isPhone()) return;
+    if (webDevice.party || visible || isPhone()) return;
     collectionPlay.current = { owner, label: name, disabled: disabled || busy, play: onPlay };
     return () => { if (collectionPlay.current?.owner === owner) collectionPlay.current = null; };
   });
 </script>
 
 <div class={`collection-actions ${className}`} role="group" aria-label={`Actions for ${name}`} bind:this={row}>
+  {#if !webDevice.party}
   <button type="button" class="collection-play primary" aria-label={`${onPause ? "Pause" : "Play"} ${name}`} title={onPause ? `Pause ${name}` : playTitle ?? `Play ${name}`} aria-busy={busy} {disabled} onclick={() => (onPause ?? onPlay)()}>
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d={onPause ? "M7 5h4v14H7zM13 5h4v14h-4z" : "M8 5.5v13l11-6.5z"} fill="currentColor" /></svg>
   </button>
   {#if onShuffle}<button type="button" class="collection-shuffle" aria-label={`Shuffle ${name}`} title={`Shuffle ${name}`} {disabled} onclick={onShuffle}>
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" /></svg>
   </button>{/if}
+  {/if}
   {#if save}<button type="button" class="collection-save" aria-label={save.label} title={save.label} aria-pressed={save.saved} disabled={save.disabled} onclick={save.onToggle}><HeartIcon filled={save.saved} /></button>{/if}
   {@render children?.()}
   {#if onMore}<button type="button" class="collection-more" aria-haspopup="dialog" aria-label={moreLabel ?? `More actions for ${name}`} title={moreLabel ?? "More actions"} onclick={event => onMore(event.currentTarget)}><MenuIcon name="more" /></button>{/if}

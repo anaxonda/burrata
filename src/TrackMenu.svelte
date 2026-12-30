@@ -14,6 +14,7 @@
   import type { Track } from "./lib/types";
   import { buildActionGroups, type ActionHandlers } from "./lib/track-actions";
   import { webDevice } from "./lib/web-device.svelte";
+  import { PARTY_ADD } from "./lib/party-player";
   import { limitToGuest } from "./lib/guest-track-actions";
   import type { MenuIconName } from "./lib/menu-icon";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
@@ -109,6 +110,18 @@
     h.removeFromQueue = onRemoveFromQueue;
     h.removeFromHistory = onRemoveFromHistory;
     h.removeRecordings = onRemove;
+    const party = webDevice.partyPage;
+    if (party) {
+      const queue = bind(onQueue, dflt("queue")) ?? bind(onPlay, dflt("play"));
+      const catalog = party.catalogPages || party.library;
+      return {
+        queue: queue && !group ? { run: queue, label: PARTY_ADD } : undefined,
+        next: party.playNext && !group ? h.next : undefined,
+        artist: catalog ? h.artist : undefined, album: catalog ? h.album : undefined,
+        like: party.personal ? h.like : undefined, playlist: party.browserPlaylists ? h.playlist : undefined,
+        details: h.details, removeFromHistory: h.removeFromHistory, removeFromPlaylist: h.removeFromPlaylist,
+      };
+    }
     return guest ? limitToGuest(h, webDevice.allowed) : h;
   });
   const activeContexts = $derived([...contexts, ...(onRemoveFromPlaylist ? ["playlist"] : []), ...(onRemoveFromQueue ? ["queue"] : []), ...(onRemoveFromHistory ? ["history"] : []), ...(onRemove ? ["collection"] : [])]);

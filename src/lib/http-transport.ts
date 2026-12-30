@@ -216,6 +216,14 @@ export class HttpTransport implements Transport {
     this.hostPlaybackEngine = available;
   }
 
+  /** Cancel pending page reads when the party changes its grants. */
+  private partyScope?: AbortController;
+  setPartyTools(names: string[]) {
+    this.partyScope?.abort();
+    this.partyScope = new AbortController();
+    this.setVisibleTools(names);
+  }
+
   /** Tools this token's tier may call (from get_capabilities). Others are refused here with a plain message. */
   private visibleTools: Set<string> | null = null;
 
@@ -606,6 +614,10 @@ export class HttpTransport implements Transport {
   }
 
   private async invoke<T>(tool: string, args: Record<string, unknown>, keepalive = false, signal?: AbortSignal): Promise<T> {
+    const scope = this.partyScope?.signal;
+    if (scope && !tool.startsWith("party_") && tool !== "get_party_state") {
+      signal = signal ? AbortSignal.any([scope, signal]) : scope;
+    }
     if (!this.allows(tool)) {
       throw new WebCallError(
         "This device is not allowed to change that on the server. Make the change on the server itself.",
@@ -618,7 +630,9 @@ export class HttpTransport implements Transport {
     const noArtist = this.guest && this.guestSwitches ? missingArtist(tool, args) : null;
     if (noArtist) throw new WebCallError(noArtist, "INVALID_ARGUMENT", 400);
     try {
-      return await (this.guest && !keepalive ? this.guestCall(tool, () => this.send<T>(tool, args, {}, false, signal)) : this.send<T>(tool, args, {}, keepalive, signal));
+      const answer = await (this.guest && !keepalive ? this.guestCall(tool, () => this.send<T>(tool, args, {}, false, signal)) : this.send<T>(tool, args, {}, keepalive, signal));
+      scope?.throwIfAborted();
+      return answer;
     } catch (failure) {
       const confirm = this.options.confirmDeletion;
       if (!confirm || !(failure instanceof WebCallError) || failure.code !== "CONFIRMATION_REQUIRED") throw failure;

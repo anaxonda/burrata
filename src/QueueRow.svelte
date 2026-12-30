@@ -8,7 +8,8 @@
   import ArtworkImage from "./ArtworkImage.svelte";
   import { partyArtworkSources, queueArtworkLookup, trackArtworkSources } from "./lib/catalog-artwork";
   import type { PartyTrack } from "./lib/party";
-  let { track, playback, phoneRow = false, addedBy = null, own = false, current = false, actions, testId, onSelect, selectLabel, selectTestId }: {
+  let { readOnly = false, track, playback, phoneRow = false, addedBy = null, own = false, current = false, actions, testId, onSelect, selectLabel, selectTestId }: {
+    readOnly?: boolean;
     track: PartyTrack | Track;
     /** Phone queue row: artwork instead of a track number. */
     phoneRow?: boolean;
@@ -44,9 +45,9 @@
 {/snippet}
 
 {#if playback}
-  <button class="track-select" class:current onkeydown={playback.onKey} onclick={playback.onClick}
+  <button class="track-select" class:own disabled={readOnly} class:current onkeydown={playback.onKey} onclick={playback.onClick}
     title={[track.title, track.artist].filter(Boolean).join(" · ")}
-    aria-label={current ? `${playback.buffering ? "Buffering" : playback.paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title}>
+    aria-label={current ? `${playback.buffering ? "Buffering" : playback.paused ? "Paused" : "Playing"} ${track.title}` : readOnly ? track.title : "Play " + track.title}>
     {#if phoneRow}
       {@const cover = playingArtwork?.(track.id)}
       {#if cover}
@@ -70,6 +71,8 @@
 {/if}
 
 <style>
+  .track-select:disabled { opacity: 1; cursor: default; }
+  .track-select.own .party-added-by { color: var(--party); font-weight: 600; }
   .track-select { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 6px; background: transparent; text-align: left; }
   .track-index { flex: 0 0 27px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; }
   .track-select.current .track-index { color: var(--accent); }
