@@ -624,6 +624,7 @@ async fn paired_youtube_lookups_require_library_access_before_reading_saved_choi
         .save_track(&burrata_core::models::Track {
             id: "local:private".into(),
             provider: "local".into(),
+            provider_id: "private".into(),
             artist: "Artist".into(),
             title: "Song".into(),
             ..Default::default()

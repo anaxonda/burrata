@@ -57,7 +57,7 @@ export const LIBRARY_READ_TOOLS: readonly string[] = [
   "get_playlist_enrichment_status", "get_playlist_hierarchy", "get_playlist_preferences", "get_track",
   "get_track_library_summary", "get_tracks", "library_stats", "list_assets", "list_assets_by_ids", "list_collections",
   "list_deleted_collections", "list_favorite_track_ids", "list_library_albums_for_track", "list_library_entities",
-  "list_library_entity_tracks", "list_playlists", "list_tracks", "list_tracks_page", "query_tracks", "search_library",
+  "list_library_entity_tracks", "list_playlists", "list_tracks", "list_tracks_page", "query_tracks", "resolve_youtube_link", "search_library",
   "ui_list_library_entities", "ui_list_tracks_page",
 ];
 
