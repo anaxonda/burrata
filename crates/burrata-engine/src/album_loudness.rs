@@ -444,12 +444,16 @@ struct JobEntry {
     cancel: watch::Sender<bool>,
 }
 
+#[cfg(test)]
+type RecordingResolver =
+    tokio::sync::mpsc::UnboundedSender<(String, tokio::sync::oneshot::Sender<()>)>;
+
 #[derive(Default)]
 pub struct AlbumLoudnessJobs {
     jobs: Mutex<HashMap<String, JobEntry>>,
     pub(crate) finished: tokio::sync::Notify,
     #[cfg(test)]
-    pub(crate) record_resolutions: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
+    pub(crate) record_resolutions: std::sync::OnceLock<RecordingResolver>,
 }
 
 impl AlbumLoudnessJobs {
@@ -665,7 +669,7 @@ pub(crate) fn validate_tracks(tracks: &[Track]) -> Result<(), String> {
 }
 
 async fn measure_track(
-    #[cfg(test)] record: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+    #[cfg(test)] record: Option<&RecordingResolver>,
     store: &Arc<Store>,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -688,7 +692,13 @@ async fn measure_track(
     } else {
         #[cfg(test)]
         if let Some(record) = record {
-            record.send(track.id.clone()).unwrap();
+            let (release, waiting) = tokio::sync::oneshot::channel();
+            record.send((track.id.clone(), release)).unwrap();
+            let mut cancel = cancel;
+            tokio::select! {
+                _ = waiting => {}
+                _ = cancel.wait_for(|value| *value) => {}
+            }
             return Err("Test resolver stopped before download".into());
         }
         measure_stream_track(store, acquisition, track, cancel).await

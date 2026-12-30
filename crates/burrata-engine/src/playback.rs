@@ -3703,6 +3703,10 @@ impl PlaybackService {
         Ok(status)
     }
 
+    pub(crate) fn loudness_settings_changed(&self) {
+        self.inner.album_wake.send_modify(|_| {});
+    }
+
     pub fn set_loudness_settings(
         &self,
         settings: crate::loudness_manager::LoudnessSettings,
@@ -3712,7 +3716,7 @@ impl PlaybackService {
         let settings_changed = previous != settings;
         crate::loudness_manager::save_settings(&self.inner.store, &settings)?;
         if settings_changed {
-            self.inner.album_wake.send_modify(|_| {});
+            self.loudness_settings_changed();
             // Changing analysis policy must not reselect gain mid-song.
             let mut policy_only = previous;
             policy_only.measure_online_songs = settings.measure_online_songs;

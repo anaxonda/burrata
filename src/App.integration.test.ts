@@ -6964,6 +6964,45 @@ describe("saved recording navigation", () => {
     expect(document.querySelector("main h1")?.textContent).not.toBe("Search");
   });
 
+  it("keeps the imported online policy when changing idle analysis", async () => {
+    const { importBackupSettings } = await import("./lib/backup-settings-import");
+    const originalCall = mocks.call.getMockImplementation()!;
+    const initial = { mode: "album", targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6,
+      albumTrackFallback: true, analyzeWhenIdle: true, measureOnlineSongs: "always" };
+    let imported = false;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "apply_backup_settings") { imported = true; return {}; }
+      if (command === "get_loudness_settings") {
+        if (!imported) return initial;
+        await pending;
+        return { ...initial, measureOnlineSongs: "played" };
+      }
+      if (command === "set_loudness_settings") return;
+      return originalCall(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:1,payload:{
+      requestId:"navigate-playback-settings",target:{kind:"view",view:"settings",settingsCategory:"playback"},
+    }});
+    await settle();
+    const idle = () => document.querySelector<HTMLInputElement>(".idle-option");
+    expect(idle()?.checked).toBe(true);
+    await importBackupSettings("preview", { application: false, preferenceKeys: ["loudness.v1"], frontendPreferenceKeys: [] });
+    await settle();
+    expect(idle()).toBeNull();
+    release();
+    await settle();
+    idle()!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("set_loudness_settings", {
+      settings: { ...initial, analyzeWhenIdle: false, measureOnlineSongs: "played" },
+    });
+  });
+
   it("opens Playback settings through finite category navigation and exposes the startup timeout", async () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:1,payload:{

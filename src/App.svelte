@@ -167,7 +167,7 @@
   }
   import LibraryCleanup from "./LibraryCleanup.svelte";
   import EnrichmentReview from "./EnrichmentReview.svelte";
-  import { importBackupSettings } from "./lib/backup-settings-import";
+  import { importBackupSettings, settingsImports } from "./lib/backup-settings-import";
   import type { BackupInspection, BackupMediaEstimate, BackupMediaRootPreview, BackupProgress, BackupSchedule, SettingsImportPreview, SettingsImportSelection } from "./BackupRestore.svelte";
   import type { ImportChoice } from "./ImportHub.svelte";
   import type { DirectoryBrowserLocation, DirectoryBrowserSnapshot } from "./DirectoryBrowser.svelte";
@@ -3399,6 +3399,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     mode: "off", targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6, albumTrackFallback: true, analyzeWhenIdle: false,
   });
   let loudnessSettingsLoaded = false;
+  let loudnessRevision = 0;
+  let refreshingLoudness = $state(false);
+
+  onMount(() => {
+    const reload = async () => {
+      const revision = ++loudnessRevision;
+      refreshingLoudness = true;
+      await refreshNormalizationSettings();
+      if (revision === loudnessRevision) refreshingLoudness = false;
+    };
+    settingsImports.addEventListener("loudness", reload);
+    return () => settingsImports.removeEventListener("loudness", reload);
+  });
 
   let queueUiController = $state<AbortController|null>(null);
   let queueUiRequestId:string|null=null;
@@ -6997,8 +7010,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
   async function ensureLoudnessSettings(): Promise<LoudnessSettingsValue> {
     if (!loudnessSettingsLoaded) {
+      const revision = loudnessRevision;
       try {
         const loaded = await call<LoudnessSettingsValue | null>("get_loudness_settings");
+        if (revision !== loudnessRevision) return loudnessSettings;
         if (loaded && ["off", "track", "album"].includes(loaded.mode) &&
             Number.isFinite(loaded.targetLufs) && Number.isFinite(loaded.ceilingDbtp) &&
             Number.isFinite(loaded.maximumBoostDb) && typeof loaded.albumTrackFallback === "boolean") {
@@ -7007,6 +7022,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           loudnessSettings = { mode: "off", targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6, albumTrackFallback: true, analyzeWhenIdle: false };
         }
       } catch {
+        if (revision !== loudnessRevision) return loudnessSettings;
         loudnessSettings = { mode: "off", targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6, albumTrackFallback: true, analyzeWhenIdle: false };
       }
       loudnessSettingsLoaded = true;
@@ -7217,6 +7233,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
   async function refreshNormalizationSettings(savedSettings?: LoudnessSettingsValue): Promise<void> {
     if (savedSettings) {
+      if (refreshingLoudness) return;
+      loudnessRevision++;
       loudnessSettings = savedSettings;
       loudnessSettingsLoaded = true;
     } else {
@@ -14146,7 +14164,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingRow label="Output buffer" hint={settings.outputBuffer === "large" ? "Always asks the audio device for a large buffer (about 350 ms). Steadier over AirPlay or network sinks; Beat and lyric views stay in sync." : settings.outputBuffer === "low" ? "Always uses the device's small, low-latency buffer." : "Small for speakers and headphones; large when the output is an AirPlay, network or virtual sink."} infoLabel="About output buffer" info="A larger buffer gives audio more slack when the computer is busy or the sink is sent over a network, at the cost of a slightly later start and pause. Applies the next time the output opens (after playback has been idle for a couple of seconds).">
             <SettingChoice id="output-buffer" label="Output buffer" value={settings.outputBuffer ?? "automatic"} options={[{value:"automatic",label:"Automatic"},{value:"low",label:"Low"},{value:"large",label:"Large"}]} onchange={(value) => { settings.outputBuffer = value as "automatic" | "low" | "large"; void saveSettingsFields(["outputBuffer"], "Output buffer saved."); }} />
           </SettingRow>
-          <LoudnessSettings settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} playbackStatus={(nativeSnapshot as (NativePlaybackSnapshot & {loudnessNormalization?: LoudnessPlaybackStatus}) | null)?.loudnessNormalization ?? null} analysisJob={loudnessAnalysisJob} pendingAnalysisCount={pendingLoudnessAssetIds.length} analysisMessage={loudnessAnalysisMessage} onCancelAnalysis={cancelLoudnessAnalysis} onRetryAnalysis={retryQueuedLoudnessAnalysis} />
+          {#if !refreshingLoudness}<LoudnessSettings settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} playbackStatus={(nativeSnapshot as (NativePlaybackSnapshot & {loudnessNormalization?: LoudnessPlaybackStatus}) | null)?.loudnessNormalization ?? null} analysisJob={loudnessAnalysisJob} pendingAnalysisCount={pendingLoudnessAssetIds.length} analysisMessage={loudnessAnalysisMessage} onCancelAnalysis={cancelLoudnessAnalysis} onRetryAnalysis={retryQueuedLoudnessAnalysis} />{/if}
           <SettingRow label="Play on arrow-key selection" hint="Starts the selected song after a short pause."><input id="auto-preview-setting" class="setting-switch" role="switch" type="checkbox" bind:checked={settings.autoPreview} onchange={()=>void saveSettingsFields(["autoPreview"],"Playback preference saved.")} /></SettingRow>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="radio-settings-title" title="Radio">
@@ -14165,7 +14183,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingRow label="Prefer my library copy" hint="Plays your own file or Jellyfin/Navidrome copy instead of a stream or video of the same recording. Live, remix and other versions never match."><input type="checkbox" class="setting-switch" role="switch" id="prefer-library-copy-setting" aria-label="Prefer my library copy" checked={settings.preferLibraryCopy !== false} onchange={(event) => { settings.preferLibraryCopy = event.currentTarget.checked; void saveSettingsFields(["preferLibraryCopy"], "Library copy preference saved."); }} /></SettingRow>
           {#if settings.preferLibraryCopy !== false}<SettingRow label="Library copy quality" hint="Which copies may replace the stream."><SettingChoice id="library-copy-quality" label="Library copy quality" value={settings.libraryCopyQuality ?? "any"} options={[{value:"any",label:"Any"},{value:"preferLossless",label:"Prefer lossless"},{value:"losslessOnly",label:"Lossless only"}]} onchange={(value)=>{settings.libraryCopyQuality=value as Settings["libraryCopyQuality"];void saveSettingsFields(["libraryCopyQuality"],"Library copy quality saved.");}} /></SettingRow>{/if}
           <SettingRow label="Prepare saved radio songs" hint="Caches playable sources in the background."><input type="checkbox" class="setting-switch" role="switch" id="radio-source-preparation-setting" aria-label="Prepare saved radio songs" checked={settings.backgroundSourcePreparation !== false} onchange={(event) => { settings.backgroundSourcePreparation = event.currentTarget.checked; void saveSettingsFields(["backgroundSourcePreparation"], "Background preparation saved."); }} /></SettingRow>
-          <LoudnessSettings part="idle" settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} />
+          {#if !refreshingLoudness}<LoudnessSettings part="idle" settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} />{/if}
           {#if settings.matchingLevel === "flexible"}
             <SettingsDisclosure headingId="flexible-matching-settings" title="Flexible matching" level={3}>
               <FlexibleMatchingSettings value={settings.flexibleMatching} noticePending={settings.flexibleMatchingNoticePending === true} onchange={(value)=>{settings.flexibleMatching=value;void saveSettingsFields(["flexibleMatching"],"Flexible matching saved.");}} onNoticeDismiss={()=>{settings.flexibleMatchingNoticePending=false;void saveSettingsFields(["flexibleMatchingNoticePending"],"Matching notice dismissed.");}} />

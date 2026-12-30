@@ -293,6 +293,20 @@ impl Conditions {
                 burrata_providers::tools::executable(&s.ffprobe_path, "ffprobe"),
             )
         });
+        if track.asset_id.is_none() {
+            // Imports can commit while the listener is preparing this track.
+            let current = crate::loudness_manager::load_settings(store).ok()?;
+            if current.mode != NormalizationMode::Album
+                || current.measure_online_songs != policy
+                || (current.analyze_when_idle && !wake.borrow().paused)
+                || restore_work_policy::is_paused(
+                    store,
+                    AutomaticWorkKind::BackgroundStreamMediaAnalysis,
+                )
+            {
+                return None;
+            }
+        }
         if wake.has_changed().unwrap_or(true) {
             return None;
         }
@@ -372,7 +386,13 @@ pub(super) fn listen(service: Weak<PlaybackService>, mut wake: watch::Receiver<T
                     }
                 }
                 let conditions = tokio::select! {
-                    value = Conditions::read(ahead, &mut restricted) => value,
+                    value = async {
+                        #[cfg(test)]
+                        if jobs.record_resolutions.get().is_some() {
+                            return Conditions { network: "test".into(), metered: true, paused: false };
+                        }
+                        Conditions::read(ahead, &mut restricted).await
+                    } => value,
                     changed = wake.changed() => {
                         if changed.is_ok() { wake.mark_changed(); }
                         break;
@@ -652,6 +672,141 @@ mod tests {
         assert!(Album::playing(&s, Trigger::from_state(&s), &settings).is_none());
     }
 
+    fn test_acquisition(store: Arc<Store>) -> Arc<AcquisitionManager> {
+        let connections = Arc::new(
+            burrata_providers::connections::ConnectionManager::with_keyring(
+                store.clone(),
+                burrata_providers::connections::MemoryCredentialStore::new(),
+            ),
+        );
+        Arc::new(AcquisitionManager::new_for_playback_test(
+            store,
+            connections,
+        ))
+    }
+
+    fn import_volume(
+        manager: &crate::backup_manager::BackupManager,
+        dir: &Path,
+        policy: MeasureOnlineSongs,
+    ) {
+        use crate::backup_state::{SettingsArchive, SettingsImportSelection};
+        use crate::loudness_manager::SETTINGS_KEY;
+        let path = dir.join("settings.json");
+        let archive = SettingsArchive {
+            format: "org.burrata.settings".into(),
+            schema_version: 1,
+            snapshot_id: uuid::Uuid::new_v4().to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            application: json!({}),
+            preferences: [(
+                SETTINGS_KEY.to_owned(),
+                json!({"mode":"album", "measureOnlineSongs":policy}),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        std::fs::write(&path, serde_json::to_vec(&archive).unwrap()).unwrap();
+        let preview = manager.inspect_settings_path(&path).unwrap();
+        manager
+            .apply_settings_import(
+                &preview.preview_id,
+                SettingsImportSelection {
+                    preference_keys: vec![SETTINGS_KEY.into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn restrictive_import_cancels_active_album_on_metered_connection() {
+        use crate::restore_work_policy::{no_enrichment_progress, ResumeAutomaticWork};
+        struct TestHost;
+        impl crate::host::EngineHost for TestHost {
+            fn native_audio_transport(&self) -> Option<Arc<dyn crate::host::NativeAudioTransport>> {
+                None
+            }
+            fn cache_artwork(
+                &self,
+                _: String,
+            ) -> futures_util::future::BoxFuture<'static, Result<String, String>> {
+                Box::pin(async { Err("No test artwork".into()) })
+            }
+        }
+        for policy in [MeasureOnlineSongs::Played, MeasureOnlineSongs::Wifi] {
+            let data = tempfile::tempdir().unwrap();
+            let store = Arc::new(
+                crate::storage_open::open_store(&data.path().join("library.sqlite")).unwrap(),
+            );
+            let history = Arc::new(
+                PlaybackHistory::open_with_barrier(
+                    &data.path().join("history.sqlite"),
+                    store.library_write_barrier(),
+                )
+                .unwrap(),
+            );
+            let original = LoudnessSettings {
+                mode: NormalizationMode::Album,
+                measure_online_songs: MeasureOnlineSongs::Always,
+                ..Default::default()
+            };
+            crate::loudness_manager::save_settings(&store, &original).unwrap();
+            let player = PlaybackService::new(
+                Arc::new(TestHost),
+                crate::RecordingEventSink::new(),
+                store.clone(),
+                test_acquisition(store.clone()),
+                history.clone(),
+            )
+            .unwrap();
+            let manager = crate::backup_manager::BackupManager::with_playback(
+                data.path().to_owned(),
+                store.clone(),
+                history,
+                player.clone(),
+            );
+            let (record, mut calls) = mpsc::unbounded_channel();
+            player.album_jobs().record_resolutions.set(record).unwrap();
+            {
+                let mut state = player.inner.state.lock().unwrap();
+                *state = playing();
+                state.queue.push(song("fourth"));
+                player.observe_album_queue(&state);
+            }
+            let (id, mut first) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(id, "jellyfin:third");
+            import_volume(&manager, data.path(), policy);
+            if policy == MeasureOnlineSongs::Wifi {
+                let review = restore_work_policy::state(&store, &no_enrichment_progress).unwrap();
+                restore_work_policy::review(
+                    &store,
+                    ResumeAutomaticWork {
+                        revision: review.revision,
+                        background_stream_media_analysis: true,
+                        ..Default::default()
+                    },
+                    &no_enrichment_progress,
+                )
+                .unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(5), first.closed())
+                .await
+                .unwrap();
+            // Even a dispatcher that missed the wake must reject its old permission.
+            check_album_dispatch(store.clone(), &original, false).await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(250), calls.recv())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     async fn check_album_dispatch(store: Arc<Store>, settings: &LoudnessSettings, approved: bool) {
         let state = playing();
         let trigger = Trigger::from_state(&state);
@@ -663,16 +818,7 @@ mod tests {
             policy != MeasureOnlineSongs::Played,
             &HashSet::new(),
         );
-        let connections = Arc::new(
-            burrata_providers::connections::ConnectionManager::with_keyring(
-                store.clone(),
-                burrata_providers::connections::MemoryCredentialStore::new(),
-            ),
-        );
-        let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
-            store.clone(),
-            connections,
-        ));
+        let acquisition = test_acquisition(store.clone());
         let jobs = AlbumLoudnessJobs::new();
         let (record, mut calls) = mpsc::unbounded_channel();
         jobs.record_resolutions.set(record).unwrap();
@@ -687,10 +833,15 @@ mod tests {
             let expected = approved && (!metered || policy == MeasureOnlineSongs::Always);
             assert_eq!(started.is_some(), expected);
             if expected {
+                let (id, release) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(id, "jellyfin:third");
+                release.send(()).unwrap();
                 tokio::time::timeout(Duration::from_secs(5), jobs.finished.notified())
                     .await
                     .unwrap();
-                assert_eq!(calls.try_recv().unwrap(), "jellyfin:third");
             }
             assert!(calls.try_recv().is_err());
         }
@@ -699,8 +850,7 @@ mod tests {
     #[tokio::test]
     async fn importing_only_volume_requires_review_before_album_downloads() {
         use crate::backup_manager::BackupManager;
-        use crate::backup_state::{SettingsArchive, SettingsImportSelection};
-        use crate::loudness_manager::{load_settings, SETTINGS_KEY};
+        use crate::loudness_manager::load_settings;
         use crate::restore_work_policy::{no_enrichment_progress, ResumeAutomaticWork};
 
         for policy in [
@@ -742,32 +892,7 @@ mod tests {
             )
             .unwrap();
             let manager = BackupManager::new(data.path().to_owned(), store, Arc::new(history));
-            let path = data.path().join("settings.json");
-            let archive = SettingsArchive {
-                format: "org.burrata.settings".into(),
-                schema_version: 1,
-                snapshot_id: uuid::Uuid::new_v4().to_string(),
-                created_at: chrono::Utc::now().to_rfc3339(),
-                application: json!({}),
-                preferences: [(
-                    SETTINGS_KEY.to_owned(),
-                    json!({"mode":"album", "measureOnlineSongs":policy}),
-                )]
-                .into_iter()
-                .collect(),
-                ..Default::default()
-            };
-            std::fs::write(&path, serde_json::to_vec(&archive).unwrap()).unwrap();
-            let preview = manager.inspect_settings_path(&path).unwrap();
-            manager
-                .apply_settings_import(
-                    &preview.preview_id,
-                    SettingsImportSelection {
-                        preference_keys: vec![SETTINGS_KEY.into()],
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+            import_volume(&manager, data.path(), policy);
             drop(manager);
 
             let store = crate::storage_open::open_store(&db).unwrap();

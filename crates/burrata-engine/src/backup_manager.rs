@@ -1380,6 +1380,11 @@ impl BackupManager {
                 }
             }
         })?;
+        if preferences.contains_key(crate::loudness_manager::SETTINGS_KEY) {
+            if let Some(playback) = &self.playback {
+                playback.loudness_settings_changed();
+            }
+        }
         Ok(SettingsImportResult {
             application_fields: application_field_count,
             preferences: preference_count,
