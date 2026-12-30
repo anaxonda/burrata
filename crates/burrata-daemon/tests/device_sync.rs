@@ -84,19 +84,22 @@ impl Node {
     /// A server keeps token names unique, so pairing again needs another one.
     fn pair_as(&self, token_name: &str, server: &Node, tier: Tier) -> (String, String) {
         let token = server.daemon.devices.create(token_name, tier).unwrap().1;
+        let directory = StoredPeerDirectory::new(self.dir.path(), self.keyring.clone());
+        (server.add_to(&directory, &token), token)
+    }
+    fn add_to(&self, directory: &StoredPeerDirectory, token: &str) -> String {
         let address = format!(
             "https://127.0.0.1:{}",
-            server.daemon.network_addr.unwrap().port()
+            self.daemon.network_addr.unwrap().port()
         );
-        let id = StoredPeerDirectory::new(self.dir.path(), self.keyring.clone())
+        directory
             .add(
-                &server.name,
+                &self.name,
                 &address,
-                server.daemon.tls_fingerprint.as_deref(),
-                &token,
+                self.daemon.tls_fingerprint.as_deref(),
+                token,
             )
-            .unwrap();
-        (id, token)
+            .unwrap()
     }
     fn track(&self, id: &str) -> Track {
         Track {
@@ -166,9 +169,17 @@ async fn sync_all(nodes: &[&Node]) {
 fn receipt(receiver: &Node, sender: &Node, stream: &str, origin: &Node) -> i64 {
     let sender_id = sender.sync().device_id().unwrap();
     let origin_id = origin.sync().device_id().unwrap();
+    stream_receipt(&receiver.store(), &sender_id, stream, &origin_id)
+}
+
+fn stream_receipt(
+    receiver: &burrata_store::storage::Store,
+    sender_id: &str,
+    stream: &str,
+    origin_id: &str,
+) -> i64 {
     receiver
-        .store()
-        .sync_vv_for(&sender_id)
+        .sync_vv_for(sender_id)
         .unwrap()
         .get(&format!("@2:{sender_id}:{stream}:{origin_id}"))
         .map_or(0, |seq| seq.parse().unwrap())
@@ -4293,27 +4304,42 @@ async fn peer_library_switch_preserves_connections_and_resumes_both_directions()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_place() {
-    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
-    let (_, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
-    join(&phone, &desktop, all()).await;
+    // Only the initiator can dial this link. Give it no scheduler, including
+    // while the switch is back on for the second and third legacy calls.
+    let desktop = node("Desktop", false).await;
+    let (directory, open) = manual_initiator();
+    let (phone, sync) = open();
+    let (_, token) = desktop
+        .daemon
+        .devices
+        .create("Phone", Tier::Manage)
+        .unwrap();
+    desktop.add_to(&directory, &token);
+    join_service(&sync, &desktop, all()).await;
     set_peer_sync_permissions(&desktop, "Phone", false, true);
     desktop
         .store()
         .set_note("artist", "name:desktop", "Desktop", "private", None)
         .unwrap();
     phone
-        .store()
         .set_note("artist", "name:phone", "Phone", "private", None)
         .unwrap();
-    phone.store().sync_collect().unwrap();
-    let phone_id = phone.sync().device_id().unwrap();
+    phone.sync_collect().unwrap();
+    let phone_id = sync.device_id().unwrap();
     let client = remote_client(&desktop, &token);
     let (ops, _) = phone
-        .store()
         .sync_ops_for(&Default::default(), &cats(all()), 10)
         .unwrap();
+    assert!(ops
+        .iter()
+        .any(|op| op.kind == "note" && op.origin == phone_id));
     let exchange = json!({"op":"exchange","from":phone_id,"vv":{},"ops":ops});
-    let before = receipt(&desktop, &phone, "note", &phone);
+    let desktop_id = desktop.sync().device_id().unwrap();
+    let received = || stream_receipt(&desktop.store(), &phone_id, "note", &phone_id);
+    let returned = || stream_receipt(&phone, &desktop_id, "note", &desktop_id);
+    let before = received();
+    let back = returned();
+    assert_eq!((before, back), (0, 0));
     for (enabled, op) in [
         (false, "exchange"),
         (true, "exchange"),
@@ -4327,7 +4353,9 @@ async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_
             .await
             .unwrap_err();
         assert!(error.to_string().contains("incompatible sync version"));
-        assert_eq!(receipt(&desktop, &phone, "note", &phone), before);
+        assert_eq!(received(), before);
+        assert_eq!(returned(), back);
+        assert!(phone.get_note("artist", "name:desktop").unwrap().is_none());
         assert!(desktop
             .store()
             .get_note("artist", "name:phone")
@@ -4335,19 +4363,147 @@ async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_
             .is_none());
     }
 
-    sync_all(&[&phone]).await;
-    assert!(receipt(&desktop, &phone, "note", &phone) > before);
-    assert!(receipt(&phone, &desktop, "note", &desktop) > 0);
-    assert!(phone
-        .store()
-        .get_note("artist", "name:desktop")
-        .unwrap()
-        .is_some());
+    sync.sync_now(None).await.unwrap();
+    assert!(received() > before);
+    assert!(returned() > back);
+    assert!(phone.get_note("artist", "name:desktop").unwrap().is_some());
     assert!(desktop
         .store()
         .get_note("artist", "name:phone")
         .unwrap()
         .is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn withdrawing_library_during_hub_apply_rolls_back_the_page_and_receipt() {
+    let hub = node("Hub", true).await;
+    let (directory, open) = manual_initiator();
+    let (store, sync) = open();
+    let (info, token) = hub.daemon.devices.create("Phone", Tier::Manage).unwrap();
+    hub.add_to(&directory, &token);
+    join_service(&sync, &hub, all()).await;
+    let id = sync.device_id().unwrap();
+    store
+        .set_note("artist", "name:phone", "Phone", "private", None)
+        .unwrap();
+    store.sync_collect().unwrap();
+    let (mut ops, more) = store
+        .sync_ops_for(&Default::default(), &cats(all()), 100)
+        .unwrap();
+    assert!(!more);
+    ops.retain(|op| op.kind == "note" || (op.kind == "device" && op.key == id));
+    assert_eq!(ops.len(), 2);
+    // The hub has a note from another origin to relay on this same link.
+    let writer = node("Writer", false).await;
+    writer.pair_to(&hub, Tier::Manage);
+    writer
+        .store()
+        .set_note("artist", "name:writer", "Writer", "private", None)
+        .unwrap();
+    join(&writer, &hub, json!(["library"])).await;
+    assert!(hub
+        .store()
+        .get_note("artist", "name:writer")
+        .unwrap()
+        .is_some());
+    // Device verification runs inside the same merge transaction as the note.
+    // Withdraw after the page was authorized, before either receipt commits.
+    let devices = hub.daemon.devices.clone();
+    let phone_id = id.clone();
+    hub.store().set_sync_verifier(Arc::new(move |_, key, _| {
+        if key != phone_id.as_str() {
+            return true;
+        }
+        let mut permissions = info.permissions.clone();
+        permissions.sync_library = false;
+        devices.set_permissions(&info.id, permissions).unwrap();
+        true
+    }));
+    let client = remote_client(&hub, &token);
+    let mut page = json!({"op":"exchange_v4","protocol":4,"from":id,"continue":false,"more":true,
+        "vv":{"@library-enabled":"~1","@connections-enabled":"~1"},"ops":ops});
+    let before = stream_receipt(&hub.store(), &id, "note", &id);
+    let error = client
+        .call_tool("device_sync_peer", page.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Sync permissions changed"),
+        "{error}"
+    );
+    assert_eq!(stream_receipt(&hub.store(), &id, "note", &id), before);
+    assert!(hub
+        .store()
+        .sync_record("note", "artist|name:phone")
+        .unwrap()
+        .is_none());
+    // Stale advertised rights on a continuation cannot upload or pull a relayed note.
+    page["continue"] = json!(true);
+    let reply = client.call_tool("device_sync_peer", page).await.unwrap();
+    assert_eq!(reply["vv"]["@library-enabled"], "~0");
+    assert!(reply["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|op| op["kind"] != "note"));
+    assert_eq!(stream_receipt(&hub.store(), &id, "note", &id), before);
+    assert!(hub
+        .store()
+        .get_note("artist", "name:phone")
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn library_withdrawal_discards_a_beat_reply_in_flight() {
+    use burrata_daemon::sync_peers::OwnerMinter;
+    use burrata_store::storage::beat_corrections::BeatCorrection;
+    within(40, async {
+        let hub = node("Hub", true).await;
+        let (directory, open) = manual_initiator();
+        let (store, sync) = open();
+        let (_, token) = hub.daemon.devices.create("Phone", Tier::Manage).unwrap();
+        let mut proxy = relay_version(&hub, &token, false, "beats").await;
+        directory
+            .add(&hub.name, &proxy.address, None, &token)
+            .unwrap();
+        join_service(&sync, &hub, json!(["library"])).await;
+        // Give the initiator its own switch, independent of the dialing token.
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = Arc::new(burrata_daemon::tokens::TokenStore::open(dir.path()).unwrap());
+        let (local, _) = tokens.create("Hub", Tier::Manage).unwrap();
+        sync.set_token_minter(Arc::new(OwnerMinter(tokens.clone())));
+        let id = hub.sync().device_id().unwrap();
+        store
+            .sync_set_meta(&format!("link:{id}"), &local.id)
+            .unwrap();
+        let tap = Some(BeatCorrection {
+            reference_ms: 900.,
+            period_ms: 468.75,
+        });
+        hub.store().set_beat_correction("song", tap).unwrap();
+        hub.store().share_beat_correction("song").unwrap();
+        let before = store.beat_sync_position(&id).unwrap();
+        proxy.hold.send_replace(true);
+        let run = tokio::spawn({
+            let sync = sync.clone();
+            async move { sync.sync_now(None).await }
+        });
+        proxy.holding.wait_for(|n| *n > 0).await.unwrap();
+        let mut off = local.permissions.clone();
+        off.sync_library = false;
+        tokens.set_permissions(&local.id, off).unwrap();
+        proxy.hold.send_replace(false);
+        run.await.unwrap().unwrap();
+        assert_eq!(store.beat_sync_position(&id).unwrap(), before);
+        assert_eq!(store.beat_correction("song").unwrap(), None);
+        tokens
+            .set_permissions(&local.id, local.permissions)
+            .unwrap();
+        sync.sync_now(None).await.unwrap();
+        assert_eq!(store.beat_correction("song").unwrap(), tap);
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5233,10 +5389,10 @@ struct Relay {
 }
 
 async fn relay(server: &Node, token: &str) -> Relay {
-    relay_version(server, token, false).await
+    relay_version(server, token, false, "exchange_v4").await
 }
 
-async fn relay_version(server: &Node, token: &str, old: bool) -> Relay {
+async fn relay_version(server: &Node, token: &str, old: bool, hold_op: &'static str) -> Relay {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let client = Arc::new(remote_client(server, token));
     let (hold, held) = tokio::sync::watch::channel(false);
@@ -5272,6 +5428,10 @@ async fn relay_version(server: &Node, token: &str, old: bool) -> Relay {
             };
             let reply = client.fetch("POST", "/v1/call", Some(body)).await.unwrap();
             let mut value: Value = serde_json::from_slice(&reply.body).unwrap();
+            if op == hold_op && *held.borrow() {
+                holding.send_modify(|n| *n += 1);
+                let _ = held.wait_for(|hold| !*hold).await;
+            }
             if op == "exchange_v4" {
                 if old {
                     let result = value["structuredContent"]["result"]
@@ -5280,10 +5440,6 @@ async fn relay_version(server: &Node, token: &str, old: bool) -> Relay {
                     result.retain(|key, _| {
                         matches!(key.as_str(), "protocol" | "vv" | "ops" | "more")
                     });
-                }
-                if *held.borrow() {
-                    holding.send_modify(|n| *n += 1);
-                    let _ = held.wait_for(|hold| !*hold).await;
                 }
                 let left = pages
                     .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -5969,7 +6125,7 @@ async fn old_v4_peer_without_wait_still_gets_local_edits() {
     within(40, async {
         let (a, b) = (node("Writer", false).await, node("Old", false).await);
         let (dir, token) = a.pair_to_with_token(&b, Tier::Manage);
-        let proxy = relay_version(&b, &token, true).await;
+        let proxy = relay_version(&b, &token, true, "exchange_v4").await;
         dial_through(&a, &dir, &proxy.address);
         join(&a, &b, all()).await;
         let id = a.store().create_collection("For old device").unwrap().id;

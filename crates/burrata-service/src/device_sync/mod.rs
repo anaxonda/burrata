@@ -962,9 +962,14 @@ fn start_after<T>(turns: &mut Vec<T>, last: Option<&str>, id: impl Fn(&T) -> &st
     }
 }
 
-fn apply_beats(store: &Store, peer: &str, theirs: &Value) -> Result<(), String> {
+fn apply_beats(
+    store: &Store,
+    peer: &str,
+    theirs: &Value,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     if theirs["items"].is_array() {
-        store.beat_sync_apply(peer, theirs)?;
+        store.beat_sync_apply_checked(peer, theirs, check)?;
     }
     Ok(())
 }
@@ -2512,7 +2517,7 @@ impl DeviceSyncService {
         // Membership and sealed sign-ins are written directly as sync records;
         // a Connections-only link never needs a local library snapshot.
         let collect = first && link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
-        let permissions = self.peer_permissions(&id)?;
+        let (permissions, check) = self.page_permissions(&id)?;
         let categories = peer_categories(&link, &peer_vv, permissions);
         let peer = id.clone();
         let shown = self.shown.get().cloned();
@@ -2526,13 +2531,14 @@ impl DeviceSyncService {
             if first {
                 s.sync_admit_peer(&peer)?;
             }
-            let outcome = s.sync_apply_page(
+            let outcome = s.sync_apply_page_checked(
                 &peer,
                 permissions.connections,
                 &ops,
                 &categories,
                 collect,
                 more_in,
+                &check,
             );
             if let Some(sync) = removals {
                 sync.apply_removals();
@@ -2576,7 +2582,7 @@ impl DeviceSyncService {
         }
         // Collecting a large local library can take time. Read the current
         // permission again before selecting data to disclose to the peer.
-        let permissions = self.peer_permissions(&id)?;
+        let (permissions, check) = self.page_permissions(&id)?;
         let send_categories = peer_categories(&link, &peer_vv, permissions);
         let peer = id.clone();
         running.check().map_err(fail)?;
@@ -2590,10 +2596,12 @@ impl DeviceSyncService {
             && send_categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         let beats = shares_beats(&send_categories);
         let step = running.clone();
+        let select_check = check.clone();
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
             step.check()?;
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_select");
+            select_check()?;
             let (out, more) = s.sync_ops_for_peer(&peer, &peer_vv, &send_categories, BATCH)?;
             Ok::<_, String>((out, more, s.sync_vv_for(&peer)?))
         })
@@ -2616,6 +2624,7 @@ impl DeviceSyncService {
             // This version answers `beats`; one without it is never asked.
             reply["beats"] = json!(true);
         }
+        check().map_err(fail)?;
         cleanup.done();
         Ok(reply)
     }
@@ -2636,17 +2645,21 @@ impl DeviceSyncService {
             }
             self.link(&id)
         })?;
-        let permissions = self.peer_permissions(&id)?;
+        let (permissions, check) = self.page_permissions(&id)?;
         if !shares_beats(&peer_categories(&link, &peer_vv, permissions)) {
             return Ok(json!({}));
         }
         let theirs = a["beats"].clone();
+        let select_check = check.clone();
         let (part, _gate) = on_store_gated(&self.store, gate, move |s| {
-            apply_beats(s, &id, &theirs)?;
+            apply_beats(s, &id, &theirs, &select_check)?;
+            select_check()?;
             beats_part(s, &id, Some(&theirs))
         })
         .await?;
-        Ok(json!({"beats": part.map_err(fail)?}))
+        let reply = json!({"beats": part.map_err(fail)?});
+        check().map_err(fail)?;
+        Ok(reply)
     }
 
     // -------------------------------------------------------- initiator side
@@ -3631,14 +3644,15 @@ impl DeviceSyncService {
             let prepare_probe = sync_fixture_phase(sample, round, "collect_select");
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
-            let (ops, more_out, our_vv) = {
+            let (ops, more_out, our_vv, check) = {
                 let gate = Arc::clone(&self.gate).lock_owned().await;
                 let peer = link.peer_id.clone();
-                let permissions = self.peer_permissions(&peer)?;
+                let (permissions, check) = self.page_permissions(&peer)?;
                 let pv = peer_vv.clone();
                 let send = peer_categories(link, &pv, permissions);
                 let running = running.clone();
                 let shown = self.shown.get().cloned();
+                let prepare_check = check.clone();
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                     running.step(s)?;
                     #[cfg(all(target_os = "android", debug_assertions))]
@@ -3648,12 +3662,13 @@ impl DeviceSyncService {
                     }
                     // Local edits can land while this link waits for a permit.
                     // Collect on its first page, even if another link already collected.
-                    let outcome = s.sync_apply_peer_with(
+                    let outcome = s.sync_apply_peer_with_checked(
                         &peer,
                         permissions.connections,
                         &[],
                         &send,
                         first && library_negotiated,
+                        &prepare_check,
                     )?;
                     if let Some(shown) = &shown {
                         shown.note(outcome.shown);
@@ -3663,17 +3678,19 @@ impl DeviceSyncService {
                     let (ops, more) = if first {
                         (Vec::new(), true)
                     } else {
+                        prepare_check()?;
                         s.sync_ops_for_peer(&peer, &pv, &send, BATCH)?
                     };
                     Ok::<_, String>((ops, more, s.sync_vv_for(&peer)?))
                 })
                 .await?;
                 let (ops, more, vv) = result.map_err(fail)?;
-                (ops, more, wire_vv(vv, permissions))
+                (ops, more, wire_vv(vv, permissions), check)
             };
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
             let ops_sent = ops.len();
             let message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first,"more":more_out});
+            check().map_err(fail)?;
             let called = Instant::now();
             let request_probe = sync_fixture_phase(sample, round, "request");
             let reply = running
@@ -3713,7 +3730,7 @@ impl DeviceSyncService {
             self.note_progress(&link.peer_id, incoming.len(), ops_sent);
             let gate = Arc::clone(&self.gate).lock_owned().await;
             let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
-            let permissions = self.peer_permissions(&peer_id)?;
+            let (permissions, check) = self.page_permissions(&peer_id)?;
             let categories = peer_categories(link, &vv, permissions);
             takes_beats = reply["beats"] == true && shares_beats(&categories);
             let shown = self.shown.get().cloned();
@@ -3729,13 +3746,14 @@ impl DeviceSyncService {
                 step.step(s)?;
                 #[cfg(all(target_os = "android", debug_assertions))]
                 let _sync_io = android_sync_io::sample("initiator_apply_progress");
-                let outcome = s.sync_apply_page(
+                let outcome = s.sync_apply_page_checked(
                     &peer_id,
                     permissions.connections,
                     &incoming,
                     &categories,
                     false,
                     more_in,
+                    &check,
                 );
                 if let Some(sync) = removals {
                     sync.apply_removals();
@@ -3839,15 +3857,17 @@ impl DeviceSyncService {
     /// Returns whether there is more to exchange.
     async fn beat_turn(&self, turn: &mut BeatTurn) -> Result<bool, CommandError> {
         let peer = turn.link.peer_id.clone();
-        let permissions = self.peer_permissions(&peer)?;
+        let gate = Arc::clone(&self.gate).lock_owned().await;
+        let (permissions, check) = self.page_permissions(&peer)?;
         if !shares_beats(&peer_categories(&turn.link, &turn.peer_vv, permissions)) {
             return Ok(false);
         }
         let theirs = turn.theirs.take();
         let running = turn.running.clone();
-        let gate = Arc::clone(&self.gate).lock_owned().await;
+        let select_check = check.clone();
         let (made, _gate) = on_store_gated(&self.store, gate, move |s| {
             running.step(s)?;
+            select_check()?;
             let part = beats_part(s, &peer, theirs.as_ref())?;
             let known = theirs.as_ref().is_some_and(|t| beats_known(&part, t));
             let more = theirs.is_none_or(|t| t["more"] == true);
@@ -3861,6 +3881,7 @@ impl DeviceSyncService {
         drop(_gate);
         let message = json!({"op":"beats","protocol":PROTOCOL,"from": self.device_id()?,
             "vv": wire_vv(vv, permissions),"ops": [],"beats": part});
+        check().map_err(fail)?;
         let reply = turn
             .running
             .call(&turn.client, message)
@@ -3873,9 +3894,13 @@ impl DeviceSyncService {
         let (peer, page) = (turn.link.peer_id.clone(), theirs.clone());
         let running = turn.running.clone();
         let gate = Arc::clone(&self.gate).lock_owned().await;
+        let (permissions, check) = self.page_permissions(&peer)?;
+        if !shares_beats(&peer_categories(&turn.link, &turn.peer_vv, permissions)) {
+            return Ok(false);
+        }
         let (applied, _gate) = on_store_gated(&self.store, gate, move |s| {
             running.step(s)?;
-            apply_beats(s, &peer, &page)
+            apply_beats(s, &peer, &page, &check)
         })
         .await?;
         applied.map_err(fail)?;
@@ -3992,6 +4017,32 @@ impl DeviceSyncService {
     fn peer_permissions(&self, peer: &str) -> Result<SyncPermissions, CommandError> {
         let paired_id = self.paired_device_id(peer)?;
         Ok(self.paired_permissions(paired_id.as_deref()))
+    }
+
+    // Resolve the hop under the exchange gate. The commit check runs inside a
+    // store transaction, so it must only read the token store, never SQLite.
+    fn page_permissions(
+        &self,
+        peer: &str,
+    ) -> Result<
+        (
+            SyncPermissions,
+            impl Fn() -> Result<(), String> + Clone + Send + 'static,
+        ),
+        CommandError,
+    > {
+        let id = self.paired_device_id(peer)?;
+        let granted = self.paired_permissions(id.as_deref());
+        let service = self.service.clone();
+        Ok((granted, move || {
+            let Some(id) = &id else { return Ok(()) };
+            let sync = service.upgrade().ok_or(STOPPED)?;
+            let now = sync.paired_permissions(Some(id));
+            if (granted.library && !now.library) || (granted.connections && !now.connections) {
+                return Err("Sync permissions changed.".into());
+            }
+            Ok(())
+        }))
     }
 
     fn paired_permissions(&self, paired_id: Option<&str>) -> SyncPermissions {
