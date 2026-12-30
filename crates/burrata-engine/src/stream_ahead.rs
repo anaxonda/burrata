@@ -1691,10 +1691,16 @@ mod tests {
         let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
         let manager = ObservedAnalysis::new(store.clone());
         let slots = Slots::default();
+        let variant = crate::stream_analysis::StreamAudioVariant {
+            format_id: Some("wav".into()),
+            codec: Some("pcm_s16le".into()),
+            ..Default::default()
+        };
+        let audio = resource().with_stream_audio_variant(Some(&variant));
         slots.register(
             7,
             "fixture",
-            resource(),
+            audio.clone(),
             32.,
             Arc::downgrade(&manager),
             None,
@@ -1729,7 +1735,7 @@ mod tests {
             if let Some(preview) = slots.preview(7, 32.).filter(|p| p.beat_grid.is_some()) {
                 assert!(!preview.complete);
                 assert!(preview.bins[0].is_some() && preview.bins.last().unwrap().is_none());
-                assert!(manager.cached_resource(&resource()).is_none());
+                assert!(manager.cached_resource(&audio).is_none());
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "missing partial grid");
@@ -1757,13 +1763,17 @@ mod tests {
             ..Default::default()
         };
         let cached = replay
-            .cached_stream_media(&track, "youtube", "fixture", 32., None)
+            .cached_stream_media(&track, "youtube", "fixture", 32., Some(&variant))
             .unwrap();
         assert!(cached.beat_grid.is_some() && cached.waveform.is_some());
+        let unresolved = replay
+            .cached_stream_media(&track, "youtube", "fixture", 32., None)
+            .unwrap();
+        assert!(unresolved.beat_grid.is_none() && unresolved.waveform.is_some());
         slots.register(
             8,
             "fixture",
-            resource(),
+            audio,
             32.,
             Arc::downgrade(&replay),
             Some(&cached),
