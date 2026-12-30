@@ -665,6 +665,58 @@ async fn uncoded_likes_resolve_competing_recordings_before_using_a_cached_link()
             b.duration_seconds = live.duration_seconds;
         }
         assert_eq!(a.id, b.id);
+        // With no catalog answer for B, history must not change its identity.
+        // Exercise both save orders, including two fully offline favorites.
+        for resolved in [true, false] {
+            for b_first in [false, true] {
+                let mut h = Harness::start().await;
+                let store = &h.daemon.service.ctx.store;
+                if b_first {
+                    h.favorite(&b, true).await;
+                }
+                if resolved {
+                    assert!(matches!(
+                        CatalogAnswers::default().adopt(
+                            store,
+                            &a,
+                            &mut vec![studio.clone()],
+                            "musicbrainz"
+                        ),
+                        Some(Resolution::Resolved(_))
+                    ));
+                }
+                h.favorite(&a, true).await;
+                h.favorite(&b, true).await;
+                assert_eq!(h.radio_favorites().await["total"], 2);
+                store.cache_track(&a).unwrap();
+                h.daemon.shutdown().await;
+                h = Harness::start_in(h._dir).await;
+                h.favorite(&a, false).await;
+                let store = &h.daemon.service.ctx.store;
+                let playlist = burrata_providers::playlist_preferences::load(store)
+                    .unwrap()
+                    .favorites_playlist_id;
+                let members = store.list_tracks("collection", Some(&playlist)).unwrap();
+                assert_eq!(members.len(), 1);
+                assert_eq!(members[0].album, b.album);
+                assert_eq!(members[0].duration_seconds, b.duration_seconds);
+                assert_eq!(h.radio_favorites().await["items"], json!([members[0].id]));
+                let links = store.radio_recording_links(true).unwrap();
+                assert_eq!(links.uncoded_fallback(&b), Some(&members[0].id));
+                assert_eq!(links.uncoded_fallback(&a), None);
+                // Reverse the removal order as well.
+                h.favorite(&a, true).await;
+                h.favorite(&b, false).await;
+                let remaining = store.list_tracks("collection", Some(&playlist)).unwrap();
+                assert_eq!(remaining.len(), 1);
+                assert_eq!(remaining[0].album, a.album);
+                assert_eq!(remaining[0].duration_seconds, a.duration_seconds);
+                assert_eq!(h.radio_favorites().await["items"], json!([remaining[0].id]));
+                h.favorite(&a, false).await;
+                assert_eq!(h.radio_favorites().await["total"], 0);
+                h.daemon.shutdown().await;
+            }
+        }
         for liked in [false, true] {
             let mut h = Harness::start().await;
             let store = &h.daemon.service.ctx.store;

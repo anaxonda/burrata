@@ -819,7 +819,7 @@ pub(super) fn call<'a>(
                 if a["includeRadioLinks"] == true {
                     let links = ctx.store.radio_recording_links(true).map_err(failed)?;
                     return Ok(
-                        json!({"items": ids, "total": ids.len(), "hasMore": false, "radioLinks": links.by_id, "radioLinksByIsrc": links.by_isrc, "radioObservations": links.observations}),
+                        json!({"items": ids, "total": ids.len(), "hasMore": false, "radioLinks": links.by_id, "radioLinksByIsrc": links.by_isrc, "radioObservations": links.observations, "radioFallbacks": links.fallbacks}),
                     );
                 }
                 to_json(ids)
@@ -1344,21 +1344,10 @@ pub(super) fn call<'a>(
                         .as_ref()
                         .map(|code| format!("#{code}"))
                         .filter(|suffix| !track.id.ends_with(suffix.as_str()));
-                    // If a legacy coded favorite owns the bare ID, keep an
-                    // unresolved station like separate even after the legacy unlike.
-                    if code.is_none() && !track.id.contains('#') && (!value || linked.is_none()) {
-                        let separate = store
-                            .get_track(&format!("{}#uncoded", track.id))
-                            .map_err(failed)?;
-                        if separate.is_some_and(|saved| saved.favorite)
-                            || (value
-                                && links
-                                    .by_isrc
-                                    .get(&track.id)
-                                    .is_some_and(|codes| codes.values().any(|id| id == &track.id)))
-                        {
-                            fallback_suffix = Some("#uncoded".into());
-                        }
+                    let station = code.is_none() && !track.id.contains('#');
+                    let saved_station = station.then(|| links.uncoded_fallback(&track)).flatten();
+                    if let Some(id) = saved_station {
+                        fallback_suffix = id.strip_prefix(&track.id).map(str::to_owned);
                     }
                     // A fallback like can coexist with the later catalog like.
                     if !value {
@@ -1370,6 +1359,7 @@ pub(super) fn call<'a>(
                         // A bare ID may belong to a different pre-upgrade favorite.
                         let compatible = |saved: &Track| {
                             saved.favorite
+                                && (!station || saved_station == Some(&saved.id))
                                 && saved
                                     .isrc
                                     .as_deref()
@@ -1399,6 +1389,7 @@ pub(super) fn call<'a>(
                         }
                     }
                 }
+                let mut allocate_station = false;
                 if let Some(catalog) = linked {
                     track = catalog;
                 } else if value {
@@ -1416,6 +1407,8 @@ pub(super) fn call<'a>(
                     } else if let Some(suffix) = fallback_suffix {
                         track.id.push_str(&suffix);
                         track.provider_id.push_str(&suffix);
+                    } else if track.provider == "radio_song" && !track.id.contains('#') {
+                        allocate_station = true;
                     }
                 }
                 let _guard = ctx.mutations.lock().await;
@@ -1423,6 +1416,25 @@ pub(super) fn call<'a>(
                 let acquisition = ctx.acquisition.clone();
                 tokio::task::spawn_blocking(move || {
                     let _library_write = store.try_library_write()?;
+                    if allocate_station {
+                        // Choose a free slot under the mutation lock, after lookup.
+                        // A legacy coded like may also own the bare ID.
+                        let mut suffix = String::new();
+                        let mut index = 0;
+                        while store
+                            .get_track(&format!("{}{suffix}", track.id))?
+                            .is_some_and(|row| row.favorite)
+                        {
+                            index += 1;
+                            suffix = if index == 1 {
+                                "#uncoded".into()
+                            } else {
+                                format!("#uncoded{index}")
+                            };
+                        }
+                        track.id.push_str(&suffix);
+                        track.provider_id.push_str(&suffix);
+                    }
                     burrata_providers::playlist_preferences::set_favorite_membership(
                         &store, &track, value,
                     )?;

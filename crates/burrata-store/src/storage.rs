@@ -312,6 +312,7 @@ pub struct RadioObservation {
 #[derive(Default)]
 pub struct RadioRecordingLinks {
     pub observations: HashMap<String, Vec<RadioObservation>>,
+    pub fallbacks: HashMap<String, Vec<RadioObservation>>,
     pub by_id: HashMap<String, String>,
     // An empty entry means listings have codes but no unambiguous match.
     pub by_isrc: HashMap<String, HashMap<String, String>>,
@@ -325,22 +326,27 @@ impl RadioRecordingLinks {
             .and_then(burrata_core::recording_identity::normalize_isrc);
         match code {
             Some(code) => self.by_isrc.get(&song.id)?.get(&code),
-            None => {
-                let album =
-                    burrata_core::matching::normalize(song.album.as_deref().unwrap_or_default());
-                let mut matches = self.observations.get(&song.id)?.iter().filter(|row| {
-                    (album.is_empty() || album == row.album)
-                        && song.duration_seconds.is_none_or(|seconds| {
-                            row.seconds
-                                .is_some_and(|saved| (seconds - saved).abs() <= 3.0)
-                        })
-                });
-                let id = matches.next()?.recording.as_ref()?;
-                matches
-                    .all(|row| row.recording.as_ref() == Some(id))
-                    .then_some(id)
-            }
+            None => Self::matching_observation(song, self.observations.get(&song.id)?),
         }
+    }
+
+    pub fn uncoded_fallback(&self, song: &Track) -> Option<&String> {
+        Self::matching_observation(song, self.fallbacks.get(&song.id)?)
+    }
+
+    fn matching_observation<'a>(song: &Track, rows: &'a [RadioObservation]) -> Option<&'a String> {
+        let album = burrata_core::matching::normalize(song.album.as_deref().unwrap_or_default());
+        let mut matches = rows.iter().filter(|row| {
+            (album.is_empty() || album == row.album)
+                && song.duration_seconds.is_none_or(|seconds| {
+                    row.seconds
+                        .is_some_and(|saved| (seconds - saved).abs() <= 3.0)
+                })
+        });
+        let id = matches.next()?.recording.as_ref()?;
+        matches
+            .all(|row| row.recording.as_ref() == Some(id))
+            .then_some(id)
     }
 }
 
@@ -4345,9 +4351,10 @@ impl Store {
         // can match them, and a resolved catalog link takes precedence.
         let mut legacy = conn
             .prepare(
-                "SELECT l.id,json_extract(l.metadata,'$.isrc') FROM catalog_listings l
+                "SELECT l.id,json_extract(l.metadata,'$.isrc'),json_extract(l.metadata,'$.album'),
+                    json_extract(l.metadata,'$.durationSeconds') FROM catalog_listings l
              JOIN recordings r ON r.id=l.id WHERE l.id GLOB 'radio_song:*'
-             AND instr(l.id,'#')=0 AND r.favorite=1",
+             AND (instr(l.id,'#')=0 OR l.id GLOB 'radio_song:*#uncoded*') AND r.favorite=1",
             )
             .map_err(err)?;
         let mut rows = legacy.query([]).map_err(err)?;
@@ -4364,9 +4371,22 @@ impl Store {
                     .or_default()
                     .entry(code)
                     .or_insert(id);
-            } else if !uncoded.contains_key(&id) {
-                // A bare station favorite is independent of a coded-only link.
-                links.by_id.remove(&id);
+            } else {
+                // Keep unresolved likes separate from catalog evidence so they
+                // never bypass resolution or obscure a compatible catalog link.
+                let base = id.split('#').next().unwrap().to_owned();
+                let album: Option<String> = row.get(2).map_err(err)?;
+                links
+                    .fallbacks
+                    .entry(base)
+                    .or_default()
+                    .push(RadioObservation {
+                        recording: Some(id),
+                        album: burrata_core::matching::normalize(
+                            album.as_deref().unwrap_or_default(),
+                        ),
+                        seconds: row.get(3).map_err(err)?,
+                    });
             }
         }
         Ok(links)
@@ -7053,7 +7073,7 @@ impl Store {
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        if value && bare_radio_song(track) {
+        if value && uncoded_radio_slot(track) {
             // History may have cached a different performance under this name.
             validate_track_identity(track)?;
             upsert_track(&tx, track, false)?;
@@ -13439,8 +13459,9 @@ fn radio_observation_ids(observation: &serde_json::Value) -> impl Iterator<Item 
         .filter(|id| id.starts_with("radio_song:"))
 }
 
-fn bare_radio_song(track: &Track) -> bool {
-    track.provider == "radio_song" && !track.provider_id.contains('#')
+fn uncoded_radio_slot(track: &Track) -> bool {
+    track.provider == "radio_song"
+        && (!track.provider_id.contains('#') || track.provider_id.contains("#uncoded"))
 }
 
 fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
@@ -13472,7 +13493,11 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     if let Some(old) = old {
         let mut old: serde_json::Value = decode(old)?;
-        if bare_radio_song(track) && old["isrc"] != metadata["isrc"] {
+        if uncoded_radio_slot(track)
+            && ["isrc", "album", "durationSeconds"]
+                .iter()
+                .any(|field| old[*field] != metadata[*field])
+        {
             // The bare ID hashes only artist and title. A favorite owns its
             // original observation, including the absence of a recording code.
             let favorite: bool = conn
@@ -13485,8 +13510,10 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
             if favorite {
                 return Ok(());
             }
-            // Do not merge a previous broadcast's code into an uncoded song.
-            old["isrc"] = serde_json::Value::Null;
+            // A new broadcast must not inherit evidence from an old one.
+            for field in ["isrc", "album", "durationSeconds"] {
+                old[field] = serde_json::Value::Null;
+            }
         }
         repair_legacy_youtube_caption(&mut old);
         burrata_core::import_evidence::merge_evidence(&old, &mut metadata);
