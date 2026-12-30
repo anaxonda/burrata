@@ -3598,11 +3598,13 @@ mod tests {
                 false,
             )
         };
-        for download in [false, true] {
-            let grant = grant(download).await.unwrap();
-            assert!(grant.public_only);
-            assert!(grant.track.unwrap().local_path.is_none());
-        }
+        let stream = grant(false).await.unwrap();
+        assert!(stream.public_only);
+        assert!(stream.track.unwrap().local_path.is_none());
+        assert!(matches!(
+            grant(true).await,
+            Err(crate::stream::Refused::NotAllowed)
+        ));
         party.end(None, false).unwrap();
         party.start(ctx, &json!({})).await.unwrap();
         assert!(party.guest_only(ctx, "deezer:111"));

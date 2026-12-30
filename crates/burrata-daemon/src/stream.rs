@@ -2731,6 +2731,16 @@ async fn serve_as(
     headers: HeaderMap,
     download: bool,
 ) -> Response<Body> {
+    // Signed links and ordinary sessions must both belong to a live guest.
+    if let Some(device) = &caller.device {
+        if device.is_party_guest() && !state.service.party.touch(&device.id) {
+            return if signed {
+                error(StatusCode::FORBIDDEN, "FORBIDDEN", "invalid link")
+            } else {
+                error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
+            };
+        }
+    }
     // ZIP retrieval also goes through here, before per-track authorization.
     if download
         && caller
@@ -2743,16 +2753,6 @@ async fn serve_as(
             "TOKEN_SCOPE_DENIED",
             "The host has not allowed guest downloads.",
         );
-    }
-    // Signed links and ordinary sessions must both belong to a live guest.
-    if let Some(device) = &caller.device {
-        if device.is_party_guest() && !state.service.party.touch(&device.id) {
-            return if signed {
-                error(StatusCode::FORBIDDEN, "FORBIDDEN", "invalid link")
-            } else {
-                error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
-            };
-        }
     }
     // A party guest streams queued tracks only (any track while the host
     // shares the library), whether by session or by signed link.

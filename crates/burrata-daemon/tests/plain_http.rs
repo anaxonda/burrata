@@ -882,18 +882,29 @@ async fn a_party_guest_signs_and_streams_only_queued_tracks() {
         .unwrap();
     assert!(![401, 403].contains(&direct.status().as_u16()));
     let member = check_party_downloads(&host, &https, &https_cookie, &ids[0]).await;
+    // A control-tier owner can hand over hosting from a browser session.
+    let (_, browser, _) = host.web().mint_session(Role::Owner, "Browser").unwrap();
     let state = call(
         &https,
         &host,
-        &owner,
+        &browser,
         "party_control",
         json!({"action":"state"}),
     )
     .await;
     let roles = result(&state);
-    result(&call(&https, &host, &owner, "party_control", json!({
-        "action":"give", "target": member, "partyId":roles["partyId"], "revision":roles["revision"]
-    })).await);
+    let handoff = call(
+        &https,
+        &host,
+        &browser,
+        "party_control",
+        json!({
+            "action": "give", "target": member,
+            "partyId": roles["partyId"], "revision": roles["revision"]
+        }),
+    )
+    .await;
+    assert_eq!(result(&handoff)["host"], member);
     check_party_downloads(&host, &https, &https_cookie, &ids[0]).await;
     // The owner is never limited by the queue.
     let owner_stream = https
