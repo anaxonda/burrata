@@ -1665,7 +1665,7 @@ fn explicit_scope(
 
 /// Check explicit guest scopes before any stream planning, including on a
 /// signed request. The playlist grant covers the exact occurrence listing.
-async fn explicit_guest_stream_track(
+pub(crate) async fn explicit_guest_stream_track(
     ctx: &burrata_service::ServiceCtx,
     perms: &crate::guest_access::GuestPermissions,
     id: &str,

@@ -92,16 +92,13 @@ pub fn is_guest_tool(name: &str) -> bool {
     GUEST_TOOLS.contains(&name)
 }
 
-/// Everything a party guest may call besides the library reads of
-/// [`LIBRARY_READ_TOOLS`] (which the host's `shareLibrary` setting gates): the
-/// party tools, the playback state, and searching and browsing online
-/// catalogs. This is an allow-list: a tool not named here (or in
-/// [`LIBRARY_READ_TOOLS`]) is refused to party guests, so a new tool is denied
-/// until someone decides. The `party_guest_policy` test pins the whole set.
+/// Core party calls. The party policy test pins these together with the
+/// public page and shared library lists. New calls are denied by default.
 pub const PARTY_GUEST_TOOLS: &[&str] = &[
+    "get_lyrics",
+    "search_lyric_candidates",
+    "select_lyric_candidate",
     "catalog_artist_suggestions",
-    "get_artist_discography",
-    "get_artist_top_tracks",
     "get_capabilities",
     "get_party_state",
     "get_playback_snapshot",
@@ -111,11 +108,44 @@ pub const PARTY_GUEST_TOOLS: &[&str] = &[
     "party_set_paused",
     "party_vote_skip",
     "playback_state",
-    "search_albums",
-    "search_artists",
     "search_source",
     "search_tracks",
 ];
+
+pub(crate) const PARTY_PAGES: &[&str] = &[
+    "search_albums",
+    "search_artists",
+    "get_artist_profile",
+    "get_artist_releases",
+    "get_artist_tracks",
+    "get_artist_artwork",
+    "get_artist_collaborations",
+    "get_release_tracks",
+    "get_release_editions",
+    "lookup_recording_artwork",
+    "resolve_track_album",
+    "get_cached_track_album",
+    "catalog_artist_crosswalk",
+    "catalog_search_identity_links",
+    "catalog_search_release_links",
+    "resolve_bandcamp_artist_alias",
+    "resolve_classical_work_composer",
+    "resolve_youtube_display_artist",
+    "get_artist_discography",
+    "get_artist_top_tracks",
+];
+pub(crate) const PARTY_LYRICS: &[&str] = &[
+    "get_lyrics",
+    "search_lyric_candidates",
+    "select_lyric_candidate",
+];
+
+pub(crate) fn scoped_read(name: &str) -> bool {
+    PARTY_LIBRARY_TOOLS.contains(&name)
+        || PARTY_PAGES.contains(&name)
+        || PARTY_LYRICS.contains(&name)
+        || matches!(name, "search_tracks" | "get_stream_beats")
+}
 
 /// Sources a party guest may search through `search_source`: public online
 /// catalogs only. Signed-in sources (Spotify) and Soulseek (peer downloads)
@@ -191,6 +221,7 @@ pub fn check_guest_track_search(arguments: &Value) -> Result<(), CommandError> {
 /// [`check_library_access`]).
 pub fn party_guest_allows(spec: &burrata_service::CommandSpec) -> bool {
     PARTY_GUEST_TOOLS.contains(&spec.name.as_str())
+        || PARTY_PAGES.contains(&spec.name.as_str())
         || (PARTY_LIBRARY_TOOLS.contains(&spec.name.as_str()) && crate::remote::guest_allows(spec))
 }
 
@@ -416,6 +447,8 @@ pub const HOST_ADDER: &str = "Host";
 pub struct PartySettings {
     pub ai_matching: bool,
     pub beats: bool,
+    pub catalog_pages: bool,
+    pub lyrics: bool,
     /// Guests may put a track at the top of Next up.
     pub allow_play_next: bool,
     pub skip_mode: SkipMode,
@@ -449,6 +482,8 @@ impl Default for PartySettings {
         Self {
             ai_matching: true,
             beats: false,
+            catalog_pages: true,
+            lyrics: true,
             allow_play_next: false,
             skip_mode: SkipMode::Vote,
             single_guest_skip: true,
@@ -475,6 +510,8 @@ impl PartySettings {
         for (key, value) in patch {
             match key.as_str() {
                 "singleGuestSkip" => self.single_guest_skip = boolean(key, value)?,
+                "lyrics" => self.lyrics = boolean(key, value)?,
+                "catalogPages" => self.catalog_pages = boolean(key, value)?,
                 "beats" => self.beats = boolean(key, value)?,
                 "aiMatching" => self.ai_matching = boolean(key, value)?,
                 "allowPlayNext" => self.allow_play_next = boolean(key, value)?,
@@ -889,7 +926,21 @@ impl Logged {
 
 const LOG_LIMIT: usize = 500;
 
+fn queue_song(track: &Track) -> bool {
+    !matches!(
+        track.provider.as_str(),
+        "radio" | "internet-radio" | "radioparadise"
+    ) && !track.id.starts_with("radio:")
+}
+
 impl Active {
+    fn owns_unplayed(&self, actor: &str, entry: &str) -> bool {
+        self.items
+            .get(entry)
+            .is_some_and(|item| item.device_id == actor)
+            && !self.log.iter().any(|row| row.entry_id == entry)
+    }
+
     fn played(&mut self, entry: &str, session: Option<String>, track: &Value) -> bool {
         // The first report after restoring a checkpoint or changing speakers
         // continues the last entry. Only two distinct native sessions repeat it.
@@ -1042,6 +1093,7 @@ struct Bound {
 pub struct Party {
     state: Mutex<Option<Active>>,
     retired: OnceLock<()>,
+    grants_changed: tokio::sync::Notify,
     /// Serialises additions, votes and skips so limits cannot race.
     gate: tokio::sync::Mutex<()>,
     bound: OnceLock<Bound>,
@@ -1168,6 +1220,8 @@ fn object(arguments: &Value, allowed: &[&str]) -> Result<Map<String, Value>, Com
 const SETTING_KEYS: &[&str] = &[
     "aiMatching",
     "beats",
+    "catalogPages",
+    "lyrics",
     "allowPlayNext",
     "skipMode",
     "voteThreshold",
@@ -1232,6 +1286,56 @@ impl Party {
             .beats;
         load_with_beats(ctx, initial)
     }
+    fn update_rules(&self, active: &mut Active, settings: &PartySettings) {
+        if active.rules != *settings {
+            active.rules = settings.clone();
+            self.grants_changed.notify_waiters();
+        }
+        active.request = None;
+        active.revision += 1;
+    }
+
+    // Cover early returns (including batched tracks) as well as provider replies.
+    pub(crate) async fn guard_read(
+        &self,
+        id: &str,
+        read: impl std::future::Future<Output = Result<Value, CommandError>>,
+    ) -> Result<Value, CommandError> {
+        let devices = &self.bound()?.devices;
+        let changed = self.grants_changed.notified();
+        let denied = || err(ErrorCode::TokenScopeDenied, "Guest permissions changed");
+        let before = self.read_rules(id).ok_or_else(removed)?;
+        let reply = tokio::select! {
+            biased;
+            _ = devices.wait_revoked(id) => return Err(removed()),
+            _ = changed => return Err(denied()),
+            reply = read => reply,
+        };
+        if self.read_rules(id).as_ref() != Some(&before) || devices.lookup(id).is_none() {
+            return Err(denied());
+        }
+        reply
+    }
+
+    pub(crate) fn read_rules(&self, id: &str) -> Option<PartySettings> {
+        self.lock()
+            .as_ref()
+            .filter(|a| a.guests.contains_key(id))
+            .map(|a| a.rules.clone())
+    }
+
+    pub(crate) fn visible_song(&self, ctx: &ServiceCtx, id: &str) -> bool {
+        self.lock()
+            .as_ref()
+            .and_then(|a| self.queue_view(ctx, a, false).ok())
+            .is_some_and(|view| {
+                view["nowPlaying"]["track"]["id"] == id
+                    || view["queue"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|r| r["track"]["id"] == id))
+            })
+    }
+
     pub(crate) fn beats_allowed(&self, id: &str) -> bool {
         self.lock()
             .as_ref()
@@ -1730,7 +1834,7 @@ impl Party {
                     return Err(no_party());
                 }
                 match arguments["action"].as_str().unwrap_or_default() {
-                    "pause" | "drop"
+                    "pause" | "drop" | "removeOwn"
                         if self.lock().as_ref().is_some_and(|a| a.output.is_none()) =>
                     {
                         self.native_control(ctx, actor, arguments).await
@@ -1752,9 +1856,8 @@ impl Party {
                     "ready" if self.lock().as_ref().is_some_and(|a| a.output.is_none()) => {
                         self.move_from_engine(ctx, actor, arguments).await
                     }
-                    "cancel" | "ready" | "ended" | "report" | "pause" | "drop" | "add" => {
-                        self.output_action(ctx, actor, arguments)
-                    }
+                    "cancel" | "ready" | "ended" | "report" | "pause" | "drop" | "removeOwn"
+                    | "add" => self.output_action(ctx, actor, arguments),
                     _ => self.control(Some(ctx), arguments),
                 }
             }
@@ -1882,9 +1985,7 @@ impl Party {
                     Ok(json!({"active": true}))
                 }
             } else {
-                active.rules = settings.clone();
-                active.revision += 1;
-                active.request = None;
+                self.update_rules(active, &settings);
                 self.active_host_view(ctx, active, settings)
             };
         }
@@ -2046,9 +2147,7 @@ impl Party {
         settings.apply(&map)?;
         self.save_sharing(ctx, &before, &settings)?;
         if let Some(a) = self.lock().as_mut() {
-            a.rules = settings.clone();
-            a.request = None;
-            a.revision += 1;
+            self.update_rules(a, &settings);
         }
         if self.is_active() {
             self.host_view(ctx)
@@ -2206,6 +2305,17 @@ impl Party {
                     None
                 };
                 let roles = active.roles(&device.id);
+                out["capabilities"] = json!({
+                    "version":1, "sources":GUEST_SEARCH_SOURCES,
+                    "savedLibrary":settings.library_access.saved_library,
+                    "playlists":out["settings"]["sharing"]["playlists"],
+                    "catalogPages":settings.catalog_pages, "lyrics":settings.lyrics,
+                    "beats":settings.beats, "add":reason.is_none(),
+                    "playNext":settings.allow_play_next, "skip":settings.skip_mode,
+                    "pause":settings.pause_control == PauseControl::Everyone,
+                    "removeOwn":true, "manageParty":roles["isHost"],
+                    "speaker":roles["isSpeaker"],
+                });
                 out["speakerAvailable"] =
                     json!(roles["isSpeaker"] == true && active.output.is_some());
                 out["roles"] = json!({"hostName":roles["hostName"],"speakerName":roles["speakerName"],"isHost":roles["isHost"],"isSpeaker":roles["isSpeaker"],"pending":roles["request"].is_string()});
@@ -2286,6 +2396,7 @@ impl Party {
             .store
             .get_track(&track_id)
             .map_err(CommandError::failed)?
+            .filter(queue_song)
             // A private listing stays private even while the owner has it queued.
             .filter(|_| {
                 party_shares(ctx, &settings, &track_id)
@@ -3261,6 +3372,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn in_flight_party_reads_lose_their_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let party = &host.service.party;
+        let ctx = &host.service.ctx;
+        let ((guest, _, _), _) = party
+            .join(party.generation().as_deref(), None, None)
+            .unwrap();
+        let read = party.guard_read(&guest.id, async {
+            party
+                .tool(ctx, "set_party_settings", &json!({"lyrics":false}))
+                .await?;
+            Ok(json!("old lyrics"))
+        });
+        assert_eq!(read.await.unwrap_err().code, ErrorCode::TokenScopeDenied);
+        {
+            let pending = party.guard_read(&guest.id, std::future::pending());
+            tokio::pin!(pending);
+            assert!(futures_util::poll!(&mut pending).is_pending());
+            party
+                .set_settings(ctx, &json!({"catalogPages":false}))
+                .unwrap();
+            assert!(matches!(
+                futures_util::poll!(&mut pending),
+                std::task::Poll::Ready(Err(_))
+            ));
+        }
+        let read = party.guard_read(&guest.id, async {
+            party.bound()?.devices.revoke_id(&guest.id).unwrap();
+            Ok(json!("old page"))
+        });
+        assert!(read.await.is_err());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn a_guest_cannot_add_a_private_host_track_by_its_id() {
         let dir = tempfile::tempdir().unwrap();
         let host = test_host(dir.path()).await;
@@ -3285,6 +3432,26 @@ mod tests {
                     .await
             })
         };
+        let station = Track {
+            id: "radio:station".into(),
+            provider: "radio".into(),
+            provider_id: "station".into(),
+            title: "Station".into(),
+            ..Default::default()
+        };
+        ctx.store.save_track(&station).unwrap();
+        party
+            .set_settings(ctx, &json!({"shareLibrary":true}))
+            .unwrap();
+        assert!(party_shares(
+            ctx,
+            &party.read_rules(&guest.id).unwrap(),
+            &station.id
+        ));
+        assert!(add("radio:station").await.is_err());
+        party
+            .set_settings(ctx, &json!({"shareLibrary":false}))
+            .unwrap();
         let private = add("local:private").await.unwrap_err();
         let unknown = add("local:unknown").await.unwrap_err();
         assert_eq!(

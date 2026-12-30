@@ -14,6 +14,8 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub(super) fn rules<'de, D: Deserializer<'de>>(d: D) -> Result<PartySettings, D::Error> {
     let mut value = Value::deserialize(d)?;
     if let Some(object) = value.as_object_mut() {
+        object.entry("lyrics").or_insert(json!(true));
+        object.entry("catalogPages").or_insert(json!(true));
         object.entry("beats").or_insert(json!(false));
         object.entry("aiMatching").or_insert(json!(true));
     }
@@ -149,6 +151,8 @@ impl Journal {
         .ok()?;
         a.rules.ai_matching = defaults.ai_matching;
         a.rules.beats = defaults.beats;
+        a.rules.catalog_pages = defaults.catalog_pages;
+        a.rules.lyrics = defaults.lyrics;
         if a.rules.library_access != defaults.library_access
             || a.started_at > now
             || uuid::Uuid::parse_str(&a.id).is_err()
@@ -497,7 +501,9 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("aiMatching");
-        saved[0]["rules"].as_object_mut().unwrap().remove("beats");
+        for key in ["beats", "lyrics", "catalogPages"] {
+            saved[0]["rules"].as_object_mut().unwrap().remove(key);
+        }
         let mut damaged = saved[0].clone();
         damaged["rules"]
             .as_object_mut()
@@ -517,6 +523,7 @@ mod tests {
         let recovered = j.read(&host.service.ctx, bound).await.unwrap();
         assert_eq!(recovered.id, active.id);
         assert!(recovered.rules.ai_matching);
+        assert!(recovered.rules.lyrics && recovered.rules.catalog_pages);
         assert!(recovered.history().is_empty());
         host.shutdown().await;
     }

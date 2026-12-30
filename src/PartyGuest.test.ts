@@ -87,6 +87,14 @@ describe("PartyGuest", () => {
     expect(signStream).toHaveBeenCalledTimes(beats ? 1 : 0);
     expect(calls.some(c=>c.command==="get_stream_beats" && c.args?.key==="ticket")).toBe(beats);
   });
+  it("uses live party grants over the older settings and skip fields", async () => {
+    handlers = { get_party_state: () => ({ ...base, capabilities: { version: 1, sources: ["deezer"], pause: true, skip: "off" } }) };
+    const target = render();
+    await settle();
+    await openTab(target, NOW);
+    expect(target.querySelector('[aria-label="Pause"]')).not.toBeNull();
+    expect(target.querySelector('[aria-label="Vote to skip"]')).toBeNull();
+  });
   it("never claims a song from the display name", async () => {
     handlers = { get_party_state: () => ({ ...base, queue: [{ ...base.queue[0], own: false }] }) };
     const target = render();

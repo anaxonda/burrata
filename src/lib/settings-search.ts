@@ -100,6 +100,8 @@ const settings: Setting[] = [
   { category: "connections", label: "Remove songs", target: "guest-remove-songs", keywords: "guest edit playlists" },
   { category: "connections", label: "Use your connected services for better matching", target: "guest-connected-services", keywords: "guest Spotify Discogs Last.fm metadata" },
   { category: "connections", label: "Songs converted at once for guests", target: "guest-conversions", keywords: "server conversion processor transcoding" },
+  { category: "connections", label: "Artist and album pages", target: "party-catalog-pages", keywords: "party guests" },
+  { category: "connections", label: "Lyrics", target: "party-lyrics", keywords: "party guests" },
   { category: "connections", label: "Beats and visualizations", target: "party-beats", keywords: "party guests" },
   { category: "connections", label: "Use AI to find songs", target: "guest-permissions", keywords: "guest party permissions Most AI requests a day matching limit" },
   { category: "connections", label: "Keep guest access open after restart", target: "guest-resume", keywords: "guest site page link qr always start launch startup automatically persistent same address code reboot" },

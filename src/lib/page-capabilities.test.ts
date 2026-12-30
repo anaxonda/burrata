@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pageCapabilities, partyCapabilities } from "./page-capabilities";
+import { pageCapabilities } from "./page-capabilities";
 import type { MyPermissions } from "./my-permissions";
 
 const guest = (permissions: object) => ({ kind: "guest", permissions }) as unknown as MyPermissions;
@@ -18,6 +18,12 @@ describe("pageCapabilities", () => {
       expect(page.library).toBe(false);
       expect(page.exportPlaylists || page.saveToHost || page.editsPlaylist("p")).toBe(false);
     }
+  });
+  it("keeps browser controls independent of permission to control the host", () => {
+    expect(pageCapabilities(true, guest({ playback: "none", searchOnline: true }))).toMatchObject({
+      profile: "listening", pause: true, add: true, playNext: true, manageParty: false, hostTools: false,
+    });
+    expect(pageCapabilities(true, null)).toMatchObject({ pause: false, add: false, skip: "off" });
   });
   it("offers only the granted views and public sorts", () => {
     const saved = pageCapabilities(true, guest({ libraryAccess: { jellyfin: true } }));
@@ -43,7 +49,19 @@ describe("pageCapabilities", () => {
     expect(pageCapabilities(true, null).beats).toBe(false);
     expect(pageCapabilities(true, guest({ searchOnline: true })).beats).toBe(false);
     expect(pageCapabilities(true, guest({ beats: true })).beats).toBe(true);
-    expect(partyCapabilities({ beats: true }, "direct").beats).toBe(true);
-    expect(partyCapabilities({ shareLibrary: true }, "direct").beats).toBe(false);
+  });
+  it("keeps old party controls and denies unknown versions without borrowing listening grants", () => {
+    const me = guest({ searchOnline: true, libraryAccess: { savedLibrary: true } });
+    const settings = { beats: true, pauseControl: "everyone", allowPlayNext: true } as const;
+    const legacy = { active: true, settings, skip: { mode: "direct" } } as import("./party").PartyGuestState;
+    expect(pageCapabilities("party", me, legacy)).toMatchObject({ beats: true, pause: true, skip: "direct", library: false, lyrics: false, removeOwn: false });
+    const capabilities = { version: 1, sources: ["deezer", "spotify"], savedLibrary: false, playlists: 1, catalogPages: true, lyrics: true, beats: false, pause: false, skip: "vote" as const, add: false, playNext: true, removeOwn: true, manageParty: true, speaker: false };
+    const read = () => pageCapabilities("party", me, { ...legacy, capabilities });
+    expect(read()).toMatchObject({ profile: "delegated", hostTools: false, library: false, hostPlaylists: true, add: false, lyrics: true, wordLookup: false, pause: false, sources: ["deezer"] });
+    capabilities.manageParty = false;
+    capabilities.speaker = true;
+    expect(read()).toMatchObject({ profile: "party", speaker: true, manageParty: false });
+    capabilities.version++;
+    expect(read()).toMatchObject({ hostTools: false, sources: [], pause: false, skip: "off", library: false, lyrics: false, removeOwn: false });
   });
 });

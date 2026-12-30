@@ -58,6 +58,8 @@ export function sharingText(sharing: PartySharing | undefined): string {
 }
 
 export interface PartySettings {
+  catalogPages?: boolean;
+  lyrics?: boolean;
   aiMatching?: boolean;
   beats?: boolean;
   allowPlayNext: boolean;
@@ -101,10 +103,26 @@ export interface PartyYou {
 
 /** `get_party_state`: what a guest sees. */
 export interface PartyGuestState {
+  capabilities?: {
+    version: number;
+    sources: string[];
+    savedLibrary: boolean;
+    playlists: number | "all";
+    catalogPages: boolean;
+    lyrics: boolean;
+    beats: boolean;
+    add: boolean;
+    playNext: boolean;
+    pause: boolean;
+    skip: SkipMode;
+    removeOwn: boolean;
+    manageParty: boolean;
+    speaker: boolean;
+  };
   speakerAvailable?: boolean;
   roles?: RoleSummary;
   active: boolean;
-  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean; sharing?: PartySharing; pauseControl?: PauseControl; hostName?: string };
+  settings?: { beats?: boolean; allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean; sharing?: PartySharing; pauseControl?: PauseControl; hostName?: string };
   guests?: number;
   connected?: number;
   status?: string;

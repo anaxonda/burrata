@@ -636,6 +636,13 @@ async fn guest_added_row(
         .map_err(|_| failed())
 }
 
+fn party_denied() -> CommandError {
+    CommandError::new(
+        ErrorCode::TokenScopeDenied,
+        "The host has not shared this with guests",
+    )
+}
+
 /// The call after the gate: dispatch (or the first step of a deletion).
 #[allow(clippy::too_many_arguments)]
 async fn gated_call(
@@ -706,23 +713,37 @@ async fn gated_call(
         crate::guest_access::refuse_listening_sort(&call.arguments)?;
     }
     let mut preview_needed = false;
-    // A party guest's library reads are a listening guest's, under the record the party shares.
-    let party_reads = device.is_party_guest()
-        && (call.name == "get_stream_beats"
-            || crate::party::PARTY_LIBRARY_TOOLS.contains(&call.name.as_str()));
-    if party_reads {
-        crate::party::check_library_access(
-            &crate::party::current_settings(&state.service.ctx),
-            true,
-            &call.name,
-        )?;
-    }
-    let party_perms = || {
-        let mut perms = crate::guest_access::GuestPermissions::party_preset(
-            &crate::party::current_settings(&state.service.ctx).library_access,
-        );
-        perms.beats = state.service.party.beats_allowed(&device.id);
-        perms
+    let name = call.name.as_str();
+    let party_reads = device.is_party_guest() && crate::party::scoped_read(name);
+    let party_rules = if party_reads || (device.is_party_guest() && name == "search_source") {
+        let rules = state
+            .service
+            .party
+            .read_rules(&device.id)
+            .ok_or_else(party_denied)?;
+        crate::party::check_library_access(&rules, true, name)?;
+        if (crate::party::PARTY_PAGES.contains(&name) && !rules.catalog_pages)
+            || (crate::party::PARTY_LYRICS.contains(&name) && !rules.lyrics)
+            || (name == "resolve_track_album" && call.arguments["spotifyOnly"] == true)
+        {
+            return Err(party_denied());
+        }
+        if name == "search_source" {
+            crate::party::check_guest_search_source(&rules, &call.arguments)?;
+            let kinds = call.arguments["kinds"]
+                .as_array()
+                .ok_or_else(party_denied)?;
+            if kinds.is_empty()
+                || kinds.iter().any(|k| {
+                    k != "track" && !(rules.catalog_pages && (k == "artist" || k == "album"))
+                })
+            {
+                return Err(party_denied());
+            }
+        }
+        Some(rules)
+    } else {
+        None
     };
     // A browser guest is held to exactly its switches (deny by default).
     let guest_perms = if device.is_guest() && !device.is_party_guest() {
@@ -733,7 +754,12 @@ async fn gated_call(
                 CommandError::new(ErrorCode::TokenScopeDenied, "The guest session has ended")
             })?
     } else {
-        party_reads.then(party_perms)
+        party_rules.as_ref().filter(|_| party_reads).map(|rules| {
+            let mut perms =
+                crate::guest_access::GuestPermissions::party_preset(&rules.library_access);
+            perms.beats = rules.beats;
+            perms
+        })
     };
     let reservation = guest_perms
         .as_ref()
@@ -784,12 +810,6 @@ async fn gated_call(
                 other => other?,
             },
         };
-        if device.is_party_guest() && spec.name == "search_source" {
-            crate::party::check_guest_search_source(
-                &crate::party::current_settings(&state.service.ctx),
-                &call.arguments,
-            )?;
-        }
         if device.is_guest() && spec.name == "search_tracks" {
             crate::party::check_guest_track_search(&call.arguments)?;
         }
@@ -841,15 +861,45 @@ async fn gated_call(
     } else {
         None
     };
-    let permissions_now = if party_reads {
-        Some(party_perms())
-    } else {
-        state
+    if let Some(rules) = &party_rules {
+        if crate::party::PARTY_LYRICS.contains(&name) {
+            let id = call.arguments["visibleTrack"]["trackId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 2000)
+                .ok_or_else(party_denied)?;
+            let ctx = &state.service.ctx;
+            if !state.service.party.visible_song(ctx, id)
+                && !crate::party::party_shares(ctx, rules, id)
+                && crate::off_worker(|| ctx.store.public_catalog_track(id))
+                    .ok()
+                    .flatten()
+                    .is_none()
+            {
+                return Err(party_denied());
+            }
+        }
+        if name == "get_playlist_artwork" {
+            let shared = crate::party::party_shared_playlists(&state.service.ctx.store, rules);
+            if call.arguments["collectionIds"]
+                .as_array()
+                .is_none_or(|ids| {
+                    ids.iter()
+                        .any(|id| !shared.iter().any(|s| id == s.as_str()))
+                })
+            {
+                return Err(party_denied());
+            }
+        }
+    }
+    // Party reads are checked again on return by guard_read, including early returns.
+    if !party_reads
+        && guest_perms.is_some()
+        && state
             .devices
             .listening_guest_permissions(&device.id)
             .flatten()
-    };
-    if guest_perms.is_some() && permissions_now != guest_perms {
+            != guest_perms
+    {
         return Err(CommandError::new(
             ErrorCode::TokenScopeDenied,
             "Guest permissions changed",
@@ -892,6 +942,18 @@ async fn gated_call(
         }
         let mut rows = Vec::new();
         for id in ids {
+            if party_reads {
+                let track = crate::stream::explicit_guest_stream_track(
+                    &state.service.ctx,
+                    perms,
+                    &id,
+                    false,
+                )
+                .await
+                .map_err(|_| party_denied())?;
+                rows.push(json!(track));
+                continue;
+            }
             let track = crate::stream::authorize_guest_stream(
                 &state.service.ctx,
                 &state.devices,
@@ -915,7 +977,7 @@ async fn gated_call(
             rows.push(json!(track));
         }
         let mut projected = guest_track_rows(rows);
-        if state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
+        if !party_reads && state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
                 "Guest permissions changed",
@@ -1010,7 +1072,7 @@ async fn gated_call(
     // playlist, which would tell it whether the host has the file.
     if let Some(perms) = guest_perms
         .as_ref()
-        .filter(|_| call.name == "get_lyrics" && !dry_run)
+        .filter(|_| !party_reads && call.name == "get_lyrics" && !dry_run)
     {
         if let Some(id) = call.arguments["visibleTrack"]["trackId"]
             .as_str()
@@ -1047,7 +1109,9 @@ async fn gated_call(
         // the device: one device's key never replays another's result.
         idempotency_key: idempotency_key
             .as_ref()
-            .filter(|_| guest_artwork_provider.is_none() && !scoped_guest_export)
+            .filter(|_| {
+                party_rules.is_none() && guest_artwork_provider.is_none() && !scoped_guest_export
+            })
             .map(|key| format!("{}:{key}", device.id)),
     };
     if preview_needed {
@@ -1136,9 +1200,10 @@ async fn gated_call(
     // A party guest without the shared library reads catalog rows as listening
     // guests do: nothing is filled in from what the host has.
     let party_public = device.is_party_guest()
-        && !crate::party::current_settings(&state.service.ctx)
-            .library_access
-            .saved_library;
+        && (party_rules.is_some()
+            || !crate::party::current_settings(&state.service.ctx)
+                .library_access
+                .saved_library);
     let dispatch = async {
         if let Some(view) = guest_view {
             burrata_service::handlers::GUEST_CATALOG
@@ -1219,11 +1284,10 @@ async fn gated_call(
                 scope.catalog_access = Some(live);
             }
         }
-        if device.is_party_guest() && call.name == "search_source" {
+        if let Some(settings) = party_rules.as_ref().filter(|_| name == "search_source") {
             let ctx = &state.service.ctx;
-            let settings = crate::party::current_settings(ctx);
             scope.saved = settings.library_access.saved_library;
-            scope.playlists = crate::party::party_shared_playlists(&ctx.store, &settings);
+            scope.playlists = crate::party::party_shared_playlists(&ctx.store, settings);
         }
         Some(scope)
     } else {
@@ -1758,6 +1822,13 @@ pub async fn call_response(
         local,
         loopback && !state.lan_guests,
     );
+    let outcome = async {
+        if device.is_party_guest() && (crate::party::scoped_read(&name) || name == "search_source")
+        {
+            return state.service.party.guard_read(&device.id, outcome).await;
+        }
+        outcome.await
+    };
     let outcome = if let Some(mut shutdown) = state.shutdown.clone().filter(|_| wait) {
         tokio::select! {
             biased;

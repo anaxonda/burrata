@@ -60,6 +60,14 @@ describe("RadioView for a guest", () => {
     expect(mocks.call.mock.calls.map(([command]) => command)).toEqual(["search_radio_stations","resolve_radio_station_artwork"]);
   });
 
+  it("shows the song announced by the playing station without guest recognition", async () => {
+    await show({ savedStations: [found], selectedStationId: found.id, playingStationId: found.id,
+      currentStationMetadata: { stationId: found.id, artist: "The Trio", title: "Harbour Lights", metadataConfidence: "station-reported metadata" },
+      directory: { search: nothing, onOpen: vi.fn(), onSearch: vi.fn() } });
+    expect(document.querySelector(".radio-track-card")?.textContent).toContain("Harbour Lights");
+    expect(document.querySelector(".identify-button, .history")).toBeNull();
+  });
+
   it("shows shared stations without directory search or station editing", async () => {
     const station = {...found,id:"shared:main",streamUrl:"",sourceUrl:""};
     const onPlayStation=vi.fn();

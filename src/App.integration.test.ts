@@ -9193,6 +9193,51 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it.each(["playlist", "radio"])("respects guest sharing on the %s page after loading playback", async kind => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    mocks.http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    webDevice.active = { player: {} as never, http: mocks.http, guest: true };
+    webDevice.me = { kind: "guest", permissions: { library: { mode: "all" }, searchOnline: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "all" }, removeSongs: true, radioStations: { mode: "all", stations: [] }, saveToDevice: false, downloadOnServer: false } };
+    delayedBrowserImports = Promise.resolve([]);
+    mockCollectionRows = [{ ...collectionTrack, provenance: { playlistPosition: 1 } }];
+    radioStationState = [{ id: "shared:night", name: "Night Drive", streamUrl: "", sourceUrl: "", provider: "custom", isCustom: true }];
+    const track = { ...savedTrack, id: "radio:shared:night", provider: "radio", providerId: "shared:night", title: "Night Drive", provenance: { stationId: "shared:night", sourceKind: "radio" } };
+    if (kind === "radio") {
+      mocks.http.setPlayback({ usesDaemonPlayback: false } as never);
+      nativePlaybackSnapshot = makeNativeSnapshot({ revision: 10, status: "playing", track, trackId: track.id,
+        entryId: "station", queue: [track], queueEntryIds: ["station"], currentIndex: 0, paused: false });
+    }
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      if (kind === "playlist") {
+        document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!.click();
+        await settle();
+        [...document.querySelectorAll<HTMLButtonElement>(".library-view-tabs button")].find(button => button.textContent === "Playlists")!.click();
+        await settle();
+        [...document.querySelectorAll<HTMLButtonElement>(".playlist-page-rows .phone-row-main")].find(button => button.textContent?.includes("Saved Collection"))!.click();
+        await settle();
+        const menu = await trackActions("Existing Collection Member");
+        expect(menu.textContent).toContain("Remove from playlist");
+        expect(menu.textContent).not.toContain("Remove all occurrences");
+      } else {
+        document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Radio"]')!.click();
+        await settle();
+        const cards = () => document.querySelector('[aria-label="Radio stations"]')?.textContent ?? "";
+        expect(cards()).toContain("Night Drive");
+        expect(cards()).toContain("Playing");
+        webDevice.me = { kind: "guest", permissions: { ...webDevice.me!.permissions!, radioStations: { mode: "none", stations: [] } } };
+        await settle();
+        expect(cards()).not.toContain("Night Drive");
+      }
+    } finally {
+      mocks.http = undefined;
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
   it("offers a shared-library guest no library views the host would refuse", async () => {
     const { webDevice } = await import("./lib/web-device.svelte");
     mocks.http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });

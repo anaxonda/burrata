@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import commands from "../../crates/burrata-service/data/commands.json";
 import { buildClassicalIndex, classicalEntries } from "./classical-library";
 import { initialLibraryBrowserState } from "./library";
 import { classicalLibraryState, classicalPageReceipt, resolveClassicalTarget } from "./library-ui-automation";
@@ -60,6 +61,11 @@ describe("settings-search automation targets", () => {
     expect(findSettings("artwork background", false, true)).toContainEqual(expect.objectContaining({ target: "np-background-setting" }));
     expect(findSettings("hide controls", false, true)).toContainEqual(expect.objectContaining({ target: "np-hide-controls-setting" }));
     expect(findSettings("side by side", false, true)).toHaveLength(0);
+  });
+
+  it("lists navigate_ui targets in settings search order", () => {
+    const navigate = commands.find(command => command.name === "navigate_ui");
+    expect(navigate?.inputSchema.properties?.settingsTarget?.enum).toEqual(settingsSearchTargets.map(entry => entry.target));
   });
 
   it("names each target once, with its category, and respects desktop-only settings", () => {

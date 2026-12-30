@@ -18,7 +18,7 @@
   import QueueRow from "./QueueRow.svelte";
   import SlimSeekLine from "./SlimSeekLine.svelte";
   import { lyricRuntime } from "./lib/lyric-candidates";
-  import { partyCapabilities } from "./lib/page-capabilities";
+  import { pageCapabilities } from "./lib/page-capabilities";
   import { backgroundMovementKey, loadNpAppearance, parseBackgroundMovement, parseSpinMultiplier, parseSpinSpeed, spinMultiplierKey, spinRpm, spinSecondsWith, spinSpeedKey } from "./lib/np-appearance";
   import { createGuestArtistSuggestions } from "./lib/federated-artist-suggestions";
   import SearchPanel, { type SearchPage, type Source } from "./SearchPanel.svelte";
@@ -74,7 +74,7 @@
   const blocked = $derived(addBlockedReason(you, waitLeft));
   const skip = $derived(view?.skip);
   /** Every button on this page comes from here: what the host does not grant is absent. */
-  const can = $derived(partyCapabilities(view?.settings, view?.skip?.mode));
+  const can = $derived(pageCapabilities("party", null, view));
 
   /** The notice of a failed poll: gone again once the host answers. */
   let lost = "";
@@ -111,8 +111,8 @@
   }
   /** The host's library is a source only while the host shares it (the server enforces this too). */
   const sources = $derived<Source[]>([
-    ...(can.library ? [{ id: "library", name: "My library" } satisfies Source] : []),
-    ...GUEST_SEARCH_SOURCES,
+    ...(can.library || can.hostPlaylists ? [{ id: "library", name: "My library" } satisfies Source] : []),
+    ...GUEST_SEARCH_SOURCES.filter(source => can.sources.includes(source.id)),
   ]);
 
   const federatedArtistSuggestions = createGuestArtistSuggestions(partyTool, () => sources, () => "party");

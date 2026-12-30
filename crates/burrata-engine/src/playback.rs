@@ -6839,6 +6839,19 @@ impl PlaybackService {
                 {
                     let mut s = self.inner.state.lock().unwrap();
                     let entry = command.get("expectedEntryId").and_then(Value::as_str);
+                    // Check under the mutation lock, including advancement past the requested song.
+                    if command["pendingOnly"] == true {
+                        let [at] = indices.as_slice() else {
+                            return Err("Queue item changed before moderation".into());
+                        };
+                        if *at < s.index
+                            || (*at == s.index && s.status != "idle")
+                            || entry.is_none()
+                            || s.entries.get(*at).map(String::as_str) != entry
+                        {
+                            return Err("Queue item changed before moderation".into());
+                        }
+                    }
                     if s.status == "idle" && indices.as_slice() == [s.index] && entry.is_some() {
                         if s.entries.get(s.index).map(String::as_str) != entry
                             || expected.is_some_and(|revision| revision != s.queue_revision)

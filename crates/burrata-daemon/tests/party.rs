@@ -1079,6 +1079,22 @@ async fn concurrent_host_next_and_guest_append_attribute_only_the_guest_occurren
         .await
         .is_err());
     assert_eq!(engine.queue_position().0, entries);
+    let (_, _, other) = net.join(code, "Pat", "client-pat-00002").await;
+    for (cookie, at, allowed) in [(&other, 2, false), (&guest, 1, false), (&guest, 2, true)] {
+        let (_, state) = net
+            .cookie_call(cookie, "party_control", json!({"action":"state"}))
+            .await;
+        let state = result(&state);
+        let (_,reply) = net.cookie_call(cookie,"party_control",json!({
+            "action":"removeOwn","entryId":entries[at],"partyId":state["partyId"],"revision":state["revision"]
+        })).await;
+        if allowed {
+            assert_eq!(result(&reply)["changed"], true)
+        } else {
+            assert!(!error_code(&reply).is_empty())
+        }
+    }
+    assert_eq!(engine.queue_position().0, entries[..2]);
     host.stop().await;
     source.shutdown().await;
 }
@@ -1224,7 +1240,7 @@ async fn party_view(owned: bool, shared: bool, host_queues: bool) -> Vec<(String
         &net.owner(
             &owner,
             "set_party_settings",
-            json!({"shareLibrary": shared}),
+            json!({"shareLibrary": shared,"lyrics":false}),
         )
         .await,
     );
@@ -1835,6 +1851,66 @@ async fn a_party_shares_only_the_chosen_playlists_and_follows_changes() {
     let selected = set(playlists("selected", vec![&ids[0]])).await;
     assert_eq!(result(&selected)["settings"]["sharing"]["playlists"], 1);
     assert_eq!(sees().await, one);
+    let (_, state) = net.cookie_call(&ann, "get_party_state", json!({})).await;
+    let caps = &result(&state)["capabilities"];
+    assert_eq!(caps["version"], 1);
+    assert_eq!(caps["playlists"], 1);
+    assert_eq!(caps["catalogPages"], true);
+    assert_eq!(caps["lyrics"], true);
+    assert!(!caps.to_string().contains(ids[0].as_str()));
+    let (_, row) = net
+        .cookie_call(&ann, "get_track", json!({"trackId":chosen}))
+        .await;
+    assert_eq!(result(&row)["track"]["id"], chosen);
+    for (tool, args) in [
+        ("get_track", json!({"trackId":other})),
+        ("get_tracks", json!({"ids":[chosen,other]})),
+        ("get_playlist", json!({"playlistId":ids[1]})),
+        ("get_playlist_artwork", json!({"collectionIds":[ids[1]]})),
+        ("get_library_entity", json!({"id":"private"})),
+        (
+            "get_lyrics",
+            json!({"visibleTrack":{"trackId":other,"trackName":"Song","artistName":"Artist"}}),
+        ),
+        (
+            "search_lyric_candidates",
+            json!({"visibleTrack":{"trackId":other,"trackName":"Song","artistName":"Artist"}}),
+        ),
+        (
+            "select_lyric_candidate",
+            json!({"candidateId":"paste","visibleTrack":{"trackId":chosen,"trackName":"Song","artistName":"Artist"}}),
+        ),
+        ("lookup_word_online", json!({})),
+        ("get_remote_album_tracks", json!({"albumId":"private"})),
+        (
+            "get_artist_profile",
+            json!({"artist":{"provider":"spotify","id":"private"}}),
+        ),
+    ] {
+        let (_, reply) = net.cookie_call(&ann, tool, args).await;
+        assert_eq!(error_code(&reply), "TOKEN_SCOPE_DENIED", "{tool}: {reply}");
+    }
+    // Missing provider arguments reach validation without starting any network request.
+    for enabled in [true, false] {
+        result(&set(json!({"catalogPages":enabled,"lyrics":enabled})).await);
+        for (tool, args) in [
+            ("get_artist_profile", json!({})),
+            ("get_release_tracks", json!({})),
+            ("get_release_editions", json!({})),
+            ("get_artist_artwork", json!({})),
+            (
+                "select_lyric_candidate",
+                json!({"visibleTrack":{"trackId":chosen,"trackName":"Song","artistName":"Artist"}}),
+            ),
+        ] {
+            let (_, reply) = net.cookie_call(&ann, tool, args).await;
+            assert_eq!(
+                error_code(&reply) != "TOKEN_SCOPE_DENIED",
+                enabled,
+                "{tool}: {reply}"
+            );
+        }
+    }
     result(&set(playlists("all", vec![])).await);
     assert_eq!(sees().await, ([true; 2], [true; 2], [true; 2]));
     result(&set(playlists("selected", vec![])).await);
@@ -2020,6 +2096,25 @@ async fn browser_host_controls_server_queue_via_its_party_cookie() {
         .await
         .unwrap();
     let entries = engine.queue_position().0;
+    let (_, state) = net
+        .cookie_call(&first, "party_control", json!({"action":"state"}))
+        .await;
+    let state = result(&state);
+    let (_,reply) = net.cookie_call(&first,"party_control",json!({
+        "action":"removeOwn","entryId":entries[0],"partyId":state["partyId"],"revision":state["revision"]
+    })).await;
+    assert!(!error_code(&reply).is_empty());
+    // Even if the engine advances past an authorized occurrence before mutation, it stays put.
+    engine
+        .execute(json!({"action":"select","index":1}))
+        .await
+        .unwrap();
+    assert!(engine.execute(json!({"action":"remove_many","indices":[0],"expectedEntryId":entries[0],"pendingOnly":true})).await.is_err());
+    assert_eq!(engine.queue_position().0, entries);
+    engine
+        .execute(json!({"action":"select","index":0}))
+        .await
+        .unwrap();
     for (action, at) in [("request", 0), ("pause", 0), ("drop", 2), ("drop", 0)] {
         let (_, state) = net
             .cookie_call(&second, "party_control", json!({"action":"state"}))
