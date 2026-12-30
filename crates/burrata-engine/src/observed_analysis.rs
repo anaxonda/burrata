@@ -818,6 +818,14 @@ impl ObservedAnalysis {
                 })
                 .cloned()
         });
+        let cached = cached.and_then(|record| {
+            crate::stream_analysis::with_shared(
+                &self.store,
+                &resource,
+                Some(duration),
+                Some(record),
+            )
+        });
         tap.ahead.register(
             generation,
             candidate.map(|c| c.id.as_str()).unwrap_or_default(),
@@ -1116,6 +1124,68 @@ mod tests {
         let unresolved = first.resource.clone();
         observed.cache_record(first).unwrap();
         assert!(observed.cached_resource(&unresolved).is_none());
+    }
+
+    #[tokio::test]
+    async fn native_replay_of_another_unresolved_encoding_keeps_only_the_waveform() {
+        use crate::stream_analysis::{
+            StreamWaveform, StreamWaveformBin, STREAM_WAVEFORM_ANALYZER_VERSION,
+            STREAM_WAVEFORM_BINS,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let observed = ObservedAnalysis::new(Arc::new(
+            crate::open_test_store(&dir.path().join("library.sqlite")).unwrap(),
+        ));
+        let track = Track {
+            id: "fixture:recording-1".into(),
+            ..Default::default()
+        };
+        let candidate = session_fixture_candidate();
+        let mut first = session_only_fixture_record();
+        first.beat_grid = Some(crate::stream_analysis::fixture_model_grid());
+        first.waveform = Some(StreamWaveform {
+            analyzer_version: STREAM_WAVEFORM_ANALYZER_VERSION.into(),
+            bin_count: STREAM_WAVEFORM_BINS,
+            duration_seconds: first.duration_seconds,
+            bins: vec![
+                StreamWaveformBin {
+                    min: -0.5,
+                    max: 0.5,
+                    rms: Some(0.3)
+                };
+                STREAM_WAVEFORM_BINS
+            ],
+            scope: "wholeTrack".into(),
+            complete: true,
+            measured_at: first.measured_at.clone(),
+        });
+        observed.cache_record(first).unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        observed.set_event_sink(Arc::new(move |event| sink.lock().unwrap().push(event)));
+        let tap = PcmTap::new();
+        for (generation, codec) in [(1, "opus"), (2, "aac")] {
+            observed.begin_resolved(
+                tap.clone(),
+                generation,
+                &track,
+                Some(&candidate),
+                32.,
+                0.,
+                &serde_json::json!({"codec":codec}),
+            );
+            let preview =
+                serde_json::to_value(tap.ahead.preview(generation, 32.).unwrap()).unwrap();
+            assert!(preview["beatGrid"].is_null());
+            let events = events.lock().unwrap();
+            let event = events.last().unwrap();
+            assert_eq!(event["generation"], generation);
+            assert_eq!(event["state"], "completed");
+            assert!(event["analysis"]["waveform"].is_object());
+            for field in ["bpm", "key", "beatGrid"] {
+                assert!(event["analysis"][field].is_null());
+            }
+        }
     }
 
     #[test]

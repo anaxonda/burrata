@@ -14553,6 +14553,22 @@ describe("native playback frontend", () => {
     expect(mocks.call.mock.calls.some(([command,args])=>command==="playback_command"&&(args as {command:{action?:string}}).command.action==="repeat")).toBe(false);
   });
 
+  it("refreshes library hearts when an older server rejects radio observations", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_favorite_track_ids") {
+        if (args?.radioObservations) throw new Error("Unknown argument");
+        return [savedTrack.id];
+      }
+      return original(command, args);
+    });
+    const track = { ...savedTrack, favorite: false };
+    mountNative(makeNativeSnapshot({ status: "paused", trackId: track.id, track, queue: [track], currentIndex: 0, paused: true }));
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("list_favorite_track_ids", { radioObservations: true });
+    expect(document.querySelector('[aria-label="Remove playing track from favorites"]')?.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("keeps native favorite state canonical when a later snapshot has stale track metadata", async () => {
     favoriteTrackIds.add(savedTrack.id);
     const staleFavorite={...savedTrack,favorite:true};

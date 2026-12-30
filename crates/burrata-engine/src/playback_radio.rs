@@ -25,6 +25,28 @@ const FAST_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const RETRY_AFTER_FAILURE: f64 = 30.0;
 const HISTORY_LIMIT: usize = 100;
 
+fn save_recognized_duration(
+    store: &Store,
+    station: &RadioStation,
+    item: &RadioTrackMetadata,
+    length: f64,
+) {
+    let mut song = radio::radio_song_track(station, item);
+    let history_id = song.id.clone();
+    radio::key_broadcast(&mut song);
+    for id in [&history_id, &song.id] {
+        if let Ok(Some(mut saved)) = store.get_track(id) {
+            if saved.duration_seconds.is_none()
+                && saved.provenance["recognitionIdentifiers"]
+                    == song.provenance["recognitionIdentifiers"]
+            {
+                saved.duration_seconds = Some(length);
+                let _ = store.cache_track(&saved);
+            }
+        }
+    }
+}
+
 pub(crate) fn station_report(
     result: Result<radio::RadioMetadata, String>,
 ) -> (Option<RadioTrackMetadata>, Option<u64>, bool) {
@@ -362,23 +384,14 @@ pub fn spawn(
                     }
                     length = burrata_providers::recognized_length::recognized_length(&ids) => length,
                 };
-                if length.is_some() {
+                if let Some(seconds_long) = length {
                     // History and automatic playlists may already have saved the observation.
                     // Only enrich the very same recognition, without recreating a removed row.
                     if let Some(item) = metadata
                         .as_ref()
                         .filter(|m| m.identifiers.as_ref() == Some(&ids))
                     {
-                        let song = radio::radio_song_track(&station, item);
-                        if let Ok(Some(mut saved)) = store.get_track(&song.id) {
-                            if saved.duration_seconds.is_none()
-                                && saved.provenance["recognitionIdentifiers"]
-                                    == song.provenance["recognitionIdentifiers"]
-                            {
-                                saved.duration_seconds = length;
-                                let _ = store.cache_track(&saved);
-                            }
-                        }
+                        save_recognized_duration(&store, &station, item, seconds_long);
                     }
                     clock.set_duration(length);
                     let ends_in = sample_end.and_then(|end| clock.remaining(end));
@@ -913,6 +926,42 @@ mod tests {
             source_url: "https://example.test/metadata".into(),
             observed_at: None,
             metadata_confidence: "station metadata".into(),
+        }
+    }
+
+    #[test]
+    fn late_duration_reaches_only_the_captured_observation() {
+        use burrata_providers::radio::{auto_add_played_radio_track, set_radio_playlist_option};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("radio.sqlite");
+        let store = crate::open_test_store(&path).unwrap();
+        let station = radio::get_radio_stations_saved(&store).unwrap().remove(0);
+        let target = set_radio_playlist_option(&store, &station.id, true, None)
+            .unwrap()
+            .collection_id
+            .unwrap();
+        let mut item = track("Artist", "Song");
+        item.station_id = station.id.clone();
+        item.identifiers = Some(serde_json::from_value(json!({"isrc":"GBABC2600001"})).unwrap());
+        auto_add_played_radio_track(&store, &station, &item).unwrap();
+        let mut other = item.clone();
+        other.identifiers.as_mut().unwrap().isrc = Some("GBABC2600002".into());
+        auto_add_played_radio_track(&store, &station, &other).unwrap();
+        save_recognized_duration(&store, &station, &item, 213.0);
+        drop(store);
+        let store = crate::open_test_store(&path).unwrap();
+        let rows = store.list_tracks("collection", Some(&target)).unwrap();
+        assert_eq!(rows.len(), 2);
+        for (metadata, expected) in [(&item, Some(213.0)), (&other, None)] {
+            let mut song = radio::radio_song_track(&station, metadata);
+            radio::key_broadcast(&mut song);
+            assert_eq!(
+                rows.iter()
+                    .find(|row| row.id == song.id)
+                    .unwrap()
+                    .duration_seconds,
+                expected
+            );
         }
     }
 
