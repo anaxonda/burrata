@@ -180,6 +180,7 @@ pub enum ChatTransportFailure {
 
 pub struct ChatCompletionHttpResponse {
     pub status: u16,
+    pub retry_after: Option<Duration>,
     pub content_length: Option<u64>,
     pub body: Vec<u8>,
 }
@@ -228,13 +229,41 @@ impl ChatCompletionTransport for ReqwestChatCompletionTransport {
             })?;
         let status = response.status().as_u16();
         let content_length = response.content_length();
-        // Match the previous translation transport contract: a rejected status
-        // is actionable from headers, so do not wait for or buffer its body.
-        if status != reqwest::StatusCode::OK.as_u16() {
+        if status != 200 {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| {
+                    v.parse().ok().map(Duration::from_secs).or_else(|| {
+                        let date = chrono::DateTime::parse_from_rfc2822(v).ok()?;
+                        Some(
+                            (date.with_timezone(&chrono::Utc) - chrono::Utc::now())
+                                .to_std()
+                                .unwrap_or_default(),
+                        )
+                    })
+                });
+            // Only a 403 needs a bounded look at the error message. Never pass
+            // provider text (which can echo credentials) into errors.
+            let mut body = Vec::new();
+            if status == 403 {
+                let _ = tokio::time::timeout(Duration::from_millis(500), async {
+                    while let Ok(Some(chunk)) = response.chunk().await {
+                        let take = chunk.len().min(8192 - body.len());
+                        body.extend_from_slice(&chunk[..take]);
+                        if body.len() == 8192 {
+                            break;
+                        }
+                    }
+                })
+                .await;
+            }
             return Ok(ChatCompletionHttpResponse {
                 status,
+                retry_after,
                 content_length,
-                body: Vec::new(),
+                body,
             });
         }
         if content_length.is_some_and(|length| length > max_response_bytes as u64) {
@@ -256,6 +285,7 @@ impl ChatCompletionTransport for ReqwestChatCompletionTransport {
         }
         Ok(ChatCompletionHttpResponse {
             status,
+            retry_after: None,
             content_length,
             body: bytes,
         })
@@ -309,11 +339,70 @@ pub async fn post_chat_completion_with_transport(
     service: &str,
     transport: &dyn ChatCompletionTransport,
 ) -> Result<Value, String> {
+    chat_result(
+        connection,
+        body,
+        max_request_bytes,
+        max_response_bytes,
+        service,
+        transport,
+    )
+    .await
+    .map_err(|failure| failure.message)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServiceRefusal {
+    Key,
+    Credit,
+    Model,
+    Busy(Duration),
+    Unreachable,
+    Other,
+}
+
+impl ServiceRefusal {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Key => "your AI key is missing or invalid.",
+            Self::Credit => "your AI key is out of credit or has reached its limit.",
+            Self::Model => "the AI service doesn't recognize the model.",
+            Self::Busy(_) => "the AI service received too many requests.",
+            Self::Unreachable => "Burrata couldn't reach the AI service.",
+            Self::Other => "the AI service couldn't complete the request.",
+        }
+    }
+}
+
+pub(crate) struct ChatError {
+    pub message: String,
+    pub refusal: ServiceRefusal,
+    pub status: Option<u16>,
+}
+
+impl From<String> for ChatError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            refusal: ServiceRefusal::Other,
+            status: None,
+        }
+    }
+}
+
+pub(crate) async fn chat_result(
+    connection: &LyricsTranslationConnection,
+    body: Value,
+    max_request_bytes: usize,
+    max_response_bytes: usize,
+    service: &str,
+    transport: &dyn ChatCompletionTransport,
+) -> Result<Value, ChatError> {
     let url = chat_endpoint(&connection.base_url, service)?;
     let body_bytes =
         serde_json::to_vec(&body).map_err(|_| format!("Could not prepare {service} request"))?;
     if body_bytes.len() > max_request_bytes {
-        return Err(format!("{service} request exceeds the size limit"));
+        return Err(format!("{service} request exceeds the size limit").into());
     }
     let response = transport
         .post(
@@ -323,25 +412,83 @@ pub async fn post_chat_completion_with_transport(
             max_response_bytes,
         )
         .await
-        .map_err(|failure| match failure {
-            ChatTransportFailure::Network => {
-                format!("{service} request failed; check endpoint and network")
-            }
-            ChatTransportFailure::Timeout => format!("{service} request timed out"),
-            ChatTransportFailure::TooLarge => format!("{service} response exceeded the size limit"),
-            ChatTransportFailure::Incomplete => format!("{service} response was incomplete"),
+        .map_err(|failure| ChatError {
+            refusal: match failure {
+                ChatTransportFailure::Network | ChatTransportFailure::Timeout => {
+                    ServiceRefusal::Unreachable
+                }
+                _ => ServiceRefusal::Other,
+            },
+            status: None,
+            message: match failure {
+                ChatTransportFailure::Network => {
+                    format!("{service} request failed; check endpoint and network")
+                }
+                ChatTransportFailure::Timeout => format!("{service} request timed out"),
+                ChatTransportFailure::TooLarge => {
+                    format!("{service} response exceeded the size limit")
+                }
+                ChatTransportFailure::Incomplete => format!("{service} response was incomplete"),
+            },
         })?;
+    // Some compatible services return an error envelope under HTTP 200.
+    let rejected = |status: u16, detail: &str| {
+        let refusal = match status {
+            401 => ServiceRefusal::Key,
+            402 => ServiceRefusal::Credit,
+            403 => {
+                let text = detail.to_ascii_lowercase();
+                if ["limit", "credit", "quota", "budget"]
+                    .iter()
+                    .any(|word| text.contains(*word))
+                {
+                    ServiceRefusal::Credit
+                } else {
+                    ServiceRefusal::Key
+                }
+            }
+            400 | 404 => ServiceRefusal::Model,
+            429 => ServiceRefusal::Busy(response.retry_after.unwrap_or(Duration::from_secs(60))),
+            500..=599 => ServiceRefusal::Unreachable,
+            _ => ServiceRefusal::Other,
+        };
+        ChatError {
+            refusal,
+            status: Some(status),
+            message: format!("{service} returned HTTP {status}"),
+        }
+    };
     if response.status != 200 {
-        return Err(format!("{service} returned HTTP {}", response.status));
+        return Err(rejected(
+            response.status,
+            &String::from_utf8_lossy(&response.body),
+        ));
     }
     if response
         .content_length
         .is_some_and(|length| length > max_response_bytes as u64)
         || response.body.len() > max_response_bytes
     {
-        return Err(format!("{service} response exceeded the size limit"));
+        return Err(format!("{service} response exceeded the size limit").into());
     }
-    serde_json::from_slice(&response.body).map_err(|_| format!("{service} returned invalid JSON"))
+    let envelope: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| format!("{service} returned invalid JSON"))?;
+    if let Some(error) = envelope.get("error").filter(|e| !e.is_null()) {
+        let code = &error["code"];
+        if let Some(status) = code
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .or_else(|| code.as_str()?.parse().ok())
+            .filter(|n| (400..600).contains(n))
+        {
+            return Err(rejected(
+                status,
+                error["message"].as_str().unwrap_or_default(),
+            ));
+        }
+        return Err(format!("{service} returned an error").into());
+    }
+    Ok(envelope)
 }
 
 fn cache_key(

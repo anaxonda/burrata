@@ -395,7 +395,13 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
                     &burrata_providers::lyrics_translation::ReqwestChatCompletionTransport,
                 )
                 .await
-                .map_err(unavailable)?
+                .map_err(|error| {
+                    if error.starts_with('[') {
+                        CommandError::failed(error)
+                    } else {
+                        unavailable(error)
+                    }
+                })?
             })
         }
         "cached_spotify_artist_ref" => {

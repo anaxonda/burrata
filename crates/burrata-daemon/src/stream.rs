@@ -1020,13 +1020,25 @@ impl PlanError {
         }
     }
 
+    fn with_matching_notice(mut self) -> Self {
+        self.code = "AI_MATCHING_UNAVAILABLE";
+        self.message = "No playable source is available for this track. AI matching isn't available right now.";
+        self
+    }
+
     fn response(self) -> Response<Body> {
         let mut response = error_details(self.status, self.code, self.message, self.diagnostics);
         if self.status == StatusCode::SERVICE_UNAVAILABLE {
-            let headers = response.headers_mut();
-            headers.insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-            // For a `HEAD`, which has no body.
-            headers.insert(ERROR_CODE, HeaderValue::from_static(self.code));
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        }
+        // A HEAD probe has no body. Keep the reason for the host in get_connections.
+        if self.status == StatusCode::SERVICE_UNAVAILABLE || self.code == "AI_MATCHING_UNAVAILABLE"
+        {
+            response
+                .headers_mut()
+                .insert(ERROR_CODE, HeaderValue::from_static(self.code));
         }
         response
     }
@@ -2348,6 +2360,9 @@ async fn plan_uncached(
     };
     #[cfg(test)]
     service.stream.purposes.lock().unwrap().push(purpose);
+    let evidence = Arc::new(Mutex::new(
+        playback_failure::PlaybackStartupEvidence::default(),
+    ));
     let resolved = tokio::time::timeout(
         budget.unwrap_or(RESOLVE_TIMEOUT),
         burrata_providers::playback_sources::resolve_for_stream(
@@ -2358,6 +2373,7 @@ async fn plan_uncached(
             (!public_only && DIRECT_YOUTUBE_STREAMS.load(std::sync::atomic::Ordering::Relaxed))
                 .then(|| format!("daemon-stream:{id}")),
             attempts.clone(),
+            evidence.clone(),
             public_only,
             purpose,
             // It ends by itself shortly before it is stopped, and then says why.
@@ -2369,7 +2385,12 @@ async fn plan_uncached(
     .and_then(|result| result.map_err(|reason| playback_failure::classify(&reason).category))
     .map_err(|reason| {
         let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
-        resolution_error(owner, reason, &attempts)
+        let error = resolution_error(owner, reason, &attempts);
+        if evidence.lock().is_ok_and(|e| e.ai_matching_unavailable) {
+            error.with_matching_notice()
+        } else {
+            error
+        }
     })?;
     let playback_only = resolved
         .candidate
@@ -4265,6 +4286,20 @@ mod tests {
         let sizes = [outer(serve), plan(plan_uncached)];
         eprintln!("stream, plan, uncached future bytes: {sizes:?}");
         assert!(sizes.into_iter().all(|n| n < 128 * 1024));
+    }
+
+    #[tokio::test]
+    async fn guest_probe_only_reports_that_ai_matching_is_unavailable() {
+        let response = resolution_error(false, FailureCategory::NoMatch, &[])
+            .with_matching_notice()
+            .response();
+        assert_eq!(response.headers()[ERROR_CODE], "AI_MATCHING_UNAVAILABLE");
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["message"], "No playable source is available for this track. AI matching isn't available right now.");
+        assert!(body["error"]["diagnostics"].is_null());
     }
 
     #[tokio::test]

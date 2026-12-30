@@ -11,12 +11,12 @@
   interface LyricsTranslationConfig { aiFirst?: boolean; provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string; taskModels?: TaskModels; artistTexts?: "on" | "off"; /** For songs in that language; none: the last one used. */ secondLanguage?: string; lastLanguage?: string }
   interface Config { slskd: { enabled: boolean; baseUrl: string; downloadsPath: string; downloadSubfolder: string }; discogsEnabled: boolean; lastfmEnabled: boolean; acoustidEnabled?: boolean; lyricsTranslation?: LyricsTranslationConfig }
   interface Credential { present: boolean; sessionOnly: boolean; error?: string | null }
-  interface Status { aiRevision?: string; settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
+  interface Status { aiMatchingError?: string; aiRevision?: string; settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
   interface SlskdShare { id: string; alias: string; localPath?: string | null; remotePath?: string | null; files: number; directories: number; excluded: boolean }
   interface SlskdSharesStatus { managed: boolean; canEdit: boolean; shares: SlskdShare[]; guidance: string; warning?:string|null }
   interface ManagedDownloadSettings { slots: number; speedLimitKib: number | null; retryAttempts: number; retryDelayMs: number; retryMaxDelayMs: number; partialPolicy: "resume" | "overwrite" }
   interface ManagedDownloadState { managed: boolean; canEdit: boolean; settings: ManagedDownloadSettings | null; guidance: string }
-  let { onChanged = (_status: Status) => {} }: { onChanged?: (status: Status) => void } = $props();
+  let { matchingIssue, onChanged = (_status: Status) => {} }: { matchingIssue?: string; onChanged?: (status: Status) => void } = $props();
   let config = $state<Config>({ slskd: { enabled: false, baseUrl: "http://localhost:5030", downloadsPath: "", downloadSubfolder: "" }, discogsEnabled: true, lastfmEnabled: false, lyricsTranslation: { enabled: false, baseUrl: "https://api.openai.com/v1", model: "", targetLanguage: "en" } });
   let status = $state<Status | null>(null), slskdKey = $state(""), discogsToken = $state(""), lastfmKey = $state(""), acoustidKey = $state(""), lyricsTranslationKey = $state(""), sessionOnly = $state(false);
   let clear = $state<Record<string, boolean>>({}), busy = $state(false), message = $state("");
@@ -184,7 +184,7 @@
 <SettingsDisclosure class="connection-card" headingId="connections-title" title="Services &amp; API keys">
   <p class="settings-group-hint">Optional services for discovery, summaries and translation.</p>
   <details id="ai-connection"><summary>AI summaries &amp; translation · {credentialLabel(status?.lyricsTranslationCredential)}{config.lyricsTranslation?.enabled ? " · Translation on" : ""}</summary>
-    <div class="connection-intro"><p>Your AI service may charge for summaries, translations, word explanations, song matching and artist information.</p><InfoPopover label="About AI costs">Summaries work even when lyrics translation is off.</InfoPopover></div>
+    <div class="connection-intro"><p>{matchingIssue ?? status?.aiMatchingError ?? ""} Your AI service may charge for summaries, translations, word explanations, song matching and artist information.</p><InfoPopover label="About AI costs">Summaries work even when lyrics translation is off.</InfoPopover></div>
     <button type="button" onclick={() => { config.lyricsTranslation!.baseUrl = "https://openrouter.ai/api/v1"; config.lyricsTranslation!.model = "openai/gpt-6-luna"; }}>Use OpenRouter · GPT-6 Luna</button>
     <label>API endpoint<input aria-label="AI API endpoint" type="url" autocomplete="url" bind:value={config.lyricsTranslation!.baseUrl} placeholder="https://openrouter.ai/api/v1" /></label>
     <label>Model<input aria-label="AI model" type="text" autocomplete="off" bind:value={config.lyricsTranslation!.model} placeholder="openai/gpt-6-luna" /></label>

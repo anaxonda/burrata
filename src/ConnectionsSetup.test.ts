@@ -363,3 +363,11 @@ it("does not load Soulseek services when the section is closed", async () => {
   render(); await settle();
   expect(callMock.mock.calls.map(([command]) => command)).toEqual(["get_connections"]);
 });
+
+it("shows a matching refusal beside the AI connection", async () => {
+  const aiMatchingError = "AI matching couldn't help: your AI key is out of credit or has reached its limit.";
+  callMock.mockResolvedValue({...status, aiMatchingError});
+  const target = render();
+  await settle();
+  expect(target.querySelector("#ai-connection .connection-intro")?.textContent).toContain(aiMatchingError);
+});

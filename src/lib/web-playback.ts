@@ -1,3 +1,4 @@
+import { aiUnavailable } from "./ai-matching";
 import { BrowserAudio, BrowserFormats, playFailure, streamUrl, type SignedStream, type UnverifiedUpload } from "./browser-audio";
 export { playsOpus, wantsAac, type SignedStream, type UnverifiedUpload } from "./browser-audio";
 import { exactYouTubeMusicTrack } from "./album-navigation";
@@ -83,7 +84,7 @@ interface Slot extends BrowserAudio {
 /** The server refused the stream; the status says whether another song would fare better. */
 class StreamRefusal extends Error {
   constructor(readonly status: number, code?: string | null) {
-    super(status === 503 ? code === LOOKUP_TIMEOUT ? LOOKUP_SLOW_TEXT : code === STATIONS_BUSY ? STATIONS_BUSY_TEXT : HOST_BUSY_TEXT
+    super(code === "AI_MATCHING_UNAVAILABLE" ? `This track has no playable source. ${aiUnavailable}` : status === 503 ? code === LOOKUP_TIMEOUT ? LOOKUP_SLOW_TEXT : code === STATIONS_BUSY ? STATIONS_BUSY_TEXT : HOST_BUSY_TEXT
       : status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`);
   }
 }
@@ -968,7 +969,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     slot.format = this.formatFor(track.id);
     let urls = await this.urlsFor(track, claim.abort.signal, preload);
     for (let tries = 0; this.owns(claim) && urls.probeError?.status === 503
-      && tries < (urls.probeError.code === LOOKUP_TIMEOUT ? LOOKUP_RETRIES : BUSY_RETRIES); tries++) {
+      && tries < ((urls.probeError.code === LOOKUP_TIMEOUT || urls.probeError.code === "AI_MATCHING_UNAVAILABLE") ? LOOKUP_RETRIES : BUSY_RETRIES); tries++) {
       await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
       if (!this.owns(claim)) return false;
       urls = await this.urlsFor(track, claim.abort.signal, preload);
@@ -1242,7 +1243,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private onHostBusy(slot: Slot, message = HOST_BUSY_TEXT): void {
     this.lastPosition = this.position();
     this.release(slot);
-    this.message = worthTryingAgain(message) ? message : HOST_BUSY_TEXT;
+    this.message = worthTryingAgain(message) || message.endsWith(aiUnavailable) ? message : HOST_BUSY_TEXT;
     this.paused = true;
     this.status = "failed";
     this.publish();

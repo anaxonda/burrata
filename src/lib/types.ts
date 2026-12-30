@@ -236,6 +236,7 @@ export interface NativePlaybackFailure {
   /** Backend verdict: an outdated yt-dlp is the likely cause. */
   needsYtDlpUpdate?: boolean;
   terminalMessage?: string;
+  aiMatchingUnavailable?: boolean;
   missingDownloadWithoutVerifiedSource?: boolean;
   playAnyway?: PlayAnywayOffer | null;
   /** Only unsure playlists or videos of its album were found: the user can choose one. */

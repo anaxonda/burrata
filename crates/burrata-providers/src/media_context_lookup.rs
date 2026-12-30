@@ -606,6 +606,7 @@ mod tests {
 
     fn ok_response(content: &str) -> ChatCompletionHttpResponse {
         ChatCompletionHttpResponse {
+            retry_after: None,
             status: 200,
             content_length: None,
             body: serde_json::to_vec(
@@ -813,6 +814,7 @@ mod tests {
             (503, "network"),
         ] {
             let (transport, _) = fake(Ok(ChatCompletionHttpResponse {
+                retry_after: None,
                 status,
                 content_length: None,
                 body: b"secret api key rejected".to_vec(),
@@ -831,6 +833,7 @@ mod tests {
         let mut input = request();
         input.artist = None;
         let (transport, _) = fake(Ok(ChatCompletionHttpResponse {
+            retry_after: None,
             status: 200,
             content_length: None,
             body: serde_json::to_vec(
@@ -920,6 +923,7 @@ mod tests {
                 .contains("size limit")
         );
         let (transport, _) = fake(Ok(ChatCompletionHttpResponse {
+            retry_after: None,
             status: 200,
             content_length: None,
             body: vec![b'x'; MAX_ENVELOPE_BYTES + 1],
@@ -931,6 +935,7 @@ mod tests {
                 .contains("size limit")
         );
         let truncated = ChatCompletionHttpResponse {
+            retry_after: None,
             status: 200,
             content_length: None,
             body: serde_json::to_vec(
@@ -946,6 +951,7 @@ mod tests {
                 .contains("incomplete")
         );
         let missing_finish = ChatCompletionHttpResponse {
+            retry_after: None,
             status: 200,
             content_length: None,
             body: serde_json::to_vec(
@@ -961,6 +967,7 @@ mod tests {
                 .contains("incomplete")
         );
         let tool = ChatCompletionHttpResponse {
+            retry_after: None,
             status: 200,
             content_length: None,
             body: serde_json::to_vec(
@@ -976,7 +983,7 @@ mod tests {
                 .contains("incomplete")
         );
         let citation = ChatCompletionHttpResponse {
-            status: 200,
+            retry_after: None, status: 200,
             content_length: None,
             body: serde_json::to_vec(&json!({"choices":[{"finish_reason":"stop","message":{"content":"According to Wikipedia, this set took place in 2026."}}]})).unwrap(),
         };
@@ -988,7 +995,7 @@ mod tests {
                 .contains("untrusted answer")
         );
         let uppercase_url = ChatCompletionHttpResponse {
-            status: 200,
+            retry_after: None, status: 200,
             content_length: None,
             body: serde_json::to_vec(&json!({"choices":[{"finish_reason":"stop","message":{"content":"See HTTPS://example.test for more."}}]})).unwrap(),
         };

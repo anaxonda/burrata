@@ -8,7 +8,7 @@
 use super::*;
 use crate::connections::{AiTask, LyricsTranslationConnection};
 use crate::lyrics_translation::{
-    post_chat_completion_with_transport, ChatCompletionTransport, ReqwestChatCompletionTransport,
+    chat_result, ChatCompletionTransport, ReqwestChatCompletionTransport, ServiceRefusal,
 };
 use burrata_core::models::{AiMatchingSettings, AskAi};
 use burrata_core::recording_identity::search_fold;
@@ -27,6 +27,91 @@ const MAX_UPLOADS: usize = 60;
 const MAX_REQUEST_BYTES: usize = 24 * 1024;
 const MAX_RESPONSE_BYTES: usize = 128 * 1024;
 const SERVICE: &str = "AI matching service";
+
+#[derive(Default)]
+pub(crate) struct MatchingStatus {
+    last: std::sync::Mutex<Option<(Clock, ServiceRefusal)>>,
+}
+
+impl MatchingStatus {
+    fn record(&self, refusal: Option<ServiceRefusal>) {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        // A slower request should not cancel another song's active pause.
+        if let Some((at, reason)) = *last {
+            let remaining = Self::pause(reason).saturating_sub(at.elapsed());
+            if !remaining.is_zero() && remaining >= refusal.map(Self::pause).unwrap_or_default() {
+                return;
+            }
+        }
+        *last = refusal.map(|reason| (Clock::now(), reason));
+    }
+
+    fn pause(reason: ServiceRefusal) -> Duration {
+        match reason {
+            ServiceRefusal::Busy(wait) => wait,
+            ServiceRefusal::Key | ServiceRefusal::Credit | ServiceRefusal::Model => {
+                Duration::from_secs(600)
+            }
+            _ => Duration::ZERO,
+        }
+    }
+
+    fn paused(&self) -> bool {
+        self.last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|(at, reason)| at.elapsed() < Self::pause(reason))
+    }
+
+    pub(crate) fn message(&self) -> Option<String> {
+        let (at, reason) = (*self.last.lock().ok()?)?;
+        let pause = Self::pause(reason);
+        // Keep a transient error visible long enough to open Connections.
+        let visible = if pause.is_zero() {
+            Duration::from_secs(60)
+        } else {
+            pause
+        };
+        (at.elapsed() < visible).then(|| format!("AI matching couldn't help: {}", reason.reason()))
+    }
+
+    fn connection(&self, manager: &AcquisitionManager) -> Option<LyricsTranslationConnection> {
+        if self.paused() {
+            return None;
+        }
+        let result = run_store_on_blocking_worker(|| {
+            manager.connections().ai_connection(AiTask::SongMatching)
+        });
+        result
+            .map_err(|error| {
+                self.record(Some(if error.contains("model") {
+                    ServiceRefusal::Model
+                } else {
+                    ServiceRefusal::Key
+                }))
+            })
+            .ok()
+    }
+
+    async fn request(
+        &self,
+        connection: &LyricsTranslationConnection,
+        request: Value,
+        transport: &dyn ChatCompletionTransport,
+    ) -> Result<Value, crate::lyrics_translation::ChatError> {
+        let result = chat_result(
+            connection,
+            request,
+            MAX_REQUEST_BYTES,
+            MAX_RESPONSE_BYTES,
+            SERVICE,
+            transport,
+        )
+        .await;
+        self.record(result.as_ref().err().map(|e| e.refusal));
+        result
+    }
+}
 
 /// Keep the benchmark cases and the refusal cache key in sync with prompt changes.
 const PROMPT: &str = r#"You check whether one of the found uploads is the SAME RECORDING as the requested song. Titles and artists may be translated, romanised or written in another script.
@@ -1282,6 +1367,7 @@ pub(super) struct Judged {
 /// Everything one song's questions need. Owned, so an answer that comes too late for this play can
 /// still be remembered.
 struct Asker {
+    status: Arc<MatchingStatus>,
     listener: Option<String>,
     catalog: Arc<Store>,
     store: Arc<Store>,
@@ -1360,15 +1446,17 @@ impl Asker {
                 });
             }
         }
-        if !run_store_on_blocking_worker(|| {
-            self.store.spend_playback_match(
-                &self.track.id,
-                &service,
-                self.still_next.is_some(),
-                Some((&identity, &nothing_key(&self.connection, &self.track))),
-                self.listener.as_deref(),
-            )
-        })? {
+        if self.status.paused()
+            || !run_store_on_blocking_worker(|| {
+                self.store.spend_playback_match(
+                    &self.track.id,
+                    &service,
+                    self.still_next.is_some(),
+                    Some((&identity, &nothing_key(&self.connection, &self.track))),
+                    self.listener.as_deref(),
+                )
+            })?
+        {
             return Ok(Judged {
                 outcome: "debit_refused",
                 ..Default::default()
@@ -1390,15 +1478,26 @@ impl Asker {
         }
         self.request_sent.store(true, Ordering::Relaxed);
         self.sent.store(count, Ordering::Relaxed);
-        let envelope = post_chat_completion_with_transport(
-            &self.connection,
-            request,
-            MAX_REQUEST_BYTES,
-            MAX_RESPONSE_BYTES,
-            SERVICE,
-            self.transport.as_ref(),
-        )
-        .await?;
+        let envelope = match self
+            .status
+            .request(&self.connection, request, self.transport.as_ref())
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) => {
+                run_store_on_blocking_worker(|| {
+                    self.store.release_refused_match(
+                        &self.track.id,
+                        &service,
+                        &identity,
+                        &nothing_key(&self.connection, &self.track),
+                        self.still_next.is_some(),
+                        error.status.is_some(),
+                    )
+                })?;
+                return Err(error.message);
+            }
+        };
         let answer = envelope["choices"][0]["message"]["content"]
             .as_str()
             .and_then(|text| parse_answer(text, uploads.len()));
@@ -2408,6 +2507,34 @@ async fn ask_for_playback(
     until: Clock,
     normal_finished: Arc<AtomicBool>,
 ) -> Help<ResolvedSource> {
+    let guest = guest();
+    let matching = guest
+        .as_ref()
+        .map_or(acquisition, |(_, manager)| manager.as_ref());
+    let status = matching.connections().matching_status();
+    let unavailable = || {
+        if let Some(mut evidence) = trace.startup_evidence.as_ref().and_then(|v| v.lock().ok()) {
+            evidence.ai_matching_unavailable = true;
+        }
+    };
+    let decisions = matching.store();
+    let listener = guest.as_ref().map(|(device, _)| device.as_str());
+    let read_record = || {
+        run_store_on_blocking_worker(|| decisions.ai_match_record(&decision_key(track, listener)))
+            .unwrap_or_else(|_| json!({}))
+    };
+    // A saved choice needs no service. Without one, skip even the wait for
+    // radio metadata or another request for the same song during a pause.
+    let saved = status.paused().then(read_record);
+    if saved
+        .as_ref()
+        .is_some_and(|record| record["match"].is_null())
+    {
+        if matches!(allowed(), AiUse::Ask | AiUse::Next(_)) {
+            unavailable();
+        }
+        return Help::Nothing;
+    }
     let mut enriched;
     let track = if let Some(length) = trace.radio_length.clone() {
         let Some(seconds) = length.await else {
@@ -2428,18 +2555,14 @@ async fn ask_for_playback(
     let asking = loop {
         match Asking::begin(&track.id) {
             Some(asking) => break asking,
+            None if status.paused() => {
+                unavailable();
+                return Help::Nothing;
+            }
             None => tokio::time::sleep(Duration::from_millis(100)).await,
         }
     };
-    let guest = guest();
-    let matching = guest
-        .as_ref()
-        .map_or(acquisition, |(_, manager)| manager.as_ref());
-    let decisions = matching.store();
-    let listener = guest.as_ref().map(|(device, _)| device.as_str());
-    let record =
-        run_store_on_blocking_worker(|| decisions.ai_match_record(&decision_key(track, listener)))
-            .unwrap_or_else(|_| json!({}));
+    let record = saved.unwrap_or_else(read_record);
     let (fitness, titles, artists) = playback_fitness(store, &decisions, track, &record, settings);
     let mut known = Vec::new();
     for index in 0..titles.len().max(artists.len()).min(3) {
@@ -2508,9 +2631,8 @@ async fn ask_for_playback(
     }) {
         return Help::Nothing;
     }
-    let Ok(connection) =
-        run_store_on_blocking_worker(|| matching.connections().ai_connection(AiTask::SongMatching))
-    else {
+    let Some(connection) = status.connection(matching) else {
+        unavailable();
         return Help::Nothing;
     };
     if run_store_on_blocking_worker(|| {
@@ -2533,6 +2655,7 @@ async fn ask_for_playback(
         until,
         normal_finished: normal_finished.clone(),
         asker: Arc::new(Asker {
+            status: status.clone(),
             catalog: acquisition.store(),
             store: decisions,
             listener: guest.map(|(device, _)| device),
@@ -2550,7 +2673,13 @@ async fn ask_for_playback(
             _asking: asking,
         }),
     };
-    help(&steps).await
+    let outcome = help(&steps).await;
+    if status.paused()
+        || steps.asker.request_sent.load(Ordering::Relaxed) && status.message().is_some()
+    {
+        unavailable();
+    }
+    outcome
 }
 
 #[cfg(test)]

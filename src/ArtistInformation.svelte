@@ -2,6 +2,7 @@
   import "./information-section.css";
   import { untrack } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
+  import { askAiErrorMessage } from "./lib/ask-ai-error";
   import { call } from "./lib/api";
   import { aiTextSegments, biographyLinkAction, biographySegments, type BiographyArtistLink, type BiographyEntities, type BiographySegment } from "./lib/artist-biography";
   import { biographyArticleUrl, biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
@@ -57,12 +58,13 @@
   /** The normal sources answered and have no text about this artist (a busy source is not an answer). */
   let nothingKnown = $state(false);
   let askedFor = "";
+  let aiError = $state("");
   let aiText = $state<{text: string; names?: string[] | null; model: string | null} | null>(null);
   const aiSegments = $derived(aiText ? aiTextSegments(aiText.text, onArtistName ? aiText.names ?? [] : [], [track.artist, profile?.artist.name, ...(profile?.aliases ?? [])]) : []);
   $effect(() => {
     identity;
     const current = untrack(() => track);
-    profile = null; loading = false; expanded = false; nothingKnown = false; aiText = null;
+    profile = null; loading = false; expanded = false; nothingKnown = false; aiText = null; aiError = "";
     if (featuredArtist) return;
     loading = true;
     let cancelled = false;
@@ -75,11 +77,12 @@
     if (!nothingKnown || !visible || askedFor === question) return;
     const current = untrack(() => track);
     if (!current.artist?.trim() || !current.title?.trim()) return;
+    aiError = "";
     const asked = askedFor = question, about = identity;
     // The backend asks at most once per song and only when the owner allows it.
     void Promise.resolve(call<{text: string | null; names?: string[] | null; model: string | null} | null>("get_artist_ai_text", {track: {title: current.title.slice(0, 512), artist: current.artist.slice(0, 512),
       album: current.album?.slice(0, 512) ?? null, releaseDate: current.releaseDate?.slice(0, 40) ?? null, genre: current.genre?.slice(0, 160) ?? null, label: current.label?.slice(0, 160) ?? null}}))
-      .then(found => {if (asked === askedFor && about === identity && nothingKnown && found?.text) aiText = {...found, text: found.text};}).catch(() => {});
+      .then(found => {if (asked === askedFor && about === identity && nothingKnown && found?.text) aiText = {...found, text: found.text};}).catch(error => { if (asked === askedFor && about === identity && nothingKnown) aiError = askAiErrorMessage(error); });
   });
   function openLink(segment: BiographySegment) {
     const action = biographyLinkAction(segment, { artist: !!onArtistRef, artistName: !!onArtistName });
@@ -97,7 +100,7 @@
   {#if biography.length}<p class:clamped={!expanded}>{@render linked(biography)}</p><button class="subtle" onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Read more"}</button>{#if profile?.biographySource}<small class="attribution">{#if wikipediaSource}<button class="source" onclick={() => void call("open_external_url", { url: wikipediaSource })}>Wikipedia ↗︎</button> · <button class="source" onclick={() => void call("open_external_url", { url: "https://creativecommons.org/licenses/by-sa/4.0/" })}>CC BY-SA ↗︎</button>{:else}{profile.biographySource}{/if}</small>{/if}
   {:else if featuredArtist}<p>Featured artist from the video title.</p>
   {:else if aiText}<p>{@render linked(aiSegments)}</p><small class="ai-note" data-testid="artist-ai-note">Written by AI, may contain mistakes{aiText.model ? ` · ${aiText.model}` : ""}</small>
-  {:else}<p>{loading ? "Loading artist information…" : "Artist information is not available for this recording."}</p>{#if nothingKnown && onAiTextSetting}<button class="subtle ai-offer" data-testid="artist-ai-setting" onclick={onAiTextSetting}>Let AI write missing artist information…</button>{/if}{/if}
+  {:else}<p>{loading ? "Loading artist information…" : aiError || "Artist information is not available for this recording."}</p>{#if nothingKnown && onAiTextSetting}<button class="subtle ai-offer" data-testid="artist-ai-setting" onclick={onAiTextSetting}>Let AI write missing artist information…</button>{/if}{/if}
   <button class="browse" onclick={browse}>Browse artist</button>
 </section>
 <style>

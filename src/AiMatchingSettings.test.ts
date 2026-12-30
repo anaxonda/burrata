@@ -10,7 +10,7 @@ import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
 
 it("takes a custom time by keyboard and shows every correction", async () => {
   const target = document.createElement("div"); document.body.append(target);
-  const props = proxy({ connected: true, value: { enabled: true, ask: "asNeeded", askAfterSeconds: 8, playAfterSeconds: 10 }, onConnect: () => {},
+  const props = proxy({ issue: "AI matching couldn't help: your AI key is missing or invalid.", connected: true, value: { enabled: true, ask: "asNeeded", askAfterSeconds: 8, playAfterSeconds: 10 }, onConnect: () => {},
     onchange: (value: unknown) => { props.value = value; } });
   const instance = mount(AiMatchingSettings, { target, props });
   const choose = async (id: string, label: string) => {
@@ -23,6 +23,7 @@ it("takes a custom time by keyboard and shows every correction", async () => {
     field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await tick(); await tick();
   };
   try {
+    expect(target.querySelector(".setting-row-text")?.textContent).toContain(props.issue);
     expect(target.querySelector(".setting-row-text")?.textContent).toContain("Sending song details and search results to your AI service may cost money.");
     expect(target.textContent).toContain("ask once about the next song in the last 30 seconds if there’s no clear match");
     expect(target.textContent).toContain("Automatic Soulseek downloads may use an AI suggestion when no file matches.");

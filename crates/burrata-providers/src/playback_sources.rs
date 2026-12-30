@@ -1787,6 +1787,7 @@ pub async fn resolve_for_stream(
     cancel: watch::Receiver<bool>,
     trace_label: Option<String>,
     attempts: Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
+    evidence: Arc<std::sync::Mutex<crate::playback_failure::PlaybackStartupEvidence>>,
     bypass_local: bool,
     purpose: Purpose,
     patience: Option<Duration>,
@@ -1813,6 +1814,7 @@ pub async fn resolve_for_stream(
                     None,
                     bypass_local,
                     Some(attempts),
+                    Some(evidence),
                 ),
             ),
         ),
@@ -2023,6 +2025,7 @@ pub async fn resolve_with_trace_context_excluding_until_attempt_limit(
         None,
         false,
         None,
+        None,
     )
     .await
 }
@@ -2069,6 +2072,7 @@ pub async fn resolve_remote_after_local_failure(
         None,
         true,
         None,
+        None,
     )
     .await
 }
@@ -2105,6 +2109,7 @@ pub async fn resolve_for_preload_until(
                 2,
                 Some(preparation),
                 false,
+                None,
                 None,
             ),
         )),
@@ -2252,6 +2257,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
     provider_attempts: Option<
         std::sync::Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
     >,
+    evidence: Option<Arc<std::sync::Mutex<crate::playback_failure::PlaybackStartupEvidence>>>,
 ) -> Result<ResolvedSource, String> {
     let user_chose = selected.is_some();
     let resolved = Box::pin(
@@ -2271,7 +2277,7 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
             bypass_local,
             provider_attempts,
             None,
-            None,
+            evidence,
             None,
         ),
     )

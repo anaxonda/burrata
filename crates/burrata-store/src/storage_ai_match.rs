@@ -498,6 +498,39 @@ impl Store {
         Ok(true)
     }
 
+    /// A rejected HTTP request bought no answer. Release just this song's
+    /// reservations, keeping guest spending limits and ambiguous transport debits.
+    pub fn release_refused_match(
+        &self,
+        track: &str,
+        service: &str,
+        identity: &str,
+        refusal: &str,
+        scheduled: bool,
+        rejected: bool,
+    ) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute("DELETE FROM provider_cache WHERE namespace=?1 AND key=?2 AND json_extract(payload,'$.service')=?3",
+            params![NOTHING, track, refusal]).map_err(err)?;
+        if rejected {
+            tx.execute(
+                "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2",
+                params![NEXT_REQUESTS, retry_key(track, identity)],
+            )
+            .map_err(err)?;
+            if scheduled {
+                let key = format!("{:x}:{}", Sha256::digest(service.as_bytes()), track);
+                tx.execute(
+                    "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2 AND payload='1'",
+                    params![NEXT_REQUESTS, key],
+                )
+                .map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)
+    }
+
     fn debit_ai_request(conn: &rusqlite::Connection, task: &str, maximum: u32) -> Result<bool> {
         let now = chrono::Utc::now();
         let day = format!("{task} {}", now.format("%Y-%m-%d"));
