@@ -585,7 +585,7 @@
       {/if}
       <label class="devices-connections-switch"><input type="checkbox" class="setting-switch" role="switch" checked={sync?.connectionsEnabled !== false} disabled={busy} onchange={(event) => void run("start_device_sync", { action: "setConnections", enabled: event.currentTarget.checked }, "Could not change connection sharing.")} /> Share and receive sign-ins on this device</label>
       <label class="devices-connections-switch"><input id="sync-ai-key" type="checkbox" class="setting-switch" role="switch" aria-describedby="sync-ai-key-hint" checked={sync?.syncAiKey === true} disabled={busy || !sync || sync.connectionsEnabled === false} onchange={(event) => void run("start_device_sync", { action: "setAiKey", enabled: event.currentTarget.checked }, "Could not change AI key sync.")} /> Sync AI key</label>
-      <p id="sync-ai-key-hint" class="settings-group-hint">Shares the AI key, service address and models with your own devices. AI features stay off there until you turn them on.</p>
+      <p id="sync-ai-key-hint" class="settings-group-hint">Shares the AI key, service address and models with your own devices. AI features stay off there until you turn them on. A hub that already has the key can still forward it until it learns you turned sharing off.</p>
       {#if sync && !sync.hub && sync.connectionsEnabled !== false}
         <details>
           <summary>Receive sign-ins on this device</summary>
