@@ -132,6 +132,9 @@
   // Why the last read failed, and whether this device is simply not allowed to manage guests
   // (a control-tier device, or a server with remote management off). That is a state, not an error.
   let loadFailure = $state("");
+  const loadMessage = $derived(loadFailure
+    ? `Could not load guest permissions: ${loadFailure}${/[.!?]$/.test(loadFailure) ? "" : "."}`
+    : "Guest permissions are unavailable.");
   let notAllowed = $state<string | null>(null);
   const DENIED = /NOT_ALLOWED_FOR_THIS_DEVICE|TOKEN_SCOPE_DENIED|REMOTE_FORBIDDEN|PERMISSION_DENIED/;
   let latestRead: Promise<boolean> = Promise.resolve(false);
@@ -271,8 +274,7 @@
       showLink = true;
       if (addressPending && !lanLink) { waitingForAddress = true; return; }
       if (!(await refresh())) {
-        const reason = loadFailure || "the read failed";
-        error = `Could not load guest permissions: ${reason}${/[.!?]$/.test(reason) ? "" : "."}`;
+        error = loadMessage;
         return;
       }
       if (!active || !showLink) return;
@@ -310,12 +312,12 @@
       });
       await refresh();
       return true;
-    } catch { error = "Could not save guest access."; return false; }
+    } catch (failure) { error = errorText(failure, "Could not save guest access."); return false; }
     finally { saving = false; }
   }
   async function act(tool: string, args: Record<string, unknown>, message: string): Promise<void> {
     error = "";
-    try { await call(tool, args); await refresh(); } catch { error = message; }
+    try { await call(tool, args); await refresh(); } catch (failure) { error = errorText(failure, message); }
   }
   const change = (target: Perms, patch: Partial<Perms>) => ({ ...target, ...patch });
 </script>
@@ -556,7 +558,7 @@
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>
   {:else}
-    <p class="settings-group-hint">Guest permissions are unavailable.</p>
+    <p class="settings-group-hint">{loadMessage}</p>
     <button type="button" class="secondary" onclick={() => void refresh()}>Try again</button>
   {/if}
   {/if}

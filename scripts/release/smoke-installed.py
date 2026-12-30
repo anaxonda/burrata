@@ -1477,6 +1477,19 @@ def wait_for_interactive(app_process: subprocess.Popen, discovery: pathlib.Path,
     status = private_automation(discovery, "get_youtube_support_status", {}, 15)
     if status.get("provider", {}).get("helperRunning") is not False:
         raise SmokeFailure("startup", "expected the YouTube token server to stay off on an empty launch")
+    # The target exists only after the window has loaded get_guest_access.
+    # Calling that manage tool directly over HTTP would test the assistant instead.
+    permissions = private_automation(discovery, "get_app_status", {}, 5)["permissions"]
+    if (permissions.get("read"), permissions.get("control"), permissions.get("manage")) != (True, True, False):
+        raise SmokeFailure("startup", "expected default assistant permissions on an empty launch")
+    target = "guest-remove-songs"
+    receipt = private_automation(discovery, "navigate_ui", {"view": "settings", "settingsTarget": target}, 15)
+    if receipt.get("settingsTarget") != target:
+        raise SmokeFailure("startup", "guest permissions did not open in the app window")
+    audit = private_automation(discovery, "get_automation_audit", {}, 5)
+    if not any(entry.get("tool") == "get_guest_access" and entry.get("tokenScope") == "window"
+               and entry.get("outcomeCode") == "OK" for entry in audit.get("items", [])):
+        raise SmokeFailure("startup", "missing successful guest permissions read from the app window")
     return sample
 
 

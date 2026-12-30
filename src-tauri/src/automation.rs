@@ -7446,14 +7446,7 @@ impl burrata_service::Handler for AutomationService {
     ) -> Result<(), burrata_service::CommandError> {
         self.permissions()
             .map_err(ToolError::failed)?
-            .check(spec.scope)?;
-        if spec.drives_ui() && !self.ui_control_enabled() {
-            return Err(burrata_service::CommandError::new(
-                burrata_service::ErrorCode::UiControlDisabled,
-                "Agents may not drive the app's UI. Use discover_music, search_tracks or search_library for data, or ask the user to turn on \"Allow agents to drive the UI\" in Settings > Automation.",
-            ));
-        }
-        Ok(())
+            .check_assistant(spec, || self.ui_control_enabled())
     }
 
     fn call<'a>(
@@ -12223,7 +12216,11 @@ pub async fn call_shared_tool(
         idempotency_key: None,
     };
     registry
-        .dispatch(service.as_ref(), &service.idempotency, request)
+        .dispatch(
+            &burrata_service::policy::WindowHandler::new(service.as_ref(), &service.audit),
+            &service.idempotency,
+            request,
+        )
         .await
         .map_err(|error| error.to_string())
 }

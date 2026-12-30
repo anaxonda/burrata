@@ -85,6 +85,9 @@ describe("RemoteDesktopTransport", () => {
     await http.call("list_tracks_page", { limit: 1 });
     expect(fetchMock).toHaveBeenCalledWith(`${BASE}/v1/call`, expect.anything());
     expect(JSON.parse(calls[0]).name).toBe("ui_list_tracks_page");
+    await http.call("get_guest_access");
+    expect(JSON.parse(calls[1]).name).toBe("get_guest_access");
+    expect(b.invoke).not.toHaveBeenCalledWith("call_shared_tool", expect.anything());
     expect(http.capabilities()).toMatchObject({ remoteServer: true, tauri: false, web: true });
     expect(http.assetUrl("asset:abc")).toBe(`${BASE}/v1/assets/artwork?key=asset%3Aabc`);
     expect(await http.signArtwork("asset:abc")).toBe(`${BASE}/v1/assets/artwork?key=asset%3Aabc`);

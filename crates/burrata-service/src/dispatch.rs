@@ -405,7 +405,7 @@ mod tests {
     struct Mock {
         calls: AtomicUsize,
         audit: Arc<Mutex<Vec<(String, &'static str)>>>,
-        deny_permission: bool,
+        assistant: Option<crate::policy::Permissions>,
         seen_dry_run: Mutex<Vec<bool>>,
         slow: bool,
     }
@@ -452,11 +452,8 @@ mod tests {
             Ok(())
         }
         fn check_permission(&self, spec: &CommandSpec) -> Result<(), CommandError> {
-            if self.deny_permission {
-                return Err(CommandError::new(
-                    ErrorCode::PermissionDenied,
-                    format!("{} permission is disabled", spec.scope.as_str()),
-                ));
+            if let Some(permissions) = self.assistant {
+                return permissions.check_assistant(spec, || false);
             }
             Ok(())
         }
@@ -543,7 +540,11 @@ mod tests {
             assert!(run(&mock, request(name, Principal::Full)).await.is_ok());
         }
         let denied = Mock {
-            deny_permission: true,
+            assistant: Some(crate::policy::Permissions {
+                read: false,
+                control: false,
+                manage: false,
+            }),
             ..Mock::default()
         };
         let error = run(&denied, request("create_playlist", Principal::Full))
@@ -551,6 +552,88 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::PermissionDenied);
         assert_eq!(denied.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn window_and_assistant_permission_steps_for_every_shared_tool() {
+        use crate::policy::{Audit, Permissions, WindowHandler};
+        let audit = Audit::default();
+        let all_off = Permissions {
+            read: false,
+            control: false,
+            manage: false,
+        };
+        for permissions in [Permissions::default(), all_off] {
+            let service = Mock {
+                assistant: Some(permissions),
+                ..Mock::default()
+            };
+            let window = WindowHandler::new(&service, &audit);
+            // Check the entire registry, including every SHARED_ONLY_TOOLS entry.
+            for spec in catalog::registry().list() {
+                assert!(window.check_permission(spec).is_ok(), "{}", spec.name);
+                let expected = if permissions == all_off || spec.scope == Scope::Manage {
+                    Some(ErrorCode::PermissionDenied)
+                } else if spec.drives_ui() {
+                    Some(ErrorCode::UiControlDisabled)
+                } else {
+                    None
+                };
+                assert_eq!(
+                    service.check_permission(spec).err().map(|e| e.code),
+                    expected,
+                    "{}",
+                    spec.name
+                );
+                if spec.drives_ui() {
+                    let enabled = Permissions {
+                        read: true,
+                        control: true,
+                        manage: true,
+                    };
+                    assert_eq!(
+                        enabled.check_assistant(spec, || false).unwrap_err().code,
+                        ErrorCode::UiControlDisabled
+                    );
+                    assert!(enabled.check_assistant(spec, || true).is_ok());
+                }
+            }
+            assert_eq!(service.calls.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn window_dispatch_preserves_argument_checks_and_marks_audit() {
+        let service = Mock {
+            assistant: Some(crate::policy::Permissions::default()),
+            ..Mock::default()
+        };
+        let audit = crate::policy::Audit::default();
+        let window = crate::policy::WindowHandler::new(&service, &audit);
+        let cache = IdempotencyCache::new();
+        let registry = catalog::registry();
+        let mut private = request("query_tracks", Principal::ReadOnly);
+        private.arguments = json!({"fields":["localPath"]});
+        assert_eq!(
+            registry
+                .dispatch(&window, &cache, private)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::TokenScopeDenied
+        );
+        let req = request("get_guest_access", Principal::Full);
+        assert_eq!(
+            run(&service, req.clone()).await.unwrap_err().code,
+            ErrorCode::PermissionDenied
+        );
+        registry.dispatch(&window, &cache, req).await.unwrap();
+        let entries = audit.latest(10).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].tool, "get_guest_access");
+        assert_eq!(entries[0].token_scope, "window");
+        assert_eq!(entries[0].outcome_code, "OK");
+        assert_eq!(service.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

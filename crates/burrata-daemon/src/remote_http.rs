@@ -1123,16 +1123,20 @@ async fn gated_call(
             })
             .map(|key| format!("{}:{key}", device.id)),
     };
+    // Only the shell's embedded credential on the loopback listener qualifies.
+    // Ordinary owner cookies and paired tokens still use the daemon permission gate.
+    let window = state.service.window_handler();
+    let handler: &dyn burrata_service::Handler = if own_credential {
+        &window
+    } else {
+        state.service.as_ref()
+    };
     if preview_needed {
         let spec = spec.expect("a deletion has a spec");
         let preview = if spec.dry_run {
             Some(
                 catalog::registry()
-                    .dispatch(
-                        state.service.as_ref(),
-                        &state.service.idempotency,
-                        request(true),
-                    )
+                    .dispatch(handler, &state.service.idempotency, request(true))
                     .await?,
             )
         } else {
@@ -1195,11 +1199,7 @@ async fn gated_call(
         caller,
         crate::party::CALLER.scope(
             device.clone(),
-            catalog::registry().dispatch(
-                state.service.as_ref(),
-                &state.service.idempotency,
-                request(dry_run),
-            ),
+            catalog::registry().dispatch(handler, &state.service.idempotency, request(dry_run)),
         ),
     );
     let guest_view = match &guest_perms {
