@@ -11,12 +11,12 @@
   import ActionSheet from "./ActionSheet.svelte";
   import TrackMenu from "./TrackMenu.svelte";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
-  import { SET_TRACKS, formatSetTime, isSetLike, setEntryTrack, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
+  import { SET_TRACKS, chapterEntry, mergeSetEntries, formatSetTime, isSetLike, setEntryTrack, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
   import type { Track } from "./lib/types";
 
   let { track, context, short = false, onPlay, origin, onWhole, onSource, onClose }: {
     origin?: ChapterOrigin;
-    onWhole?: (parent: Track) => void;
+    onWhole?: (origin: ChapterOrigin) => void;
     onSource?: (parent: Track, url: string) => void;
     onClose?: () => void;
     track: Track; context?: SetTracksContext; short?: boolean;
@@ -26,9 +26,14 @@
   const ambient = getContext<SetTracksContext | undefined>(SET_TRACKS);
   const set = $derived(context ?? ambient);
   const child = $derived(Boolean(chapterOrigin(track)));
-  const entries = $derived(child ? [] : set?.entries(track) ?? []);
-  const selected = $derived(origin && (entries.find(entry => entry.chapter && entry.chapter.id === origin.chapterId)
-    ?? entries.find(entry => entry.seconds === origin.start)));
+  const entries = $derived(child ? [] : origin ? mergeSetEntries(origin.candidate?.chapters ?? []) : set?.entries(track) ?? []);
+  const selected = $derived.by(() => {
+    if (!origin) return;
+    const chapters = origin.candidate?.chapters;
+    const occurrence = chapters?.find(ch => ch.id === origin.chapterId) ?? chapters?.find(ch => ch.startTime === origin.start);
+    const key = occurrence && chapterEntry(occurrence)?.key;
+    return entries.find(entry => entry.key === key);
+  });
   function reveal(node: HTMLElement, active: boolean) {
     const scroll = (current: boolean) => {
       if (current) void tick().then(() => node.scrollIntoView?.({ block: "nearest" }));
@@ -42,7 +47,7 @@
 
   // Lazy: only long rows trigger a lookup, and only while mounted (the list mounts rows that are on screen). The app caches and limits concurrency.
   $effect(() => {
-    if (!child && set && isSetLike(track) && !entries.length) set.request(track);
+    if (!origin && !child && set && isSetLike(track) && !entries.length) set.request(track);
   });
 
   function toggle(event: MouseEvent) {
@@ -66,7 +71,7 @@
     <ActionSheet class="set-tracks-menu" label={origin ? "Songs in this video" : `Tracks in ${track.title}`} title={origin ? "Songs in this video" : "Tracks in this set"} subtitle={`${entries.length} ${origin ? "songs" : "tracks"} · ${track.title}`} closeLabel={origin ? "Close songs in this video" : "Close tracks in this set"} {anchorRect} groups={[]} onClose={close}>
       {#snippet extra()}
         {#if origin}
-          <button type="button" class="sheet-row" onclick={() => { onWhole?.(track); close(); }}><MenuIcon name="play"/>Play whole video</button>
+          <button type="button" class="sheet-row" onclick={() => { onWhole?.(origin); close(); }}><MenuIcon name="play"/>Play whole video</button>
           <button type="button" class="sheet-row" disabled={!origin.sourceUrl} onclick={() => { onSource?.(track, origin.sourceUrl); close(); }}>Open on {providerLabel(origin.candidate?.provider ?? track.provider)}</button>
         {/if}
         <ul class="set-tracks-list">

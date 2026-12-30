@@ -2164,14 +2164,25 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let videoOrigin = $state.raw<ChapterOrigin | null>(null);
   setContext<ChapterOpener>(CHAPTER_ORIGIN, {
     get enabled() { return hostTools && !remoteParty; },
-    open(origin) {
+    async open(origin) {
       if (!hostTools || remoteParty) return;
-      videoOrigin = origin;
       const { parent, candidate, sourceUrl } = origin;
-      if (candidate?.chapters?.length && !candidateForQueue(parent)?.chapters?.length) rememberQueueCandidate(parent, candidate);
-      if (!candidateForQueue(parent)?.chapters?.length) void inspectQueueChapters(parent, sourceUrl);
+      // Different videos can share a catalog parent. Never publish sheet lookups to the queue.
+      const known = [candidate, candidateForQueue(parent), playingCandidate].find(item =>
+        sourceUrl && item?.url === sourceUrl && item.chapters?.length);
+      if (known) { videoOrigin = { ...origin, candidate: known }; return; }
+      videoOrigin = origin;
+      if (!sourceUrl || !["youtube", "soundcloud"].includes(candidate?.provider ?? "")) return;
+      try {
+        const inspected = await call<Candidate>("inspect_youtube_source", { url: sourceUrl });
+        if (videoOrigin === origin && inspected.url === sourceUrl) videoOrigin = { ...origin, candidate: inspected };
+      } catch { /* The original source remains playable without chapter metadata. */ }
     },
   });
+  function playVideoEntry(origin: ChapterOrigin, entry: SetEntry) {
+    if (!origin.candidate || !entry.chapter) return;
+    playChapter(origin.parent, origin.candidate, entry.chapter, false);
+  }
   setContext<SetTracksContext>(SET_TRACKS, {
     entries: setEntriesFor,
     request: track => { if (desktop() && isSetLike(track)) loadSavedTrackDetections(track); },
@@ -2337,8 +2348,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   function rememberQueueCandidate(parent:Track,candidate:Candidate) {queueCandidates={...queueCandidates,[parent.id]:candidate};}
-  function playChapter(parent:Track,candidate:Candidate,chapter:Chapter) {
-    rememberQueueCandidate(parent,candidate);const track=virtualChapterTrack(parent,candidate,chapter);
+  function playChapter(parent:Track,candidate:Candidate,chapter:Chapter, rememberParent = true) {
+    if (rememberParent) rememberQueueCandidate(parent,candidate);
+    const track=virtualChapterTrack(parent,candidate,chapter);
     if(track) void startPreview(track,false,false,[track],0);
   }
   function searchMoreInfo(track:Track,candidate:Candidate|null=null,chapterTitle?:string) {
@@ -2380,10 +2392,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } catch(failure) { if(isCurrent())error=safePreviewError(failure); }
   }
   function candidateForQueue(parent:Track):Candidate|null {return queueCandidates[parent.id] ?? importedAudioCandidate(parent);}
-  async function inspectQueueChapters(parent: Track, sourceUrl?: string) {
+  async function inspectQueueChapters(parent: Track) {
     if (parent.playbackRange || queueCandidates[parent.id]?.chapters?.length) return;
     const candidate = candidateForQueue(parent);
-    const url = sourceUrl || candidate?.url;
+    const url = candidate?.url;
     if (!url || !["youtube", "soundcloud"].includes(candidate?.provider ?? parent.provider)) return;
     try { rememberQueueCandidate(parent, await call<Candidate>("inspect_youtube_source", { url })); } catch {}
   }
@@ -7531,7 +7543,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
 
   });
-  async function startPreview(t: Track, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null, resumeSavedPosition = false, failedQueueRun?: FailedQueueRun, loudnessAlbumResource: LoudnessResourceIdentity | null = null, advanceResumeFailure = false, trace = playbackOperationTrace()) {
+  async function startPreview(target: Track | ChapterOrigin, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null, resumeSavedPosition = false, failedQueueRun?: FailedQueueRun, loudnessAlbumResource: LoudnessResourceIdentity | null = null, advanceResumeFailure = false, trace = playbackOperationTrace()) {
+    const origin = "parent" in target ? target : undefined;
+    const t = "parent" in target ? target.parent : target;
     if (remoteParty) return !fromQueue && !automaticContinuation && nativeCommand({ action: "play", tracks: [t], index: 0 });
     cancelPendingArtistPlayback();
     if (!automaticContinuation) clearPlaybackSkipNotice();
@@ -7545,7 +7559,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!fromQueue && !automaticContinuation) remotePlaylistOrigins = rememberRemoteOrigins(remotePlaylistOrigins, displayedTracks ?? [t], null);
     try {
       await startPreviewInner(t, fromQueue, automaticContinuation, displayedTracks, displayedIndex, failedSkips,
-        automationRequestId, trace, resumeSavedPosition, failedQueueRun, resource, advanceResumeFailure, sequence);
+        automationRequestId, trace, resumeSavedPosition, failedQueueRun, resource, advanceResumeFailure, sequence, origin);
       return sequence === playbackLoadSequence;
     } finally { if (sequence === playbackLoadSequence) pendingPlaybackTrack = null; }
   }
@@ -7576,7 +7590,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   /** A host-listed view the caller passes to the next startPreview. */
   let playViewOverride: PlayFromView | null = null;
-  async function startPreviewInner(t: Track, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null,trace?:PlaybackOperationTrace,resumeSavedPosition = false, failedQueueRun?: FailedQueueRun,loudnessAlbumResource: LoudnessResourceIdentity | null = null,advanceResumeFailure = false, intentSequence = playbackLoadSequence) {
+  async function startPreviewInner(t: Track, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null,trace?:PlaybackOperationTrace,resumeSavedPosition = false, failedQueueRun?: FailedQueueRun,loudnessAlbumResource: LoudnessResourceIdentity | null = null,advanceResumeFailure = false, intentSequence = playbackLoadSequence, origin?: ChapterOrigin) {
     if (intentSequence !== playbackLoadSequence) return;
     playbackRunGeneration++;
     cancelRadioIdentification();
@@ -7586,7 +7600,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const index = displayedIndex ?? (fromQueue ? queueTracks.findIndex(item => item.id === t.id) : list.findIndex(item => item.id === t.id));
       // Native resolves the reviewed portable identity itself under its queue
       // ownership, so a failed lookup can advance the occurrence safely.
-      const candidate = !portablePlaybackSource(t) && sourceIsAuthoritative(t) ? candidateForQueue(t) ?? importedAudioCandidate(t) ?? undefined : undefined;
+      const candidate = origin ? origin.candidate : !portablePlaybackSource(t) && sourceIsAuthoritative(t) ? candidateForQueue(t) ?? importedAudioCandidate(t) ?? undefined : undefined;
       // A long library list is expanded by the host from its own store (same arguments as the list page),
       // on desktop, web and phone alike, so the request never carries the rows and the queue is never cut.
       const hostPlayable = index >= 0 && list.length > 1 && !capabilities().browserAudio && !fromQueue;
@@ -7598,7 +7612,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const playView: PlayFromView | null = override ?? (libraryViewPlay ? {...localPageOptions(), view, startTrackId: t.id, startIndex: index}
         : historyViewPlay ? {view: "history", options: historySearchOptions(), startItemId: historyItems[index]!.sessionId} : null);
       const fromViewPlay = playView !== null;
-      const canSelectFromNativeQueue = !override && index >= 0 && queueTotal === list.length &&
+      const canSelectFromNativeQueue = !origin && !override && index >= 0 && queueTotal === list.length &&
         sameNativePlaybackQueue(nativeSnapshot?.queue ?? [], list) &&
         (!candidate || !queueCandidates[t.id] && candidate.url === t.sourceUrl);
       // Explicit track selection starts at the beginning. The native Resume command
@@ -15532,7 +15546,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   {#if videoOrigin && hostTools && !remoteParty}
     <SetTracks track={videoOrigin.parent} origin={videoOrigin} onClose={() => videoOrigin = null}
-      onWhole={parent => void startPreview(parent, false, false, [parent], 0)}
+      onWhole={origin => void startPreview(origin, false, false, [origin.parent], 0)}
+      onPlay={entry => videoOrigin && playVideoEntry(videoOrigin, entry)}
       onSource={(parent, url) => void run(() => openTrackSource(parent, url))} />
   {/if}
   {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = albumAction(menuTrack)}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={mayRemoveHere && view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={mayRemoveHere && (hostTools || ownsPlaylist(collectionId ?? "")) && view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" || albumTarget?.kind === "spotify" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={hostTools && !albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onRemoveFileRecord={menuTrack.localAvailability === "missing" ? () => void removeMissingFileRecords(menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}

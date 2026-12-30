@@ -41,14 +41,17 @@ describe("SetTracks", () => {
 
   it("scrolls to the originating song, including if a saved chapter id changed", async () => {
     const parent = track();
-    const entries = mergeSetEntries([], [observation("First", "Artist", 0), observation("Current", "Artist", 60)]);
+    const candidate = { id: "video", provider: "youtube", url: parent.sourceUrl, title: parent.title,
+      formats: [], permission: "unknown", confidence: "review", score: 0, reasons: [], official: false,
+      chapters: ["First", "Current", "Current"].map((title, index) => ({
+        title, id: String(index), startTime: index * 30, endTime: index * 30 + 30, confidence: "review" as const,
+      })) };
     const scroll = vi.fn();
     const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
     try {
       instance = mount(SetTracks, { target: document.body, props: { track: parent,
-        context: { entries: () => entries, play: vi.fn(), request: vi.fn() },
-        origin: { parent, sourceUrl: "", album: null, start: 60, chapterId: "old" } } });
+        origin: { parent, candidate, sourceUrl: "", album: null, start: 60, chapterId: "old" } } });
       await tick(); await tick();
       const current = document.querySelector(".set-entry[aria-current]");
       expect(current?.textContent).toContain("Current");

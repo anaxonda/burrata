@@ -17,9 +17,11 @@ export function chapterOrigin(track: Track): ChapterOrigin | null {
   const id = range?.parentTrackId || chapter?.parentTrackId;
   if (!id || typeof id !== "string" || id === track.id) return null;
   const stored = data?.parentTrack?.id === id ? data.parentTrack : undefined;
-  const candidate = data?.audioCandidate;
+  const source = trackSource({ ...track, sourceUrl: range?.sourceUrl || data?.audioCandidate?.url || track.sourceUrl || stored?.sourceUrl || "" });
+  const sourceUrl = source?.url ?? "";
+  const candidate = sourceUrl && data?.audioCandidate?.url === sourceUrl ? data.audioCandidate : undefined;
   const title = stored?.title || range?.parentTitle || chapter?.parentTitle || candidate?.title || id;
-  const sourceUrl = trackSource({ ...track, sourceUrl: range?.sourceUrl || candidate?.url || stored?.sourceUrl || track.sourceUrl })?.url ?? "";
+  const videoProvider = source?.label === "YouTube" ? "youtube" : source?.label === "SoundCloud" ? "soundcloud" : undefined;
   const provider = candidate?.provider || stored?.provider || id.split(":")[0]!;
   const parent: Track = stored ?? {
     id, provider, providerId: id.slice(id.indexOf(":") + 1), sourceUrl, title,
@@ -29,5 +31,11 @@ export function chapterOrigin(track: Track): ChapterOrigin | null {
   const album = displayAlbum(track.album);
   const borrowed = album && [title, range?.parentTitle, chapter?.parentTitle, candidate?.title]
     .some(value => typeof value === "string" && value.trim().toLowerCase() === album.toLowerCase());
-  return { parent, candidate, sourceUrl, chapterId: range?.chapterId ?? chapter?.id, start: range?.startTime ?? chapter?.startSeconds, album: borrowed ? null : album };
+  // Keep the exact URL playable even before inspection finishes or if it fails.
+  const video = candidate ?? (videoProvider ? {
+    id: sourceUrl, provider: videoProvider, url: sourceUrl, title, uploader: parent.artist,
+    durationSeconds: parent.durationSeconds ?? null, artworkUrl: parent.artworkUrl ?? null,
+    formats: [], confidence: "low", score: 0, permission: "unknown", official: false, reasons: [],
+  } satisfies Candidate : undefined);
+  return { parent, candidate: video, sourceUrl, chapterId: range?.chapterId ?? chapter?.id, start: range?.startTime ?? chapter?.startSeconds, album: borrowed ? null : album };
 }
