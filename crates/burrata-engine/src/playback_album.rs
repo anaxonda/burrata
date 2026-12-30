@@ -333,7 +333,7 @@ impl Conditions {
 }
 
 pub(super) fn listen(service: Weak<PlaybackService>, mut wake: watch::Receiver<Trigger>) {
-    burrata_core::rt::spawn(async move {
+    album_loudness::spawn_album_task(async move {
         let mut attempted = HashSet::new();
         let mut revision = None;
         while wake.changed().await.is_ok() {
@@ -844,7 +844,8 @@ mod tests {
                     .album_jobs()
                     .probes
                     .load(std::sync::atomic::Ordering::Relaxed);
-                assert!((1..=20).contains(&probes), "{probes} probes");
+                // At least one retry must have run on the paused test clock.
+                assert!((2..=20).contains(&probes), "{probes} probes");
                 assert!(calls.try_recv().is_err());
                 // A network callback interrupts the backoff, then cancels
                 // the held resolver before the next active polling interval.

@@ -33,6 +33,13 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Command, sync::watch};
 
+// PlaybackService installs a shared runtime in tests. Keep the album listener
+// and its jobs on the caller's runtime so paused time drives both together.
+#[cfg(not(test))]
+pub(crate) use burrata_core::rt::spawn as spawn_album_task;
+#[cfg(test)]
+pub(crate) use tokio::spawn as spawn_album_task;
+
 /// Derived summaries are regenerable cache records, never user data.
 pub const DERIVED_NAMESPACE: &str = "album-loudness-v1";
 pub const MAX_ALBUM_TRACKS: usize = 200;
@@ -581,7 +588,7 @@ impl AlbumLoudnessJobs {
             );
         }
         let manager = self.clone();
-        burrata_core::rt::spawn(async move {
+        spawn_album_task(async move {
             manager.set_state(&job_id, "running");
             let members = tracks
                 .iter()
