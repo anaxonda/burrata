@@ -657,7 +657,9 @@
   }
   const enabledOnlineSources = $derived(sources.filter(source => ONLINE_SOURCE_IDS.includes(source.id) && sourceEnabled(source.id)));
   const selectedSource = $derived(searchMode === "library" || sourceChoice === "all" || configuredSourceMode(sourceChoice) ? null : enabledOnlineSources.find(source => source.id === sourceChoice) ?? null);
-  const visibleKinds = $derived(guest ? kinds.filter(item => item.id === "tracks") : searchMode === "library" ? kinds.filter(item => item.id === "all" || item.id === "tracks") : selectedSource ? kinds.filter(item => item.id === kind || sourceSupportsKind(selectedSource.id, item.id)) : kinds);
+  const visibleKinds = $derived(webDevice.partyPage ?
+    kinds.filter(item => item.id === "tracks" || webDevice.partyPage?.catalogPages &&
+      (item.id === "all" || searchMode !== "library" && (item.id === "artists" || item.id === "albums"))) : guest ? kinds.filter(item => item.id === "tracks") : searchMode === "library" ? kinds.filter(item => item.id === "all" || item.id === "tracks") : selectedSource ? kinds.filter(item => item.id === kind || sourceSupportsKind(selectedSource.id, item.id)) : kinds);
   // On a phone the result types stand in the results bar, where the text filter is on other pages. A party guest has one type.
   const phoneTypes = $derived(Boolean(phone && submitted && visibleKinds.length > 1));
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
@@ -851,7 +853,13 @@
     if (submitted.trim()) await runSearch();
     else { generation++; collectionRequest++; collectingSearch = false; collectionProgress = ""; cancelSearchTrackSelection(); expandedGroups = {}; rowsBySource = {}; statuses = {}; errors = {}; cursors = {}; incompleteSources = {}; warnings = {}; overflowRows = {}; }
   }
-  function requestedKinds(): string[] { return guest ? ["track"] : sourceKindsOf(kind); }
+  function requestedKinds(): string[] {
+    if (guest) return ["track"];
+    const requested = sourceKindsOf(kind);
+    if (!webDevice.partyPage) return requested;
+    const allowed = requested.filter(item => item === "track" || webDevice.partyPage?.catalogPages && (item === "album" || item === "artist"));
+    return allowed.length ? allowed : ["track"];
+  }
   function identity(row: SearchRow) { return `${row.sourceId}:${row.kind}:${row.id}`; }
   function toggleSelectedSearchTrack(row: SearchRow) {
     const group = mergedMode ? mergedGroupByRow.get(identity(row)) : undefined;
@@ -1895,7 +1903,7 @@
     const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
     if (onQueueTracks) actions.queue = () => onQueueTracks(selectedLoadedSearchRows.flatMap(row => row.track ? [queueSearchTrack(row.track, row)] : []), "append");
     if (onPlaylistTracks) actions.playlist = () => onPlaylistTracks(selectedSearchTracks);
-    if (onDownloadTracks) actions.download = () => onDownloadTracks(selectedDownloadTracks);
+    if (!webDevice.party && onDownloadTracks) actions.download = () => onDownloadTracks(selectedDownloadTracks);
     if (webDevice.canZip && !webDevice.active?.guest) actions.zip = () => void webDevice.downloadSelection(selectedDownloadTracks);
     actions.selectAll = () => { selectedTrackRows = loadedSearchTrackRows; };
     actions.invert = () => { selectedTrackRows = loadedSearchTrackRows.filter(row => !isSearchTrackSelected(row)); };
@@ -2467,7 +2475,7 @@
       })} />
   {/snippet}
   {#snippet searchMore()}
-    <SearchMoreMenu groups={searchMoreGroups} disabled={!trackControlsApplicable} queueRest={guest ? undefined : continueSearch} onQueueRest={enabled => continueSearch = enabled}
+    <SearchMoreMenu groups={searchMoreGroups} disabled={!trackControlsApplicable} queueRest={guest || webDevice.party ? undefined : continueSearch} onQueueRest={enabled => continueSearch = enabled}
       autoQueue={onQueueTracks ? autoQueueSearchResults : undefined} onAutoQueue={setAutoQueueSearchResults} />
   {/snippet}
   {#snippet sourceCoverage()}

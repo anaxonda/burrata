@@ -89,9 +89,9 @@ function libraryReach(access: GuestLibraryAccess): Reach {
 }
 
 export function allowedFrom(me: MyPermissions | null | undefined): Allowed {
-  if (!me || me.kind !== "guest") return everything;
+  if (!me || (me.kind !== "guest" && me.kind !== "party")) return everything;
   // A guest whose permissions are unknown gets nothing until they load: fail closed.
-  const p = me.permissions ?? NOTHING;
+  const p = me.kind === "party" ? NOTHING : me.permissions ?? NOTHING;
   return {
     // Guests with separate library sources carry their grant there; the old switch is then empty.
     library: p.libraryAccess ? libraryReach(p.libraryAccess) : p.library?.mode ?? "none",

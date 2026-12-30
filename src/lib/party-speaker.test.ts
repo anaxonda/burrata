@@ -244,3 +244,28 @@ it("reports time from the start of the song after loading a non-ranged stream", 
     player.destroy();
   }
 });
+
+it.each([false, true])("rechecks the assignment after restarting a converted stream at the outgoing position (revoked: %s)", async revoked => {
+  const { audio, send, state } = setup();
+  const sign = vi.fn(async () => ({ url: "/audio", info: { mimeType: "audio/mpeg", duration: 100, transcoded: true } }));
+  audio.play.mockImplementation(async () => {
+    expect(audio.muted).toBe(true);
+    state.playback!.nowPlaying!.position = 17;
+    if (revoked && audio.play.mock.calls.length === 2) {
+      send.mockResolvedValueOnce({ ...state, isSpeaker: false });
+    }
+  });
+  const player = new PartySpeaker(send, sign, vi.fn(), vi.fn(), () => audio as unknown as HTMLAudioElement);
+  try {
+    await player.poll(true);
+    expect(sign).toHaveBeenCalledOnce();
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    expect(audio).toMatchObject({ src: "/audio?start=17.000", currentTime: 0, muted: revoked });
+    if (revoked) {
+      expect(send).toHaveBeenLastCalledWith({ action: "state" });
+      expect(send.mock.calls.some(([request]) => request.action === "report")).toBe(false);
+      return;
+    }
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ action: "report", position: 17 }));
+  } finally { player.destroy(); }
+});

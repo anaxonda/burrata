@@ -2408,7 +2408,7 @@ import { compareTrackText } from "./lib/track-sort";
             {#if oneRow}
               <p class="provider-menu-heading artist-menu-name">{display.name}{#if display.original}<small> {display.original}</small>{/if}{#if bandcampLabel}<small> Bandcamp label</small>{/if}</p>
               {@render artistFacts()}
-              {#if !bandcampLabel && onPlayTrack}<button type="button" disabled={busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))} onclick={() => void playArtist(true)}>Shuffle</button>{/if}
+              {#if !webDevice.party && !bandcampLabel && onPlayTrack}<button type="button" disabled={busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))} onclick={() => void playArtist(true)}>Shuffle</button>{/if}
               {@render saveArtist(message => { saveError = message ? { artist: artistCatalogKey(selectedArtist!.artist), message } : null; })}
               {@render photoSource()}
               <hr class="provider-menu-divider" />

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createGuestArtistSuggestions } from "./federated-artist-suggestions";
 import { GUEST_SEARCH_SOURCES } from "./guest-search";
+import { partyTools } from "./party-player";
+import { pageCapabilities } from "./page-capabilities";
 import { HttpTransport } from "./http-transport";
 import { GUEST_TOOL_LISTS, LIBRARY_READ_TOOLS, NAMED_TRACK_TOOLS, NO_ARTIST_ALBUM, NO_ARTIST_LYRICS, SHARED_LIBRARY_TOOLS, refusedLocally } from "./guest-gate";
 import { cleanErrorText, isSilentRefusal, NOT_SHARED_ACTION, NOT_SHARED_BACKGROUND } from "./not-shared";
@@ -196,4 +198,12 @@ it("refuses by default: what the page used to send on every load stays here", ()
   const saver = { ...jellyfinOnly, savePlaylistsOnServer: true };
   expect(refusedLocally("create_playlist", { name: "x" }, saver)).toBe(false);
   expect(refusedLocally("add_tracks_to_playlist", { playlistId: "h", trackIds: ["a"] }, saver)).toBe(false);
+});
+
+it("keeps the party adapter's page and library calls within the daemon lists", () => {
+  const page = pageCapabilities("party", null);
+  const calls = partyTools({ ...page, catalogPages: true, library: true, hostPlaylists: true, lyrics: true, sources: ["deezer"] });
+  const allowed = ["PARTY_GUEST_TOOLS", "PARTY_PAGES", "PARTY_LIBRARY_TOOLS"].flatMap(name => list("party", name));
+  expect(calls.sort()).toEqual(allowed.filter(name => !["get_playback_snapshot", "playback_state"].includes(name)).sort());
+  expect(partyTools(page)).not.toContain("get_lyrics");
 });

@@ -1,6 +1,11 @@
 <script lang="ts">
   import MenuIcon from "./MenuIcon.svelte";
   import { modalDialog } from "./lib/modal-dialog";
+  const party = $derived(webDevice.party);
+  const partyRows = $derived.by(() => {
+    const view = webDevice.partyView;
+    return [...(view?.nowPlaying ? [view.nowPlaying] : []), ...view?.queue ?? []];
+  });
   let selecting = $state(false);
   let queueToolsOpen = $state(false);
   import { dragToDismiss, touchGestures } from "./lib/touch-gestures";
@@ -310,6 +315,7 @@
   }
   /** Phone: swipe left removes a queued row (never the current one); long press selects an occurrence. */
   function rowGestures(index: number) {
+    if (party) return {};
     return {
       onLongPress: phone && !movingRows ? () => {
         selecting = true;
@@ -492,7 +498,7 @@
   <div class="phone-sheet-handle" use:dragToDismiss={{ onDismiss: onClose, sheetSelector: ".playback-queue-panel" }}><span aria-hidden="true"></span></div>
   {#snippet phoneQueueSummary()}
     <strong class="queue-count">{inline ? "" : "Queue · "}{downloadAvailability === "all" ? queueTotal : visibleQueueRows.length + " of " + queueTotal} {queueTotal === 1 ? "track" : "tracks"}</strong>
-    <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}><MenuIcon name="more" /></button>
+    {#if !party}<button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}><MenuIcon name="more" /></button>{/if}
   {/snippet}
   {#if !(phone && inline)}
   <header class="queue-header">
@@ -501,10 +507,10 @@
     {:else}
       <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{queueTotal}</span></h2></div>
       {@render identifyControl()}
-      {#if compactTools}<button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}><MenuIcon name="more" /></button>{/if}
+      {#if compactTools && !party}<button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}><MenuIcon name="more" /></button>{/if}
       {#if selectedRows.length}
         <button type="button" class="clear-queue secondary" disabled={movingRows} onclick={clearSelection}>Clear selection</button>
-      {:else if tracks.length && !compactTools}
+      {:else if tracks.length && !compactTools && !party}
         <button type="button" class="clear-queue danger" title="Keeps the currently playing track" disabled={movingRows || queueTotal <= 1} onclick={() => onClearQueue ? void onClearQueue() : removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
       {/if}
     {/if}
@@ -569,8 +575,9 @@
           {#if heading}<h3 class="queue-section-heading" class:next-up={heading.kind === "next-up"} data-queue-section={heading.kind}>{heading.label}</h3>{/if}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
           <article data-queue-index={index} use:touchGestures={rowGestures(index)} oncontextmenu={event => openRowMenu(event, `queue:${index}`)} onkeydown={event => openRowMenu(event, `queue:${index}`)} use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} class:party-added={Boolean(partyAdd?.addedBy)} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
-            <button onkeydown={event=>moveSelectionKey(event,index)} use:touchReorder={index} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${queueOffset + index + 1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>{phone ? "≡" : "⠿"}</button>
-            <QueueRow {track} phoneRow={phone} current={index === currentIndex} addedBy={partyAdd?.addedBy}
+            {#if !party}<button onkeydown={event=>moveSelectionKey(event,index)} use:touchReorder={index} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${queueOffset + index + 1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>{phone ? "≡" : "⠿"}</button>
+            {/if}
+            <QueueRow {track} readOnly={!!party} own={partyRows[index]?.own} phoneRow={phone} current={index === currentIndex} addedBy={partyRows[index]?.addedBy ?? partyAdd?.addedBy}
               playback={{ index: index + queueOffset, paused, buffering, onKey: event => moveSelectionKey(event, index),
                 onClick: event => (phone && selecting) || event.ctrlKey || event.metaKey || event.shiftKey ? selectQueueRow(index, event) : onPlay(index) }}>
               {#snippet actions()}
@@ -578,12 +585,18 @@
                 {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
               {/snippet}
             </QueueRow>
+            {#if party}
+              {#if !webDevice.partyBusy && party.supports({ action: "remove", index })}
+                <button aria-label={`Remove ${track.title}`} onclick={() => onRemove(index)}>Remove</button>
+              {/if}
+            {:else}
             <SetTracks {track} short onPlay={entry => entry.chapter && onPlayChapter ? onPlayChapter(track, entry.chapter, index) : entry.observation && onSeekDetection ? onSeekDetection(track, entry.observation, index) : undefined} />
             <details class="queue-more"><summary onclick={event => toggleMoreMenu(event, `queue:${index}`)} aria-label={"More actions for " + track.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `queue:${index}`} title="More actions"><MenuIcon name="more" /></summary>{#if activeMenuKey === `queue:${index}`}<TrackMenu {track} menuClass="track-menu queue-more-menu" anchorRect={menuAnchor} playerHeight={menuPlayerHeight} onClose={closeOpenMenu}
               onPlay={() => onPlay(index)} onPlaylist={onAddToPlaylist ? () => onAddToPlaylist?.(track, index) : undefined} onDetails={onInfoTrack ? () => onInfoTrack?.(track) : undefined}
               onRemoveFromQueue={index === currentIndex ? undefined : () => onRemove(index)}
               onCheckChapters={!trackChapters.length && onInspectChapters && !track.playbackRange && ["youtube","soundcloud"].includes(track.provider) ? () => onInspectChapters?.(track) : undefined}
               moreActions={queueRowMoreActions(track, index, trackChapters, partyAdd)} />{/if}</details>
+            {/if}
           </article>
         {/each}
         {#if !visibleQueueRows.length}

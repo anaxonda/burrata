@@ -256,9 +256,11 @@ export interface PartyHistoryTrack { id: string; title: string; artist: string; 
 
 const LAST_KEY = "burrata.party.last";
 /** Guests are signed out when the party ends, so the page keeps the party's track list while it can. */
-export function rememberParty(name: string, tracks: PartyHistoryTrack[] | undefined): void {
-  if (!tracks?.length) return;
-  try { store()?.setItem(LAST_KEY, JSON.stringify({ name, date: new Date().toISOString().slice(0, 10), tracks })); } catch { /* Not kept. */ }
+export function rememberParty(name: string, tracks: PartyHistoryTrack[] | undefined) {
+  if (!tracks?.length) return null;
+  const saved = { name, date: new Date().toISOString().slice(0, 10), tracks };
+  try { store()?.setItem(LAST_KEY, JSON.stringify(saved)); } catch { /* Not kept. */ }
+  return saved;
 }
 export function lastParty(): { name: string; date: string; tracks: PartyHistoryTrack[] } | null {
   try {
@@ -275,4 +277,9 @@ export function partyPlaylistText(party: { name: string; date: string; tracks: P
     lines.push(`#EXTINF:-1,${[track.artist, track.title].filter(Boolean).join(" - ")}${track.addedBy ? ` (added by ${track.addedBy})` : ""}`);
   }
   return lines.join("\n") + "\n";
+}
+
+export async function savePartyPlaylist(saved: NonNullable<ReturnType<typeof lastParty>>) {
+  const { saveTextFile } = await import("./save-text-file");
+  await saveTextFile(`${saved.name} ${saved.date}.m3u8`.replace(/[\\/:*?"<>|]/g, "_"), partyPlaylistText(saved), "audio/x-mpegurl");
 }

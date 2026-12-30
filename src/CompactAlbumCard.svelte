@@ -4,6 +4,7 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { observeOwnershipCard, type OwnershipVisibilityTarget } from "./lib/ownership-visibility.svelte";
   import ActionSheet from "./ActionSheet.svelte";
+  import { webDevice } from "./lib/web-device.svelte";
   import { buildActionGroups, type ActionHandlers } from "./lib/track-actions";
   import type { ArtworkLookup } from "./lib/visible-artwork";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
@@ -49,7 +50,7 @@
   /** A grid card that is not showing its inline track list: the quiet cover-actions layout. */
   const quiet = $derived(layout === "grid" && !expanded);
   const detailed = $derived(gridCardPrefs.detailed);
-  const groups = $derived(buildActionGroups("album", actions, { hideDisabled: true }));
+  const groups = $derived(buildActionGroups("album", webDevice.party ? { ...actions, play: undefined, shuffle: undefined, next: undefined, queue: undefined } : actions, { hideDisabled: true }));
   const hasMenu = $derived(groups.length > 0 || Boolean(menuExtra));
   function openMenu(event?: Event) {
     if (!hasMenu) return;
@@ -80,7 +81,7 @@
       <div class="card-cover">
         <div class="card-art" aria-hidden="true"><ArtworkImage urls={artwork} {artworkLookup} /></div>
         {#if sourceBadge}<span class="source-badge">{sourceBadge}</span>{/if}
-        <button class="cover-play" type="button" aria-label={playAccessibleName ?? `Play album ${title}`} title={playAccessibleName ?? `Play album ${title}`} disabled={playDisabled || loading} onclick={onPlay} onkeydown={handleShortcut}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>
+        {#if !webDevice.party}<button class="cover-play" type="button" aria-label={playAccessibleName ?? `Play album ${title}`} title={playAccessibleName ?? `Play album ${title}`} disabled={playDisabled || loading} onclick={onPlay} onkeydown={handleShortcut}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>{/if}
         {#if hasMenu}<button class="cover-more release-more" type="button" bind:this={moreButton} aria-haspopup="dialog" aria-expanded={menuOpen} aria-label={`More actions for ${title}`} title="More album actions" onclick={openMenu} onkeydown={handleShortcut}><MenuIcon name="more" /></button>{/if}
       </div>
     {:else}
@@ -95,7 +96,7 @@
       {#if quiet && !detailed}{#if quietMeta}<small class="album-card-meta quiet-meta">{quietMeta}</small>{/if}{:else}{@render metadata?.()}{/if}
     </div>
     <div class="album-actions release-actions" class:quiet-actions={quiet}>
-      {#if !quiet}<button class="primary" type="button" aria-label={playAccessibleName ?? `Play album ${title}`} disabled={playDisabled || loading} onclick={onPlay} onkeydown={handleShortcut}>{loading ? "Loading tracks…" : playLabel}</button>{/if}
+      {#if !quiet && !webDevice.party}<button class="primary" type="button" aria-label={playAccessibleName ?? `Play album ${title}`} disabled={playDisabled || loading} onclick={onPlay} onkeydown={handleShortcut}>{loading ? "Loading tracks…" : playLabel}</button>{/if}
       <button class="secondary" type="button" aria-expanded={expanded} aria-controls={trackRegion} onclick={onTracks} onkeydown={handleShortcut}>Tracks</button>
       {#if !quiet && hasMenu}<button class="release-more" type="button" bind:this={moreButton} aria-haspopup="dialog" aria-expanded={menuOpen} aria-label={`More actions for ${title}`} title="More album actions" onclick={openMenu} onkeydown={handleShortcut}><MenuIcon name="more" /></button>{/if}
     </div>

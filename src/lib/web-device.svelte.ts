@@ -8,6 +8,12 @@ import { inAndroidApp } from "./android-app";
 import { neededSaveWindow, openSaveWindow } from "./save-window";
 import { ZipDownload } from "./zip-download.svelte";
 import type { SavedClientSession } from "./playback-backend";
+import { pageCapabilities } from "./page-capabilities";
+import { PartyPlayer, partyTools } from "./party-player";
+import { GuestPersonal } from "./guest-personal";
+import { GuestStore } from "./guest-store";
+import type { PartyGuestState } from "./party";
+import type { PlayerState } from "./player-controller";
 import type { WebPlayer } from "./web-player";
 
 const dismissalKey = "burrata.web.dismissedOffers.v1";
@@ -29,12 +35,24 @@ function readDismissals(): string[] {
  * overlay of its own. Null in the plain desktop app.
  */
 class WebDevice {
-  active = $state<{ player: WebPlayer; http: HttpTransport; guest: boolean } | null>(null);
+  active = $state<{ player?: WebPlayer; http: HttpTransport; guest: boolean } | null>(null);
   /** Another device's saved session this device can take over, or null. */
   other = $state<SavedClientSession | null>(null);
   /** What the host lets this browser guest do (everything for owners and paired devices). */
   me = $state<MyPermissions | null>(null);
+  party = $state.raw<PartyPlayer | null>(null);
+  partyView = $state.raw<PartyGuestState | null>(null);
+  partyState = $state.raw<PlayerState | null>(null);
+  partyBusy = $state(false);
+  get partyPage() {
+    return this.party && pageCapabilities("party", null, this.partyView);
+  }
   get allowed(): Allowed {
+    const party = this.partyPage;
+    if (party) return { ...allowedFrom({ kind: "party", permissions: null }),
+      library: party.library ? "all" : party.hostPlaylists ? "selected" : "none",
+      sharedLibrary: party.library, search: !!party.sources.length, beats: party.beats,
+      browserPlaylists: party.browserPlaylists };
     // Until a guest's permissions are known (or when they cannot be fetched) nothing is allowed.
     return allowedFrom(this.me ?? (this.active?.guest ? { kind: "guest", permissions: null } : null));
   }
@@ -75,6 +93,53 @@ class WebDevice {
   private permissionsRequest = 0;
   private permissionFailures = 0;
   private stop: (() => void) | null = null;
+
+  /** Attach before mounting App. This session never installs a local playback backend. */
+  attachParty(http: HttpTransport, hostId: string, interval = 3000) {
+    this.detach();
+    this.ended = "";
+    this.sharingClosed = false;
+    this.active = { http, guest: true };
+    this.me = { kind: "party", permissions: null };
+    http.setGuest(true);
+    http.setGuestPermissions(null);
+    const store = new GuestStore(localStorage, hostId, undefined, message => this.error = message);
+    const player = this.party = new PartyPlayer(
+      (tool, args, signal) => http.callTool(tool, args, false, signal),
+      (track, partyName) => store.recordPlay({ ...track, provenance: { partyName } }));
+    // The listening-only visibility endpoint cannot be used by a party token.
+    const personal = new GuestPersonal(store, async ids => {
+      const view = this.partyView;
+      const shown = new Set([view?.nowPlaying?.track.id, ...view?.queue?.map(row => row.track.id) ?? [],
+        ...view?.history?.map(row => row.id) ?? []]);
+      const sources = player.page.sources;
+      return { visible: ids.filter(id => shown.has(id) || sources.includes(id.split(":")[0]!)), tracks: [] };
+    });
+    let grant = "";
+    const unsubscribe = player.subscribe(state => {
+      this.partyState = state;
+      this.partyBusy = player.busy;
+      this.partyView = state?.connected ? player.view : null;
+      this.ended = player.ended;
+      const page = player.page;
+      const key = JSON.stringify([player.ended, page.sources, page.library, page.hostPlaylists, page.catalogPages, page.lyrics, page.beats, page.personal]);
+      if (grant === key) return;
+      grant = key;
+      http.setPartyTools(player.ended ? [] : partyTools(page));
+      personal.permissionsChanged();
+      http.setGuestPersonal(page.personal ? personal : null);
+      http.setGuestCollections(page.browserPlaylists ? new GuestCollections(getGuestPlaylistStore()) : null);
+    });
+    this.stop = () => {
+      unsubscribe();
+      player.dispose();
+      http.setPartyTools([]);
+      http.setGuestPersonal(null);
+      http.setGuestCollections(null);
+      this.party = this.partyView = this.partyState = this.me = null;
+    };
+    player.start(interval);
+  }
 
   attach(player: WebPlayer, http: HttpTransport, guest: boolean): void {
     this.detach();
@@ -132,7 +197,7 @@ class WebDevice {
 
   async refreshGuestPermissions() {
     const active = this.active;
-    if (!active?.guest) return;
+    if (!active?.guest || this.party) return;
     const request = ++this.permissionsRequest;
     const me = await loadMyPermissions((tool, args) => active.http.callTool(tool, args as Record<string, unknown>));
     if (me?.expiresAt && me.expiresAt * 1000 <= Date.now()) { this.ended = "Your guest access has ended."; return; }
@@ -157,7 +222,7 @@ class WebDevice {
     this.stop = null;
     this.clearDownload();
     this.zip.clear();
-    this.active?.player.disconnect?.();
+    this.active?.player?.disconnect?.();
     this.active = null;
     this.request++;
     this.show(null);
@@ -165,7 +230,7 @@ class WebDevice {
 
   private show(other: SavedClientSession | null): void {
     clearTimeout(this.expiry);
-    const remaining = other && this.active && offerRemaining(other, this.active.player.deviceId);
+    const remaining = other && this.active?.player && offerRemaining(other, this.active.player.deviceId);
     if (!other || !remaining || this.dismissed.includes(offerKey(other))) {
       this.other = null;
       return;
@@ -183,7 +248,7 @@ class WebDevice {
 
   private async refreshOther(): Promise<void> {
     const active = this.active;
-    if (!active) return;
+    if (!active?.player) return;
     const request = ++this.request;
     let other = null;
     try { other = await active.player.otherSession(); } catch { /* offline */ }
@@ -192,7 +257,7 @@ class WebDevice {
 
   async continueHere(): Promise<void> {
     const active = this.active, other = this.other;
-    if (!active || !other) return;
+    if (!active?.player || !other) return;
     this.error = "";
     try {
       await active.player.continueHere(other);

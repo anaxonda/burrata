@@ -2,6 +2,7 @@
   import type { Snippet } from "svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import { serverLabel } from "./lib/server-downloads";
+  import { webDevice } from "./lib/web-device.svelte";
   import { buildActionGroups, type ActionHandlers } from "./lib/track-actions";
   let { name, subtitle, anchor = null, anchorRect = null, playerHeight = 90, onClose, onOpen, onPlay, onShuffle, onNext, onDelete, onDownload, onDownloadServer, onZip, onQueue, onOpenSource, onRename, onExport, onMoveToFolder, onCopy, onRestoreSongs, onRefresh, onMirrorSettings, onEditUrl, kind = "playlist", onSaveToHost, deleteConfirm, extra }: {
     name: string; subtitle?: string; anchor?: { x: number; y: number } | null; anchorRect?: { left: number; top: number; right: number; bottom: number } | null; playerHeight?: number; onClose: () => void;
@@ -17,7 +18,7 @@
     // The station row menu and the station detail menu are the same list; "open" is the Play entry.
     ? { play: onPlay ? onPlay : onOpen ? { run: onOpen, label: "Open radio station" } : undefined, queue: onQueue, rename: onRename, source: onOpenSource, editUrl: onEditUrl, remove: onDelete }
     : {
-      play: onPlay, shuffle: onShuffle, next: onNext, queue: onQueue, copy: onCopy, rename: onRename, move: onMoveToFolder,
+      ...(webDevice.party ? {} : { play: onPlay, shuffle: onShuffle, next: onNext, queue: onQueue }), copy: onCopy, rename: onRename, move: onMoveToFolder,
       open: onOpen, source: onOpenSource ? { run: onOpenSource, label: onRefresh ? "Open source" : "Open source to refresh" } : undefined,
       download: onDownload ? { run: onDownload, label: onDownloadServer ? "Download playlist to this device" : "Download playlist" } : undefined,
       downloadServer: onDownloadServer ? { run: onDownloadServer, label: `Download playlist ${serverLabel().replace(/^On/, "on")}` } : undefined,

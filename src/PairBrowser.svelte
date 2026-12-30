@@ -2,9 +2,8 @@
   import "./guest-tokens.css";
   import { fetchStatus, logoutBrowser, pairBrowser, WebCallError, type WebSession } from "./lib/http-transport";
   import { deviceNameFromUserAgent } from "./lib/device-name";
-  import { saveTextFile } from "./lib/save-text-file";
   import { useGuestManifest } from "./lib/install-app";
-  import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty, forgetLastParty, lastParty, partyPlaylistText } from "./lib/party";
+  import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty, forgetLastParty, lastParty, savePartyPlaylist } from "./lib/party";
 
   let { onPaired, existingSession = null }: { existingSession?: WebSession | null; onPaired: (session: WebSession) => void } = $props();
   const hash = typeof location !== "undefined" ? location.hash : "";
@@ -45,7 +44,7 @@
     if (!saved) return;
     saveError = "";
     try {
-      await saveTextFile(`${saved.name} ${saved.date}.m3u8`.replace(/[\\/:*?"<>|]/g, "_"), partyPlaylistText(saved), "audio/x-mpegurl");
+      await savePartyPlaylist(saved);
     } catch (failure) { saveError = failure instanceof Error ? failure.message : String(failure); }
   }
 

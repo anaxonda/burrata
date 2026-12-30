@@ -2,6 +2,7 @@
   import { topModal } from "./lib/modal-stack";
   import { fitSubtitle } from "./lib/fit-subtitle";
   import { flowsInPage, getScrollTop, offsetWithin, setOffsetWithin, setScrollTop, shown, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
+  import { PARTY_ADD } from "./lib/party-player";
   import { webDevice } from "./lib/web-device.svelte";
   import { readableTitle } from "./lib/track-title-display";
   import MenuIcon from "./MenuIcon.svelte";
@@ -56,7 +57,7 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload: downloadAction, onFavorite, onNext, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload: downloadAction, onFavorite, onNext: nextAction, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist: artistAction, onAlbum: albumAction, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
     hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onContextRow, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionPicked, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, metaTail, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderHandles = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
@@ -165,6 +166,10 @@
     scrollContainer?: HTMLElement | null;
   } = $props();
   // A guest's download arrow saves to its device or asks the host; with neither allowed there is none.
+  const party = $derived(webDevice.partyPage);
+  const onArtist = $derived(party && !party.catalogPages && !party.library ? undefined : artistAction);
+  const onAlbum = $derived(party && !party.catalogPages && !party.library ? undefined : albumAction);
+  const onNext = $derived(party && !party.playNext ? undefined : nextAction);
   const onDownload = $derived(webDevice.active?.guest && !webDevice.allowed.downloadOnServer && !webDevice.allowed.saveToDevice ? undefined : downloadAction);
   const ownership = createOwnershipCache(call);
   let ownedIds = $state(new Set<string>());
@@ -393,6 +398,7 @@
     if (onRemoveSelected) actions.remove = done(() => { const sel = picked(); if (sel.length) return onRemoveSelected(sel); });
     else if (onSelectionAction && onSwipeRemove) actions.remove = done(() => onSelectionAction("remove", picked()));
     const share = shareAction(picked()); if (share) actions.share = () => runShare(picked());
+    if (party) { delete actions.play; delete actions.next; delete actions.queue; }
     return actions;
   });
   let multiMenu = $state<{ anchor: { x: number; y: number } } | null>(null);
@@ -548,9 +554,9 @@
   });
 
   // One selection model for wide and phone: long press (phone) and Shift/Ctrl+click (desktop) both enter selection mode.
-  const selectable = $derived(!queueOnly && controlledSelectionMode === undefined && Boolean(onAddSelectedToPlaylist || (isPhone() && (onPlay || onQueue))));
+  const selectable = $derived(!party && !queueOnly && controlledSelectionMode === undefined && Boolean(onAddSelectedToPlaylist || (isPhone() && (onPlay || onQueue))));
   // Long-press selects wherever selection exists: the list's own mode, or a parent-controlled mode that handles Ctrl-click row selection.
-  const controlledLongSelect = $derived(!queueOnly && controlledSelectionMode !== undefined && Boolean(onRowSelect));
+  const controlledLongSelect = $derived(!party && !queueOnly && controlledSelectionMode !== undefined && Boolean(onRowSelect));
   const longSelectable = $derived(selectable || controlledLongSelect);
   function startSelection(track: Track, index: number) { selectionMode = true; selectedForPlaylist = [selectionKey(track, index)]; selectionAnchorKey = selectionKey(track, index); }
   function toggleRowSelection(track: Track, index: number) {
@@ -596,6 +602,7 @@
     if (onSelectAllSelection) actions.selectAll = () => onSelectAllSelection(selectionScopeKeys, selectionScopeTracks);
     if (onInvertSelection) actions.invert = () => onInvertSelection(selectionScopeKeys, selectionScopeTracks);
     if (shareAction(picked())) actions.share = () => runShare(picked());
+    if (party) { delete actions.play; delete actions.next; delete actions.queue; }
     return actions;
   });
   // Back (gesture or Android button) leaves selection mode before it leaves the page.
@@ -702,7 +709,7 @@
   }
   const playingArtwork = getContext<PlayingArtwork | undefined>(PLAYING_ARTWORK);
   const displayLinkedCredit = getContext<((name: string, artist?: ArtistRef | null) => string) | undefined>(DISPLAY_LINKED_ARTIST_CREDIT);
-  const canOpenCredit = $derived(!webDevice.active?.guest || webDevice.allowed.search);
+  const canOpenCredit = $derived(party ? party.catalogPages : !webDevice.active?.guest || webDevice.allowed.search);
   const creditOpener = getContext<((artist: ArtistRef) => void) | undefined>(OPEN_CREDIT_ARTIST);
   const openCreditArtist = $derived(canOpenCredit ? creditOpener : undefined);
   function openPerformer(track: Track, name: string) {
@@ -749,7 +756,7 @@
             {programme.performanceLabel} · {programme.tracks.length} movements{programme.complete ? "" : " available"}
           </span>
         </div>
-        {#if onPlayWork}<button type="button" aria-label={`Play work: ${programme.title}`} onclick={() => void onPlayWork?.(programme)}>Play work</button>{/if}
+        {#if !party && onPlayWork}<button type="button" aria-label={`Play work: ${programme.title}`} onclick={() => void onPlayWork?.(programme)}>Play work</button>{/if}
       </li>
     {:else}
     {@const track = tracks[index]}
@@ -793,7 +800,7 @@
     <li data-track-index={index} data-row-key={displayRow.key} data-playlist-position={canReorderPlaylist ? occurrencePosition : undefined} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence} class:picked={showSelection && selectedOccurrence} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} use:touchGestures={rowGestures(track, index)} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => { if ((event as unknown as PointerEvent).pointerType === "touch") { event.preventDefault(); return; } openActions(track, index, event); }} onmousedown={(event) => { if (showSelection && event.shiftKey) event.preventDefault(); }} onclick={(event) => { const t = event.target as HTMLElement; if ((showSelection || onAddSelectedToPlaylist) && (event.shiftKey || event.ctrlKey || event.metaKey) && !t.closest("input,button,a,select")) selectWithModifiers(rowSelectionKey, event); }} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>
       {#if showSelection && (onSelect || onAddSelectedToPlaylist)}<input class="select-track" type="checkbox" checked={selectedOccurrence} aria-label={selectionLabel?.(track,index) ?? (onAddSelectedToPlaylist ? `Select ${track.title} for playlist` : `Select ${track.title}`)} onclick={(event) => { event.stopPropagation(); if (onSelect) { onSelect(track, event, index); return; } if (event.shiftKey && selectWithModifiers(rowSelectionKey, event)) { event.preventDefault(); return; } selectionAnchorKey = rowSelectionKey; }} onchange={(event) => { event.stopPropagation(); if (onAddSelectedToPlaylist) togglePlaylistSelection(selectionKey(track,index)); }} />{/if}
       {#if canReorderPlaylist && (showSelection || reorderHandles)}<button type="button" class="playlist-reorder-handle" use:touchReorder={{ track, from: occurrencePosition }} draggable={!reorderingPlaylist} disabled={reorderingPlaylist} aria-label={`Reorder ${track.title} at position ${occurrencePosition}; use Up and Down arrow keys`} aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the Up and Down arrow keys" onkeydown={(event) => occurrencePosition && reorderPlaylistFromHandle(event, track, occurrencePosition)} ondragstart={(event) => { if (occurrencePosition === null) { event.preventDefault(); return; } draggedPlaylistPosition = occurrencePosition; event.dataTransfer?.setData("text/plain", "burrata-playlist-row"); if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"; }} ondragend={() => draggedPlaylistPosition = null}>⠿</button>{/if}
-      {#if position || presentation === "playlist"}<div class="position-slot"><span class="track-position row-number">{position?.(track, index) ?? index + 1}</span>{#if noteSets.get(noteKey(track, notePosition(track)))?.entry}<NoteMark kind="entry" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if presentation === "playlist" && onPlay && !upcomingYoutube && !phoneLayout}<button class="position-play row-play" class:buffering aria-busy={buffering} class:paused={current && paused} aria-label={buffering ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering ? "Buffering audio" : "Play audio"} onclick={() => onPlay?.(track, tracks, index)}>{#if buffering}<BufferingSpinner />{:else}▶︎{/if}</button>{/if}{#if presentation === "playlist" && !phoneLayout}{@render playbackStatus()}{/if}</div>{/if}
+      {#if position || presentation === "playlist"}<div class="position-slot"><span class="track-position row-number">{position?.(track, index) ?? index + 1}</span>{#if noteSets.get(noteKey(track, notePosition(track)))?.entry}<NoteMark kind="entry" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if presentation === "playlist" && onPlay && !upcomingYoutube && !phoneLayout}<button class="position-play row-play" class:buffering aria-busy={buffering} class:paused={current && paused} aria-label={party ? `${PARTY_ADD} · ${track.title}` : buffering ? `Buffering ${track.title}` : `Play ${track.title}`} title={party ? PARTY_ADD : buffering ? "Buffering audio" : "Play audio"} onclick={() => onPlay?.(track, tracks, index)}>{#if buffering}<BufferingSpinner />{:else}{party ? "+" : "▶︎"}{/if}</button>{/if}{#if presentation === "playlist" && !phoneLayout}{@render playbackStatus()}{/if}</div>{/if}
       {#if phoneLayout}
         <span class="phone-track-artwork">{@render artwork()}{@render playbackStatus()}</span>
       {:else}
@@ -814,7 +821,7 @@
           {/each}
         {/snippet}
         {#snippet titleButton(label: string)}
-          <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : onPlay ? `Play ${track.title}` : queueOnly && onQueue ? `Add ${track.title} to queue` : track.title} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else if (onPlay) onPlay(track, tracks, index); else if (queueOnly) void onQueue?.(track); }}>
+          <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : party ? `${PARTY_ADD} · ${track.title}` : onPlay ? `Play ${track.title}` : queueOnly && onQueue ? `Add ${track.title} to queue` : track.title} title={party ? PARTY_ADD : trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else if (onPlay) onPlay(track, tracks, index); else if (queueOnly) void onQueue?.(track); }}>
             <strong class="bidi bidi-line" dir="auto">{readableTitle(label)}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
           </button>
           {#if jellyfinMatch}
@@ -867,7 +874,7 @@
       {#if showPlayCounts && !phoneLayout}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{:else}<span class="play-count play-count-empty" aria-hidden="true"></span>{/if}{/if}
       {#if duration !== null}<span class="duration">{clock(duration)}</span>{:else if listHasDuration && !phoneLayout}<span class="duration-slot" aria-hidden="true">–</span>{/if}
       <div class="row-actions">
-        {#if onPlay && !upcomingYoutube}<button class="icon-action play" class:buffering={buffering && presentation !== "playlist"} aria-busy={buffering && presentation !== "playlist"} aria-label={buffering && presentation !== "playlist" ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering && presentation !== "playlist" ? "Buffering audio" : "Play"} onclick={() => onPlay?.(track, tracks, index)}>▶︎</button>{/if}
+        {#if onPlay && !upcomingYoutube}<button class="icon-action play" class:buffering={buffering && presentation !== "playlist"} aria-busy={buffering && presentation !== "playlist"} aria-label={party ? `${PARTY_ADD} · ${track.title}` : buffering && presentation !== "playlist" ? `Buffering ${track.title}` : `Play ${track.title}`} title={party ? PARTY_ADD : buffering && presentation !== "playlist" ? "Buffering audio" : "Play"} onclick={() => onPlay?.(track, tracks, index)}>{party ? "+" : "▶︎"}</button>{/if}
         {#if onFavorite}<button class="icon-action favorite" class:active={favorite} aria-label={`${favorite ? "Remove" : "Add"} ${track.title} ${favorite ? "from" : "to"} favorites`} aria-pressed={favorite} title={favorite ? "Remove from favorites" : "Add to favorites"} onclick={() => onFavorite?.(track)}><HeartIcon filled={favorite} /></button>{/if}
         {#if onDownload}<button class="icon-action row-download" aria-label={`Download ${track.title}`} title="Download" onclick={() => onDownload?.(track)}>↓</button>{/if}
         {#if onContext || onNext || onQueue || onPlaylist || onArtist || onInfo || onFavorite || onDownload || onSelect || onAddSelectedToPlaylist || trackSource(track)}

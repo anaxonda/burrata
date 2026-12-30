@@ -109,6 +109,7 @@ export type SignAudio = (id: string, options: { probe: true; preload: boolean; f
 export class SingleStream extends BrowserAudio {
   private formats = new BrowserFormats();
   private info: StreamInfo;
+  private baseUrl = "";
   private disposed = false;
 
   /** Start before any request can use up Safari's gesture. */
@@ -124,9 +125,15 @@ export class SingleStream extends BrowserAudio {
   }
 
   get position() { return this.startAt ?? this.offset + this.audio.currentTime; }
-  set position(seconds: number) {
+  async correctPosition(seconds: number) {
+    if (this.info?.transcoded) {
+      this.loadStream(this.baseUrl, seconds, this.info);
+      await this.audio.play();
+      return true;
+    }
     this.startAt = null;
     this.audio.currentTime = Math.max(0, seconds - this.offset);
+    return false;
   }
 
   get ended() { return this.audio.ended && !this.endedEarly(this.info); }
@@ -142,6 +149,7 @@ export class SingleStream extends BrowserAudio {
     const { url, info, probeError } = await sign(id, { probe: true, preload, ...(this.format ? { format: this.format } : {}) });
     if (probeError) throw probeError;
     if (this.disposed) return false;
+    this.baseUrl = url;
     this.info = info;
     this.loadStream(url, start, info);
     if (play) {

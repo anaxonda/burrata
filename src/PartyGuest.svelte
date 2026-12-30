@@ -6,7 +6,9 @@
   import PartySpeaker from "./PartySpeaker.svelte";
   import PartyControls from "./PartyControls.svelte";
   import ConfirmHost from "./ConfirmHost.svelte";
-  import { tick } from "svelte";
+  import { PartyPlayer } from "./lib/party-player";
+  import type { PlayerState } from "./lib/player-controller";
+  import { tick, untrack } from "svelte";
   import { installBackStack, uninstallPageHistory } from "./lib/back-stack";
   import { pageScrollOn, pageScrollTo, pageTop } from "./lib/page-scroll";
   import TransportIcon from "./TransportIcon.svelte";
@@ -25,8 +27,8 @@
   import { miniProgressTransform } from "./lib/playbar-layout";
   import type { Track } from "./lib/types";
   import {
-    GUEST_SEARCH_SOURCES, addBlockedReason, errorText, limitText, partyTool, skipText, trackLine, rememberParty, savePartyName,
-    type PartyGuestState, type PartyTrack,
+    GUEST_SEARCH_SOURCES, addBlockedReason, errorText, limitText, partyTool, skipText,
+    type PartyGuestState,
   } from "./lib/party";
 
   let { name = "", intervalMs = 3000 }: { name?: string; intervalMs?: number } = $props();
@@ -36,8 +38,8 @@
   $effect(() => () => uninstallPageHistory());
 
   let view = $state<PartyGuestState | null>(null);
-  let fetchedAt = $state(Date.now());
-  let now = $state(Date.now());
+  const player = new PartyPlayer(partyTool);
+  let playback = $state.raw<PlayerState | null>(null);
   let notice = $state("");
   /** Confirmations ("Added ...") and errors fade after a few seconds; lost contact stays until the host answers. */
   const NOTICE_SECONDS = 4;
@@ -70,7 +72,7 @@
 
   const you = $derived(view?.you);
   /** Seconds left of the add rate limit, counted down locally between polls. */
-  const waitLeft = $derived(Math.max(0, (you?.nextAddInSeconds ?? 0) - Math.floor((now - fetchedAt) / 1000)));
+  const waitLeft = $derived(playback?.you?.nextAddInSeconds ?? 0);
   const blocked = $derived(addBlockedReason(you, waitLeft));
   const skip = $derived(view?.skip);
   /** Every button on this page comes from here: what the host does not grant is absent. */
@@ -78,25 +80,21 @@
 
   /** The notice of a failed poll: gone again once the host answers. */
   let lost = "";
-  async function refresh(): Promise<void> {
-    try {
-      view = await partyTool<PartyGuestState>("get_party_state");
-      if (lost && notice === lost) notice = "";
-      lost = "";
-      fetchedAt = Date.now();
-      now = fetchedAt;
-      rememberParty(view?.partyName || view?.settings?.hostName || "Party", view?.history);
-    } catch (failure) {
-      lost = errorText(failure, "Lost contact with the party.");
-      fail(lost);
-    }
-  }
-
+  const refresh = () => player.refresh();
   $effect(() => {
-    void refresh();
-    const poll = setInterval(() => void refresh(), intervalMs);
-    const tick = setInterval(() => (now = Date.now()), 1000);
-    return () => { clearInterval(poll); clearInterval(tick); clearTimeout(noticeTimer); };
+    const unsubscribe = player.subscribe(state => untrack(() => {
+      playback = state;
+      view = player.ended ? { active: false } : player.view;
+      if (player.failure) {
+        lost = errorText(player.failure, "Lost contact with the party.");
+        fail(lost);
+      } else if (lost) {
+        if (notice === lost) notice = "";
+        lost = "";
+      }
+    }));
+    player.start(intervalMs);
+    return () => { unsubscribe(); player.dispose(); clearTimeout(noticeTimer); };
   });
 
   /** The shared search runs one source at a time through the one read-only search tool the party tier allows. */
@@ -117,17 +115,16 @@
 
   const federatedArtistSuggestions = createGuestArtistSuggestions(partyTool, () => sources, () => "party");
 
-  async function add(track: PartyTrack | Track, playNext = false): Promise<void> {
+  async function add(track: Track, playNext = false): Promise<void> {
     busy = true;
     notice = "";
     try {
-      await partyTool("party_add_to_queue", { trackId: track.id, ...(playNext ? { playNext: true } : {}) });
+      await player.command({ action: "queue", mode: playNext ? "next" : "append", tracks: [track] });
       flash(`Added ${track.title ?? "track"}`);
     } catch (failure) {
       fail(`${track.title ?? "Track"}: ${errorText(failure, "Could not add that track.")}`);
     } finally {
       busy = false;
-      await refresh();
     }
   }
 
@@ -138,19 +135,19 @@
     await add(track, playNext);
   }
 
-  const nowPaused = $derived(view?.status === "paused" || view?.nowPlaying?.paused === true);
+  const nowPaused = $derived(playback?.paused === true);
   async function togglePause(): Promise<void> {
     if (busy || !can.pause) return;
+    const resume = nowPaused;
     busy = true;
     notice = "";
     try {
-      await partyTool("party_set_paused", { paused: !nowPaused });
-      flash(nowPaused ? "Resumed" : "Paused");
+      await player.command({ action: nowPaused ? "resume" : "pause" });
+      flash(resume ? "Resumed" : "Paused");
     } catch (failure) {
       fail(errorText(failure, "Could not change playback."));
     } finally {
       busy = false;
-      await refresh();
     }
   }
 
@@ -161,15 +158,13 @@
     if (!wanted || wanted === (you?.name ?? name)) { renaming = false; return; }
     busy = true;
     try {
-      const outcome = await partyTool<{ name: string }>("party_rename_self", { name: wanted });
-      savePartyName(outcome?.name ?? wanted);
+      await player.rename(wanted);
       renaming = false;
       flash("Name changed");
     } catch (failure) {
       fail(errorText(failure, "Could not change your name."));
     } finally {
       busy = false;
-      await refresh();
     }
   }
 
@@ -178,26 +173,20 @@
     busy = true;
     notice = "";
     try {
-      const outcome = await partyTool<{ skipped: boolean }>("party_vote_skip");
-      flash(outcome.skipped ? "Skipped" : "Vote counted");
+      await player.guestSkip();
+      flash(player.skipped ? "Skipped" : "Vote counted");
     } catch (failure) {
       fail(errorText(failure, "Could not vote."));
     } finally {
       busy = false;
-      await refresh();
     }
   }
 
   const item = $derived(view?.nowPlaying ?? null);
   const art = $derived(item ? partyArtworkSources(item.track)[0] ?? null : null);
-  /** The server's compact row as the Now Playing view's track: only the fields it was sent. */
-  const track = $derived<Track | null>(item ? {
-    ...item.track, title: item.track.title ?? "Unknown track", artist: item.track.artist ?? "",
-    provider: (item.track.provider ?? "") as Track["provider"], providerId: "", artworkUrl: art ?? undefined,
-  } as Track : null);
-  const duration = $derived(item?.duration ?? item?.track.durationSeconds ?? 0);
-  /** The host's position at the last poll, counted on while it plays. */
-  const position = $derived(Math.min(duration || Infinity, (item?.position ?? 0) + (nowPaused ? 0 : Math.max(0, now - fetchedAt) / 1000)));
+  const track = $derived(playback?.track ?? null);
+  const duration = $derived(playback?.duration ?? 0);
+  const position = $derived(playback?.position ?? 0);
 
   // A party has a shared clock. Only ask for the visible song, without
   // starting playback or spending an AI request to find its source.

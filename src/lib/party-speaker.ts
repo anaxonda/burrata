@@ -150,7 +150,17 @@ export class PartySpeaker {
           return;
         }
         const position = state.playback?.nowPlaying?.position;
-        if (position != null && Math.abs(position - stream.position) > 0.6) stream.position = position;
+        if (position != null && Math.abs(position - stream.position) > 0.6 &&
+            await stream.correctPosition(position)) {
+          // Restarting a converted stream can outlast the assignment too.
+          if (this.stopped || this.stream !== stream) return;
+          state = await this.send({ action: "state" });
+          if (this.stopped || !state.isSpeaker || state.playback?.nowPlaying?.entryId !== this.entry) {
+            this.stop();
+            return;
+          }
+          if (state.output.release || state.playback?.nowPlaying?.paused) { audio.pause(); return; }
+        }
         audio.muted = false;
       }
       clearTimeout(this.deadline);

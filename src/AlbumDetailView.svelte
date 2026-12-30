@@ -276,8 +276,8 @@
   const compactHeader = $derived(Boolean(mobileBack) && isSmallPhone() && !isPhoneLandscape());
   const albumGroups = $derived(buildActionGroups("album", {
     // The one-row header of a small phone has no room for it.
-    shuffle: compactHeader ? { run: () => void shuffleAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
-    queue: { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
+    shuffle: !webDevice.party && compactHeader ? { run: () => void shuffleAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
+    queue: webDevice.party ? undefined : { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
     save: saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel === "Save album" ? "Save to Library" : saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
     download: downloadAllowed ? { run: () => void downloadAlbum(), label: serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel, disabled: actionTrackCount < 1 || loading, className: "download-album-action" } : undefined,

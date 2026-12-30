@@ -495,7 +495,7 @@
   const TRACK_SORTS = [{ id: 'sourceOrder', label: 'Disc / track order' }, { id: 'title' }, { id: 'artist' }, { id: 'album' }, { id: 'releaseDate', label: 'Release date' }, { id: 'duration' }];
   const playSorts = $derived(listeningSorts ? LISTENING_SORTS : []);
   const host = $derived(page?.hostTools ?? true);
-  const catalog = $derived(host ? webDevice.hostTool('resolve_track_album') : webDevice.allowed.search);
+  const catalog = $derived(host ? webDevice.hostTool('resolve_track_album') : webDevice.partyPage?.catalogPages ?? webDevice.allowed.search);
   const playlist = $derived(webDevice.canAddToPlaylist ? onAddAlbumToPlaylist : undefined);
   function canBrowseEntry(entry: LibraryEntity) {
     return catalog && !entry.id.startsWith('artist:combination:') &&
@@ -507,10 +507,10 @@
       disabled, run: () => void runListedAlbumAction(group, entry, action),
     });
     return {
-      play: run(rows => onPlay(rows[0], rows, 0)),
-      shuffle: run(shuffleTracks),
-      next: run(rows => onQueue(rows, 'next')),
-      queue: run(rows => onQueue(rows, 'append')),
+      play: webDevice.party ? undefined : run(rows => onPlay(rows[0], rows, 0)),
+      shuffle: webDevice.party ? undefined : run(shuffleTracks),
+      next: webDevice.party ? undefined : run(rows => onQueue(rows, 'next')),
+      queue: webDevice.party ? undefined : run(rows => onQueue(rows, 'append')),
       playlist: playlist ? run(rows => playlist?.(rows, entry.name)) : undefined,
       browse: canBrowseEntry(entry) ? () => onBrowse(entry) : undefined,
       download: onDownloadAlbum && webDevice.canDownloadAlbum

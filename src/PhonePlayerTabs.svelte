@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   type Tab = "queue" | "lyrics" | "info";
-  let { active, select, inert = false, children }: {
+  let { lyrics = true, active, select, inert = false, children }: {
+    lyrics?: boolean;
     active: Tab | null;
     select: (tab: Tab | null) => void;
     /** The tabs are faded out (hidden controls): no input. */ inert?: boolean;
@@ -9,9 +10,9 @@
   } = $props();
   import { touchGestures } from "./lib/touch-gestures";
   const labels = { queue: "Queue", lyrics: "Lyrics", info: "Track info" };
-  const tabs = Object.keys(labels) as Tab[];
+  const tabs = $derived((Object.keys(labels) as Tab[]).filter(tab => lyrics || tab !== "lyrics"));
   /** Cover is the state with no panel open; the swipe order is Cover, Queue, Lyrics, Info. */
-  const order: (Tab | null)[] = [null, ...tabs];
+  const order = $derived([null, ...tabs]);
   function step(delta: 1 | -1) {
     const next = order[order.indexOf(active) + delta];
     if (next !== undefined) select(next);
@@ -29,7 +30,7 @@
   }
 </script>
 
-<div class="phone-player-tabs" {inert} style:--np-index={Math.max(0, tabs.indexOf(active as Tab))} class:has-panel={active !== null} use:touchGestures={swipe}>
+<div class="phone-player-tabs" {inert} style:--np-tab-count={tabs.length} style:--np-index={Math.max(0, tabs.indexOf(active as Tab))} class:has-panel={active !== null} use:touchGestures={swipe}>
   <div role="tablist" aria-label="Now Playing">
     <span class="np-indicator" aria-hidden="true"></span>
     {#each tabs as tab, index}
@@ -54,8 +55,8 @@
   }
   [role="tablist"] { display: flex; flex: none; position: relative; }
   /* The underline follows the swipe (a third of the finger's travel, as each tab is a third of the width), then settles on the tab. */
-  .np-indicator { position: absolute; left: 0; bottom: 0; width: 33.333%; height: 3px; background: var(--accent); opacity: 0; pointer-events: none;
-    transform: translate3d(calc(var(--np-index, 0) * 100% - var(--swipe-x, 0px) / 3), 0, 0); transition: transform 220ms cubic-bezier(0.2, 0, 0, 1), opacity 120ms; }
+  .np-indicator { position: absolute; left: 0; bottom: 0; width: calc(100% / var(--np-tab-count)); height: 3px; background: var(--accent); opacity: 0; pointer-events: none;
+    transform: translate3d(calc(var(--np-index, 0) * 100% - var(--swipe-x, 0px) / var(--np-tab-count)), 0, 0); transition: transform 220ms cubic-bezier(0.2, 0, 0, 1), opacity 120ms; }
   .has-panel .np-indicator { opacity: 1; }
   :global([data-swipe]) .np-indicator { transition: none; }
   [role="tabpanel"] { transform: translate3d(calc(var(--swipe-x, 0px) * 0.35), 0, 0); transition: transform 220ms cubic-bezier(0.2, 0, 0, 1); }
