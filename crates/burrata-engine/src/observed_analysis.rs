@@ -64,14 +64,17 @@ pub fn server_cache(
         ..Default::default()
     };
     let resource = resource_for(track, Some(&candidate))?;
-    let value = store
+    let own = store
         .read_analysis_cache_record(DURABLE_CACHE_NAMESPACE, &resource.cache_identity().ok()?)
-        .ok()??;
-    let record: WholeTrackAnalysis = serde_json::from_value(value).ok()?;
-    record.validate().ok()?;
-    (record.resource == resource
-        && cache_duration_matches(&resource, duration, record.duration_seconds))
-    .then_some(record)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value::<WholeTrackAnalysis>(v).ok())
+        .filter(|r| {
+            r.validate().is_ok()
+                && r.resource == resource
+                && cache_duration_matches(&resource, duration, r.duration_seconds)
+        });
+    crate::stream_analysis::with_shared(store, &resource, Some(duration), own)
 }
 
 pub struct ObservedAnalysis {
@@ -430,6 +433,7 @@ impl ObservedAnalysis {
             return Err("WebView playback generation changed before analysis completed".into());
         }
         let mut capture = session.capture;
+        capture.reuse(&self.store, None);
         capture.set_beat_grid(self.beat_grid_enabled());
         let record = capture
             .finish(
@@ -453,7 +457,8 @@ impl ObservedAnalysis {
         candidate: Option<&Candidate>,
     ) -> Option<WholeTrackAnalysis> {
         let resource = resource_for(track, candidate)?;
-        self.cache.lock().ok()?.get(&resource).cloned()
+        let own = self.cache.lock().ok()?.get(&resource).cloned();
+        crate::stream_analysis::with_shared(&self.store, &resource, track.duration_seconds, own)
     }
 
     /// Return a completed result only for the exact native playback generation.
@@ -536,7 +541,12 @@ impl ObservedAnalysis {
         }
         let waveform = record.waveform.as_ref()?;
         waveform.validate(record.duration_seconds).ok()?;
-        Some(record)
+        crate::stream_analysis::with_shared(
+            &self.store,
+            &resource,
+            Some(duration_seconds),
+            Some(record),
+        )
     }
 
     /// Persist an explicitly reviewed whole-track stream measurement in the
@@ -676,7 +686,8 @@ impl ObservedAnalysis {
     }
 
     pub fn cached_resource(&self, resource: &AnalysisResource) -> Option<WholeTrackAnalysis> {
-        self.cache.lock().ok()?.get(resource).cloned()
+        let own = self.cache.lock().ok()?.get(resource).cloned();
+        crate::stream_analysis::with_shared(&self.store, resource, None, own)
     }
 
     pub fn begin(
@@ -688,34 +699,14 @@ impl ObservedAnalysis {
         duration: f64,
         initial_position: f64,
     ) {
-        self.begin_inner(
+        self.begin_resolved(
             tap,
             generation,
             track,
             candidate,
             duration,
             initial_position,
-        );
-    }
-
-    /// Start observing a speculative gapless generation before its decoder can
-    /// produce PCM. It must not supersede the currently playing generation.
-    pub fn begin_preload(
-        self: &Arc<Self>,
-        tap: Arc<PcmTap>,
-        generation: u64,
-        track: &Track,
-        candidate: Option<&Candidate>,
-        duration: f64,
-        initial_position: f64,
-    ) {
-        self.begin_inner(
-            tap,
-            generation,
-            track,
-            candidate,
-            duration,
-            initial_position,
+            &serde_json::Value::Null,
         );
     }
 
@@ -796,7 +787,7 @@ impl ObservedAnalysis {
         .is_ok()
     }
 
-    fn begin_inner(
+    pub(crate) fn begin_resolved(
         self: &Arc<Self>,
         tap: Arc<PcmTap>,
         generation: u64,
@@ -804,8 +795,10 @@ impl ObservedAnalysis {
         candidate: Option<&Candidate>,
         duration: f64,
         initial_position: f64,
+        quality: &serde_json::Value,
     ) {
-        let Some(resource) = resource_for(track, candidate) else {
+        let variant = StreamAudioVariant::from_resolver_quality(quality);
+        let Some(resource) = resource_for_variant(track, candidate, variant.as_ref()) else {
             return;
         };
         let Ok(resource_identity) = resource.cache_identity() else {
@@ -958,6 +951,7 @@ impl ObservedAnalysis {
                         let source_id = event_source_id.clone();
                         let resource = event_resource.clone();
                         let _ = burrata_core::rt::spawn_blocking(move || {
+                            capture.reuse(commit_manager.store(), None);
                             capture.set_beat_grid(commit_manager.beat_grid_enabled());
                             let Ok(record) = capture.finish_while(
                                 duration_seconds,

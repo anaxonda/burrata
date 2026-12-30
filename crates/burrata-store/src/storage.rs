@@ -1406,7 +1406,7 @@ impl Store {
         );
         let sql = format!(
             "SELECT l.id,l.metadata,COUNT(a.id),{compact_projection},
-                    CASE WHEN COUNT(a.id)=0 THEN {effective_metadata} END
+                    CASE WHEN COUNT(a.id)=0 THEN {effective_metadata} END, MAX(a.id), MAX(a.hash), EXISTS(SELECT 1 FROM beat_stream_audio WHERE id=l.id)
              FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
              LEFT JOIN local_assets a ON a.recording_id=l.recording_id
              WHERE {stale_listing}
@@ -1426,6 +1426,9 @@ impl Store {
                             row.get::<_, i64>(2)?,
                             row.get::<_, String>(3)?,
                             row.get::<_, Option<String>>(4)?,
+                            row.get::<_, Option<String>>(5)?,
+                            row.get::<_, Option<String>>(6)?,
+                            row.get::<_, bool>(7)?,
                         ))
                     },
                 )
@@ -1437,8 +1440,12 @@ impl Store {
         let mut updated = 0;
         // This transaction only updates listing projections and match dependencies.
         let mut asset_match_keys_ready = false;
-        for (id, raw, asset_count, compact, effective_metadata) in rows {
+        for (id, raw, asset_count, compact, effective_metadata, asset_id, hash, bound) in rows {
+            if let (Some(asset), Some(hash)) = (asset_id, hash) {
+                beat_sync::index_file(&tx, &asset, &hash)?;
+            }
             let (fields, cached_projection, search_text, (dup_key, dup_pref)) = if asset_count == 0
+                && !bound
             {
                 let projected: Vec<serde_json::Value> =
                     serde_json::from_str(&compact).map_err(err)?;
@@ -1459,7 +1466,7 @@ impl Store {
                     .map(listing_duplicate_key)
                     .unwrap_or_default();
                 (fields, Some(effective_metadata), search_text, duplicate)
-            } else if asset_count == 1 {
+            } else if asset_count == 1 || bound {
                 let decoded: Track = decode(raw)?;
                 let effective = hydrate_with_match_keys(
                     self.hooks.as_ref(),
@@ -5151,6 +5158,30 @@ impl Store {
         } else {
             false
         };
+        if needs_effective_metadata || include_sort_availability {
+            let mut stmt=conn.prepare("SELECT l.id,l.metadata,r.favorite,r.disposition,r.manual_metadata FROM beat_stream_audio b JOIN catalog_listings l ON l.id=b.id JOIN recordings r ON r.id=l.recording_id
+                WHERE l.sort_projection_revision IS NOT ?1 AND NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=l.recording_id)").map_err(err)?;
+            let mut rows = stmt
+                .query([crate::track_sort_sql::AVAILABILITY_MASK_REVISION])
+                .map_err(err)?;
+            while let Some(row) = rows.next().map_err(err)? {
+                let track = decode(row.get::<_, String>(1).map_err(err)?)?;
+                let values = (
+                    row.get(2).map_err(err)?,
+                    row.get(3).map_err(err)?,
+                    row.get(4).map_err(err)?,
+                );
+                let (track, manual) = apply_hydration_metadata(track, values)?;
+                let track = finish_local_hydration(self.hooks.as_ref(), conn, track, manual, None)?;
+                let metadata = sort_metadata_projection(&track);
+                let fields = crate::track_sort_sql::available_fields(&metadata);
+                out.effective.push((
+                    row.get(0).map_err(err)?,
+                    metadata.to_string(),
+                    crate::track_sort_sql::pack_available_fields(&fields),
+                ));
+            }
+        }
         let asset_backed = if out.has_local_assets
             && (needs_effective_metadata || include_sort_availability)
         {
@@ -5200,6 +5231,7 @@ impl Store {
             let hydrate_started = profile_enabled.then(std::time::Instant::now);
             let decoded: Track = decode(raw)?;
             let track = if let Some(track) = fast_asset_sort_track(
+                conn,
                 &decoded,
                 &manual,
                 favorite,
@@ -5420,7 +5452,7 @@ impl Store {
         // filter and count in this page query.
         conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_local_recordings(recording_id TEXT PRIMARY KEY); DELETE FROM page_local_recordings;").map_err(err)?;
         conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_effective_metadata(id TEXT PRIMARY KEY,metadata TEXT NOT NULL,sort_mask INTEGER NOT NULL); DELETE FROM page_effective_metadata;").map_err(err)?;
-        let has_page_effective_metadata = has_local_assets && !effective_rows.is_empty();
+        let has_page_effective_metadata = !effective_rows.is_empty();
         conn.execute_batch("SAVEPOINT page_effective_metadata_materialize")
             .map_err(err)?;
         let materialize_result = (|| -> Result<()> {
@@ -5608,7 +5640,7 @@ impl Store {
             format!(
                 "CASE WHEN l.sort_projection_revision={revision} AND l.sort_metadata_projection IS NOT NULL THEN l.sort_metadata_projection ELSE COALESCE((SELECT metadata FROM page_effective_metadata p WHERE p.id=l.id),CASE WHEN r.manual_metadata='{{}}' THEN l.metadata ELSE json_patch(l.metadata,COALESCE(r.manual_metadata,'{{}}')) END) END"
             )
-        } else if has_local_assets {
+        } else if has_local_assets || matches!(sort_field, Some("bpm" | "key")) {
             let revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
             format!(
                 "COALESCE(CASE WHEN l.sort_projection_revision={revision} THEN l.sort_metadata_projection END,CASE WHEN r.manual_metadata='{{}}' THEN l.metadata ELSE json_patch(l.metadata,COALESCE(r.manual_metadata,'{{}}')) END)"
@@ -9787,8 +9819,9 @@ impl Store {
                 asset.recording_id = recording_id;
                 let (track, manual) = apply_hydration_metadata(asset.track, values)?;
                 let analysis = analyses.remove(&(selected.0.clone(), selected.2.clone()));
-                asset.track = finish_hydration(
+                asset.track = finish_local_hydration(
                     self.hooks.as_ref(),
+                    &conn,
                     track,
                     manual,
                     Some((selected, analysis, false)),
@@ -12721,6 +12754,16 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     )
     .map_err(err)?;
     let mut metadata = serde_json::to_value(track).map_err(err)?;
+    // A hydrated track may be saved again. Keep the exact-audio overlay
+    // out of ordinary listing metadata and the library sync log.
+    for (field, source) in [("bpm", "bpmAnalysis"), ("key", "keyAnalysis")] {
+        if metadata["provenance"][source]["source"] == "device-sync" {
+            metadata[field] = serde_json::Value::Null;
+            if let Some(provenance) = metadata["provenance"].as_object_mut() {
+                provenance.remove(source);
+            }
+        }
+    }
     repair_legacy_youtube_caption(&mut metadata);
     let old: Option<String> = conn
         .query_row(
@@ -13350,6 +13393,7 @@ fn sort_metadata_projection(track: &Track) -> serde_json::Value {
 /// hydrate() implementation below.
 
 fn fast_asset_sort_track(
+    conn: &Connection,
     source: &Track,
     manual_json: &str,
     favorite: bool,
@@ -13374,6 +13418,11 @@ fn fast_asset_sort_track(
     if track.key.is_none() {
         track.key = asset.track.key;
     }
+    beat_sync::fill(
+        conn,
+        &mut track,
+        burrata_core::analysis_model::file_beat_key(&asset.hash),
+    );
     if !track.provenance.is_object() {
         track.provenance = serde_json::json!({});
     }
@@ -13587,7 +13636,7 @@ fn hydrate_track_chunk(
             } else {
                 selected
             };
-            finish_hydration(hooks, track, manual, selected)
+            finish_local_hydration(hooks, conn, track, manual, selected)
         })
         .collect();
     hydrated
@@ -14359,7 +14408,7 @@ fn hydrate_with_match_keys(
         HydrationAsset::Found(selected) => selected,
         HydrationAsset::NeedsWriter => unreachable!("writer hydration always matches files"),
     };
-    finish_hydration(hooks, track, manual, selected)
+    finish_local_hydration(hooks, conn, track, manual, selected)
 }
 
 /// Hydration for a connection that must not write (the query-only reader
@@ -14375,7 +14424,7 @@ fn hydrate_read_only(
     let (track, manual) = apply_hydration_metadata(track, values)?;
     match load_hydration_asset(hooks, conn, &track, None)? {
         HydrationAsset::Found(selected) => {
-            finish_hydration(hooks, track, manual, selected).map(Some)
+            finish_local_hydration(hooks, conn, track, manual, selected).map(Some)
         }
         HydrationAsset::NeedsWriter => Ok(None),
     }
@@ -14546,6 +14595,23 @@ fn select_hydration_asset(
         })
         .or_else(|| (!asset_rows.is_empty()).then(|| &asset_rows[0]))
         .cloned()
+}
+
+fn finish_local_hydration(
+    hooks: &dyn crate::hooks::StoreHooks,
+    conn: &Connection,
+    track: Track,
+    manual: serde_json::Value,
+    selected: Option<SelectedHydrationAsset>,
+) -> Result<Track> {
+    let shared_key = match &selected {
+        Some(((_, _, hash, _), _, false)) => burrata_core::analysis_model::file_beat_key(hash),
+        None => beat_sync::stream_key(conn, &track.id),
+        _ => None,
+    };
+    let mut track = finish_hydration(hooks, track, manual, selected)?;
+    beat_sync::fill(conn, &mut track, shared_key);
+    Ok(track)
 }
 
 fn finish_hydration(

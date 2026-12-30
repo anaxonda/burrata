@@ -1288,6 +1288,9 @@ impl<'a> Progress<'a> {
         // Another version of the recording that is only shifted saves the model run.
         let manager = owner.job.upgrade().and_then(|job| job.manager.upgrade());
         let audio = owner.job.upgrade().and_then(|job| job.audio.get().cloned());
+        if let Some(m) = &manager {
+            self.capture.reuse(m.store(), audio.as_ref());
+        }
         let mut versions = None;
         let grid = grid.or_else(|| {
             let (limit, pcm) = self.capture.model_input()?;
@@ -1340,8 +1343,8 @@ impl<'a> Progress<'a> {
             record.key = local.key.or(record.key);
             record.validate().ok()?;
         }
-        if let (Some(m), Some(audio), Some(grid)) = (&manager, &audio, &record.beat_grid) {
-            let _ = m.store().offer_beats(audio, record.duration_seconds, grid);
+        if let (Some(m), Some(audio)) = (&manager, &audio) {
+            let _ = m.store().offer_measurements(audio, &record);
         }
         Some(record)
     }

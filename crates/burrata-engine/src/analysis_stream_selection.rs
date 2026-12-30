@@ -875,11 +875,14 @@ async fn analyze_one(
             Some("Resolved recording duration is outside the 8 second to 15 minute limit".into());
         return result;
     };
+    let _ = store.bind_stream_audio(&resource);
     let duration_precision = analysis_duration_precision(duration, trusted_active_handoff);
     if let Some(cached) = observed.cached_resource(&resource).filter(|cached| {
-        !include_waveform
-            || (duration_precision.accepts(duration, cached.duration_seconds)
-                && cached
+        duration_precision.accepts(duration, cached.duration_seconds)
+            && (!fields.contains(&AnalysisMetric::Bpm) || cached.bpm.is_some())
+            && (!fields.contains(&AnalysisMetric::Key) || cached.key.is_some())
+            && (!include_waveform
+                || cached
                     .waveform
                     .as_ref()
                     .is_some_and(|waveform| waveform.validate(cached.duration_seconds).is_ok()))
@@ -902,13 +905,14 @@ async fn analyze_one(
     } else {
         WholeTrackCapture::new(generation, resource, duration, 0.0)
     };
-    let capture = match capture_result {
+    let mut capture = match capture_result {
         Ok(capture) => capture,
         Err(_) => {
             result.error = Some("Could not initialize full-recording analysis".into());
             return result;
         }
     };
+    capture.reuse(observed.store(), None);
     match decode_resolved_stream(
         &resolved,
         capture,

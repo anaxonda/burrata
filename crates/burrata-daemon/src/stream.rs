@@ -2250,11 +2250,13 @@ async fn plan_uncached(
         let store = ctx.store.clone();
         let lookup_track = track.clone();
         let candidate = resolved.candidate.clone();
+        let quality = resolved.quality.clone();
         gain_db = tokio::task::spawn_blocking(move || {
-            burrata_engine::stream_loudness::browser_gain_db(
+            burrata_engine::stream_loudness::resolved_browser_gain_db(
                 &store,
                 &lookup_track,
                 candidate.as_ref(),
+                &quality,
             )
         })
         .await

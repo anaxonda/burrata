@@ -261,6 +261,17 @@ pub fn member_measurements(
                     weight_seconds: positive(member.duration_seconds)
                         .or_else(|| positive(Some(record.duration_seconds)))
                         .unwrap_or(1.0),
+                })
+                .or_else(|| {
+                    let level = store.bound_stream_loudness(&member.track_id)?;
+                    Some(MemberMeasurement {
+                        track_id: member.track_id.clone(),
+                        source: MemberSource::Stream,
+                        integrated_lufs: level["integratedLufs"].as_f64()?,
+                        true_peak_dbtp: Some(level["truePeakDbtp"].as_f64()?),
+                        weight_seconds: positive(member.duration_seconds)
+                            .or_else(|| level["durationSeconds"].as_f64())?,
+                    })
                 }),
         })
         .collect()
@@ -724,8 +735,15 @@ pub async fn measure_stream_track(
     if resolved.station.is_some() || resolved.source.cenc.is_some() {
         return Err("Radio and encrypted sources cannot be measured".into());
     }
-    let identity = stream_loudness::identity_for(&resolver_track, resolved.candidate.as_ref())
-        .ok_or("This source has no stable identity to store a measurement for")?;
+    let identity = stream_loudness::resolved_identity(
+        &resolver_track,
+        resolved.candidate.as_ref(),
+        &resolved.quality,
+    )
+    .ok_or("This source has no stable identity to store a measurement for")?;
+    if let Some(audio) = &identity.audio {
+        let _ = store.bind_stream_audio(audio);
+    }
     if stream_loudness::load_record(store, &identity).is_some() {
         return Ok(());
     }
@@ -869,7 +887,7 @@ pub async fn measure_stream_track(
             chrono::Utc::now().to_rfc3339(),
         )
         .ok_or("Not enough clean audio to measure this track")?;
-    stream_loudness::save_record(store, &record)
+    stream_loudness::save_bound(store, &record, Some(&identity))
 }
 
 #[cfg(unix)]

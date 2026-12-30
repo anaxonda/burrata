@@ -65,9 +65,18 @@ const MEDIA_SERVER_PROVIDERS: [&str; 2] = ["jellyfin", "subsonic"];
 pub struct StreamIdentity {
     pub provider: String,
     pub source_identity_sha256: String,
+    pub(crate) audio: Option<crate::stream_analysis::AnalysisResource>,
 }
 
 pub fn identity_for(track: &Track, candidate: Option<&Candidate>) -> Option<StreamIdentity> {
+    resolved_identity(track, candidate, &serde_json::Value::Null)
+}
+
+pub(crate) fn resolved_identity(
+    track: &Track,
+    candidate: Option<&Candidate>,
+    quality: &serde_json::Value,
+) -> Option<StreamIdentity> {
     if track.playback_range.is_some()
         || track.local_path.is_some()
         || track.asset_id.is_some()
@@ -89,7 +98,16 @@ pub fn identity_for(track: &Track, candidate: Option<&Candidate>) -> Option<Stre
     if id.is_empty() || id.contains("://") || id.contains('?') || id.len() > 512 {
         return None;
     }
+    let server = crate::observed_analysis::server_identity(quality);
+    let variant = crate::stream_analysis::StreamAudioVariant::from_resolver_quality(quality);
+    let audio = crate::observed_analysis::resource_for_variant(
+        track,
+        candidate.or(server.as_ref()),
+        variant.as_ref(),
+    )
+    .filter(crate::stream_analysis::AnalysisResource::names_exact_audio);
     Some(StreamIdentity {
+        audio,
         provider: provider.to_owned(),
         source_identity_sha256: crate::stream_analysis::stream_source_identity_digest(provider, id)
             .ok()?,
@@ -212,9 +230,53 @@ pub struct StreamLookup {
 }
 
 pub fn load_record(store: &Store, identity: &StreamIdentity) -> Option<StreamLoudnessRecord> {
+    let local = local_record(store, identity);
+    let Some(audio) = &identity.audio else {
+        return local;
+    };
+    let Some(value) = audio
+        .shared_beat_key()
+        .and_then(|key| store.synced_loudness(&key, true))
+    else {
+        return local;
+    };
+    let record = StreamLoudnessRecord {
+        schema_version: SCHEMA_VERSION,
+        analyzer_version: ANALYZER_VERSION.into(),
+        provider: identity.provider.clone(),
+        source_identity_sha256: identity.source_identity_sha256.clone(),
+        recording_id: audio.recording_id().into(),
+        measured_at: "device-sync".into(),
+        integrated_lufs: value["integratedLufs"].as_f64()?,
+        true_peak_dbtp: value["truePeakDbtp"].as_f64()?,
+        sample_rate: u32::try_from(value["sampleRate"].as_u64()?).ok()?,
+        heard_seconds: value["heardSeconds"].as_f64()?,
+        duration_seconds: value["durationSeconds"].as_f64()?,
+        discontinuities: 0,
+    };
+    if !record.validate()
+        || local
+            .as_ref()
+            .is_some_and(|own| own.heard_seconds >= record.heard_seconds)
+    {
+        return local;
+    }
+    Some(record)
+}
+
+fn local_record(store: &Store, identity: &StreamIdentity) -> Option<StreamLoudnessRecord> {
     let value = store
         .read_analysis_cache_record(NAMESPACE, &identity.source_identity_sha256)
         .ok()??;
+    if let Some(expected) = &identity.audio {
+        if let Some(bound) = value.get("exactAudio") {
+            let saved: crate::stream_analysis::AnalysisResource =
+                serde_json::from_value(bound.clone()).ok()?;
+            if saved.shared_beat_key() != expected.shared_beat_key() {
+                return None;
+            }
+        }
+    }
     let record = serde_json::from_value::<StreamLoudnessRecord>(value).ok()?;
     (record.validate()
         && record.provider == identity.provider
@@ -223,10 +285,21 @@ pub fn load_record(store: &Store, identity: &StreamIdentity) -> Option<StreamLou
 }
 
 pub fn save_record(store: &Store, record: &StreamLoudnessRecord) -> Result<(), String> {
+    save_bound(store, record, None)
+}
+
+pub(crate) fn save_bound(
+    store: &Store,
+    record: &StreamLoudnessRecord,
+    identity: Option<&StreamIdentity>,
+) -> Result<(), String> {
     if !record.validate() {
         return Err("Stream loudness measurement is invalid".into());
     }
-    let payload = serde_json::to_value(record).map_err(|error| error.to_string())?;
+    let mut payload = serde_json::to_value(record).map_err(|error| error.to_string())?;
+    if let Some(audio) = identity.and_then(|i| i.audio.as_ref()) {
+        payload["exactAudio"] = serde_json::json!(audio);
+    }
     let _lease = store.try_library_write()?;
     store.write_analysis_cache_record(
         NAMESPACE,
@@ -238,7 +311,19 @@ pub fn save_record(store: &Store, record: &StreamLoudnessRecord) -> Result<(), S
 
 /// A measurement beats a provider hint; neither means "not yet measured".
 pub fn lookup(store: &Store, track: &Track, candidate: Option<&Candidate>) -> Option<StreamLookup> {
-    let identity = identity_for(track, candidate)?;
+    resolved_lookup(store, track, candidate, &serde_json::Value::Null)
+}
+
+pub(crate) fn resolved_lookup(
+    store: &Store,
+    track: &Track,
+    candidate: Option<&Candidate>,
+    quality: &serde_json::Value,
+) -> Option<StreamLookup> {
+    let identity = resolved_identity(track, candidate, quality)?;
+    if let Some(audio) = &identity.audio {
+        let _ = store.bind_stream_audio(audio);
+    }
     let source = load_record(store, &identity)
         .map(StreamLoudnessSource::Measured)
         .or_else(|| {
@@ -340,7 +425,16 @@ impl StreamLookup {
 /// Gain in dB for a plain browser player (no engine): only a stored
 /// measurement or provider hint, applied as Track mode like local files.
 pub fn browser_gain_db(store: &Store, track: &Track, candidate: Option<&Candidate>) -> Option<f64> {
-    let lookup = lookup(store, track, candidate)?;
+    resolved_browser_gain_db(store, track, candidate, &serde_json::Value::Null)
+}
+
+pub fn resolved_browser_gain_db(
+    store: &Store,
+    track: &Track,
+    candidate: Option<&Candidate>,
+    quality: &serde_json::Value,
+) -> Option<f64> {
+    let lookup = resolved_lookup(store, track, candidate, quality)?;
     let mut settings = crate::loudness_manager::load_settings(store).unwrap_or_default();
     settings.mode = crate::loudness::NormalizationMode::Track;
     let status = lookup.status(&settings);
@@ -608,15 +702,16 @@ impl StreamLoudnessObserver {
     /// Start observing `generation`. Does nothing for local files, stations,
     /// ranges, or a source that already has a stored measurement (a repeat
     /// play costs nothing).
-    pub fn begin(
+    pub(crate) fn begin_resolved(
         self: &Arc<Self>,
         tap: Arc<PcmTap>,
         generation: u64,
         track: &Track,
         candidate: Option<&Candidate>,
         duration: f64,
+        quality: &serde_json::Value,
     ) {
-        let Some(identity) = identity_for(track, candidate) else {
+        let Some(identity) = resolved_identity(track, candidate, quality) else {
             return;
         };
         self.cancel_generation(generation);
@@ -722,7 +817,7 @@ impl StreamLoudnessObserver {
                         return;
                     };
                     if worker.still_owned(generation, owner)
-                        && save_record(&worker.store, &record).is_ok()
+                        && save_bound(&worker.store, &record, Some(&identity)).is_ok()
                     {
                         let listener = worker.listener.lock().ok().and_then(|l| l.clone());
                         if let Some(listener) = listener {
@@ -950,6 +1045,64 @@ mod tests {
         assert!(identity_for(&local, Some(&candidate("youtube", "v", None))).is_none());
         let server = identity_for(&track("jellyfin", "item-9"), None).unwrap();
         assert_eq!(server.provider, "jellyfin");
+    }
+
+    #[test]
+    fn shared_stream_level_requires_full_coverage_and_the_resolved_encoding() {
+        let (a, b) = (store(), store());
+        let t = track("spotify", "fixture");
+        let c = candidate("youtube", "source", None);
+        let quality = serde_json::json!({"formatId":"251","codec":"opus"});
+        let identity = resolved_identity(&t, Some(&c), &quality).unwrap();
+        let mut record = StreamLoudnessRecord {
+            schema_version: SCHEMA_VERSION,
+            analyzer_version: ANALYZER_VERSION.into(),
+            provider: identity.provider.clone(),
+            source_identity_sha256: identity.source_identity_sha256.clone(),
+            recording_id: t.id.clone(),
+            integrated_lufs: -21.,
+            true_peak_dbtp: -3.,
+            sample_rate: 48000,
+            heard_seconds: 120.,
+            duration_seconds: 200.,
+            discontinuities: 0,
+            measured_at: "fixture".into(),
+        };
+        save_bound(&a, &record, Some(&identity)).unwrap();
+        assert_eq!(
+            b.beat_sync_apply("a", &a.beat_sync_page("b", "").unwrap())
+                .unwrap(),
+            0
+        );
+        record.heard_seconds = 200.;
+        save_bound(&a, &record, Some(&identity)).unwrap();
+        let mut page = a.beat_sync_page("b", "").unwrap();
+        assert_eq!(b.beat_sync_apply("a", &page).unwrap(), 1);
+        assert_eq!(
+            resolved_lookup(&b, &t, Some(&c), &quality)
+                .unwrap()
+                .info()
+                .lufs,
+            Some(-21.)
+        );
+        assert!(resolved_browser_gain_db(&b, &t, Some(&c), &quality).is_some());
+        let refs = [crate::album_loudness::AlbumMemberRef::from_track(&t)];
+        assert_eq!(
+            crate::album_loudness::member_measurements(&b, &refs)[0]
+                .as_ref()
+                .unwrap()
+                .true_peak_dbtp,
+            Some(-3.)
+        );
+        assert!(lookup(&b, &t, Some(&c)).unwrap().source.is_none());
+        let other = serde_json::json!({"formatId":"250","codec":"opus"});
+        assert!(resolved_lookup(&b, &t, Some(&c), &other)
+            .unwrap()
+            .source
+            .is_none());
+        assert!(crate::album_loudness::member_measurements(&b, &refs)[0].is_none());
+        page["items"][0][4] = serde_json::json!("AAAA");
+        assert_eq!(b.beat_sync_apply("bad", &page).unwrap(), 0);
     }
 
     #[test]

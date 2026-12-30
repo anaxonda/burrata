@@ -604,6 +604,15 @@ pub async fn analyze_selected_assets(
             .get_asset_by_id(&asset_id)
             .map_err(|error| error.to_string())?
             .ok_or("Selected local audio asset is no longer registered")?;
+        let resource =
+            LoudnessResourceIdentity::track(&asset.id, &asset.hash, AudioRange::WHOLE_FILE);
+        if let Some(record) = shared_record(&store, &resource, None) {
+            // A peer cannot prove this machine's Opus decoder capability.
+            if !asset.final_codec.eq_ignore_ascii_case("opus") {
+                records.push(record);
+                continue;
+            }
+        }
         let (worker_ffmpeg, opus_decoder_proof) =
             analysis_decoder_for_asset(&asset, &ffprobe, &ffmpeg, &mut cancel).await?;
         let worker_asset = asset.clone();
@@ -1035,7 +1044,35 @@ pub fn cached_record(
             return Ok(Some(record));
         }
     }
-    Ok(None)
+    Ok(shared_record(
+        store,
+        expected_resource,
+        expected_analyzer_version,
+    ))
+}
+
+fn shared_record(
+    store: &Store,
+    resource: &LoudnessResourceIdentity,
+    expected: Option<&str>,
+) -> Option<LoudnessRecord> {
+    let member = resource.members.first()?;
+    if resource.scope != ResourceScope::Track
+        || member.range != AudioRange::WHOLE_FILE
+        || expected.is_some_and(|v| v != LOUDNESS_ANALYZER_VERSION)
+    {
+        return None;
+    }
+    let key = burrata_core::analysis_model::file_beat_key(&member.file_hash)?;
+    let mut value = store.synced_loudness(&key, false)?;
+    value["resource"] = serde_json::to_value(resource).ok()?;
+    value["schemaVersion"] = LOUDNESS_SCHEMA_VERSION.into();
+    value["analyzerVersion"] = LOUDNESS_ANALYZER_VERSION.into();
+    value["provenance"] = serde_json::to_value(MeasurementProvenance::FfmpegAnalysis).ok()?;
+    value["measuredAt"] = "device-sync".into();
+    let record: LoudnessRecord = serde_json::from_value(value).ok()?;
+    record.validate().ok()?;
+    Some(record)
 }
 
 pub fn save_record(store: &Store, record: &LoudnessRecord) -> Result<(), String> {
@@ -1312,6 +1349,113 @@ mod tests {
                 .unwrap()
                 .album_track_fallback
         );
+    }
+
+    #[test]
+    fn file_measurements_follow_the_bytes_and_leave_tags_alone() {
+        use burrata_core::analysis_model::{
+            AnalysisResource, BpmMeasurement, KeyMeasurement, WholeTrackAnalysis, ANALYZER_VERSION,
+            ASSET_ANALYSIS_VERSION, SCHEMA_VERSION,
+        };
+        let (_a, a, resource) = verification_fixture(1024);
+        let (_b, b, _) = verification_fixture(1024);
+        let member = &resource.members[0];
+        let mut file = b.get_asset_by_id(&member.asset_id).unwrap().unwrap();
+        file.duration_seconds = Some(180.);
+        file.track.bpm = Some(88.);
+        b.save_asset(&file).unwrap();
+        let analysis = WholeTrackAnalysis {
+            resource: AnalysisResource::RegisteredAsset {
+                asset_id: member.asset_id.clone(),
+                recording_id: file.recording_id.clone(),
+                file_hash: member.file_hash.clone(),
+            },
+            duration_seconds: 180.,
+            coverage: 1.,
+            scope: "wholeTrack".into(),
+            schema_version: SCHEMA_VERSION,
+            analyzer_version: ANALYZER_VERSION.into(),
+            measured_at: "fixture".into(),
+            bpm: Some(BpmMeasurement {
+                bpm: 110.,
+                confidence: 0.8,
+                related_tempo_alternative_bpm: None,
+            }),
+            key: Some(KeyMeasurement {
+                key: "G".into(),
+                whole_track_key: "G".into(),
+                confidence: 1.,
+                window_keys: vec![Some("G".into()); 5],
+                agreement_count: 5,
+            }),
+            beat_grid: None,
+            waveform: None,
+        };
+        a.save_analysis_record(
+            &member.asset_id,
+            &member.file_hash,
+            ASSET_ANALYSIS_VERSION,
+            "completed",
+            &serde_json::json!({"analysis":analysis}),
+        )
+        .unwrap();
+        let page = a.beat_sync_page("other", "").unwrap();
+        assert_eq!(b.beat_sync_apply("source", &page).unwrap(), 2);
+        let track = b.get_track(&file.track.id).unwrap().unwrap();
+        assert_eq!(track.bpm, Some(88.));
+        assert_eq!(track.key.as_deref(), Some("G"));
+        let hit = crate::stream_analysis::read_asset_cache(&b, &member.asset_id, &member.file_hash)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.bpm, analysis.bpm);
+        assert_eq!(hit.key, analysis.key);
+        assert!(
+            crate::stream_analysis::read_asset_cache(&b, &member.asset_id, &"b".repeat(64))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn whole_file_level_and_stereo_peak_reach_album_and_gain_without_seals() {
+        let (_a, a, resource) = verification_fixture(1024);
+        let (_b, b, local) = verification_fixture(1024);
+        let mut own = record(MeasurementProvenance::FfmpegAnalysis, -20., -2., "asset");
+        own.resource = resource;
+        own.analyzer_version = format!("{LOUDNESS_ANALYZER_VERSION}:unknown-build");
+        save_record(&a, &own).unwrap();
+        let page = a.beat_sync_page("other", "").unwrap();
+        assert_eq!(b.beat_sync_apply("source", &page).unwrap(), 1);
+        let got = cached_record(&b, &local, None).unwrap().unwrap();
+        assert!(got.local_file_seals.is_empty());
+        assert_eq!(got.measured_at, "device-sync");
+        assert_eq!(got.playback_true_peak_bound_dbtp(true), Some(-2.));
+        let settings = LoudnessSettings {
+            mode: NormalizationMode::Track,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_for_measurements(&settings, Some(&got), None, None).applied_gain_db,
+            decide_for_measurements(&settings, Some(&own), None, None).applied_gain_db
+        );
+        let member = &local.members[0];
+        let track = Track {
+            id: "local:verification-fixture".into(),
+            asset_id: Some(member.asset_id.clone()),
+            ..Default::default()
+        };
+        let refs = [crate::album_loudness::AlbumMemberRef::from_track(&track)];
+        let album = crate::album_loudness::member_measurements(&b, &refs);
+        assert_eq!(album[0].as_ref().unwrap().integrated_lufs, -20.);
+        let cut = LoudnessResourceIdentity::track(
+            &member.asset_id,
+            &member.file_hash,
+            AudioRange {
+                start_seconds: 0.1,
+                end_seconds: None,
+            },
+        );
+        assert!(cached_record(&b, &cut, None).unwrap().is_none());
     }
 
     #[test]

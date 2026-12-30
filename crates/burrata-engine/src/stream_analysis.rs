@@ -228,9 +228,62 @@ pub(crate) fn read_asset_cache(
         {
             continue;
         }
-        return Ok(Some(record));
+        let resource = record.resource.clone();
+        let duration = record.duration_seconds;
+        return Ok(with_shared(store, &resource, Some(duration), Some(record)));
     }
-    Ok(None)
+    let Some(asset) = store
+        .get_asset_by_id(asset_id)
+        .map_err(|e| AnalysisError::DecodeFailed(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    if asset.hash != file_hash || asset.track.playback_range.is_some() {
+        return Ok(None);
+    }
+    let resource = AnalysisResource::RegisteredAsset {
+        asset_id: asset.id,
+        recording_id: asset.recording_id,
+        file_hash: asset.hash,
+    };
+    Ok(with_shared(store, &resource, asset.duration_seconds, None))
+}
+
+pub(crate) fn with_shared(
+    store: &burrata_store::storage::Store,
+    resource: &AnalysisResource,
+    duration: Option<f64>,
+    local: Option<WholeTrackAnalysis>,
+) -> Option<WholeTrackAnalysis> {
+    let Some(shared) = store.synced_measurements(resource, |d| {
+        duration.is_none_or(|expected| cache_duration_matches(resource, expected, d))
+    }) else {
+        return local;
+    };
+    let Some(mut own) = local else {
+        return Some(shared);
+    };
+    // A complete local cache may also include waveform and beat details.
+    // The sync table compares methods independently for each measurement.
+    if let Some(bpm) = shared.bpm {
+        if own
+            .bpm
+            .as_ref()
+            .is_none_or(|b| b.confidence <= bpm.confidence)
+        {
+            own.bpm = Some(bpm);
+        }
+    }
+    if let Some(key) = shared.key {
+        if own
+            .key
+            .as_ref()
+            .is_none_or(|k| k.agreement_count <= key.agreement_count)
+        {
+            own.key = Some(key);
+        }
+    }
+    Some(own)
 }
 
 async fn detect_with_cancel<T>(
@@ -498,6 +551,7 @@ pub struct WholeTrackCapture {
     /// False when "Beat detection" is off: key, BPM and waveform only.
     beat_grid: bool,
     pub(crate) model_context: Option<usize>,
+    shared: Option<WholeTrackAnalysis>,
 }
 
 /// Duration provenance used only by resolver-backed whole-recording analysis.
@@ -626,6 +680,7 @@ impl WholeTrackCapture {
             lease: None,
             beat_grid: true,
             model_context: None,
+            shared: None,
         })
     }
 
@@ -776,6 +831,19 @@ impl WholeTrackCapture {
         )
     }
 
+    pub(crate) fn reuse(
+        &mut self,
+        store: &burrata_store::storage::Store,
+        audio: Option<&AnalysisResource>,
+    ) {
+        self.shared = with_shared(
+            store,
+            audio.unwrap_or(&self.resource),
+            Some(self.expected_duration),
+            None,
+        );
+    }
+
     pub(crate) fn set_beat_grid(&mut self, enabled: bool) {
         self.beat_grid = enabled;
     }
@@ -908,12 +976,21 @@ impl WholeTrackCapture {
         if !active() {
             return Err(AnalysisError::Cancelled);
         }
-        let (bpm, key) = burrata_providers::media::analyze_pcm_while(
-            &crate::key_analyzer::CancellableKey(&active),
-            &bpm_pcm,
-            &key_pcm.output,
-            &active,
-        );
+        let (known_bpm, known_key) = self.shared.map(|r| (r.bpm, r.key)).unwrap_or_default();
+        let (bpm, key) = if known_bpm.is_some() && known_key.is_some() {
+            (None, None)
+        } else {
+            burrata_providers::media::analyze_pcm_while(
+                &crate::key_analyzer::CancellableKey(&active),
+                if known_bpm.is_some() { &[] } else { &bpm_pcm },
+                if known_key.is_some() {
+                    &[]
+                } else {
+                    &key_pcm.output
+                },
+                &active,
+            )
+        };
         if !active() {
             return Err(AnalysisError::Cancelled);
         }
@@ -947,17 +1024,21 @@ impl WholeTrackCapture {
             scope: "wholeTrack".into(),
             coverage: (end - start) / analysis_duration,
             measured_at,
-            bpm: bpm.map(|value| BpmMeasurement {
-                bpm: value.bpm,
-                confidence: value.confidence,
-                related_tempo_alternative_bpm: value.related_tempo_bpm,
+            bpm: known_bpm.or_else(|| {
+                bpm.map(|value| BpmMeasurement {
+                    bpm: value.bpm,
+                    confidence: value.confidence,
+                    related_tempo_alternative_bpm: value.related_tempo_bpm,
+                })
             }),
-            key: key.map(|value| KeyMeasurement {
-                key: value.key,
-                confidence: value.confidence,
-                whole_track_key: value.whole_track_key,
-                agreement_count: (value.confidence * 5.0).round() as u8,
-                window_keys: value.window_keys,
+            key: known_key.or_else(|| {
+                key.map(|value| KeyMeasurement {
+                    key: value.key,
+                    confidence: value.confidence,
+                    whole_track_key: value.whole_track_key,
+                    agreement_count: (value.confidence * 5.0).round() as u8,
+                    window_keys: value.window_keys,
+                })
             }),
             waveform,
             beat_grid,
@@ -1285,6 +1366,37 @@ mod tests {
             waveform: None,
             beat_grid: None,
         }
+    }
+
+    #[test]
+    fn synced_values_complete_a_capture_without_running_detectors_on_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = crate::open_test_store(&dir.path().join("a.sqlite")).unwrap();
+        let b = crate::open_test_store(&dir.path().join("b.sqlite")).unwrap();
+        let mut known = result();
+        known.duration_seconds = 12.;
+        a.offer_measurements(&resource(), &known).unwrap();
+        b.beat_sync_apply("a", &a.beat_sync_page("b", "").unwrap())
+            .unwrap();
+        let mut capture = WholeTrackCapture::new(1, resource(), 12., 0.).unwrap();
+        capture.reuse(&b, None);
+        capture.set_beat_grid(false);
+        let samples = vec![0.; 4410];
+        for i in 1..=120 {
+            capture
+                .push(PcmBatch {
+                    generation: 1,
+                    sample_rate: 44100,
+                    channels: 1,
+                    end_position_seconds: f64::from(i) / 10.,
+                    interleaved: &samples,
+                })
+                .unwrap();
+        }
+        let got = capture.finish(12., "fixture".into()).unwrap();
+        assert_eq!(got.bpm, known.bpm);
+        assert_eq!(got.key, known.key);
+        assert!(with_shared(&b, &resource(), Some(125.), None).is_none());
     }
 
     #[test]
