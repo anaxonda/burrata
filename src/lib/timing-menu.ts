@@ -3,6 +3,7 @@ import type { CurrentTrackLyrics } from "../LyricsPanel.svelte";
 export const TIMING_MENU = Symbol("Timing menu");
 
 export interface Adjustment {
+  readonly target: string;
   seconds: number;
   setSeconds: (seconds: number) => void;
 }

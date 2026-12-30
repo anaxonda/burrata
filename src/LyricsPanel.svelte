@@ -921,6 +921,7 @@
   const timingMenu = getContext<TimingMenu | undefined>(TIMING_MENU);
   // The UI shows delay, while the lyric clock stores an advance.
   const adjustment = {
+    get target() { return JSON.stringify([recordingScope, radioKey, timingKey]); },
     get line() { return lyrics?.lines?.[activeLine]?.text ?? ""; },
     tap: beginLineTiming,
     get seconds() { return -correction; },

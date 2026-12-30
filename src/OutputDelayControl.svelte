@@ -33,6 +33,7 @@
     onReset?: () => void;
   } = $props();
   const adjustment = {
+    get target() { return record?.deviceKey ?? ""; },
     get seconds() { return latencyMs / 1000; },
     setSeconds: (seconds: number) => onLatency?.(Math.round(seconds * 1000)),
   };

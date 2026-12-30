@@ -4,6 +4,8 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte browser runtime.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+// @ts-expect-error Exercise parent prop updates with Svelte's reactive proxy.
+import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
 import NpTimingMenu from "./NpTimingMenu.svelte";
 import { findSettings } from "./lib/settings-search";
 
@@ -64,6 +66,26 @@ it("adjusts the speaker in 100 and 10 ms steps without a slider", async () => {
   for (const label of ["−0.1","−0.01","+0.01","+0.1"]) byText(label).click();
   expect(onLatency.mock.calls).toEqual([[1700],[1790],[1810],[1900]]);
   byText("Reset").click(); expect(onReset).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["speaker", false], ["speaker", true], ["lyrics", false], ["lyrics", true],
+] as const)("cancels an unfinished %s edit on target change (immediate blur %s)", async (kind, blur) => {
+  const record = proxy({ deviceKey: "speakers", label: "Speakers", manualAdjustMs: 0 });
+  const lyrics = proxy({ target: "song-a", line: "First cue", seconds: 0, setSeconds: vi.fn(), tap: vi.fn() });
+  const onLatency = vi.fn();
+  setup({ record, onLatency, lyrics }); await tick();
+  const section = q(kind === "speaker" ? ".od > section" : ".lyrics-timing");
+  section.querySelector<HTMLButtonElement>(".timing-value")!.click(); await tick();
+  const input = section.querySelector("input")!;
+  input.value = "0.75";
+  if (kind === "speaker") record.deviceKey = "headphones";
+  else lyrics.target = "song-b";
+  if (blur) input.blur();
+  await tick();
+  expect(section.querySelector("input")).toBeNull();
+  expect(onLatency).not.toHaveBeenCalled();
+  expect(lyrics.setSeconds).not.toHaveBeenCalled();
 });
 
 it("accepts decimal and millisecond entries, clamps, and keeps the menu open on Escape", async () => {
