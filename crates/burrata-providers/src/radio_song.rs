@@ -266,6 +266,12 @@ pub fn link_back(radio: &Track, mut catalog: Track) -> Track {
         .and_then(recording_identity::normalize_isrc)
     {
         catalog.provenance["radioObservation"]["isrcByTrackId"][radio.id.as_str()] = json!(code);
+    } else {
+        // Keep the station's release even if the catalog lists a reissue.
+        catalog.provenance["radioObservation"]["uncodedByTrackId"][radio.id.as_str()] = json!([{
+            "album": radio.album.as_ref().or(catalog.album.as_ref()),
+            "seconds": radio.duration_seconds.or(catalog.duration_seconds),
+        }]);
     }
     catalog
 }
@@ -874,6 +880,14 @@ async fn look_up(
     }
     // Tests and offline runs set this so a save never reaches the catalog providers.
     if std::env::var_os("BURRATA_NO_RADIO_RESOLUTION").is_some() {
+        #[cfg(feature = "test-support")]
+        if let Ok(Some(rows)) = store.get_provider_cache("test-radio-musicbrainz", &radio.id) {
+            let mut rows: Vec<Track> = serde_json::from_value(rows).unwrap();
+            let mut answers = CatalogAnswers::default();
+            return answers
+                .adopt(store, radio, &mut rows, "musicbrainz")
+                .unwrap_or_else(|| Resolution::Unresolved(answers.reason().into()));
+        }
         return Resolution::Unresolved("Radio song resolution is turned off".into());
     }
     if radio.artist.trim().is_empty() || radio.title.trim().is_empty() {

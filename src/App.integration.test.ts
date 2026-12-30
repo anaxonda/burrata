@@ -14872,10 +14872,11 @@ describe("native playback frontend", () => {
     expectNoPlaybackStart();
   });
 
-  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link", "legacy fallback", "uncoded with legacy"])("shares the radio heart with the catalog recording (%s)", async scenario => {
+  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link", "different album", "different duration", "legacy fallback", "uncoded with legacy"])("shares the radio heart with the catalog recording (%s)", async scenario => {
     const original = mocks.call.getMockImplementation()!;
-    const uncoded = scenario === "uncoded with legacy";
-    const legacy = uncoded || scenario === "legacy fallback";
+    const versions = scenario === "different album" || scenario === "different duration";
+    const uncoded = versions || scenario === "uncoded with legacy";
+    const legacy = scenario === "uncoded with legacy" || scenario === "legacy fallback";
     let finishFavorite!: () => void;
     const favoriteWrite = new Promise<void>(resolve => { finishFavorite = resolve; });
     mocks.call.mockImplementation(async (command, args) => {
@@ -14894,7 +14895,12 @@ describe("native playback frontend", () => {
         if (scenario === "different ISRC" || legacy) byCode.USABC1234568 = studioId;
         if (!linked && conflict && !legacy) radioLinks[currentRadioTrack.id] = studioId;
         if (linked && (!conflict || uncoded)) radioLinks[currentRadioTrack.id] = catalogId;
-        return args?.includeRadioLinks ? { items, radioLinks, radioLinksByIsrc: {
+        const radioObservations = versions ? { [currentRadioTrack.id]: [
+          { recording: studioId, album: scenario === "different album" ? "studio" : "concert", seconds: scenario === "different duration" ? 200 : 180 },
+          ...(linked ? [{ recording: catalogId, album: "concert", seconds: 180 }] : []),
+        ] } : {};
+        if (versions && linked) delete radioLinks[currentRadioTrack.id];
+        return args?.includeRadioLinks ? { items, radioLinks, radioObservations, radioLinksByIsrc: {
           ...(Object.keys(byCode).length ? { [currentRadioTrack.id]: byCode } : {}),
           ...(linked ? { [otherRadioTrack.id]: { USABC1234567: catalogId } } : {}),
         } } : items;
@@ -14914,14 +14920,18 @@ describe("native playback frontend", () => {
     const otherHash = "b".repeat(64);
     if (uncoded) {
       currentRadioTrack.isrc = null;
+      if (versions) {
+        currentRadioTrack.album = "Concert";
+        currentRadioTrack.durationSeconds = 180;
+      }
       currentRadioTrack.provenance = { sourceKind: "radioSong", radioStationId: "station-1" };
     }
     const otherRadioTrack = { ...currentRadioTrack, id: `radio_song:${otherHash}`, providerId: otherHash, title: "Earlier broadcast" };
     historyEntries = [{ id: "prior", track: otherRadioTrack, provider: "radio", sessionId: "prior", playedAt: "2026-10-12T10:00:00Z" }];
-    const conflict = legacy || scenario === "different ISRC" || scenario === "uncoded link";
+    const conflict = versions || legacy || scenario === "different ISRC" || scenario === "uncoded link";
     const studioId = legacy ? currentRadioTrack.id : "musicbrainz:studio";
     if (conflict) favoriteTrackIds.add(studioId);
-    let linked = uncoded || scenario === "already liked";
+    let linked = scenario === "uncoded with legacy" || scenario === "already liked";
     if (linked) favoriteTrackIds.add(catalogId);
     savedChartTracks = [savedTrack, currentRadioTrack];
     radioStationState = [{ id: "station-1", name: "Test Station", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
@@ -14955,7 +14965,7 @@ describe("native playback frontend", () => {
       finishFavorite();
       await settle();
       expect(mocks.call).toHaveBeenCalledWith("set_favorite", {
-        track: expect.objectContaining({ id: currentRadioTrack.id, provider: "radio_song", providerId: nativeRadioSongHash, sourceUrl: "", isrc: "USABC1234567", provenance: expect.objectContaining({sourceKind: "radioSong", recognitionIdentifiers: {isrc: "US-ABC-12-34567"}}) }),
+        track: expect.objectContaining({ id: currentRadioTrack.id, provider: "radio_song", providerId: nativeRadioSongHash, sourceUrl: "", isrc: currentRadioTrack.isrc, provenance: expect.objectContaining(currentRadioTrack.provenance) }),
         value: true,
       });
       if (scenario === "undo during lookup") {

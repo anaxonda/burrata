@@ -301,8 +301,17 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+pub struct RadioObservation {
+    // A hidden alternative still participates in ambiguity checks.
+    recording: Option<String>,
+    album: String,
+    seconds: Option<f64>,
+}
+
 #[derive(Default)]
 pub struct RadioRecordingLinks {
+    pub observations: HashMap<String, Vec<RadioObservation>>,
     pub by_id: HashMap<String, String>,
     // An empty entry means listings have codes but no unambiguous match.
     pub by_isrc: HashMap<String, HashMap<String, String>>,
@@ -316,7 +325,21 @@ impl RadioRecordingLinks {
             .and_then(burrata_core::recording_identity::normalize_isrc);
         match code {
             Some(code) => self.by_isrc.get(&song.id)?.get(&code),
-            None => self.by_id.get(&song.id),
+            None => {
+                let album =
+                    burrata_core::matching::normalize(song.album.as_deref().unwrap_or_default());
+                let mut matches = self.observations.get(&song.id)?.iter().filter(|row| {
+                    (album.is_empty() || album == row.album)
+                        && song.duration_seconds.is_none_or(|seconds| {
+                            row.seconds
+                                .is_some_and(|saved| (seconds - saved).abs() <= 3.0)
+                        })
+                });
+                let id = matches.next()?.recording.as_ref()?;
+                matches
+                    .all(|row| row.recording.as_ref() == Some(id))
+                    .then_some(id)
+            }
         }
     }
 }
@@ -4217,7 +4240,7 @@ impl Store {
         let mut rows = stmt.query([]).map_err(err)?;
         let mut candidates = HashMap::<String, BTreeSet<String>>::new();
         let mut uncoded = HashMap::<String, BTreeSet<String>>::new();
-        let mut mixed = BTreeSet::new();
+        let mut links = RadioRecordingLinks::default();
         let mut codes = HashMap::<String, BTreeSet<String>>::new();
         let mut liked = BTreeSet::new();
         while let Some(row) = rows.next().map_err(err)? {
@@ -4225,10 +4248,27 @@ impl Store {
             let track: Track = decode(row.get(1).map_err(err)?)?;
             let observation = &track.provenance["radioObservation"];
             for id in radio_observation_ids(observation) {
-                if observation["alsoUncoded"][id] == true {
-                    mixed.insert(id.to_owned());
-                }
-                if observation["isrcByTrackId"][id].is_null() {
+                if observation["alsoUncoded"][id] == true
+                    || observation["isrcByTrackId"][id].is_null()
+                {
+                    let rows = links.observations.entry(id.to_owned()).or_default();
+                    // Older links have only the catalog listing as evidence.
+                    let evidence = &observation["uncodedByTrackId"][id];
+                    for item in evidence
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or(std::slice::from_ref(evidence))
+                    {
+                        let album = item["album"]
+                            .as_str()
+                            .or(track.album.as_deref())
+                            .unwrap_or_default();
+                        rows.push(RadioObservation {
+                            recording: Some(recording.clone()),
+                            album: burrata_core::matching::normalize(album),
+                            seconds: item["seconds"].as_f64().or(track.duration_seconds),
+                        });
+                    }
                     uncoded
                         .entry(id.to_owned())
                         .or_default()
@@ -4257,17 +4297,22 @@ impl Store {
                     .or_insert(known);
             }
         }
-        let mut links = RadioRecordingLinks::default();
         let include = |id: &String| !favorites_only || liked.contains(id);
+        if favorites_only {
+            links.observations.retain(|_, rows| {
+                for row in rows.iter_mut() {
+                    row.recording = row.recording.take().filter(include);
+                }
+                rows.iter().any(|row| row.recording.is_some())
+            });
+        }
         for (radio, ids) in candidates {
             if !ids.iter().any(include) {
                 continue;
             }
             // Only a real uncoded lookup can establish a station link. A sole
             // coded hit may be a different performance with the same title.
-            let station = uncoded
-                .get(&radio)
-                .or_else(|| mixed.contains(&radio).then_some(&ids));
+            let station = uncoded.get(&radio);
             if let Some(station) = station.filter(|set| set.len() == 1) {
                 let id = station.first().unwrap();
                 if include(id) {
@@ -13487,6 +13532,20 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
                                     != observation["isrcByTrackId"][id].is_null())
                         {
                             observation["alsoUncoded"][id] = serde_json::json!(true);
+                        }
+                    }
+                    if let Some(saved) = previous["uncodedByTrackId"].as_object() {
+                        for (id, rows) in saved {
+                            let incoming = &mut observation["uncodedByTrackId"][id.as_str()];
+                            if let Some(items) = incoming.as_array_mut() {
+                                for row in rows.as_array().into_iter().flatten() {
+                                    if !items.contains(row) {
+                                        items.push(row.clone());
+                                    }
+                                }
+                            } else {
+                                *incoming = rows.clone();
+                            }
                         }
                     }
                     observation["previousTrackIds"] = serde_json::json!(ids);

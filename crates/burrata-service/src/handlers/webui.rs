@@ -819,7 +819,7 @@ pub(super) fn call<'a>(
                 if a["includeRadioLinks"] == true {
                     let links = ctx.store.radio_recording_links(true).map_err(failed)?;
                     return Ok(
-                        json!({"items": ids, "total": ids.len(), "hasMore": false, "radioLinks": links.by_id, "radioLinksByIsrc": links.by_isrc}),
+                        json!({"items": ids, "total": ids.len(), "hasMore": false, "radioLinks": links.by_id, "radioLinksByIsrc": links.by_isrc, "radioObservations": links.observations}),
                     );
                 }
                 to_json(ids)

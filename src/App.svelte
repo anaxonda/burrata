@@ -1433,13 +1433,28 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let ytdlpSearchPreferenceReady = $state(false);
   let savedFavoriteIds = $state<Set<string> | null>(null);
   let pendingFavorites = $state(new Map<Track, boolean>());
-  type RadioLinks = { radioLinks: Record<string, string>; radioLinksByIsrc?: Record<string, Record<string, string>> };
+  type RadioLinks = {
+    radioLinks: Record<string, string>;
+    radioLinksByIsrc?: Record<string, Record<string, string>>;
+    radioObservations?: Record<string, { recording: string | null; album: string; seconds: number | null }[]>;
+  };
+  function stationRecording(track: Track) {
+    const rows = links.radioObservations?.[track.id];
+    if (!rows) return links.radioLinks[track.id];
+    // Mirror RadioRecordingLinks::recording, including unliked alternatives.
+    const album = (track.album ?? "").normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.join(" ");
+    const seconds = track.durationSeconds;
+    const matches = rows.filter(row => (!album || album === row.album)
+      && (seconds == null || (row.seconds != null && Math.abs(seconds - row.seconds) <= 3)));
+    const id = matches[0]?.recording;
+    return id && matches.every(row => row.recording === id) ? id : undefined;
+  }
   let links = $state.raw<RadioLinks>({ radioLinks: {} });
   function favoriteId(track: Track) {
     if (webDevice.active?.guest || track.provider !== "radio_song") return track.id;
     const code = normalizeRecordingIsrc(track.isrc);
     const matches = links.radioLinksByIsrc?.[track.id];
-    const recording = code ? matches?.[code] : links.radioLinks[track.id];
+    const recording = code ? matches?.[code] : stationRecording(track);
     // A coded legacy favorite may already own the bare ID.
     if (!recording && !code && (Object.values(matches ?? {}).includes(track.id) || savedFavoriteIds?.has(track.id + "#uncoded"))) {
       return track.id + "#uncoded";

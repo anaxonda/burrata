@@ -643,6 +643,91 @@ async fn uncoded_unlike_preserves_a_coded_legacy_favorite() {
     h.daemon.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn uncoded_likes_resolve_competing_recordings_before_using_a_cached_link() {
+    use burrata_providers::radio_song::{CatalogAnswers, Resolution};
+    std::env::set_var("BURRATA_NO_RADIO_RESOLUTION", "1");
+    for by_album in [true, false] {
+        let [(mut a, mut studio), (mut b, mut live)] = radio_versions();
+        for song in [&mut a, &mut b] {
+            song.isrc = None;
+            song.provenance["recognitionIdentifiers"] = json!({});
+        }
+        if by_album {
+            studio.album = Some("Studio".into());
+            live.album = Some("Concert".into());
+            a.album = studio.album.clone();
+            b.album = live.album.clone();
+        } else {
+            studio.duration_seconds = Some(180.0);
+            live.duration_seconds = Some(200.0);
+            a.duration_seconds = studio.duration_seconds;
+            b.duration_seconds = live.duration_seconds;
+        }
+        assert_eq!(a.id, b.id);
+        for liked in [false, true] {
+            let mut h = Harness::start().await;
+            let store = &h.daemon.service.ctx.store;
+            assert!(matches!(
+                CatalogAnswers::default().adopt(
+                    store,
+                    &a,
+                    &mut vec![studio.clone()],
+                    "musicbrainz"
+                ),
+                Some(Resolution::Resolved(_))
+            ));
+            if liked {
+                h.favorite(&a, true).await;
+            }
+            // Only the handler's lookup can establish B's link.
+            store
+                .set_provider_cache(
+                    "test-radio-musicbrainz",
+                    &b.id,
+                    &json!([studio, live]),
+                    3600,
+                )
+                .unwrap();
+            h.favorite(&b, true).await;
+            let list = h.radio_favorites().await;
+            let items = list["items"].as_array().unwrap();
+            assert!(items.contains(&json!(live.id)));
+            assert_eq!(items.contains(&json!(studio.id)), liked);
+            assert_eq!(items.len(), if liked { 2 } else { 1 });
+
+            // A catalog refresh can replace the release shown on the listing.
+            let mut refreshed = live.clone();
+            refreshed.album = Some("Reissue".into());
+            refreshed.duration_seconds = Some(240.0);
+            store.cache_track(&refreshed).unwrap();
+            h.daemon.shutdown().await;
+            h = Harness::start_in(h._dir).await;
+            let links = h
+                .daemon
+                .service
+                .ctx
+                .store
+                .radio_recording_links(true)
+                .unwrap();
+            assert_eq!(links.recording(&b), Some(&live.id));
+            assert_eq!(links.recording(&a), liked.then_some(&studio.id));
+            assert!(links
+                .recording(&Track {
+                    id: a.id.clone(),
+                    ..Default::default()
+                })
+                .is_none());
+            h.favorite(&b, false).await;
+            assert_eq!(
+                h.radio_favorites().await["items"],
+                if liked { json!([studio.id]) } else { json!([]) }
+            );
+            h.daemon.shutdown().await;
+        }
+    }
+}
+
 async fn coded_playback_does_not_choose_the_album_for_an_uncoded_like() {
     use burrata_providers::radio_song::{CatalogAnswers, Resolution};
     let [(a, mut studio), (mut station, mut live)] = radio_versions();
@@ -969,7 +1054,11 @@ async fn check_radio_favorites(studio_has_isrc: bool, uncoded_first: bool) {
         assert!(hits.is_empty());
         assert_eq!(links.recording(&b), Some(&live.id));
         assert_eq!(links.recording(&a), Some(&studio.id));
-        assert!(!links.by_id.contains_key(&a.id));
+        if uncoded_first {
+            assert_eq!(links.recording(&first), Some(&studio.id));
+        } else {
+            assert!(!links.by_id.contains_key(&a.id));
+        }
         h.full("set_favorite", json!({"track":b,"value":true}))
             .await
             .unwrap();
