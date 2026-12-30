@@ -63,6 +63,7 @@ impl Store {
             "verified_playback_sources",
             "settings",
             "playlist_guest_entries",
+            "radio_favorite_links",
         ] {
             for event in ["INSERT", "UPDATE", "DELETE"] {
                 conn.execute_batch(&format!("CREATE TEMP TRIGGER IF NOT EXISTS sync_wake_{table}_{event} AFTER {event} ON main.{table} BEGIN SELECT wake_sync(0); END;")).map_err(err)?;

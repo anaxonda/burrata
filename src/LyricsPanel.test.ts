@@ -136,6 +136,9 @@ describe("LyricsPanel", () => {
     const enter = async (value:string) => { input.value=value; input.dispatchEvent(new Event("input")); await tick(); };
     await enter("é".repeat(102401));
     expect(button("Save").disabled).toBe(true);
+    expect(target.querySelector("dialog")?.textContent).toContain("Lyrics are too long. Shorten them to 200 KB or less.");
+    await enter('"'.repeat(150 * 1024));
+    expect(button("Save").disabled).toBe(false);
     await enter("[00:02.20]Example");
     expect(target.querySelector("dialog")?.textContent).toContain("synced");
     await enter("<b>Example</b>");

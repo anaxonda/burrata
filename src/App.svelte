@@ -7634,7 +7634,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const isCurrent = () => request === favoriteReadRequest && revision === favoriteWriteRevision;
     const [ids, observations] = await Promise.all([
       call<string[]>("list_favorite_track_ids"),
-      webDevice.active?.guest ? [] : call<string[]>("list_favorite_track_ids", { radioObservations: true }),
+      webDevice.active?.guest ? [] : call<string[]>("list_favorite_track_ids", { radioObservations: true }).catch(() => null),
     ]);
     // Guest writes update one heart locally. Recover the other hearts if a write overtook this read.
     if (retryGuestRead && webDevice.active?.guest && request === favoriteReadRequest && revision !== favoriteWriteRevision) {
@@ -7642,7 +7642,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     if (!isCurrent()) return;
     savedFavoriteIds = new Set(ids);
-    likedBroadcasts = new Set(observations);
+    if (observations) likedBroadcasts = new Set(observations);
     // Liking changes none of a guest's playlists.
     if (webDevice.active?.guest) return;
     const updated = await call<Collection[]>("list_collections");

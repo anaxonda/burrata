@@ -477,6 +477,10 @@ const LIBRARY_TABLES: &[TableSpec] = &[
     },
     // Appended last: earlier entries are addressed by index.
     TableSpec {
+        name: "radio_favorite_links",
+        columns: &["observation", "recording_id"],
+    },
+    TableSpec {
         name: "track_bookmarks",
         columns: &[
             "id",
@@ -1926,6 +1930,7 @@ fn sanitize_table(
         && !matches!(
             spec.name,
             "collection_members"
+                | "radio_favorite_links"
                 | "playlist_ordered_collections"
                 | "playlist_ordered_entries"
                 | "playlist_guest_entries"
@@ -2926,6 +2931,35 @@ fn merge_library(
             .find(|s| s.name == "library_album_reconciliation")
             .unwrap();
         merge_simple_table(source, target, spec.name, spec, &[], summary)?;
+    }
+    if table_exists(source, "radio_favorite_links")? {
+        for row in read_rows(
+            source,
+            "radio_favorite_links",
+            &["observation", "recording_id"],
+        )? {
+            let Some(key) = row
+                .get("observation")
+                .and_then(sql_text)
+                .filter(|key| Store::valid_radio_observation(key))
+            else {
+                continue;
+            };
+            let Some(mapped) = row
+                .get("recording_id")
+                .and_then(sql_text)
+                .and_then(|id| recording_mapping.get(id))
+            else {
+                continue;
+            };
+            target
+                .execute(
+                    "INSERT OR IGNORE INTO radio_favorite_links(observation,recording_id)
+                SELECT ?1,id FROM recordings WHERE id=?2",
+                    params![key, mapped],
+                )
+                .map_err(err)?;
+        }
     }
     // User-authored seek-bar bookmarks; follow restored recordings to their new IDs.
     if table_exists(source, "track_bookmarks")? {
@@ -8202,13 +8236,63 @@ mod tests {
                         processing: "existing-local-file".into(),
                     })
                     .unwrap();
-                store.set_favorite(&song[0], favorite).unwrap();
+                let key = format!("radio_song:{}#isrc:USABC2400001", "a".repeat(64));
+                if favorite {
+                    store.add_favorite(&list, &song[0], Some(&key)).unwrap();
+                }
                 (directory, path, list, song[0].id.clone())
             };
             let (_source, source_path, source_list, id) = library(rows[there], "There", true);
             let (target, target_path, target_list, same_id) = library(rows[here], "Here", false);
             assert_eq!(id, same_id);
             sanitize_library_snapshot(&source_path, Uuid::new_v4()).unwrap();
+            let key = format!("radio_song:{}#isrc:USABC2400001", "a".repeat(64));
+            // A dangling row in an archive must not bind to an unrelated
+            // recording that happens to be present at the destination.
+            let dangling = format!("radio_song:{}#album:live", "b".repeat(64));
+            Connection::open(&source_path)
+                .unwrap()
+                .execute(
+                    "INSERT INTO radio_favorite_links VALUES(?1,'missing')",
+                    [&dangling],
+                )
+                .unwrap();
+            let fresh = tempfile::tempdir().unwrap();
+            reconstruct_staged(
+                Some(&source_path),
+                None,
+                None,
+                None,
+                fresh.path(),
+                &RestoreStateOptions {
+                    mode: RestoreMode::Replace,
+                    include_library: true,
+                    snapshot_id: Uuid::new_v4().to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let replaced =
+                crate::storage_open::open_store(&fresh.path().join("burrata.sqlite")).unwrap();
+            assert_eq!(
+                replaced.favorite_radio_observations().unwrap(),
+                [key.clone()]
+            );
+            assert_eq!(
+                replaced
+                    .lock_connection()
+                    .unwrap()
+                    .query_row("SELECT COUNT(*) FROM radio_favorite_links", [], |row| row
+                        .get::<_, i64>(
+                        0
+                    ))
+                    .unwrap(),
+                1
+            );
+            replaced
+                .unlike_radio_observation(&source_list, &key)
+                .unwrap();
+            assert!(!replaced.get_track(&id).unwrap().unwrap().favorite);
             let mut seen = Vec::new();
             for _ in 0..2 {
                 reconstruct_staged(
@@ -8258,6 +8342,11 @@ mod tests {
                         ("file-There".to_owned(), theirs.0.clone(), theirs.0.clone()),
                     ]
                 );
+                assert_eq!(merged.favorite_radio_observations().unwrap(), [key.clone()]);
+                if !seen.is_empty() {
+                    merged.unlike_radio_observation(&source_list, &key).unwrap();
+                    assert!(!merged.get_track(&theirs.0).unwrap().unwrap().favorite);
+                }
                 seen.push((ours, theirs));
             }
             assert_eq!(seen[0], seen[1]);

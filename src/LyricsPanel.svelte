@@ -2,7 +2,7 @@
   import { copyText } from "./lib/copy-text";
   import { confirmDialog } from "./lib/confirm.svelte";
   import Dialog from "./Dialog.svelte";
-  import { pastedLyrics } from "./lib/pasted-lyrics";
+  import { lyricsTooLong, pastedLyrics } from "./lib/pasted-lyrics";
   import { androidCall, androidPort } from "./lib/android-bridge";
   import { isTrackDownloaded } from "./lib/track-sort";
   import InfoPopover from "./InfoPopover.svelte";
@@ -1039,7 +1039,7 @@
   <Dialog title="Paste lyrics" subtitle={[track.artist, track.title].filter(Boolean).join(" · ")} onClose={closeEditor} closeDisabled={Boolean(candidatesBusy)}>
     <p>{lyrics?.scopeId === "guest" ? "Saved only in this browser." : "Saved with this song and shared with devices that sync settings."}</p>
     <textarea aria-label="Lyrics" rows="12" style="width:100%;box-sizing:border-box" bind:value={draft} disabled={Boolean(candidatesBusy)}></textarea>
-    <p role="status">{preview ? (preview.status === "synced" ? "synced" : "plain") : "Use plain text or LRC up to 200 KB."}</p>
+    <p role="status">{preview ? (preview.status === "synced" ? "synced" : "plain") : lyricsTooLong(draft) ? "Lyrics are too long. Shorten them to 200 KB or less." : "Use plain text or LRC up to 200 KB."}</p>
     {#if choiceError}<p role="alert">{choiceError}</p>{/if}
     {#snippet footer()}
       <button type="button" disabled={Boolean(candidatesBusy)} onclick={closeEditor}>Cancel</button>

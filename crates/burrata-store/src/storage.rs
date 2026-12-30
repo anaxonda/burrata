@@ -6907,21 +6907,22 @@ impl Store {
     }
 
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
-        self.set_linked_favorite(track, value, None)
-    }
-
-    pub fn set_linked_favorite(
-        &self,
-        track: &Track,
-        value: bool,
-        observation: Option<&str>,
-    ) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         ensure_track(&tx, track)?;
         if value {
             promote_track(&tx, &track.id)?;
         }
+        Self::write_favorite(&tx, track, value, None)?;
+        tx.commit().map_err(err)
+    }
+
+    fn write_favorite(
+        tx: &Connection,
+        track: &Track,
+        value: bool,
+        observation: Option<&str>,
+    ) -> Result<()> {
         tx.execute(
             "UPDATE recordings SET favorite=?1 WHERE id=(SELECT recording_id FROM catalog_listings WHERE id=?2)",
             params![value, track.id],
@@ -6935,7 +6936,7 @@ impl Store {
             )
             .map_err(err)?;
         }
-        tx.commit().map_err(err)
+        Ok(())
     }
     /// Make `tracks` favorites, all or nothing. Of the favorites the caller had
     /// read (`known`), those not in `tracks` stop being favorites; a song liked
@@ -7237,6 +7238,31 @@ impl Store {
         self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        self.insert_collection_members(&tx, collection_id, tracks, fill_evidence)?;
+        tx.commit().map_err(err)
+    }
+
+    pub fn add_favorite(
+        &self,
+        collection_id: &str,
+        track: &Track,
+        observation: Option<&str>,
+    ) -> Result<()> {
+        self.before_playlist_edit(collection_id)?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        self.insert_collection_members(&tx, collection_id, std::slice::from_ref(track), false)?;
+        Self::write_favorite(&tx, track, true, observation)?;
+        tx.commit().map_err(err)
+    }
+
+    fn insert_collection_members(
+        &self,
+        tx: &Transaction<'_>,
+        collection_id: &str,
+        tracks: &[Track],
+        fill_evidence: bool,
+    ) -> Result<()> {
         let mut ordered_changed = false;
         let active: bool = tx
             .query_row(
@@ -7249,11 +7275,11 @@ impl Store {
             return Err("Collection not found or deleted".into());
         }
         if fill_evidence {
-            fill_import_evidence(self.hooks.as_ref(), &tx, tracks)?;
+            fill_import_evidence(self.hooks.as_ref(), tx, tracks)?;
         }
         for track in tracks {
-            ensure_track(&tx, track)?;
-            promote_track(&tx, &track.id)?;
+            ensure_track(tx, track)?;
+            promote_track(tx, &track.id)?;
             let inserted = tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,(SELECT COALESCE(MAX(position),0)+1 FROM collection_members WHERE collection_id=?1) FROM catalog_listings WHERE id=?2", params![collection_id,track.id]).map_err(err)?;
             if inserted > 0 {
                 let ordered: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM playlist_ordered_collections WHERE collection_id=?1)", [collection_id], |r| r.get(0)).map_err(err)?;
@@ -7263,14 +7289,14 @@ impl Store {
                 }
             }
             if fill_evidence {
-                Self::clear_guest_entry_in(&tx, collection_id, &track.id)?;
+                Self::clear_guest_entry_in(tx, collection_id, &track.id)?;
             }
         }
         if ordered_changed {
-            let rows = ordered_occurrence_rows(&tx, collection_id)?;
-            sync_hierarchy_occurrences(&tx, collection_id, &rows)?;
+            let rows = ordered_occurrence_rows(tx, collection_id)?;
+            sync_hierarchy_occurrences(tx, collection_id, &rows)?;
         }
-        tx.commit().map_err(err)
+        Ok(())
     }
     /// Append explicit playlist occurrences while retaining set membership for legacy readers.
     /// Favorites and Downloads continue to use the idempotent membership operation.

@@ -320,6 +320,7 @@ its last receipt on that link, including records that arrived through another de
 - **Per-device switch.** `setConnections {enabled}` (local) turns the Connections category off or
   on for this device. Off: nothing is sealed for it or from it and nothing received is opened
   (`connectionsEnabled` in the status); the other categories are unaffected.
+  A key already on a relay counts as sent and can still reach another device while the sender is offline, until the relay receives the withdrawal from any device.
 - **Sync AI key** (`setAiKey {enabled}`, local only, status `syncAiKey`) defaults off on each
   device, including after updates. Both devices need it and Connections enabled. Turning either
   off leaves existing copies. The signed provider list must explicitly name `lyrics_translation`.

@@ -265,6 +265,12 @@ pub(crate) fn read_asset_cache(
     Ok(with_shared(store, &resource, asset.duration_seconds, None))
 }
 
+fn same_audio(a: &AnalysisResource, b: &AnalysisResource) -> bool {
+    a.shared_beat_key()
+        .zip(b.shared_beat_key())
+        .is_some_and(|(a, b)| a == b)
+}
+
 pub(crate) fn with_shared(
     store: &burrata_store::storage::Store,
     resource: &AnalysisResource,
@@ -274,12 +280,7 @@ pub(crate) fn with_shared(
     // The waveform cache is indexed by recording. A matching recording
     // alone cannot carry measurements across a change of encoding.
     let local = local.and_then(|mut record| {
-        let same_audio = record
-            .resource
-            .shared_beat_key()
-            .zip(resource.shared_beat_key())
-            .is_some_and(|(cached, current)| cached == current);
-        if !same_audio {
+        if !same_audio(&record.resource, resource) {
             record.waveform.as_ref()?;
             record.resource = resource.clone();
             record.bpm = None;
@@ -1221,6 +1222,7 @@ impl StreamAnalysisCache {
         if incoming < 1500 {
             if let Some(previous) = self
                 .get_for_duration(&record.resource, record.duration_seconds)
+                .filter(|r| same_audio(&r.resource, &record.resource))
                 .and_then(|r| r.beat_grid.as_ref())
                 .filter(|g| g.model_frames().is_some_and(|n| n > incoming))
             {
@@ -1291,6 +1293,22 @@ impl StreamAnalysisCache {
             record.validate()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_model_grid() -> BeatGridMeasurement {
+    BeatGridMeasurement {
+        method: Some(BeatGridMeasurement::MODEL.into()),
+        version: 2,
+        first_beat_ms: 0.,
+        beat_count: 0,
+        beats_per_bar: 4,
+        downbeat_offset_ms: None,
+        downbeat_confidence: 0.,
+        sections: vec![],
+        beat_deltas_ms: vec![],
+        levels: None,
     }
 }
 
@@ -1570,22 +1588,33 @@ mod tests {
     }
 
     #[test]
+    fn gridless_update_cannot_adopt_an_unresolved_model_grid() {
+        let mut previous = result();
+        if let AnalysisResource::Stream {
+            audio_variant_sha256,
+            ..
+        } = &mut previous.resource
+        {
+            *audio_variant_sha256 = None;
+        }
+        previous.beat_grid = Some(fixture_model_grid());
+        for resource in [previous.resource.clone(), resource()] {
+            let mut cache = StreamAnalysisCache::default();
+            cache.insert(previous.clone()).unwrap();
+            let mut later = result();
+            later.resource = resource.clone();
+            later.measured_at = "2026-10-25T12:01:00Z".into();
+            cache.insert(later).unwrap();
+            assert!(cache.get(&resource).unwrap().beat_grid.is_none());
+        }
+    }
+
+    #[test]
     fn model_cache_survives_observer_updates() {
         let mut cache = StreamAnalysisCache::default();
         let mut r = result();
         cache.insert(r.clone()).unwrap();
-        r.beat_grid = Some(BeatGridMeasurement {
-            method: Some(BeatGridMeasurement::MODEL.into()),
-            version: 2,
-            first_beat_ms: 0.,
-            beat_count: 0,
-            beats_per_bar: 4,
-            downbeat_offset_ms: None,
-            downbeat_confidence: 0.,
-            sections: vec![],
-            beat_deltas_ms: vec![],
-            levels: None,
-        });
+        r.beat_grid = Some(fixture_model_grid());
         cache.insert(r.clone()).unwrap();
         cache.insert(result()).unwrap();
         assert_eq!(cache.get(&r.resource).unwrap().beat_grid, r.beat_grid);

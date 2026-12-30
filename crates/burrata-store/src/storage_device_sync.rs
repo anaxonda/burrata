@@ -210,6 +210,16 @@ pub const LIBRARY_KINDS: [&str; 12] = [
 ];
 pub const MAX_KEY_BYTES: usize = 512;
 pub const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
+
+fn payload_limit(kind: &str) -> usize {
+    // Allowed controls, quotes and backslashes take at most two bytes in
+    // JSON per input byte, plus the two enclosing quotes.
+    if kind == KIND_PASTED_LYRICS {
+        2 * Store::MAX_PASTED_LYRICS_BYTES + 2
+    } else {
+        MAX_PAYLOAD_BYTES
+    }
+}
 /// Remote clocks further ahead of ours than this are refused.
 pub const MAX_CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 /// Largest logical counter accepted from a peer (the clock string reserves six digits).
@@ -761,6 +771,9 @@ fn fingerprint(kind: &str, payload: &Value) -> String {
     let basis = match kind {
         KIND_ENTRY => {
             let mut basis = json!({"track": payload["trackId"], "pos": payload["pos"]});
+            if let Some(keys) = payload.get("radioObservations") {
+                basis["radioObservations"] = keys.clone();
+            }
             if let Some(guest) = payload.get("guest") {
                 basis["guest"] = guest.clone();
             }
@@ -952,8 +965,26 @@ fn local_playlist_sources(conn: &Connection) -> Result<BTreeMap<String, String>>
 }
 
 impl Store {
+    pub fn valid_radio_observation(key: &str) -> bool {
+        let Some((hash, detail)) = key
+            .strip_prefix("radio_song:")
+            .and_then(|v| v.split_once('#'))
+        else {
+            return false;
+        };
+        lower_hex_digest(hash)
+            && (detail
+                .strip_prefix("album:")
+                .is_some_and(|album| !album.chars().any(char::is_control))
+                || detail.strip_prefix("isrc:").is_some_and(|code| {
+                    burrata_core::recording_identity::normalize_isrc(code).as_deref() == Some(code)
+                }))
+    }
+
+    pub const MAX_PASTED_LYRICS_BYTES: usize = 200 * 1024;
+
     pub fn valid_pasted_lyrics(text: &str) -> bool {
-        text.len() <= 200 * 1024
+        text.len() <= Self::MAX_PASTED_LYRICS_BYTES
             && !text.trim().is_empty()
             && !text
                 .chars()
@@ -961,7 +992,7 @@ impl Store {
     }
 }
 
-fn lyric_scope(key: &str) -> bool {
+fn lower_hex_digest(key: &str) -> bool {
     key.len() == 64
         && key
             .bytes()
@@ -990,7 +1021,7 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
         _ => return Err("invalid clock".into()),
     }
     if op.kind == KIND_PASTED_LYRICS
-        && (!lyric_scope(&op.key)
+        && (!lower_hex_digest(&op.key)
             || (!op.deleted && !op.payload.as_str().is_some_and(Store::valid_pasted_lyrics)))
     {
         return Err("Invalid pasted lyrics".into());
@@ -1019,7 +1050,7 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
             return Err("invalid archived text".into());
         }
     }
-    if op.payload.to_string().len() > MAX_PAYLOAD_BYTES {
+    if op.payload.to_string().len() > payload_limit(&op.kind) {
         return Err("payload too large".into());
     }
     // A device is removed by a signed certificate, never by a bare tombstone.
@@ -1243,6 +1274,7 @@ impl Store {
                 ("playlist_ordered_entries", "", synced.as_str(), ""),
                 ("playlist_ordered_collections", "", synced.as_str(), ""),
                 ("playlist_guest_entries", "", "", ""),
+                ("radio_favorite_links", "", "", ""),
                 ("collection_members", "", synced.as_str(), ""),
                 (
                     "collections",
@@ -1551,7 +1583,7 @@ impl Store {
             };
             if k.1.is_empty()
                 || k.1.len() > MAX_KEY_BYTES
-                || full.to_string().len() > MAX_PAYLOAD_BYTES
+                || full.to_string().len() > payload_limit(&k.0)
             {
                 // Keep the live row in the snapshot so it cannot look deleted.
                 oversized.insert(k.clone());
@@ -1694,7 +1726,7 @@ impl Store {
                 let Some(payload) = self.sync_full_payload(k, payload)? else {
                     continue;
                 };
-                if payload.to_string().len() <= MAX_PAYLOAD_BYTES {
+                if payload.to_string().len() <= payload_limit(&k.0) {
                     full.push((*k, payload, fp));
                 } else if k.0 == KIND_ENTRY {
                     unpublished.push(&k.1);
@@ -1918,10 +1950,13 @@ impl Store {
             let key: String = row.get(2).map_err(err)?;
             let deleted: bool = row.get(4).map_err(err)?;
             let mut payload: String = row.get(5).map_err(err)?;
-            if deleted && kind == KIND_HISTORY && payload != explicit_deletion().to_string() {
+            if deleted
+                && (kind == KIND_SEALED
+                    || (kind == KIND_HISTORY && payload != explicit_deletion().to_string()))
+            {
                 payload = "null".into();
             }
-            if payload.len() > MAX_PAYLOAD_BYTES || key.len() > MAX_KEY_BYTES || key.is_empty() {
+            if payload.len() > payload_limit(&kind) || key.len() > MAX_KEY_BYTES || key.is_empty() {
                 // A pre-upgrade replica may already contain an unsendable record.
                 oversize = true;
                 continue;
@@ -2118,6 +2153,18 @@ impl Store {
         Ok(row
             .filter(|r| r.0 == 0)
             .map(|(_, hlc, payload)| (hlc, serde_json::from_str(&payload).unwrap_or(Value::Null))))
+    }
+
+    /// Check a selected envelope without reading its ciphertext again.
+    pub fn sync_sealed_current(&self, key: &str, origin: &str, hlc: &str) -> Result<bool> {
+        self.lock_connection()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_records
+             WHERE kind=?1 AND key=?2 AND origin=?3 AND hlc=?4 AND deleted=0)",
+                params![KIND_SEALED, key, origin, hlc],
+                |row| row.get(0),
+            )
+            .map_err(err)
     }
 
     pub fn sync_records_of_kind(&self, kind: &str) -> Result<Vec<(String, String, Value)>> {
@@ -2443,6 +2490,48 @@ impl Store {
     pub fn sync_meta(&self, key: &str) -> Result<Option<String>> {
         let conn = self.lock_connection()?;
         meta_get(&conn, key)
+    }
+
+    /// Commit withdrawal and replacement of our queued ciphertext together.
+    /// The same slot may now belong to a different sender.
+    pub fn sync_set_sharing(
+        &self,
+        name: &str,
+        value: &str,
+        withdraw: impl Fn(&str, &str) -> bool,
+    ) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let device = sync_device_id_in(&conn)?;
+        let tx = conn.transaction().map_err(err)?;
+        meta_set(&tx, name, value)?;
+        let slots = {
+            let mut stmt = tx
+                .prepare("SELECT key FROM sync_records WHERE kind=?1 AND origin=?2 AND deleted=0")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![KIND_SEALED, device], |r| r.get::<_, String>(0))
+                .map_err(err)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?
+        };
+        for key in slots {
+            // Both provider/recipient and provider/sender/recipient.
+            if let Some((provider, suffix)) = key.split_once('/') {
+                if withdraw(provider, suffix.rsplit('/').next().unwrap_or_default()) {
+                    let hlc = Self::next_hlc(&tx, &device)?;
+                    write_record(
+                        &tx,
+                        KIND_SEALED,
+                        &key,
+                        &hlc,
+                        &device,
+                        true,
+                        "",
+                        &Value::Null,
+                    )?;
+                }
+            }
+        }
+        tx.commit().map_err(err)
     }
 
     pub fn sync_set_meta(&self, key: &str, value: &str) -> Result<()> {
@@ -3495,6 +3584,27 @@ fn local_entry_list(conn: &Connection, pid: &str) -> Result<Vec<(String, String,
     rows.collect::<std::result::Result<_, _>>().map_err(err)
 }
 
+/// Optional entry data, addressed by exact listing on the wire and local
+/// recording in the database. Missing recordings cannot supply links.
+fn radio_observations(conn: &Connection) -> Result<HashMap<String, Vec<String>>> {
+    let mut links = HashMap::<String, Vec<String>>::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT l.id,f.observation FROM radio_favorite_links f
+        JOIN recordings r ON r.id=f.recording_id JOIN catalog_listings l ON l.recording_id=r.id
+        ORDER BY f.observation",
+        )
+        .map_err(err)?;
+    let mut rows = stmt.query([]).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let key: String = row.get(1).map_err(err)?;
+        if Store::valid_radio_observation(&key) {
+            links.entry(row.get(0).map_err(err)?).or_default().push(key);
+        }
+    }
+    Ok(links)
+}
+
 /// Playlist entries a guest added (`false`: since added by the host), by
 /// (playlist, listing). Travels with the entry so a paired device keeps it.
 fn guest_entry_marks(conn: &Connection) -> Result<HashMap<(String, String), bool>> {
@@ -3796,19 +3906,21 @@ fn write_record(
     fp: &str,
     payload: &Value,
 ) -> Result<()> {
-    // History has no Trash restore. Strip even legacy peers' playback
-    // details before the deletion enters the replica or relay outbox.
-    let mut body = if deleted && kind == KIND_HISTORY && *payload != explicit_deletion() {
+    // Neither history nor sealed secrets have Trash restore. Never relay
+    // ciphertext or playback details as part of a deletion.
+    let mut body = if deleted
+        && (kind == KIND_SEALED || (kind == KIND_HISTORY && *payload != explicit_deletion()))
+    {
         "null".to_owned()
     } else {
         payload.to_string()
     };
     // A legacy live record may predate the payload limit. Its deletion
     // must still travel even when we cannot offer a Trash restore.
-    if deleted && body.len() > MAX_PAYLOAD_BYTES {
+    if deleted && body.len() > payload_limit(kind) {
         body = "null".into();
     }
-    if key.is_empty() || key.len() > MAX_KEY_BYTES || body.len() > MAX_PAYLOAD_BYTES {
+    if key.is_empty() || key.len() > MAX_KEY_BYTES || body.len() > payload_limit(kind) {
         return Err(format!(
             "Cannot sync {kind}. The record exceeds the 256 KiB payload or 512-byte key limit."
         ));
@@ -4069,7 +4181,7 @@ impl Store {
                 let (key, raw) = row.map_err(err)?;
                 let Some(scope) = key
                     .strip_prefix("lyrics.choice.v1.")
-                    .filter(|k| lyric_scope(k))
+                    .filter(|k| lower_hex_digest(k))
                 else {
                     continue;
                 };
@@ -4560,6 +4672,7 @@ impl Store {
         }
         snap.kinds.insert(KIND_ENTRY);
         let marks = guest_entry_marks(&conn)?;
+        let observations = radio_observations(&conn)?;
         let mut entries = conn.prepare(
             "SELECT e.collection_id,COALESCE(m.entry_id,e.occurrence_id),l.id,
                     CASE WHEN EXISTS(SELECT 1 FROM sync_moved_entries mv WHERE mv.playlist_id=e.collection_id AND mv.occurrence_id=e.occurrence_id AND mv.old_pos=json_extract(s.fp,'$.pos')) THEN NULL ELSE json_extract(s.fp,'$.pos') END
@@ -4580,7 +4693,14 @@ impl Store {
         while let Some(row) = rows.next().map_err(err)? {
             let pid: String = row.get(0).map_err(err)?;
             if pid != playlist {
-                Self::snapshot_playlist_entries(snap, &playlist, &mut pending, None, &marks);
+                Self::snapshot_playlist_entries(
+                    snap,
+                    &playlist,
+                    &mut pending,
+                    None,
+                    &marks,
+                    &observations,
+                );
                 playlist = pid;
             }
             let entry_id: String = row.get(1).map_err(err)?;
@@ -4591,7 +4711,7 @@ impl Store {
                 row.get::<_, Option<String>>(3).map_err(err)?,
             ));
         }
-        Self::snapshot_playlist_entries(snap, &playlist, &mut pending, None, &marks);
+        Self::snapshot_playlist_entries(snap, &playlist, &mut pending, None, &marks, &observations);
         Ok(())
     }
 
@@ -4601,6 +4721,7 @@ impl Store {
         pending: &mut Vec<(String, String, Option<String>)>,
         metadata: Option<&HashMap<String, Value>>,
         marks: &HashMap<(String, String), bool>,
+        observations: &HashMap<String, Vec<String>>,
     ) {
         let stored: Vec<_> = pending
             .iter()
@@ -4611,6 +4732,9 @@ impl Store {
             let mut payload = json!({"trackId":track_id,"pos":pos});
             if let Some(metadata) = metadata {
                 payload["track"] = metadata[&track_id].clone();
+            }
+            if let Some(keys) = observations.get(&track_id) {
+                payload["radioObservations"] = json!(keys);
             }
             if let Some(guest) = marks.get(&(playlist.to_owned(), track_id)) {
                 payload["guest"] = json!(guest);
@@ -4905,7 +5029,14 @@ impl Store {
                         .filter(|id| base_ids.contains(id)));
             }
             let marks = guest_entry_marks(tx)?;
-            Self::snapshot_playlist_entries(&mut snap, pid, &mut pending, Some(&metadata), &marks);
+            Self::snapshot_playlist_entries(
+                &mut snap,
+                pid,
+                &mut pending,
+                Some(&metadata),
+                &marks,
+                &radio_observations(tx)?,
+            );
         }
         let prefix = format!("{pid}/");
         let end = format!("{pid}0");
@@ -6013,6 +6144,7 @@ impl Store {
         let mut entries: Vec<(String, String, Track)> = Vec::new(); // (pos, entry id, track)
         let mut held: Vec<String> = Vec::new();
         let mut marks: HashMap<String, bool> = HashMap::new();
+        let mut observations = Vec::new();
         let prefix = format!("{pid}/");
         // '0' immediately follows '/' in the binary collation of the
         // (kind,key) primary key. The range is the exact literal prefix.
@@ -6089,6 +6221,17 @@ impl Store {
                     held.push(key.clone());
                     continue;
                 };
+                if payload["trackId"].as_str() == Some(track.id.as_str()) {
+                    if let Some(keys) = payload["radioObservations"].as_array() {
+                        for key in keys
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter(|key| Self::valid_radio_observation(key))
+                        {
+                            observations.push((key.to_owned(), track.id.clone()));
+                        }
+                    }
+                }
                 if let Some(guest) = payload["guest"].as_bool() {
                     *marks.entry(track.id.clone()).or_default() |= guest;
                 }
@@ -6132,11 +6275,24 @@ impl Store {
             )
             .map_err(err)?;
         }
-        if local
+        // Resolve only through the exact listing, after it has materialized.
+        // A link-only update also matters when the order hasn't changed.
+        let unchanged = local
             .iter()
             .map(|(id, track, _)| (id, track))
-            .eq(entries.iter().map(|(_, id, track)| (id, &track.id)))
-        {
+            .eq(entries.iter().map(|(_, id, track)| (id, &track.id)));
+        if !unchanged {
+            for (_, _, track) in &entries {
+                ensure_track(&tx, track)?;
+                promote_track(&tx, &track.id)?;
+            }
+        }
+        for (key, listing) in observations {
+            tx.execute("INSERT OR IGNORE INTO radio_favorite_links(observation,recording_id)
+                SELECT ?1,r.id FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE l.id=?2",
+                params![key,listing]).map_err(err)?;
+        }
+        if unchanged {
             return finish(tx);
         }
         // These IDs identify occurrences, even when two positions use the same
@@ -6145,10 +6301,6 @@ impl Store {
             .into_iter()
             .map(|(id, _, occurrence)| (id, occurrence))
             .collect();
-        for (_, _, track) in &entries {
-            ensure_track(&tx, track)?;
-            promote_track(&tx, &track.id)?;
-        }
         let old_entries: HashSet<_> = by_entry.keys().cloned().collect();
         let occurrence_ids: Vec<_> = entries
             .iter()
@@ -8453,6 +8605,39 @@ mod tests {
         let tracks: Vec<Track> = ids.iter().map(|i| track(i)).collect();
         store.replace_playlist_entries(&pid, &tracks).unwrap();
         pid
+    }
+
+    #[test]
+    fn radio_link_follows_an_already_synced_favorite() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = playlist_with(&a, &["resolved"]);
+        a.set_json_preference(FAVORITES_PREFERENCE, &json!({"favoritesPlaylistId":pid}))
+            .unwrap();
+        a.set_favorite(&track("resolved"), true).unwrap();
+        settle(&a, &b);
+        let key = format!("radio_song:{}#album:studio", "a".repeat(64));
+        a.add_favorite(&pid, &track("resolved"), Some(&key))
+            .unwrap();
+        settle(&a, &b);
+        assert_eq!(b.favorite_radio_observations().unwrap(), [key.clone()]);
+        b.unlike_radio_observation(&pid, &key.replace("studio", "live"))
+            .unwrap();
+        assert!(
+            b.get_track(&track("resolved").id)
+                .unwrap()
+                .unwrap()
+                .favorite
+        );
+        b.unlike_radio_observation(&pid, &key).unwrap();
+        assert!(
+            !b.get_track(&track("resolved").id)
+                .unwrap()
+                .unwrap()
+                .favorite
+        );
+        settle(&a, &b);
+        assert!(a.favorite_radio_observations().unwrap().is_empty());
     }
 
     #[test]
@@ -11183,7 +11368,7 @@ mod tests {
         let (_da, a) = open();
         let (_db, b) = open();
         let key = format!("lyrics.choice.v1.{}", "a".repeat(64));
-        let choice = json!({"provider":"pasted","text":"[00:02]Example"});
+        let choice = json!({"provider":"pasted","text":format!("[00:02]Example\n{}", "\"".repeat(150 * 1024))});
         a.set_json_preference(&key, &choice).unwrap();
         assert!(!kind_allowed(
             KIND_PASTED_LYRICS,

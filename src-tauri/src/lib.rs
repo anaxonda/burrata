@@ -1335,8 +1335,10 @@ async fn review_restored_automatic_work(
     let analysis = state.analysis.clone();
     let autotag = state.autotag.clone();
     let acquisition = state.acquisition.clone();
+    let playback = state.playback.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let reviewed = restore_work_policy::review(&store, resume.clone())?;
+        playback.loudness_settings_changed();
         if resume.metadata_retag_analysis {
             analysis.queue(None, false)?;
         }

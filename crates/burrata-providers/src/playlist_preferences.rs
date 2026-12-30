@@ -270,7 +270,7 @@ pub fn set_observed_favorite(
     liked: bool,
     observation: Option<&str>,
 ) -> Result<(), String> {
-    // Playlist membership and the legacy flag use separate storage calls.
+    // Ordinary removal still uses separate storage calls.
     // Keep concurrent writes through this path from interleaving them.
     static FAVORITE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _write = FAVORITE_WRITES
@@ -278,12 +278,7 @@ pub fn set_observed_favorite(
         .map_err(|_| "Favorites write lock is unavailable")?;
     let preferences = load(store)?;
     if liked {
-        store
-            .add_to_collection(
-                &preferences.favorites_playlist_id,
-                std::slice::from_ref(track),
-            )
-            .map_err(|e| e.to_string())?;
+        return store.add_favorite(&preferences.favorites_playlist_id, track, observation);
     } else if let Some(key) = observation {
         return store.unlike_radio_observation(&preferences.favorites_playlist_id, key);
     } else {
@@ -291,7 +286,7 @@ pub fn set_observed_favorite(
             .remove_from_collection(&preferences.favorites_playlist_id, &[track.id.clone()])
             .map_err(|e| e.to_string())?;
     }
-    store.set_linked_favorite(track, liked, observation)
+    store.set_favorite(track, false)
 }
 
 #[cfg(test)]
@@ -338,6 +333,32 @@ mod tests {
         assert!(set_shortcut(&store, 7, Some(playlist.id.clone())).is_err());
         store.delete_collection(&playlist.id).unwrap();
         assert!(load(&store).unwrap().shortcuts[8].is_none());
+    }
+
+    #[test]
+    fn failed_observation_link_rolls_back_playlist_and_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite");
+        let store = crate::test_support::open_store(&path).unwrap();
+        let target = load(&store).unwrap().favorites_playlist_id;
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_link BEFORE INSERT ON radio_favorite_links
+             BEGIN SELECT RAISE(ABORT, 'link failed'); END;",
+            )
+            .unwrap();
+        let error =
+            set_observed_favorite(&store, &track("fixture"), true, Some("exact")).unwrap_err();
+        assert!(error.contains("link failed"));
+        drop(store);
+        let reopened = crate::test_support::open_store(&path).unwrap();
+        assert!(reopened
+            .list_tracks("collection", Some(&target))
+            .unwrap()
+            .is_empty());
+        assert!(reopened.list_favorite_track_ids().unwrap().is_empty());
+        assert!(reopened.favorite_radio_observations().unwrap().is_empty());
     }
 
     #[test]

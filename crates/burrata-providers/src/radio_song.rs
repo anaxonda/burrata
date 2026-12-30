@@ -865,6 +865,13 @@ async fn look_up(
     if !needs_resolution(radio) {
         return Resolution::NotNeeded;
     }
+    #[cfg(feature = "test-support")]
+    if let Ok(Some(rows)) = store.get_provider_cache("test.radio.catalog", "musicbrainz") {
+        let mut rows: Vec<Track> = serde_json::from_value(rows).expect("radio catalog fixture");
+        return CatalogAnswers::default()
+            .adopt(store, radio, &mut rows, "musicbrainz")
+            .unwrap_or_else(|| Resolution::Unresolved(NO_MATCH.into()));
+    }
     // Tests and offline runs set this so a save never reaches the catalog providers.
     if std::env::var_os("BURRATA_NO_RADIO_RESOLUTION").is_some() {
         return Resolution::Unresolved("Radio song resolution is turned off".into());

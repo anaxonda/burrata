@@ -805,15 +805,36 @@ async fn radio_favorites_do_not_inherit_an_old_listing_code_or_unlike_that_listi
     h.full("set_favorite", json!({"track":report,"value":false}))
         .await
         .unwrap();
-    let catalog = h.save_track("radio");
+    let catalog = Track {
+        id: "musicbrainz:fixture".into(),
+        provider: "musicbrainz".into(),
+        provider_id: "fixture".into(),
+        artist: report.artist.clone(),
+        title: report.title.clone(),
+        provenance: json!({"catalog":{"verified":true}}),
+        ..Default::default()
+    };
     let key = burrata_providers::radio::observation_key(&report);
-    burrata_providers::playlist_preferences::set_observed_favorite(
-        store,
-        &catalog,
-        true,
-        Some(&key),
+    store
+        .set_provider_cache("test.radio.catalog", "musicbrainz", &json!([catalog]), 600)
+        .unwrap();
+    h.full("set_favorite", json!({"track":report,"value":true}))
+        .await
+        .unwrap();
+    let reopened = burrata_store::storage::Store::open_alongside(
+        &h._dir.path().join("data/burrata.sqlite"),
+        burrata_daemon::hooks::store_hooks(),
     )
     .unwrap();
+    assert_eq!(
+        reopened.favorite_radio_observations().unwrap(),
+        vec![key.clone()]
+    );
+    assert!(reopened
+        .list_favorite_track_ids()
+        .unwrap()
+        .contains(&catalog.id));
+    drop(reopened);
     assert_eq!(
         h.full("list_favorite_track_ids", observations.clone())
             .await
