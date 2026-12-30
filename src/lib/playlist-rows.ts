@@ -44,7 +44,7 @@ export function entryToRemove(row: OccurrenceRow | undefined): { trackId: string
 /** Only the request that creates a copy can translate the original ids. */
 export async function removeEntryBatches(
   targetId: string, rows: OccurrenceRow[],
-  remove: (entries: NonNullable<ReturnType<typeof entryToRemove>>[]) => Promise<{ playlistId: string; removed: unknown[]; undoToken?: string }>,
+  remove: (entries: NonNullable<ReturnType<typeof entryToRemove>>[], previousToken?: string) => Promise<{ playlistId: string; removed: unknown[]; undoToken?: string }>,
 ) {
   // Guest removal receipts use positions in the current list. Delete from
   // the end so earlier positions remain valid across batch boundaries.
@@ -58,7 +58,7 @@ export async function removeEntryBatches(
     const batch = rows.slice(at, at + 500);
     let result;
     try {
-      result = await remove(batch.map(row => entryToRemove(row)!));
+      result = await remove(batch.map(row => entryToRemove(row)!), undoTokens[undoTokens.length - 1]);
     } catch (failure) {
       if (removedTracks.length && (failure as { code?: string } | null)?.code === "CANCELLED") break;
       throw failure;
@@ -67,9 +67,10 @@ export async function removeEntryBatches(
     else if (result.removed.length && !isGuestCollection(targetId)) canUndo = false;
     // The server reports the entries it found. Guest playlists return zero-based positions.
     for (const value of result.removed) {
-      const entry = value as { occurrenceId?: string; trackId: string; entryId?: string; ordinal?: number };
+      const entry = value as { requestIndex?: number; occurrenceId?: string; trackId: string; entryId?: string; ordinal?: number };
       const row = typeof value === "number"
         ? batch.find(item => playlistPosition(item.track) === value + 1)
+        : entry.requestIndex !== undefined ? batch[entry.requestIndex]
         : batch.find(item => item.track.id === entry.trackId && (entry.entryId ? item.entryId === entry.entryId : item.ordinal === entry.ordinal));
       if (row) {
         removedTracks.push(row.track);

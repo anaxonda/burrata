@@ -8,7 +8,8 @@ use burrata_core::source_url::youtube_video_id;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::sync::Mutex;
 
 use std::future::Future;
 use std::time::Duration;
@@ -25,7 +26,7 @@ pub use radio_capture::{open_station_capture, StationCapture, StationTrust};
 mod radio_metadata;
 pub use radio_metadata::recognize_captured_sample_guarded;
 pub use radio_metadata::{
-    adopt_identification, get_public_station_details, get_station_details,
+    adopt_identification, get_public_station_details, get_station_details, guest_station_details,
     hold_played_radio_evidence, identify_radio_station, poll_radio_station,
     recognize_captured_sample_cancellable, recognize_captured_sample_uncached,
     recognize_captured_sample_with_offset_cancellable, recognize_played_sample,
@@ -207,6 +208,138 @@ pub fn get_radio_stations_saved(store: &Store) -> Result<Vec<RadioStation>, Stri
     Ok(stations)
 }
 
+// A directory ID is client supplied and survives URL edits. Remember only exact
+// addresses returned by our own directory search, then retain the matches on save.
+const PUBLIC_STATIONS_KEY: &str = "publicRadioStations.v1";
+static DIRECTORY_RESULTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+fn station_fingerprint(row: &RadioStation) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{}\n{}", row.id, row.stream_url))
+    )
+}
+
+fn remember_directory_results(rows: &[RadioStation]) {
+    if let Ok(mut recent) = DIRECTORY_RESULTS.lock() {
+        for row in rows {
+            if recent.len() == MAX_STATIONS {
+                recent.pop_front();
+            }
+            recent.push_back(station_fingerprint(row));
+        }
+    }
+}
+
+fn public_stations(store: &Store) -> Result<HashSet<String>, String> {
+    Ok(store
+        .get_json_preference(PUBLIC_STATIONS_KEY)?
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+/// Even for public stations, refuse ambiguous subscription paths.
+pub fn guest_url(raw: &str) -> bool {
+    guest_link(raw, true)
+}
+
+fn guest_link(raw: &str, stream: bool) -> bool {
+    let Ok(mut url) = validate_stream_url(raw) else {
+        return false;
+    };
+    if stream && url.path().trim_matches('/').contains('/') {
+        return false;
+    }
+    if url.query().is_some() || url.fragment().is_some() || url.set_scheme("https").is_err() {
+        return false;
+    }
+    burrata_core::public_url::shareable_link(url.as_str()).is_some()
+        && url.path().split('/').all(|part| {
+            let opaque = part.len() >= 16
+                && (part.bytes().all(|c| c.is_ascii_hexdigit())
+                    || (part.bytes().any(|c| c.is_ascii_digit())
+                        && part.bytes().any(|c| c.is_ascii_uppercase())
+                        && part.bytes().any(|c| c.is_ascii_lowercase())));
+            !opaque
+                && part.len() <= 32
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+                && !matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "token"
+                        | "auth"
+                        | "key"
+                        | "password"
+                        | "apikey"
+                        | "access_token"
+                        | "signature"
+                        | "secret"
+                        | "bearer"
+                        | "private"
+                )
+        })
+}
+
+pub fn shared_stations(store: &Store) -> Result<Vec<RadioStation>, String> {
+    let mut rows = get_radio_stations_saved(store)?;
+    let builtins = get_radio_stations();
+    let public = public_stations(store)?;
+    rows.retain_mut(|row| {
+        let verified = builtins
+            .iter()
+            .any(|s| s.id == row.id && s.stream_url == row.stream_url)
+            || (is_directory_station_id(&row.id) && public.contains(&station_fingerprint(row)));
+        if !verified
+            || !guest_url(&row.stream_url)
+            || !guest_link(&row.source_url, false)
+            || row.name.contains("://")
+        {
+            return false;
+        }
+        row.id = format!("shared:{}", row.id);
+        row.source_url.clear();
+        row.favicon_url = row.favicon_url.take().filter(|s| guest_link(s, false));
+        row.homepage_url = row.homepage_url.take().filter(|s| guest_link(s, false));
+        true
+    });
+    Ok(rows)
+}
+
+pub async fn guest_station(id: &str, store: &Store) -> Result<RadioStation, String> {
+    let missing = "Radio station was not found";
+    if let Some(saved) = id.strip_prefix("shared:") {
+        let scope = burrata_store::storage::guest_search_scope().ok_or(missing)?;
+        if !scope.radio_all && !scope.radio_ids.iter().any(|s| s == saved) {
+            return Err(missing.into());
+        }
+        return shared_stations(store)?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| missing.into());
+    }
+    directory_station(id).await?.ok_or_else(|| missing.into())
+}
+
+#[test]
+fn guest_station_addresses_exclude_private_and_signed_streams() {
+    for raw in [
+        "http://127.0.0.1/live",
+        "http://10.0.0.2/",
+        "https://radio.lan/stream",
+        "https://radio.example.org/live/alice/pass123/42.mp3",
+        "https://example.org/live?token=abc",
+        "https://example.org/token/abc",
+        "https://example.org/access_token/abc",
+        "https://example.org/live/2c5b73a023ce44c19272afcf13ad2747",
+        "https://user:pass@example.org/",
+        "https://example.org/#key",
+    ] {
+        assert!(!guest_url(raw), "{raw}");
+    }
+    assert!(guest_url("http://radio.example.org:8000/live.mp3"));
+}
+
 const RADIO_STATION_URL_OVERRIDES_KEY: &str = "radioStationStreamUrls.v1";
 
 fn load_radio_station_url_overrides(
@@ -302,7 +435,24 @@ fn save_radio_stations(store: &Store, stations: &[RadioStation]) -> Result<(), S
         ));
     }
     let value = serde_json::to_value(stations).map_err(|error| error.to_string())?;
-    store.set_json_preference(SAVED_RADIO_STATIONS_KEY, &value)
+    let previous = public_stations(store)?;
+    let recent = DIRECTORY_RESULTS
+        .lock()
+        .map(|rows| rows.clone())
+        .unwrap_or_default();
+    let public: Vec<_> = stations
+        .iter()
+        .filter(|s| is_directory_station_id(&s.id))
+        .map(station_fingerprint)
+        .filter(|key| previous.contains(key) || recent.contains(key))
+        .collect();
+    store.change_json_preferences(
+        &[
+            (PUBLIC_STATIONS_KEY.into(), json!(public)),
+            (SAVED_RADIO_STATIONS_KEY.into(), value),
+        ],
+        &[],
+    )
 }
 
 /// Persist a station selected from Radio Browser. Its stable UUID is its identity.
@@ -317,8 +467,9 @@ pub fn add_radio_station(
     let mut saved = load_saved_radio_stations(store)?;
     if !saved.iter().any(|item| item.id == station.id) {
         saved.push(station);
-        save_radio_stations(store, &saved)?;
     }
+    // Saving a search result again can verify a station saved before provenance was recorded.
+    save_radio_stations(store, &saved)?;
     get_radio_stations_saved(store)
 }
 
@@ -536,11 +687,15 @@ pub async fn search_radio_stations(
         return Err(last_error.unwrap_or_else(|| "Radio Browser servers are unavailable".into()));
     }
     stations.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-    Ok(stations
+    let rows: Vec<_> = stations
         .into_iter()
         .take(limit)
         .map(|(_, _, station)| station)
-        .collect())
+        .collect();
+    if !burrata_store::storage::is_guest_call() {
+        remember_directory_results(&rows);
+    }
+    Ok(rows)
 }
 
 /// Whether `station_id` names an entry of the public directory (`rb:<uuid>`), in the one spelling
@@ -1700,6 +1855,42 @@ mod tests {
         assert_eq!(station.provider, None);
         assert_eq!(station.bitrate_kbps, None);
         assert!(!station.is_custom);
+    }
+
+    #[tokio::test]
+    async fn sharing_requires_the_same_address_as_the_public_station() {
+        let (_directory, store) = test_store();
+        let station: RadioStation = serde_json::from_value(json!({
+            "id":"rb:550e8400-e29b-41d4-a716-446655440099", "name":"Jazz",
+            "streamUrl":"https://radio.example.org/jazz", "sourceUrl":"https://www.radio-browser.info/",
+            "provider":"radio_browser"
+        })).unwrap();
+        let id = station.id.clone();
+        let shared = || {
+            shared_stations(&store)
+                .unwrap()
+                .iter()
+                .any(|s| s.id == format!("shared:{id}"))
+        };
+        add_radio_station(station.clone(), &store).unwrap();
+        assert!(!shared(), "an ID alone is not provenance");
+        remember_directory_results(std::slice::from_ref(&station));
+        add_radio_station(station, &store).unwrap();
+        assert!(shared());
+        edit_radio_station_url(id.clone(), "https://radio.example.org/alice".into(), &store)
+            .await
+            .unwrap();
+        assert!(!shared());
+        edit_radio_station_url(
+            "main".into(),
+            "https://radio.example.org/alice".into(),
+            &store,
+        )
+        .await
+        .unwrap();
+        let rows = shared_stations(&store).unwrap();
+        assert!(!rows.iter().any(|s| s.id == "shared:main"));
+        assert!(rows.iter().any(|s| s.id == "shared:rock"));
     }
 
     #[test]

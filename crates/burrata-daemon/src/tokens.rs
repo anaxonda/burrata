@@ -553,6 +553,7 @@ impl TokenStore {
         let secret = random_hex(2);
         let guest = guest.map(|mut p| {
             p.daily_ai_requests = None;
+            p.guest_conversions = None;
             p
         });
         let record = Record {
@@ -954,6 +955,7 @@ impl TokenStore {
         }
         let mut permissions = permissions;
         permissions.daily_ai_requests = None;
+        permissions.guest_conversions = None;
         if record.guest.as_ref() != Some(&permissions) {
             record.revision += 1;
             self.revoked.send_modify(|g| *g += 1);

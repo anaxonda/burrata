@@ -909,6 +909,8 @@ fn playlist_source(value: &str) -> Option<&str> {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistCollectionView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_undo_guest_removal: Option<bool>,
     #[serde(flatten)]
     pub collection: Collection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4459,6 +4461,7 @@ impl Store {
         Ok(collections
             .into_iter()
             .map(|collection| PlaylistCollectionView {
+                can_undo_guest_removal: None,
                 source_provider: sources.remove(&collection.id),
                 collection,
             })

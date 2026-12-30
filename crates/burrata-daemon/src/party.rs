@@ -415,6 +415,7 @@ pub const HOST_ADDER: &str = "Host";
 #[serde(rename_all = "camelCase", default)]
 pub struct PartySettings {
     pub ai_matching: bool,
+    pub beats: bool,
     /// Guests may put a track at the top of Next up.
     pub allow_play_next: bool,
     pub skip_mode: SkipMode,
@@ -447,6 +448,7 @@ impl Default for PartySettings {
     fn default() -> Self {
         Self {
             ai_matching: true,
+            beats: false,
             allow_play_next: false,
             skip_mode: SkipMode::Vote,
             single_guest_skip: true,
@@ -473,6 +475,7 @@ impl PartySettings {
         for (key, value) in patch {
             match key.as_str() {
                 "singleGuestSkip" => self.single_guest_skip = boolean(key, value)?,
+                "beats" => self.beats = boolean(key, value)?,
                 "aiMatching" => self.ai_matching = boolean(key, value)?,
                 "allowPlayNext" => self.allow_play_next = boolean(key, value)?,
                 "explicitFilter" => self.explicit_filter = boolean(key, value)?,
@@ -577,6 +580,7 @@ impl PartySettings {
     /// What a guest may see of the settings.
     pub fn guest_view(&self, needed: usize, device: &str, sharing: Value) -> Value {
         json!({
+            "beats":self.beats,
             "allowPlayNext": self.allow_play_next,
             "skipMode": self.skip_mode,
             "voteThreshold": needed,
@@ -1108,9 +1112,16 @@ fn device_label(ctx: &ServiceCtx) -> String {
 }
 
 fn load_settings(ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
+    load_with_beats(ctx, false)
+}
+
+fn load_with_beats(ctx: &ServiceCtx, initial: bool) -> Result<PartySettings, CommandError> {
     crate::off_worker(|| ctx.store.get_json_preference(SETTINGS_KEY))
         .map_err(CommandError::failed)?
         .map(|mut value: Value| {
+            if value.get("beats").is_none() {
+                value["beats"] = json!(initial);
+            }
             let old = value["shareLibrary"].as_bool();
             if value.get("libraryAccess").is_none() && old == Some(true) {
                 value["libraryAccess"] = json!(old_share_library(true));
@@ -1118,7 +1129,12 @@ fn load_settings(ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
             serde_json::from_value(value)
         })
         .transpose()
-        .map(Option::unwrap_or_default)
+        .map(|s| {
+            s.unwrap_or_else(|| PartySettings {
+                beats: initial,
+                ..Default::default()
+            })
+        })
         .map_err(|error| CommandError::failed(error.to_string()))
 }
 
@@ -1151,6 +1167,7 @@ fn object(arguments: &Value, allowed: &[&str]) -> Result<Map<String, Value>, Com
 
 const SETTING_KEYS: &[&str] = &[
     "aiMatching",
+    "beats",
     "allowPlayNext",
     "skipMode",
     "voteThreshold",
@@ -1204,6 +1221,21 @@ impl Party {
             self.prune(active);
             active.connected_count()
         })
+    }
+
+    fn settings(&self, ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
+        let initial = self
+            .bound()
+            .ok()
+            .and_then(|b| b.devices.guest_policy())
+            .unwrap_or_else(crate::guest_access::GuestPermissions::new_guest_default)
+            .beats;
+        load_with_beats(ctx, initial)
+    }
+    pub(crate) fn beats_allowed(&self, id: &str) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|a| a.rules.beats && a.guests.contains_key(id))
     }
 
     pub(crate) fn ai_allowed(&self, id: &str) -> bool {
@@ -1783,7 +1815,7 @@ impl Party {
             .transpose()?
             .unwrap_or(StartWith::CurrentQueue);
         let bound = self.bound()?;
-        let mut settings = load_settings(ctx)?;
+        let mut settings = self.settings(ctx)?;
         let before = settings.library_access.clone();
         if let Some(patch) = map.get("settings") {
             settings.apply(
@@ -1828,7 +1860,7 @@ impl Party {
                 "The host has not allowed this guest to start a Party",
             ));
         }
-        self.open(ctx, bound, load_settings(ctx)?, Some((&guest.id, client)))
+        self.open(ctx, bound, self.settings(ctx)?, Some((&guest.id, client)))
     }
 
     fn open(
@@ -2009,7 +2041,7 @@ impl Party {
 
     fn set_settings(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
         let map = object(arguments, SETTING_KEYS)?;
-        let mut settings = load_settings(ctx)?;
+        let mut settings = self.settings(ctx)?;
         let before = settings.library_access.clone();
         settings.apply(&map)?;
         self.save_sharing(ctx, &before, &settings)?;
@@ -2047,7 +2079,7 @@ impl Party {
     }
 
     fn host_view(&self, ctx: &ServiceCtx) -> Result<Value, CommandError> {
-        let settings = load_settings(ctx)?;
+        let settings = self.settings(ctx)?;
         let mut state = self.lock();
         let Some(active) = state.as_mut() else {
             return Ok(json!({"active": false, "settings": settings_view(ctx, &settings)}));
@@ -3165,6 +3197,15 @@ mod tests {
         };
         assert!(spend(None));
         assert!(spend(Some(&guest.id)));
+        assert!(
+            party.beats_allowed(&guest.id),
+            "initially follows guest defaults"
+        );
+        party.set_settings(ctx, &json!({"beats":true})).unwrap();
+        assert!(party.beats_allowed(&guest.id));
+        assert!(!party.beats_allowed("unknown"));
+        party.set_settings(ctx, &json!({"beats":false})).unwrap();
+        assert!(!party.beats_allowed(&guest.id));
         party
             .set_settings(ctx, &json!({"aiMatching":false}))
             .unwrap();

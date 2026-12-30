@@ -36,6 +36,9 @@ export interface GuestSwitches {
   canStartParty?: boolean;
   /** Beats and visualizations for the songs this guest plays. */
   beats?: boolean;
+  radioStations?: { mode: "none" | "selected" | "all"; stations: string[] };
+  removeSongs?: boolean;
+  connectedServices?: boolean;
   spotify?: "off" | "matching" | "search" | "playlists";
   youtube?: "off" | "playlists";
 }

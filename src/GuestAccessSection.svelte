@@ -21,7 +21,7 @@
   type Reach = { mode: "none" | "selected" | "all"; playlists: string[] };
   type LibraryAccess = import("./lib/party").PartyLibraryAccess;
   type Perms = {
-    aiMatching: boolean; dailyAiRequests?: number | null;
+    radioStations?: { mode: Reach["mode"]; stations: string[] }; connectedServices: boolean; removeSongs: boolean; guestConversions?: number; aiMatching: boolean; dailyAiRequests?: number | null;
     libraryAccess?: LibraryAccess;
     library: Reach; searchOnline: boolean; playback: "none" | "queue" | "full";
     browserPlaylists: boolean; savePlaylistsOnServer: boolean; exportPlaylists: boolean;
@@ -35,7 +35,7 @@
     library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none",
     browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false,
     editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false,
-    aiMatching: true, spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false, beats: false,
+    connectedServices: true, removeSongs: false, aiMatching: true, spotify: "matching", youtube: "off", duration: "today", requireCode: false, canStartParty: false, beats: false,
   });
 
   /** What a new guest gets before the host saves a policy (the server applies the same default). */
@@ -51,16 +51,18 @@
   const presets = {
     listenOnly: (): Perms => ({ ...minimal(), beats: true, ...presetLibrary() }),
     trustedFriend: (): Perms => ({
-      ...minimal(), searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, saveToDevice: true, beats: true,
+      ...minimal(), radioStations: {mode:"all",stations:[]}, searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, saveToDevice: true, beats: true,
       ...presetLibrary(),
     }),
   };
 
+  let conversionMax = $state(2);
   let sourceControls = $state(false);
   let policy = $state<Perms | null>(null);
   let guests = $state<Guest[]>([]);
   let playlists = $state<{ id: string; name: string }[]>([]);
   let favorites = $state<string[]>([]);
+  let stations = $state<{id:string;name:string}[]>();
   let playlistsLoaded = $state(false);
   let open = $state<string | null>(null);
   let error = $state("");
@@ -128,7 +130,7 @@
   async function readGuestAccess(request: number): Promise<boolean> {
     try {
       const reply = await call<{
-        libraryAccessVersion?: number; policy: Perms | null; guests: Guest[]; link: string | null; qrSvg: string | null;
+        conversionMax?: number; libraryAccessVersion?: number; policy: Perms | null; guests: Guest[]; link: string | null; qrSvg: string | null;
         lanGuestLink?: string | null; lanGuestQrSvg?: string | null;
         admission: { expiresAt: number | null; code: string | null } | null;
         resumeAfterRestart?: boolean;
@@ -137,6 +139,7 @@
       if (!reply || !("policy" in reply)) { loaded = false; loadFailure = "the server's reply had no guest policy"; return false; }
       notAllowed = null;
       loadFailure = "";
+      conversionMax = reply.conversionMax ?? 2;
       sourceControls = typeof reply.libraryAccessVersion === "number" && reply.libraryAccessVersion >= 1;
       policy = reply.policy ? { ...minimal(), ...reply.policy } : null;
       resumeAfterRestart = typeof reply.resumeAfterRestart === "boolean" ? reply.resumeAfterRestart : undefined;
@@ -175,6 +178,7 @@
   $effect(() => {
     if (!active || !loaded || (!permissionsOpen && !selectedScope)) return;
     let cancelled = false;
+    void call<{id:string;name:string}[]>("get_radio_stations").then(rows => { if (!cancelled) stations = rows; }).catch(() => {});
     void shareablePlaylists(call, (ids) => { if (!cancelled) favorites = ids; }).then((all) => {
       if (cancelled || !all) return;
       playlists = all;
@@ -186,13 +190,22 @@
   function matchesPreset(preset: Perms) {
     // Link expiry and code are independent of the preset. Compare grants,
     // including each source, without relying on key order in saved JSON.
-    const { duration, requireCode, library, libraryAccess, editPlaylists, ...flags } = preset;
+    const { duration, requireCode, library, libraryAccess, editPlaylists, radioStations, ...flags } = preset;
     const access = accessFor(defaultsDraft);
     return (Object.keys(flags) as (keyof typeof flags)[]).every(key => defaultsDraft[key] === flags[key])
+      && (defaultsDraft.radioStations?.mode ?? "none") === (radioStations?.mode ?? "none")
       && defaultsDraft.editPlaylists.mode === editPlaylists.mode
       && (!sourceControls ? defaultsDraft.library.mode === library.mode
         : access.savedLibrary === libraryAccess?.savedLibrary && access.jellyfin === libraryAccess?.jellyfin
         && access.subsonic === libraryAccess?.subsonic && access.playlists.mode === libraryAccess?.playlists.mode);
+  }
+  const counts = $derived([1,2,4,8].filter(n => n <= conversionMax));
+  let manual = $state(false);
+  const count = $derived(defaultsDraft.guestConversions ?? 2);
+  const countChoice = $derived(manual || !counts.includes(count) ? "custom" : count);
+  function setCount(n:number) {
+    defaultsDraft = {...defaultsDraft, guestConversions:n};
+    defaultsChanged = true;
   }
   const limits = [10, 25, 50, 100];
   const options = [{ value: "none", label: "No limit" }, ...limits.map(value => ({ value, label: String(value) })), { value: "custom", label: "Custom…" }];
@@ -297,13 +310,14 @@
     if (guestId) void save(guestId, change(p, patch));
     else if (onChange) onChange(change(p, patch));
   }}
+  {@const radio = p.radioStations ?? {mode:"none" as const, stations:[]}}
   {@const access = accessFor(p)}
   {@const updateAccess = (patch: Partial<LibraryAccess>) => put({
     libraryAccess: { ...access, ...patch }, library: { mode: "none", playlists: [] },
   })}
   {#snippet flag(label: string, key: keyof Perms)}
     <label><span>{label}</span>
-      <input type="checkbox" checked={Boolean(p[key])} onchange={(e) => put({ [key]: e.currentTarget.checked } as Partial<Perms>)} /></label>
+      <input id={guestId ? undefined : key === "removeSongs" ? "guest-remove-songs" : key === "connectedServices" ? "guest-connected-services" : undefined} type="checkbox" checked={Boolean(p[key])} onchange={(e) => put({ [key]: e.currentTarget.checked } as Partial<Perms>)} /></label>
   {/snippet}
   <fieldset disabled={saving || busy}>
     <details class="permission-group">
@@ -319,6 +333,9 @@
         <h4>Playback</h4>
         <button type="button" class="danger" onclick={() => put({ playback: "none" })}>Remove host playback access</button>
       {/if}
+    <PlaylistReach id={guestId ? undefined : "guest-radio-stations"} stations label="Your radio stations" scope={{ mode:radio.mode, playlists:radio.stations }} playlists={stations ?? []} loaded={!!stations}
+      onUpdate={({mode, playlists}) => put({radioStations:{mode,stations:playlists}})} />
+    <p class="settings-group-hint">Guests can play verified built-in and Radio Browser streams. Custom, changed, private and signed links are hidden. Redirects won’t play.</p>
     <details class="permission-group">
       <summary><span>Party<small>{p.canStartParty ? "Can start a Party" : "Can’t start a Party"}</small></span></summary>
       {@render flag("Can start a Party", "canStartParty")}
@@ -330,6 +347,8 @@
       {@render flag("Save their playlists on your server", "savePlaylistsOnServer")}
       {@render flag("Export playlists", "exportPlaylists")}
       <PlaylistReach {favorites} label="Edit your playlists" scope={p.editPlaylists} {playlists} loaded={playlistsLoaded} onUpdate={(editPlaylists) => put({ editPlaylists })} />
+      {@render flag("Remove songs", "removeSongs")}
+      <p class="settings-group-hint">Only from playlists they can see and edit. Files and library songs stay.</p>
     </details>
     <details class="permission-group">
       <summary><span>Downloads<small>{enabled([p.saveToDevice && "Their device", p.downloadOnServer && "Your server"])}</small></span></summary>
@@ -338,12 +357,14 @@
     </details>
     <details class="permission-group">
       <summary><span>Your sign-ins<small>Spotify · {({ off: "Off", matching: "Matching", search: "Search", playlists: "Playlists" })[p.spotify]} / YouTube · {p.youtube === "off" ? "Off" : "Playlists"}</small></span></summary>
+      {@render flag("Use your connected services for better matching", "connectedServices")}
+      <p class="settings-group-hint">Sends searches and song details to Discogs and Last.fm. Choose Spotify access below.</p>
       {#if p.spotify !== "off" || p.youtube !== "off"}
         <p>Guests can use what you allow. They never receive your credentials.</p>
       {/if}
       <label><span>Your Spotify account</span>
         <select value={p.spotify} onchange={(e) => put({ spotify: e.currentTarget.value as Perms["spotify"] })}>
-          <option value="off">Off</option><option value="matching">Use for matching and details</option>
+          <option value="off">Off</option><option value="matching">Matching and metadata</option>
           <option value="search">Also Spotify search</option><option value="playlists">Also my Spotify playlists</option>
         </select></label>
       <label><span>Your YouTube account</span>
@@ -367,6 +388,20 @@
           {/if}
         </div>
         <p class="settings-group-hint">All guests share this limit, including party guests. It resets at midnight UTC.</p>
+        <div class="setting-row">
+          <span>Songs converted at once for guests</span>
+          <SettingChoice id="guest-conversions" label="Songs converted at once for guests" value={countChoice}
+            options={[...counts.map(value => ({ value, label:String(value) })), {value:"custom",label:"Custom…"}]}
+            onchange={(value) => { manual = value === "custom"; if (!manual) setCount(Number(value)); }} />
+          {#if countChoice === "custom"}
+            <input aria-label="Songs converted at once for guests" type="number" min="1" max={conversionMax} step="1" inputmode="numeric" value={count}
+              onchange={({currentTarget: field}) => {
+                if (field.value && field.reportValidity()) setCount(field.valueAsNumber);
+                else field.value = String(count);
+              }} />
+          {/if}
+        </div>
+        <p class="settings-group-hint">More conversions use more processor power. One song per guest, up to {conversionMax} guests.</p>
       {/if}
     </div>
     <div class="permission-group beats-row">
@@ -427,7 +462,7 @@
   {#if party && notAllowed === null}
     <div class="permission-tabs" role="group" aria-label="Permissions for">
       <button type="button" aria-pressed={!editingParty} disabled={saving || partyDirty} onclick={() => { editingParty = false; permissionsOpen = true; }}>Guests</button>
-      <button type="button" aria-pressed={editingParty} disabled={saving || defaultsChanged} onclick={() => editingParty = true}>Party</button>
+      <button type="button" id="party-permissions-tab" aria-pressed={editingParty} disabled={saving || defaultsChanged} onclick={() => editingParty = true}>Party</button>
     </div>
   {/if}
   {#if editingParty}
@@ -442,10 +477,10 @@
     <p class="settings-group-hint">Guest access {admission ? "on" : "off"} · Defaults apply to new guests.</p>
     <div data-testid="guest-defaults">
       <div class="guest-presets" role="group" aria-label="Quick presets">
-        <button type="button" class="secondary" data-testid="guest-preset-listen" aria-pressed={matchesPreset(presets.listenOnly())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.listenOnly(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode, dailyAiRequests: maximum }; defaultsChanged = true; }}>Listen only</button>
+        <button type="button" class="secondary" data-testid="guest-preset-listen" aria-pressed={matchesPreset(presets.listenOnly())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.listenOnly(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode, dailyAiRequests: maximum, guestConversions: defaultsDraft.guestConversions }; defaultsChanged = true; }}>Listen only</button>
         <small>Guests can listen to saved music, server libraries and playlists without downloading.</small>
-        <button type="button" class="secondary" data-testid="guest-preset-friend" aria-pressed={matchesPreset(presets.trustedFriend())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.trustedFriend(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode, dailyAiRequests: maximum }; defaultsChanged = true; }}>Downloads, playlists and parties</button>
-        <small>Guests can also download songs, search online, save playlists on your server and start a party.</small>
+        <button type="button" class="secondary" data-testid="guest-preset-friend" aria-pressed={matchesPreset(presets.trustedFriend())} disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.trustedFriend(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode, dailyAiRequests: maximum, guestConversions: defaultsDraft.guestConversions }; defaultsChanged = true; }}>Downloads, playlists and parties</button>
+        <small>Guests can also listen to your stations, download songs, search online, save playlists on your server and start a party.</small>
       </div>
       <fieldset disabled={saving || busy}>
         <details class="permission-group">

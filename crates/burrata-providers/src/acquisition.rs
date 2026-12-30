@@ -9128,12 +9128,20 @@ pub async fn check_dependencies(settings: &Settings) -> Vec<Dependency> {
     result
 }
 
+struct GuestCatalog {
+    scope: burrata_store::storage::GuestSearchScope,
+    connections: Arc<ConnectionManager>,
+    spotify: Option<Arc<crate::remote_playlists::RemotePlaylistService>>,
+    live: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
 #[derive(Clone)]
 pub struct AcquisitionManager {
     inner: Arc<Inner>,
     /// This handle (and every clone of it, so also the tasks it starts) leaves the host's
     /// Spotify and YouTube sign-ins alone; see [`AcquisitionManager::without_host_accounts`].
     withhold_accounts: bool,
+    guest_catalog: Option<Arc<GuestCatalog>>,
     #[cfg(any(test, feature = "test-support"))]
     recovery_fixture: Option<Arc<RecoveryAcquisitionFixture>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -9576,6 +9584,7 @@ impl AcquisitionManager {
             #[cfg(any(test, feature = "test-support"))]
             bandcamp_playback_override: None,
             withhold_accounts: false,
+            guest_catalog: None,
             inner: Arc::new(Inner {
                 host,
                 events,
@@ -9871,7 +9880,30 @@ impl AcquisitionManager {
     pub fn without_host_accounts(&self) -> Self {
         Self {
             withhold_accounts: true,
+            guest_catalog: None,
             ..self.clone()
+        }
+    }
+    /// Only these public metadata reads cross the isolated playback boundary.
+    pub fn with_guest_catalog(
+        &self,
+        connections: Arc<ConnectionManager>,
+        spotify: Option<Arc<crate::remote_playlists::RemotePlaylistService>>,
+        connected: bool,
+        live: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        let scope = burrata_store::storage::GuestSearchScope {
+            catalog_access: connected.then(|| live.clone()),
+            ..Default::default()
+        };
+        Self {
+            guest_catalog: Some(Arc::new(GuestCatalog {
+                scope,
+                connections,
+                spotify,
+                live,
+            })),
+            ..self.without_host_accounts()
         }
     }
     pub fn withholds_host_accounts(&self) -> bool {
@@ -9905,6 +9937,27 @@ impl AcquisitionManager {
     ) -> Result<Option<Track>, String> {
         match track.provider.as_str() {
             "lastfm" => {
+                if let Some(g) = &self.guest_catalog {
+                    if g.scope.catalog_access.is_none()
+                        || !(g.live)()
+                        || !g.connections.settings()?.lastfm_enabled
+                    {
+                        return Ok(None);
+                    }
+                    let Some(key) = g.connections.credential("lastfm")? else {
+                        return Ok(None);
+                    };
+                    let service = crate::artists::ArtistService::new(self.inner.store.clone())?;
+                    return burrata_store::storage::GUEST_CALLER
+                        .scope(
+                            g.scope.clone(),
+                            service.refresh_lastfm_top_track(track, &key, progress),
+                        )
+                        .await;
+                }
+                if self.withhold_accounts || crate::storage::is_guest_call() {
+                    return Ok(None);
+                }
                 let Some(key) = self.inner.connections.credential("lastfm")? else {
                     return Ok(None);
                 };
@@ -9930,6 +9983,13 @@ impl AcquisitionManager {
                     .map(Some)
             }
             "spotify" => {
+                if let Some(g) = &self.guest_catalog {
+                    let Some(service) = g.spotify.as_ref().filter(|_| (g.live)()) else {
+                        return Ok(None);
+                    };
+                    let row = service.get_public_spotify_track(&track.provider_id).await?;
+                    return Ok((g.live)().then_some(row));
+                }
                 let service = self.remote_playlist_service();
                 match service {
                     Some(service) => service
@@ -9976,6 +10036,27 @@ impl AcquisitionManager {
             && track.provenance["catalogProvider"] == "discogs"
             && track.provenance["sourceKind"] == "catalog"
         {
+            if let Some(g) = &self.guest_catalog {
+                if g.scope.catalog_access.is_none() || !(g.live)() {
+                    return Ok(None);
+                }
+                return burrata_store::storage::GUEST_CALLER
+                    .scope(
+                        g.scope.clone(),
+                        crate::discogs_duration_orchestration::prepare(
+                            &self.inner.store,
+                            &g.connections,
+                            track,
+                            policy,
+                            cancel,
+                            deadline,
+                        ),
+                    )
+                    .await;
+            }
+            if self.withhold_accounts || crate::storage::is_guest_call() {
+                return Ok(None);
+            }
             return crate::discogs_duration_orchestration::prepare(
                 &self.inner.store,
                 &self.inner.connections,

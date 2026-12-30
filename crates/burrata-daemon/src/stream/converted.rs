@@ -398,7 +398,8 @@ pub(super) async fn convert(
     let _slot = if zip {
         let slot = limits.zip_transcodes.clone().acquire_owned().await;
         super::Slot {
-            _slot: slot.map_err(|_| Failure::Busy)?,
+            _slot: Some(slot.map_err(|_| Failure::Busy)?),
+            capacity: None,
             _each: None,
         }
     } else {

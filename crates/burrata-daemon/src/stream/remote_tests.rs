@@ -2235,6 +2235,33 @@ async fn a_guest_hears_directory_stations_only_and_leaves_nothing_on_the_host() 
         "not saved"
     );
     assert!(authorize(&unsearching, STATION, false).await.is_err());
+    let mut p = daemon.devices.guest_permissions(&unsearching.id).unwrap();
+    p.radio_stations.mode = crate::guest_access::Reach::All;
+    daemon
+        .devices
+        .set_guest_permissions(&unsearching.id, p.clone())
+        .unwrap();
+    assert!(
+        authorize(&unsearching, "radio:shared:main", false)
+            .await
+            .unwrap()
+            .public_only
+    );
+    assert!(authorize(
+        &unsearching,
+        "radio:shared:rb:960e57c5-0601-11e8-ae97-52543be04c81",
+        false
+    )
+    .await
+    .is_err());
+    p.radio_stations.mode = crate::guest_access::Reach::None;
+    daemon
+        .devices
+        .set_guest_permissions(&unsearching.id, p)
+        .unwrap();
+    assert!(authorize(&unsearching, "radio:shared:main", false)
+        .await
+        .is_err());
     for id in [
         "radio:main",
         "radio:custom:0123456789abcdef",

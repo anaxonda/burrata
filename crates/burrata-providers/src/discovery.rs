@@ -1739,7 +1739,7 @@ impl DiscoveryService {
                     return Err("Enable Discogs in Connections before searching it".into());
                 }
                 let credentials = ArtistCredentials {
-                    discogs_token: if burrata_store::storage::is_guest_call() {
+                    discogs_token: if !burrata_store::storage::catalog_credentials_allowed() {
                         None
                     } else {
                         self.connections.credential("discogs")?

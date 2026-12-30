@@ -342,6 +342,7 @@ export interface PlaylistContext {
   name: string;
 }
 export interface Collection {
+  canUndoGuestRemoval?: boolean;
   id: string;
   name: string;
   trackCount: number;

@@ -100,6 +100,7 @@ pub struct OrderedPlaylistOccurrence {
 }
 
 enum PlaylistRestore<'a> {
+    Guest,
     Tokens(&'a [String]),
     Captured(Option<&'a [String]>),
 }
@@ -815,8 +816,14 @@ tokio::task_local! {
 }
 
 /// What of the host's library a guest's search may find; the default is nothing.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct GuestSearchScope {
+    pub removal_token: Option<String>,
+    pub removal_commit: Option<Arc<dyn Fn(Transaction<'_>) -> Result<()> + Send + Sync>>,
+    pub removal_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    pub radio_all: bool,
+    pub radio_ids: Vec<String>,
+    pub catalog_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub device_id: String,
     pub saved: bool,
     /// Ids of the shared playlists.
@@ -825,8 +832,14 @@ pub struct GuestSearchScope {
 
 tokio::task_local! {
     /// Set for every call a guest or party guest makes. Code that would use the host's own
-    /// accounts, keys, notes or station list reads it and does without.
+    /// accounts or stations must check the relevant grant.
     pub static GUEST_CALLER: GuestSearchScope;
+}
+
+pub fn catalog_credentials_allowed() -> bool {
+    GUEST_CALLER
+        .try_with(|g| g.catalog_access.as_ref().is_some_and(|check| check()))
+        .unwrap_or(true)
 }
 
 pub fn is_guest_call() -> bool {
@@ -7615,6 +7628,22 @@ impl Store {
         Ok(true)
     }
 
+    pub fn guest_removal_playlist(&self) -> Option<String> {
+        let conn = self.lock_connection().ok()?;
+        prepare_removal_history(&conn).ok()?;
+        let caller = guest_search_scope().map(|g| g.device_id);
+        conn.query_row(
+            "SELECT playlist FROM playlist_removals WHERE guest IS NOT NULL AND (?1 IS NULL OR guest=?1) LIMIT 1",
+            [caller], |row| row.get(0),
+        ).optional().ok().flatten()
+    }
+
+    pub fn undo_guest_removal(&self, id: &str, dry: bool) -> Result<()> {
+        let _write = self.try_library_write()?;
+        self.restore_playlist_rows(id, PlaylistRestore::Guest, dry)
+            .map(|_| ())
+    }
+
     /// Removes the playlist entries with these occurrence ids and nothing else:
     /// other occurrences of the same recording stay, and so do their notes.
     /// Returns the occurrence ids that were removed; unknown ids are ignored,
@@ -7674,18 +7703,48 @@ impl Store {
         // and expire handles even when the client never presses Undo.
         let token = uuid::Uuid::new_v4().to_string();
         prepare_removal_history(&tx)?;
+        let guest = guest_search_scope();
+        // Only the last guest action survives. A continuation must belong to
+        // the same listener and immediately follow the previous batch.
+        if let Some(scope) = &guest {
+            if let Some(previous) = &scope.removal_token {
+                let (last, order, count): (String, String, usize) = tx
+                    .query_row(
+                        "SELECT token,remaining,count(*) OVER () FROM playlist_removals
+                     WHERE guest=?1 AND playlist=?2 ORDER BY rowid DESC LIMIT 1",
+                        params![scope.device_id, collection_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(err)?
+                    .ok_or(GUEST_UNDO_UNAVAILABLE)?;
+                if last != *previous || order != occurrence_order(&rows) || count >= 500 {
+                    return Err(GUEST_UNDO_UNAVAILABLE.into());
+                }
+            } else {
+                tx.execute("DELETE FROM playlist_removals WHERE guest IS NOT NULL", [])
+                    .map_err(err)?;
+            }
+        } else {
+            tx.execute(
+                "DELETE FROM playlist_removals WHERE guest IS NOT NULL AND playlist=?1",
+                [collection_id],
+            )
+            .map_err(err)?;
+        }
         tx.execute(
-            "INSERT INTO playlist_removals VALUES(?1,?2,?3,?4,unixepoch())",
+            "INSERT INTO playlist_removals VALUES(?1,?2,?3,?4,unixepoch(),?5)",
             params![
                 token,
                 collection_id,
                 occurrence_order(kept),
-                encode(&entries)?
+                encode(&entries)?,
+                guest.as_ref().map(|g| &g.device_id)
             ],
         )
         .map_err(err)?;
-        tx.execute("DELETE FROM playlist_removals WHERE created < unixepoch()-600 OR rowid <= (SELECT max(rowid)-500 FROM playlist_removals)", []).map_err(err)?;
-        tx.commit().map_err(err)?;
+        tx.execute("DELETE FROM playlist_removals WHERE guest IS NULL AND (created < unixepoch()-600 OR rowid <= (SELECT max(rowid)-500 FROM playlist_removals))", []).map_err(err)?;
+        commit_playlist_removal(tx)?;
         Ok((ids, Some(token)))
     }
 
@@ -8635,15 +8694,42 @@ impl Store {
         let before = rows.len();
         let mut annotations = HashMap::new();
         match restore {
-            PlaylistRestore::Tokens(tokens) => {
+            PlaylistRestore::Guest | PlaylistRestore::Tokens(_) => {
                 prepare_removal_history(&tx)?;
+                let guest_tokens;
+                let tokens = if let PlaylistRestore::Tokens(tokens) = restore {
+                    tokens
+                } else {
+                    let caller = guest_search_scope();
+                    let mut stmt = tx
+                        .prepare(
+                            "SELECT token FROM playlist_removals WHERE playlist=?1
+                        AND guest IS NOT NULL AND (?2 IS NULL OR guest=?2) ORDER BY rowid",
+                        )
+                        .map_err(err)?;
+                    guest_tokens = stmt
+                        .query_map(params![id, caller.as_ref().map(|g| &g.device_id)], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .map_err(err)?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .map_err(err)?;
+                    if guest_tokens.is_empty()
+                        || caller
+                            .and_then(|g| g.removal_token)
+                            .is_some_and(|token| guest_tokens.last() != Some(&token))
+                    {
+                        return Err(GUEST_UNDO_UNAVAILABLE.into());
+                    }
+                    guest_tokens.as_slice()
+                };
                 for token in tokens.iter().rev() {
                     let (order, data): (String, String) = tx
                         .query_row(
                             "DELETE FROM playlist_removals
-                             WHERE token=?1 AND playlist=?2 AND created >= unixepoch()-600
+                             WHERE token=?1 AND playlist=?2 AND (guest IS NOT NULL)=?3 AND (?3 OR created >= unixepoch()-600)
                              RETURNING remaining,entries",
-                            params![token, id],
+                            params![token, id, matches!(restore, PlaylistRestore::Guest)],
                             |row| Ok((row.get(0)?, row.get(1)?)),
                         )
                         .optional()
@@ -8752,8 +8838,8 @@ impl Store {
                 &[],
                 annotations,
             )?;
+            commit_playlist_removal(tx)?;
         }
-        tx.commit().map_err(err)?;
         Ok((collection, rows.len() - before))
     }
 
@@ -12596,8 +12682,21 @@ fn update_captured_songs(
     Ok(songs)
 }
 
-fn prepare_removal_history(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS playlist_removals(token TEXT PRIMARY KEY, playlist TEXT, remaining TEXT, entries TEXT, created INTEGER)").map_err(err)
+const GUEST_UNDO_UNAVAILABLE: &str = "The playlist changed or there is nothing to undo.";
+
+fn commit_playlist_removal(tx: Transaction<'_>) -> Result<()> {
+    if let Some(guest) = guest_search_scope() {
+        let commit = guest
+            .removal_commit
+            .ok_or("The host has not shared this with guests")?;
+        commit(tx)
+    } else {
+        tx.commit().map_err(err)
+    }
+}
+
+fn prepare_removal_history(tx: &Connection) -> Result<()> {
+    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS playlist_removals(token TEXT PRIMARY KEY, playlist TEXT, remaining TEXT, entries TEXT, created INTEGER, guest TEXT)").map_err(err)
 }
 
 fn occurrence_order<'a>(rows: impl IntoIterator<Item = &'a OrderedPlaylistOccurrence>) -> String {

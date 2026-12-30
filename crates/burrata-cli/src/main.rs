@@ -993,6 +993,8 @@ data commands (read-only):
   soulseek-share [off|library|chosen [TRACK_ID...]|add TRACK_ID...|remove TRACK_ID...] [--dry-run]   what is shared on Soulseek (hard links; default off)
   download-server             the linked download server: name, address, reachable
   download-sources --source S ID   matches the linked server can fetch for a track (S: monochrome, slskd, youtube, soundcloud, bandcamp)
+  server guests [JSON]        read guest access or pass set_guest_access arguments
+  server party [JSON]         read party status or pass set_party_settings arguments
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
   bookmarks list [TEXT] [--track ID]   seek-bar bookmarks
@@ -3021,6 +3023,18 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         }
         "radio" => parse_radio(rest, g)?,
         "sync" => parse_sync(rest)?,
+        "server" if matches!(rest.first().map(String::as_str), Some("guests" | "party")) => {
+            let (get, set) = if rest[0] == "guests" {
+                ("get_guest_access", "set_guest_access")
+            } else {
+                ("get_party", "set_party_settings")
+            };
+            match &rest[1..] {
+                [] => query(get, Map::new(), Shape::Record, false, None),
+                [raw] => mutating(set, build_generic(set, Some(raw), &[])?.args),
+                _ => return Err(format!("usage: server {} [JSON]", rest[0])),
+            }
+        }
         "server" | "servers" if rest.first().map(String::as_str) == Some("visibility") => {
             parse_server_visibility(&rest[1..])?
         }
@@ -5585,6 +5599,20 @@ mod tests {
             )
         );
         assert_eq!(call_of(&["track", "t1"]).args, json!({"trackId":"t1"}));
+        assert_eq!(call_of(&["server", "guests"]).tool, "get_guest_access");
+        assert_eq!(
+            call_of(&[
+                "server",
+                "guests",
+                r#"{"permissions":{"guestConversions":1}}"#
+            ])
+            .args["permissions"]["guestConversions"],
+            1
+        );
+        assert_eq!(
+            call_of(&["server", "party", r#"{"beats":true}"#]).tool,
+            "set_party_settings"
+        );
         assert_eq!(call_of(&["radio"]).tool, "list_radio_stations");
         let r = call_of(&["radio", "search", "jazz", "--country", "France"]);
         assert_eq!(r.tool, "search_radio_stations");

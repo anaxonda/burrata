@@ -1064,6 +1064,11 @@ pub(super) fn call<'a>(
                 super::sort_playlists(&ctx.store, &a, &mut collections, |view| {
                     &view.collection.id
                 })?;
+                if let Some(id) = ctx.store.guest_removal_playlist() {
+                    if let Some(row) = collections.iter_mut().find(|r| r.collection.id == id) {
+                        row.can_undo_guest_removal = Some(true);
+                    }
+                }
                 to_json(collections)
             }
             "get_playlist_artwork" => {

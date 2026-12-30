@@ -83,6 +83,7 @@ const ZIP_UNREACHABLE_MS = 60_000;
 export interface DeletionConfirmation {
   playlistName?: string;
   songCount?: number;
+  undoGuestRemoval?: boolean;
   tool: string;
   /** The server's dry-run preview of what would be deleted (shape varies by tool). */
   preview: unknown;
@@ -269,7 +270,7 @@ export class HttpTransport implements Transport {
     /** `preload`: the song may never play, so nothing that costs money is asked for it. */
     options: { probe?: boolean; format?: string; preload?: boolean } = {},
     signal?: AbortSignal,
-  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
+  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { beatKey?: string; unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
@@ -287,7 +288,7 @@ export class HttpTransport implements Transport {
         : response.status === 503 ? "The host is busy. Try again in a moment." : null;
       throw new WebCallError(this.guest && refusal ? refusal : "Could not authorize audio for this track.", "FAILED", response.status);
     }
-    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { beatKey?: string; unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number; code?: string } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 
@@ -627,6 +628,7 @@ export class HttpTransport implements Transport {
       if (!preview?.requiresConfirmation || !preview.confirmationToken) throw failure;
       const request: DeletionConfirmation = { tool, preview: preview.preview };
       if (tool === "remove_playlist_entries" || tool === "remove_from_collection") {
+        if (args.undoGuestRemoval === true) request.undoGuestRemoval = true;
         const playlists = await this.call<Collection[]>("list_collections");
         request.playlistName = playlists.find(item => item.id === (args.playlistId ?? args.collectionId))?.name;
         const planned = (preview.preview as { planned?: { removed?: unknown[] } } | null)?.planned;

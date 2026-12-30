@@ -32,3 +32,18 @@ it.each([["delete_track_bookmark", "Delete this bookmark?"], ["remove_radio_stat
   document.querySelector<HTMLButtonElement>("dialog button")!.click();
   await expect(done).resolves.toBe(false);
 });
+
+it("asks the owner to restore a guest removal in the remote confirmation step", async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ isError: true, structuredContent: { error: { code: "CONFIRMATION_REQUIRED" } } }))
+    .mockResolvedValueOnce(result({ requiresConfirmation: true, confirmationToken: "ticket", preview: {} }))
+    .mockResolvedValueOnce(result([{ id: "p", name: "Day & Night" }]))
+    .mockResolvedValueOnce(result({ restored: true }));
+  const http = new HttpTransport({ fetch, confirmDeletion });
+  const done = http.call("remove_playlist_entries", { playlistId: "p", undoGuestRemoval: true });
+  await vi.waitFor(() => expect(document.querySelector("dialog h2")?.textContent).toBe("Restore songs to “Day & Night”?"));
+  const button = document.querySelector<HTMLButtonElement>("dialog .destructive")!;
+  expect(button.textContent).toBe("Restore");
+  button.click();
+  await expect(done).resolves.toEqual({ restored: true });
+});
