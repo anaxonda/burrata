@@ -75,3 +75,69 @@ it("copies through a selection on plain HTTP", async () => {
   expect(exec).toHaveBeenCalledWith("copy");
   expect(notify).toHaveBeenCalledWith("YouTube link copied");
 });
+
+it.each(["HTTP", "promised"])("keeps the last song when an older %s lookup finishes", async mode => {
+  vi.useFakeTimers();
+  browser();
+  const writes: string[] = [];
+  const other = { ...song, id: "two", provider: "youtube", providerId: "FixtureB_02" };
+  if (mode === "HTTP") {
+    vi.stubGlobal("isSecureContext", false);
+    Object.defineProperty(document, "execCommand", { configurable: true, value: () => {
+      writes.push(document.querySelector("textarea")!.value);
+      return true;
+    } });
+  } else {
+    class Item {
+      constructor(readonly data: Record<string, Promise<Blob>>) {}
+    }
+    vi.stubGlobal("ClipboardItem", Item);
+    vi.stubGlobal("navigator", { clipboard: {
+      write: async ([item]: Item[]) => {
+        await item!.data["text/plain"];
+        writes.push(link);
+      },
+      writeText: async (text: string) => { writes.push(text); },
+    } });
+  }
+  const copy = youtubeLinkCopier(async () => {
+    await new Promise(done => setTimeout(done, 500));
+    return { videoId, verified: true };
+  }, notify);
+  const first = copy(song);
+  await copy(other);
+  await vi.advanceTimersByTimeAsync(500);
+  await first;
+  expect(writes).toEqual(["https://www.youtube.com/watch?v=FixtureB_02"]);
+  expect(notify.mock.calls).toEqual([["YouTube link copied"]]);
+});
+
+it("ignores a retry saved from a previous song", async () => {
+  browser();
+  writeText.mockRejectedValueOnce(Error("activation"));
+  const copy = youtubeLinkCopier(async () => ({ videoId, verified: true }), notify);
+  await copy(song);
+  const retry = notify.mock.calls[0]![1];
+  await copy({ ...song, id: "two", provider: "youtube", providerId: "FixtureB_02" });
+  await retry();
+  expect(writeText).toHaveBeenCalledTimes(2);
+  expect(writeText).toHaveBeenLastCalledWith("https://www.youtube.com/watch?v=FixtureB_02");
+});
+
+it("reuses the first lookup when the user returns to that song", async () => {
+  browser();
+  vi.useFakeTimers();
+  const resolve = vi.fn(async () => {
+    await new Promise(done => setTimeout(done, 500));
+    return { videoId, verified: true };
+  });
+  const copy = youtubeLinkCopier(resolve, notify);
+  const first = copy(song);
+  await copy({ ...song, id: "two", provider: "youtube", providerId: "FixtureB_02" });
+  const last = copy(song);
+  await vi.advanceTimersByTimeAsync(500);
+  await Promise.all([first, last]);
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(writeText.mock.calls).toEqual([["https://www.youtube.com/watch?v=FixtureB_02"], [link]]);
+  expect(notify.mock.calls).toEqual([["YouTube link copied"], ["Looking for this song on YouTube…"], ["YouTube link copied"]]);
+});

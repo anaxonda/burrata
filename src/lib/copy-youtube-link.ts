@@ -9,10 +9,10 @@ export const lookingOnYouTube = "Looking for this song on YouTube…";
 const failed = "Couldn’t reach YouTube. Try again.";
 
 // WebKit checks user activation at write(), before the lookup has finished.
-function reserveClipboard(result: Promise<Match>) {
+function reserveClipboard(result: Promise<Match>, current: () => boolean) {
   if (!globalThis.isSecureContext || !navigator.clipboard?.write || typeof ClipboardItem === "undefined") return;
   const text = result.then(match => {
-    if (!match || !validYoutubeDescriptionId(match.videoId)) throw new Error();
+    if (!current() || !match || !validYoutubeDescriptionId(match.videoId)) throw new Error();
     return new Blob([url(match.videoId)], { type: "text/plain" });
   });
   // Some browsers reject write before consuming the promise.
@@ -23,41 +23,57 @@ function reserveClipboard(result: Promise<Match>) {
 }
 
 export function youtubeLinkCopier(resolve: (track: Track) => Promise<Match>, notify: Notify) {
-  const pending = new Map<string, Promise<void>>();
-  async function copy(track: Track) {
+  const lookups = new Map<string, Promise<Match>>();
+  let latest: { key: string; done: Promise<void> } | undefined;
+  let generation = 0;
+  async function copy(track: Track, key: string, request: number) {
+    const current = () => generation === request;
+    const show: Notify = (message, retry) => {
+      if (!current()) return;
+      if (retry) notify(message, retry);
+      else notify(message);
+    };
     const direct = (track.provider === "youtube" || track.provider === "youtube-music") && validYoutubeDescriptionId(track.providerId);
     let match: Match;
     let reserved;
     if (direct) match = { videoId: track.providerId, verified: true };
     else {
-      const timer = setTimeout(() => notify(lookingOnYouTube), 250);
+      const timer = setTimeout(() => show(lookingOnYouTube), 250);
       try {
-        const result = resolve(track);
-        reserved = reserveClipboard(result);
+        let result = lookups.get(key);
+        if (!result) {
+          result = resolve(track).finally(() => lookups.delete(key));
+          lookups.set(key, result);
+        }
+        reserved = reserveClipboard(result, current);
         match = await result;
-      } catch { notify(failed); return; }
+      } catch { show(failed); return; }
       finally { clearTimeout(timer); }
     }
+    if (!current()) return;
     if (!match || !validYoutubeDescriptionId(match.videoId)) {
-      notify("No matching YouTube video found.");
+      show("No matching YouTube video found.");
       return;
     }
     const link = url(match.videoId);
     const success = match.verified ? "YouTube link copied" : "YouTube link copied. Best match, not verified.";
     const retry = async () => {
-      try { await copyText(link); notify(success); }
-      catch { notify("YouTube link found", retry); }
+      if (!current()) return;
+      try { await copyText(link); show(success); }
+      catch { show("YouTube link found", retry); }
     };
     if (!reserved) await retry();
-    else if (await reserved) notify(success);
-    else notify("YouTube link found", retry);
+    else if (await reserved) show(success);
+    else show("YouTube link found", retry);
   }
   return (track: Track) => {
     const key = track.id || JSON.stringify([track.artist, track.title, track.album]);
-    const existing = pending.get(key);
-    if (existing) return existing;
-    const request = copy(track).finally(() => pending.delete(key));
-    pending.set(key, request);
-    return request;
+    if (latest?.key === key) return latest.done;
+    const request = ++generation;
+    const done = copy(track, key, request).finally(() => {
+      if (generation === request) latest = undefined;
+    });
+    latest = { key, done };
+    return done;
   };
 }

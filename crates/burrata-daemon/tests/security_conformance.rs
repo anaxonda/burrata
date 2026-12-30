@@ -556,6 +556,99 @@ async fn remembered_songs_are_answered_only_to_a_listening_guest() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn read_only_youtube_lookups_skip_paid_matching() {
+    use burrata_providers::connections::{ConnectionSettings, ConnectionUpdate};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let net = net().await;
+    let ctx = &net.daemon.service.ctx;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let app = axum::Router::new().fallback(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async { axum::Json(json!({"choices":[{"message":{"content":r#"{"match":0}"#}}]})) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut connection = ConnectionSettings::default();
+    connection.lyrics_translation.base_url =
+        format!("http://{}/v1", listener.local_addr().unwrap());
+    connection.lyrics_translation.model = "test/model".into();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    ctx.connections
+        .update(ConnectionUpdate {
+            settings: connection,
+            lyrics_translation_api_key: Some("fixture".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut settings = ctx.store.settings().unwrap();
+    settings.ai_matching.enabled = true;
+    settings.preferred_streaming_source = "youtube".into();
+    settings.streaming_fallback_enabled = false;
+    settings.yt_dlp_path = "/unused-recovery-fixture".into();
+    ctx.store.save_settings(&settings).unwrap();
+    let track = ctx
+        .store
+        .save_track(&burrata_core::models::Track {
+            id: "deezer:1".into(),
+            provider: "deezer".into(),
+            provider_id: "1".into(),
+            artist: "The Fixtures".into(),
+            title: "Low Tide".into(),
+            duration_seconds: Some(214.0),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_, reader) = net.daemon.devices.create("reader", Tier::Read).unwrap();
+    for (token, expected) in [(&reader, 0), (&net.control, 1)] {
+        ctx.acquisition
+            .seed_empty_playback_search_for_test(&track, &settings)
+            .await;
+        let (status, body) = net
+            .live(token, "resolve_youtube_link", json!({"trackId":track.id}))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(error_code(&body).is_none(), "{body}");
+        assert_eq!(requests.load(Ordering::SeqCst), expected, "{body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paired_youtube_lookups_require_library_access_before_reading_saved_choices() {
+    let net = net().await;
+    let store = &net.daemon.service.ctx.store;
+    let track = store
+        .save_track(&burrata_core::models::Track {
+            id: "local:private".into(),
+            provider: "local".into(),
+            artist: "Artist".into(),
+            title: "Song".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store.set_user_chosen_playback_source(&track.id, &json!({
+        "schemaVersion":1,"userChosen":true,"provider":"youtube",
+        "candidateId":"youtube:FixtureB_02","url":"https://www.youtube.com/watch?v=FixtureB_02"
+    })).unwrap();
+    let (device, token) = net.daemon.devices.create("reader", Tier::Read).unwrap();
+    let tool = "resolve_youtube_link";
+    let (_, visible) = net.live(&token, tool, json!({"trackId":track.id})).await;
+    assert!(visible.to_string().contains("FixtureB_02"), "{visible}");
+    net.daemon
+        .devices
+        .set_permissions(&device.id, Default::default())
+        .unwrap();
+    for id in [track.id.as_str(), "local:absent"] {
+        let (status, body) = net.live(&token, tool, json!({"trackId":id})).await;
+        assert!(policy_denied(status, &body), "{status} {body}");
+        assert!(!body.to_string().contains("FixtureB_02"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn youtube_links_require_a_streamable_track_on_the_existing_call_route() {
     let net = net().await;
     for permissioned in [false, true] {

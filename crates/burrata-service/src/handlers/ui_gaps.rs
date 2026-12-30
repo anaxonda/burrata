@@ -233,12 +233,18 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             Ok(json!(owned))
         }
         "resolve_youtube_link" => {
+            use burrata_providers::playback_purpose::Purpose;
             let track = super::navigation::listing(&ctx.store, &a)?;
+            let purpose = if crate::dispatch::may_spend() {
+                Purpose::OwnerListens
+            } else {
+                Purpose::Other
+            };
             burrata_providers::playback_sources::youtube_link::resolve(
                 &ctx.store,
                 &ctx.acquisition,
                 &track,
-                burrata_providers::playback_purpose::Purpose::OwnerListens,
+                purpose,
             )
             .await
             .map_err(failed)

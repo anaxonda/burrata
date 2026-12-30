@@ -99,7 +99,9 @@ pub async fn resolve(
             return Ok(found(&id, true));
         }
     }
-    if let Some(candidate) = crate::album_fallback::remembered(store, &song) {
+    if let Some(candidate) = crate::album_fallback::remembered(store, &song)
+        .filter(|candidate| album_candidate_allowed(store, &song, &[], candidate))
+    {
         if let Some(id) = video(&candidate) {
             return Ok(found(id, false));
         }

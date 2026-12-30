@@ -3405,6 +3405,18 @@ fn search_again(
     })
 }
 
+fn album_candidate_allowed(
+    store: &Store,
+    track: &Track,
+    failed: &[FailedPlaybackCandidate],
+    candidate: &Candidate,
+) -> bool {
+    // Discovery can restore mappings for older, source-only refusals.
+    !ai_match::without_rejected(store, track, failed)
+        .iter()
+        .any(|known| known.provider == candidate.provider && known.id == candidate.id)
+}
+
 /// The ordinary rules with the AI's help, and for a song they refuse a playlist or video of its
 /// whole album.
 async fn resolve_with_album(
@@ -3444,12 +3456,7 @@ async fn resolve_with_album(
             result
         }
     };
-    // Discovery can restore mappings for older, source-only refusals.
-    let untried = |candidate: &Candidate| {
-        !ai_match::without_rejected(store, track, failed)
-            .iter()
-            .any(|known| known.provider == candidate.provider && known.id == candidate.id)
-    };
+    let untried = |candidate: &Candidate| album_candidate_allowed(store, track, failed, candidate);
     let mut tried = false;
     // A link lookup has already checked the saved video. It must not
     // prefer a library file or launch an unrestricted album recheck.
