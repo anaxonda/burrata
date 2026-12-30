@@ -2603,8 +2603,10 @@ async fn occupied_port_does_not_restore_pending_downloads() {
         );
         assert_eq!(burrata_core::safe_copy::digest(&path).unwrap(), asset.hash);
     }
-    drop(held);
+    // Keep the conflict in place. Releasing and rebinding the same port races other tests.
+    config.listen.set_port(0);
     let daemon = start(config).await.unwrap();
+    assert_ne!(daemon.addr, held.local_addr().unwrap());
     tokio::time::timeout(Duration::from_secs(20), async {
         while h.slskd.enqueued.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(50)).await;
