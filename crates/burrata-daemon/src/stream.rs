@@ -2193,6 +2193,97 @@ impl PublicResolver {
     }
 }
 
+static PUBLIC_SLOTS: Semaphore = Semaphore::const_new(4);
+
+async fn listener_resolver(
+    service: &Arc<DaemonService>,
+    track: &Track,
+    public_only: bool,
+    guest: bool,
+    listener: Option<String>,
+    purpose: Purpose,
+) -> Result<
+    (
+        Option<PublicResolver>,
+        burrata_providers::acquisition::AcquisitionManager,
+    ),
+    PlanError,
+> {
+    let ctx = &service.ctx;
+    let isolated = if public_only {
+        let listing = track.clone();
+        let matching = matches!(purpose, Purpose::GuestListens | Purpose::GuestWithoutAsking)
+            .then(|| ctx.store.clone());
+        Some(
+            tokio::task::spawn_blocking(move || PublicResolver::new(&listing, matching.as_deref()))
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?,
+        )
+    } else {
+        None
+    };
+    // Keep private libraries and account operations outside the public resolver.
+    let shared = guest.then(|| ctx.acquisition.without_host_accounts());
+    let acquisition = match (&isolated, &shared) {
+        (Some(public), _) => &public.acquisition,
+        (None, Some(shared)) => shared,
+        (None, None) => ctx.acquisition.as_ref(),
+    };
+    let catalog = listener
+        .filter(|_| guest && matches!(purpose, Purpose::GuestListens | Purpose::GuestWithoutAsking))
+        .and_then(|id| {
+            let devices = service.stream.guest_devices.get()?.upgrade()?;
+            let revision = devices.transfer_revision(&id)?;
+            let grant = devices.listening_guest_permissions(&id)??;
+            let spotify = (grant.spotify >= crate::guest_access::SpotifyAccess::Matching)
+                .then(|| ctx.remote_playlists.clone())
+                .flatten();
+            Some(acquisition.with_guest_catalog(
+                ctx.connections.clone(),
+                spotify,
+                grant.connected_services,
+                Arc::new(move || devices.transfer_revision(&id) == Some(revision)),
+            ))
+        });
+    let acquisition = catalog.unwrap_or_else(|| acquisition.clone());
+    Ok((isolated, acquisition))
+}
+
+pub(crate) async fn guest_youtube_link(
+    service: &Arc<DaemonService>,
+    track: &Track,
+    public_only: bool,
+    device: String,
+) -> Result<serde_json::Value, ()> {
+    let _permit = if public_only {
+        Some(PUBLIC_SLOTS.try_acquire().map_err(|_| ())?)
+    } else {
+        None
+    };
+    let purpose = Purpose::GuestListens;
+    let (isolated, manager) = listener_resolver(
+        service,
+        track,
+        public_only,
+        true,
+        Some(device.clone()),
+        purpose,
+    )
+    .await
+    .map_err(|_| ())?;
+    let store = isolated
+        .as_ref()
+        .map_or(service.ctx.store.as_ref(), |public| public.store.as_ref());
+    burrata_providers::playback_sources::ai_match::guest_stream(
+        device,
+        service.ctx.acquisition.clone(),
+        burrata_providers::playback_sources::youtube_link::resolve(store, &manager, track, purpose),
+    )
+    .await
+    .map_err(|_| ())
+}
+
 async fn plan_uncached(
     service: &Arc<DaemonService>,
     id: &str,
@@ -2234,7 +2325,6 @@ async fn plan_uncached(
         .map_err(|_| unavailable())?
         .ok_or_else(|| PlanError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track"))?
     };
-    static PUBLIC_SLOTS: Semaphore = Semaphore::const_new(4);
     let _permit = if public_only {
         Some(
             tokio::time::timeout(Duration::from_secs(10), PUBLIC_SLOTS.acquire())
@@ -2262,43 +2352,12 @@ async fn plan_uncached(
         let plan = directory_station_plan(&service.stream.policy, station, ffmpeg);
         return Ok((track, plan));
     }
-    let isolated = if public_only {
-        let listing = track.clone();
-        let matching = matches!(purpose, Purpose::GuestListens | Purpose::GuestWithoutAsking)
-            .then(|| ctx.store.clone());
-        Some(
-            tokio::task::spawn_blocking(move || PublicResolver::new(&listing, matching.as_deref()))
-                .await
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?,
-        )
-    } else {
-        None
-    };
-    // Keep private libraries and account operations outside the public resolver.
-    let shared = guest.then(|| ctx.acquisition.without_host_accounts());
-    let (resolver_store, acquisition) = match (&isolated, &shared) {
-        (Some(public), _) => (public.store.as_ref(), &public.acquisition),
-        (None, Some(shared)) => (ctx.store.as_ref(), shared),
-        (None, None) => (ctx.store.as_ref(), ctx.acquisition.as_ref()),
-    };
-    let catalog = listener
-        .filter(|_| guest && matches!(purpose, Purpose::GuestListens | Purpose::GuestWithoutAsking))
-        .and_then(|id| {
-            let devices = service.stream.guest_devices.get()?.upgrade()?;
-            let revision = devices.transfer_revision(&id)?;
-            let grant = devices.listening_guest_permissions(&id)??;
-            let spotify = (grant.spotify >= crate::guest_access::SpotifyAccess::Matching)
-                .then(|| ctx.remote_playlists.clone())
-                .flatten();
-            Some(acquisition.with_guest_catalog(
-                ctx.connections.clone(),
-                spotify,
-                grant.connected_services,
-                Arc::new(move || devices.transfer_revision(&id) == Some(revision)),
-            ))
-        });
-    let acquisition = catalog.as_ref().unwrap_or(acquisition);
+    let (isolated, manager) =
+        listener_resolver(service, &track, public_only, guest, listener, purpose).await?;
+    let resolver_store = isolated
+        .as_ref()
+        .map_or(ctx.store.as_ref(), |public| public.store.as_ref());
+    let acquisition = &manager;
     #[cfg(test)]
     if public_only {
         if let Some(kept) = service.stream.cached_plan(&format!("fixture:{id}")) {

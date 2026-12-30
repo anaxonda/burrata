@@ -556,6 +556,19 @@ async fn remembered_songs_are_answered_only_to_a_listening_guest() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn youtube_links_require_a_streamable_track_on_the_existing_call_route() {
+    let net = net().await;
+    for permissioned in [false, true] {
+        let token = mint_guest(&net, permissioned);
+        let (status, body) = net.live(&token, "resolve_youtube_link", json!({
+            "trackId":"local:private",
+            "track":{"provider":"youtube","providerId":"FixtureA_01","title":"Song","artist":"Artist"}
+        })).await;
+        assert!(policy_denied(status, &body), "{status} {body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn guest_dispatch_refuses_every_command_outside_the_guest_allowlist() {
     let net = net().await;
     let specs = burrata_service::catalog::registry();

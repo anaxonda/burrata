@@ -477,6 +477,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
   import TrackBookmarksDialog from "./TrackBookmarksDialog.svelte";
   import { TRACK_BOOKMARKS, type TrackBookmarksContext } from "./lib/track-bookmark-context";
+  import { lookingOnYouTube, youtubeLinkCopier } from "./lib/copy-youtube-link";
   import { TRACK_MENU_DEFAULTS, type TrackMenuDefaults } from "./lib/track-menu-defaults";
   import NoteEditorHost from "./NoteEditorHost.svelte";
   import Dialog from "./Dialog.svelte";
@@ -887,7 +888,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "queueUndo" | "playlistUndo" | "bookmarkAdded" | "beatCorrection" | "monochromeCheck" | "albumSources" | "albumSourceRefused" | null;
+  type NoticeOwner = "youtubeLink" | "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "queueUndo" | "playlistUndo" | "bookmarkAdded" | "beatCorrection" | "monochromeCheck" | "albumSources" | "albumSourceRefused" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
   let albumMissingSearch = $state("");
@@ -2161,7 +2162,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     request: track => { if (desktop() && isSetLike(track)) loadSavedTrackDetections(track); },
     play: playSetEntry,
   });
+  let retryCopy = $state<(() => void) | undefined>();
   setContext<TrackMenuDefaults>(TRACK_MENU_DEFAULTS, {
+    copyYouTube: youtubeLinkCopier(track => call("resolve_youtube_link", { track }), (message, retry) => {
+      retryCopy = retry;
+      setNotice(message, retry || message === lookingOnYouTube ? "persistent" : "transient", "youtubeLink");
+    }),
     play: track => void startPreview(track, false, false),
     playlist: track => void addArtistTrack(track),
     details: track => openPlayerPanel("info", track),
@@ -13845,6 +13851,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <span>{notice}</span>
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(retrySkippedTrack)}>{ytUpdateLabel}</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
+          {#if noticeState.owner === "youtubeLink" && retryCopy}<button type="button" onclick={retryCopy}>Copy</button>{/if}
           {#if noticeState.owner === "albumTimeout" && albumLookupRetry}<button type="button" onclick={() => { const retry = albumLookupRetry; setNotice(""); retry?.(); }}>Retry</button>{/if}
           {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
           {#if noticeState.owner === "playlistUndo" && playlistUndo}<button type="button" onclick={() => void undoPlaylistRemoval()}>Undo</button>{/if}

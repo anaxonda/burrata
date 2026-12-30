@@ -3611,6 +3611,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "cached_spotify_artist_ref",
     "cancel_slskd_search",
     "capture_main_ui",
+    "resolve_youtube_link",
     "catalog_search_verified_playback_links",
     "check_dependencies",
     "check_library_files",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-youtube-link"
+description = "Enables the resolve_youtube_link command without any pre-configured scope."
+commands.allow = ["resolve_youtube_link"]
+
+[[permission]]
+identifier = "deny-resolve-youtube-link"
+description = "Denies the resolve_youtube_link command without any pre-configured scope."
+commands.deny = ["resolve_youtube_link"]

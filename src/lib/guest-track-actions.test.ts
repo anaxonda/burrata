@@ -33,3 +33,12 @@ it("offers the online artist, album and song radio with online search alone", ()
   expect(ids({ searchOnline: true })).toEqual(expect.arrayContaining(["artist", "album", "radio"]));
   for (const hidden of ["artist", "album", "radio"]) expect(ids({})).not.toContain(hidden);
 });
+
+it("allows copying exactly when a guest can play", () => {
+  const handlers = { play: () => {}, copyYouTube: () => {} };
+  for (const permissions of [{}, { library: { mode: "none" } }, { library: { mode: "none" }, searchOnline: true }]) {
+    const actions = limitToGuest(handlers, guest(permissions));
+    expect(Boolean(actions.copyYouTube)).toBe(Boolean(actions.play));
+  }
+  expect(limitToGuest(handlers, allowedFrom({ kind: "party" } as never)).copyYouTube).toBeUndefined();
+});

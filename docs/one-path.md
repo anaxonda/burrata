@@ -339,6 +339,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `resolve_artist_biography_entities` | shared tool | resolve_artist_biography_entities (exact) | pass-through |
 | `resolve_bandcamp_artist_alias` | shared tool | resolve_bandcamp_artist_alias (exact) | pass-through |
 | `resolve_classical_work_composer` | shared tool | resolve_classical_work_composer (exact) | pass-through |
+| `resolve_youtube_link` | shared tool | resolve_youtube_link (adapted) | passes a listing reference |
 | `resolve_portable_playback_candidate` | shared tool | resolve_portable_playback_candidate (adapted) | adapter reshapes arguments or result |
 | `resolve_radio_song` | shared tool | resolve_radio_song (adapted) | adapter reshapes arguments or result |
 | `resolve_radio_station_artwork` | shared tool | resolve_radio_station_artwork (exact) | pass-through |

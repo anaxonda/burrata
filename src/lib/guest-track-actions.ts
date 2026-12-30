@@ -10,6 +10,7 @@ export function limitToGuest(handlers: ActionHandlers, allowed: Allowed): Action
   const listens = allowed.library !== "none" || allowed.search;
   const gates: Record<string, boolean> = {
     play: listens,
+    copyYouTube: listens,
     // Plays on the guest's own device; the recommendations come from the online search.
     radio: allowed.search,
     // From the shared library, or from the online catalog.

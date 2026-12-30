@@ -101,6 +101,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
     if (id.startsWith("shared:")) return radio?.mode === "all" || (radio?.mode === "selected" && radio.stations.includes(id.slice(7)));
     return perms.searchOnline && (id.startsWith("rb:") || (tool === "get_station_details" && ["main","mellow","rock","global","the-north"].includes(id)));
   }
+  if (tool === "resolve_youtube_link") return perms.searchOnline || sharesLibrary || playlists.mode !== "none";
   if (tool === "get_stream_beats") return perms.beats === true;
   if (tool === "browse_jellyfin") return access.jellyfin === true && Boolean(perms.libraryAccess);
   if (tool === "browse_subsonic") return access.subsonic === true && Boolean(perms.libraryAccess);

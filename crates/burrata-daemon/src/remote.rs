@@ -1073,6 +1073,7 @@ mod tests {
         "list_tracks",
         "list_tracks_page",
         "load_youtube_video_description",
+        "resolve_youtube_link",
         "playback_state",
         "prepare_download_match_identity",
         "prepare_spotify_recording_crosswalk",

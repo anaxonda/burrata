@@ -30,6 +30,8 @@ use crate::playback_purpose::Purpose;
 pub mod ai_match;
 #[path = "playback_match.rs"]
 mod policy_matching;
+#[path = "youtube_link.rs"]
+pub mod youtube_link;
 pub use crate::spotify_role_diagnostics;
 pub use burrata_core::spotify_role_context;
 
@@ -63,7 +65,14 @@ fn monochrome_resolver_assessment(
 }
 
 fn store_settings_blocking(store: &Store) -> Result<Settings, String> {
-    store.playback_settings()
+    let mut settings = store.playback_settings()?;
+    if youtube_link::active() {
+        settings.preferred_streaming_source = "youtube".into();
+        settings.streaming_fallback_enabled = false;
+        settings.streaming_fallback_sources.clear();
+        settings.monochrome_lossless_enabled = false;
+    }
+    Ok(settings)
 }
 
 pub(crate) fn run_store_on_blocking_worker<T>(operation: impl FnOnce() -> T) -> T {
@@ -2311,6 +2320,15 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     >,
     native_startup: Option<NativeStartupResolution>,
 ) -> Result<ResolvedSource, String> {
+    let _starting = if preparation.is_none()
+        && !native_operation_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("preparation:"))
+    {
+        Some(youtube_link::STARTS.read().await)
+    } else {
+        None
+    };
     if (native_operation_id
         .as_deref()
         .is_some_and(|id| !id.starts_with("preparation:")))
@@ -3433,7 +3451,9 @@ async fn resolve_with_album(
             .any(|known| known.provider == candidate.provider && known.id == candidate.id)
     };
     let mut tried = false;
-    if eligible {
+    // A link lookup has already checked the saved video. It must not
+    // prefer a library file or launch an unrestricted album recheck.
+    if eligible && !youtube_link::active() {
         if let Some(candidate) = album_source_first(store, track).filter(&untried) {
             tried = true;
             let own = library_copy_of(
@@ -3519,6 +3539,21 @@ pub async fn resolve_inner(
     attempt_limit: usize,
     bypass_local: bool,
 ) -> Result<ResolvedSource, String> {
+    if youtube_link::active() {
+        return Box::pin(resolve_inner_core(
+            store,
+            acquisition,
+            track,
+            selected,
+            cancel,
+            trace,
+            failed,
+            deadline,
+            attempt_limit,
+            false,
+        ))
+        .await;
+    }
     if selected.is_none() {
         if let Some(source) = library_copy_of(
             store,
@@ -3636,10 +3671,13 @@ async fn resolve_inner_core(
     // An explicit "Play anyway" choice for this recording replaces search.
     // A playable local file still wins over the remembered online source.
     let local_only = is_local_only_request(track);
-    let user_choice =
-        (selected.is_none() && !bypass_local && !local_only && track.local_path.is_none())
-            .then(|| user_chosen_candidate(store, track))
-            .flatten();
+    let user_choice = (!youtube_link::active()
+        && selected.is_none()
+        && !bypass_local
+        && !local_only
+        && track.local_path.is_none())
+    .then(|| user_chosen_candidate(store, track))
+    .flatten();
     let user_chosen = user_choice.is_some();
     if user_chosen {
         trace.event(
@@ -3806,14 +3844,14 @@ async fn resolve_inner_core(
             // A valid registered download takes priority over an online binding.
             // If local preflight removed a stale file, resolve only the reviewed
             // provider identity; a failed binding must not become flexible search.
-            let selected = if selected.is_none() && effective_track.local_path.is_none() {
+            let selected = if !youtube_link::active() && selected.is_none() && effective_track.local_path.is_none() {
                 acquisition.playback_host().resolve_portable_candidate(
                     store, acquisition, &effective_track, &settings, cancel.clone(),
                 ).await?
             } else {
                 selected
             };
-            if !bypass_local && selected.is_none()
+            if !youtube_link::active() && !bypass_local && selected.is_none()
                 && !source_resolution_is_pinned(&effective_track, false, &settings, true)
                 && effective_track.local_path.is_none()
             {
@@ -4041,7 +4079,7 @@ async fn resolve_inner_core(
             // Give it one extraction before discovery, using the same recording
             // and transport checks as other automatic candidates.
             let mut acquisition_exclusions = None;
-            if automatic_source && !bypass_local && selected.is_none() && effective_track.local_path.is_none() {
+            if !youtube_link::active() && automatic_source && !bypass_local && selected.is_none() && effective_track.local_path.is_none() {
                 if let Some(candidate) = recorded_acquisition_candidate(
                     &prepared_track, failed, acquisition.bandcamp_playback_enabled(),
                 ).filter(|candidate| trace.can_spend_extraction_for(&candidate.provider))
@@ -5100,6 +5138,9 @@ where
     F: FnOnce(Track) -> Fut,
     Fut: std::future::Future<Output = Result<T, String>> + Send,
 {
+    if youtube_link::active() {
+        return resolve(incoming.clone()).await;
+    }
     let prepared_track = run_store_on_blocking_worker(|| {
         let mut chapter_checked = incoming.clone();
         crate::chapter_hydration::hydrate_chapter_range(&mut chapter_checked)?;
@@ -9014,7 +9055,9 @@ async fn resolve_serial(
         && (exact_youtube_music_selection(track)
             || exact_bandcamp
             || source_resolution_is_pinned(track, selected.is_some(), &settings, true));
-    let linked = if exact_bandcamp {
+    let linked = if youtube_link::active() {
+        None
+    } else if exact_bandcamp {
         if !acquisition.bandcamp_playback_enabled() {
             trace.event(
                 "provider_skipped",
