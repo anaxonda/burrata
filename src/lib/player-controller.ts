@@ -70,11 +70,13 @@ export class LocalPlayerController implements PlayerController {
     const page = this.capabilities();
     if (page.profile !== "owner" && page.profile !== "listening") return {};
     const actions: Actions = {};
-    if (page.pause) {
+    // Losing the grant must still let a listener silence an active browser stream.
+    const snapshot = this.bridge.snapshot;
+    if (page.pause || (page.profile === "listening" && snapshot?.track && snapshot.status !== "idle")) {
       actions.pause = { label: "Pause" };
-      actions.resume = { label: "Play" };
       actions.stop = { label: "Stop" };
     }
+    if (page.pause) actions.resume = { label: "Play" };
     if (page.skip === "direct") {
       actions.next = { label: "Next" };
       actions.previous = { label: "Previous" };
