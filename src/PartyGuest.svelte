@@ -173,7 +173,7 @@
     busy = true;
     notice = "";
     try {
-      await player.command({ action: "next" });
+      await player.guestSkip();
       flash(player.skipped ? "Skipped" : "Vote counted");
     } catch (failure) {
       fail(errorText(failure, "Could not vote."));

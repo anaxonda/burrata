@@ -90,6 +90,31 @@ it("uses the current party revision for delegated pause and drop and never grant
   }
 });
 
+it("adds once on browsers without AbortSignal.throwIfAborted", async () => {
+  const { player, send } = fixture();
+  await player.refresh();
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "throwIfAborted");
+  try {
+    Reflect.deleteProperty(AbortSignal.prototype, "throwIfAborted");
+    await player.command({ action: "queue", tracks: [player.state!.track!], mode: "append" }, new AbortController().signal);
+    expect(send.mock.calls.filter(([tool]) => tool === "party_add_to_queue")).toEqual([["party_add_to_queue", { trackId: "same" }]]);
+  } finally {
+    if (descriptor) Object.defineProperty(AbortSignal.prototype, "throwIfAborted", descriptor);
+  }
+});
+
+it("offers only the ended session's playlist even when the previous party had the same name", async () => {
+  for (const songs of [1, 0]) {
+    const { player, view } = fixture();
+    view.history = [{ id: "1", title: "Song", artist: "Band", addedBy: "Ann" }].slice(0, songs);
+    await player.refresh();
+    view.active = false;
+    await player.refresh();
+    expect(player.playlist?.tracks ?? []).toEqual(view.history);
+    if (!songs) expect(player.playlist).toBeNull();
+  }
+});
+
 it("drops stale reads, including a poll that returns after removal", async () => {
   const { player, view, send } = fixture();
   let finish!: (value: PartyGuestState) => void;

@@ -14,7 +14,7 @@ vi.mock("./lib/api", () => ({
   desktop: () => false,
   call: async (command: string, args?: Record<string, unknown>) => {
     // Outside a browser transport the party helper wraps the tool's arguments.
-    const inner = (args?.arguments ?? {}) as Record<string, unknown>;
+    const inner = (command === "party_control" ? args : args?.arguments ?? {}) as Record<string, unknown>;
     calls.push({ command, args: inner });
     const handler = handlers[command];
     if (!handler) throw new Error(`unexpected ${command}`);
@@ -129,7 +129,7 @@ describe("PartyGuest", () => {
     expect(target.textContent).not.toContain("Settings");
   });
 
-  it("lets a guest rename themselves from the name at the top and remembers it", async () => {
+  it.each([false, true])("confirms a rename only after saving it (offline: %s)", async offline => {
     handlers = { get_party_state: () => base, party_rename_self: (args) => ({ name: String(args?.name).slice(0, 24) }) };
     const target = render({ name: "Ann" });
     await settle();
@@ -138,10 +138,21 @@ describe("PartyGuest", () => {
     who.click();
     await settle();
     const input = target.querySelector<HTMLInputElement>('[data-testid="party-who-form"] input')!;
+    if (offline) {
+      handlers.get_party_state = () => { throw new Error("Offline"); };
+      window.dispatchEvent(new Event("focus"));
+      await settle();
+    }
     input.value = "Annie";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector("form.who-edit")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
+    if (offline) {
+      expect(calls.some(c => c.command === "party_rename_self")).toBe(false);
+      expect(by(target, "party-notice")?.textContent).toBe("Could not change your name.");
+      expect(by(target, "party-who-form")).not.toBeNull();
+      return;
+    }
     expect(calls.find((c) => c.command === "party_rename_self")?.args).toEqual({ name: "Annie" });
     expect(localStorage.getItem("burrata.party.name") ?? sessionStorage.getItem("burrata.party.name")).toBe("Annie");
     expect(target.querySelector('[data-testid="party-who-form"]')).toBeNull();
@@ -153,6 +164,25 @@ describe("PartyGuest", () => {
     await settle();
     expect(target.querySelector("[data-testid=party-up-next-count]")!.textContent).toBe("(1)");
     expect(target.querySelectorAll("[data-testid=party-queue] li").length).toBe(1);
+  });
+
+  it.each(["party-mini-skip", "party-skip"])("counts a delegated host's vote from %s without dropping the song", async id => {
+    handlers = {
+      get_party_state: () => ({ ...base, capabilities: { version: 1, manageParty: true, skip: "vote", sources: [] },
+        skip: { mode: "vote", votes: 0, needed: 3 } }),
+      party_vote_skip: () => ({ skipped: false, votes: 1, needed: 3 }),
+      party_control: () => ({ partyId: "p", revision: 1 }),
+    };
+    const target = render();
+    await settle();
+    if (id === "party-skip") await openTab(target, NOW);
+    const button = by(target, id)!;
+    expect(button.getAttribute("aria-label")).toBe("Vote to skip");
+    button.click();
+    await settle();
+    expect(calls.filter(c => c.command === "party_vote_skip")).toHaveLength(1);
+    expect(calls.some(c => c.command === "party_control" && c.args?.action === "drop")).toBe(false);
+    expect(by(target, "party-notice")?.textContent).toBe("Vote counted");
   });
 
   it("votes to skip and shows server errors from the limits", async () => {

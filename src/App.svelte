@@ -176,7 +176,7 @@
   import type { ComposerArtistTarget } from "./lib/classical-library";
   import LazyView from "./LazyView.svelte";
   import PartyControls from "./PartyControls.svelte";
-  import { GUEST_SEARCH_SOURCES, limitText, lastParty, savePartyPlaylist, addBlockedReason } from "./lib/party";
+  import { GUEST_SEARCH_SOURCES, limitText, savePartyPlaylist, addBlockedReason } from "./lib/party";
   import PartySpeaker from "./PartySpeaker.svelte";
   let startedGuestParty = $state(false);
   let partyBarHeight = $state(0);
@@ -13936,8 +13936,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#if !showFullNowPlaying}{@render deviceDownload()}{/if}
     {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>
-      {#if remoteParty && lastParty()}
-        {@const saved = lastParty()!}
+      {#if remoteParty?.playlist}
+        {@const saved = remoteParty.playlist}
         <button type="button" onclick={() => void savePartyPlaylist(saved).catch(failure => setNotice(String(failure)))}>Save this party's playlist</button>
       {/if}
     {:else if webDevice.active?.guest && webDevice.sharingClosed}<p class="banner error" role="status" data-testid="guest-sharing-closed">{SHARING_CLOSED_TEXT}</p>{/if}

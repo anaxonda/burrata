@@ -7,6 +7,7 @@ vi.mock("svelte", async () => import("../node_modules/svelte/src/index-client.js
 import { setTransport, transport } from "./lib/transport";
 import { HttpTransport } from "./lib/http-transport";
 import { webDevice } from "./lib/web-device.svelte";
+import { rememberParty } from "./lib/party";
 import { GuestStore } from "./lib/guest-store";
 import App from "./App.svelte";
 
@@ -28,6 +29,7 @@ it("uses only the party session for search, playback, history and ownership on t
   const audio = vi.fn();
   vi.stubGlobal("Audio", audio);
   const track = { id: "deezer:1", provider: "deezer", title: "First", artist: "Band" };
+  rememberParty("Previous party", [{ ...track, addedBy: "Ann" }]);
   const item = { entryId: "a", track, addedBy: "Ann", own: true };
   const view = {
     active: true, partyName: "Test party", status: "playing",
@@ -123,5 +125,6 @@ it("uses only the party session for search, playback, history and ownership on t
   await webDevice.party!.refresh();
   await vi.waitFor(() => expect(document.body.textContent).toContain("The party has ended."));
   expect(button(".party-vote")).toBeNull();
+  expect(document.body.textContent).not.toContain("Save this party's playlist");
   expect(http.allows("party_add_to_queue")).toBe(false);
 }, 15000);

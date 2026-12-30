@@ -29,6 +29,7 @@ export class PartyPlayer implements PlayerController {
   private stop?: () => void;
   view: PartyGuestState | null = null;
   ended = "";
+  playlist: ReturnType<typeof rememberParty> = null;
 
   constructor(private request: Request, private record?: (track: Track, name: string) => void,
     private clock = () => performance.now()) {}
@@ -139,7 +140,7 @@ export class PartyPlayer implements PlayerController {
         skip: view.skip, you: view.you,
       };
       const name = view.partyName || view.settings?.hostName || "Party";
-      rememberParty(name, view.history);
+      this.playlist = rememberParty(name, view.history);
       if (status === "playing" && item && this.heard !== item.entryId && this.page.personal) {
         this.heard = item.entryId;
         this.record?.(queue[0]!, name);
@@ -179,15 +180,28 @@ export class PartyPlayer implements PlayerController {
   }
 
   async rename(name: string) {
-    if (!this.sample?.connected || !name.trim() || this.busy) return;
+    if (!this.sample?.connected || !name.trim() || this.busy) throw new Error("Could not change your name.");
     await this.mutate(async send => {
       const result = await send<{ name: string }>("party_rename_self", { name: name.trim() });
       savePartyName(result.name);
     });
   }
 
+  // Guest controls follow the party rule even when the guest also has host controls.
+  async guestSkip(signal?: AbortSignal) {
+    const mode = this.page.skip;
+    if (!this.supports({ action: "next" }) || mode === "off" ||
+        (mode === "vote" && (!this.sample?.skip || !this.sample.you || this.sample.you.votedToSkip))) {
+      throw new Error("Could not vote.");
+    }
+    await this.mutate(async send => {
+      const result = await send<{ skipped: boolean }>("party_vote_skip");
+      this.skipped = result?.skipped === true;
+    }, signal);
+  }
+
   async command(cmd: NativeCommand, signal?: AbortSignal) {
-    signal?.throwIfAborted();
+    if (cmd.action === "next" && !this.page.manageParty) return this.guestSkip(signal);
     if (!this.supports(cmd)) throw new Error(this.blocked || "Playback unavailable");
     await this.mutate(async send => {
       if (cmd.action === "play" || cmd.action === "queue") {
@@ -200,14 +214,12 @@ export class PartyPlayer implements PlayerController {
         const action = cmd.action === "remove" && !this.page.manageParty ? "removeOwn" :
           cmd.action === "pause" || cmd.action === "resume" ? "pause" : "drop";
         await send("party_control", { action, partyId, revision, entryId, ...(action === "pause" ? { paused: cmd.action === "pause" } : {}) });
-      } else if (cmd.action === "next") {
-        const result = await send<{ skipped: boolean }>("party_vote_skip");
-        this.skipped = result?.skipped === true;
       } else await send("party_set_paused", { paused: cmd.action === "pause" });
     }, signal);
   }
 
   private async mutate(work: (send: <T>(tool: string, args?: Record<string, unknown>) => Promise<T>) => Promise<void>, signal?: AbortSignal) {
+    if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
     this.read?.abort();
     this.read = undefined;
     const write = this.write = new AbortController();
@@ -216,7 +228,7 @@ export class PartyPlayer implements PlayerController {
     const timer = setTimeout(abort, 15000);
     const send = async <T>(tool: string, args = {}) => {
       const result = await this.request<T>(tool, args, write.signal);
-      write.signal.throwIfAborted();
+      if (write.signal.aborted) throw write.signal.reason ?? new DOMException("Aborted", "AbortError");
       return result;
     };
     this.publish();

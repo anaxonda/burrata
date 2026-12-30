@@ -30,7 +30,7 @@ function context() {
   const commands = [];
   const value = {
     commands, console, clearTimeout, setTimeout, AbortController, untrack: read => read(), portablePlaybackSource: () => null, error: "",
-    clearPlaybackSkipNotice: () => {}, nativeSnapshot: null, playbackLoadSequence: 0,
+    clearPlaybackSkipNotice: () => {}, nativeSnapshot: null, remoteParty: null, playbackLoadSequence: 0,
     resolvingPlayback: false, pendingPlaybackTrack: null, lastRequestedPlaybackTrack: null,
     playbackOperationTrace: () => ({}), playbackRunGeneration: 0,
     cancelRadioIdentification: () => {}, autoTimer: undefined, setAutomationPlaybackOwner: () => {},
