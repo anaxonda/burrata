@@ -427,9 +427,21 @@ async fn public_replay_respects_album_refusals_and_keeps_failed_extractions_on_t
     );
 }
 
+// Age only the recording reservation. The daily guest counter shares its namespace.
+fn expire_guest_reservation(dir: &tempfile::TempDir) {
+    let db = rusqlite::Connection::open(dir.path().join("ai.sqlite")).unwrap();
+    let changed = db.execute(
+        "UPDATE provider_cache SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',expires_at,'-24 hours','-1 minute')
+         WHERE namespace='library.ai-requests.v1' AND key LIKE 'retry:%'
+         AND julianday(expires_at) BETWEEN julianday('now','+23 hours','+59 minutes') AND julianday('now','+24 hours','+1 minute')",
+        [],
+    ).unwrap();
+    assert_eq!(changed, 1);
+}
+
 #[tokio::test]
 async fn guest_refuses_fresh_metadata_then_plays_closest_without_changing_owner_choice() {
-    let (_dir, server) = store();
+    let (dir, server) = store();
     let track = named("guest-closest");
     let channel = "Han Seo-Bin - Topic";
     let stale = upload("aaaaaaaaaaa", &track.title, channel, 229.);
@@ -458,6 +470,7 @@ async fn guest_refuses_fresh_metadata_then_plays_closest_without_changing_owner_
             server
                 .remember_ai_match_nothing(&track.id, "expired", 0)
                 .unwrap();
+            expire_guest_reservation(&dir);
         }
         let (_public_dir, public) = store();
         let mut settings = public.settings().unwrap();
@@ -1105,6 +1118,7 @@ impl ChatCompletionTransport for FakeAi {
             .pop()
             .ok_or(ChatTransportFailure::Network)?;
         Ok(ChatCompletionHttpResponse {
+            retry_after: None,
             status: if answer == "HTTP 429" { 429 } else { 200 },
             content_length: None,
             body: json!({"choices":[{"message":{"content":answer}}]})
@@ -1116,6 +1130,7 @@ impl ChatCompletionTransport for FakeAi {
 
 pub(super) fn asker(store: &Arc<Store>, ai: Arc<FakeAi>, track: Track) -> Arc<Asker> {
     Arc::new(Asker {
+        status: Default::default(),
         listener: None,
         catalog: store.clone(),
         store: store.clone(),
@@ -2217,7 +2232,7 @@ async fn a_scheduled_transport_failure_allows_one_paid_retry_after_expiry() {
     next.still_next = Some(Arc::new(|_| true));
     assert!(next.ask(&[], true).await.is_err());
     let key = nothing_key(&next.connection, &track);
-    assert!(store.ai_match_found_nothing(&track.id, &key).unwrap());
+    assert!(!store.ai_match_found_nothing(&track.id, &key).unwrap());
     next.still_next = None;
     next.ask(&[], true).await.unwrap();
     assert_eq!(ai.calls.load(Ordering::SeqCst), 1);
@@ -2682,5 +2697,378 @@ async fn answers_have_safe_distinct_reasons() {
         assert_eq!(wait["phase"], "album_wait");
         assert_eq!(wait["details"]["cacheHit"], false);
         assert!(!wait.to_string().contains("private"));
+    }
+}
+
+#[tokio::test]
+async fn http_refusals_pause_matching_without_pinning_the_song() {
+    use crate::connections::ConnectionUpdate;
+    use axum::http::StatusCode;
+    for (code, detail, reason, seconds) in [
+        (200, "embedded", ServiceRefusal::Credit, 600),
+        (200, "choice", ServiceRefusal::Credit, 600),
+        (
+            200,
+            "busy",
+            ServiceRefusal::Busy(Duration::from_secs(180)),
+            180,
+        ),
+        (401, "invalid", ServiceRefusal::Key, 600),
+        (402, "insufficient", ServiceRefusal::Credit, 600),
+        (403, "Key limit exceeded", ServiceRefusal::Credit, 600),
+        (403, "denied", ServiceRefusal::Key, 600),
+        (
+            429,
+            "slow down",
+            ServiceRefusal::Busy(Duration::from_secs(73)),
+            73,
+        ),
+        (404, "unknown model", ServiceRefusal::Model, 600),
+        (400, "invalid model", ServiceRefusal::Model, 600),
+        (503, "unavailable", ServiceRefusal::Unreachable, 0),
+    ] {
+        let (_directory, store) = store();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let app = axum::Router::new().fallback(move || {
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    let error = match detail {
+                        "choice" => json!({"choices":[{"error":{"code":402}}]}),
+                        "busy" => json!({"error":{"code":429}}),
+                        _ => {
+                            json!({"error":{"code":402,"message":format!("{detail} private-echo")}})
+                        }
+                    };
+                    let wait = if detail == "busy" { "180" } else { "73" };
+                    (
+                        StatusCode::from_u16(code).unwrap(),
+                        [("retry-after", wait)],
+                        axum::Json(error),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        [("retry-after", "0")],
+                        axum::Json(json!({"choices":[{"message":{"content":r#"{"match":0}"#}}]})),
+                    )
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let manager = playback_manager(
+            &store,
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let connections = manager.connections();
+        let connection = connections.ai_connection(AiTask::SongMatching).unwrap();
+        let track = named(&format!("refused-{code}-{seconds}"));
+        let key = nothing_key(&connection, &track);
+        let ask = |track: Track, ai: AiUse| {
+            let manager = &manager;
+            let store = &store;
+            async move {
+                let mut trace = SourceTrace::new(None, None, None);
+                let evidence = Arc::new(Mutex::new(
+                    crate::playback_failure::PlaybackStartupEvidence::default(),
+                ));
+                trace.startup_evidence = Some(evidence.clone());
+                let (_stop, cancel) = watch::channel(false);
+                let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+                let settings = store.settings().unwrap();
+                allowing(
+                    ai,
+                    ask_for_playback(
+                        store,
+                        manager,
+                        &track,
+                        &settings,
+                        cancel,
+                        &trace,
+                        deadline,
+                        deadline.instant(),
+                        Arc::new(AtomicBool::new(true)),
+                    ),
+                )
+                .await;
+                let unavailable = evidence.lock().unwrap().ai_matching_unavailable;
+                unavailable
+            }
+        };
+        let first_use = if code == 403 {
+            store
+                .remember_guest_songs_from([track.id.as_str()], "listener")
+                .unwrap();
+            store.set_guest_ai_gate(Arc::new(|device, _, queued| {
+                (queued && device == "listener").then_some(2)
+            }));
+            AiUse::Ask
+        } else {
+            AiUse::Next(Arc::new(|_| true))
+        };
+        assert!(ask(track.clone(), first_use).await);
+        assert!(!store.ai_match_found_nothing(&track.id, &key).unwrap());
+        let status = connections.status().unwrap().ai_matching_error.unwrap();
+        assert_eq!(
+            status,
+            format!("AI matching couldn't help: {}", reason.reason())
+        );
+        let state = connections.matching_status();
+        assert_eq!(state.paused(), seconds != 0);
+        if seconds != 0 {
+            assert!(ask(named("another-refused-song"), AiUse::Ask).await);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            if code == 401 || detail == "choice" {
+                connections
+                    .update(ConnectionUpdate {
+                        settings: connections.settings().unwrap(),
+                        lyrics_translation_api_key: Some("replacement".into()),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            } else if code == 404 {
+                let mut settings = connections.settings().unwrap();
+                settings.lyrics_translation.model = "another/model".into();
+                connections
+                    .update(ConnectionUpdate {
+                        settings,
+                        ..Default::default()
+                    })
+                    .unwrap();
+            } else if code == 402 {
+                let mut settings = store.settings().unwrap();
+                settings.ai_matching.ask = AskAi::OnlyWhenNothingMatches;
+                store.save_settings(&settings).unwrap();
+            } else {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(seconds - 1)).await;
+                assert!(state.paused());
+                tokio::time::advance(Duration::from_secs(1)).await;
+                assert!(!state.paused());
+                // Resuming real time can move back to the original clock.
+                state.record(None);
+                tokio::time::resume();
+            }
+            assert!(!connections.matching_status().paused());
+        }
+        if code == 503 {
+            // A server error may follow a paid completion. Only this recording
+            // stays on cooldown, even though the service is available for retries.
+            assert!(!ask(track.clone(), AiUse::Ask).await);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(!store.ai_match_found_nothing(&track.id, &key).unwrap());
+            store
+                .remember_ai_match_refusal(
+                    &track.id,
+                    &key,
+                    &billing_identity(&connection, &track),
+                    0,
+                )
+                .unwrap();
+        }
+        assert!(!ask(track.clone(), AiUse::Ask).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{code} {detail}");
+        let current = connections.ai_connection(AiTask::SongMatching).unwrap();
+        assert!(store
+            .ai_match_found_nothing(&track.id, &nothing_key(&current, &track))
+            .unwrap());
+        assert!(connections.status().unwrap().ai_matching_error.is_none());
+        assert!(!ask(track.clone(), AiUse::Ask).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[tokio::test]
+async fn missing_key_and_unreachable_service_are_distinct_from_no_match() {
+    let (_dir, store) = store();
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let manager = playback_manager(
+        &store,
+        format!("http://{}/v1", socket.local_addr().unwrap()),
+    );
+    drop(socket);
+    let connections = manager.connections();
+    let mut ask = Arc::into_inner(asker(&store, FakeAi::new(&[]), named("unreachable"))).unwrap();
+    ask.status = connections.matching_status();
+    ask.connection = ask.status.connection(&manager).unwrap();
+    ask.transport = Arc::new(ReqwestChatCompletionTransport);
+    assert!(ask.ask(&[], true).await.is_err());
+    assert!(!ask.status.paused());
+    assert!(ask.status.message().unwrap().contains("couldn't reach"));
+    assert!(!store
+        .ai_match_found_nothing(&ask.track.id, &nothing_key(&ask.connection, &ask.track))
+        .unwrap());
+    connections
+        .set_credential("lyrics_translation", "", false)
+        .unwrap();
+    let state = connections.matching_status();
+    assert!(state.connection(&manager).is_none());
+    assert!(state.paused());
+    assert!(state.message().unwrap().contains("missing or invalid"));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstReply {
+    Truncated,
+    GatewayTimeout,
+    PaymentRequired,
+}
+
+async fn interrupted_service(reply: FirstReply) -> (String, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut socket = BufReader::new(socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if socket.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+            }
+            assert!((1..=MAX_REQUEST_BYTES).contains(&length));
+            socket.read_exact(&mut vec![0; length]).await.unwrap();
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            let reply = if first && reply == FirstReply::GatewayTimeout {
+                "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else if first && reply == FirstReply::PaymentRequired {
+                "HTTP/1.1 402 Payment Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{"
+            };
+            socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    (address, calls)
+}
+
+#[tokio::test]
+async fn interrupted_guest_question_stays_reserved_across_sessions_and_restart() {
+    for reply in [
+        FirstReply::Truncated,
+        FirstReply::GatewayTimeout,
+        FirstReply::PaymentRequired,
+    ] {
+        check_guest_reservation(reply).await;
+    }
+}
+
+async fn check_guest_reservation(reply: FirstReply) {
+    let (dir, initial) = store();
+    let (address, calls) = interrupted_service(reply).await;
+    let track = named("guest-interrupted");
+    let (_public_dir, public) = store();
+    let isolated = playback_manager(&public, "http://127.0.0.1:1/v1".into());
+    let settings = public.settings().unwrap();
+    drop(initial);
+    let mut expected = 1;
+    for round in 0..3 {
+        if round == 2 {
+            expire_guest_reservation(&dir);
+            expected += 1;
+        }
+        let server =
+            Arc::new(crate::test_support::open_store(&dir.path().join("ai.sqlite")).unwrap());
+        server.set_guest_ai_gate(Arc::new(|_, _, _| Some(u32::MAX)));
+        let manager = Arc::new(playback_manager(&server, address.clone()));
+        let connection = manager
+            .connections()
+            .ai_connection(AiTask::SongMatching)
+            .unwrap();
+        for device in ["first", "first", "second"] {
+            let trace = SourceTrace::new(None, None, None);
+            let (_stop, cancel) = watch::channel(false);
+            let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+            let lookup = ask_for_playback(
+                &public,
+                &isolated,
+                &track,
+                &settings,
+                cancel,
+                &trace,
+                deadline,
+                deadline.instant(),
+                Arc::new(AtomicBool::new(true)),
+            );
+            let result = guest_stream(
+                device.into(),
+                manager.clone(),
+                Purpose::GuestListens.scope(lookup),
+            )
+            .await;
+            assert!(matches!(result, Help::Nothing));
+            assert_eq!(calls.load(Ordering::SeqCst), expected);
+            assert!(!server
+                .ai_match_found_nothing(&track.id, &nothing_key(&connection, &track))
+                .unwrap());
+            if reply == FirstReply::PaymentRequired && expected == 1 {
+                manager
+                    .connections()
+                    .set_credential("lyrics_translation", "replacement", false)
+                    .unwrap();
+                expected += 1;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn automatic_soulseek_retries_rejections_but_not_lost_replies() {
+    use crate::connections::ConnectionUpdate;
+    for reply in [
+        FirstReply::Truncated,
+        FirstReply::GatewayTimeout,
+        FirstReply::PaymentRequired,
+    ] {
+        let rejected = reply == FirstReply::PaymentRequired;
+        let (dir, initial) = store();
+        let path = dir.path().join("ai.sqlite");
+        drop(initial);
+        let (address, calls) = interrupted_service(reply).await;
+        let track = named("automatic-interrupted");
+        for round in 0..2 {
+            if round == 1 && !rejected {
+                // The persistent cache uses wall time, not Tokio's clock.
+                let db = rusqlite::Connection::open(&path).unwrap();
+                let changed = db.execute("UPDATE provider_cache SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',expires_at,'-1 hour') WHERE namespace=?1 AND json_extract(payload,'$.pending')=1",
+                    [crate::storage::ai_match::SOULSEEK_QUESTIONS]).unwrap();
+                assert_eq!(changed, 1);
+            }
+            let db = Arc::new(crate::test_support::open_store(&path).unwrap());
+            let manager = playback_manager(&db, address.clone());
+            let connections = manager.connections();
+            let mut settings = connections.settings().unwrap();
+            settings.slskd.enabled = true;
+            settings.slskd.base_url = "http://127.0.0.1:1".into();
+            connections
+                .update(ConnectionUpdate {
+                    settings,
+                    slskd_api_key: Some("fixture".into()),
+                    lyrics_translation_api_key: (round == 1 && rejected)
+                        .then(|| "replacement".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            let (_keep, cancel) = watch::channel(false);
+            let policy = db.settings().unwrap();
+            assert!(
+                soulseek::automatic(&manager, &track, vec![], &policy, false, &[], cancel)
+                    .await
+                    .is_none()
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                if rejected { round + 1 } else { 1 }
+            );
+        }
     }
 }

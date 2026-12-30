@@ -66,3 +66,9 @@ export function withPlay(value: AiMatching, playAfterSeconds: number): Correctio
 export function matchedByAi(candidate: Pick<Candidate, "sourceMetadata"> | null | undefined): boolean {
   return candidate?.sourceMetadata?.aiMatched === true;
 }
+
+export const aiUnavailable = "AI matching isn't available right now.";
+
+export function matchingNotice(host: boolean, detail?: string) {
+  return host && detail ? detail : aiUnavailable;
+}

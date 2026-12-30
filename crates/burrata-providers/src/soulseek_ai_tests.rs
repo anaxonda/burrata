@@ -34,6 +34,7 @@ async fn only_file_facts_are_sent_and_injected_commands_cannot_change_the_answer
     ]);
     let a = asker(&store, ai.clone(), named("chooser-privacy"));
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &a.track,
         connection: &a.connection,
@@ -80,6 +81,7 @@ async fn empty_search_tries_only_new_words_and_reuses_the_answer() {
     ]);
     let a = asker(&store, ai.clone(), named("chooser-empty"));
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &a.track,
         connection: &a.connection,
@@ -106,6 +108,7 @@ async fn guest_and_disabled_matching_cannot_spend() {
     let ai = FakeAi::new(&[]);
     let a = asker(&store, ai.clone(), named("chooser-guest"));
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &a.track,
         connection: &a.connection,
@@ -131,6 +134,7 @@ async fn a_file_accepted_by_the_download_rules_skips_ai() {
     track.album = None;
     let a = asker(&store, ai.clone(), track);
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &a.track,
         connection: &a.connection,
@@ -180,6 +184,7 @@ async fn automatic_choice_is_bound_to_file_and_reused_after_restart() {
     let settings = store.settings().unwrap();
     let a = asker(&store, ai.clone(), track.clone());
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &track,
         connection: &a.connection,
@@ -230,6 +235,7 @@ async fn automatic_choice_is_bound_to_file_and_reused_after_restart() {
     let store = Arc::new(crate::test_support::open_store(&dir.path().join("ai.sqlite")).unwrap());
     let a = asker(&store, ai.clone(), track.clone());
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &track,
         connection: &a.connection,
@@ -258,6 +264,7 @@ async fn automatic_choice_is_bound_to_file_and_reused_after_restart() {
     store.carry_ai_limits_into(&restored).unwrap();
     assert!(refused(&restored, &track, &chosen));
     let restored_search = Search {
+        status: Default::default(),
         store: &restored,
         ..search
     };
@@ -302,6 +309,7 @@ async fn automatic_job_stops_before_touching_an_existing_library_file() {
     let a = asker(&store, ai.clone(), track.clone());
     let settings = store.settings().unwrap();
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &track,
         connection: &a.connection,
@@ -366,6 +374,7 @@ async fn same_named_files_keep_their_peer_and_a_tribute_cannot_win() {
     let ai = FakeAi::new(&[r#"{"choice":1}"#, r#"{"choice":1}"#]);
     let a = asker(&store, ai.clone(), named("peer-binding"));
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &a.track,
         connection: &a.connection,
@@ -405,6 +414,7 @@ async fn escaped_long_filenames_fit_and_cannot_select_an_unsent_file() {
     let ai = FakeAi::new(&[r#"{"choice":60}"#]);
     let a = asker(&store, ai.clone(), named("long-peer"));
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &a.track,
         connection: &a.connection,
@@ -445,6 +455,7 @@ async fn automatic_no_choice_survives_peer_churn_restart_and_restore() {
     {
         let a = asker(&original, ai.clone(), track.clone());
         let search = Search {
+            status: Default::default(),
             store: &original,
             track: &track,
             connection: &a.connection,
@@ -466,6 +477,7 @@ async fn automatic_no_choice_survives_peer_churn_restart_and_restore() {
     reopened.carry_ai_limits_into(&restored).unwrap();
     for (round, store) in [(2, reopened.as_ref()), (3, &restored)] {
         let search = Search {
+            status: Default::default(),
             store,
             track: &track,
             connection: &a.connection,
@@ -486,6 +498,7 @@ async fn short_tribute_folders_block_suggestions_and_grants() {
     let ai = FakeAi::new(&[r#"{"choice":1}"#; 3]);
     let a = asker(&store, ai.clone(), named("short-tribute"));
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &a.track,
         connection: &a.connection,
@@ -539,6 +552,7 @@ async fn only_a_corrected_requested_length_reopens_the_same_question() {
     ] {
         track.duration_seconds = Some(seconds);
         let search = Search {
+            status: Default::default(),
             store: &store,
             track: &track,
             connection: &a.connection,
@@ -555,6 +569,7 @@ async fn upgrading_does_not_repeat_an_active_question_without_a_length_key() {
     let ai = FakeAi::new(&[]);
     let a = asker(&store, ai.clone(), named("legacy-question"));
     let search = Search {
+        status: Default::default(),
         store: &store,
         track: &a.track,
         connection: &a.connection,
@@ -572,4 +587,24 @@ async fn upgrading_does_not_repeat_an_active_question_without_a_length_key() {
         .unwrap();
     assert_eq!(search.pick(&[row]).await, None);
     assert!(ai.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn service_refusal_releases_the_soulseek_question() {
+    let (_dir, store) = store();
+    let ai = FakeAi::new(&["HTTP 429", r#"{"queries":["another spelling"]}"#]);
+    let a = asker(&store, ai.clone(), named("soulseek-refused-question"));
+    let mut search = Search {
+        status: Default::default(),
+        store: &store,
+        track: &a.track,
+        connection: &a.connection,
+        transport: ai.as_ref(),
+    };
+    assert!(search.ask(WORDS, vec![]).await.is_none());
+    assert!(search.status.paused());
+    search.status = Default::default();
+    let answer = search.ask(WORDS, vec![]).await.unwrap();
+    assert_eq!(answer["queries"][0], "another spelling");
+    assert_eq!(ai.sent.lock().unwrap().len(), 2);
 }

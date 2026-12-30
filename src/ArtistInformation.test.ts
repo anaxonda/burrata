@@ -75,11 +75,15 @@ it("asks for an AI text only when the sources know nothing, and labels it", asyn
   expect(written).toContain("A singer from Lyon.");
   expect(written).toContain("Written by AI, may contain mistakes · test/info");
   expect(asked()).toEqual([["get_artist_ai_text", {track:{title:"Paper Lantern",artist:"Annelise",album:null,releaseDate:null,genre:null,label:null}}]]);
+  callMock.mockRejectedValueOnce(new Error("[credit] private provider text"));
+  const refused = await show(async () => null);
+  expect(refused).toContain("Your AI key is out of credit or has reached its limit.");
+  expect(refused).not.toContain("private provider text");
   // A biography, a busy source or a missing title: no request.
   expect(await show(async () => ({artist:{name:"Annelise"},biography:"Real.",links:[]}))).not.toContain("Written by AI");
   await show(async () => { throw new Error("busy"); });
   await show(async () => null, {title:""});
-  expect(asked()).toHaveLength(1);
+  expect(asked()).toHaveLength(2);
   // The AI does not know the artist either.
   note.text = null as never;
   expect(await show(async () => null, {id:"radio:2"})).toContain("Artist information is not available for this recording.");

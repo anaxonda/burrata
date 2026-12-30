@@ -4,6 +4,11 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte browser runtime.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+vi.mock("./lib/api", async importOriginal => {
+ const api = await importOriginal<typeof import("./lib/api")>();
+ return {...api, call: (command: string, args?: Record<string, unknown>) =>
+   command === "get_artist_ai_text" ? Promise.resolve(null) : api.call(command, args)};
+});
 import NowPlayingView from "./NowPlayingView.svelte";
 import type { Track } from "./lib/types";
 import type { ArtistProfile } from "./lib/artist-types";

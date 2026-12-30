@@ -1,5 +1,7 @@
 //! Persisted connection preferences and OS-keyring credentials.
+use crate::playback_sources::ai_match::MatchingStatus;
 use crate::storage::Store;
+use burrata_core::models::AiMatchingSettings;
 #[cfg(not(target_os = "android"))]
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
@@ -497,6 +499,8 @@ pub struct CredentialStatus {
 pub struct ConnectionStatus {
     #[serde(default)]
     pub ai_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_matching_error: Option<String>,
     pub settings: ConnectionSettings,
     pub slskd_credential: CredentialStatus,
     pub discogs_credential: CredentialStatus,
@@ -522,6 +526,7 @@ pub struct ConnectionStatus {
 pub struct ConnectionManager {
     store: Arc<Store>,
     ai_lock: Mutex<String>,
+    matching: Mutex<Option<(String, AiMatchingSettings, Arc<MatchingStatus>)>>,
     session: Mutex<HashMap<String, String>>,
     keyring: Arc<dyn CredentialStore>,
     credential_errors: Mutex<HashMap<&'static str, CredentialErrorState>>,
@@ -538,6 +543,7 @@ impl ConnectionManager {
     pub fn new(store: Arc<Store>) -> Self {
         Self {
             store,
+            matching: Mutex::default(),
             ai_lock: Mutex::new(uuid::Uuid::new_v4().to_string()),
             session: Mutex::new(HashMap::new()),
             // This crate's own tests never see the real keyring.
@@ -555,6 +561,7 @@ impl ConnectionManager {
     pub fn with_keyring(store: Arc<Store>, keyring: Arc<dyn CredentialStore>) -> Self {
         Self {
             store,
+            matching: Mutex::default(),
             ai_lock: Mutex::new(uuid::Uuid::new_v4().to_string()),
             session: Mutex::new(HashMap::new()),
             keyring,
@@ -579,6 +586,29 @@ impl ConnectionManager {
 
     pub fn has_synced_ai_key(&self) -> Result<bool, String> {
         self.store.json_preference_exists(SYNCED_AI_URL)
+    }
+
+    // Late replies affect only the connection and matching policy that sent them.
+    fn matching_locked(&self, revision: &str) -> Arc<MatchingStatus> {
+        let policy = self
+            .store
+            .playback_settings()
+            .unwrap_or_default()
+            .ai_matching;
+        let mut slot = self.matching.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((saved, settings, state)) = slot.as_ref() {
+            if saved == revision && *settings == policy {
+                return state.clone();
+            }
+        }
+        let state = Arc::new(MatchingStatus::default());
+        *slot = Some((revision.to_owned(), policy, state.clone()));
+        state
+    }
+
+    pub(crate) fn matching_status(&self) -> Arc<MatchingStatus> {
+        let revision = self.ai_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.matching_locked(&revision)
     }
 
     pub fn status(&self) -> Result<ConnectionStatus, String> {
@@ -609,6 +639,7 @@ impl ConnectionManager {
         let context_lookup_available = context_configured && lyrics_credential.present;
         Ok(ConnectionStatus {
             ai_revision: revision.to_owned(),
+            ai_matching_error: self.matching_locked(revision).message(),
             slskd_credential: self.credential_status_if_enabled("slskd", settings.slskd.enabled),
             discogs_credential: self
                 .credential_status_if_enabled("discogs", settings.discogs_enabled),

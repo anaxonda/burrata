@@ -111,6 +111,7 @@ impl ProbeFailure {
 /// Source facts observed during one playback startup, carried across retries.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlaybackStartupEvidence {
+    pub ai_matching_unavailable: bool,
     pub attempted: bool,
     pub exact_failed: bool,
     pub verified_candidate: bool,
@@ -123,6 +124,7 @@ pub struct PlaybackStartupEvidence {
 
 impl PlaybackStartupEvidence {
     pub fn include(&mut self, later: Self) {
+        self.ai_matching_unavailable |= later.ai_matching_unavailable;
         self.attempted |= later.attempted;
         self.exact_failed |= later.exact_failed;
         self.verified_candidate |= later.verified_candidate;

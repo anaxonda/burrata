@@ -12533,6 +12533,21 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".player-error")).toBeNull();
   });
 
+  it("adds the AI connection reason to a failed song without replacing its playback error", async () => {
+    const base = mocks.call.getMockImplementation()!;
+    const aiMatchingError = "AI matching couldn't help: your AI key is out of credit or has reached its limit.";
+    mocks.call.mockImplementation(async (name:string,args?:unknown) => {
+      const result = await base(name,args);
+      return name === "get_connections" ? {...result, aiMatchingError} : result;
+    });
+    const failed = makeNativeSnapshot({revision:1,generation:7,status:"failed",trackId:savedTrack.id,track:savedTrack,queue:[savedTrack],currentIndex:0,
+      diagnostics:{lastSourceFailure:{trackId:savedTrack.id,title:savedTrack.title,artist:savedTrack.artist,reason:"No playable audio match was found",aiMatchingUnavailable:true}}});
+    mountNative(failed); await settle();
+    const banner = document.querySelector(".player-error > span")?.textContent;
+    expect(banner).toContain("No playable audio match was found");
+    expect(banner).toContain(aiMatchingError);
+  });
+
   it("updates YouTube support from the failure banner and retries the track", async () => {
     const failed=makeNativeSnapshot({revision:1,generation:7,status:"failed",trackId:savedTrack.id,track:savedTrack,queue:[savedTrack],currentIndex:0,diagnostics:{lastSourceFailure:{trackId:savedTrack.id,title:savedTrack.title,artist:savedTrack.artist,reason:"Audio source access was denied; refresh or choose another source",needsYtDlpUpdate:true}}});
     mountNative(failed);await settle();
