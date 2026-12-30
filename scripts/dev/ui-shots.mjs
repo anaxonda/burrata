@@ -7,8 +7,8 @@
 // Needs a running Vite dev server (`npx vite --configLoader runner --port 14203 --host 127.0.0.1`) or a built dist
 // served statically. The stub returns synthetic tracks/albums/playlists only.
 import { spawn } from "node:child_process";
+import { browserProfile } from "./browser-profile.mjs";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
@@ -105,14 +105,9 @@ class Cdp {
   send(method, params = {}, sessionId) { const id = ++this.id; return new Promise((res, rej) => { this.pending.set(id, m => m.error ? rej(new Error(method + ": " + m.error.message)) : res(m.result)); this.ws.send(JSON.stringify({ id, method, params, sessionId })); }); }
 }
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), "burrata-shots-"));
-// Every run left its browser profile (about 65 MB) in the temp folder. Chromium may still write while it exits: retry.
-process.on("exit", () => { try { chrome.kill("SIGKILL"); } catch {} try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {} });
-// A stopped run (timeout, Ctrl+C) must leave through "exit" too, or its browser profile stays behind.
-for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => process.exit(1));
-for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(1));
+const { directory: profile, children } = browserProfile("burrata-shots-");
 const chrome = spawn(process.env.CHROME || "chromium", ["--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
-process.on("exit", () => chrome.kill());
+children.push(chrome);
 let version;
 for (let i = 0; i < 50 && !version; i++) { try { version = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json(); } catch { await sleep(200); } }
 if (!version) throw new Error("Chromium did not start");

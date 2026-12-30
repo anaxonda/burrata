@@ -12,6 +12,7 @@
 // ffmpeg, Chrome/Chromium, ImageMagick `import`, and the daemon example `seed_local_tracks` in target/debug.
 import { spawn, execFileSync } from "node:child_process";
 import https from "node:https";
+import { browserProfile } from "./browser-profile.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -40,8 +41,7 @@ fs.mkdirSync(SHOTS, { recursive: true });
 const results = [];
 const say = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}`);
 const check = (name, ok, detail = "") => { results.push({ name, ok }); say(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  (" + detail + ")" : ""}`); };
-const procs = [];
-process.on("exit", () => procs.forEach((p) => { try { p.kill("SIGTERM"); } catch {} }));
+const { directory: W, children: procs } = browserProfile("share-check-");
 
 const disc = JSON.parse(fs.readFileSync(path.join(DATA, "automation.json"), "utf8"));
 const auto = async (name, args = {}) => {
@@ -66,7 +66,6 @@ function chromePath() {
   }
   throw new Error("no Chrome/Chromium");
 }
-const W = fs.mkdtempSync(path.join(os.tmpdir(), "share-check-"));
 let portCounter = 9560;
 async function browser(name, size = "1280,800") {
   const port = portCounter++;

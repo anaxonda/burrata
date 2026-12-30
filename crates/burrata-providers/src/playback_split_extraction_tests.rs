@@ -630,3 +630,204 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
     )
     .is_none());
 }
+
+#[tokio::test]
+async fn one_early_extraction_keeps_fresh_verification_and_ai_request_count() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let directory = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(crate::test_support::open_store(&directory.path().join("early.sqlite")).unwrap());
+    let track = request();
+    store.save_track(&track).unwrap();
+    let settings = Settings::default();
+    let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
+    let (_stop, cancel) = watch::channel(false);
+    let (_, row, mut metadata) = cases()
+        .into_iter()
+        .find(|(name, _, _)| *name == "auto-generated topic upload")
+        .unwrap();
+    for (seconds, expected) in [(159, true), (214, false)] {
+        metadata["duration"] = json!(seconds);
+        let mut outcomes = Vec::new();
+        for overlap in [false, true] {
+            let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+            let trace = SourceTrace::new(None, None, None);
+            let io = Arc::new(acquisition::RecoveryAcquisitionFixture {
+                audio: acquisition::preview_audio_from_metadata(
+                    &row,
+                    &with_selected_stream(&metadata),
+                )
+                .unwrap(),
+                roles: None,
+                request: track.clone(),
+                deadline: deadline.instant(),
+                allow_earlier_deadline: true,
+                role_reads: Default::default(),
+                extractions: Default::default(),
+                validations: Default::default(),
+                hold_extraction: false,
+                extraction_started: Default::default(),
+            });
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(io.clone());
+            let normal = async {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let checks = async {
+                    let _ = tx.send(vec![row.clone(), row.clone()]);
+                    if overlap {
+                        tokio::time::timeout(
+                            Duration::from_secs(1),
+                            io.extraction_started.notified(),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                };
+                let (_, mut early) = while_checking(checks, rx, |rows| {
+                    let leader =
+                        early_leader(&store, &track, &settings, &trace, &aliases, rows, &[], None)
+                            .unwrap();
+                    EarlyExtraction::start(
+                        &manager,
+                        &settings,
+                        leader.candidate,
+                        cancel.clone(),
+                        &trace,
+                        deadline,
+                        false,
+                    )
+                })
+                .await;
+                assert_eq!(early.is_some(), overlap);
+                assert!(trace.found_uploads().is_empty());
+                EarlyExtraction::retain_leader(&mut early, Some(&row));
+                let audio = if let Some(early) = early {
+                    early.finish().await?.unwrap()
+                } else {
+                    manager
+                        .extract_playback_audio_traced_preparing_alternate(
+                            &row,
+                            &settings,
+                            cancel.clone(),
+                            trace.clone().into(),
+                            deadline,
+                            None,
+                        )
+                        .await?
+                };
+                verify_with_playback_alias_context(
+                    &track,
+                    &aliases,
+                    &mut row.clone(),
+                    &audio,
+                    true,
+                    MatchLevel::Balanced,
+                    &store,
+                    Default::default(),
+                )
+                .map(VerifiedRecordingProof::diagnostic_label)
+                .ok_or_else(|| SOURCE_IDENTITY_REJECTED.to_owned())
+            };
+            let mut asks = 0;
+            let result = ai_match::beside(
+                normal,
+                |_| true,
+                || {
+                    asks += 1;
+                    async { ai_match::Help::Nothing }
+                },
+                &AtomicBool::new(false),
+                std::future::pending(),
+                deadline.instant(),
+                deadline.instant(),
+            )
+            .await;
+            assert_eq!(io.extractions.load(Ordering::SeqCst), 1);
+            assert_eq!(result.is_ok(), expected);
+            assert_eq!(asks, if result.is_ok() { 0 } else { 1 });
+            outcomes.push((result, asks));
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
+    }
+}
+
+#[tokio::test]
+async fn changed_leader_aborts_the_read_without_refunding_its_slot() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        crate::test_support::open_store(&directory.path().join("discard.sqlite")).unwrap(),
+    );
+    let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+    let manager = AcquisitionManager::new_for_playback_test(store, connections);
+    let trace = SourceTrace::new(None, None, None);
+    let (_stop, cancel) = watch::channel(false);
+    let mut row = candidate(
+        "TopicAbc123",
+        "Mais Que Nada",
+        "Sergio Mendes & Brasil '66 - Topic",
+    );
+    // On this single-thread runtime the task cannot run before we discard it.
+    let mut slot = EarlyExtraction::start(
+        &manager,
+        &Settings::default(),
+        row.clone(),
+        cancel,
+        &trace,
+        PlaybackDeadline::after(Duration::from_secs(20)),
+        true,
+    );
+    let handle = slot.as_ref().unwrap().task.0.abort_handle();
+    row.duration_seconds = Some(500.);
+    EarlyExtraction::retain_leader(&mut slot, Some(&row));
+    assert!(slot.is_none());
+    tokio::task::yield_now().await;
+    assert!(handle.is_finished());
+    assert_eq!(trace.extraction_attempts_used(), 1);
+    assert!(trace.try_spend_extraction_for("youtube"));
+    assert!(!trace.try_spend_extraction_for("youtube"));
+}
+
+#[tokio::test]
+async fn catalog_fallback_waits_only_while_it_can_change_the_decision() {
+    let (stop, cancel) = watch::channel(false);
+    for needed in [false, true] {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let lookup = ResolverTask(spawn_resolver(async move { rx.await.ok() }));
+        if needed {
+            tx.send(()).unwrap();
+        }
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            lookup.fallback(needed, cancel.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.is_some(), needed);
+    }
+    let lookup = ResolverTask(spawn_resolver(std::future::pending::<Option<()>>()));
+    let handle = lookup.0.abort_handle();
+    stop.send_replace(true);
+    assert_eq!(
+        lookup.fallback(true, cancel).await.unwrap_err(),
+        "Cancelled"
+    );
+    tokio::task::yield_now().await;
+    assert!(handle.is_finished());
+}
+
+#[test]
+fn release_lookup_stops_when_optional_verification_no_longer_fits() {
+    let estimate = Duration::from_secs(8);
+    let reserve = OUTPUT_RESERVE + acquisition::PLAYBACK_EXTRACTION_RESERVE + estimate;
+    let spare = Duration::from_millis(500);
+    assert_eq!(release_lookup_budget(reserve + spare, estimate), spare);
+    assert_eq!(release_lookup_budget(reserve, estimate), Duration::ZERO);
+    assert!(catalog_attempt_budget(
+        reserve - Duration::from_millis(1),
+        CatalogTurn::Optional,
+        estimate
+    )
+    .is_none());
+}
