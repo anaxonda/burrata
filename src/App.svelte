@@ -242,7 +242,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { QueueRadioController, queueRadioSeedKey } from "./lib/queue-radio";
   import { onPlaybackTakeover } from "./lib/playback-claim";
   import { globalQueueIndex, localQueueIndex, queuePageOffsetForSnapshot } from "./lib/queue-page";
-  import { isStationPlaybackTrack, webRadioTrack, radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
+  import { broadcast, broadcastWrite, observationKey, isStationPlaybackTrack, webRadioTrack, radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
   import { previousRadioDetections } from "./lib/radio-queue";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { PendingSortAvailabilityRefresh, sortAvailabilityIsPending } from "./lib/pending-sort-availability";
@@ -1437,10 +1437,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let includeYtdlpSearchDefault = $state(false);
   let ytdlpSearchPreferenceReady = $state(false);
   let savedFavoriteIds = $state<Set<string> | null>(null);
+  let likedBroadcasts = $state(new Set<string>());
   let pendingFavorites = $state(new Map<string, boolean>());
   const favoriteTrackIds = $derived.by(() => {
     const ids = new Set(savedFavoriteIds);
     for (const [id, value] of pendingFavorites) {
+      if (id.startsWith("radio_song:") && /#(isrc|album):/.test(id)) continue;
       if (value) ids.add(id);
       else ids.delete(id);
     }
@@ -1448,7 +1450,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   let favoriteWriteRevision = 0;
   let favoriteReadRequest = 0;
+  function favoriteKey(track: Track) {
+    return webDevice.active?.guest ? track.id : observationKey(track);
+  }
   function isFavorite(track: Track) {
+    const key = favoriteKey(track);
+    if (key !== track.id) return pendingFavorites.get(key) ?? likedBroadcasts.has(key);
     // A track's own mark is the host's: a guest sees only the likes kept in this browser.
     return pendingFavorites.get(track.id) ?? savedFavoriteIds?.has(track.id) ?? (!webDevice.active?.guest && track.favorite);
   }
@@ -3089,7 +3096,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const boundKey=playingTrackDetectionOwnerKey(playingTrackDetectionOwner);
     if(currentKey!==boundKey)untrack(()=>{void refreshPlayingTrackDetection();});
   });
-  const previousRadioQueue = $derived(previousRadioDetections(sessionRadioQueueHistory, radioSessionId, radioSessionStationId, radioOccurrenceId).map(item=>({...item,track:{...item.track,favorite:favoriteTrackIds.includes(item.track.id)}})));
+  const previousRadioQueue = $derived(previousRadioDetections(sessionRadioQueueHistory, radioSessionId, radioSessionStationId, radioOccurrenceId).map(item=>({...item,track:{...item.track,favorite:isFavorite(item.track)}})));
   onMount(()=>{if(desktop())afterStartup(()=>{for(const provider of ["spotify","youtube"] as const)void call<{writeSyncEnabled?:boolean;connected?:boolean}>("remote_playlist_connection_status",{provider}).then(status=>{remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:status?.writeSyncEnabled===true};if(status?.connected===true&&!signedInSidebarSources.includes(provider))signedInSidebarSources=[...signedInSidebarSources,provider];}).catch(()=>{});});});
   // Online sources appear in the sidebar only after an import or sign-in.
   let signedInSidebarSources = $state<string[]>([]);
@@ -4045,7 +4052,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } : snapshotTrack;
     const radioSong = typeof radio?.id === "string" ? radioSongTrackFromSnapshot({...radio, id: radio.id}) : null;
     currentRadioSong = snapshotTrack && isStationPlaybackTrack(snapshotTrack) && radioSong
-      ? { ...radioSong, favorite: isFavorite(radioSong) }
+      ? broadcast(radioSong)
       : null;
     radioSessionId = typeof snapshot.radioSessionId === "string" ? snapshot.radioSessionId : null;
     radioSessionStationId = typeof radioMetadata?.stationId === "string" ? radioMetadata.stationId : snapshot.radioQueueHistory?.[0]?.stationId ?? null;
@@ -4060,7 +4067,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (!item || typeof item !== "object") return [];
       const entry = item as {id?:unknown;occurrenceId?:unknown;sessionId?:unknown;stationId?:unknown;track?:unknown;playedAt?:unknown;stationName?:unknown};
       if (typeof entry.id !== "string" || typeof entry.sessionId !== "string" || typeof entry.stationId !== "string" || !entry.track || typeof entry.track !== "object") return [];
-      return [{id:entry.id,occurrenceId:typeof entry.occurrenceId === "string" ? entry.occurrenceId : entry.id,sessionId:entry.sessionId,stationId:entry.stationId,track:entry.track as Track,playedAt:typeof entry.playedAt === "string" ? entry.playedAt : "",stationName:typeof entry.stationName === "string" ? entry.stationName : "Radio"}];
+      return [{id:entry.id,occurrenceId:typeof entry.occurrenceId === "string" ? entry.occurrenceId : entry.id,sessionId:entry.sessionId,stationId:entry.stationId,track:broadcast(entry.track as Track),playedAt:typeof entry.playedAt === "string" ? entry.playedAt : "",stationName:typeof entry.stationName === "string" ? entry.stationName : "Radio"}];
     });
     playingCandidate = snapshot.candidate;
     const snapshotOffset=Number.isSafeInteger(snapshot.queueOffset)&&snapshot.queueOffset!>=0?snapshot.queueOffset!:0;
@@ -7562,13 +7569,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const request = ++favoriteReadRequest;
     const revision = favoriteWriteRevision;
     const isCurrent = () => request === favoriteReadRequest && revision === favoriteWriteRevision;
-    const ids = await call<string[]>("list_favorite_track_ids");
+    const [ids, observations] = await Promise.all([
+      call<string[]>("list_favorite_track_ids"),
+      webDevice.active?.guest ? [] : call<string[]>("list_favorite_track_ids", { radioObservations: true }),
+    ]);
     // Guest writes update one heart locally. Recover the other hearts if a write overtook this read.
     if (retryGuestRead && webDevice.active?.guest && request === favoriteReadRequest && revision !== favoriteWriteRevision) {
       return refreshFavorites(false);
     }
     if (!isCurrent()) return;
     savedFavoriteIds = new Set(ids);
+    likedBroadcasts = new Set(observations);
     // Liking changes none of a guest's playlists.
     if (webDevice.active?.guest) return;
     const updated = await call<Collection[]>("list_collections");
@@ -7596,6 +7607,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** A guest's kept plays, shown or not. Null for the host, whose list says it. */
   let historyStored = $state<number | null>(null);
   const historyOptionsPending = $derived(historyAppliedOptions !== JSON.stringify(historySearchOptions()));
+  function historyRow(item: (typeof historyItems)[number]) {
+    return item.provider === "radio" ? { ...item, track: broadcast(item.track) } : item;
+  }
   async function loadHistory(append=false) {
     const request=++historyRequest; historyBusy=true; historyError="";
     historyStored = webDevice.active?.http?.guestStoredPlays?.() ?? null;
@@ -7607,7 +7621,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const shouldAppend = append && historyAppliedOptions === searchSignature;
       const page=await call<{items:typeof historyItems;total:number;hasMore:boolean}>("search_playback_history",{options:{...searchOptions,limit:200,offset:shouldAppend?historyItems.length:0}});
       if(request!==historyRequest)return;
-      historyItems=shouldAppend?[...historyItems,...page.items]:page.items;historyAppliedOptions=searchSignature;historyTotal=page.total;historyHasMore=page.hasMore;
+      const rows = page.items.map(historyRow);
+      historyItems=shouldAppend?[...historyItems,...rows]:rows;historyAppliedOptions=searchSignature;historyTotal=page.total;historyHasMore=page.hasMore;
     } catch(failure) {
       // With nothing to show, the page itself says so and offers Retry; over an existing list it is a passing message.
       if(request===historyRequest){ if(historyItems.length)error=String(failure); else historyError=String(failure); }
@@ -7638,7 +7653,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if (retry) await refreshHistoryRows(false);
         return;
       }
-      rows.push(...last.items);
+      rows.push(...last.items.map(historyRow));
     } while (last.hasMore && last.items.length && rows.length < wanted);
     const { total, hasMore } = last;
     await untilListFree(() => request === historyRequest && view === "history");
@@ -7665,7 +7680,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // The host takes a guest's additions as track ids only.
     const http = !hostTools && !isGuestCollection(target) ? webDevice.active?.http : undefined;
     if (http) { await http.callTool("add_tracks_to_playlist", { playlistId: target, trackIds: args.tracks.map(track => track.id) }); return; }
-    await call(unique ? "add_to_collection" : "append_playlist_entries", args);
+    await call(unique ? "add_to_collection" : "append_playlist_entries", { ...args, tracks: args.tracks.map(broadcastWrite) });
   }
   async function invokePlaylistShortcut(slot:number) {
     const track=playbackActionTrack;
@@ -7685,32 +7700,35 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return (playlistPreferences.shortcutBindings??Array.from({length:9},(_,i)=>`Alt+${i+1}`)).indexOf(parts);
   }
   async function favorite(track: Track) {
+    const key = favoriteKey(track);
+    const observed = key !== track.id;
     let saved = isFavorite(track);
-    const alreadySaving = pendingFavorites.has(track.id);
-    pendingFavorites = new Map(pendingFavorites).set(track.id, !saved);
+    const alreadySaving = pendingFavorites.has(key);
+    pendingFavorites = new Map(pendingFavorites).set(key, !saved);
     if (alreadySaving) return;
     error = "";
     let changed = false;
     // One write at a time per recording. A second click changes the pending
     // value immediately and the worker persists the latest choice.
-    while (pendingFavorites.get(track.id) !== saved) {
-      const value = pendingFavorites.get(track.id)!;
+    while (pendingFavorites.get(key) !== saved) {
+      const value = pendingFavorites.get(key)!;
       try {
-        await call("set_favorite", { track, value });
+        await call("set_favorite", { track: observed ? broadcastWrite(track) : track, value });
         favoriteWriteRevision++;
-        const ids = new Set(savedFavoriteIds);
-        if (value) ids.add(track.id);
-        else ids.delete(track.id);
-        savedFavoriteIds = ids;
+        const ids = new Set(observed ? likedBroadcasts : savedFavoriteIds);
+        if (value) ids.add(key);
+        else ids.delete(key);
+        if (observed) likedBroadcasts = ids;
+        else savedFavoriteIds = ids;
         saved = value;
         changed = true;
       } catch (failure) {
-        if (pendingFavorites.get(track.id) === value) error = String(failure);
+        if (pendingFavorites.get(key) === value) error = String(failure);
         break;
       }
     }
     const remaining = new Map(pendingFavorites);
-    remaining.delete(track.id);
+    remaining.delete(key);
     pendingFavorites = remaining;
     if (changed) {
       // A guest's like changes nothing on the host: only its own Liked Songs page reads again.
@@ -7725,7 +7743,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   /** Batch Like: one write per recording, and only for recordings that are not liked right now, so a duplicate never un-likes. */
   async function likeTracks(picked: Track[]) {
-    for (const item of [...new Map(picked.map(row => [row.id, row])).values()]) if (!isFavorite(item)) await favorite(item);
+    for (const item of [...new Map(picked.map(row => [favoriteKey(row), row])).values()]) if (!isFavorite(item)) await favorite(item);
   }
   async function disposition(t: Track, value: string) {
     await run(async () => {

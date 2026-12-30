@@ -261,6 +261,15 @@ pub fn resync_favorite_flags_after_collection_change(
 /// Keeps the legacy liked flag and the editable Favorites playlist in sync.
 /// Collection insertion and deletion are repeat-safe, so retries cannot duplicate entries.
 pub fn set_favorite_membership(store: &Store, track: &Track, liked: bool) -> Result<(), String> {
+    set_observed_favorite(store, track, liked, None)
+}
+
+pub fn set_observed_favorite(
+    store: &Store,
+    track: &Track,
+    liked: bool,
+    observation: Option<&str>,
+) -> Result<(), String> {
     // Playlist membership and the legacy flag use separate storage calls.
     // Keep concurrent writes through this path from interleaving them.
     static FAVORITE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -275,12 +284,14 @@ pub fn set_favorite_membership(store: &Store, track: &Track, liked: bool) -> Res
                 std::slice::from_ref(track),
             )
             .map_err(|e| e.to_string())?;
+    } else if let Some(key) = observation {
+        return store.unlike_radio_observation(&preferences.favorites_playlist_id, key);
     } else {
         store
             .remove_from_collection(&preferences.favorites_playlist_id, &[track.id.clone()])
             .map_err(|e| e.to_string())?;
     }
-    store.set_favorite(track, liked).map_err(|e| e.to_string())
+    store.set_linked_favorite(track, liked, observation)
 }
 
 #[cfg(test)]

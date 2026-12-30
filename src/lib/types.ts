@@ -2,6 +2,7 @@ import type { PlaybackFailure } from "./playback-failure";
 import type { LoudnessResourceIdentity } from "./loudness-normalization";
 
 export interface Track {
+  freshBroadcast?: boolean;
   id: string;
   provider: string;
   providerId: string;

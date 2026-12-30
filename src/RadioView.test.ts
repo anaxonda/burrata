@@ -290,6 +290,11 @@ describe("RadioView", () => {
     expect(document.querySelector('[aria-label^="Recently heard"] .track-title')?.textContent).toContain("Earlier Song");
     document.querySelector<HTMLButtonElement>(".full-history")!.click();
     expect(onOpenHistory).toHaveBeenCalledWith("main");
+    const heart = document.querySelector<HTMLButtonElement>('.radio-now-playing [aria-label="Add Live Song to favorites"]')!;
+    expect(heart.getAttribute("aria-pressed")).toBe("false");
+    heart.click();
+    await tick();
+    expect(onFavoriteTrack).toHaveBeenCalledWith(expect.objectContaining({ id: `radio_song:${liveId}`, freshBroadcast: true, album: "Current Album" }));
     expect(document.querySelector('[aria-label="Add Earlier Song to favorites"]')).toBeTruthy();
     document.querySelector<HTMLButtonElement>('[aria-label="Add Earlier Song to favorites"]')!.click();
     for (let i = 0; i < 8; i++) await Promise.resolve();

@@ -82,9 +82,6 @@ pub(super) fn call<'a>(
                         track.local_availability = saved.local_availability;
                         track.asset_id = saved.asset_id;
                         track.duration_seconds = track.duration_seconds.or(saved.duration_seconds);
-                        if track.isrc.is_none() {
-                            track.isrc = saved.isrc;
-                        }
                         track.bpm = saved.bpm;
                         track.key = saved.key;
                         if track.artwork_url.is_none() {

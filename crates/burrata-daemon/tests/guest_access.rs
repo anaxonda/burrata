@@ -2964,3 +2964,98 @@ async fn stopping_the_share_ends_its_zip_files_and_it_can_start_again() {
     }
     source.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_copies_the_authorized_radio_listing_even_after_an_album_correction() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("src");
+    let source = host_services(&data).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let store = &source.service.ctx.store;
+    let mut a = Track {
+        id: "radio_song:abc".into(),
+        provider: "radio_song".into(),
+        provider_id: "abc".into(),
+        artist: "Artist".into(),
+        title: "Song".into(),
+        album: Some("Studio".into()),
+        ..Default::default()
+    };
+    let b = Track {
+        id: "radio_song:abc#uncoded".into(),
+        provider_id: "abc#uncoded".into(),
+        album: Some("Live".into()),
+        ..a.clone()
+    };
+    store.save_track(&a).unwrap();
+    store.save_track(&b).unwrap();
+    let shared = store.create_collection("Shared").unwrap().id;
+    let target = store.create_collection("Destination").unwrap().id;
+    store
+        .add_to_collection(&shared, std::slice::from_ref(&a))
+        .unwrap();
+    a.album = b.album.clone();
+    store.update_track(&a).unwrap();
+    let lists = json!({"mode":"selected","playlists":[shared,target]});
+    result(
+        &net.owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions":{
+                "libraryAccess":{"playlists":lists},"editPlaylists":lists
+            }}),
+        )
+        .await,
+    );
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Editor", "web")
+        .await;
+    assert_eq!(status, 200);
+    let add = |id: &str| json!({"playlistId":target,"trackIds":[id]});
+    let (_, added) = net
+        .cookie_call(&cookie, "add_tracks_to_playlist", add(&a.id))
+        .await;
+    assert_eq!(result(&added)["added"], 1);
+    let (status, denied) = net
+        .cookie_call(&cookie, "add_tracks_to_playlist", add(&b.id))
+        .await;
+    assert!(refused(status, &denied));
+    let copy = store.create_collection("Host copy").unwrap().id;
+    let hydrated = store.get_track(&a.id).unwrap().unwrap();
+    assert_eq!(hydrated.album, b.album);
+    burrata_service::shared::edit_collection_entries(store, None, &copy, &[hydrated], false)
+        .unwrap();
+    drop(net);
+    host.stop().await;
+    source.shutdown().await;
+    let reopened = burrata_engine::storage_open::open_store(&data.join("burrata.sqlite")).unwrap();
+    for playlist in [&target, &copy] {
+        let rows = reopened.list_tracks("collection", Some(playlist)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, a.id);
+    }
+    assert!(reopened
+        .guest_playlist_entry_ids(&target)
+        .unwrap()
+        .contains(&a.id));
+    assert!(!reopened
+        .track_in_shared_playlists(&b.id, Some(&[shared, target]))
+        .unwrap());
+}

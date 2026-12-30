@@ -127,7 +127,8 @@ pub fn auto_add_played_radio_track(
     )?;
     // Set membership performs an atomic INSERT OR IGNORE by recording identity,
     // including for ordered playlists. Repeat recognition never creates repeats.
-    let track = crate::radio::radio_song_track(station, metadata);
+    let mut track = crate::radio::radio_song_track(station, metadata);
+    crate::radio::key_broadcast(&mut track);
     store.add_to_collection(&target.id, &[track])?;
     Ok(true)
 }
@@ -182,12 +183,15 @@ mod tests {
         auto_add_played_radio_track(&store, &station, &metadata).unwrap();
         auto_add_played_radio_track(&store, &station, &metadata).unwrap();
         assert_eq!(local_target(&store, &target).unwrap().track_count, 1);
+        metadata.album = Some("Concert".into());
+        auto_add_played_radio_track(&store, &station, &metadata).unwrap();
+        assert_eq!(local_target(&store, &target).unwrap().track_count, 2);
         metadata.station_id = "different".into();
         assert!(!auto_add_played_radio_track(&store, &station, &metadata).unwrap());
         metadata.station_id = station.id.clone();
         metadata.title = "Next Song".into();
         set_radio_playlist_option(&store, &station.id, false, None).unwrap();
         assert!(!auto_add_played_radio_track(&store, &station, &metadata).unwrap());
-        assert_eq!(local_target(&store, &target).unwrap().track_count, 1);
+        assert_eq!(local_target(&store, &target).unwrap().track_count, 2);
     }
 }

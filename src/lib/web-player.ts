@@ -216,7 +216,12 @@ export async function installWebPlayer(
     }
   };
   const backend = new WebPlaybackBackend({
-    stationDetails: async (stationId) => http.call("get_station_details", { stationId }),
+    stationDetails: async (stationId) => {
+      const { nowPlaying } = await http.call<{ nowPlaying?: import("../RadioView.svelte").RadioTrackMetadata | null }>("get_station_details", { stationId });
+      if (options.guest || !nowPlaying || nowPlaying.stationId !== stationId) return { nowPlaying };
+      const song = await http.call<Track>("get_radio_song_track", { stationId, metadata: nowPlaying }).catch(() => null);
+      return { nowPlaying, songId: song?.id };
+    },
     streamBeats: request => http.call<import("./web-playback").BeatReply>("get_stream_beats", request),
     signStream: (trackId, probe, signal) => http.signStream(trackId, probe, signal),
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),

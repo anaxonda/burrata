@@ -27,7 +27,7 @@ export type BeatRequest = { key: string; clientId: string; mode: "off" | "light"
 
 export interface WebPlaybackDeps {
   streamBeats?(request: BeatRequest): Promise<BeatReply>;
-  stationDetails?(stationId: string): Promise<{ nowPlaying?: RadioTrackMetadata | null }>;
+  stationDetails?(stationId: string): Promise<{ nowPlaying?: RadioTrackMetadata | null; songId?: string }>;
   signStream(trackId: string, options?: { probe?: boolean; format?: string; preload?: boolean }, signal?: AbortSignal): Promise<SignedStream>;
   /** A URL the OS media controls can load for this track's artwork, when any. */
   artworkUrl?(track: Track): Promise<string | null> | string | null;
@@ -645,10 +645,11 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.stopRadioPoll = () => { stopped = true; clearTimeout(timer); };
     const stationId = (station.provenance as {stationId?: string} | null)?.stationId || station.providerId;
     const poll = async () => {
-      const metadata = await details(stationId).then(result => result.nowPlaying).catch(() => null);
+      const result = await details(stationId).catch(() => null);
+      const metadata = result?.nowPlaying;
       if (stopped) return;
       const song = metadata?.stationId === stationId && metadata.artist?.trim() && metadata.title?.trim()
-        ? { artist: metadata.artist, title: metadata.title, stationName: station.title, metadata }
+        ? { id: result?.songId, artist: metadata.artist, title: metadata.title, stationName: station.title, metadata }
         : null;
       timer = setTimeout(poll, 15_000);
       if (JSON.stringify(song) !== JSON.stringify(this.radioNowPlaying)) {

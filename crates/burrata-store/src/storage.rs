@@ -2044,6 +2044,7 @@ impl Store {
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS local_assets_recording ON local_assets(recording_id);
              -- v1 mixed transient I/O errors with verified unsupported bytes.
+             CREATE TABLE IF NOT EXISTS radio_favorite_links(observation TEXT PRIMARY KEY, recording_id TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS guest_playlist_counts(guest_id TEXT PRIMARY KEY, saves INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS playlist_guest_entries(collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE, listing_id TEXT NOT NULL, guest INTEGER NOT NULL, PRIMARY KEY(collection_id,listing_id));
              CREATE TABLE IF NOT EXISTS local_audio_retries(path TEXT,file_hash TEXT,retry_at INTEGER NOT NULL,delay INTEGER NOT NULL,PRIMARY KEY(path,file_hash));
@@ -6858,7 +6859,31 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         Ok((tracks, total))
     }
+    pub fn favorite_radio_observations(&self) -> Result<Vec<String>> {
+        let conn = self.lock_read_connection()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT f.observation FROM radio_favorite_links f
+                 JOIN recordings r ON r.id=f.recording_id
+                 JOIN catalog_listings l ON l.id=r.id AND l.recording_id=r.id
+                 WHERE r.favorite=1",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map([], |r| r.get(0)).map_err(err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)
+    }
+
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
+        self.set_linked_favorite(track, value, None)
+    }
+
+    pub fn set_linked_favorite(
+        &self,
+        track: &Track,
+        value: bool,
+        observation: Option<&str>,
+    ) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         ensure_track(&tx, track)?;
@@ -6870,6 +6895,14 @@ impl Store {
             params![value, track.id],
         )
         .map_err(err)?;
+        if let Some(key) = observation {
+            tx.execute(
+                "INSERT OR REPLACE INTO radio_favorite_links(observation, recording_id)
+                 SELECT ?1,recording_id FROM catalog_listings WHERE id=?2",
+                params![key, track.id],
+            )
+            .map_err(err)?;
+        }
         tx.commit().map_err(err)
     }
     /// Make `tracks` favorites, all or nothing. Of the favorites the caller had
@@ -8068,6 +8101,19 @@ impl Store {
     /// Remove selected recordings from one collection while preserving their catalog entries
     /// and memberships in every other collection.
     pub fn remove_from_collection(&self, collection_id: &str, track_ids: &[String]) -> Result<()> {
+        self.remove_collection_tracks(collection_id, track_ids, None)
+    }
+
+    pub fn unlike_radio_observation(&self, collection_id: &str, key: &str) -> Result<()> {
+        self.remove_collection_tracks(collection_id, &[], Some(key))
+    }
+
+    fn remove_collection_tracks(
+        &self,
+        collection_id: &str,
+        track_ids: &[String],
+        observation: Option<&str>,
+    ) -> Result<()> {
         self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -8087,6 +8133,29 @@ impl Store {
             before = ordered_occurrence_rows(&tx, collection_id)?;
             remember_source_entries(&tx, collection_id, &before)?;
         }
+        let linked;
+        let track_ids = if let Some(key) = observation {
+            let Some(id) = tx
+                .query_row(
+                    "SELECT r.id FROM radio_favorite_links f
+                     JOIN recordings r ON r.id=f.recording_id
+                     JOIN catalog_listings l ON l.id=r.id AND l.recording_id=r.id
+                     WHERE f.observation=?1 AND r.favorite=1",
+                    [key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(err)?
+            else {
+                return Ok(());
+            };
+            tx.execute("UPDATE recordings SET favorite=0 WHERE id=?1", [&id])
+                .map_err(err)?;
+            linked = [id];
+            &linked[..]
+        } else {
+            track_ids
+        };
         for track_id in track_ids {
             let recording_id: String = tx
                 .query_row(

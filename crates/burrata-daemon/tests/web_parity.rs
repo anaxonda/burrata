@@ -778,3 +778,64 @@ async fn host_paths_reach_only_the_desktop_app_scope() {
     }
     h.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_favorites_do_not_inherit_an_old_listing_code_or_unlike_that_listing() {
+    let h = Harness::start().await;
+    let store = &h.daemon.service.ctx.store;
+    let station = burrata_providers::radio::get_radio_stations().remove(0);
+    let args = json!({"stationId":station.id,"metadata":{"stationId":station.id,
+        "artist":"Fixture","title":"Example","sourceUrl":"","metadataConfidence":"station"}});
+    let mut legacy: Track =
+        serde_json::from_value(h.full("get_radio_song_track", args.clone()).await.unwrap())
+            .unwrap();
+    legacy.isrc = Some("USABC1234567".into());
+    burrata_providers::playlist_preferences::set_favorite_membership(store, &legacy, true).unwrap();
+    let mut report: Track =
+        serde_json::from_value(h.full("get_radio_song_track", args).await.unwrap()).unwrap();
+    assert!(report.isrc.is_none());
+    report.provenance["freshBroadcast"] = json!(true);
+    let observations = json!({"radioObservations":true});
+    assert_eq!(
+        h.full("list_favorite_track_ids", observations.clone())
+            .await
+            .unwrap(),
+        json!([])
+    );
+    h.full("set_favorite", json!({"track":report,"value":false}))
+        .await
+        .unwrap();
+    let catalog = h.save_track("radio");
+    let key = burrata_providers::radio::observation_key(&report);
+    burrata_providers::playlist_preferences::set_observed_favorite(
+        store,
+        &catalog,
+        true,
+        Some(&key),
+    )
+    .unwrap();
+    assert_eq!(
+        h.full("list_favorite_track_ids", observations.clone())
+            .await
+            .unwrap(),
+        json!([key])
+    );
+    assert_eq!(
+        h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+        json!([catalog.id, legacy.id])
+    );
+    h.full("set_favorite", json!({"track":report,"value":false}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.full("list_favorite_track_ids", observations)
+            .await
+            .unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        h.full("list_favorite_track_ids", json!({})).await.unwrap(),
+        json!([legacy.id])
+    );
+    h.daemon.shutdown().await;
+}

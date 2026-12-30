@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import isrcNormalization from "../../docs/fixtures/isrc-normalization.json";
-import { radioSongTrackFromSnapshot, radioSongTrackIdentity } from "./radio-song-identity";
+import { broadcast, broadcastWrite, observationKey, radioSongTrackFromSnapshot, radioSongTrackIdentity } from "./radio-song-identity";
 import type { Track } from "./types";
 
 describe("radio song track identity", () => {
@@ -116,4 +116,19 @@ describe("radio song track identity", () => {
     expect(radioSongTrackFromSnapshot({ id })).toBeNull();
     expect(radioSongTrackFromSnapshot({ id, metadata: { stationId: "station-a", artist: "A" } })).toBeNull();
   });
+});
+
+it("distinguishes a station report from a saved listing with the same bare ID", () => {
+  const id = `radio_song:${"a".repeat(64)}`;
+  const saved = radioSongTrackFromSnapshot({ id, metadata: {
+    stationId: "main", title: "Song", artist: "Artist", album: " Live   Album ",
+  } })!;
+  expect(broadcastWrite(saved)).toBe(saved);
+  expect(observationKey(saved)).toBe(id);
+  const report = broadcast(saved);
+  expect(observationKey(report)).toBe(id + "#album:live album");
+  expect(observationKey({ ...report, durationSeconds: 240, album: "live album" })).toBe(observationKey(report));
+  expect(observationKey({ ...report, album: null })).toBe(id + "#album:");
+  expect(observationKey({ ...report, isrc: "us-abc-12-34567" })).toBe(id + "#isrc:USABC1234567");
+  expect(broadcastWrite(report).provenance).toMatchObject({ freshBroadcast: true });
 });

@@ -118,6 +118,20 @@ pub fn edit_collection_entries(
     };
     // A guest never writes to a song of the host.
     let guest = crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok();
+    let mut prepared;
+    let tracks = if !guest
+        && tracks
+            .iter()
+            .any(|t| t.provenance["freshBroadcast"] == true)
+    {
+        prepared = tracks.to_vec();
+        for track in &mut prepared {
+            crate::radio_song::prepare_broadcast(track);
+        }
+        &prepared[..]
+    } else {
+        tracks
+    };
     if guest {
         record_entry_origin(store, &target, tracks)?;
     }

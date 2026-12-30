@@ -421,7 +421,7 @@ describe("WebPlaybackBackend", () => {
     const song = (title: string) => ({ nowPlaying: { stationId: "main", artist: "Artist", title, sourceUrl: "", metadataConfidence: "station" } });
     let finish!: (result: ReturnType<typeof song>) => void;
     const stationDetails = vi.fn<NonNullable<WebPlaybackDeps["stationDetails"]>>()
-      .mockResolvedValueOnce(song("First")).mockResolvedValueOnce(song("Second"))
+      .mockResolvedValueOnce({ ...song("First"), songId: "radio_song:first" }).mockResolvedValueOnce(song("Second"))
       .mockResolvedValueOnce({ nowPlaying: null }).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const { backend } = setup({ stationDetails });
     try {
@@ -429,6 +429,7 @@ describe("WebPlaybackBackend", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(stationDetails).toHaveBeenCalledWith("main");
       expect(backend.snapshot().radioNowPlaying?.title).toBe("First");
+      expect(backend.snapshot().radioNowPlaying?.id).toBe("radio_song:first");
       await vi.advanceTimersByTimeAsync(15000);
       expect(backend.snapshot().radioNowPlaying?.title).toBe("Second");
       expect(backend.snapshot().queue[0].title).toBe("Main Mix");
