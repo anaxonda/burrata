@@ -14957,12 +14957,25 @@ describe("native playback frontend", () => {
     expectNoPlaybackStart();
   });
 
-  it("favorites the canonical current native radio song and keeps it favorited through a stale snapshot", async () => {
+  it.each([false, true])("keeps the radio heart linked when only the catalog ID is liked (phone = %s)", async phone => {
+    if (phone) {
+      mocks.webPhone = true;
+      vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+      vi.stubGlobal("innerWidth", 390);
+    }
+    const key = `radio_song:${nativeRadioSongHash}#isrc:USABC1234567`;
     const original = mocks.call.getMockImplementation()!;
     let finishFavorite!: () => void;
     const favoriteWrite = new Promise<void>(resolve => { finishFavorite = resolve; });
     mocks.call.mockImplementation(async (command, args) => {
-      if (command === "set_favorite") await favoriteWrite;
+      if (command === "list_favorite_track_ids") return favoriteTrackIds.has("musicbrainz:verified")
+        ? [args?.radioObservations ? key : "musicbrainz:verified"] : [];
+      if (command === "set_favorite") {
+        await favoriteWrite;
+        if (args?.value) favoriteTrackIds.add("musicbrainz:verified");
+        else favoriteTrackIds.delete("musicbrainz:verified");
+        return;
+      }
       return original(command, args);
     });
     const stationTrack: Track = {
@@ -14988,8 +15001,14 @@ describe("native playback frontend", () => {
     mountNative(snapshot);
     await settle();
 
-    expect(document.querySelector(".radio-status-copy")?.textContent).toBe("Test Station");
-    expect(document.querySelector('.radio-section [aria-current="true"]')?.textContent).toContain("Test Station");
+    if (phone) {
+      document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
+      await settle();
+      expect(document.querySelector(".phone-recording-links")).not.toBeNull();
+    } else {
+      expect(document.querySelector(".radio-status-copy")?.textContent).toBe("Test Station");
+      expect(document.querySelector('.radio-section [aria-current="true"]')?.textContent).toContain("Test Station");
+    }
     const addFavorite = document.querySelector<HTMLButtonElement>('[aria-label="Add playing track to favorites"]')!;
     expect(addFavorite.disabled).toBe(false);
     addFavorite.click();
@@ -14999,10 +15018,10 @@ describe("native playback frontend", () => {
     finishFavorite();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("set_favorite", {
-      track: expect.objectContaining({ id: currentRadioTrack.id, provider: "radio_song", providerId: nativeRadioSongHash, sourceUrl: "", isrc: "USABC1234567", provenance: expect.objectContaining({sourceKind: "radioSong", recognitionIdentifiers: {isrc: "US-ABC-12-34567"}}) }),
+      track: expect.objectContaining({ id: currentRadioTrack.id, provider: "radio_song", providerId: nativeRadioSongHash, sourceUrl: "", isrc: "USABC1234567", provenance: expect.objectContaining({freshBroadcast: true, sourceKind: "radioSong", recognitionIdentifiers: {isrc: "US-ABC-12-34567"}}) }),
       value: true,
     });
-    expect(favoriteTrackIds.has(currentRadioTrack.id)).toBe(true);
+    expect([...favoriteTrackIds]).toEqual(["musicbrainz:verified"]);
 
     emitNative({
       ...snapshot,
@@ -15014,6 +15033,10 @@ describe("native playback frontend", () => {
     const removeFavorite = document.querySelector<HTMLButtonElement>('[aria-label="Remove playing track from favorites"]')!;
     expect(removeFavorite.disabled).toBe(false);
     expect(removeFavorite.getAttribute("aria-pressed")).toBe("true");
+    removeFavorite.click();
+    await settle();
+    expect(favoriteTrackIds.size).toBe(0);
+    expect(document.querySelector(".player-heart")?.getAttribute("aria-pressed")).toBe("false");
   });
 
   it.each(["radio_song:", "radio_song:radio_song:canonical-song"])(

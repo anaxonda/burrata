@@ -56,19 +56,23 @@ describe("browser device identity", () => {
 });
 
 describe("installWebPlayer", () => {
-  it.each(["rb:960e57c5-0601-11e8-ae97-52543be04c81", "shared:main"])("publishes announced tags for guest radio %s", async stationId => {
+  it.each(["rb:960e57c5-0601-11e8-ae97-52543be04c81", "shared:main", "main"])("publishes announced tags and requests the song ID only for the owner %s", async stationId => {
+    const guest = stationId !== "main";
+    const id = `radio_song:${"a".repeat(64)}`;
     vi.stubGlobal("Audio", class extends FakeAudio {
       playing?: () => void;
       addEventListener(name?: string, callback?: () => void) { if (name === "playing") this.playing = callback; }
       async play() { await super.play(); this.playing?.(); }
     });
-    const call = vi.fn(async () => ({ nowPlaying: { stationId, artist: "Singer", title: "Live" } }));
-    const player = await installWebPlayer({ ...fakeHttp(), call } as never, { guest: true, hostId: "radio", fetch: async () => new Response(null, { headers: { "content-type": "audio/mpeg" } }), storage: new MemoryStorage() as never });
+    const call = vi.fn(async (tool: string) => tool === "get_radio_song_track" ? { id } : { nowPlaying: { stationId, artist: "Singer", title: "Live" } });
+    const player = await installWebPlayer({ ...fakeHttp(), call } as never, { guest, hostId: "radio", fetch: async () => new Response(null, { headers: { "content-type": "audio/mpeg" } }), storage: new MemoryStorage() as never });
     const station = { ...track, id: "radio:" + stationId, provider: "radio", providerId: stationId, provenance: { sourceKind: "radio" } };
     try {
       await player.backend.command({ action: "play", tracks: [station], index: 0 });
       await vi.waitFor(() => expect(player.backend.snapshot().radioNowPlaying).toMatchObject({ artist: "Singer", title: "Live" }));
       expect(call).toHaveBeenCalledWith("get_station_details", { stationId });
+      expect(call.mock.calls.some(([tool]) => tool === "get_radio_song_track")).toBe(!guest);
+      expect(player.backend.snapshot().radioNowPlaying?.id).toBe(guest ? undefined : id);
     } finally { player.disconnect(); }
   });
 

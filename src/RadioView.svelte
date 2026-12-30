@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HeartIcon from "./HeartIcon.svelte";
   import PageError from "./PageError.svelte";
   import Notice from "./Notice.svelte";
   import CollectionActions from "./CollectionActions.svelte";
@@ -12,7 +13,7 @@
   import { getContext, onMount, setContext, untrack } from "svelte";
   import { call } from "./lib/api";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
-  import { radioSongTrackIdentity } from "./lib/radio-song-identity";
+  import { broadcast, radioDetail, radioSongTrackIdentity } from "./lib/radio-song-identity";
   import { normalizeRecordingIsrc } from "./lib/recording-information";
   import type { Track } from "./lib/types";
   import TrackList from "./TrackList.svelte";
@@ -224,7 +225,7 @@
       } });
       if (request !== historyRequest || stationId !== selectedStationId) return;
       savedHistoryTotal = page.total;
-      savedHistory = page.total ? page.items.map(entry => ({ ...entry.track,
+      savedHistory = page.total ? page.items.map(entry => ({ ...broadcast(entry.track),
         favorite: favoriteTrackIds.includes(entry.track.id),
         provenance: { ...(entry.track.provenance && typeof entry.track.provenance === "object" ? entry.track.provenance as Record<string, unknown> : {}), observedAt: entry.playedAt },
       })) : null;
@@ -354,7 +355,10 @@
   }
 
   function metadataKey(item: RadioTrackMetadata) { return `${item.artist}\u0000${item.title}\u0000${item.album ?? ""}`.toLocaleLowerCase(); }
-  function radioIdentityKey(item: Pick<RadioTrackMetadata, "artist" | "title">) { return `${item.artist.trim().toLocaleLowerCase()}\n${item.title.trim().toLocaleLowerCase()}`; }
+  function radioIdentityKey(item: RadioTrackMetadata | Track) {
+    const code = "provider" in item ? item.isrc : item.identifiers?.isrc;
+    return JSON.stringify([item.artist.trim().toLowerCase(), item.title.trim().toLowerCase(), radioDetail(item.album, code)]);
+  }
   function boundedRecognitionIdentifiers(raw: unknown) {
     if (typeof raw !== "object" || !raw) return undefined;
     const fields = raw as Record<string, unknown>;
@@ -378,8 +382,9 @@
   function withOccurrence(track: Track, item: RadioTrackMetadata): Track {
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
     return {
-      ...track,
+      ...broadcast(track),
       favorite: favoriteTrackIds.includes(track.id),
+      album: item.album,
       isrc: normalizeRecordingIsrc(track.isrc) ?? normalizeRecordingIsrc(item.identifiers?.isrc) ?? undefined,
       provenance: { ...provenance, stationId: item.stationId, observedAt: item.observedAt ?? null, radioStationId: item.stationId, radioStationName: stationNames[item.stationId] ?? provenance.radioStationName ?? "Radio", radioObservedAt: item.observedAt ?? provenance.radioObservedAt ?? null, radioMetadataConfidence: item.metadataConfidence ?? provenance.radioMetadataConfidence, recognitionIdentifiers: boundedRecognitionIdentifiers(item.identifiers ?? provenance.recognitionIdentifiers) },
     };
@@ -409,6 +414,7 @@
     return visibleHistory.find(item => radioIdentityKey(item) === identity);
   }
   async function hydrateHistoryTrack(track: Track) {
+    if (radioSongTrackIdentity(track.id)) return track;
     const item = metadataForTrack(track);
     return item ? hydrateRadioSong(item) : track;
   }
@@ -418,7 +424,7 @@
   }
   function downloadHistoryTrack(track: Track) { void hydrateHistoryTrack(track).then(canonical => onDownloadTrack?.(canonical)); }
   const favoriteLookupError = "Could not look up this radio song to update Liked Songs.";
-  function favoriteHistoryTrack(track: Track) {
+  function favoriteHistoryTrack(track: Track, report?: RadioTrackMetadata) {
     const identity = radioIdentityKey(track);
     const pending = pendingHistoryFavorites.get(identity);
     if (pending !== undefined) {
@@ -430,7 +436,7 @@
       void onFavoriteTrack?.(track);
       return;
     }
-    const item = metadataForTrack(track);
+    const item = report ?? metadataForTrack(track);
     if (!item) return;
     pendingHistoryFavorites = new Map(pendingHistoryFavorites).set(identity, !isFavorite(track));
     void hydrateRadioSong(item).then(canonical => {
@@ -455,7 +461,9 @@
     void hydrateRadioSong(item).then(track => onArtist(track));
   }
   $effect(() => {
-    for (const item of visibleHistory.slice(historyPage * historyPageSize, (historyPage + 1) * historyPageSize)) {
+    const items = visibleHistory.slice(historyPage * historyPageSize, (historyPage + 1) * historyPageSize);
+    if (!directory && displayedNowPlaying && onFavoriteTrack) items.push(displayedNowPlaying);
+    for (const item of items) {
       const identity = radioIdentityKey(item);
       if (!radioTracksByIdentity[identity] && !radioTrackLoads.has(identity)) void hydrateRadioSong(item);
     }
@@ -469,7 +477,7 @@
     return sortTracks(tracks, historyTrackSort, historyTrackSortDirection);
   });
   const historyTotal = $derived(savedHistory === null ? stationHistoryTracks.length : savedHistoryTotal);
-  const displayedHistoryTracks = $derived((savedHistory ?? stationHistoryTracks.slice(historyPage * historyPageSize, (historyPage + 1) * historyPageSize)).map(track => ({ ...track, favorite: favoriteTrackIds.includes(track.id) })));
+  const displayedHistoryTracks = $derived((savedHistory ?? stationHistoryTracks.slice(historyPage * historyPageSize, (historyPage + 1) * historyPageSize)).map(track => ({ ...track, favorite: isFavorite(track) })));
   function historyTimestamp(track: Track) {
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
     const observedAt = provenance.observedAt ?? provenance.radioObservedAt;
@@ -703,9 +711,15 @@
       {#if !directory && playingStationId === selectedStation.id}<button class="identify-button" disabled={recognizing || identifyingPlayingStation} onclick={() => void identifyCurrentSong(selectedStation.id)}>{recognizing || identifyingPlayingStation ? "Identifying…" : "Identify current song"}</button>{/if}
       {#if displayedNowPlaying}
         {@const item = displayedNowPlaying}
+        {@const song = trackForMetadata(item)}
+        {@const liked = pendingHistoryFavorites.get(radioIdentityKey(item)) ?? isFavorite(song)}
         <div class="radio-track-card">
           <StationArtwork src={item.artworkUrl} alt={`Album artwork for ${item.title}`} fallbackLabel={`No artwork available for ${item.title}`} imageClass="" placeholderClass="art-placeholder" />
-          <div class="radio-track-copy"><h2>{item.title}</h2><button class="artist-link" aria-label={`Search artist information for ${item.artist}`} onclick={() => openArtistForMetadata(item)}>{item.artist}</button>{#if item.album}<p>{item.album}{item.year ? ` · ${item.year}` : ""}</p>{/if}</div>
+          <div class="radio-track-copy">
+            {#if onFavoriteTrack}
+              <button class="icon-button radio-heart" aria-label={liked ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={liked} onclick={() => favoriteHistoryTrack(song, item)}><HeartIcon filled={liked} /></button>
+            {/if}
+            <h2>{item.title}</h2><button class="artist-link" aria-label={`Search artist information for ${item.artist}`} onclick={() => openArtistForMetadata(item)}>{item.artist}</button>{#if item.album}<p>{item.album}{item.year ? ` · ${item.year}` : ""}</p>{/if}</div>
         </div>
       {:else}<p class="radio-empty">{playingStationId === selectedStation.id ? "Current track information is unavailable." : "Play this station to see its current track."}</p>{/if}
       {#if identificationStatus}<p class="radio-empty" role="status">{identificationStatus}</p>{/if}
@@ -738,6 +752,7 @@
 </section>
 
 <style>
+  .radio-heart { float: right; }
   .radio-page{box-sizing:border-box;flex:1 1 auto;min-height:0;min-width:0;width:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-wrap:anywhere;margin:0;--radio-inset:clamp(16px,2%,32px);padding:var(--radio-inset);color:var(--text);container-type:inline-size}.page-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:24px}.page-heading h1{margin:3px 0;font-size:clamp(24px,4vw,34px)}.page-heading p:not(.eyebrow){margin:5px 0;color:var(--muted)}.heading-actions{display:flex;align-items:center;gap:12px}.heading-actions>a{color:var(--accent);font-size:13px}.eyebrow{margin:0;color:var(--muted);font-size:10px;font-weight:650;letter-spacing:.12em}.stations{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr));gap:1rem}
   :global(.app-shell.phone) .stations{grid-template-columns:minmax(0,1fr);gap:0}.radio-now-playing,.history{margin-top:26px;padding:18px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}.station-details{margin:7px 0;color:var(--muted);font-size:12px;line-height:1.5}.radio-now-playing :global(.station-actions){margin:10px 0}.radio-track-card{display:grid;grid-template-columns:128px minmax(0,1fr);gap:18px;align-items:center;margin-top:12px}.radio-track-card :global(img),:global(.art-placeholder){width:128px;aspect-ratio:1;object-fit:cover;border-radius:9px;background:var(--raised)}:global(.art-placeholder){display:grid;place-items:center;color:var(--muted);font-size:44px}.radio-track-copy{min-width:0}.radio-track-copy h2{margin:0 0 6px;font-size:22px}.radio-track-copy p{margin:8px 0;color:var(--muted);font-size:13px}.artist-link{border:0;padding:0;background:transparent;color:var(--accent);text-align:left;font-size:16px;text-decoration:underline}.radio-empty{color:var(--muted);font-size:12px;line-height:1.5}.history h2{margin:0 0 9px;font-size:15px}.history h2 small{color:var(--muted);font-weight:400}.error{padding:12px;border:1px solid #a44;border-radius:8px;color:#ff9c9c}@media(max-width:560px){.page-heading{display:block}.heading-actions{margin-top:10px;flex-wrap:wrap}.radio-track-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.radio-track-card :global(img),:global(.art-placeholder){width:88px}.radio-track-copy h2{font-size:18px}.radio-now-playing,.history{padding:13px}}
   /* The guest's search on the page: as wide as in the Add station dialog. */

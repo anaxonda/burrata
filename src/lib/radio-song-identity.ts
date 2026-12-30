@@ -1,6 +1,28 @@
 import { normalizeRecordingIsrc } from "./recording-information";
 import type { NativePlaybackSnapshot, Track } from "./types";
 
+// This flag belongs to UI rows only. Send it only for writes that consume it.
+export function broadcast(track: Track): Track {
+  return radioSongTrackIdentity(track.id) && track.provider === "radio_song"
+    ? { ...track, freshBroadcast: true } : track;
+}
+
+export function broadcastWrite(track: Track): Track {
+  if (!track.freshBroadcast) return track;
+  const { freshBroadcast, ...row } = track;
+  return { ...row, provenance: { ...track.provenance as object, freshBroadcast } };
+}
+
+// Same normalization as prepare_broadcast in the service.
+export function radioDetail(album?: string | null, isrc?: string | null) {
+  const code = normalizeRecordingIsrc(isrc);
+  return code ? `isrc:${code}` : `album:${(album ?? "").split(/\p{White_Space}+/u).filter(Boolean).join(" ").toLowerCase()}`;
+}
+
+export function observationKey(track: Track) {
+  return track.freshBroadcast ? `${track.id}#${radioDetail(track.album, track.isrc)}` : track.id;
+}
+
 /** Project a canonical radio-song listing ID into storage identity fields. */
 export function radioSongTrackIdentity(
   id: string,

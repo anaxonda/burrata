@@ -815,7 +815,11 @@ pub(super) fn call<'a>(
                 )
             }
             "list_favorite_track_ids" => {
-                to_json(ctx.store.list_favorite_track_ids().map_err(failed)?)
+                if a["radioObservations"] == true {
+                    to_json(ctx.store.favorite_radio_observations().map_err(failed)?)
+                } else {
+                    to_json(ctx.store.list_favorite_track_ids().map_err(failed)?)
+                }
             }
             "get_library_entity" => {
                 let id = crate::args::str_arg(&a, "id", 300)?;
@@ -1317,6 +1321,7 @@ pub(super) fn call<'a>(
                     .get("value")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("value must be a boolean"))?;
+                let observation = crate::radio_song::prepare_broadcast(&mut track);
                 // A liked radio song is stored as its catalog recording so it plays on every device.
                 if value {
                     if let crate::radio_song::Resolution::Resolved(catalog) =
@@ -1337,8 +1342,11 @@ pub(super) fn call<'a>(
                 let acquisition = ctx.acquisition.clone();
                 tokio::task::spawn_blocking(move || {
                     let _library_write = store.try_library_write()?;
-                    burrata_providers::playlist_preferences::set_favorite_membership(
-                        &store, &track, value,
+                    burrata_providers::playlist_preferences::set_observed_favorite(
+                        &store,
+                        &track,
+                        value,
+                        observation.as_deref(),
                     )?;
                     if value {
                         burrata_providers::source_preparation::schedule(acquisition, vec![track]);

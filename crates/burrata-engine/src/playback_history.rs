@@ -1517,7 +1517,9 @@ fn enrich_track(store: &Store, mut historical: Track) -> Result<Track, String> {
     {
         historical.artist = current.artist;
     }
-    if historical.album.as_deref().is_none_or(str::is_empty) {
+    // A missing album is part of the broadcast identity. The cached row may be another airing.
+    if historical.provider != "radio_song" && historical.album.as_deref().is_none_or(str::is_empty)
+    {
         historical.album = current.album;
     }
     Ok(historical)
@@ -2629,6 +2631,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(station_page.total, 2);
+        let mut sparse = items[0].clone();
+        sparse.track.album = None;
+        assert!(enrich_entry(&store, sparse).unwrap().track.album.is_none());
         let non_radio_page = history
             .search(
                 &store,

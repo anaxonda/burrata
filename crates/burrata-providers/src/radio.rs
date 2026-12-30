@@ -1443,6 +1443,37 @@ pub struct SongRadioResult {
     pub total: usize,
 }
 
+/// The observation contains only the station song ID and the reported code or album.
+pub fn observation_key(track: &Track) -> String {
+    let detail = match track
+        .isrc
+        .as_deref()
+        .and_then(burrata_core::recording_identity::normalize_isrc)
+    {
+        Some(code) => format!("isrc:{code}"),
+        None => format!(
+            "album:{}",
+            track
+                .album
+                .as_deref()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        ),
+    };
+    format!("{}#{detail}", track.id)
+}
+
+/// Bound the saved listing ID even for a long album name.
+pub fn key_broadcast(track: &mut Track) -> String {
+    let key = observation_key(track);
+    track.provider_id = format!("{}#{:x}", track.provider_id, Sha256::digest(key.as_bytes()));
+    track.id = format!("radio_song:{}", track.provider_id);
+    key
+}
+
 /// Build a reusable unverified song identity from station metadata. The station
 /// stream never becomes the song's `source_url`.
 pub fn radio_song_track(station: &RadioStation, metadata: &RadioTrackMetadata) -> Track {

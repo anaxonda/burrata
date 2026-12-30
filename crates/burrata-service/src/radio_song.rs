@@ -12,6 +12,17 @@ pub use burrata_providers::radio_song::{
     link_back, needs_resolution, pick, pick_from, resolve, Resolution, NO_MATCH, SEVERAL_MATCHES,
 };
 
+/// Only the live player and station history mark fresh observations. Consume the
+/// mark before saving so a later copy or metadata edit keeps the saved listing.
+pub(crate) fn prepare_broadcast(track: &mut Track) -> Option<String> {
+    if track.provider != "radio_song"
+        || track.provenance.as_object_mut()?.remove("freshBroadcast")? != true
+    {
+        return None;
+    }
+    Some(burrata_providers::radio::key_broadcast(track))
+}
+
 const MIGRATION_LOG: &str = "radio_song_migrations.v1";
 /// How often the user asked to take the merges back.
 const UNDO_REQUESTS: &str = "radio_song_migration_undos.v1";
@@ -275,6 +286,98 @@ mod tests {
             provenance: json!({"catalog":{"verified":true,"artists":[{"provider":"musicbrainz","id":"a","name":artist}]}}),
             ..Default::default()
         }
+    }
+
+    fn broadcast(album: Option<&str>) -> Track {
+        let mut song = radio();
+        song.provider_id = "abc".into();
+        song.album = album.map(str::to_owned);
+        song.provenance["freshBroadcast"] = json!(true);
+        song
+    }
+
+    #[test]
+    fn hearts_follow_only_the_linked_recording_across_reopen() {
+        use burrata_providers::playlist_preferences::{
+            set_favorite_membership, set_observed_favorite,
+        };
+        let (dir, store) = store_with(&[]);
+        let mut studio = broadcast(Some("Ophelia"));
+        let mut live = broadcast(Some("Live"));
+        let mut unknown = broadcast(None);
+        let studio_key = prepare_broadcast(&mut studio).unwrap();
+        let live_key = prepare_broadcast(&mut live).unwrap();
+        let unknown_key = prepare_broadcast(&mut unknown).unwrap();
+        let catalog = recording("r1", &studio.title, &studio.artist, "Ophelia", 250.0);
+        let resolved = link_back(&studio, pick(&studio, &[catalog]).unwrap());
+        set_observed_favorite(&store, &resolved, true, Some(&studio_key)).unwrap();
+        assert_eq!(
+            store.favorite_radio_observations().unwrap(),
+            [studio_key.clone()]
+        );
+        set_observed_favorite(&store, &live, true, Some(&live_key)).unwrap();
+        drop(store);
+        let store = burrata_engine::storage_open::open_store(&dir.path().join("l.sqlite")).unwrap();
+        let keys = store.favorite_radio_observations().unwrap();
+        assert!(
+            keys.contains(&studio_key) && keys.contains(&live_key) && !keys.contains(&unknown_key)
+        );
+        set_observed_favorite(&store, &unknown, false, Some(&unknown_key)).unwrap();
+        assert_eq!(store.list_favorite_track_ids().unwrap().len(), 2);
+        set_observed_favorite(&store, &studio, false, Some(&studio_key)).unwrap();
+        assert_eq!(store.list_favorite_track_ids().unwrap(), [live.id.clone()]);
+        assert_eq!(store.favorite_radio_observations().unwrap(), [live_key]);
+        set_favorite_membership(&store, &live, false).unwrap();
+        assert!(store.favorite_radio_observations().unwrap().is_empty());
+
+        for key in [&studio_key, &unknown_key] {
+            set_observed_favorite(&store, &resolved, true, Some(key)).unwrap();
+        }
+        assert_eq!(
+            store.list_favorite_track_ids().unwrap(),
+            [resolved.id.clone()]
+        );
+        assert_eq!(store.favorite_radio_observations().unwrap().len(), 2);
+        set_observed_favorite(&store, &unknown, false, Some(&unknown_key)).unwrap();
+        assert!(store.favorite_radio_observations().unwrap().is_empty());
+        assert!(store.list_favorite_track_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn fresh_playlist_rows_use_only_reported_identity_and_saved_rows_keep_it() {
+        let (_dir, store) = store_with(&[]);
+        let mut a = broadcast(Some(" Live   Set "));
+        let mut b = broadcast(Some("live set"));
+        b.duration_seconds = Some(200.0);
+        let mut coded = broadcast(None);
+        coded.isrc = Some("us-abc-12-34567".into());
+        let mut other = broadcast(Some("Other"));
+        other.isrc = Some("USABC1234567".into());
+        let target = store.create_collection("Radio").unwrap().id;
+        crate::shared::edit_collection_entries(
+            &store,
+            None,
+            &target,
+            &[a.clone(), b.clone(), coded.clone(), other.clone()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(prepare_broadcast(&mut a), prepare_broadcast(&mut b));
+        assert_eq!(prepare_broadcast(&mut coded), prepare_broadcast(&mut other));
+        assert_ne!(a.id, coded.id);
+        let rows = store.list_tracks("collection", Some(&target)).unwrap();
+        assert_eq!(
+            rows.iter().map(|t| &t.id).collect::<Vec<_>>(),
+            [&a.id, &a.id, &coded.id, &coded.id]
+        );
+        let mut edited = rows[0].clone();
+        edited.album = Some("Different".into());
+        let copy = store.create_collection("Copy").unwrap().id;
+        crate::shared::edit_collection_entries(&store, None, &copy, &[edited], true).unwrap();
+        assert_eq!(
+            store.list_tracks("collection", Some(&copy)).unwrap()[0].id,
+            a.id
+        );
     }
 
     #[test]

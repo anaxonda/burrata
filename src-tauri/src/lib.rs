@@ -6108,8 +6108,16 @@ mod playback_metadata_tests {
     }
 }
 #[tauri::command]
-async fn list_favorite_track_ids(state: State<'_, AppState>) -> Result<Vec<String>> {
-    service_typed(&state, "list_favorite_track_ids", serde_json::json!({})).await
+async fn list_favorite_track_ids(
+    state: State<'_, AppState>,
+    radio_observations: Option<bool>,
+) -> Result<Vec<String>> {
+    service_typed(
+        &state,
+        "list_favorite_track_ids",
+        serde_json::json!({"radioObservations": radio_observations.unwrap_or_default()}),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_tracks(
