@@ -15317,6 +15317,24 @@ describe("native playback frontend", () => {
       expect(document.querySelector(".lyrics-timing-notice")).toBeTruthy();
     });
 
+    it("adjusts the current timed lyric from manual entry even with untimed lines", async () => {
+      await openTiming(gridTrack, 200, command => command === "get_current_track_lyrics"
+        ? { status: "synced", provider: "lrclib", lines: [
+          { timeSeconds: null, text: "Untimed" },
+          { timeSeconds: 9, text: "Second cue" },
+          { timeSeconds: 1, text: "First cue" },
+        ] } : undefined);
+      button("Open lyrics")!.click(); await settle();
+      expect(document.querySelector(".current-lyric")?.textContent).toBe("Second cue");
+      document.querySelector<HTMLButtonElement>(".lyrics-timing .timing-value")!.click(); await settle();
+      const input = document.querySelector<HTMLInputElement>(".lyrics-timing input")!;
+      input.value = "+1200 ms";
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await settle();
+      expect(document.querySelector(".lyrics-timing .timing-value")?.textContent).toBe("+1.2 s");
+      expect(document.querySelector(".current-lyric")?.textContent).toBe("First cue");
+    });
+
     it("uncovers playback settings when leaving fullscreen lyrics through Timing", async () => {
       await openTiming(gridTrack, 200, command => command === "get_current_track_lyrics"
         ? { status: "synced", provider: "lrclib", lines: [{ timeSeconds: 1, text: "First cue" }] } : undefined);
