@@ -1113,17 +1113,12 @@ impl PlaybackHistory {
         let offset = options.offset as usize;
         let limit = options.limit.clamp(1, 500) as usize;
         let query = query.map(str::to_lowercase);
-        // With no text or downloaded-state filter, every SQL-matching history
-        // row is part of the result. Count that relation and fetch only the
-        // requested page before enriching against the library. The filtered
-        // path below must still walk all SQL candidates because those two
-        // predicates depend on current hydrated metadata/filesystem state.
-        if query.is_none()
-            && !matches!(
-                options.availability.as_deref(),
-                Some("downloaded" | "not-downloaded")
-            )
-        {
+        let downloaded_filter = match options.availability.as_deref() {
+            Some("downloaded") => Some(true),
+            Some("not-downloaded") => Some(false),
+            _ => None,
+        };
+        if query.is_none() && downloaded_filter.is_none() {
             let (total, raw_entries) = {
                 let connection = self.lock_connection()?;
                 let count_sql = format!("SELECT COUNT(*) FROM playback_history{where_sql}");
@@ -1187,7 +1182,7 @@ impl PlaybackHistory {
             let sql = format!(
                 "SELECT rowid, session_id, played_at, provider, track_json, chapter_json FROM playback_history WHERE rowid IN ({placeholders})"
             );
-            let raw_entries = {
+            let mut raw_entries = {
                 let connection = self.lock_connection()?;
                 let mut statement = connection.prepare(&sql).map_err(|e| e.to_string())?;
                 let values = ids
@@ -1212,27 +1207,42 @@ impl PlaybackHistory {
                 }
                 entries
             };
+            let mut metadata = HashMap::new();
+            if query.is_some() {
+                let mut needed = raw_entries
+                    .values()
+                    .map(|entry| &entry.track)
+                    .filter(|track| {
+                        placeholder_title(track) || unknown_artist(track) || missing_album(track)
+                    })
+                    .map(|track| track.id.as_str())
+                    .collect::<Vec<_>>();
+                needed.sort_unstable();
+                needed.dedup();
+                metadata = store.history_track_metadata(&needed)?;
+            }
             // The IN query has no explicit order, so walk the captured rowid
             // sequence to retain the original SQL sort order.
             for row_id in ids {
-                let Some(entry) = raw_entries.get(row_id).cloned() else {
+                let Some(mut entry) = raw_entries.remove(row_id) else {
                     continue;
                 };
-                let entry = enrich_entry(store, entry)?;
-                let downloaded = entry.track.local_availability == "available";
-                if matches!(options.availability.as_deref(), Some("downloaded")) && !downloaded
-                    || matches!(options.availability.as_deref(), Some("not-downloaded"))
-                        && downloaded
-                {
-                    continue;
+                if let Some(query) = &query {
+                    let text = history_search_text(&entry, metadata.get(&entry.track.id));
+                    if !query.split_whitespace().all(|term| text.contains(term)) {
+                        continue;
+                    }
                 }
-                if query.as_deref().is_some_and(|query| {
-                    let text = history_search_text(&entry);
-                    !query.split_whitespace().all(|term| text.contains(term))
-                }) {
-                    continue;
+                let on_page = total >= offset && items.len() < limit;
+                if downloaded_filter.is_some() || on_page {
+                    entry = enrich_entry(store, entry)?;
+                    if downloaded_filter.is_some_and(|wanted| {
+                        wanted != (entry.track.local_availability == "available")
+                    }) {
+                        continue;
+                    }
                 }
-                if total >= offset && items.len() < limit {
+                if on_page {
                     items.push(entry);
                 }
                 total += 1;
@@ -1510,7 +1520,14 @@ fn enrich_entry(
     Ok(entry)
 }
 
+#[cfg(test)]
+thread_local! {
+    static HISTORY_HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn enrich_track(store: &Store, mut historical: Track) -> Result<Track, String> {
+    #[cfg(test)]
+    HISTORY_HYDRATIONS.with(|count| count.set(count.get() + 1));
     let Some(current) = store.get_track(&historical.id)? else {
         historical.local_availability = if historical
             .local_path
@@ -1531,35 +1548,63 @@ fn enrich_track(store: &Store, mut historical: Track) -> Result<Track, String> {
     historical.local_availability = current.local_availability.clone();
     historical.local_path = current.local_path.clone();
     historical.asset_id = current.asset_id.clone();
-    let title_is_placeholder = historical.title.trim() == historical.source_url.trim()
-        || url::Url::parse(historical.title.trim()).is_ok();
-    if title_is_placeholder
-        && !current.title.trim().is_empty()
-        && current.title.trim() != current.source_url.trim()
-        && url::Url::parse(current.title.trim()).is_err()
-    {
-        historical.title = current.title;
-    }
-    if matches!(historical.artist.trim(), "" | "Unknown artist")
-        && !current.artist.trim().is_empty()
-        && !current.artist.eq_ignore_ascii_case("Unknown artist")
-    {
-        historical.artist = current.artist;
-    }
-    // A missing album is part of the broadcast identity. The cached row may be another airing.
-    if historical.provider != "radio_song" && historical.album.as_deref().is_none_or(str::is_empty)
-    {
-        historical.album = current.album;
-    }
+    let (title, artist, album) = history_fields(&historical, Some(&current));
+    let fields = (
+        title.to_owned(),
+        artist.to_owned(),
+        album.map(str::to_owned),
+    );
+    (historical.title, historical.artist, historical.album) = fields;
     Ok(historical)
 }
 
-fn history_search_text(entry: &PlaybackHistoryEntry) -> String {
+fn placeholder_title(track: &Track) -> bool {
+    track.title.trim() == track.source_url.trim() || url::Url::parse(track.title.trim()).is_ok()
+}
+
+fn unknown_artist(track: &Track) -> bool {
+    matches!(track.artist.trim(), "" | "Unknown artist")
+}
+
+fn missing_album(track: &Track) -> bool {
+    // A missing album is part of the broadcast identity. The cached row may be another airing.
+    track.provider != "radio_song" && track.album.as_deref().is_none_or(str::is_empty)
+}
+
+fn history_fields<'a>(
+    historical: &'a Track,
+    current: Option<&'a Track>,
+) -> (&'a str, &'a str, Option<&'a str>) {
+    let mut title = historical.title.as_str();
+    let mut artist = historical.artist.as_str();
+    let mut album = historical.album.as_deref();
+    if let Some(current) = current {
+        if placeholder_title(historical)
+            && !current.title.trim().is_empty()
+            && !placeholder_title(current)
+        {
+            title = &current.title;
+        }
+        if unknown_artist(historical)
+            && !current.artist.trim().is_empty()
+            && !current.artist.eq_ignore_ascii_case("Unknown artist")
+        {
+            artist = &current.artist;
+        }
+        if missing_album(historical) {
+            album = current.album.as_deref();
+        }
+    }
+    (title, artist, album)
+}
+
+fn history_search_text(entry: &PlaybackHistoryEntry, current: Option<&Track>) -> String {
     let provenance = &entry.track.provenance;
+    let (title, artist, album) = history_fields(&entry.track, current);
     [
-        entry.track.title.as_str(),
-        entry.track.artist.as_str(),
-        entry.track.album.as_deref().unwrap_or_default(),
+        title,
+        artist,
+        album.unwrap_or_default(),
         provenance["stationName"].as_str().unwrap_or_default(),
         provenance["station"]["name"].as_str().unwrap_or_default(),
         provenance["stationTitle"].as_str().unwrap_or_default(),
@@ -1996,6 +2041,32 @@ mod tests {
         );
     }
 
+    fn save_fixture_asset(store: &Store, dir: &Path, track: &Track) -> std::path::PathBuf {
+        let audio_path = dir.join("summary-fixture.flac");
+        std::fs::write(&audio_path, b"fixture audio").unwrap();
+        store
+            .save_asset(&burrata_core::models::LocalAsset {
+                id: "summary-asset".into(),
+                recording_id: String::new(),
+                path: audio_path.to_string_lossy().into_owned(),
+                hash: "fixture-hash".into(),
+                source_codec: "flac".into(),
+                final_codec: "flac".into(),
+                source_bitrate: None,
+                final_bitrate: None,
+                sample_rate: None,
+                channels: None,
+                bit_depth: None,
+                duration_seconds: None,
+                size_bytes: None,
+                bitrate_origin: None,
+                processing: "fixture".into(),
+                track: track.clone(),
+            })
+            .unwrap();
+        audio_path
+    }
+
     #[test]
     fn track_library_summary_counts_successful_sessions_not_playlist_occurrences() {
         let dir = tempdir().unwrap();
@@ -2073,28 +2144,7 @@ mod tests {
         store
             .append_playlist_entries(&collection.id, &[track.clone(), track.clone()])
             .unwrap();
-        let audio_path = dir.path().join("summary-fixture.flac");
-        std::fs::write(&audio_path, b"fixture audio").unwrap();
-        store
-            .save_asset(&burrata_core::models::LocalAsset {
-                id: "summary-asset".into(),
-                recording_id: String::new(),
-                path: audio_path.to_string_lossy().into_owned(),
-                hash: "fixture-hash".into(),
-                source_codec: "flac".into(),
-                final_codec: "flac".into(),
-                source_bitrate: None,
-                final_bitrate: None,
-                sample_rate: None,
-                channels: None,
-                bit_depth: None,
-                duration_seconds: None,
-                size_bytes: None,
-                bitrate_origin: None,
-                processing: "fixture".into(),
-                track: track.clone(),
-            })
-            .unwrap();
+        let audio_path = save_fixture_asset(&store, dir.path(), &track);
 
         let summary = history.track_library_summary(&store, &track.id).unwrap();
         assert_eq!(summary.track_id, track.id);
@@ -2242,6 +2292,186 @@ mod tests {
         assert!(!page.has_more);
         assert_eq!(page.items[0].session_id, "target");
         assert_eq!(page.items[0].track.title, "Lágrimas Negras");
+    }
+
+    #[test]
+    fn text_search_matches_filtering_fully_enriched_history() {
+        let dir = tempdir().unwrap();
+        let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
+        let store = crate::open_test_store(&dir.path().join("library.sqlite")).unwrap();
+        let snapshot = imported_url_track("https://example.invalid/placeholder");
+        let mut current = snapshot.clone();
+        current.title = "Catalog".into();
+        current.artist = "Performer".into();
+        store.save_track(&current).unwrap();
+        current.title = "Edited".into();
+        store.update_track(&current).unwrap();
+        current.title = "Overridden".into();
+        current.album = Some("Tagged".into());
+        current.provenance["autotag"] = serde_json::json!({});
+        let path = save_fixture_asset(&store, dir.path(), &current);
+        history.record("url", "import", &snapshot, None).unwrap();
+        let mut known = snapshot.clone();
+        known.title = "Original".into();
+        known.artist = "Artist".into();
+        history
+            .record(
+                "known",
+                "import",
+                &known,
+                Some(serde_json::json!({"title":"Interlude"})),
+            )
+            .unwrap();
+        let mut radio = known.clone();
+        radio.provider = "radio_song".into();
+        radio.provenance = serde_json::json!({"stationName":"Harbor"});
+        history.record("airing", "radio", &radio, None).unwrap();
+        let mut deleted = track();
+        deleted.title = "Original".into();
+        deleted.local_availability = "available".into();
+        history
+            .record("deleted", "catalog", &deleted, None)
+            .unwrap();
+
+        for field in ["sourceOrder", "title", "artist"] {
+            let options = PlaybackHistorySearchOptions {
+                sort_field: Some(field.into()),
+                limit: 500,
+                ..Default::default()
+            };
+            // Reference path: hydrate every play in SQL order, then filter and page.
+            let all = history.search(&store, options.clone()).unwrap().items;
+            let url = &all
+                .iter()
+                .find(|row| row.session_id == "url")
+                .unwrap()
+                .track;
+            assert_eq!(url.title, "Edited");
+            assert_eq!(url.album.as_deref(), Some("Tagged"));
+            assert_eq!(url.local_availability, "available");
+            for query in [
+                "edited PERFORMER",
+                "placeholder",
+                "unknown",
+                "tagged",
+                "original",
+                "harbor",
+                "interlude",
+                "artist",
+            ] {
+                for availability in [
+                    None,
+                    Some("all"),
+                    Some("downloaded"),
+                    Some("not-downloaded"),
+                ] {
+                    let matches = all
+                        .iter()
+                        .filter(|row| {
+                            let text = history_search_text(row, None);
+                            let available = row.track.local_availability == "available";
+                            query
+                                .to_lowercase()
+                                .split_whitespace()
+                                .all(|term| text.contains(term))
+                                && match availability {
+                                    Some("downloaded") => available,
+                                    Some("not-downloaded") => !available,
+                                    _ => true,
+                                }
+                        })
+                        .collect::<Vec<_>>();
+                    for offset in [0, 1, 4] {
+                        let actual = history
+                            .search(
+                                &store,
+                                PlaybackHistorySearchOptions {
+                                    query: Some(query.into()),
+                                    availability: availability.map(str::to_owned),
+                                    limit: 1,
+                                    offset,
+                                    ..options.clone()
+                                },
+                            )
+                            .unwrap();
+                        let expected = PlaybackHistoryPage {
+                            items: matches
+                                .iter()
+                                .skip(offset as usize)
+                                .take(1)
+                                .map(|row| (**row).clone())
+                                .collect(),
+                            total: matches.len(),
+                            has_more: offset as usize + 1 < matches.len(),
+                        };
+                        assert_eq!(
+                            serde_json::to_value(actual).unwrap(),
+                            serde_json::to_value(expected).unwrap(),
+                            "{field} {query} {availability:?} {offset}"
+                        );
+                    }
+                }
+            }
+        }
+        // A missing file can still contribute tags, even when unavailable.
+        std::fs::remove_file(path).unwrap();
+        let missing = history
+            .search(
+                &store,
+                PlaybackHistorySearchOptions {
+                    query: Some("tagged".into()),
+                    availability: Some("not-downloaded".into()),
+                    limit: 10,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(missing.total, 2);
+        assert!(missing
+            .items
+            .iter()
+            .all(|entry| entry.track.album.as_deref() == Some("Tagged")));
+    }
+
+    #[test]
+    fn text_search_hydrates_only_page_or_availability_candidates() {
+        let dir = tempdir().unwrap();
+        let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
+        let store = crate::open_test_store(&dir.path().join("library.sqlite")).unwrap();
+        let snapshot = imported_url_track("https://example.invalid/placeholder");
+        let mut current = snapshot.clone();
+        current.title = "Repaired".into();
+        store.save_track(&current).unwrap();
+        for i in 0..260 {
+            history
+                .record(&i.to_string(), "import", &snapshot, None)
+                .unwrap();
+        }
+        history.record("other", "catalog", &track(), None).unwrap();
+        for (query, availability, total, calls) in [
+            ("repaired", None, 260, 3),
+            ("repaired", Some("all"), 260, 3),
+            ("absent", None, 0, 0),
+            ("artist track", Some("not-downloaded"), 1, 1),
+            ("artist track", Some("downloaded"), 0, 1),
+        ] {
+            HISTORY_HYDRATIONS.with(|count| count.set(0));
+            let page = history
+                .search(
+                    &store,
+                    PlaybackHistorySearchOptions {
+                        query: Some(query.into()),
+                        availability: availability.map(str::to_owned),
+                        limit: 3,
+                        offset: 255,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(page.total, total);
+            assert_eq!(page.items.len(), if total == 260 { 3 } else { 0 });
+            assert_eq!(HISTORY_HYDRATIONS.with(|count| count.get()), calls);
+        }
     }
 
     #[test]

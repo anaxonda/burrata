@@ -3896,6 +3896,87 @@ impl Store {
         }))
     }
 
+    /// Display metadata only for history placeholders. Never use this for availability.
+    pub fn history_track_metadata(&self, ids: &[&str]) -> Result<HashMap<String, Track>> {
+        let mut tracks = HashMap::new();
+        for chunk in ids.chunks(256) {
+            let conn = self.lock_connection()?;
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let mut stmt = conn.prepare(&format!(
+                "SELECT l.id,l.metadata,r.favorite,r.disposition,r.manual_metadata,l.recording_id,s.value,
+                        EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=l.recording_id
+                               AND json_type(a.payload,'$.track.provenance.autotag')='object')
+                 FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
+                 LEFT JOIN settings s ON s.key=('preferredAsset.' || l.recording_id)
+                 WHERE l.id IN ({placeholders})"
+            )).map_err(err)?;
+            let mut rows = stmt
+                .query(rusqlite::params_from_iter(chunk.iter()))
+                .map_err(err)?;
+            let mut tagged = Vec::new();
+            while let Some(row) = rows.next().map_err(err)? {
+                let id: String = row.get(0).map_err(err)?;
+                let track = decode(row.get(1).map_err(err)?)?;
+                let values = (
+                    row.get(2).map_err(err)?,
+                    row.get(3).map_err(err)?,
+                    row.get(4).map_err(err)?,
+                );
+                let (track, _) = apply_hydration_metadata(track, values)?;
+                if track.id != id {
+                    continue;
+                }
+                if row.get::<_, bool>(7).map_err(err)? {
+                    let preferred = row
+                        .get::<_, Option<String>>(6)
+                        .map_err(err)?
+                        .map(decode::<String>)
+                        .transpose()?;
+                    tagged.push((row.get::<_, String>(5).map_err(err)?, preferred, track));
+                } else {
+                    tracks.insert(id, track);
+                }
+            }
+            if tagged.is_empty() {
+                continue;
+            }
+            let recordings = tagged.iter().map(|(id, _, _)| id.clone()).collect();
+            let assets = recording_assets(&conn, &recordings)?;
+            let settings = current_matching_settings(&conn);
+            let mut keyed = None;
+            for (recording, preferred, mut track) in tagged {
+                if let Some(rows) = assets.get(&recording) {
+                    let eligible =
+                        eligible_hydration_rows(self.hooks.as_ref(), rows, &track, &settings);
+                    if let Some((_, path, _, payload)) =
+                        select_hydration_asset(&eligible, preferred.as_deref())
+                    {
+                        let asset: LocalAsset = decode(payload)?;
+                        // A missing tagged file still supplies tags unless a shared
+                        // file replaces it. Shared files never supply display text.
+                        if asset.track.provenance["autotag"].is_object()
+                            && (burrata_core::local_source::is_file_without_host(Path::new(&path))
+                                || local_matches::find_with_keys(
+                                    self.hooks.as_ref(),
+                                    &conn,
+                                    &track,
+                                    &settings,
+                                    *keyed.get_or_insert_with(|| {
+                                        local_matches::ensure_asset_keys(&conn).is_ok()
+                                    }),
+                                )?
+                                .is_none())
+                        {
+                            track = apply_autotag(track, &asset)?;
+                        }
+                    }
+                }
+                tracks.insert(track.id.clone(), track);
+            }
+        }
+        Ok(tracks)
+    }
+
     pub fn get_track(&self, id: &str) -> Result<Option<Track>> {
         // Hydration can populate local-match work tables and record asset dependencies.
         let conn = self.lock_connection()?;
@@ -14164,6 +14245,37 @@ fn hydrate_track_batches(
     Ok(result)
 }
 
+fn recording_assets(
+    conn: &Connection,
+    recordings: &std::collections::BTreeSet<String>,
+) -> Result<HashMap<String, Vec<AssetHydrationRow>>> {
+    let mut assets: HashMap<String, Vec<AssetHydrationRow>> = HashMap::new();
+    if !recordings.is_empty() {
+        let placeholders = vec!["?"; recordings.len()].join(",");
+        let mut asset_stmt = conn.prepare(&format!(
+            "SELECT recording_id,id,path,hash,payload FROM local_assets WHERE recording_id IN ({placeholders}) ORDER BY rowid ASC"
+        )).map_err(err)?;
+        let rows = asset_stmt
+            .query_map(rusqlite::params_from_iter(recordings.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ),
+                ))
+            })
+            .map_err(err)?;
+        for row in rows {
+            let (recording, asset) = row.map_err(err)?;
+            assets.entry(recording).or_default().push(asset);
+        }
+    }
+    Ok(assets)
+}
+
 fn hydrate_track_chunk(
     hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
@@ -14232,30 +14344,7 @@ fn hydrate_track_chunk(
         preferences.insert(recording, preferred);
     }
     let recordings = recording_for_id.values().cloned().collect::<BTreeSet<_>>();
-    let mut assets: HashMap<String, Vec<AssetHydrationRow>> = HashMap::new();
-    if !recordings.is_empty() {
-        let placeholders = vec!["?"; recordings.len()].join(",");
-        let mut asset_stmt = conn.prepare(&format!(
-            "SELECT recording_id,id,path,hash,payload FROM local_assets WHERE recording_id IN ({placeholders}) ORDER BY rowid ASC"
-        )).map_err(err)?;
-        let rows = asset_stmt
-            .query_map(rusqlite::params_from_iter(recordings.iter()), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    (
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                    ),
-                ))
-            })
-            .map_err(err)?;
-        for row in rows {
-            let (recording, asset) = row.map_err(err)?;
-            assets.entry(recording).or_default().push(asset);
-        }
-    }
+    let assets = recording_assets(conn, &recordings)?;
     let matching_settings = current_matching_settings(conn);
     // Recordings with no assets cannot contribute a preferred local file.
     // Avoid searching the track batch again for every remote-only recording.
@@ -15312,6 +15401,44 @@ fn finish_local_hydration(
     )
 }
 
+fn apply_autotag(mut track: Track, asset: &LocalAsset) -> Result<Track> {
+    let manual_fields = track.provenance["manualFields"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let overlay = serde_json::to_value(&asset.track).map_err(err)?;
+    let mut display = serde_json::to_value(&track).map_err(err)?;
+    for field in [
+        "artist",
+        "title",
+        "album",
+        "albumArtist",
+        "version",
+        "genre",
+        "label",
+        "releaseDate",
+        "recordingDate",
+        "isrc",
+        "catalogNumber",
+        "trackNumber",
+        "trackTotal",
+        "discNumber",
+        "discTotal",
+        "remixers",
+    ] {
+        if manual_fields.get(field).is_none()
+            && overlay
+                .get(field)
+                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+        {
+            display[field] = overlay[field].clone();
+        }
+    }
+    track = serde_json::from_value(display).map_err(err)?;
+    track.provenance["autotag"] = asset.track.provenance["autotag"].clone();
+    Ok(track)
+}
+
 fn finish_hydration(
     hooks: &dyn crate::hooks::StoreHooks,
     mut track: Track,
@@ -15323,10 +15450,6 @@ fn finish_hydration(
     if let Some(provenance) = track.provenance.as_object_mut() {
         provenance.remove("approximateExcerpt");
     }
-    let manual_fields = track.provenance["manualFields"]
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
     track.asset_id = None;
     track.local_path = None;
     track.local_availability = "none".into();
@@ -15347,36 +15470,7 @@ fn finish_hydration(
                 asset.track.provenance["automaticExcerpt"].clone();
         }
         if !cross_recording && asset.track.provenance["autotag"].is_object() {
-            let overlay = serde_json::to_value(&asset.track).map_err(err)?;
-            let mut display = serde_json::to_value(&track).map_err(err)?;
-            for field in [
-                "artist",
-                "title",
-                "album",
-                "albumArtist",
-                "version",
-                "genre",
-                "label",
-                "releaseDate",
-                "recordingDate",
-                "isrc",
-                "catalogNumber",
-                "trackNumber",
-                "trackTotal",
-                "discNumber",
-                "discTotal",
-                "remixers",
-            ] {
-                if manual_fields.get(field).is_none()
-                    && overlay
-                        .get(field)
-                        .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
-                {
-                    display[field] = overlay[field].clone();
-                }
-            }
-            track = serde_json::from_value(display).map_err(err)?;
-            track.provenance["autotag"] = asset.track.provenance["autotag"].clone();
+            track = apply_autotag(track, &asset)?;
         }
         let is_available = burrata_core::local_source::is_file_without_host(Path::new(&path));
         if !is_available
