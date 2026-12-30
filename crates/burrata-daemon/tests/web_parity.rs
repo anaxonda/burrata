@@ -644,6 +644,87 @@ async fn uncoded_unlike_preserves_a_coded_legacy_favorite() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn offline_radio_versions_keep_their_playlist_slots_after_unlike() {
+    std::env::set_var("BURRATA_NO_RADIO_RESOLUTION", "1");
+    let [(mut song, _), _] = radio_versions();
+    song.isrc = None;
+    song.provenance["recognitionIdentifiers"] = json!({});
+    let [a, b, c] =
+        [("Studio", 180.0), ("Concert", 200.0), ("Acoustic", 220.0)].map(|(album, seconds)| {
+            Track {
+                album: Some(album.into()),
+                duration_seconds: Some(seconds),
+                ..song.clone()
+            }
+        });
+    for bare in [false, true] {
+        let mut h = Harness::start().await;
+        if bare {
+            h.favorite(&b, true).await;
+        }
+        h.favorite(&a, true).await;
+        tokio::join!(h.favorite(&b, true), h.favorite(&b, true));
+        assert_eq!(h.radio_favorites().await["total"], 2);
+        let store = &h.daemon.service.ctx.store;
+        let regular = store.create_collection("Regular").unwrap();
+        let ordered = store.create_collection("Ordered").unwrap();
+        let favorites = burrata_providers::playlist_preferences::load(store)
+            .unwrap()
+            .favorites_playlist_id;
+        let saved = store
+            .list_tracks("collection", Some(&favorites))
+            .unwrap()
+            .into_iter()
+            .find(|row| row.album == b.album)
+            .unwrap();
+        assert_eq!(
+            saved.id,
+            if bare {
+                b.id.clone()
+            } else {
+                format!("{}#uncoded", b.id)
+            }
+        );
+        store
+            .add_to_collection(&regular.id, std::slice::from_ref(&saved))
+            .unwrap();
+        store
+            .append_playlist_entries(&ordered.id, std::slice::from_ref(&saved))
+            .unwrap();
+        h.favorite(&b, false).await;
+        store.cache_track(&c).unwrap();
+        h.favorite(&c, true).await;
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let store = &h.daemon.service.ctx.store;
+        for collection in [&regular, &ordered] {
+            let rows = store
+                .list_tracks("collection", Some(&collection.id))
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, saved.id);
+            assert_eq!(rows[0].album, b.album);
+            assert_eq!(rows[0].duration_seconds, b.duration_seconds);
+        }
+        let rows = store.list_tracks("collection", Some(&favorites)).unwrap();
+        assert_eq!(rows.len(), 2);
+        for expected in [&a, &c] {
+            assert!(rows.iter().any(|row| row.album == expected.album
+                && row.duration_seconds == expected.duration_seconds));
+        }
+        h.favorite(&b, true).await;
+        assert_eq!(
+            store
+                .radio_recording_links(true)
+                .unwrap()
+                .uncoded_fallback(&b),
+            Some(&saved.id)
+        );
+        h.daemon.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn uncoded_likes_resolve_competing_recordings_before_using_a_cached_link() {
     use burrata_providers::radio_song::{CatalogAnswers, Resolution};
     std::env::set_var("BURRATA_NO_RADIO_RESOLUTION", "1");
@@ -691,6 +772,12 @@ async fn uncoded_likes_resolve_competing_recordings_before_using_a_cached_link()
                 store.cache_track(&a).unwrap();
                 h.daemon.shutdown().await;
                 h = Harness::start_in(h._dir).await;
+                let mut sparse = a.clone();
+                sparse.album = None;
+                sparse.duration_seconds = None;
+                let before = h.radio_favorites().await;
+                h.favorite(&sparse, false).await;
+                assert_eq!(h.radio_favorites().await["items"], before["items"]);
                 h.favorite(&a, false).await;
                 let store = &h.daemon.service.ctx.store;
                 let playlist = burrata_providers::playlist_preferences::load(store)

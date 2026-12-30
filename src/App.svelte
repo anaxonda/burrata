@@ -1445,17 +1445,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // Mirror RadioRecordingLinks::recording, including unliked alternatives.
     const album = (track.album ?? "").normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.join(" ");
     const seconds = track.durationSeconds;
-    function match(rows: RadioEvidence[string]) {
-      const matches = rows.filter(row => (!album || album === row.album)
-        && (seconds == null || (row.seconds != null && Math.abs(seconds - row.seconds) <= 3)));
-      const id = matches[0]?.recording;
-      return id && matches.every(row => row.recording === id) ? id : undefined;
-    }
+    const matching = (rows: RadioEvidence[string] = []) => rows.filter(row => (!album || album === row.album)
+      && (seconds == null || (row.seconds != null && Math.abs(seconds - row.seconds) <= 3)));
     const rows = links.radioObservations?.[track.id];
-    const catalog = rows ? match(rows) : links.radioLinks[track.id];
-    // A pending observation has no assigned storage slot yet.
-    return catalog ?? match(links.radioFallbacks?.[track.id] ?? [])
-      ?? JSON.stringify([track.id, album, seconds]);
+    const catalog = matching(rows);
+    const fallback = matching(links.radioFallbacks?.[track.id]);
+    // Sparse broadcasts can match two different saved performances.
+    const pending = JSON.stringify([track.id, album, seconds]);
+    if (catalog.some(row => row.recording !== catalog[0].recording)
+      || fallback.some(row => row.recording !== fallback[0].recording)
+      || catalog.some(row => fallback.some(other => row.album !== other.album
+        || (row.seconds == null || other.seconds == null
+          ? row.seconds !== other.seconds : Math.abs(row.seconds - other.seconds) > 3)))) return pending;
+    return (rows ? catalog[0]?.recording : links.radioLinks[track.id]) ?? fallback[0]?.recording ?? pending;
   }
   let links = $state.raw<RadioLinks>({ radioLinks: {} });
   function favoriteId(track: Track) {

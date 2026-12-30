@@ -14872,10 +14872,11 @@ describe("native playback frontend", () => {
     expectNoPlaybackStart();
   });
 
-  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link", "different album", "different duration", "fallback album", "fallback duration", "legacy fallback", "uncoded with legacy"])("shares the radio heart with the catalog recording (%s)", async scenario => {
+  it.each(["fresh", "already liked", "undo during lookup", "different ISRC", "uncoded link", "different album", "different duration", "mixed album", "fallback album", "fallback duration", "legacy fallback", "uncoded with legacy"])("shares the radio heart with the catalog recording (%s)", async scenario => {
     const original = mocks.call.getMockImplementation()!;
     const fallback = scenario.startsWith("fallback ");
-    const versions = fallback || scenario === "different album" || scenario === "different duration";
+    const mixed = scenario === "mixed album";
+    const versions = mixed || fallback || scenario === "different album" || scenario === "different duration";
     const uncoded = versions || scenario === "uncoded with legacy";
     const legacy = scenario === "uncoded with legacy" || scenario === "legacy fallback";
     let finishFavorite!: () => void;
@@ -14890,19 +14891,20 @@ describe("native playback frontend", () => {
       }
       if (command === "list_favorite_track_ids") {
         const items = [...favoriteTrackIds];
-        const radioLinks: Record<string, string> = linked ? { [otherRadioTrack.id]: catalogId } : {};
+        const radioLinks: Record<string, string> = linked && !fallback ? { [otherRadioTrack.id]: catalogId } : {};
         const byCode: Record<string, string> = {};
         if (linked && !uncoded) byCode.USABC1234567 = catalogId;
         if (scenario === "different ISRC" || legacy) byCode.USABC1234568 = studioId;
-        if (!linked && conflict && !legacy && !fallback) radioLinks[currentRadioTrack.id] = studioId;
-        if (linked && (!conflict || uncoded)) radioLinks[currentRadioTrack.id] = catalogId;
+        if (!linked && conflict && !legacy && !fallback && !mixed) radioLinks[currentRadioTrack.id] = studioId;
+        if (linked && !fallback && (!conflict || uncoded)) radioLinks[currentRadioTrack.id] = catalogId;
         const radioObservations = versions && !fallback ? { [currentRadioTrack.id]: [
-          { recording: studioId, album: scenario === "different album" ? "studio" : "concert", seconds: scenario === "different duration" ? 200 : 180 },
+          ...(mixed ? [] : [{ recording: studioId, album: scenario === "different album" ? "studio" : "concert", seconds: scenario === "different duration" ? 200 : 180 }]),
           ...(linked ? [{ recording: catalogId, album: "concert", seconds: 180 }] : []),
         ] } : {};
         if (versions && !fallback && linked) delete radioLinks[currentRadioTrack.id];
-        const radioFallbacks = fallback ? { [currentRadioTrack.id]: [
-          { recording: studioId, album: scenario === "fallback album" ? "studio" : "concert", seconds: scenario === "fallback duration" ? 200 : 180 },
+        const radioFallbacks = fallback || mixed ? { [currentRadioTrack.id]: [
+          { recording: studioId, album: mixed || scenario === "fallback album" ? "studio" : "concert", seconds: scenario === "fallback duration" ? 200 : 180 },
+          ...(linked && fallback ? [{ recording: catalogId, album: "concert", seconds: 180 }] : []),
         ] } : {};
         return args?.includeRadioLinks ? { items, radioLinks, radioObservations, radioFallbacks, radioLinksByIsrc: {
           ...(Object.keys(byCode).length ? { [currentRadioTrack.id]: byCode } : {}),
@@ -14920,7 +14922,7 @@ describe("native playback frontend", () => {
       title: "Identified Song", artist: "Identified Artist", sourceUrl: "", isrc: "USABC1234567",
       provenance: {sourceKind: "radioSong", radioStationId: "station-1", recognitionIdentifiers: {isrc: "US-ABC-12-34567"}},
     };
-    const catalogId = "musicbrainz:recording";
+    const catalogId = fallback ? currentRadioTrack.id + "#uncoded" : "musicbrainz:recording";
     const otherHash = "b".repeat(64);
     if (uncoded) {
       currentRadioTrack.isrc = null;
@@ -14930,10 +14932,10 @@ describe("native playback frontend", () => {
       }
       currentRadioTrack.provenance = { sourceKind: "radioSong", radioStationId: "station-1" };
     }
-    const otherRadioTrack = { ...currentRadioTrack, id: `radio_song:${otherHash}`, providerId: otherHash, title: "Earlier broadcast" };
+    const otherRadioTrack = fallback ? { ...currentRadioTrack, title: "Earlier broadcast" } : { ...currentRadioTrack, id: `radio_song:${otherHash}`, providerId: otherHash, title: "Earlier broadcast" };
     historyEntries = [{ id: "prior", track: otherRadioTrack, provider: "radio", sessionId: "prior", playedAt: "2026-10-12T10:00:00Z" }];
     const conflict = versions || legacy || scenario === "different ISRC" || scenario === "uncoded link";
-    const studioId = legacy || fallback ? currentRadioTrack.id : "musicbrainz:studio";
+    const studioId = legacy || fallback || mixed ? currentRadioTrack.id : "musicbrainz:studio";
     if (conflict) favoriteTrackIds.add(studioId);
     let linked = scenario === "uncoded with legacy" || scenario === "already liked";
     if (linked) favoriteTrackIds.add(catalogId);
@@ -14960,7 +14962,7 @@ describe("native playback frontend", () => {
       addFavorite.click();
       await tick();
       expect(addFavorite.getAttribute("aria-pressed")).toBe("true");
-      expect(favoriteTrackIds.has(currentRadioTrack.id)).toBe(legacy || fallback);
+      expect(favoriteTrackIds.has(currentRadioTrack.id)).toBe(legacy || fallback || mixed);
       if (scenario === "undo during lookup") {
         addFavorite.click();
         await tick();
@@ -14980,9 +14982,15 @@ describe("native playback frontend", () => {
       }
       expect([...favoriteTrackIds]).toEqual(conflict ? [studioId, catalogId] : [catalogId]);
     }
+    if (mixed) {
+      const track = { ...currentRadioTrack, album: null, durationSeconds: null };
+      emitNative({ ...snapshot, revision: 51, radioNowPlaying: { ...snapshot.radioNowPlaying!, track } });
+      await settle();
+      expect(document.querySelector('[aria-label="Add playing track to favorites"]')).toBeTruthy();
+    }
     emitNative({
       ...snapshot,
-      revision: 51,
+      revision: mixed ? 52 : 51,
       track: { ...stationTrack, favorite: false, title: "Stale station title" },
       queue: [{ ...stationTrack, favorite: false, title: "Stale station title" }],
     });
@@ -15002,7 +15010,7 @@ describe("native playback frontend", () => {
     if (conflict) expect([...favoriteTrackIds]).toEqual([studioId]);
     expect(document.querySelector('[aria-label="Add Earlier broadcast to favorites"]')).toBeTruthy();
     if (fallback) {
-      const track = { ...currentRadioTrack, album: scenario === "fallback album" ? "Studio" : "Concert",
+      const track = { ...currentRadioTrack, album: mixed || scenario === "fallback album" ? "Studio" : "Concert",
         durationSeconds: scenario === "fallback duration" ? 200 : 180 };
       emitNative({ ...snapshot, revision: 52, radioNowPlaying: { ...snapshot.radioNowPlaying!, track } });
       await settle();

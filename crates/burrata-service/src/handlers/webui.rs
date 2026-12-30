@@ -1417,14 +1417,28 @@ pub(super) fn call<'a>(
                 tokio::task::spawn_blocking(move || {
                     let _library_write = store.try_library_write()?;
                     if allocate_station {
-                        // Choose a free slot under the mutation lock, after lookup.
-                        // A legacy coded like may also own the bare ID.
+                        // Recheck after lookup under the mutation lock. Unlike leaves
+                        // the recording in the library and possibly other playlists.
+                        use burrata_core::matching::normalize;
+                        let album = normalize(track.album.as_deref().unwrap_or_default());
                         let mut suffix = String::new();
                         let mut index = 0;
-                        while store
-                            .get_track(&format!("{}{suffix}", track.id))?
-                            .is_some_and(|row| row.favorite)
+                        while let Some(saved) =
+                            store.get_library_track(&format!("{}{suffix}", track.id))?
                         {
+                            if saved
+                                .isrc
+                                .as_deref()
+                                .and_then(burrata_core::recording_identity::normalize_isrc)
+                                .is_none()
+                                && normalize(saved.album.as_deref().unwrap_or_default()) == album
+                                && match (saved.duration_seconds, track.duration_seconds) {
+                                    (Some(a), Some(b)) => (a - b).abs() <= 3.0,
+                                    (a, b) => a == b,
+                                }
+                            {
+                                break;
+                            }
                             index += 1;
                             suffix = if index == 1 {
                                 "#uncoded".into()

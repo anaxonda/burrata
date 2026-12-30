@@ -326,27 +326,59 @@ impl RadioRecordingLinks {
             .and_then(burrata_core::recording_identity::normalize_isrc);
         match code {
             Some(code) => self.by_isrc.get(&song.id)?.get(&code),
-            None => Self::matching_observation(song, self.observations.get(&song.id)?),
+            None => self.uncoded_matches(song).0,
         }
     }
 
     pub fn uncoded_fallback(&self, song: &Track) -> Option<&String> {
-        Self::matching_observation(song, self.fallbacks.get(&song.id)?)
+        self.uncoded_matches(song).1
     }
 
-    fn matching_observation<'a>(song: &Track, rows: &'a [RadioObservation]) -> Option<&'a String> {
+    fn uncoded_matches(&self, song: &Track) -> (Option<&String>, Option<&String>) {
         let album = burrata_core::matching::normalize(song.album.as_deref().unwrap_or_default());
-        let mut matches = rows.iter().filter(|row| {
+        let matches = |row: &&RadioObservation| {
             (album.is_empty() || album == row.album)
                 && song.duration_seconds.is_none_or(|seconds| {
                     row.seconds
                         .is_some_and(|saved| (seconds - saved).abs() <= 3.0)
                 })
-        });
-        let id = matches.next()?.recording.as_ref()?;
-        matches
-            .all(|row| row.recording.as_ref() == Some(id))
-            .then_some(id)
+        };
+        // Each fallback listing contributes one row. Catalog recordings can
+        // have several observations, all of which must agree with the fallback.
+        let mut fallbacks = self
+            .fallbacks
+            .get(&song.id)
+            .into_iter()
+            .flatten()
+            .filter(matches);
+        let fallback = fallbacks.next();
+        if fallbacks.next().is_some() {
+            return (None, None);
+        }
+        let catalog = self
+            .observations
+            .get(&song.id)
+            .into_iter()
+            .flatten()
+            .filter(matches);
+        let first = catalog
+            .clone()
+            .next()
+            .and_then(|row| row.recording.as_ref());
+        for row in catalog {
+            if row.recording.as_ref() != first
+                || fallback.is_some_and(|other| {
+                    row.album != other.album
+                        || match (row.seconds, other.seconds) {
+                            (Some(a), Some(b)) => (a - b).abs() > 3.0,
+                            (a, b) => a != b,
+                        }
+                })
+            {
+                return (None, None);
+            }
+        }
+        (first, fallback.and_then(|row| row.recording.as_ref()))
     }
 }
 
@@ -7073,15 +7105,11 @@ impl Store {
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        if value && uncoded_radio_slot(track) {
-            // History may have cached a different performance under this name.
-            validate_track_identity(track)?;
-            upsert_track(&tx, track, false)?;
+        if value {
+            ensure_saved_track(&tx, track)?;
+            promote_track(&tx, &track.id)?;
         } else {
             ensure_track(&tx, track)?;
-        }
-        if value {
-            promote_track(&tx, &track.id)?;
         }
         tx.execute(
             "UPDATE recordings SET favorite=?1 WHERE id=(SELECT recording_id FROM catalog_listings WHERE id=?2)",
@@ -7405,7 +7433,7 @@ impl Store {
             fill_import_evidence(self.hooks.as_ref(), &tx, tracks)?;
         }
         for track in tracks {
-            ensure_track(&tx, track)?;
+            ensure_saved_track(&tx, track)?;
             promote_track(&tx, &track.id)?;
             let inserted = tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,(SELECT COALESCE(MAX(position),0)+1 FROM collection_members WHERE collection_id=?1) FROM catalog_listings WHERE id=?2", params![collection_id,track.id]).map_err(err)?;
             if inserted > 0 {
@@ -13371,6 +13399,17 @@ fn validate_track_identity(track: &Track) -> Result<()> {
     Ok(())
 }
 
+// Replace transient station cache evidence before playlist insertion promotes
+// the listing. Once saved, the listing belongs to that performance.
+fn ensure_saved_track(conn: &Connection, track: &Track) -> Result<()> {
+    if uncoded_radio_slot(track) {
+        validate_track_identity(track)?;
+        upsert_track(conn, track, false)
+    } else {
+        ensure_track(conn, track)
+    }
+}
+
 fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
     validate_track_identity(track)?;
     let exists: bool = conn
@@ -13498,16 +13537,16 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
                 .iter()
                 .any(|field| old[*field] != metadata[*field])
         {
-            // The bare ID hashes only artist and title. A favorite owns its
-            // original observation, including the absence of a recording code.
-            let favorite: bool = conn
+            // Unlike leaves the listing in the library and possibly other playlists.
+            let saved: bool = conn
                 .query_row(
-                    "SELECT favorite FROM recordings WHERE id=?1",
+                    "SELECT r.favorite OR l.in_library FROM catalog_listings l
+                     JOIN recordings r ON r.id=l.recording_id WHERE l.id=?1",
                     [&track.id],
                     |row| row.get(0),
                 )
                 .map_err(err)?;
-            if favorite {
+            if saved {
                 return Ok(());
             }
             // A new broadcast must not inherit evidence from an old one.
