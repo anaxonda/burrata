@@ -1293,6 +1293,21 @@ describe("phone touch gestures", () => {
   };
   const swipe = (row: Element, from: number, to: number) => { touch("pointerdown", row, from); touch("pointermove", row, (from + to) / 2); touch("pointermove", row, to); touch("pointerup", row, to); };
 
+  it("installs move handlers only on the touched row and handles its first swipe", async () => {
+    const listeners = vi.spyOn(HTMLElement.prototype, "addEventListener");
+    const onNext = vi.fn();
+    const target = render({ onNext });
+    await tick();
+    const row = target.querySelector("li[data-track-index]")!;
+    const moves = () => listeners.mock.calls.filter(([type], i) =>
+      type === "pointermove" && listeners.mock.contexts[i] === row);
+    row.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    expect(moves()).toHaveLength(0);
+    swipe(row.querySelector(".track-title")!, 20, 200);
+    expect(moves()).toHaveLength(1);
+    expect(onNext).toHaveBeenCalledWith(tracks[0]);
+  });
+
   it("swipe right plays next and swipe left adds to the queue", async () => {
     const onNext = vi.fn(), onQueue = vi.fn();
     const target = render({ presentation: "playlist", onNext, onQueue });

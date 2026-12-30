@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { librarySignature, readLibraryFirstPage, writeLibraryFirstPage, type CacheStorage } from "./library-first-page-cache";
+import { librarySignature, readLibraryFirstPage, reuseLibraryPrefix, writeLibraryFirstPage, type CacheStorage } from "./library-first-page-cache";
 
 function memory(): CacheStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -14,6 +14,20 @@ describe("library first page cache", () => {
     expect(readLibraryFirstPage<{ id: string }>(storage, signature)).toEqual({ signature, tracks: [{ id: "a" }, { id: "b" }], total: 20_000 });
     expect(readLibraryFirstPage(storage, librarySignature({ view: "library", query: "x" }, "ctx"))).toBeNull();
     expect(readLibraryFirstPage(storage, librarySignature({ view: "library", query: "" }, "other"))).toBeNull();
+  });
+  it("reuses matching visible rows across a longer live page and rejects stale actions", () => {
+    const cached = [{ id: "a", title: "One", source: { path: "old" } }];
+    const displayed = structuredClone(cached);
+    const live = structuredClone(cached);
+    expect(reuseLibraryPrefix(cached, displayed, live)).toBe(displayed);
+    const extra = { ...live[0]!, id: "b" };
+    const extended = reuseLibraryPrefix(cached, displayed, [...live, extra]);
+    expect(extended?.[0]).toBe(displayed[0]);
+    expect(extended?.[1]).toBe(extra);
+    expect(reuseLibraryPrefix(cached, displayed, [extra])).toBeUndefined();
+    expect(reuseLibraryPrefix(cached, displayed, [])).toBeUndefined();
+    live[0]!.source.path = "new";
+    expect(reuseLibraryPrefix(cached, displayed, live)).toBeUndefined();
   });
   it("keeps at most one hundred tracks and drops an empty or oversized page", () => {
     const storage = memory();

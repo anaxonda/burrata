@@ -2143,6 +2143,30 @@ describe("selected playback restore startup gate", () => {
     for(const command of deferred) expect(commands()).toContain(command);
   });
 
+  it.each(["count_assets", "get_network_share", "take_launch_spotify_link"])(
+    "waits for playback before %s and runs the other reads even if it fails", async failed => {
+      const original = mocks.call.getMockImplementation()!;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const reads = ["count_assets", "get_network_share", "take_launch_spotify_link"];
+      mocks.call.mockImplementation(async (command, args) => {
+        if (command === "get_playback_snapshot") await gate;
+        if (command === failed) throw new Error("unavailable");
+        return original(command, args);
+      });
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      const commands = () => mocks.call.mock.calls.map(([command]) => command);
+      try {
+        await settle();
+        expect(commands()).toContain("get_playback_snapshot");
+        for (const read of reads) expect(commands()).not.toContain(read);
+      } finally { release(); }
+      await settle();
+      expect(document.querySelector<HTMLElement>(".app-shell")?.inert).toBe(false);
+      for (const read of reads) expect(commands().filter(command => command === read)).toHaveLength(1);
+    });
+
   it("waits for playback ownership before loading paused song details and Library markers", async () => {
     savedChartTracks = Array.from({ length: 100 }, (_, index) => ({
       ...savedTrack, id: "local:" + index, title: "Recording " + String(index).padStart(3, "0"),
@@ -2189,6 +2213,30 @@ describe("selected playback restore startup gate", () => {
     expect(played).toContain('"action":"play"');
     expect(played).toContain('"startIndex":99');
     expect(played).toContain('"trackId":"local:99"');
+  });
+
+  it("keeps a matching cached Library preview but replaces changed same-id metadata", async () => {
+    const key = "burrata.libraryFirstPage.v1";
+    const writes = vi.spyOn(localStorage, "setItem");
+    const launch = async () => {
+      writes.mockClear();
+      mocks.call.mockClear();
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      expect(mocks.call.mock.calls.filter(([name]) => name === "list_tracks_page")).toHaveLength(1);
+      const title = document.querySelector(".shared-track-list")?.textContent;
+      await unmount(instance);
+      unmountApp = undefined;
+      return title;
+    };
+    expect(await launch()).toContain(savedTrack.title);
+    expect(localStorage.getItem(key)).toBeTruthy();
+    expect(await launch()).toContain(savedTrack.title);
+    expect(writes.mock.calls.some(([name]) => name === key)).toBe(false);
+    savedChartTracks = [{ ...savedTrack, title: "Changed title" }];
+    expect(await launch()).toContain("Changed title");
+    expect(localStorage.getItem(key)).toContain("Changed title");
   });
 
   it("releases startup maintenance only after the first Library page settles", async () => {

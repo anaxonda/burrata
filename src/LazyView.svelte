@@ -12,9 +12,10 @@
     onInstance?: (instance: unknown) => void;
     renderErrorLabel?: string;
     pendingActions?: Snippet;
+    hidePending?: boolean;
   };
 
-  let { loader, componentProps = {}, volatileProps = {}, label = "view", onInstance, renderErrorLabel, pendingActions }: Props = $props();
+  let { loader, componentProps = {}, volatileProps = {}, label = "view", onInstance, renderErrorLabel, pendingActions, hidePending = false }: Props = $props();
   let attempt = $state(0);
   let loadRequest = $state<Promise<Component<any>> | null>(null);
   let instance = $state<unknown>(null);
@@ -35,7 +36,7 @@
   {#if loadRequest}
     {#await loadRequest}
       {@render pendingActions?.()}
-      <div class="lazy-view-status" role="status" aria-live="polite">Loading {label}…</div>
+      <div class="lazy-view-status" hidden={hidePending} role="status" aria-live="polite">Loading {label}…</div>
     {:then View}
       {#if renderErrorLabel}
         <svelte:boundary onerror={(error) => console.error(`[view-render:${label}]`, error)}>
@@ -54,7 +55,7 @@
     {/await}
   {:else}
     {@render pendingActions?.()}
-    <div class="lazy-view-status" role="status" aria-live="polite">Loading {label}…</div>
+    <div class="lazy-view-status" hidden={hidePending} role="status" aria-live="polite">Loading {label}…</div>
   {/if}
 {/key}
 
