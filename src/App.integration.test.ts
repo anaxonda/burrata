@@ -15991,8 +15991,8 @@ it("isolates saved videos sharing a parent from each other and ordinary playback
   await settle();
   action("Play whole video").click();
   await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", {
-    command: expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: parent.id })],
-      candidate: expect.objectContaining({ id: "youtube:lmnopqrstuv", url: second.sourceUrl }) }),
+    command: expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: "youtube:lmnopqrstuv", providerId: "lmnopqrstuv", title: parent.title, sourceUrl: second.sourceUrl })],
+      candidate: undefined }),
   }));
   await settle();
   [...document.querySelectorAll<HTMLButtonElement>(".track-title")].find(button => button.textContent?.trim() === parent.title)!.click();
@@ -16004,6 +16004,10 @@ it("isolates saved videos sharing a parent from each other and ordinary playback
 it("opens a legacy chapter's parent from Library and its menu without playing the excerpt", async () => {
   const url = "https://www.youtube.com/watch?v=abcdefghijk";
   const parentId = "spotify:catalog";
+  savedTrackDetectionMock = { resourceKey: "c".repeat(64), enabled: true, observations: [{
+    title: "Detected Song", artist: "Recognized Artist", detectedAtSeconds: 42,
+    capturedStartSeconds: 36, capturedEndSeconds: 51, observedAt: "2026-10-28T00:00:00Z",
+  }] };
   const original = mocks.call.getMockImplementation()!;
   mocks.call.mockImplementation(async (command, args) => command === "inspect_youtube_source"
     ? { ...youtubeCandidate(savedTrack), url, chapters: chapterResults } : original(command, args));
@@ -16021,7 +16025,9 @@ it("opens a legacy chapter's parent from Library and its menu without playing th
   link()!.click();
   await waitFor(() => expect(document.querySelector(".set-entry[aria-current]")?.textContent).toContain("Saved Recording"));
   expect(mocks.call).toHaveBeenCalledWith("inspect_youtube_source", { url });
-  expect(document.body.textContent).toContain("2 songs · Long session");
+  await waitFor(() => expect(document.querySelector(".set-tracks-menu")?.textContent).toContain("Detected Song"));
+  expect(mocks.call).toHaveBeenCalledWith("get_saved_track_detections", { track: expect.objectContaining({ id: "youtube:abcdefghijk" }) });
+  expect(document.body.textContent).toContain("3 songs · Long session");
   const action = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".set-tracks-menu button")].find(button => button.textContent?.trim() === name)!;
   action("Open on YouTube").click();
   await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("open_external_url", { url }));
@@ -16029,7 +16035,7 @@ it("opens a legacy chapter's parent from Library and its menu without playing th
   expect(document.querySelector(".track-subtitle .set-tracks-badge")).toBeNull();
   action("Play whole video").click();
   await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", {
-    command: expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: parentId, provider: "spotify" })], candidate: expect.objectContaining({ provider: "youtube", url }), index: 0 }),
+    command: expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: "youtube:abcdefghijk", provider: "youtube", title: "Long session", sourceUrl: url })], candidate: undefined, index: 0 }),
   }));
 });
 

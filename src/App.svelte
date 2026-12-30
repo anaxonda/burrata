@@ -2167,12 +2167,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     async open(origin) {
       if (!hostTools || remoteParty) return;
       const { parent, candidate, sourceUrl } = origin;
+      if (origin.video) loadSavedTrackDetections(origin.video);
       // Different videos can share a catalog parent. Never publish sheet lookups to the queue.
       const known = [candidate, candidateForQueue(parent), playingCandidate].find(item =>
         sourceUrl && item?.url === sourceUrl && item.chapters?.length);
       if (known) { videoOrigin = { ...origin, candidate: known }; return; }
       videoOrigin = origin;
-      if (!sourceUrl || !["youtube", "soundcloud"].includes(candidate?.provider ?? "")) return;
+      if (!sourceUrl || !["YouTube", "SoundCloud"].includes(origin.sourceLabel)) return;
       try {
         const inspected = await call<Candidate>("inspect_youtube_source", { url: sourceUrl });
         if (videoOrigin === origin && inspected.url === sourceUrl) videoOrigin = { ...origin, candidate: inspected };
@@ -2180,6 +2181,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     },
   });
   function playVideoEntry(origin: ChapterOrigin, entry: SetEntry) {
+    if (entry.observation && origin.video) return playSetEntry(origin.video, entry);
     if (!origin.candidate || !entry.chapter) return;
     playChapter(origin.parent, origin.candidate, entry.chapter, false);
   }
@@ -7543,9 +7545,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
 
   });
-  async function startPreview(target: Track | ChapterOrigin, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null, resumeSavedPosition = false, failedQueueRun?: FailedQueueRun, loudnessAlbumResource: LoudnessResourceIdentity | null = null, advanceResumeFailure = false, trace = playbackOperationTrace()) {
-    const origin = "parent" in target ? target : undefined;
-    const t = "parent" in target ? target.parent : target;
+  async function startPreview(t: Track, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null, resumeSavedPosition = false, failedQueueRun?: FailedQueueRun, loudnessAlbumResource: LoudnessResourceIdentity | null = null, advanceResumeFailure = false, trace = playbackOperationTrace()) {
     if (remoteParty) return !fromQueue && !automaticContinuation && nativeCommand({ action: "play", tracks: [t], index: 0 });
     cancelPendingArtistPlayback();
     if (!automaticContinuation) clearPlaybackSkipNotice();
@@ -7559,7 +7559,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!fromQueue && !automaticContinuation) remotePlaylistOrigins = rememberRemoteOrigins(remotePlaylistOrigins, displayedTracks ?? [t], null);
     try {
       await startPreviewInner(t, fromQueue, automaticContinuation, displayedTracks, displayedIndex, failedSkips,
-        automationRequestId, trace, resumeSavedPosition, failedQueueRun, resource, advanceResumeFailure, sequence, origin);
+        automationRequestId, trace, resumeSavedPosition, failedQueueRun, resource, advanceResumeFailure, sequence);
       return sequence === playbackLoadSequence;
     } finally { if (sequence === playbackLoadSequence) pendingPlaybackTrack = null; }
   }
@@ -7590,7 +7590,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   /** A host-listed view the caller passes to the next startPreview. */
   let playViewOverride: PlayFromView | null = null;
-  async function startPreviewInner(t: Track, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null,trace?:PlaybackOperationTrace,resumeSavedPosition = false, failedQueueRun?: FailedQueueRun,loudnessAlbumResource: LoudnessResourceIdentity | null = null,advanceResumeFailure = false, intentSequence = playbackLoadSequence, origin?: ChapterOrigin) {
+  async function startPreviewInner(t: Track, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null,trace?:PlaybackOperationTrace,resumeSavedPosition = false, failedQueueRun?: FailedQueueRun,loudnessAlbumResource: LoudnessResourceIdentity | null = null,advanceResumeFailure = false, intentSequence = playbackLoadSequence) {
     if (intentSequence !== playbackLoadSequence) return;
     playbackRunGeneration++;
     cancelRadioIdentification();
@@ -7600,7 +7600,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const index = displayedIndex ?? (fromQueue ? queueTracks.findIndex(item => item.id === t.id) : list.findIndex(item => item.id === t.id));
       // Native resolves the reviewed portable identity itself under its queue
       // ownership, so a failed lookup can advance the occurrence safely.
-      const candidate = origin ? origin.candidate : !portablePlaybackSource(t) && sourceIsAuthoritative(t) ? candidateForQueue(t) ?? importedAudioCandidate(t) ?? undefined : undefined;
+      const candidate = !portablePlaybackSource(t) && sourceIsAuthoritative(t) ? candidateForQueue(t) ?? importedAudioCandidate(t) ?? undefined : undefined;
       // A long library list is expanded by the host from its own store (same arguments as the list page),
       // on desktop, web and phone alike, so the request never carries the rows and the queue is never cut.
       const hostPlayable = index >= 0 && list.length > 1 && !capabilities().browserAudio && !fromQueue;
@@ -7612,7 +7612,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const playView: PlayFromView | null = override ?? (libraryViewPlay ? {...localPageOptions(), view, startTrackId: t.id, startIndex: index}
         : historyViewPlay ? {view: "history", options: historySearchOptions(), startItemId: historyItems[index]!.sessionId} : null);
       const fromViewPlay = playView !== null;
-      const canSelectFromNativeQueue = !origin && !override && index >= 0 && queueTotal === list.length &&
+      const canSelectFromNativeQueue = !override && index >= 0 && queueTotal === list.length &&
         sameNativePlaybackQueue(nativeSnapshot?.queue ?? [], list) &&
         (!candidate || !queueCandidates[t.id] && candidate.url === t.sourceUrl);
       // Explicit track selection starts at the beginning. The native Resume command
@@ -15546,7 +15546,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   {#if videoOrigin && hostTools && !remoteParty}
     <SetTracks track={videoOrigin.parent} origin={videoOrigin} onClose={() => videoOrigin = null}
-      onWhole={origin => void startPreview(origin, false, false, [origin.parent], 0)}
+      observations={videoOrigin.video && detectionsByTrack[videoOrigin.video.id]}
+      onWhole={video => void startPreview(video, false, false, [video], 0)}
       onPlay={entry => videoOrigin && playVideoEntry(videoOrigin, entry)}
       onSource={(parent, url) => void run(() => openTrackSource(parent, url))} />
   {/if}

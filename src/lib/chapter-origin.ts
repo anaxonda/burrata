@@ -3,7 +3,7 @@ import { displayAlbum } from "./track-display";
 import type { Candidate, Track } from "./types";
 
 export const CHAPTER_ORIGIN = Symbol("chapter-origin");
-export type ChapterOrigin = { parent: Track; candidate?: Candidate; sourceUrl: string; chapterId?: string; start?: number; album: string | null };
+export type ChapterOrigin = { parent: Track; video?: Track; sourceLabel: string; candidate?: Candidate; sourceUrl: string; chapterId?: string; start?: number; album: string | null };
 export type ChapterOpener = { readonly enabled: boolean; open(origin: ChapterOrigin): void };
 
 /** Older downloaded chapters have no playbackRange or embedded parent. Never
@@ -17,11 +17,11 @@ export function chapterOrigin(track: Track): ChapterOrigin | null {
   const id = range?.parentTrackId || chapter?.parentTrackId;
   if (!id || typeof id !== "string" || id === track.id) return null;
   const stored = data?.parentTrack?.id === id ? data.parentTrack : undefined;
-  const source = trackSource({ ...track, sourceUrl: range?.sourceUrl || data?.audioCandidate?.url || track.sourceUrl || stored?.sourceUrl || "" });
+  const chapterUrl = range?.sourceUrl || track.sourceUrl;
+  const source = trackSource({ ...track, sourceUrl: chapterUrl || data?.audioCandidate?.url || stored?.sourceUrl || "" });
   const sourceUrl = source?.url ?? "";
   const candidate = sourceUrl && data?.audioCandidate?.url === sourceUrl ? data.audioCandidate : undefined;
   const title = stored?.title || range?.parentTitle || chapter?.parentTitle || candidate?.title || id;
-  const videoProvider = source?.label === "YouTube" ? "youtube" : source?.label === "SoundCloud" ? "soundcloud" : undefined;
   const provider = candidate?.provider || stored?.provider || id.split(":")[0]!;
   const parent: Track = stored ?? {
     id, provider, providerId: id.slice(id.indexOf(":") + 1), sourceUrl, title,
@@ -31,11 +31,15 @@ export function chapterOrigin(track: Track): ChapterOrigin | null {
   const album = displayAlbum(track.album);
   const borrowed = album && [title, range?.parentTitle, chapter?.parentTitle, candidate?.title]
     .some(value => typeof value === "string" && value.trim().toLowerCase() === album.toLowerCase());
-  // Keep the exact URL playable even before inspection finishes or if it fails.
-  const video = candidate ?? (videoProvider ? {
-    id: sourceUrl, provider: videoProvider, url: sourceUrl, title, uploader: parent.artist,
-    durationSeconds: parent.durationSeconds ?? null, artworkUrl: parent.artworkUrl ?? null,
-    formats: [], confidence: "low", score: 0, permission: "unknown", official: false, reasons: [],
-  } satisfies Candidate : undefined);
-  return { parent, candidate: video, sourceUrl, chapterId: range?.chapterId ?? chapter?.id, start: range?.startTime ?? chapter?.startSeconds, album: borrowed ? null : album };
+  // Only the chapter URL identifies the upload. Catalog parents may span multiple videos.
+  const url = chapterUrl && source?.label === "YouTube" ? new URL(sourceUrl) : null;
+  const providerId = url?.hostname === "youtu.be" ? url.pathname.slice(1)
+    : url?.pathname === "/watch" ? url.searchParams.get("v") : null;
+  const video: Track | undefined = providerId && /^[A-Za-z0-9_-]{11}$/.test(providerId) ? {
+    id: `youtube:${providerId}`, provider: "youtube", providerId, title, favorite: false,
+    sourceUrl: `https://www.youtube.com/watch?v=${providerId}`, artist: candidate?.uploader ?? parent.artist,
+    durationSeconds: range?.parentDurationSeconds ?? candidate?.durationSeconds,
+    artworkUrl: candidate?.artworkUrl, provenance: { sourceKind: "audioSearch" },
+  } : undefined;
+  return { parent, video, candidate, sourceLabel: source?.label ?? "source", sourceUrl, chapterId: range?.chapterId ?? chapter?.id, start: range?.startTime ?? chapter?.startSeconds, album: borrowed ? null : album };
 }

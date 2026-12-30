@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import { chapterOrigin } from "./lib/chapter-origin";
 import SetTracks from "./SetTracks.svelte";
 import { mergeSetEntries, type SetTracksContext } from "./lib/set-tracks";
 import type { Track } from "./lib/types";
@@ -51,7 +52,7 @@ describe("SetTracks", () => {
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
     try {
       instance = mount(SetTracks, { target: document.body, props: { track: parent,
-        origin: { parent, candidate, sourceUrl: "", album: null, start: 60, chapterId: "old" } } });
+        origin: { parent, candidate, sourceLabel: "YouTube", sourceUrl: "", album: null, start: 60, chapterId: "old" } } });
       await tick(); await tick();
       const current = document.querySelector(".set-entry[aria-current]");
       expect(current?.textContent).toContain("Current");
@@ -62,17 +63,24 @@ describe("SetTracks", () => {
     }
   });
 
-  it("keeps both parent actions without chapters and labels the source", async () => {
-    const parent = track({ provider: "soundcloud", sourceUrl: "https://soundcloud.com/fixture/session" });
+  it.each([
+    ["SoundCloud", "https://soundcloud.com/fixture/session"],
+    ["YouTube", "https://www.youtube.com/watch?v=bad"],
+  ])("only offers the %s link when the URL has no video ID", async (label, sourceUrl) => {
+    const parent = track({ id: "catalog:1", provider: "spotify" });
+    const origin = chapterOrigin(track({ sourceUrl, provenance: {
+      chapter: { parentTrackId: parent.id }, parentTrack: parent,
+      audioCandidate: { url: "https://www.youtube.com/watch?v=abcdefghijk" },
+    } }));
     const onSource = vi.fn();
     instance = mount(SetTracks, { target: document.body, props: { track: parent, onSource,
-      origin: { parent, sourceUrl: parent.sourceUrl, album: null } } });
+      origin } });
     await tick();
     expect(document.body.textContent).toContain("Songs in this video");
-    expect(document.body.textContent).toContain("Play whole video");
-    const button = [...document.querySelectorAll("button")].find(node => node.textContent?.includes("Open on SoundCloud"));
+    expect(document.body.textContent).not.toContain("Play whole video");
+    const button = [...document.querySelectorAll("button")].find(node => node.textContent?.includes("Open on " + label));
     button!.click();
-    expect(onSource).toHaveBeenCalledWith(parent, parent.sourceUrl);
+    expect(onSource).toHaveBeenCalledWith(parent, sourceUrl);
   });
 
   it("shows an inline count badge, lists deduplicated entries, and plays the set from the clicked time", async () => {

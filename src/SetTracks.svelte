@@ -6,7 +6,7 @@
    * Click a time to play the set from there; the row's ⋯ opens the canonical track menu for the detected song.
    */
   import { chapterOrigin, type ChapterOrigin } from "./lib/chapter-origin";
-  import { providerLabel } from "./lib/download-display";
+  import type { DetectedTrackObservation } from "./lib/playing-track-detection";
   import { getContext, tick } from "svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import TrackMenu from "./TrackMenu.svelte";
@@ -14,9 +14,10 @@
   import { SET_TRACKS, chapterEntry, mergeSetEntries, formatSetTime, isSetLike, setEntryTrack, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
   import type { Track } from "./lib/types";
 
-  let { track, context, short = false, onPlay, origin, onWhole, onSource, onClose }: {
+  let { track, context, short = false, onPlay, origin, observations, onWhole, onSource, onClose }: {
     origin?: ChapterOrigin;
-    onWhole?: (origin: ChapterOrigin) => void;
+    observations?: readonly DetectedTrackObservation[];
+    onWhole?: (video: Track) => void;
     onSource?: (parent: Track, url: string) => void;
     onClose?: () => void;
     track: Track; context?: SetTracksContext; short?: boolean;
@@ -26,7 +27,7 @@
   const ambient = getContext<SetTracksContext | undefined>(SET_TRACKS);
   const set = $derived(context ?? ambient);
   const child = $derived(Boolean(chapterOrigin(track)));
-  const entries = $derived(child ? [] : origin ? mergeSetEntries(origin.candidate?.chapters ?? []) : set?.entries(track) ?? []);
+  const entries = $derived(child ? [] : origin ? mergeSetEntries(origin.candidate?.chapters ?? [], observations) : set?.entries(track) ?? []);
   const selected = $derived.by(() => {
     if (!origin) return;
     const chapters = origin.candidate?.chapters;
@@ -71,8 +72,11 @@
     <ActionSheet class="set-tracks-menu" label={origin ? "Songs in this video" : `Tracks in ${track.title}`} title={origin ? "Songs in this video" : "Tracks in this set"} subtitle={`${entries.length} ${origin ? "songs" : "tracks"} · ${track.title}`} closeLabel={origin ? "Close songs in this video" : "Close tracks in this set"} {anchorRect} groups={[]} onClose={close}>
       {#snippet extra()}
         {#if origin}
-          <button type="button" class="sheet-row" onclick={() => { onWhole?.(origin); close(); }}><MenuIcon name="play"/>Play whole video</button>
-          <button type="button" class="sheet-row" disabled={!origin.sourceUrl} onclick={() => { onSource?.(track, origin.sourceUrl); close(); }}>Open on {providerLabel(origin.candidate?.provider ?? track.provider)}</button>
+          {@const video = origin.video}
+          {#if video}
+            <button type="button" class="sheet-row" onclick={() => { onWhole?.(video); close(); }}><MenuIcon name="play"/>Play whole video</button>
+          {/if}
+          <button type="button" class="sheet-row" disabled={!origin.sourceUrl} onclick={() => { onSource?.(track, origin.sourceUrl); close(); }}>Open on {origin.sourceLabel}</button>
         {/if}
         <ul class="set-tracks-list">
           {#each entries as entry (entry.key)}
