@@ -145,6 +145,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("soft-next-setting", "playback"),
     ("soft-track-selection-setting", "playback"),
     ("loudness-title", "playback"),
+    ("loudness-online-setting", "playback"),
     ("output-delay", "playback"),
     ("output-buffer", "playback"),
     ("auto-preview-setting", "playback"),

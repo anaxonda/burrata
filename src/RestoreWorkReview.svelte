@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import type { LoudnessSettings } from "./lib/loudness-normalization";
+  import { settingsImports } from "./lib/backup-settings-import";
   import { call } from "./lib/api";
 
   type WorkKind = "metadata_retag_analysis" | "asset_autotag" | "background_source_preparation" | "background_stream_media_analysis" | "playlist_enrichment";
@@ -12,10 +14,12 @@
     progress?: { done: number; remaining: number; skipped: number };
   };
   type Policy = {
+    revision?: string | null;
     reviewRequired: boolean;
     snapshotId: string | null;
     reviewedAt: string | null;
     warning: string | null;
+    measureOnlineSongs?: LoudnessSettings["measureOnlineSongs"] | null;
     categories: Category[];
   };
   type Resume = {
@@ -57,8 +61,8 @@
       resumeKey: "backgroundSourcePreparation",
     },
     background_stream_media_analysis: {
-      title: "Full streamed-track analysis on playback",
-      explanation: "Fetches the exact playing source for one bounded BPM/key/waveform analysis; it does not save audio or change library metadata.",
+      title: "Streamed songs and album volume",
+      explanation: "Loads the whole song during playback to check its tempo, key and waveform. It does not save audio or change library metadata.",
       resumeKey: "backgroundStreamMediaAnalysis",
     },
     playlist_enrichment: {
@@ -68,41 +72,62 @@
     },
   };
 
-  async function load() {
+  let request = 0;
+  async function load(message = "") {
+    const current = ++request;
+    policy = null;
+    notice = "";
+    saving = false;
     loading = true;
-    error = "";
+    error = message;
     try {
-      policy = await call<Policy>("get_restore_work_policy");
+      const fresh = await call<Policy>("get_restore_work_policy");
+      if (current !== request) return;
+      policy = fresh;
+      for (const key of Object.keys(resume) as (keyof Resume)[]) resume[key] = false;
       for (const category of policy.categories) resume[copy[category.kind].resumeKey] = !category.paused;
       onReviewed?.(policy);
     } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure);
+      if (current === request) error = failure instanceof Error ? failure.message : String(failure);
     } finally {
-      loading = false;
+      if (current === request) loading = false;
     }
   }
 
   async function saveReview() {
     if (saving || !policy) return;
+    const current = ++request;
     saving = true; error = ""; notice = "";
     try {
-      policy = await call<Policy>("review_restored_automatic_work", { resume });
+      const reviewed = await call<Policy>("review_restored_automatic_work", {
+        resume: { ...resume, revision: policy.revision ?? null },
+      });
+      if (current !== request) return;
+      policy = reviewed;
       onReviewed?.(policy);
       notice = Object.values(resume).some(Boolean)
         ? "Your selected automatic work was resumed. Unselected categories remain paused."
         : "Review saved. Automatic work remains paused.";
     } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure);
-      await load();
+      if (current !== request) return;
+      await load(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      saving = false;
+      if (current === request) saving = false;
     }
   }
 
-  onMount(() => { void load(); });
+  onMount(() => {
+    const reload = () => void load();
+    settingsImports.addEventListener("applied", reload);
+    reload();
+    return () => {
+      request++;
+      settingsImports.removeEventListener("applied", reload);
+    };
+  });
 </script>
 
-{#if policy?.snapshotId || policy?.reviewRequired || loading || error}
+{#if policy?.snapshotId || policy?.reviewRequired || policy?.reviewedAt || loading || error}
   <section class="restore-work-review settings-group" aria-labelledby="restore-work-review-title">
     <header>
       <h2 id="restore-work-review-title">{policy?.reviewRequired ? "Automatic work is paused" : "Automatic work review"}</h2>
@@ -126,8 +151,20 @@
             <span class="work-copy">
               <strong>{item.title}</strong>
               <small>{item.explanation}</small>
+              {#if category.kind === "background_stream_media_analysis" && policy.measureOnlineSongs !== "played"}
+                <small>
+                  {#if policy.measureOnlineSongs === "always"}
+                    “Always ahead” lets Burrata download unplayed songs even on mobile data.
+                  {:else if policy.measureOnlineSongs === "wifi"}
+                    “Ahead on Wi-Fi” lets Burrata download unplayed songs on unmetered connections.
+                  {:else}
+                    Measuring ahead can download unplayed songs even on mobile data.
+                  {/if}
+                  In Album mode this can load the whole album (about 50 MB). Mobile data charges may apply.
+                </small>
+              {/if}
             </span>
-            <span class="work-count">{category.kind === "background_stream_media_analysis" ? "On playback" : category.progress ? `${category.progress.done} done · ${category.progress.remaining} remaining · ${category.progress.skipped} skipped` : `${category.pendingCount} pending`}</span>
+            <span class="work-count">{category.kind === "background_stream_media_analysis" ? (policy.measureOnlineSongs === "played" ? "On playback" : "") : category.progress ? `${category.progress.done} done · ${category.progress.remaining} remaining · ${category.progress.skipped} skipped` : `${category.pendingCount} pending`}</span>
           </label>
         {/each}
       </fieldset>

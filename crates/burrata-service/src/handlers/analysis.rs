@@ -69,6 +69,15 @@ fn stream_media_args(a: &Value) -> Result<StreamMediaArgs, CommandError> {
     ))
 }
 
+fn album_jobs<'a>(
+    ctx: &'a ServiceCtx,
+    jobs: &'a AnalysisJobs,
+) -> &'a Arc<burrata_engine::album_loudness::AlbumLoudnessJobs> {
+    ctx.playback
+        .as_ref()
+        .map_or(&jobs.album, |playback| playback.album_jobs())
+}
+
 fn album_tracks(
     ctx: &ServiceCtx,
     a: &Value,
@@ -406,7 +415,7 @@ pub(super) fn call<'a>(
                 let job_id = str_arg(&a, "jobId", 300)?;
                 let jobs = jobs(ctx)?;
                 // An album measurement job is read here too, so one poll works for both.
-                if let Some(job) = jobs.album.get(&job_id) {
+                if let Some(job) = album_jobs(ctx, &jobs).get(&job_id) {
                     return encode(&job);
                 }
                 encode(&jobs.loudness.status(&job_id).map_err(failed)?)
@@ -431,8 +440,7 @@ pub(super) fn call<'a>(
                 let tracks = album_tracks(ctx, &a)?;
                 let jobs = jobs(ctx)?;
                 let local_tools = tool_paths(ctx).ok();
-                let job = jobs
-                    .album
+                let job = album_jobs(ctx, &jobs)
                     .start(
                         ctx.store.clone(),
                         ctx.acquisition.clone(),
@@ -445,7 +453,7 @@ pub(super) fn call<'a>(
             "cancel_loudness_analysis" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
                 let jobs = jobs(ctx)?;
-                if let Some(cancelled) = jobs.album.cancel(&job_id) {
+                if let Some(cancelled) = album_jobs(ctx, &jobs).cancel(&job_id) {
                     return Ok(json!({"cancelled": cancelled}));
                 }
                 let status = jobs.loudness.status(&job_id).map_err(failed)?;

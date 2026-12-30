@@ -570,7 +570,9 @@ async fn guest_dispatch_refuses_every_command_outside_the_guest_allowlist() {
             }
             let spec = specs.lookup(name).expect("registry command");
             // The one allowlisted tool with an argument rule of its own (public catalog only).
-            let args = if name == "catalog_artist_suggestions" {
+            let args = if name == "set_loudness_settings" {
+                json!({"settings":{"mode":"album","measureOnlineSongs":"always"}})
+            } else if name == "catalog_artist_suggestions" {
                 json!({"provider": "musicbrainz"})
             } else {
                 json!({})

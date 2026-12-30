@@ -56,16 +56,22 @@ pub struct AutomaticWorkCategoryState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreWorkPolicyState {
+    #[serde(default)]
+    pub revision: Option<String>,
     pub review_required: bool,
     pub snapshot_id: Option<String>,
     pub reviewed_at: Option<String>,
     pub warning: Option<String>,
+    #[serde(default)]
+    pub measure_online_songs: Option<crate::loudness_manager::MeasureOnlineSongs>,
     pub categories: Vec<AutomaticWorkCategoryState>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResumeAutomaticWork {
+    #[serde(default)]
+    pub revision: Option<String>,
     #[serde(default)]
     pub metadata_retag_analysis: bool,
     #[serde(default)]
@@ -81,6 +87,8 @@ pub struct ResumeAutomaticWork {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedPolicy {
+    #[serde(default)]
+    revision: Option<String>,
     schema_version: u8,
     review_required: bool,
     snapshot_id: Option<String>,
@@ -108,6 +116,7 @@ impl PersistedPolicy {
         Ok(Self {
             schema_version: 1,
             review_required: true,
+            revision: Some(uuid::Uuid::new_v4().to_string()),
             snapshot_id: Some(snapshot_id.to_owned()),
             reviewed_at: None,
             metadata_retag_analysis_paused: true,
@@ -200,6 +209,7 @@ pub fn pause_selected_for_settings_import(
     policy.background_stream_media_analysis_paused = Some(stream_was_paused);
     let enrichment_was_paused = policy.paused(AutomaticWorkKind::PlaylistEnrichment);
     policy.playlist_enrichment_paused = Some(enrichment_was_paused);
+    policy.revision = Some(uuid::Uuid::new_v4().to_string());
     policy.review_required = true;
     policy.reviewed_at = None;
     for category in categories {
@@ -257,11 +267,36 @@ pub fn review(
     resume: ResumeAutomaticWork,
     enrichment_progress: &dyn Fn(&Store) -> AutomaticWorkProgress,
 ) -> Result<RestoreWorkPolicyState, String> {
+    // Serialize the revision check and write with the settings import transaction.
+    let mut connection = store.lock_connection()?;
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    let raw: String = transaction
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [PREFERENCE_KEY],
+            |row| row.get(0),
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => {
+                "There is no restored automatic work to review".to_owned()
+            }
+            other => other.to_string(),
+        })?;
     // A malformed marker already pauses workers. Let an explicit review
     // replace it with a fresh, validated choice instead of leaving the user
     // unable to recover through the UI.
-    let mut policy = read_policy(store).unwrap_or_else(|_| PersistedPolicy::fail_closed());
-    if !policy.review_required && policy.snapshot_id.is_none() {
+    let mut policy = serde_json::from_str::<PersistedPolicy>(&raw)
+        .ok()
+        .filter(|policy| policy.schema_version == 1)
+        .unwrap_or_else(PersistedPolicy::fail_closed);
+    if resume.revision != policy.revision {
+        return Err("Automatic work settings changed. Review your choices again.".into());
+    }
+    policy.revision = Some(uuid::Uuid::new_v4().to_string());
+    // Settings-only imports have no snapshot ID. Keep their saved choices editable.
+    if !policy.review_required && policy.snapshot_id.is_none() && policy.reviewed_at.is_none() {
         return Err("There is no restored automatic work to review".into());
     }
     policy.review_required = false;
@@ -271,7 +306,15 @@ pub fn review(
     policy.background_source_preparation_paused = !resume.background_source_preparation;
     policy.background_stream_media_analysis_paused = Some(!resume.background_stream_media_analysis);
     policy.playlist_enrichment_paused = Some(!resume.playlist_enrichment);
-    save_policy(store, &policy)?;
+    let value = serde_json::to_string(&policy).map_err(|error| error.to_string())?;
+    transaction
+        .execute(
+            "UPDATE settings SET value=?1 WHERE key=?2",
+            [value.as_str(), PREFERENCE_KEY],
+        )
+        .map_err(|error| error.to_string())?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    drop(connection);
     state_with_policy(store, policy, None, enrichment_progress)
 }
 
@@ -313,10 +356,14 @@ fn state_with_policy(
     let playlist_enrichment_paused = policy.paused(AutomaticWorkKind::PlaylistEnrichment);
     let enrichment = enrichment_progress(store);
     Ok(RestoreWorkPolicyState {
+        revision: policy.revision,
         review_required: policy.review_required,
         snapshot_id: policy.snapshot_id,
         reviewed_at: policy.reviewed_at,
         warning,
+        measure_online_songs: crate::loudness_manager::load_settings(store)
+            .ok()
+            .map(|settings| settings.measure_online_songs),
         categories: vec![
             AutomaticWorkCategoryState {
                 kind: AutomaticWorkKind::MetadataRetagAnalysis,
@@ -497,6 +544,7 @@ mod tests {
         let resumed = review(
             &store,
             ResumeAutomaticWork {
+                revision: state.revision,
                 metadata_retag_analysis: true,
                 asset_autotag: false,
                 background_source_preparation: true,
@@ -654,12 +702,13 @@ mod tests {
         use crate::analysis::AnalysisHost;
         let directory = tempfile::tempdir().unwrap();
         let store = crate::open_test_store(&directory.path().join("burrata.sqlite")).unwrap();
-        pause_all_after_restore(&store, "snapshot-restore-review").unwrap();
+        let paused = pause_all_after_restore(&store, "snapshot-restore-review").unwrap();
         assert!(!RestoreAnalysisHost.automatic_analysis_allowed(&store));
 
         review(
             &store,
             ResumeAutomaticWork {
+                revision: paused.revision,
                 metadata_retag_analysis: true,
                 ..Default::default()
             },

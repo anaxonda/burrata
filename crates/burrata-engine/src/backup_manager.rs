@@ -1256,10 +1256,19 @@ impl BackupManager {
         {
             pause_categories.push(crate::restore_work_policy::AutomaticWorkKind::AssetAutotag);
         }
-        if frontend_preferences
-            .get("burrata.stream-media-analysis-enabled.v1")
-            .and_then(Value::as_bool)
-            == Some(true)
+        // Volume normalization can authorize downloads independently of stream analysis.
+        let measure_ahead = matches!(
+            preferences
+                .get(crate::loudness_manager::SETTINGS_KEY)
+                .and_then(|value| value.get("measureOnlineSongs"))
+                .and_then(Value::as_str),
+            Some("wifi" | "always")
+        );
+        if measure_ahead
+            || frontend_preferences
+                .get("burrata.stream-media-analysis-enabled.v1")
+                .and_then(Value::as_bool)
+                == Some(true)
         {
             pause_categories
                 .push(crate::restore_work_policy::AutomaticWorkKind::BackgroundStreamMediaAnalysis);
@@ -1371,6 +1380,11 @@ impl BackupManager {
                 }
             }
         })?;
+        if preferences.contains_key(crate::loudness_manager::SETTINGS_KEY) {
+            if let Some(playback) = &self.playback {
+                playback.loudness_settings_changed();
+            }
+        }
         Ok(SettingsImportResult {
             application_fields: application_field_count,
             preferences: preference_count,

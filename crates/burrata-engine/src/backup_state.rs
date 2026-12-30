@@ -6006,8 +6006,12 @@ fn sanitize_loudness_preference(value: Value) -> Option<Value> {
     {
         return None;
     }
+    let online = serde_json::from_value::<crate::loudness_manager::MeasureOnlineSongs>(
+        value["measureOnlineSongs"].clone(),
+    )
+    .unwrap_or_default();
     Some(
-        serde_json::json!({"mode":mode,"targetLufs":target,"ceilingDbtp":ceiling,"maximumBoostDb":boost,"albumTrackFallback":album_track_fallback}),
+        serde_json::json!({"mode":mode,"targetLufs":target,"ceilingDbtp":ceiling,"maximumBoostDb":boost,"albumTrackFallback":album_track_fallback,"measureOnlineSongs":online}),
     )
 }
 
@@ -11086,7 +11090,7 @@ mod tests {
         let mut saved_queue = serde_json::json!({"tracks":[{"id":"youtube:abc123","provider":"youtube","providerId":"abc123","sourceUrl":"https://youtube.com/watch?v=abc123&token=private","artist":"Artist","title":"Song","assetId":"asset-1","provenance":{"cookie":"private"}}],"entryIds":["entry-1"],"queueRevision":9,"queueLoudnessContexts":{"entry-1":album_resource,"orphan-entry":{"scope":"track"}}});
         saved_queue["queueLoudnessContexts"]["missing-entry"] =
             serde_json::to_value(&album_resource).unwrap();
-        connection.execute("INSERT INTO settings(key,value) VALUES('application',?1),('connections',?2),('playlistPreferences.v1',?3),('loudness.v1',?4),('nativePlaybackQueue.v1',?5),('nativePlaybackSession.v1',?6),('playlistHierarchy.v1',?7)", params![app.to_string(),r#"{"discogsToken":"secret"}"#,r#"{"favoritesPlaylistId":"playlist-1","shortcuts":["playlist-1"],"shortcutBindings":["Alt+1"]}"#,r#"{"mode":"album","targetLufs":-18.0,"ceilingDbtp":-1.0,"maximumBoostDb":6.0}"#,serde_json::to_string(&saved_queue).unwrap(),r#"{"tracks":[{"id":"youtube:abc123"}],"entryIds":["entry-1"],"index":0,"currentEntryId":"entry-1","queueRevision":9,"position":12.5,"volume":0.7,"repeat":"all","shuffle":true,"status":"playing"}"#,r#"{"schemaVersion":1,"folders":[],"playlists":[{"collectionId":"playlist-1","folderId":null,"position":0,"sections":[],"occurrences":[{"id":"11111111-1111-4111-8111-111111111111","sectionId":null,"note":"First duplicate"},{"id":"11111111-1111-4111-8111-111111111112","sectionId":null,"note":"Second duplicate"}]}]}"#]).unwrap();
+        connection.execute("INSERT INTO settings(key,value) VALUES('application',?1),('connections',?2),('playlistPreferences.v1',?3),('loudness.v1',?4),('nativePlaybackQueue.v1',?5),('nativePlaybackSession.v1',?6),('playlistHierarchy.v1',?7)", params![app.to_string(),r#"{"discogsToken":"secret"}"#,r#"{"favoritesPlaylistId":"playlist-1","shortcuts":["playlist-1"],"shortcutBindings":["Alt+1"]}"#,r#"{"mode":"album","targetLufs":-18.0,"ceilingDbtp":-1.0,"maximumBoostDb":6.0,"measureOnlineSongs":"wifi"}"#,serde_json::to_string(&saved_queue).unwrap(),r#"{"tracks":[{"id":"youtube:abc123"}],"entryIds":["entry-1"],"index":0,"currentEntryId":"entry-1","queueRevision":9,"position":12.5,"volume":0.7,"repeat":"all","shuffle":true,"status":"playing"}"#,r#"{"schemaVersion":1,"folders":[],"playlists":[{"collectionId":"playlist-1","folderId":null,"position":0,"sections":[],"occurrences":[{"id":"11111111-1111-4111-8111-111111111111","sectionId":null,"note":"First duplicate"},{"id":"11111111-1111-4111-8111-111111111112","sectionId":null,"note":"Second duplicate"}]}]}"#]).unwrap();
         connection
             .execute(
                 "INSERT INTO settings(key,value) VALUES(?1,?2)",
@@ -12032,6 +12036,8 @@ mod tests {
         assert_eq!(result.imported_history_events, 1);
         assert_eq!(result.unavailable_assets, 0);
         let library = Connection::open(restore_root.path().join("burrata.sqlite")).unwrap();
+        let loudness = read_preference(&library, "loudness.v1").unwrap().unwrap();
+        assert_eq!(loudness["measureOnlineSongs"], "wifi");
         let (favorite, manual): (i64, String) = library
             .query_row(
                 "SELECT favorite,manual_metadata FROM recordings WHERE id=?1",

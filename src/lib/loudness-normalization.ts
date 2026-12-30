@@ -9,6 +9,7 @@ export type LoudnessSettings = {
   maximumBoostDb: number;
   albumTrackFallback: boolean;
   analyzeWhenIdle: boolean;
+  measureOnlineSongs?: "played" | "wifi" | "always";
 };
 export type LoudnessResourceIdentity = {
   scope: "track" | "album";

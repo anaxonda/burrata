@@ -3,8 +3,9 @@
   import { findSettings, settingsCategories, type SettingsCategory } from "./lib/settings-search";
   import SettingsCategoryIcon from "./SettingsCategoryIcon.svelte";
 
-  let { active, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, phone = false, home = false, summaries = {}, onchange }: {
+  let { active, albumMode = false, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, phone = false, home = false, summaries = {}, onchange }: {
     active: SettingsCategory;
+    albumMode?: boolean;
     /** Phone: the Settings home list (search, then one row per category with a live summary) instead of a rail. */
     phone?: boolean;
     /** Phone only: true shows the list; false shows the open category's title bar with a back arrow. */
@@ -21,6 +22,7 @@
   let searchInput: HTMLInputElement;
   const current = $derived(active);
   const results = $derived(findSettings(query, desktop, phone, !capabilities().guest && !capabilities().webPlayback, !capabilities().web, !capabilities().guest && !capabilities().browserAudio)
+    .filter(setting => albumMode || setting.target !== "loudness-online-setting")
     .filter(setting => soulseekConfigured || setting.target !== "soulseek-policy-settings"));
 
   function openSetting(setting: (typeof results)[number]) {

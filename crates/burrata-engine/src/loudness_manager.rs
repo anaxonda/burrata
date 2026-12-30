@@ -759,6 +759,15 @@ fn seals_match(expected: &[LocalFileSeal], current: &[LocalFileSeal]) -> bool {
         })
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MeasureOnlineSongs {
+    #[default]
+    Played,
+    Wifi,
+    Always,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoudnessSettings {
@@ -774,6 +783,8 @@ pub struct LoudnessSettings {
     pub album_track_fallback: bool,
     #[serde(default)]
     pub analyze_when_idle: bool,
+    #[serde(default)]
+    pub measure_online_songs: MeasureOnlineSongs,
 }
 
 impl Default for LoudnessSettings {
@@ -785,6 +796,7 @@ impl Default for LoudnessSettings {
             maximum_boost_db: default_maximum_boost_db(),
             album_track_fallback: default_album_track_fallback(),
             analyze_when_idle: false,
+            measure_online_songs: MeasureOnlineSongs::Played,
         }
     }
 }

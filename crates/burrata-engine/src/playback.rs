@@ -16,6 +16,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 #[path = "failed_track_traversal.rs"]
 mod failed_track_traversal;
+#[path = "playback_album.rs"]
+mod playback_album;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -2892,6 +2894,8 @@ struct Inner {
     stream_loudness: Arc<crate::stream_loudness::StreamLoudnessObserver>,
     loudness_verification: Arc<crate::loudness_manager::LocalVerificationMemo>,
     loudness_album_context: Mutex<Option<crate::loudness::LoudnessResourceIdentity>>,
+    album_jobs: Arc<crate::album_loudness::AlbumLoudnessJobs>,
+    album_wake: watch::Sender<playback_album::Trigger>,
     /// Album members of the playing queue, remembered so a plan made while the
     /// state lock is held still sees the album (see `album_members_for`).
     loudness_album_members: Mutex<Option<(Vec<crate::album_loudness::AlbumMemberRef>, usize)>>,
@@ -3521,6 +3525,7 @@ impl PlaybackService {
             analysis_events.emit_json("stream-analysis-updated", payload);
         }));
         let stream_loudness = crate::stream_loudness::StreamLoudnessObserver::new(store.clone());
+        let (album_wake, album_requests) = watch::channel(playback_album::Trigger::default());
         let service = Arc::new(Self {
             inner: Arc::new(Inner {
                 local_beats: Default::default(),
@@ -3542,6 +3547,8 @@ impl PlaybackService {
                     crate::loudness_manager::LocalVerificationMemo::default(),
                 ),
                 loudness_album_context: Mutex::new(None),
+                album_jobs: crate::album_loudness::AlbumLoudnessJobs::new(),
+                album_wake,
                 loudness_album_members: Mutex::new(None),
                 updates,
                 audible,
@@ -3549,6 +3556,7 @@ impl PlaybackService {
                 radio_events,
             }),
         });
+        playback_album::listen(Arc::downgrade(&service), album_requests);
         let weak = Arc::downgrade(&service);
         service
             .inner
@@ -3695,6 +3703,10 @@ impl PlaybackService {
         Ok(status)
     }
 
+    pub(crate) fn loudness_settings_changed(&self) {
+        self.inner.album_wake.send_modify(|_| {});
+    }
+
     pub fn set_loudness_settings(
         &self,
         settings: crate::loudness_manager::LoudnessSettings,
@@ -3703,6 +3715,16 @@ impl PlaybackService {
             crate::loudness_manager::load_settings(&self.inner.store).unwrap_or_default();
         let settings_changed = previous != settings;
         crate::loudness_manager::save_settings(&self.inner.store, &settings)?;
+        if settings_changed {
+            self.loudness_settings_changed();
+            // Changing analysis policy must not reselect gain mid-song.
+            let mut policy_only = previous;
+            policy_only.measure_online_songs = settings.measure_online_songs;
+            policy_only.analyze_when_idle = settings.analyze_when_idle;
+            if policy_only == settings {
+                return Ok(self.inner.state.lock().unwrap().loudness_status.clone());
+            }
+        }
         self.refresh_normalization_with_settings(settings, settings_changed)
     }
 
@@ -3912,6 +3934,7 @@ impl PlaybackService {
             self.inner
                 .output
                 .send(OutputCommand::NormalizationGainPlan {
+                    queued_only: false,
                     generation,
                     plan,
                     ramp_ms: 80,
@@ -3924,6 +3947,7 @@ impl PlaybackService {
                 self.inner
                     .output
                     .send(OutputCommand::NormalizationGainPlan {
+                        queued_only: false,
                         generation: queued_generation,
                         plan: queued_plan,
                         ramp_ms: 80,
@@ -3973,6 +3997,7 @@ impl PlaybackService {
                 .unwrap_or_else(|error| error.into_inner());
             apply_stream_measurement(&mut state, generation, info)
         };
+        self.refresh_queued_album();
         if changed {
             self.publish();
         }
@@ -5756,6 +5781,7 @@ impl PlaybackService {
             // the state lock so concurrent publications cannot reopen the gate
             // using an older paused snapshot.
             burrata_providers::source_preparation::observe_playback_status(&s.status);
+            self.observe_album_queue(&s);
             let include_queue = s.published_queue_revision != Some(s.queue_revision);
             let revision = s.queue_revision;
             let mut lite = s.snapshot(self.native_enabled(), false);
@@ -9905,6 +9931,7 @@ impl PlaybackService {
                 return;
             }
             s.recorded = true;
+            self.observe_album_queue(&s);
             s.track().cloned().map(|mut track| {
                 // The song counts as itself, whatever video it was a part of.
                 let part = burrata_providers::album_fallback::take_section(&mut track);
