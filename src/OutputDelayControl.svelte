@@ -41,8 +41,8 @@
 <div class="od" data-output-delay>
   {#if showSpeaker}
     <section>
-      <header><h3>Speaker delay</h3>
-        <InfoPopover label="About speaker delay">How late you hear this speaker. Lyrics, beat views and the party screen wait for it. Test sound: the music pauses and the microphone listens to a short test sound; most precise. Music: the microphone listens to the song that is playing. Tapping: the music pauses and you tap along with clicks; no microphone needed. You see the result before it is used. Reset forgets the measured delay and sets the fine adjustment to 0; beats you tapped stay.</InfoPopover>
+      <header><h3>Speaker delay <small>all songs on this speaker</small></h3>
+        <InfoPopover label="About speaker delay">Use this when lyrics and beat are both off. The sound reaches you late, for example over Snapcast, AirPlay or Bluetooth. Applies to every song on this speaker. Test sound: the music pauses and the microphone listens to a short test sound; most precise. Music: the microphone listens to the song that is playing. Tapping: the music pauses and you tap along with clicks; no microphone needed. You see the result before it is used. Reset forgets the measured delay and sets the fine adjustment to 0; beats you tapped stay.</InfoPopover>
       </header>
       <p class="od-line">{record ? describeDelay(record) : "Looking for the output device…"}</p>
       {#if pending}
@@ -67,8 +67,8 @@
   {@render afterSpeaker?.()}
   {#if onTapBeat || beatInfo}
     <section>
-      <header><h3>This song's beat</h3>
-        <InfoPopover label="About this song's beat">Beat missing or off? Tap along with the song that is playing. Only this song's beat changes.</InfoPopover>
+      <header><h3>Beat <small>only this song</small></h3>
+        <InfoPopover label="About this song's beat">Use this when only the beat is off. Tap along with the song that is playing. Changes only this song's beat.</InfoPopover>
       </header>
       {#if beatInfo}
         <p class="dm-beatinfo" role="status" data-kind={beatInfo.kind}>
@@ -97,6 +97,7 @@
   section + section { border-top:1px solid var(--line); margin-top:6px; padding-top:8px }
   header,.od-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
   header { justify-content:space-between }
+  h3 small { font-weight:400 }
   h3,p { margin:0; font-size:inherit }
   .od-error { color:#ffb4a8 }
   .od-actions button,.od-confirm button { width:auto; padding:4px 8px; min-height:44px; justify-content:center }

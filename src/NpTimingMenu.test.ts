@@ -104,7 +104,8 @@ it("shows the playing beat first in the live timing status", async () => {
 it("keeps lyrics and song beat available without speaker controls", async () => {
   setup({ showSpeaker: false, onOpenLyrics: vi.fn(), onTapBeat: vi.fn() });
   await tick();
-  expect([...document.querySelectorAll(".dm h3")].map(h => h.textContent)).toEqual(["Lyrics timing", "This song's beat"]);
+  expect([...document.querySelectorAll(".dm h3")].map(h => h.textContent)).toEqual(["Lyrics timing only this song", "Beat only this song"]);
   expect(byText("Open lyrics")).toBeTruthy();
+  expect(q(".lyrics-timing .info-content").textContent).toContain("Moves the lyrics of this song, on every speaker");
   expect(document.querySelector(".timing-stepper")).toBeNull();
 });

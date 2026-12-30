@@ -2168,7 +2168,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function saveCurrentNpPreset(name: string) { const { presets, saved } = saveNpPreset(npUserPresets, name, npConfig); npActivePreset = saved.id; void saveNpPresets(presets, `Preset “${saved.name}” saved`); }
   function renameCurrentNpPreset(id: string, name: string) { void saveNpPresets(renameNpPreset(npUserPresets, id, name), "Preset renamed"); }
   function deleteCurrentNpPreset(id: string) { if (npActivePreset === id) npActivePreset = null; void saveNpPresets(deleteNpPreset(npUserPresets, id), "Preset deleted"); }
-  function openNowPlayingSettings() { showFullNowPlaying = false; void (phone ? phoneSettings("playback") : navigate("settings").then(() => openSettingsCategory("playback"))); }
+  function openNowPlayingSettings() { showFullscreenLyrics = false; showFullNowPlaying = false; void (phone ? phoneSettings("playback") : navigate("settings").then(() => openSettingsCategory("playback"))); }
   const landscapeSeekFull = $derived(landscapeSeek !== "compact");
   $effect(() => { try { localStorage.setItem(landscapeSeekKey, landscapeSeek); } catch {} });
   let bookmarksDialogTrack = $state<Track | null>(null);

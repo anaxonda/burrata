@@ -455,7 +455,7 @@ Set the download daemon's music directory to the existing music library before e
 
 ## Output delay (2026-12-19)
 
-Now Playing → Timing & controls… and Settings → Playback → Output delay share Speaker delay and This song's beat. Test sound and Music use the microphone. Tapping uses clicks. Confirm a measurement with Use it or choose Discard. Fine adjustment accepts seconds or milliseconds (±2 s). Reset clears the speaker measurement and adjustment while keeping song beats.
+Now Playing → Timing & controls… and Settings → Playback → Output delay share the Speaker delay and Beat sections. Test sound and Music use the microphone. Tapping uses clicks. Confirm a measurement with Use it or choose Discard. Fine adjustment accepts seconds or milliseconds (±2 s). Reset clears the speaker measurement and adjustment while keeping song beats.
 
 Lyrics options → Timing… opens the same menu. For synced lyrics, choose Open lyrics if needed. Positive values show words later. Tap along sets the timing from line starts. Lyrics timing stays separate from the speaker and beat corrections.
 

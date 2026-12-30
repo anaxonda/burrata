@@ -76,12 +76,13 @@ it("confirms a tapped result with its steadiness", async () => {
 it("groups methods under speaker delay, then shows song actions with one explanation each", async () => {
   const target = render({ record, onTapBeat: vi.fn(), onRemoveBeat: vi.fn() });
   await tick();
-  expect([...target.querySelectorAll("h3")].map(h => h.textContent)).toEqual(["Speaker delay", "This song's beat"]);
+  expect([...target.querySelectorAll("h3")].map(h => h.textContent)).toEqual(["Speaker delay all songs on this speaker", "Beat only this song"]);
   expect([...target.querySelectorAll(".od-actions button")].map(b => b.textContent)).toEqual(["Test sound", "Music", "Tapping", "Tap to the beat", "Remove beat correction"]);
   const help = target.querySelectorAll(".info-content");
   expect(help).toHaveLength(2);
+  expect(help[0].textContent).toContain("Applies to every song on this speaker.");
   expect(help[0].textContent).toContain("beats you tapped stay");
-  expect(help[1].textContent).toContain("Only this song's beat changes");
+  expect(help[1].textContent).toContain("Changes only this song's beat");
   expect(target.querySelector('input[type=range]')).toBeNull();
 });
 

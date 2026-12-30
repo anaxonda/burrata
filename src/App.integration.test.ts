@@ -15275,9 +15275,9 @@ describe("native playback frontend", () => {
       await openTiming(gridTrack, 200, command => command === "get_current_track_lyrics"
         ? { status: "synced", provider: "lrclib", lines: [{ timeSeconds: 1, text: "First cue" }] } : undefined);
       const headings = () => [...document.querySelectorAll(".dm h3")].map(h => h.textContent);
-      expect(headings()).toEqual(["Speaker delay", "Lyrics timing", "This song's beat"]);
+      expect(headings()).toEqual(["Speaker delay all songs on this speaker", "Lyrics timing only this song", "Beat only this song"]);
       button("Open lyrics")!.click(); await settle();
-      expect(headings()).toEqual(["Lyrics timing", "Speaker delay", "This song's beat"]);
+      expect(headings()).toEqual(["Speaker delay all songs on this speaker", "Lyrics timing only this song", "Beat only this song"]);
       expect(document.querySelector(".current-lyric")?.textContent).toBe("First cue");
       document.querySelector(".lyrics-scroll")!.dispatchEvent(new Event("scroll"));
       await settle();
@@ -15292,6 +15292,28 @@ describe("native playback frontend", () => {
       expect(document.querySelector(".lyrics-timing-notice")).toBeTruthy();
     });
 
+    it("uncovers playback settings when leaving fullscreen lyrics through Timing", async () => {
+      await openTiming(gridTrack, 200, command => command === "get_current_track_lyrics"
+        ? { status: "synced", provider: "lrclib", lines: [{ timeSeconds: 1, text: "First cue" }] } : undefined);
+      button("Open lyrics")!.click(); await settle();
+      expect(document.querySelector('[aria-label="Fullscreen lyrics"]')).toBeTruthy();
+      button("More settings…")!.click(); await settle(); await settle();
+      expect(document.querySelector('[aria-label="Fullscreen lyrics"]')).toBeNull();
+      expect(document.querySelector("#output-delay")).toBeTruthy();
+    });
+
+    it("restores the committed speaker delay after invalid input", async () => {
+      await openTiming(gridTrack, null);
+      for (const text of ["0.25", "2oops"]) {
+        document.querySelector<HTMLButtonElement>(".dm .timing-value")!.click(); await settle();
+        const input = document.querySelector<HTMLInputElement>(".dm .timing-stepper input")!;
+        input.value = text;
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await settle();
+        expect(document.querySelector(".dm .timing-value")?.textContent).toBe("+0.25 s");
+      }
+    });
+
     it("omits plain lyrics and shares the speaker adjustment with Settings", async () => {
       await openTiming(gridTrack, null, command => command === "get_current_track_lyrics"
         ? { status: "unsynced", provider: "lrclib", plainLyrics: "Untimed words" } : undefined);
@@ -15304,7 +15326,7 @@ describe("native playback frontend", () => {
       await settle(); await settle();
       expect(document.querySelector("#output-delay .timing-value")?.textContent).toBe("+0.01 s");
       expect(document.querySelector("#output-delay input[type=range]")).toBeNull();
-      expect(document.querySelector("#output-delay")?.textContent).toContain("This song's beat");
+      expect(document.querySelector("#output-delay")?.textContent).toContain("Beat only this song");
     });
 
     /** `late`: how long after the key went down the page handles it. */

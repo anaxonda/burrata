@@ -17,11 +17,22 @@
   } = $props();
 </script>
 
-{#snippet hiddenLyrics()}
-  {#if onOpenLyrics && !lyrics}
-    <section>
-      <h3>Lyrics timing</h3>
-      <button class="open-timing-lyrics" type="button" onclick={onOpenLyrics}>Open lyrics</button>
+{#snippet lyricsSection()}
+  {#if lyrics || onOpenLyrics}
+    <section class="lyrics-timing">
+      <header>
+        <h3>Lyrics timing <small>only this song</small></h3>
+        <InfoPopover label="Lyrics timing">Use this when only the lyrics are off. Moves the lyrics of this song, on every speaker; the speaker delay is already included. Words highlighted before they are sung? Tap +. After? Tap −.</InfoPopover>
+      </header>
+      {#if lyrics}
+        <TimingAdjust adjustment={lyrics} />
+        <button type="button" class="lyrics-align-action" onclick={() => {
+          onClose();
+          lyrics?.tap();
+        }}>Tap along</button>
+      {:else}
+        <button class="open-timing-lyrics" type="button" onclick={onOpenLyrics}>Open lyrics</button>
+      {/if}
     </section>
   {/if}
 {/snippet}
@@ -30,24 +41,11 @@
 <ActionSheet dismissOnScroll={!lyrics} label="Timing and controls" title="Timing & controls" closeLabel="Close timing and controls" anchorRect={lyrics ? null : anchorRect} groups={[]} {onClose} class="np-display-menu">
   {#snippet extra()}
     <div class="dm">
-      {#if lyrics}
-        <p class="current-lyric">{lyrics.line}</p>
-        <section class="lyrics-timing">
-          <header>
-            <h3>Lyrics timing</h3>
-            <InfoPopover label="Lyrics timing">Words highlighted before they are sung? Tap +. After? Tap −.</InfoPopover>
-          </header>
-          <TimingAdjust adjustment={lyrics} />
-          <button type="button" class="lyrics-align-action" onclick={() => {
-            onClose();
-            lyrics?.tap();
-          }}>Tap along</button>
-        </section>
-      {/if}
+      {#if lyrics}<p class="current-lyric">{lyrics.line}</p>{/if}
       {#if outputDelay}
-        <OutputDelayControl {...outputDelay} afterSpeaker={hiddenLyrics} />
+        <OutputDelayControl {...outputDelay} afterSpeaker={lyricsSection} />
       {:else}
-        {@render hiddenLyrics()}
+        {@render lyricsSection()}
       {/if}
       {#if partyScreen || onMoreSettings}<div class="dm-foot">
         {#if partyScreen}<button type="button" class="dm-link" onclick={() => { partyScreen.onOpen(); onClose(); }}>{partyScreen.label}</button>{/if}
@@ -73,7 +71,8 @@
   :global(.app-shell.phone .phone-actions.phone-sheet:has(.current-lyric)) { max-height:calc(77dvh - var(--sai-top,0px)) }
   header { display:flex; align-items:center; justify-content:space-between }
   section button { min-height:44px }
-  .lyrics-timing { border-top:0; padding-top:0; border-bottom:1px solid var(--line); padding-bottom:10px }
+  h3 small { color:var(--muted); font-weight:400 }
+  section:first-child { border-top:0; padding-top:0 }
   :global(.phone-sheet-list) .dm { padding-inline:0 }
   :global(.action-menu.np-display-menu[open]) { display:flex; flex-direction:column; overflow:hidden }
   :global(.action-menu.np-display-menu > header) { flex:none }
