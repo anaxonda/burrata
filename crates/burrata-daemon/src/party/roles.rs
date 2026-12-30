@@ -126,7 +126,9 @@ impl Active {
             "end" if host => return Ok(true),
             "settings" if host => {
                 let patch = object(&args["settings"], SETTING_KEYS)?;
-                if patch.contains_key("beats")
+                if patch.contains_key("lyrics")
+                    || patch.contains_key("catalogPages")
+                    || patch.contains_key("beats")
                     || patch.contains_key("aiMatching")
                     || patch.contains_key("libraryAccess")
                     || patch.contains_key("shareLibrary")
@@ -202,7 +204,12 @@ impl Party {
             let mut state = self.lock();
             let a = self.checked_member(&mut state, actor)?;
             a.check_revision(args)?;
-            if a.host.as_deref() != Some(actor) || a.output.is_some() {
+            let allowed = if args["action"] == "removeOwn" {
+                a.owns_unplayed(actor, entry)
+            } else {
+                a.host.as_deref() == Some(actor)
+            };
+            if !allowed || a.output.is_some() {
                 return Err(denied());
             }
             let (entries, index, status) = playback.queue_position();
@@ -212,6 +219,9 @@ impl Party {
                 .filter(|at| *at >= index)
                 .ok_or_else(denied)?;
             let command = match args["action"].as_str() {
+                Some("removeOwn") if at > index || status == "idle" => {
+                    json!({"action":"remove_many","indices":[at],"expectedEntryId":entry,"pendingOnly":true})
+                }
                 Some("drop") if at == index && status != "idle" => {
                     json!({"action":"next","expectedEntryId":entry})
                 }
@@ -410,7 +420,7 @@ mod tests {
             );
         }
         CALLER.scope(d,async{
-            for settings in [json!({"beats":true}),json!({"aiMatching":true}),json!({"shareLibrary":true}),json!({"libraryAccess":{"savedLibrary":true}})]{
+            for settings in [json!({"lyrics":true}),json!({"catalogPages":true}),json!({"beats":true}),json!({"aiMatching":true}),json!({"shareLibrary":true}),json!({"libraryAccess":{"savedLibrary":true}})]{
                 assert!(p.control(None,&json!({"action":"settings","partyId":"first","revision":0,"settings":settings})).is_err());
             }
             assert!(p.control(None,&json!({"action":"reclaim","partyId":"first","revision":0})).is_err());

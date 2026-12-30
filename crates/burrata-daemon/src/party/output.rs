@@ -142,6 +142,7 @@ impl Active {
         }
         .ok()
         .flatten()
+        .filter(queue_song)
         .ok_or_else(|| err(ErrorCode::NotFound, "That track is not available"))?;
         let (entries, index, status) = self.position(ctx)?;
         let pending = Party::pending_for(self, actor, &entries, index, &status);
@@ -291,6 +292,15 @@ impl Party {
             {
                 a.output.as_mut().unwrap().paused =
                     args["paused"].as_bool().ok_or_else(unavailable)?;
+            }
+            "removeOwn"
+                if a.owns_unplayed(actor, entry)
+                    && a.output
+                        .as_ref()
+                        .is_some_and(|out| out.entry() != Some(entry)) =>
+            {
+                a.remove_remote(ctx, entry)?;
+                return Ok(a.roles(actor));
             }
             "drop" if host && a.output.is_some() => {
                 a.remove_remote(ctx, entry)?;
@@ -805,6 +815,18 @@ mod tests {
             &json!({"action":"add","trackId":track.id,"partyId":state["partyId"],"revision":0}),
         )
         .unwrap();
+        let ((member, _, _), _) = p
+            .join(p.generation().as_deref(), Some("Ann"), None)
+            .unwrap();
+        CALLER.scope(member,async {
+            let added = p.tool(ctx,"party_add_to_queue",&json!({"trackId":track.id})).await.unwrap();
+            let roles = p.tool(ctx,"party_control",&json!({"action":"state"})).await.unwrap();
+            let mut args = json!({"action":"removeOwn","partyId":roles["partyId"],"revision":roles["revision"],"entryId":roles["playback"]["nowPlaying"]["entryId"]});
+            assert!(p.tool(ctx,"party_control",&args).await.is_err());
+            args["entryId"] = added["entryId"].clone();
+            p.tool(ctx,"party_control",&args).await.unwrap();
+            assert!(p.tool(ctx,"party_control",&args).await.is_err());
+        }).await;
         assert_eq!(engine(ctx).unwrap().queue_position(), before);
         assert!(p.starter_stream(&d, &track.id));
         assert!(p.lock().as_ref().unwrap().history().is_empty());

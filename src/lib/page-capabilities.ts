@@ -2,12 +2,27 @@
  * What a library page offers its reader, in one object. The normal pages ask this instead of asking
  * who is reading: what is not granted is absent. The owner and paired devices get everything; a
  * guest gets what its switches allow (the server enforces them; this only hides what it refuses).
- * A party guest's page will use the same object.
+ * Derive this from the live session and latest server state on each page.
  */
+import type { PartyGuestState, SkipMode } from "./party";
+import { GUEST_SEARCH_SOURCES } from "./guest-search";
 import type { SectionId } from "./nav-sections";
 import type { MyPermissions } from "./my-permissions";
 
-export interface PageCapabilities {
+export interface AppCapabilities {
+  profile: "owner" | "listening" | "party" | "delegated";
+  sources: readonly string[];
+  catalogPages: boolean;
+  lyrics: boolean;
+  wordLookup: boolean;
+  pause: boolean;
+  skip: SkipMode;
+  playNext: boolean;
+  add: boolean;
+  removeOwn: boolean;
+  manageParty: boolean;
+  speaker: boolean;
+  startParty: boolean;
   /** The host's own app or a paired device: every tool the app has. */
   hostTools: boolean;
   /** The library views offered; null means all of them. */
@@ -17,7 +32,7 @@ export interface PageCapabilities {
   entitySorts: readonly string[] | null;
   /** Some music of the host's (saved or a media server) is listed. */
   library: boolean;
-  /** A History and Liked Songs of this reader's own (a party guest has none). */
+  /** A History and Liked Songs of this reader's own. */
   personal: boolean;
   /** Playlists of the host's this reader can open. */
   hostPlaylists: boolean;
@@ -37,14 +52,47 @@ export interface PageCapabilities {
 export const GUEST_TRACK_SORTS = ["rank", "sourceOrder", "title", "artist", "album", "durationSeconds", "releaseDate"] as const;
 export const GUEST_ENTITY_SORTS = ["name", "artist", "year", "tracks", "source"] as const;
 
-const EVERYTHING: PageCapabilities = {
+export type PageCapabilities = AppCapabilities;
+const publicSources = GUEST_SEARCH_SOURCES.map(source => source.id);
+const EVERYTHING: AppCapabilities = {
+  profile: "owner", sources: publicSources, catalogPages: true, lyrics: true, wordLookup: true,
+  pause: true, skip: "direct", playNext: true, add: true, removeOwn: true, manageParty: true, speaker: false, startParty: true,
   hostTools: true, views: null, trackSorts: null, entitySorts: null, library: true, hostPlaylists: true,
   browserPlaylists: false, exportPlaylists: true, saveToHost: false, editsPlaylist: () => true,
   beats: true, personal: true,
 };
 
-export function pageCapabilities(guest: boolean, me: MyPermissions | null | undefined): PageCapabilities {
-  if (!guest) return EVERYTHING;
+export function pageCapabilities(guest: boolean | "party", me: MyPermissions | null | undefined, state?: PartyGuestState | null): AppCapabilities {
+  if (guest === "party" || me?.kind === "party") {
+    // Older servers expose only the original controls. Never combine grants with
+    // the listening session of a guest who started this party.
+    const live = state?.active === true ? state : null;
+    const grant = live?.capabilities?.version === 1 ? live.capabilities : undefined;
+    const legacy = live && !live.capabilities ? live.settings : undefined;
+    const lists = grant?.playlists ?? legacy?.sharing?.playlists;
+    const hostPlaylists = lists === "all" || (typeof lists === "number" && lists > 0);
+    const library = grant?.savedLibrary === true || legacy?.sharing?.savedMusic === true
+      || (!legacy?.sharing && legacy?.shareLibrary === true);
+    const manageParty = grant?.manageParty === true;
+    const skip = grant?.skip ?? (legacy && live?.skip?.mode);
+    return {
+      profile: manageParty ? "delegated" : "party", hostTools: false, manageParty,
+      sources: grant ? publicSources.filter(id => grant.sources?.includes(id)) : legacy ? publicSources : [],
+      library, hostPlaylists, personal: !!grant, browserPlaylists: !!grant,
+      views: [...(library ? ["tracks", "artists", "albums"] as const : []),
+        ...(grant ? ["playlists", "history"] as const : [])],
+      trackSorts: GUEST_TRACK_SORTS, entitySorts: GUEST_ENTITY_SORTS,
+      exportPlaylists: false, saveToHost: false, editsPlaylist: () => false,
+      beats: (grant ?? legacy)?.beats === true, catalogPages: grant?.catalogPages === true,
+      lyrics: grant?.lyrics === true, wordLookup: false, startParty: false,
+      pause: grant?.pause === true || legacy?.pauseControl === "everyone",
+      skip: skip === "direct" || skip === "vote" ? skip : "off",
+      playNext: grant?.playNext === true || legacy?.allowPlayNext === true,
+      add: grant?.add === true || (!!legacy && live?.you?.canAdd === true),
+      removeOwn: grant?.removeOwn === true, speaker: grant?.speaker === true,
+    };
+  }
+  if (guest === false && me?.kind !== "guest") return EVERYTHING;
   // Unknown permissions grant nothing until they load.
   const switches = me?.kind === "guest" ? me.permissions : null;
   // The old single switch means the same as on the server: saved music, or the chosen playlists.
@@ -57,14 +105,22 @@ export function pageCapabilities(guest: boolean, me: MyPermissions | null | unde
   // Their own history and likes, once there is something they can listen to.
   const personal = library || hostPlaylists || browserPlaylists || Boolean(switches?.searchOnline)
     || (switches?.spotify ?? "off") !== "off" || (switches?.youtube ?? "off") !== "off";
+  const search = switches?.searchOnline === true;
+  // Listening guests control their browser. The playback switch governs the host's speakers.
+  const radio = switches?.radioStations?.mode === "all" || switches?.radioStations?.mode === "selected";
+  const local = library || hostPlaylists || search || radio || switches?.spotify === "search"
+    || switches?.spotify === "playlists" || switches?.youtube === "playlists";
   return {
+    profile: "listening", sources: search ? publicSources : [], catalogPages: search, lyrics: search, wordLookup: search,
+    pause: local, skip: local ? "direct" : "off", playNext: local, add: local, removeOwn: local,
+    manageParty: false, speaker: false, startParty: switches?.canStartParty === true && me?.partyAvailable === true,
     hostTools: false,
     views: [
       ...(library ? ["tracks", "artists", "albums"] as const : []),
       // The Playlists page holds Liked Songs.
       ...(personal ? ["playlists", "history"] as const : []),
       // Stations of the public directory.
-      ...(switches?.searchOnline || (switches?.radioStations && switches.radioStations.mode !== "none") ? ["radio"] as const : []),
+      ...(search || radio ? ["radio"] as const : []),
     ],
     trackSorts: GUEST_TRACK_SORTS,
     entitySorts: GUEST_ENTITY_SORTS,
@@ -76,32 +132,5 @@ export function pageCapabilities(guest: boolean, me: MyPermissions | null | unde
     saveToHost: Boolean(switches?.savePlaylistsOnServer),
     editsPlaylist: (id) => edit?.mode === "all" || (edit?.mode === "selected" && Boolean(edit.playlists?.includes(id))),
     beats: switches?.beats === true,
-  };
-}
-
-/**
- * A party guest's buttons, from the host's party settings (`get_party_state`). The same object as
- * above, with the party's controls added: what is not granted is absent. The server enforces all of it.
- */
-export interface PartyCapabilities extends PageCapabilities {
-  /** Pause and resume for everyone. */
-  pause: boolean;
-  /** "direct" skips, "vote" counts a vote. */
-  skip: "off" | "vote" | "direct";
-  playNext: boolean;
-}
-
-export function partyCapabilities(
-  settings: { beats?: boolean; pauseControl?: string; allowPlayNext?: boolean; shareLibrary?: boolean } | null | undefined,
-  skipMode: "off" | "vote" | "direct" | null | undefined,
-): PartyCapabilities {
-  return {
-    hostTools: false, views: [], trackSorts: GUEST_TRACK_SORTS, entitySorts: GUEST_ENTITY_SORTS,
-    library: settings?.shareLibrary === true,
-    hostPlaylists: false, browserPlaylists: false, exportPlaylists: false, saveToHost: false, editsPlaylist: () => false, personal: false,
-    pause: settings?.pauseControl === "everyone",
-    skip: skipMode ?? "off",
-    playNext: settings?.allowPlayNext === true,
-    beats: settings?.beats === true,
   };
 }

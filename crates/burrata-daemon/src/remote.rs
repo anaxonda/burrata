@@ -208,6 +208,11 @@ impl RemotePolicy {
                 "Full access required",
             ));
         }
+        // Selection uses public_choice under GUEST_CATALOG. The HTTP gate
+        // requires a visible track and refuses pasted or account choices.
+        if device.is_party_guest() && spec.name == "select_lyric_candidate" {
+            return Ok(Verdict::Allow);
+        }
         // Party tools (item 73c): only a party guest may add or vote, whatever
         // its read-only token tier; nobody else may call them over the network.
         if crate::party::is_guest_tool(&spec.name)
@@ -1259,6 +1264,25 @@ mod tests {
     /// Every tool a party guest sees or may call: an allow-list, so a new
     /// tool is denied until it is named in `PARTY_GUEST_TOOLS`.
     const PARTY_GUEST_ALLOWED: &[&str] = &[
+        "get_artist_profile",
+        "get_artist_releases",
+        "get_artist_tracks",
+        "get_artist_artwork",
+        "get_artist_collaborations",
+        "get_release_tracks",
+        "get_release_editions",
+        "lookup_recording_artwork",
+        "resolve_track_album",
+        "get_cached_track_album",
+        "catalog_artist_crosswalk",
+        "catalog_search_identity_links",
+        "catalog_search_release_links",
+        "resolve_bandcamp_artist_alias",
+        "resolve_classical_work_composer",
+        "resolve_youtube_display_artist",
+        "get_lyrics",
+        "search_lyric_candidates",
+        "select_lyric_candidate",
         "catalog_artist_suggestions",
         "get_artist_discography",
         "get_artist_top_tracks",
@@ -1344,11 +1368,15 @@ mod tests {
         assert_eq!(got, expected);
         // Every allow-listed name is a real tool, and nothing outside the
         // lists is reachable: a tool absent from both is denied.
-        for name in crate::party::PARTY_GUEST_TOOLS {
+        for name in crate::party::PARTY_GUEST_TOOLS
+            .iter()
+            .chain(crate::party::PARTY_PAGES)
+        {
             assert!(registry.lookup(name).is_some(), "{name}");
         }
         for spec in registry.list() {
             let named = crate::party::PARTY_GUEST_TOOLS.contains(&spec.name.as_str())
+                || crate::party::PARTY_PAGES.contains(&spec.name.as_str())
                 || crate::party::is_library_read_tool(&spec.name);
             if !named {
                 assert!(

@@ -68,6 +68,9 @@
     {#if !saveRules}
     <details class="permission-group">
       <summary><span>Search<small>{summary}</small></span></summary>
+      <label>Artist and album pages<input id="party-catalog-pages" type="checkbox" checked={settings.catalogPages ?? true} onchange={(e) => patch.catalogPages = e.currentTarget.checked} /></label>
+      <label>Lyrics<input id="party-lyrics" type="checkbox" checked={settings.lyrics ?? true} onchange={(e) => patch.lyrics = e.currentTarget.checked} /></label>
+      <p class="party-hint">Opening artist or album pages sends names or IDs to public catalogs. Lyrics searches send song and artist names to lyrics providers.</p>
       <label>Beats and visualizations<input id="party-beats" type="checkbox" checked={settings.beats === true} onchange={(e) => patch.beats = e.currentTarget.checked} /></label>
       <GuestAiPermission checked={settings.aiMatching ?? true} onchange={(value) => patch.aiMatching = value} />
       <LibraryPermissions {favorites} party {access} {playlists} loaded={playlistsLoaded} update={updateAccess} />

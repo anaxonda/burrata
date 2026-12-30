@@ -333,16 +333,15 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   });
   // A background read the host refused is not a failure the guest can act on.
   $effect(() => { if (error && isSilentRefusal(error)) error = ""; });
-  // The one check for tools only the host's own app or a paired device can use: they are hidden from web guests.
-  const hostTools = $derived(!webDevice.active?.guest);
   // What the library pages offer this reader: a guest gets the same pages, with only what it was granted.
-  const page = $derived(pageCapabilities(!hostTools, webDevice.me));
+  const page = $derived(pageCapabilities(Boolean(webDevice.active?.guest), webDevice.me));
+  // The one check for tools only the host's own app or a paired device can use: they are hidden from web guests.
+  const hostTools = $derived(page.hostTools);
   const pageViews = $derived(page.views ? LIBRARY_VIEW_SECTIONS.filter(section => page.views!.includes(section.id)) : LIBRARY_VIEW_SECTIONS);
   // Who has Settings → Playback (a guest gets their own short settings page instead).
-  const playbackSettings = $derived(!webDevice.active?.guest);
+  const playbackSettings = $derived(page.hostTools);
   // "Start a party": the host must allow this guest and be able to run one.
-  const guestCanStartParty = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
-    && webDevice.me.partyAvailable === true && webDevice.me.permissions?.canStartParty === true);
+  const guestCanStartParty = $derived(page.profile === "listening" && page.startParty);
   const guestPartyBar = $derived((startedGuestParty || webDevice.me?.partyMember) && guestCanStartParty);
   const guestSearchesLibrary = $derived(!webDevice.me?.permissions?.libraryAccess && webDevice.allowed.library === "all");
   import { miniProgressTransform, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
@@ -3459,7 +3458,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   const beatModel = $derived(beatDetectionMode === "balanced" || beatDetectionMode === "accurate");
   /** A browser guest has beats only while the host allows it (unknown means no). */
-  const beatsAllowed = $derived(!capabilities().guest || pageCapabilities(true, webDevice.me).beats);
+  const beatsAllowed = $derived(page.beats);
   const beatDetectionOn = $derived(beatDetectionMode !== "off" && beatsAllowed);
   /** Undefined unless the engine can say where in its song the station is. */
   const stationPlaying = $derived(isStationPlaybackTrack(playingTrack));
@@ -10874,7 +10873,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   // A guest's page returned with a station playing: its page and name still work.
   $effect(() => {
-    if (!capabilities().guest || !liveRadioPlayback || !playingTrack || playingRadioStation) return;
+    if (!capabilities().guest || !liveRadioPlayback || !playingTrack || playingRadioStation || playingRadioStationId.startsWith("shared:")) return;
     const track = playingTrack, streamUrl = (track.provenance as { radioStreamUrl?: string } | null)?.radioStreamUrl ?? "";
     const station: RadioStation = { id: playingRadioStationId, name: track.title, streamUrl, sourceUrl: track.sourceUrl, homepageUrl: track.sourceUrl || null, faviconUrl: track.artworkUrl };
     untrack(() => { radioStations = [...radioStations, station]; });
@@ -11551,11 +11550,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (category === "connections") connectionsVisited = true;
     if (!targetId) return;
     await tick();
-    const permissionTarget = ["guest-radio-stations","guest-remove-songs","guest-connected-services","guest-conversions","party-beats"].includes(targetId);
+    const partyTarget = ["party-beats","party-catalog-pages","party-lyrics"].includes(targetId);
+    const permissionTarget = partyTarget || ["guest-radio-stations","guest-remove-songs","guest-connected-services","guest-conversions"].includes(targetId);
     // The sharing controls are drawn once the server has answered.
     for (let wait = 0; category === "connections" && wait < 12 && !document.getElementById(targetId); wait++) {
       if (permissionTarget && !document.getElementById("party-permissions-tab")) document.getElementById("guest-permissions")?.click();
-      if (targetId === "party-beats") document.getElementById("party-permissions-tab")?.click();
+      if (partyTarget) document.getElementById("party-permissions-tab")?.click();
       await new Promise(done => setTimeout(done, 50));
     }
     if (view !== "settings" || settingsCategory !== category) return;
@@ -15240,7 +15240,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#snippet extra()}{#if playlistOneRow}<button type="button" class="sheet-row" data-testid="playlist-shuffle-action" disabled={(currentCollection?.trackCount ?? 0) === 0 || playlistPlaybackAction !== null} onclick={() => { playlistMenuOpen = false; void playCurrentPlaylist("shuffle"); }}><MenuIcon name="shuffle" /><span>Shuffle</span></button>{@render playlistCreatorRow()}{/if}{@render playlistNoteRow()}{/snippet}
     </ActionSheet>
   {/if}
-  {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = albumAction(menuTrack)}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={mayRemoveHere && view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={mayRemoveHere && view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" || albumTarget?.kind === "spotify" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={hostTools && !albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onRemoveFileRecord={menuTrack.localAvailability === "missing" ? () => void removeMissingFileRecords(menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
+  {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = albumAction(menuTrack)}<TrackMenu track={menuTrack} onPlay={view === "collections" ? () => { const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : sorted.findIndex(item => item.id === menuTrack.id); void startPreview(menuTrack, false, false, sorted, at < 0 ? undefined : at); } : undefined} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemoveFromHistory={view === "history" && capabilities().tauri && actionRow?.track === menuTrack ? () => void removeHistoryEntry(actionRow!.index) : undefined} onRemoveFromPlaylist={mayRemoveHere && view === "collections" && collectionId !== DOWNLOADS_PLAYLIST_ID && actionRow?.track === menuTrack ? () => void removePlaylistEntryAt(menuTrack, actionRow!.index) : undefined} downloadedList={view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID} onRemove={mayRemoveHere && (hostTools || ownsPlaylist(collectionId ?? "")) && view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; actionRow = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" || albumTarget?.kind === "spotify" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={hostTools && !albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onRemoveFileRecord={menuTrack.localAvailability === "missing" ? () => void removeMissingFileRecords(menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={searchActions ? searchActions.startSelection : () => { if (view === "collections") { localPlaylistSelectionMode = true; const exact = actionRow?.track === menuTrack ? actionRow.index : -1; const at = exact >= 0 ? exact : localOccurrenceRows.findIndex(row => row.track.id === menuTrack.id); if (at >= 0) { toggleLocalOccurrence(at, true); localOccurrenceAnchor = at; } return; } batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
   <NoteEditorHost />
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}

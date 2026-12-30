@@ -191,6 +191,8 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("guest-remove-songs", "connections"),
     ("guest-connected-services", "connections"),
     ("guest-conversions", "connections"),
+    ("party-catalog-pages", "connections"),
+    ("party-lyrics", "connections"),
     ("party-beats", "connections"),
     ("guest-permissions", "connections"),
     ("guest-resume", "connections"),
