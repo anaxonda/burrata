@@ -12,17 +12,18 @@ import PartySpeaker from "./PartySpeaker.svelte";
 let instance: unknown;
 afterEach(() => { unmount(instance); document.body.innerHTML = ""; });
 
-it("says in plain words, in the starter's bar, why a song was not added", async () => {
+it("says in plain words, in the starter's sheet, why a song was not added", async () => {
   const roles = { partyId: "p", revision: 1, isHost: true, isSpeaker: true, speakerControl: "host", output: { prepare: false, release: false, remote: true, target: null } };
   h.call.mockImplementation(async (_tool: string, args: { action: string }) => {
     if (args.action === "add") throw Object.assign(new Error("That track is not available"), { code: "NOT_FOUND" });
-    return roles;
+    return { ...roles, playback: { nowPlaying: null } };
   });
   instance = mount(PartySpeaker, { target: document.body, props: { starter: true, trackId: "private" } });
-  await vi.waitFor(() => expect(document.querySelector("[data-testid=party-starter-bar]")).not.toBeNull());
+  await vi.waitFor(() => expect(h.call).toHaveBeenCalled());
+  (instance as { show(): void }).show();
   await tick();
   [...document.querySelectorAll("button")].find((b) => b.textContent === "Add to party")!.click();
-  await vi.waitFor(() => expect(document.querySelector("[data-testid=party-starter-bar] [role=alert]")?.textContent).toContain("can’t be added"));
+  await vi.waitFor(() => expect(document.querySelector("dialog [role=alert]")?.textContent).toContain("can’t be added"));
 });
 
 it("stops the starter poll only on confirmed departure", async () => {
@@ -35,5 +36,49 @@ it("stops the starter poll only on confirmed departure", async () => {
     await vi.advanceTimersByTimeAsync(18000);
     expect(h.call).toHaveBeenCalledTimes(2);
     expect(onGone).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it("shows only the current host request and clears speaker notices on recovery for a starter", async () => {
+  vi.useFakeTimers();
+  try {
+    const state = { partyId: "p", revision: 1, isHost: true, isSpeaker: false,
+      speakerName: "Server" as string | null, outputError: "", output: { remote: false },
+      request: "a" as string | null, members: [{ id: "a", name: "Ann" }, { id: "b", name: "Jo" }],
+      playback: { nowPlaying: null }, settings: { hostName: "Night" } };
+    h.call.mockImplementation(async () => structuredClone(state));
+    instance = mount(PartySpeaker, { target: document.body, props: { starter: true } });
+    const poll = () => vi.advanceTimersByTimeAsync(1800);
+    const bar = () => document.querySelector(".party-bar strong")?.textContent;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bar()).toBe("Ann wants to be host.");
+    document.querySelector<HTMLButtonElement>('.party-bar [aria-label="Close"]')!.click();
+    state.revision++;
+    await poll();
+    expect(bar()).toBeUndefined();
+    state.request = "b";
+    await poll();
+    expect(bar()).toBe("Jo wants to be host.");
+    state.request = null;
+    await poll();
+    expect(bar()).toBeUndefined();
+    state.request = "a";
+    await poll();
+    expect(bar()).toBe("Ann wants to be host.");
+    state.isHost = false;
+    await poll();
+    expect(bar()).toBeUndefined();
+    state.speakerName = null;
+    await poll();
+    expect(bar()).toBe("Speaker disconnected.");
+    state.speakerName = "Server";
+    await poll();
+    expect(bar()).toBeUndefined();
+    state.outputError = "The speaker did not respond. Playback has not moved.";
+    await poll();
+    expect(bar()).toBe(state.outputError);
+    state.outputError = "";
+    await poll();
+    expect(bar()).toBeUndefined();
   } finally { vi.useRealTimers(); }
 });

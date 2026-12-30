@@ -16,8 +16,9 @@ it("leaves Cancel and Save of Party permissions at the bottom of their sheet, no
 });
 
 it("keeps the party header to one row and truncates long names", () => {
+  const guest: string = readFileSync("src/PartySpeaker.svelte", "utf8");
   expect(guest).toMatch(/\.party-session \{[^}]*height: 44px/);
-  const css = guest.match(/\.party-session strong, \.party-session > :global\(button\) \{([^}]*)\}/)?.[1];
+  const css = guest.match(/\.party-session strong \{([^}]*)\}/)?.[1];
   for (const part of ["min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"]) expect(css).toContain(part);
 });
 

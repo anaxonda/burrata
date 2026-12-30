@@ -1668,3 +1668,25 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
   .app-shell.phone.phone-np.np-expanded > footer.player :is(.mini-progress, .player-scrubber, .player-live-pill, .player-transport, .device-chip, .player-overflow),
   .app-shell.phone.phone-np.np-expanded .phone-player-tabs .selection-host { transition: none; }
 }
+
+/* Keep Party on the title line above the filter, including with Forward enabled. */
+.app-shell.phone :has(> .mobile-list-title):has(> .party-button) > .mobile-list-title {
+  flex-basis: calc(100% - 120px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.app-shell.phone :has(> .mobile-list-forward):has(> .party-button) > .mobile-list-title { flex-basis: calc(100% - 176px); }
+.app-shell.phone :has(> .mobile-list-title) > .party-button { order: -1; }
+.app-shell.phone .phone-playlists-header:has(> .party-button) { gap: 2px; flex-wrap: nowrap; }
+.app-shell.phone .phone-playlists-header:has(> .party-button) > .list-header { flex: 1 1 0; min-width: 0; }
+/* Hero pages also render Back in the filter header. Keep Party there only. */
+.app-shell.phone .hero-back > .party-button { display: none; }
+.app-shell.phone .station-page-options:has(.party-button) { display: flex; }
+.app-shell.phone .station-hero:has(.party-button) .eyebrow { visibility: hidden; height: 36px; }
+.app-shell.phone.phone-small :has(> .mobile-list-title) > .party-button { order: 4; }
+/* Let the field shrink before it pushes a touch target outside the row. */
+.app-shell.phone :is(.list-header, .phone-playlists-header, .phone-list-filter-with-actions, .history-filters):has(> .party-button) .list-header-filter {
+  min-width: 0; padding-inline: 4px; gap: 2px; overflow: hidden;
+}
+.app-shell.phone :is(.list-header, .phone-playlists-header, .phone-list-filter-with-actions, .history-filters):has(> .party-button) .filter-funnel { display: none; }
+.app-shell.phone .list-header:has(> .party-button) { column-gap: 2px; }
+.app-shell.phone .list-header:has(> .party-button) > .party-button { display: grid; }
+.app-shell.phone .search-form:has(> .party-button) > button.primary:not(.icon-submit) { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }

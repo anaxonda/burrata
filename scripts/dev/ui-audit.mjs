@@ -40,7 +40,7 @@ const playing = (art, longList) => `(() => {
 })();`;
 // Shared by the party scenes' init scripts. Browser scenes use real HTTP transport
 // against a local fixture. Only owner settings use the desktop bridge.
-function auditParty({ owner = false, active = true, delegated = false, skip = "vote", voted = false, own = false, listening = false } = {}) {
+function auditParty({ owner = false, active = true, delegated = false, speaker = false, connecting = false, skip = "vote", voted = false, own = false, listening = false } = {}) {
   const invoke = window.__TAURI__.core.invoke;
   const names = ["Ann", "Jo", "Mika"];
   const guests = names.map((name, i) => ({ name, id: "member" + i, connected: true, pending: i + 1, adds: i + 4, joinedAt: Date.now() / 1000 - 3600 + i * 60 }));
@@ -51,8 +51,8 @@ function auditParty({ owner = false, active = true, delegated = false, skip = "v
   const rows = tracks.map((track, i) => ({ entryId: "entry" + i, track, addedBy: names[(i+2)%3], own: i%3 === 1 }));
   const settings = { hostName: "Glass Harbour · Friday night", sharing: { savedMusic: true, playlists: 2 }, queueLimit: 5, allowPlayNext: true,
     skipMode: skip, voteThreshold: 2, rateLimitSeconds: 15, lyrics: true, catalogPages: true, pauseControl: "everyone", aiMatching: false, explicitFilter: true };
-  const roles = { isHost: delegated || owner, hostName: delegated ? "Ann" : "Lena", speakerName: "Living room", isSpeaker: false, pending: delegated };
-  const state = { active, partyName: settings.hostName, roles, settings, guests: 3, connected: 3, status: "playing",
+  const roles = { isHost: delegated || owner, hostName: delegated ? "Ann" : "Lena", speakerName: "Living room", isSpeaker: speaker, pending: delegated };
+  const state = { active, speakerAvailable: speaker, partyName: settings.hostName, roles, settings, guests: 3, connected: 3, status: "playing",
     nowPlaying: { ...rows[0], position: 68, duration: 242 }, queue: rows.slice(1), queueTotal: 12,
     history: rows.slice(0, 5).map(r => ({ ...r.track, addedBy: r.addedBy })),
     skip: { mode: skip, votes: 1, needed: 2 },
@@ -71,8 +71,8 @@ function auditParty({ owner = false, active = true, delegated = false, skip = "v
       case "get_device_sync_status": return { peers: [], incoming: [], outgoing: [], connections: [], trash: [] };
       case "get_guest_access": return { libraryAccessVersion: 1, policy: null, guests, link: "https://music.example/#guest", admission: { code: null, expiresAt: null } };
       case "get_party": return state.active ? { ...state, partyId: "night", defaults, guests, link } : { active: false, defaults, settings: defaults };
-      case "get_party_state": if (state.offline) throw new TypeError("Failed to fetch"); return state;
-      case "party_control": return { ...roles, partyId: "night", revision: 12, actor: "member0", members: guests, request: "member2", playback: state, output: { remote: true }, settings, link };
+      case "get_party_state": if (connecting) return new Promise(() => {}); if (state.offline) throw new TypeError("Failed to fetch"); return state;
+      case "party_control": return { ...roles, partyId: "night", revision: 12, actor: "member0", members: guests, request: delegated ? "member2" : null, playback: state, output: { remote: true }, settings, link };
       case "get_my_permissions": return { kind: "guest", permissions: { searchOnline: true, beats: true, library: { mode: "all" }, playback: "none", browserPlaylists: true, editPlaylists: { mode: "none" }, spotify: "off", youtube: "off" } };
       case "list_collections": case "list_playlists": return ["By the water", "Late nights at the Glass Harbour Observatory"].map((name,i) => ({ id: "c"+i, name, trackCount: 12, durationSeconds: 2964, artworkUrl: cover(i) }));
       case "ui_list_tracks_page": case "list_tracks_page": case "get_release_tracks": return { tracks: tracks.slice(1), total: 12, offset: 0, limit: 50 };
@@ -151,7 +151,7 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
       } else if (sc.name === "party-guest-album") {
         await visible(p, sc.steps[0].click, "", false);
       } else if (sc.name.startsWith("party-guest-")) {
-        await visible(p, ".party-session strong", "Glass Harbour");
+        await visible(p, ".party-button");
       }
     }
     for (const st of sc.steps) {
@@ -169,6 +169,17 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
     if (sc.heading) {
       await visible(p, ...sc.heading);
       if (sc.expectVisible) await visible(p, sc.expectVisible);
+      if (sc.name.startsWith("party-guest-") && !await p.eval('!!document.querySelector(".np-open, dialog[open], .party-ended")')) {
+        await visible(p, ".party-button");
+        const reachable = await p.eval(`(() => {
+          const buttons = [...document.querySelectorAll(".party-button")].filter(b => b.getClientRects().length);
+          if (buttons.length !== 1) return false;
+          const button = buttons[0], box = button.getBoundingClientRect();
+          if (button.closest(".phone") && (box.width < 44 || box.height < 44)) return false;
+          return [box.left + 2, box.right - 2].every(x => button.contains(document.elementFromPoint(x, box.top + box.height / 2)));
+        })()`);
+        if (!reachable) throw new Error("Party button is duplicated, too small or covered");
+      }
       if (sc.expectAbsent && await p.eval(`!!document.querySelector(${JSON.stringify(sc.expectAbsent)})`)) {
         throw new Error("Unexpected element " + sc.expectAbsent);
       }

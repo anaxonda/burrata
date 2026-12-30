@@ -92,10 +92,12 @@ it("uses only the party session for search, playback, history and ownership on t
   expect(button(".party-vote").textContent?.trim()).toBe("2/3");
   expect(button(".party-vote svg")).toBeTruthy();
   expect(button(".party-vote").getAttribute("aria-pressed")).toBe("false");
-  expect(button(".party-session [aria-label='1 of 3 songs queued']").textContent).toBe("1 of 3");
-  expect(document.querySelectorAll(".party-session button")).toHaveLength(1);
-  expect(button(".party-session").textContent).not.toContain("Ann");
-  button(".party-session button").click();
+  expect(button(".party-bar")).toBeNull();
+  expect(button("main").style.getPropertyValue("--party-bar-height")).toBe("0px");
+  button('header [aria-label="Party"]').click();
+  await vi.waitFor(() => expect(button("dialog h3")?.textContent).toBe("Party"));
+  expect(button("dialog .party-name").textContent).toBe("Test party");
+  expect(button("dialog .actions").textContent).toContain("1 of 3 queued");
   await vi.waitFor(() => expect(button("dialog .actions button")?.textContent).toBe("Ann"));
   button("dialog .actions button").click();
   await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('dialog [aria-label="Your name"]')?.value).toBe("Ann"));
@@ -199,11 +201,11 @@ it("freezes controls offline, recovers on focus and saves only the heard playlis
   cleanup = () => unmount(app);
   const skip = () => document.querySelector(".party-vote")?.getAttribute("aria-label");
   await vi.waitFor(() => expect(skip()).toContain("Skip"));
-  document.querySelector<HTMLButtonElement>(".party-session button")!.click();
+  document.querySelector<HTMLButtonElement>(".party-button")!.click();
   await vi.waitFor(() => expect(document.querySelector("dialog")?.textContent).toContain("Paused by Ann"));
   document.querySelector<HTMLButtonElement>('dialog [aria-label="Close"]')!.click();
   document.querySelector<HTMLElement>(".now-playing-open")!.click();
-  await vi.waitFor(() => expect(document.querySelector(".party-session")?.hasAttribute("hidden")).toBe(true));
+  await vi.waitFor(() => expect(document.querySelector(".party-button")).toBeNull());
   expect(document.querySelector(".phone-np .player-scrubber progress")).toBeTruthy();
   expect(document.querySelector(".party-vote span")).toBeNull();
   const forbidden = scenes.find(scene => scene.name === "party-guest-off")!.expectAbsent!;
@@ -213,16 +215,18 @@ it("freezes controls offline, recovers on focus and saves only the heard playlis
   await vi.waitFor(() => expect(skip()).toBeFalsy());
   expect(document.querySelector(forbidden)).toBeNull();
   document.querySelector<HTMLButtonElement>('[aria-label="Close Now Playing"]')!.click();
-  await vi.waitFor(() => expect(document.querySelector(".party-session")?.hasAttribute("hidden")).toBe(false));
+  await vi.waitFor(() => expect(document.querySelector(".party-button")).toBeTruthy());
   view.capabilities.skip = "direct";
   offline = true;
   await webDevice.party!.refresh();
-  await vi.waitFor(() => expect(document.body.textContent).toContain("Connecting to the party"));
+  expect(document.querySelector(".party-bar")).toBeNull();
+  await vi.waitFor(() => expect(document.querySelector(".party-bar")?.textContent).toContain("Connecting to the party…"), { timeout: 3500 });
   expect(document.body.textContent).not.toContain("has not shared");
   expect(skip()).toBeFalsy();
   offline = false;
   window.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(skip()).toContain("Skip"));
+  expect(document.querySelector(".party-bar")).toBeNull();
   view.active = false;
   await webDevice.party!.refresh();
   const exportButton = () => [...document.querySelectorAll("button")].find(b => b.textContent === "Save this party's playlist");
@@ -263,7 +267,8 @@ it("restores a party search on hard reload after a slow first grant", async () =
   const app = mount(App, { target: document.body });
   cleanup = () => unmount(app);
   boot.mockRestore();
-  await vi.waitFor(() => expect(document.body.textContent).toContain("Connecting to the party"));
+  expect(document.querySelector(".party-bar")).toBeNull();
+  await vi.waitFor(() => expect(document.querySelector(".party-bar")?.textContent).toContain("Connecting to the party…"), { timeout: 3500 });
   expect(document.body.textContent).not.toContain("has not shared");
   expect(sources).toEqual([]);
   ready();
@@ -293,8 +298,79 @@ it("opens the shared playlist list on a phone when the grant arrives before moun
   cleanup = () => unmount(app);
   await vi.waitFor(() => expect(document.querySelector(".phone-playlists-page")?.textContent).toContain("By the water"));
   expect(document.querySelector(".phone-library-home")).toBeNull();
+  expect(document.querySelector(".phone-playlists-header .party-button")).toBeTruthy();
   grantRevision++;
   await webDevice.party!.refresh();
   await vi.waitFor(() => expect(document.querySelector(".phone-playlists-page")?.textContent).toContain("In the hills"));
   expect(document.body.textContent).not.toContain("By the water");
+  // The playlists section stays mounted beneath Library home.
+  document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector(".phone-home-header .phone-home-settings")).toBeTruthy());
+  expect(document.querySelector(".phone-home-header .party-button")).toBeTruthy();
+  expect(document.querySelectorAll(".party-button")).toHaveLength(1);
 });
+
+it("keeps the unlocked speaker through requests, the sheet, a dropped connection and navigation", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.spyOn(await import("./lib/boot-address"), "takeBootAddress").mockReturnValueOnce("#/");
+  const { SingleStream } = await import("./lib/browser-audio");
+  const audio = document.createElement("audio");
+  audio.play = vi.fn(async () => {});
+  audio.pause = vi.fn();
+  audio.load = vi.fn();
+  const stream = new SingleStream(() => audio);
+  const unlock = vi.spyOn(SingleStream, "unlock").mockReturnValue({ stream, ready: Promise.resolve() });
+  const dispose = vi.spyOn(stream, "dispose");
+  const roles = { isHost: true, isSpeaker: true, speakerName: "Ann", pending: false };
+  const view = { active: true, partyName: "Night", roles, speakerAvailable: true, status: "playing",
+    nowPlaying: { entryId: "a", track: { id: "local:1", title: "Sea", artist: "Wave" } },
+    capabilities: { version: 1, sources: ["deezer"], manageParty: true } };
+  let offline = false;
+  const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
+    const { name } = JSON.parse(String(init?.body));
+    if (offline && name === "get_party_state") throw new Error("offline");
+    const result = name === "get_party_state" ? view : name === "party_control" ? {
+      ...roles, partyId: "p", revision: 1, output: { remote: true }, playback: view,
+      request: "b", members: [{ id: "b", name: "Jo" }],
+    } : {};
+    return Response.json({ structuredContent: { result } });
+  } });
+  vi.spyOn(http, "signStream").mockResolvedValue({ url: "/fixture", expiresInSeconds: 60 });
+  setTransport(http);
+  webDevice.attachParty(http, "fixture", 60000);
+  await vi.waitFor(() => expect(webDevice.partyView).toBeTruthy());
+  const app = mount(App, { target: document.body });
+  cleanup = () => unmount(app);
+  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
+  await vi.waitFor(() => expect(button(".party-bar button")?.textContent).toBe("Play party"));
+  button(".party-bar button").click();
+  await vi.waitFor(() => expect(button(".party-bar")).toBeNull());
+  expect(audio.src).toContain("/fixture");
+  expect(audio.muted).toBe(false);
+  roles.pending = true;
+  await webDevice.party!.refresh();
+  await vi.waitFor(() => expect(button(".party-button.waiting")?.ariaLabel).toBe("Party, request waiting"));
+  expect(button(".party-bar strong").textContent).toBe("Jo wants to be host.");
+  button(".party-bar button").click();
+  await vi.waitFor(() => expect(button("dialog h3")?.textContent).toBe("Party"));
+  button('dialog [aria-label="Close"]').click();
+  button('.party-bar [aria-label="Close"]').click();
+  await vi.waitFor(() => expect(button(".party-bar")).toBeNull());
+  expect(button(".party-button.waiting")).toBeTruthy();
+  offline = true;
+  await webDevice.party!.refresh();
+  offline = false;
+  await webDevice.party!.refresh();
+  expect(button(".party-bar")).toBeNull();
+  button('.library-sidebar [aria-label="Search"]').click();
+  await vi.waitFor(() => expect(button(".search-form")).toBeTruthy(), { timeout: 5000 });
+  expect(button(".party-button.waiting")).toBeTruthy();
+  roles.pending = false;
+  await webDevice.party!.refresh();
+  await vi.waitFor(() => expect(button(".party-button")?.ariaLabel).toBe("Party"));
+  expect(unlock).toHaveBeenCalledOnce();
+  expect(dispose).not.toHaveBeenCalled();
+  expect(stream.audio).toBe(audio);
+  expect(audio.muted).toBe(false);
+}, 12000);

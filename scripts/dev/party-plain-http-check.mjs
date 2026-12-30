@@ -43,7 +43,7 @@ try {
   await ev(`(()=>{const i=document.querySelector('[data-testid=party-name]');i.value='Ann';i.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
   await sleep(300);
   await ev(`document.querySelector('[data-testid=party-join] form button[type=submit]').click()`);
-  await waitFor("!!document.querySelector('.party-session strong')", "the guest view");
+  await waitFor("!!document.querySelector('.party-button')", "the guest view");
   check("the guest joins the party over plain http", true);
   await shot("guest-joined");
   await ev(`location.hash = "#/search"`);

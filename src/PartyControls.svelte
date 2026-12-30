@@ -19,7 +19,9 @@
     output: { remote: boolean; target: string | null; otherQueue?: boolean };
     outputError?: string;
   };
-  let { summary, children, integrated = false, owner = false, onchange }: {
+  let { summary, children, external = false, name, integrated = false, owner = false, onchange }: {
+    external?: boolean;
+    name?: string;
     summary?: RoleSummary;
     children?: import("svelte").Snippet;
     integrated?: boolean;
@@ -84,13 +86,23 @@
   async function end() {
     if (await confirmDialog("Everyone leaves. No playlist will be saved.", { title: "End the party?", confirmLabel: "End party", danger: true })) await send("end");
   }
+  export function show() {
+    partyId = "";
+    view = undefined;
+    error = "";
+    editing = false;
+    open = true;
+  }
 </script>
 
-<button type="button" class="secondary" data-testid="party-controls-open" onclick={() => { partyId = ""; view = undefined; error = ""; editing = false; open = true; }}>
-  {integrated ? "Party" : summary?.isHost ? "Host controls" : "Party roles"}{summary?.isHost && (summary.pending || summary.request) ? " · Request" : ""}
-</button>
+{#if !external}
+  <button type="button" class="secondary" data-testid="party-controls-open" onclick={show}>
+    {integrated ? "Party" : summary?.isHost ? "Host controls" : "Party roles"}{summary?.isHost && (summary.pending || summary.request) ? " · Request" : ""}
+  </button>
+{/if}
 {#if open}
-  <SharingSheet title="Party roles" onclose={() => open = false}>
+  <SharingSheet title={external ? "Party" : "Party roles"} onclose={() => open = false}>
+    {#if name}<strong class="party-name">{name}</strong>{/if}
     {#if children}<div class="actions">{@render children()}</div>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
     {#if view}
@@ -169,6 +181,7 @@
   </SharingSheet>
 {/if}
 <style>
+  .party-name { display: block; overflow-wrap: anywhere; }
   .roles { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; overflow-wrap: anywhere; }
   .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin-block: .35rem; }
   .actions span { flex: 1 1 8rem; }

@@ -55,6 +55,19 @@ describe("browser speaker", () => {
     expect(send).toHaveBeenCalledWith({ action: "report", revision: 5, entryId: "e", partyId: "p", position: 23 });
     player.destroy();
   });
+  it("asks for a new tap if the browser blocks a resume on the unlocked element", async () => {
+    const { player, audio } = setup();
+    await player.poll(true);
+    expect(player.needsTap).toBe(false);
+    Object.assign(audio, { paused: true });
+    audio.play.mockRejectedValueOnce(new DOMException("Blocked", "NotAllowedError"));
+    await player.poll();
+    expect(player.needsTap).toBe(true);
+    await player.playHere();
+    expect(audio.play).toHaveBeenCalledTimes(3);
+    expect(player.needsTap).toBe(false);
+    player.destroy();
+  });
   it("asks once through stream signing on play and keeps the unverified mark across polls", async () => {
     const { audio, send, state } = setup();
     state.isSpeaker = true;

@@ -1,11 +1,12 @@
-import { SingleStream, type SignAudio } from "./browser-audio";
-import type { PartyItem, PauseControl } from "./party";
+import { playFailure, SingleStream, type SignAudio } from "./browser-audio";
+import type { PartyItem, PauseControl, RoleSummary } from "./party";
 
-export interface PartyRoles {
+export interface PartyRoles extends RoleSummary {
+  members?: { id: string; name: string }[];
+  settings?: { hostName?: string };
+  outputError?: string | null;
   partyId: string;
   revision: number;
-  isSpeaker: boolean;
-  isHost: boolean;
   speakerControl: PauseControl;
   output: { prepare: boolean; release: boolean; remote: boolean; target: string | null };
   playback?: { nowPlaying: PartyItem | null };
@@ -30,6 +31,9 @@ export class PartySpeaker {
     private failed: (gone?: boolean) => void,
     private create = () => new Audio(),
   ) {}
+
+  private blocked = false;
+  get needsTap() { return !this.stream || this.blocked; }
 
   private watchPlayback() {
     clearTimeout(this.deadline);
@@ -117,7 +121,7 @@ export class PartySpeaker {
         if (!result.isSpeaker) this.stop();
         return;
       }
-      if (!this.stream && !tap) return;
+      if (this.needsTap && !tap) return;
       const stream = this.stream ??= new SingleStream(this.create);
       const audio = stream.audio;
       if (item.paused && state.isSpeaker) {
@@ -185,8 +189,10 @@ export class PartySpeaker {
         await command("report", { position: stream.position });
         if (this.stopped) return;
       }
+      this.blocked = false;
       this.watchPlayback();
     } catch (failure) {
+      if (playFailure(failure) === "blocked") this.blocked = true;
       const gone = !state && (failure as { code?: string } | null)?.code === "NOT_FOUND";
       if (!this.entry || gone) this.stop();
       if (state?.output.prepare && !state.isSpeaker) {

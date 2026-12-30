@@ -66,6 +66,18 @@ Guest occurrences retain guest provenance across parties, even after removal.
   Pausing, seeking and recovering the same play do not add another copy.
   Omit songs that never started.
 
+## Guest party controls
+
+Guests, including the guest who started the party, open Party from the page
+header beside Settings or at the right end. Full-screen Now Playing keeps
+its own controls. The sheet shows the party name, the guest’s name and
+queue allowance when available, and speaker controls.
+A single status row appears for a connection problem lasting two seconds,
+a required tap to play sound, a lost speaker or output error, or a host
+request awaiting this host. Closing a request hides only that notice.
+The Party button keeps its dot until the request clears. Keep the browser
+speaker mounted across page, sheet and status changes.
+
 ## Recovery
 
 - Use the current 12-hour invitation deadline. Never renew it on restart.
