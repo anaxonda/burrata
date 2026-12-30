@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ChapterLink from "./ChapterLink.svelte";
+  import { chapterOrigin } from "./lib/chapter-origin";
   import { matchedByAi } from "./lib/ai-matching";
   import { limitToGuest } from "./lib/guest-track-actions";
   import { webDevice } from "./lib/web-device.svelte";
@@ -257,6 +259,7 @@ import { playingSourceNote } from "./lib/playing-source";
   const sourceOpener = getContext<SourceOpener | undefined>(SOURCE_OPENER);
   let sourceOpenError = $state("");
   // A song that plays from its album's YouTube playlist or full-album video.
+  const origin = $derived(chapterOrigin(track));
   const albumSource = $derived(albumSourceOf(candidate));
   const albumSourceTarget = $derived(albumSourceOrigin(albumSource)?.target);
   // Who found an upload that nobody verified; both have one row and one way to refuse it.
@@ -503,8 +506,8 @@ import { playingSourceNote } from "./lib/playing-source";
         {#if !activeChapter && displayVersion}<p class="track-version">{displayVersion}</p>{/if}
         {#if musicVideoVersion}<p class="track-version">{musicVideoVersion}</p>{/if}
       {#if track.artist}<button class="artist-link entity-link" onclick={onArtist}>{track.artist}</button>{:else}<p class="unknown-artist">Artist unknown</p>{/if}
-        {#if displayAlbum(track.album)}{#if onAlbum}<button class="album album-link entity-link" onclick={onAlbum}>{displayAlbum(track.album)}</button>{:else}<p class="album">{displayAlbum(track.album)}</p>{/if}{/if}
-      {#if activeChapter && !albumSource}<p class="chapter"><span>From</span><strong>{track.playbackRange?.parentTitle || track.title}</strong></p>{/if}
+        {#if origin ? origin.album : displayAlbum(track.album)}{#if onAlbum}<button class="album album-link entity-link" onclick={onAlbum}>{displayAlbum(track.album)}</button>{:else}<p class="album">{displayAlbum(track.album)}</p>{/if}{/if}
+      {#if origin}<ChapterLink {origin} />{:else if activeChapter && !albumSource}<p class="chapter"><span>From</span><strong>{track.playbackRange?.parentTitle || track.title}</strong></p>{/if}
       </div>
     </div>
     {#if playlistOrigin}<div class="info-origin"><PlaylistOriginLine origin={playlistOrigin} onOpen={onOpenPlaylistOrigin ? () => onOpenPlaylistOrigin(playlistOrigin.target) : undefined} /></div>{/if}

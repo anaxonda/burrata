@@ -1221,7 +1221,7 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
 
   it.each([
     ["available", "Downloaded"],
-    ["missing", "Not available"],
+    ["missing", null],
     ["none", null],
     ["", null],
     [undefined, null],
@@ -1230,23 +1230,33 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
     const badge = target.querySelector<HTMLElement>(".local-asset-status");
     if (expected) {
       expect(badge?.textContent).toBe(expected);
-      expect(badge?.classList.contains("local-asset-missing")).toBe(expected === "Not available");
+      expect(badge?.classList.contains("local-asset-missing")).toBe(false);
     } else {
       expect(badge).toBeNull();
     }
   });
 
-  it("shows a subtle streaming badge while a missing download is actively streaming, and Not available on failure", () => {
-    const missing = { ...tracks[0]!, localAvailability: "missing", localPath: "/music/gone.flac" };
-    const streaming = render({ tracks: [missing], playingTrack: missing, playingFromStream: true, paused: false });
-    const streamBadge = streaming.querySelector<HTMLElement>(".local-asset-status");
-    expect(streamBadge?.textContent).toBe("Not on disk · streams");
-    expect(streamBadge?.classList.contains("local-asset-missing")).toBe(false);
+  it("leaves timestamps out of the phone chapter subtitle", () => {
+    vi.spyOn(phone, "isPhone").mockReturnValue(true);
+    const target = render({ onPlay: vi.fn(), metaTail: () => "3:45", tracks: [{ ...tracks[0]!, album: "Session",
+      provenance: { chapter: { parentTrackId: "parent", parentTitle: "Session", startSeconds: 60 } } }] });
+    const subtitle = target.querySelector(".track-subtitle")!;
+    expect(subtitle.textContent).toContain("from Session");
+    expect(subtitle.textContent).not.toMatch(/\d+:\d+/);
+  });
 
-    const failed = render({ tracks: [missing], playingTrack: missing, playingFromStream: false, playbackFailed: true });
-    const failedBadge = failed.querySelector<HTMLElement>(".local-asset-status");
-    expect(failedBadge?.textContent).toBe("Not available");
-    expect(failedBadge?.classList.contains("local-asset-missing")).toBe(true);
+  it("displays a chapter’s own album instead of the parent link", () => {
+    const target = render({ tracks: [{ ...tracks[0]!, provenance: { chapter: { parentTrackId: "parent", parentTitle: "Session" } } }] });
+    expect(target.querySelector(".album")?.textContent).toContain("Album");
+    expect(target.querySelector(".chapter-link")).toBeNull();
+  });
+
+  it.each([false, true])("keeps file-only warnings and forces online warnings in missing results (%s)", forceMissingLabels => {
+    const missing = { ...tracks[0]!, localAvailability: "missing" };
+    const target = render({ tracks: [missing, { ...missing, id: "local", provider: "local", sourceUrl: "" }], forceMissingLabels });
+    const badges = [...target.querySelectorAll(".local-asset-status")];
+    expect(badges.map(node => node.textContent)).toEqual(forceMissingLabels ? ["File missing · streams", "File missing"] : ["File missing"]);
+    expect(badges[badges.length - 1]?.classList.contains("local-asset-missing")).toBe(true);
   });
 
   it("keeps compact playlist virtualization aligned with its 60 pixel rows", async () => {

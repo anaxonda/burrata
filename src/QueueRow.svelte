@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ChapterLink from "./ChapterLink.svelte";
+  import { chapterOrigin } from "./lib/chapter-origin";
   import type { Track } from "./lib/types";
   import { displayAlbum, trackDisplayVersion } from "./lib/track-display";
   import type { Snippet } from "svelte";
@@ -26,14 +28,15 @@
     selectTestId?: string;
   } = $props();
   const playingArtwork = getContext<PlayingArtwork | undefined>(PLAYING_ARTWORK);
+  const origin = $derived(playback && "providerId" in track ? chapterOrigin(track) : null);
 </script>
 
 {#snippet copy()}
   {@const version = playback && "providerId" in track ? trackDisplayVersion(track) : ""}
-  {@const album = playback && displayAlbum(track.album)}
+  {@const album = playback && (origin ? origin.album : displayAlbum(track.album))}
   <span class:track-copy={!!playback} class:copy={!playback}>
     <strong class="bidi" class:bidi-line={!playback} class:line={!playback} dir="auto" title={playback ? undefined : [track.title ?? "Unknown", track.artist].filter(Boolean).join(" · ")}>{track.title ?? "Unknown track"}{version ? " (" + version + ")" : ""}</strong>
-    <small class:line={!playback}><bdi>{track.artist || (playback ? "Unknown artist" : "")}</bdi>{#if album}{" · "}<bdi>{album}</bdi>{/if}{#if addedBy && !playback}{track.artist || album ? " · " : ""}<span data-testid="party-added-by" class="by">added by {addedBy}</span>{/if}</small>
+    <small class:line={!playback}><bdi>{track.artist || (playback ? "Unknown artist" : "")}</bdi>{#if origin && !origin.album}<ChapterLink {origin} separator />{:else if album}{" · "}<bdi>{album}</bdi>{/if}{#if addedBy && !playback}{track.artist || album ? " · " : ""}<span data-testid="party-added-by" class="by">added by {addedBy}</span>{/if}</small>
     {#if addedBy && playback}<small class="party-added-by">added by {addedBy}</small>{/if}
   </span>
 {/snippet}
@@ -45,9 +48,8 @@
 {/snippet}
 
 {#if playback}
-  <button class="track-select" class:own disabled={readOnly} class:current onkeydown={playback.onKey} onclick={playback.onClick}
-    title={[track.title, track.artist].filter(Boolean).join(" · ")}
-    aria-label={current ? `${playback.buffering ? "Buffering" : playback.paused ? "Paused" : "Playing"} ${track.title}` : readOnly ? track.title : "Play " + track.title}>
+  {@const label = current ? `${playback.buffering ? "Buffering" : playback.paused ? "Paused" : "Playing"} ${track.title}` : readOnly ? track.title : "Play " + track.title}
+  {#snippet contents()}
     {#if phoneRow}
       {@const cover = playingArtwork?.(track.id)}
       {#if cover}
@@ -60,7 +62,16 @@
     {:else}<span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>{/if}
     {@render copy()}
     {@render actions?.()}
-  </button>
+  {/snippet}
+  {#if origin && !origin.album}
+    <div class="track-select chapter-row" class:own class:current>
+      <button class="chapter-play" disabled={readOnly} onkeydown={playback.onKey} onclick={playback.onClick} aria-label={label}></button>
+      {@render contents()}
+    </div>
+  {:else}
+    <button class="track-select" class:own disabled={readOnly} class:current onkeydown={playback.onKey} onclick={playback.onClick}
+      title={[track.title, track.artist].filter(Boolean).join(" · ")} aria-label={label}>{@render contents()}</button>
+  {/if}
 {:else}
   <li class="queue-row" class:own class:current data-testid={testId}>
     {#if onSelect}
@@ -71,6 +82,10 @@
 {/if}
 
 <style>
+  .chapter-row { position:relative; }
+  .chapter-play { position:absolute; inset:0; background:transparent; border:0; }
+  .chapter-row .track-copy small { display:flex; align-items:baseline; overflow:visible; gap:4px; min-width:0; }
+  .chapter-row small bdi { max-width:50%; overflow:hidden; text-overflow:ellipsis; }
   .track-select:disabled { opacity: 1; cursor: default; }
   .track-select.own .party-added-by { color: var(--party); font-weight: 600; }
   .track-select { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 6px; background: transparent; text-align: left; }

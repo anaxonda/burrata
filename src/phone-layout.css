@@ -471,6 +471,9 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .track-list-viewport li .source-badge,
 .app-shell.phone .track-list-viewport li .provider-badge { transform: scale(.8); transform-origin: left center; }
 
+.app-shell.phone .track-list-viewport li .track-subtitle:has(> .chapter-link) { overflow: visible; }
+.app-shell.phone .track-list-viewport li .track-subtitle > button.chapter-link { flex: 0 1 auto; pointer-events: auto; }
+
 /* ---- Mini-player: thin progress line on the top edge, play/pause and directional swipes ---------- */
 .mini-progress { display: none; }
 /* Controls hidden on the phone: the slim title + seek line sits right under the cover instead of being pinned to the bottom of a big empty area. */
@@ -998,7 +1001,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .shared-track-list .track-subtitle:has(> .classical-movement) > span { display: inline; max-width: none; overflow: visible; }
 .app-shell.phone .shared-track-list .track-subtitle > span.track-composer { display: inline-block; max-width: 65%; overflow: hidden; vertical-align: bottom; }
 /* "Downloaded" is in the row's menu; only a file that is missing still says so in the list. */
-.app-shell.phone .track-list-viewport li .track-subtitle > .local-asset-status:not(.local-asset-missing) { display: none; }
+.app-shell.phone .track-list-viewport li .track-subtitle > .local-asset-status:not(.local-asset-missing):not(.streamable) { display: none; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter { flex: 1 1 auto; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter input { min-height: 44px; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter-close,

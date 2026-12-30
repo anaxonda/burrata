@@ -23,6 +23,11 @@
    }
   ]
  },
+ { "name": "chapter-songs", "chapterSongs": true, "scroll": ".track-area", "steps": [
+   { "clickText": ["button,a,li,[role=button],[role=tab],span,div", "Tracks"] },
+   { "wait": 1500 },
+   { "eval": "Array.from(document.querySelectorAll('.track-subtitle')).map(row => [row.innerText, row.querySelector('.chapter-link')?.getBoundingClientRect().height])", "print": true }
+ ] },
  { "name": "track-info", "playing": true, "scroll": ".playing-info", "steps": [{ "eval": "(document.querySelector('.app-shell.phone .now-playing-open') || document.querySelector('footer.player [aria-label=\"Show track info\"]'))?.click()" }, { "click": "#np-info" }] },
  { "name": "artists", "hash": "#/library/artists", "scroll": ".library-filter-bar", "steps": [] },
  { "name": "albums", "hash": "#/library/albums", "scroll": ".library-filter-bar", "steps": [] },

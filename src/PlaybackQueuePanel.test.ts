@@ -44,6 +44,18 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("PlaybackQueuePanel filter", () => {
+  it("shows a chapter origin without a parent badge and preserves queue playback", async () => {
+    const onPlay = vi.fn();
+    const target = render({ onPlay, tracks: [{ ...track, album: "Live set", playbackRange: {
+      parentTrackId: "parent", chapterId: "one", parentTitle: "Live set", sourceUrl: track.sourceUrl, startTime: 65, endTime: 170,
+    } }] });
+    await tick();
+    expect(target.querySelector(".chapter-link")?.textContent).toBe("from Live set");
+    expect(target.querySelector(".set-tracks-badge")).toBeNull();
+    target.querySelector<HTMLButtonElement>(".chapter-play")!.click();
+    expect(onPlay).toHaveBeenCalledWith(0);
+  });
+
   it("narrows the queue rows with the shared filter field", async () => {
     const rows = [["a", "Blue Train"], ["b", "Kind of Blue"], ["c", "So What"]].map(([id, title]) => ({ ...track, id, providerId: id, title }));
     const target = render({ tracks: rows });

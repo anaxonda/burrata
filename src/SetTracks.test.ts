@@ -27,6 +27,51 @@ describe("SetTracks", () => {
     await tick();
     expect(short).not.toHaveBeenCalled();
   });
+  it("never looks up or counts the parent on a long chapter row", async () => {
+    const entries = vi.fn(() => mergeSetEntries([], [observation("Song", "Artist", 300)]));
+    const request = vi.fn();
+    render({ entries, request, play: vi.fn() }, track({ playbackRange: {
+      parentTrackId: "parent", chapterId: "one", parentTitle: "Session", sourceUrl: "", startTime: 300, endTime: 3200,
+    } }));
+    await tick();
+    expect(entries).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(document.querySelector(".set-tracks-badge")).toBeNull();
+  });
+
+  it("scrolls to the originating song, including if a saved chapter id changed", async () => {
+    const parent = track();
+    const entries = mergeSetEntries([], [observation("First", "Artist", 0), observation("Current", "Artist", 60)]);
+    const scroll = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+    try {
+      instance = mount(SetTracks, { target: document.body, props: { track: parent,
+        context: { entries: () => entries, play: vi.fn(), request: vi.fn() },
+        origin: { parent, sourceUrl: "", album: null, start: 60, chapterId: "old" } } });
+      await tick(); await tick();
+      const current = document.querySelector(".set-entry[aria-current]");
+      expect(current?.textContent).toContain("Current");
+      expect(scroll.mock.contexts).toEqual([current]);
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
+
+  it("keeps both parent actions without chapters and labels the source", async () => {
+    const parent = track({ provider: "soundcloud", sourceUrl: "https://soundcloud.com/fixture/session" });
+    const onSource = vi.fn();
+    instance = mount(SetTracks, { target: document.body, props: { track: parent, onSource,
+      origin: { parent, sourceUrl: parent.sourceUrl, album: null } } });
+    await tick();
+    expect(document.body.textContent).toContain("Songs in this video");
+    expect(document.body.textContent).toContain("Play whole video");
+    const button = [...document.querySelectorAll("button")].find(node => node.textContent?.includes("Open on SoundCloud"));
+    button!.click();
+    expect(onSource).toHaveBeenCalledWith(parent, parent.sourceUrl);
+  });
+
   it("shows an inline count badge, lists deduplicated entries, and plays the set from the clicked time", async () => {
     const play = vi.fn();
     const entries = mergeSetEntries([], [observation("Song", "Artist", 300), observation("Song", "Artist", 900), observation("Other", "Band", 60)]);

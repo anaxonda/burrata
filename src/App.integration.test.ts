@@ -15963,7 +15963,37 @@ it("defaults unspecified release grouping on and saves when turned off", async (
   }));
 });
 
-it("hides the optional catalog filter until enabled in Library settings", async () => {
+it("opens a legacy chapter's parent from Library and its menu without playing the excerpt", async () => {
+  const url = "https://www.youtube.com/watch?v=abcdefghijk";
+  const parentId = "youtube:abcdefghijk";
+  savedChartTracks = [{ ...savedTrack, id: "chapter:" + parentId + ":two", provider: "chapter", sourceUrl: url,
+    album: "Long session", provenance: { chapter: { id: "two", parentTrackId: parentId, parentTitle: "Long session", startSeconds: 30 } } }];
+  chapterResults = [
+    { id: "one", title: "First", startTime: 0, endTime: 30, confidence: "review" },
+    { id: "two", title: "Saved Recording", startTime: 30, endTime: 180, confidence: "review" },
+  ];
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => { void unmount(instance); };
+  const link = () => document.querySelector<HTMLButtonElement>(".track-subtitle .chapter-link");
+  await waitFor(() => expect(link()?.textContent).toBe("from Long session ›"));
+  expect(document.querySelector(".track-subtitle .album")).toBeNull();
+  link()!.click();
+  await waitFor(() => expect(document.querySelector(".set-entry[aria-current]")?.textContent).toContain("Saved Recording"));
+  expect(mocks.call).toHaveBeenCalledWith("inspect_youtube_source", { url });
+  expect(document.body.textContent).toContain("2 songs · Long session");
+  const action = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".set-tracks-menu button")].find(button => button.textContent?.trim() === name)!;
+  action("Open on YouTube").click();
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("open_external_url", { url }));
+  await chooseTrackAction("Go to original video");
+  expect(document.querySelector(".track-subtitle .set-tracks-badge")).toBeNull();
+  action("Play whole video").click();
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", {
+    command: expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: parentId, provider: "youtube" })], index: 0 }),
+  }));
+});
+
+it("saves download marking and the optional catalog filter in Library settings", async () => {
+  savedChartTracks = [{ ...savedTrack, localAvailability: "missing" }];
   const instance = mount(App, { target: document.body });
   unmountApp = () => { void unmount(instance); };
   const artists = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Library views"] button')]
@@ -15978,6 +16008,12 @@ it("hides the optional catalog filter until enabled in Library settings", async 
   await settle();
   [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
     .find(button => button.textContent?.trim() === "Library")!.click();
+  const marking = () => document.querySelector<HTMLInputElement>('#mark-missing-downloads-setting');
+  await waitFor(() => expect(marking()?.checked).toBe(false));
+  marking()!.click();
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
+    settings: expect.objectContaining({ markMissingDownloads: true }),
+  }));
   const setting = () => document.querySelector<HTMLInputElement>('#library-catalog-filter-setting');
   await waitFor(() => expect(setting()?.checked).toBe(false));
   setting()!.click();
@@ -15987,6 +16023,10 @@ it("hides the optional catalog filter until enabled in Library settings", async 
 
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!.click();
   await waitFor(() => expect(artists()).toBeDefined());
+  const tracksTab = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Library views"] button')]
+    .find(button => button.textContent === "Tracks");
+  tracksTab!.click();
+  await waitFor(() => expect(document.querySelector(".local-asset-status")?.textContent).toBe("File missing · streams"));
   artists()!.click();
   await waitFor(() => expect(catalogFilter()).not.toBeNull());
 });
@@ -16765,6 +16805,7 @@ it("checks library roots after interactive startup and wires missing-root banner
   dialogCancel!.click();
   await settle();
 
+  expect(document.querySelector(".desktop-track-list")?.textContent).not.toContain("File missing · streams");
   showMissingBtn!.click();
   await settle();
   expect(mocks.call).toHaveBeenCalledWith(
@@ -16775,6 +16816,7 @@ it("checks library roots after interactive startup and wires missing-root banner
     .map((row) => row.textContent ?? "")
     .join("\n");
   expect(renderedRowsText).toContain("Missing On Disk Track");
+  expect(renderedRowsText).toContain("File missing · streams");
   expect(renderedRowsText).not.toContain("Never Downloaded Track");
   expect(renderedRowsText).not.toContain("Present Local Track");
 

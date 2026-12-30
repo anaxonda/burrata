@@ -16,11 +16,18 @@ const baseTrack: Track = {
 };
 
 describe("library availability & origin helpers", () => {
-  it("maps Track availability badges and active streaming state consistently", () => {
+  it("marks missing local-only files and optionally marks matchable downloads", () => {
     expect(trackAvailabilityLabel(baseTrack, false)).toBe("Downloaded");
     const missing: Track = { ...baseTrack, localAvailability: "missing" };
-    expect(trackAvailabilityLabel(missing, true)).toBe("Not on disk · streams");
-    expect(trackAvailabilityLabel(missing, false)).toBe("Not available");
+    expect(trackAvailabilityLabel(missing, true)).toBe("File missing · streams");
+    expect(trackAvailabilityLabel(missing)).toBeNull();
+    expect(trackAvailabilityLabel({ ...missing, sourceUrl: "" })).toBeNull();
+    const local = { ...missing, provider: "local", sourceUrl: "file:///missing.flac" };
+    expect(trackAvailabilityLabel(local)).toBe("File missing");
+    expect(trackAvailabilityLabel(local, true)).toBe("File missing");
+    for (const provenance of [{ audioCandidate: { url: baseTrack.sourceUrl } }, { portablePlaybackSource: { sourceId: "test" } }, { sources: [{ url: baseTrack.sourceUrl }] }]) {
+      expect(trackAvailabilityLabel({ ...local, provenance })).toBeNull();
+    }
     expect(trackAvailabilityLabel({ ...baseTrack, localAvailability: "none" }, false)).toBeNull();
   });
 

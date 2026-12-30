@@ -85,6 +85,7 @@ const settings: Setting[] = [
   { category: "library", label: "Include yt-dlp search links in exports", target: "playlist-export-settings", keywords: "playlist exports search links" },
   { category: "library", label: "Group editions when a source doesn't specify the release type", target: "group-unspecified-release-types-setting", keywords: "discography album ep single unknown unspecified merge editions grouping" },
   { category: "library", label: "Show catalog provider filter", target: "library-catalog-filter-setting", keywords: "advanced artists albums catalog source spotify musicbrainz discogs" },
+  { category: "library", label: "Mark songs whose downloaded file is gone", target: "mark-missing-downloads-setting", keywords: "missing files streams online sources downloads" },
   { category: "library", label: "Playlist shortcuts", target: "playlist-shortcuts-settings", keywords: "advanced keyboard keys slots" },
   { category: "library", label: "DJ XML options", target: "dj-xml-settings", keywords: "advanced itunes rekordbox music folder exports", appOnly: true },
   { category: "library", label: "Listening history copy", target: "history-mirror-settings-title", keywords: "advanced listening history mirror playlist export copies", desktopOnly: true },

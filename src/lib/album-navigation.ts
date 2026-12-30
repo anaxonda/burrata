@@ -1,3 +1,4 @@
+import { chapterOrigin } from "./chapter-origin";
 import type { Track } from "./types";
 import type { ArtistRef, ArtistReleaseRef } from "./artist-types";
 import { serverLibraryEntityId } from "./subsonic";
@@ -175,6 +176,7 @@ export function directCatalogAlbumTarget(track: Track): { release: ArtistRelease
 
 /** Determine the navigation destination for opening a track's album. Pure move from App.svelte. */
 export function trackAlbumTarget(track: Track): TrackAlbumTarget | null {
+  if (chapterOrigin(track)?.album === null) return null;
   const provenance = track.provenance && typeof track.provenance === "object"
     ? track.provenance as Record<string, unknown>
     : {};

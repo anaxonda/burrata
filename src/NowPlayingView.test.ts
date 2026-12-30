@@ -31,6 +31,12 @@ it("keeps missing metadata usable and routes queue, favorites and Escape to the 
  expect(props.onFavorite).toHaveBeenCalledOnce(); expect(props.onQueue).toHaveBeenCalledOnce(); expect(props.onClose).toHaveBeenCalledOnce();
  expect(document.body.textContent).not.toContain("Main Artist");
 });
+it("replaces the borrowed chapter album with its origin", async () => {
+  setup({ track: { ...track, provenance: { chapter: { parentTrackId: "youtube:set", parentTitle: track.album } } } });
+  await tick();
+  expect(document.querySelector(".recording .album-caption")).toBeNull();
+  expect(document.querySelector(".recording .chapter-link")?.textContent).toBe("from The Great North Wind");
+});
 it("shows the playlist on one line under the album and opens it", async () => {
  const target = {kind:"library" as const,id:"p"}; const onOpenPlaylistOrigin=vi.fn();
  setup({playlistOrigin:{name:"Yust Go Nuts at Christmas",service:"YouTube",target},onOpenPlaylistOrigin}); await tick();

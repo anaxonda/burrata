@@ -181,6 +181,15 @@ describe("DownloadsList", () => {
     expect(target.querySelector(".download-group .download-row")).toBeNull();
   });
 
+  it("shows chapter origin and missing status together", async () => {
+    const item = job("a", "completed", { fileMissing: true });
+    item.track.provenance = { chapter: { parentTrackId: "youtube:session", parentTitle: "Album" } };
+    const target = render([item]);
+    await settle();
+    expect(target.querySelector(".chapter-link")?.textContent).toBe("from Album");
+    expect(target.querySelector(".download-row-status")?.textContent).toContain("File missing");
+  });
+
   it("selects rows with the shared selection bar and retries the failed ones", async () => {
     const target = render([job("a", "failed"), job("b", "completed")]);
     await settle();
