@@ -377,7 +377,7 @@
       {@render flag("Use your connected services for better matching", "connectedServices")}
       <p class="settings-group-hint">Sends searches and song details to Discogs and Last.fm. Choose Spotify access below.</p>
       {#if p.spotify !== "off" || p.youtube !== "off"}
-        <p>Guests can use what you allow. They never receive your credentials.</p>
+        <p class="settings-group-hint">Guests can use what you allow. They never receive your credentials.</p>
       {/if}
       <label><span>Your Spotify account</span>
         <select value={p.spotify} onchange={(e) => put({ spotify: e.currentTarget.value as Perms["spotify"] })}>

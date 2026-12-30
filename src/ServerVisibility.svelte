@@ -113,7 +113,7 @@
 {#if vis}
   <div class="server-visibility" data-testid="server-visibility">
     <p class="settings-group-hint visibility-options">
-      <span>{#if name}<strong>{name}</strong> · {/if}Visible on:</span>
+      <span>{#if name}<strong>{name}</strong>{" · "}{/if}Visible on:</span>
       <label class="visibility-option"><input type="checkbox" checked={vis.visibleOn.tailscale} disabled={!editable || busy || !!pending || (!vis.available.tailscale && !vis.visibleOn.tailscale)} onchange={(event) => toggle(event.currentTarget, "tailscale")} /> <span>Tailscale</span></label>
       <label class="visibility-option"><input type="checkbox" checked={vis.visibleOn.localNetwork} disabled={!editable || busy || !!pending || (!vis.available.localNetwork && !vis.visibleOn.localNetwork)} onchange={(event) => toggle(event.currentTarget, "localNetwork")} aria-label="Local network" /> <span>Local network <span aria-hidden="true">· {vis.running.localNetwork ? "On" : "Off"}</span></span></label>
     </p>
