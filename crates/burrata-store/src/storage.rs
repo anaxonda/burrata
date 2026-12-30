@@ -7402,11 +7402,22 @@ impl Store {
     }
     pub fn add_to_collection(&self, collection_id: &str, tracks: &[Track]) -> Result<()> {
         self.add_to_collection_in(collection_id, tracks, false)
+            .map(drop)
+    }
+
+    /// Return a replacement listing when the broadcast ID was already taken.
+    pub fn add_favorite_to_collection(
+        &self,
+        collection_id: &str,
+        track: &Track,
+    ) -> Result<Option<Track>> {
+        self.add_to_collection_in(collection_id, std::slice::from_ref(track), false)
     }
 
     /// Add imported songs. One that is there and lacks a recording code or length gets it.
     pub fn add_imports_to_collection(&self, collection_id: &str, tracks: &[Track]) -> Result<()> {
         self.add_to_collection_in(collection_id, tracks, true)
+            .map(drop)
     }
 
     fn add_to_collection_in(
@@ -7414,7 +7425,7 @@ impl Store {
         collection_id: &str,
         tracks: &[Track],
         fill_evidence: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<Track>> {
         self.before_playlist_edit(collection_id)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
@@ -7432,9 +7443,10 @@ impl Store {
         if fill_evidence {
             fill_import_evidence(self.hooks.as_ref(), &tx, tracks)?;
         }
+        let mut replacement = None;
         for track in tracks {
-            ensure_saved_track(&tx, track)?;
-            promote_track(&tx, &track.id)?;
+            replacement = save_playlist_track(&tx, track)?;
+            let track = replacement.as_ref().unwrap_or(track);
             let inserted = tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,(SELECT COALESCE(MAX(position),0)+1 FROM collection_members WHERE collection_id=?1) FROM catalog_listings WHERE id=?2", params![collection_id,track.id]).map_err(err)?;
             if inserted > 0 {
                 let ordered: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM playlist_ordered_collections WHERE collection_id=?1)", [collection_id], |r| r.get(0)).map_err(err)?;
@@ -7451,7 +7463,8 @@ impl Store {
             let rows = ordered_occurrence_rows(&tx, collection_id)?;
             sync_hierarchy_occurrences(&tx, collection_id, &rows)?;
         }
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        Ok(replacement)
     }
     /// Append explicit playlist occurrences while retaining set membership for legacy readers.
     /// Favorites and Downloads continue to use the idempotent membership operation.
@@ -7523,17 +7536,14 @@ impl Store {
         if fill_evidence {
             fill_import_evidence(self.hooks.as_ref(), &tx, tracks)?;
         }
-        for track in tracks {
-            ensure_track(&tx, track)?;
-            promote_track(&tx, &track.id)?;
-        }
-        apply_reviewed_portable_sources(&tx, tracks, reviewed_sources)?;
         // Subsequent appends never rewrite entries.
         Self::ensure_playlist_occurrence_ids_in(&tx, collection_id)?;
         let mut position: i64 = tx.query_row(
             "SELECT COALESCE(MAX(position),-1) FROM playlist_ordered_entries WHERE collection_id=?1", [collection_id], |row| row.get(0),
         ).map_err(err)?;
         for track in tracks {
+            let replacement = save_playlist_track(&tx, track)?;
+            let track = replacement.as_ref().unwrap_or(track);
             position = position
                 .checked_add(1)
                 .ok_or("Playlist position exceeded the safe limit")?;
@@ -7548,6 +7558,8 @@ impl Store {
                 Self::clear_guest_entry_in(&tx, collection_id, &track.id)?;
             }
         }
+        // Reviewed sources only target import listings, whose IDs never change.
+        apply_reviewed_portable_sources(&tx, tracks, reviewed_sources)?;
         let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
         sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
         tx.commit().map_err(err)
@@ -13397,6 +13409,67 @@ fn validate_track_identity(track: &Track) -> Result<()> {
         return Err("Invalid track identity".into());
     }
     Ok(())
+}
+
+fn save_playlist_track(conn: &Connection, track: &Track) -> Result<Option<Track>> {
+    let replacement = radio_playlist_slot(conn, track)?;
+    let selected = replacement.as_ref().unwrap_or(track);
+    ensure_saved_track(conn, selected)?;
+    promote_track(conn, &selected.id)?;
+    Ok(replacement)
+}
+
+// Pick a slot inside the insertion transaction. Promotions from earlier
+// entries in the same batch already count, but transient history does not.
+fn radio_playlist_slot(conn: &Connection, track: &Track) -> Result<Option<Track>> {
+    use burrata_core::{matching::normalize, recording_identity::normalize_isrc};
+    if track.provider != "radio_song" || track.id.contains('#') {
+        return Ok(None);
+    }
+    let code = track.isrc.as_deref().and_then(normalize_isrc);
+    let album = normalize(track.album.as_deref().unwrap_or_default());
+    let mut suffix = String::new();
+    let mut index = 0;
+    loop {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT l.metadata FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
+             WHERE l.id=?1 AND (l.in_library OR r.favorite)",
+                [format!("{}{suffix}", track.id)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some(raw) = raw else { break };
+        let saved: Track = decode(raw)?;
+        if saved.isrc.as_deref().and_then(normalize_isrc) == code
+            && (code.is_some()
+                || (normalize(saved.album.as_deref().unwrap_or_default()) == album
+                    && match (saved.duration_seconds, track.duration_seconds) {
+                        (Some(a), Some(b)) => (a - b).abs() <= 3.0,
+                        (a, b) => a == b,
+                    }))
+        {
+            break;
+        }
+        if let Some(code) = &code {
+            suffix = format!("#{code}");
+            break;
+        }
+        index += 1;
+        suffix = if index == 1 {
+            "#uncoded".into()
+        } else {
+            format!("#uncoded{index}")
+        };
+    }
+    if suffix.is_empty() {
+        return Ok(None);
+    }
+    let mut selected = track.clone();
+    selected.id.push_str(&suffix);
+    selected.provider_id.push_str(&suffix);
+    Ok(Some(selected))
 }
 
 // Replace transient station cache evidence before playlist insertion promotes

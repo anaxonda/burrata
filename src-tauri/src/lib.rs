@@ -1960,9 +1960,9 @@ async fn set_favorite_membership(
     let acquisition = state.acquisition.clone();
     tokio::task::spawn_blocking(move || {
         let _library_write = store.try_library_write()?;
-        playlist_preferences::set_favorite_membership(&store, &track, liked)?;
+        let replacement = playlist_preferences::set_favorite_listing(&store, &track, liked)?;
         if liked {
-            source_preparation::schedule(acquisition, vec![track]);
+            source_preparation::schedule(acquisition, vec![replacement.unwrap_or(track)]);
         }
         Ok(())
     })

@@ -644,6 +644,80 @@ async fn uncoded_unlike_preserves_a_coded_legacy_favorite() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn playlist_shortcuts_save_the_broadcast_after_another_version_was_unliked() {
+    std::env::set_var("BURRATA_NO_RADIO_RESOLUTION", "1");
+    let [(mut studio, _), (coded, _)] = radio_versions();
+    studio.isrc = None;
+    studio.provenance["recognitionIdentifiers"] = json!({});
+    studio.album = Some("Studio".into());
+    studio.duration_seconds = Some(180.0);
+    let concert = Track {
+        album: Some("Concert".into()),
+        duration_seconds: Some(210.0),
+        ..studio.clone()
+    };
+    for unique_first in [false, true] {
+        let mut h = Harness::start().await;
+        h.favorite(&studio, true).await;
+        let mut sparse = studio.clone();
+        sparse.album = None;
+        h.favorite(&sparse, true).await;
+        assert_eq!(h.radio_favorites().await["items"], json!([studio.id]));
+        h.favorite(&studio, false).await;
+        assert_eq!(h.radio_favorites().await["total"], 0);
+        let store = &h.daemon.service.ctx.store;
+        store.cache_track(&concert).unwrap();
+        let ordered = store.create_collection("Ordered").unwrap();
+        let regular = store.create_collection("Regular").unwrap();
+        for unique in [unique_first, !unique_first] {
+            let target = if unique { &regular } else { &ordered };
+            // The desktop shortcut sends the broadcast, not a Favorites listing.
+            burrata_service::shared::edit_collection_entries(
+                store,
+                None,
+                &target.id,
+                std::slice::from_ref(&concert),
+                unique,
+            )
+            .unwrap();
+        }
+        let mixed = store.create_collection("Mixed").unwrap();
+        store
+            .append_playlist_entries(
+                &mixed.id,
+                &[concert.clone(), coded.clone(), concert.clone()],
+            )
+            .unwrap();
+        store
+            .add_to_collection(&regular.id, std::slice::from_ref(&concert))
+            .unwrap();
+        h.daemon.shutdown().await;
+        h = Harness::start_in(h._dir).await;
+        let store = &h.daemon.service.ctx.store;
+        let original = store.get_library_track(&studio.id).unwrap().unwrap();
+        assert_eq!(original.album, studio.album);
+        assert_eq!(original.duration_seconds, studio.duration_seconds);
+        assert!(!original.favorite);
+        let selected = format!("{}#uncoded", studio.id);
+        for target in [&regular, &ordered] {
+            let rows = store.list_tracks("collection", Some(&target.id)).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, selected);
+            assert_eq!(rows[0].album, concert.album);
+            assert_eq!(rows[0].duration_seconds, concert.duration_seconds);
+        }
+        let entries = store.list_playlist_occurrences(&mixed.id).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].listing_id, selected);
+        assert_eq!(entries[1].listing_id, format!("{}#USABC1234568", studio.id));
+        assert_eq!(entries[2].listing_id, selected);
+        h.favorite(&concert, true).await;
+        assert_eq!(h.radio_favorites().await["items"], json!([selected]));
+        h.daemon.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn offline_radio_versions_keep_their_playlist_slots_after_unlike() {
     std::env::set_var("BURRATA_NO_RADIO_RESOLUTION", "1");
     let [(mut song, _), _] = radio_versions();

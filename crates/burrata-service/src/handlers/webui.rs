@@ -1389,7 +1389,6 @@ pub(super) fn call<'a>(
                         }
                     }
                 }
-                let mut allocate_station = false;
                 if let Some(catalog) = linked {
                     track = catalog;
                 } else if value {
@@ -1405,10 +1404,18 @@ pub(super) fn call<'a>(
                     {
                         track = *catalog;
                     } else if let Some(suffix) = fallback_suffix {
-                        track.id.push_str(&suffix);
-                        track.provider_id.push_str(&suffix);
-                    } else if track.provider == "radio_song" && !track.id.contains('#') {
-                        allocate_station = true;
+                        if suffix.is_empty() {
+                            // A sparse observation uniquely matched the bare favorite.
+                            // Keep its full evidence when rechecking the slot.
+                            if let Some(saved) =
+                                ctx.store.get_library_track(&track.id).map_err(failed)?
+                            {
+                                track = saved;
+                            }
+                        } else {
+                            track.id.push_str(&suffix);
+                            track.provider_id.push_str(&suffix);
+                        }
                     }
                 }
                 let _guard = ctx.mutations.lock().await;
@@ -1416,49 +1423,20 @@ pub(super) fn call<'a>(
                 let acquisition = ctx.acquisition.clone();
                 tokio::task::spawn_blocking(move || {
                     let _library_write = store.try_library_write()?;
-                    if allocate_station {
-                        // Recheck after lookup under the mutation lock. Unlike leaves
-                        // the recording in the library and possibly other playlists.
-                        use burrata_core::matching::normalize;
-                        let album = normalize(track.album.as_deref().unwrap_or_default());
-                        let mut suffix = String::new();
-                        let mut index = 0;
-                        while let Some(saved) =
-                            store.get_library_track(&format!("{}{suffix}", track.id))?
-                        {
-                            if saved
-                                .isrc
-                                .as_deref()
-                                .and_then(burrata_core::recording_identity::normalize_isrc)
-                                .is_none()
-                                && normalize(saved.album.as_deref().unwrap_or_default()) == album
-                                && match (saved.duration_seconds, track.duration_seconds) {
-                                    (Some(a), Some(b)) => (a - b).abs() <= 3.0,
-                                    (a, b) => a == b,
-                                }
-                            {
-                                break;
-                            }
-                            index += 1;
-                            suffix = if index == 1 {
-                                "#uncoded".into()
-                            } else {
-                                format!("#uncoded{index}")
-                            };
-                        }
-                        track.id.push_str(&suffix);
-                        track.provider_id.push_str(&suffix);
-                    }
-                    burrata_providers::playlist_preferences::set_favorite_membership(
-                        &store, &track, value,
-                    )?;
+                    let replacement =
+                        burrata_providers::playlist_preferences::set_favorite_listing(
+                            &store, &track, value,
+                        )?;
                     if let Some(fallback) = fallback {
                         burrata_providers::playlist_preferences::set_favorite_membership(
                             &store, &fallback, false,
                         )?;
                     }
                     if value {
-                        burrata_providers::source_preparation::schedule(acquisition, vec![track]);
+                        burrata_providers::source_preparation::schedule(
+                            acquisition,
+                            vec![replacement.unwrap_or(track)],
+                        );
                     }
                     Ok::<(), String>(())
                 })
