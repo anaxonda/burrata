@@ -71,6 +71,9 @@ const settings: Setting[] = [
   { category: "playback", label: "Opening a song’s source", target: "open-song-source-settings", keywords: "advanced pause source current position timestamp youtube soundcloud" },
   { category: "playback", label: "Audio analysis", target: "audio-analysis-settings", keywords: "advanced live bpm tempo musical key beat detection waveform spectrum" },
   { category: "playback", label: "Show live BPM", target: "live-bpm-setting", keywords: "advanced audio analysis tempo estimate" },
+  { category: "playback", label: "Beat pulse", target: "np-pulse", keywords: "beats cover" },
+  { category: "playback", label: "Beat ring", target: "np-ring", keywords: "beats bars" },
+  { category: "playback", label: "Beat grid instead of the playback bar", target: "np-grid", keywords: "beats waveform" },
   { category: "playback", label: "Show half or double tempo too", target: "dual-tempo-setting", keywords: "advanced audio analysis live bpm beats" },
   { category: "playback", label: "Show live key", target: "live-key-setting", keywords: "advanced audio analysis musical key estimate" },
   { category: "playback", label: "Beat detection", target: "beat-detection-setting", keywords: "advanced audio analysis pulse ring beat grid effects light balanced accurate off cpu processing" },
@@ -105,6 +108,7 @@ const settings: Setting[] = [
   { category: "connections", label: "Beats and visualizations", target: "party-beats", keywords: "party guests" },
   { category: "connections", label: "Use AI to find songs", target: "guest-permissions", keywords: "guest party permissions Most AI requests a day matching limit" },
   { category: "connections", label: "Keep guest access open after restart", target: "guest-resume", keywords: "guest site page link qr always start launch startup automatically persistent same address code reboot" },
+  { category: "connections", label: "Guests & parties", target: "guests-parties-title", keywords: "party guests invitation qr link sharing permissions defaults" },
   { category: "connections", label: "Devices & Sharing", target: "devices-sharing-title", keywords: "Listen only Trusted friend Downloads playlists and parties Sync library and connections Sync my library and sign-ins Sync saved sign-ins and keys Sync library history and settings Full access Allow all except deletion Delete things Allow deleting files and library items lan server start stop local network visible tailscale guest qr code party pairing sync" },
   { category: "connections", label: "Sync AI key", target: "sync-ai-key", keywords: "devices sharing sign-ins service address models translation OpenAI OpenRouter" },
   { category: "connections", label: "Spotify and YouTube accounts", target: "remote-account-title", keywords: "music accounts libraries sign in login playlist sync write access sidebar playlists show hide" },
@@ -133,12 +137,31 @@ function words(value: string): string[] {
   return value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-export function findSettings(query: string, desktop: boolean, phone = false, native = true, app = true, engine = true): Setting[] {
+// Browser-only targets never enter the desktop automation catalog.
+export function browserSettings(page: import("./page-capabilities").AppCapabilities, phone: boolean, fullscreen: boolean, touch: boolean): Setting[] | undefined {
+  if (page.hostTools) return undefined;
+  const rows = settings.filter(({ target }) => ["appearance-theme", "animations-setting"].includes(target)
+    || (page.beats && ["dual-tempo-setting", "np-pulse", "np-ring", "np-grid"].includes(target))
+    || (target === "np-side-lyrics-setting" && page.lyrics && !phone))
+    .map(row => row.target === "np-side-lyrics-setting" ? { ...row, category: "playback" as const } : row);
+  rows.push({ category: "general", label: "This device's name", target: "guest-device-name", keywords: "browser device name" });
+  if (phone || touch) rows.push({ category: "general", label: "Double tap on artwork", target: "artwork-gestures-title", keywords: "gestures sides skip" });
+  if (phone) rows.push({ category: "general", label: "Rows", target: "row-gestures-title", keywords: "gestures swipe long press" });
+  if (fullscreen) rows.push({ category: "general", label: "Full screen", target: "web-fullscreen", keywords: "fullscreen" });
+  if (page.wordLookup) rows.push({ category: "playback", label: "Look up words in lyrics", target: "lyrics-lookup-setting", keywords: "dictionary meaning click tap" });
+  return rows;
+}
+
+export function allowsSetting(rows: readonly Setting[] | undefined, category: SettingsCategory, target?: string) {
+  return !rows || rows.some(row => row.category === category && (target === undefined || row.target === target));
+}
+
+export function findSettings(query: string, desktop: boolean, phone = false, native = true, app = true, engine = true, rows: readonly Setting[] = settings): Setting[] {
   const terms = words(query);
   if (!terms.length) return [];
 
   const matches = [];
-  for (const setting of settings) {
+  for (const setting of rows) {
     if (setting.desktopOnly && !desktop) continue;
     if (setting.wideOnly && phone) continue;
     if (setting.nativeOnly && !native) continue;

@@ -596,3 +596,20 @@ it("switches between guest and party in one editor and omits a saved Liked Songs
   expect(byId("guest-defaults")).toBeNull();
   expect(calls.some(c => c.command === "set_guest_access" || c.command === "set_party_settings")).toBe(false);
 });
+
+it.each([false, true])("saves only the chosen permission scope (running %s)", async running => {
+  await render({ running: true, party: { active: true, partyId: "p", defaults: { queueLimit: 4, lyrics: true }, settings: { queueLimit: 8, lyrics: false } } });
+  byId("guest-permissions")!.click(); await settle();
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>(".permission-tabs button")];
+  expect(tabs.map(tab => tab.textContent)).toEqual(["Guests", "Party defaults", "Running party"]);
+  tabs[running ? 2 : 1]!.click(); await settle();
+  const lyrics = document.querySelector<HTMLInputElement>("#party-lyrics")!;
+  expect(lyrics.checked).toBe(!running);
+  expect(calls.filter(c => c.command === "list_collections")).toHaveLength(1);
+  lyrics.click(); await settle();
+  expect(tabs[running ? 1 : 2]!.disabled).toBe(true);
+  byId("party-save")!.click(); await settle();
+  expect(calls.filter(c => c.command.startsWith("set_"))).toEqual([{
+    command: "set_party_settings", args: { arguments: running ? { partyId: "p", lyrics: true } : { defaultsOnly: true, lyrics: false } },
+  }]);
+});

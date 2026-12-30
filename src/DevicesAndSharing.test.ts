@@ -208,7 +208,12 @@ describe("Devices and Sharing", () => {
     const manage = target.querySelector<HTMLDetailsElement>("[data-testid=manage-this-device]")!;
     expect(manage.open).toBe(false);
     expect(target.querySelector("#network-share-toggle")!.closest("details")).toBe(manage);
-    expect(target.querySelectorAll(".sharing-card")).toHaveLength(2);
+    expect(target.querySelectorAll(".sharing-card")).toHaveLength(1);
+    const shared = target.querySelector('[aria-labelledby="guests-parties-title"]')!;
+    expect(shared.querySelector("h3")?.textContent).toBe("Guests & parties");
+    expect(shared.contains(start)).toBe(true);
+    expect(shared.querySelector("[data-testid=guest-start]")).not.toBeNull();
+    expect([...shared.querySelectorAll("button")].filter(button => text(button) === "Permissions")).toHaveLength(1);
     click(menuItem(target, "Guest QR & link"));
     await settle();
     expect(target.querySelector("#guest-link-title")).not.toBeNull();
