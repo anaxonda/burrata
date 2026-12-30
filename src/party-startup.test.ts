@@ -66,7 +66,9 @@ it("starts an installed party tab on App with scoped HTTP and reloads stale chun
   }
 });
 
-it.each(["owner", "guest"])("defers a stale chunk reload while the %s browser is playing", async role => {
+it.each([
+  ["owner", "stop"], ["guest", "stop"], ["owner", "busy"], ["owner", "bad"],
+])("defers a stale chunk reload while the %s browser is playing until %s", async (role, terminal) => {
   vi.resetModules();
   const { webDevice: device } = await import("./lib/web-device.svelte");
   document.body.innerHTML = '<div id="app"></div>';
@@ -87,7 +89,7 @@ it.each(["owner", "guest"])("defers a stale chunk reload while the %s browser is
   }
   const backend = new WebPlaybackBackend({
     signStream: async id => ({ url: `/s/${id}`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600 }),
-    fetch: async url => new Response(null, { status: String(url).endsWith("/bad") ? 404 : 200 }),
+    fetch: async url => new Response(null, { status: String(url).endsWith("/bad") ? 404 : String(url).endsWith("/busy") ? 503 : 200 }),
     createAudio: () => new SilentAudio() as unknown as HTMLAudioElement,
     mediaSession: null,
   });
@@ -117,7 +119,12 @@ it.each(["owner", "guest"])("defers a stale chunk reload while the %s browser is
     expect(states.slice(failure, failure + 2)).toEqual(["failed", "resolving"]);
     expect(backend.snapshot()).toMatchObject({ status: "playing", trackId: "good" });
     expect(reload).not.toHaveBeenCalled();
-    await backend.command({ action: "stop" });
+    if (terminal === "stop") {
+      await backend.command({ action: "stop" });
+    } else {
+      await backend.command({ action: "play", tracks: [{ ...tracks[0], id: terminal }], index: 0 });
+      expect(backend.snapshot().status).toBe("failed");
+    }
     expect(reload).toHaveBeenCalledOnce();
     mismatch();
     expect(reload).toHaveBeenCalledOnce();

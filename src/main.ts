@@ -1,3 +1,4 @@
+import { installAssetRecovery } from "./lib/asset-recovery";
 import { useGuestManifest } from "./lib/install-app";
 import { keepDocumentAtTop } from "./lib/viewport-reset";
 import { installPageScroll } from "./lib/page-scroll";
@@ -50,29 +51,7 @@ const startPageScroll = () => { if (!tauriApp() && !inAndroidApp()) installPageS
 
 /** Browser mode: HTTP transport, pairing screen until the cookie session exists. */
 async function startWeb(): Promise<boolean> {
-  // A tab can outlive a deployment. Retry missing chunks once per tab,
-  // without interrupting playback or a speaker transfer.
-  let stopWaiting: (() => void) | undefined;
-  function recoverAssets(event?: Event) {
-    if (!navigator.onLine || document.querySelector("[data-party-speaker]") || webDevice.partyView?.speakerAvailable) return;
-    try {
-      const key = "burrata.assetReload";
-      if (sessionStorage.getItem(key)) return;
-      const backend = webDevice.active?.player?.backend;
-      // A failed track can still advance automatically to a playable successor.
-      if (backend && !["idle", "ended", "paused"].includes(backend.snapshot().status)) {
-        // Leave the failed import to the normal retry UI until local playback stops.
-        stopWaiting ??= backend.on("native-playback-state", () => recoverAssets());
-        return;
-      }
-      stopWaiting?.();
-      stopWaiting = undefined;
-      sessionStorage.setItem(key, "1");
-      event?.preventDefault();
-      location.reload();
-    } catch { /* With no loop guard, leave the normal retry UI in charge. */ }
-  }
-  window.addEventListener("vite:preloadError", recoverAssets);
+  installAssetRecovery(() => webDevice.active?.player?.backend, () => location.reload());
   const http = new HttpTransport({
     onUnauthorized: () => {
       if (webDevice.party) {

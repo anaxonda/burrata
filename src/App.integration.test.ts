@@ -13576,6 +13576,53 @@ describe("native playback frontend", () => {
     expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:expect.objectContaining({action:"play",index:1,tracks:[seed,recommendation]})});
   });
 
+  it("keeps a stale chunk reload pending through browser queue radio until stop", async () => {
+    const { installAssetRecovery } = await import("./lib/asset-recovery");
+    const { WebPlaybackBackend } = await import("./lib/web-playback");
+    const seed = { ...savedTrack, provenance: { sourceKind: "audioSearch", audioCandidate: youtubeCandidate(savedTrack) } };
+    const recommendation = { ...secondTrack, providerId: "2", sourceUrl: "https://example.test/track/2" };
+    songRadioTracks = [seed, recommendation];
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    const backend = new WebPlaybackBackend({
+      signStream: async id => ({ url: `/s/${id}`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600 }),
+      fetch: async () => new Response(null, { status: 200 }),
+      createAudio: () => {
+        const audio = new Audio();
+        audio.play = async () => { await playAndAdvanceMediaClock.call(audio); audio.dispatchEvent(new Event("playing")); };
+        return audio;
+      },
+      mediaSession: null,
+    });
+    const reload = vi.fn();
+    const cleanup = installAssetRecovery(() => backend, reload);
+    onTestFinished(() => {
+      cleanup();
+      backend.dispose();
+      sessionStorage.removeItem("burrata.assetReload");
+    });
+    await backend.command({ action: "play", tracks: [seed], index: 0 });
+    expect(backend.snapshot().status, backend.snapshot().playerMessage ?? "").toBe("playing");
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation((command, args) => command === "playback_command"
+      ? backend.command(args.command) : original(command, args));
+    backend.on("native-playback-state", () => emitNative(backend.snapshot()));
+    mountNative(backend.snapshot());
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Autoplay radio after queue"]')!.click();
+    await settle();
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    expect(reload).not.toHaveBeenCalled();
+    backend.currentAudioElement()!.dispatchEvent(new Event("ended"));
+    expect(backend.snapshot()).toMatchObject({ status: "ended", naturalQueueEnd: true });
+    expect(reload).not.toHaveBeenCalled();
+    await settle();
+    expect(backend.snapshot()).toMatchObject({ status: "playing", trackId: recommendation.id });
+    expect(reload).not.toHaveBeenCalled();
+    await backend.command({ action: "stop" });
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
   it("continues queue radio from the YouTube catalog source that actually played", async () => {
     const track = handoffYoutubeTrack();
     const playedSource = { ...handoffYoutubeCandidate(track), score: 0 };
