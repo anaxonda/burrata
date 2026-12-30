@@ -75,9 +75,16 @@ export const savingRefused = (error: unknown) => {
 const TEMPO_WORDS = new Map([[2, "Now twice as fast"], [1 / 2, "Now half as fast"], [3, "Now three times as fast"], [1 / 3, "Now a third as fast"]]);
 
 /** Keep an existing beat in place, including any earlier phase adjustment. */
-export function octaveCorrection(grid: BeatGrid, targetBpm: number): BeatCorrection {
+export function octaveCorrection(grid: BeatGrid, targetBpm: number, raw: BeatGrid | null): BeatCorrection {
   // A phase shift can put beat zero before the recording. Keep the same parity at half tempo.
   const referenceMs = grid.firstBeatMs < 0 ? gridBeatTimeMs(grid, targetBpm < grid.bpm ? 2 : 1) : grid.firstBeatMs;
+  // Reload fits the anchor against the original intervals. A shift can move it
+  // across a beat boundary and change the local median on an uneven grid.
+  if (raw) {
+    const measured = gridPeriodAt(raw, referenceMs);
+    const periodMs = measured * raw.bpm / targetBpm;
+    if (tempoFactor(measured, periodMs) != null) return { referenceMs, periodMs };
+  }
   return { referenceMs, periodMs: gridPeriodAt(grid, referenceMs) * (targetBpm < grid.bpm ? 2 : .5) };
 }
 

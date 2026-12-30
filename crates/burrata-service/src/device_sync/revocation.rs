@@ -146,6 +146,12 @@ mod tests {
     #[derive(Default)]
     struct Tokens(Mutex<Vec<String>>);
     impl TokenMinter for Tokens {
+        fn sync_permissions(&self, id: &str) -> SyncPermissions {
+            SyncPermissions {
+                library: !self.0.lock().unwrap().iter().any(|token| token == id),
+                connections: true,
+            }
+        }
         fn revoke(&self, id: &str) -> Result<(), String> {
             self.0.lock().unwrap().push(id.to_owned());
             Ok(())
@@ -166,6 +172,47 @@ mod tests {
             "Desktop",
             false,
         )
+    }
+
+    #[tokio::test]
+    async fn withdrawing_library_after_selection_blocks_the_responder_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync = service(&dir.path().join("library.db"), Arc::new(NoPeers::default()));
+        sync.set_token_minter(Arc::new(Tokens::default()));
+        sync.store
+            .sync_peer_activate("phone", "Phone", &["library".into()], "responder")
+            .unwrap();
+        sync.store.sync_set_meta("link:phone", "token").unwrap();
+        sync.store
+            .set_note("artist", "name:x", "X", "private", None)
+            .unwrap();
+        sync.store.sync_collect().unwrap();
+        sync.before_reply
+            .set(|service, reply| {
+                assert!(reply["ops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op["kind"] == "note" && op["key"] == "artist|name:x"));
+                service.minter.get().unwrap().revoke("token").unwrap();
+            })
+            .unwrap();
+        let caller = Caller {
+            device_id: "token".into(),
+            name: "Phone".into(),
+            owner: true,
+            connections_only: false,
+            local: false,
+        };
+        let page = json!({"protocol":PROTOCOL,"from":"phone","continue":true,
+            "vv":{"@library-enabled":"~1"},"ops":[]});
+        assert_eq!(
+            sync.peer_exchange(&caller, &page)
+                .await
+                .unwrap_err()
+                .message,
+            "Sync permissions changed."
+        );
     }
 
     #[test]

@@ -550,6 +550,8 @@ describe("LyricsPanel", () => {
     expect(target.querySelector("p.active")).toBeNull();
     expect(lyricsTiming.get(key)).toBe(0);
     await destroy();
+    lyricsTiming.hydrateFromStorage(localStorage);
+    expect(lyricsTiming.get(key)).toBe(0);
     const next = render(result, 9, {pinned:true}); await settle();
     expect(next.target.querySelector(".lyrics-reset")?.textContent).toBe("0.0 s");
   });

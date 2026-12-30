@@ -4,7 +4,7 @@
   import { inAndroidApp } from "./lib/android-app";
   import SettingRow from "./SettingRow.svelte";
 
-  type Update = { enabled: boolean; version: string | null; tag: string | null };
+  type Update = { enabled: boolean; version: string | null; tag: string | null; retryAfterMs?: number };
   const caps = capabilities();
   const server = caps.web && !caps.embedded;
   let update = $state<Update | null>(null);
@@ -15,12 +15,20 @@
   let timer: ReturnType<typeof setTimeout>;
   let revision = 0;
 
+  function pause(ms: number) {
+    clearTimeout(timer);
+    cooling = ms > 0;
+    if (cooling) timer = setTimeout(() => cooling = false, ms);
+  }
+  const paused = "Wait a minute between checks.";
+
   async function refresh() {
     if (busy) return;
     const request = ++revision;
     const status = await call<Update | null>("burrata_update_status").catch(() => null);
     if (request !== revision) return;
     update = typeof status?.enabled === "boolean" ? status : null;
+    if (update?.retryAfterMs != null) pause(update.retryAfterMs);
     loaded = true;
     message = "";
   }
@@ -30,6 +38,7 @@
     void refresh();
     window.addEventListener("focus", refresh);
     return () => {
+      revision++;
       window.removeEventListener("focus", refresh);
       clearTimeout(timer);
     };
@@ -40,16 +49,18 @@
     busy = true;
     revision++;
     message = "";
-    if (action === "check") {
-      cooling = true;
-      timer = setTimeout(() => cooling = false, 60_000);
-    }
+    if (action === "check") pause(60_000);
     try {
       const result = await call<Update>("burrata_update", action === "hide" ? { action, version: update.version } : { action });
       if (!result) throw new Error();
       update = result;
       if (action === "check" && !result.version) message = "You have the latest version.";
-    } catch {
+    } catch (error) {
+      if (action === "check" && ((error as {code?: string})?.code === "RATE_LIMITED" || String(error).includes(paused))) {
+        busy = false;
+        await refresh();
+        return;
+      }
       message = action === "check" ? "Could not check. Try again later." : "Could not change update settings.";
     } finally {
       busy = false;
@@ -90,7 +101,8 @@
         <button disabled={busy} onclick={() => void change("hide")}>Hide</button>
       {/if}
     </div>
-    {#if message}<small role="status">{message}</small>{/if}
+    {#if message}<small role="status">{message}</small>
+    {:else if cooling && !busy}<small role="status">{paused}</small>{/if}
   </section>
 {/if}
 
