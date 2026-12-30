@@ -8,7 +8,9 @@ function setup() {
     output: { target: "me", prepare: true, release: false, remote: false },
     playback: { nowPlaying: { entryId: "e", track: { id: "song", title: "Song", artist: "Artist" }, position: 23, addedBy: null } },
   };
-  const audio = { pause: vi.fn(), play: vi.fn().mockResolvedValue(undefined), muted: false, currentTime: 0, removeAttribute: vi.fn() };
+  const events = new Map<string, () => void>();
+  const audio = { addEventListener: (name: string, handler: () => void) => events.set(name, handler),
+    load: vi.fn(), pause: vi.fn(), play: vi.fn(async () => { events.get("loadedmetadata")?.(); }), muted: false, currentTime: 0, removeAttribute: vi.fn() };
   const send = vi.fn(async ({ action }: Record<string, unknown>) => {
     if (action === "ready") {
       expect(audio.muted).toBe(true);
@@ -141,7 +143,7 @@ it.each([true, false])("after a lost release response, plays only if the server 
   await player.poll(true);
   const resumed = { ...state, isSpeaker: retained, revision: 7, output: { target: null, remote: retained, prepare: false, release: false } };
   audio.pause.mockImplementation(() => Object.assign(audio, { paused: true }));
-  audio.play.mockImplementation(async () => Object.assign(audio, { paused: false }));
+  audio.play.mockImplementation(async () => { Object.assign(audio, { paused: false }); });
   send.mockResolvedValueOnce({ ...resumed, isSpeaker: true, revision: 6, output: { target: "server", remote: true, prepare: false, release: true } })
     .mockRejectedValueOnce(new Error("response lost")).mockResolvedValue(resumed);
   audio.currentTime = 29;
@@ -151,4 +153,94 @@ it.each([true, false])("after a lost release response, plays only if the server 
   await player.poll();
   expect(audio.play).toHaveBeenCalledTimes(retained ? 2 : 1);
   player.destroy();
+});
+
+it("releases a paused replacement at its own position even when the same song repeats", async () => {
+  const { player, audio, send, state } = setup();
+  await player.poll(true);
+  audio.currentTime = 81;
+  const next = { ...state, isSpeaker: true, output: { ...state.output, prepare: false, target: null },
+    playback: { nowPlaying: { ...state.playback!.nowPlaying!, entryId: "repeat", paused: true, position: 12 } } };
+  send.mockResolvedValue(next);
+  await player.poll();
+  next.output.release = true;
+  await player.poll();
+  expect(send).toHaveBeenLastCalledWith({ action: "released", partyId: "p", revision: 4, entryId: "repeat", position: 12 });
+  player.destroy();
+});
+
+it("recovers an early Opus end on the same iPhone element without advancing the party", async () => {
+  vi.stubGlobal("navigator", { userAgent: "iPhone Safari/1" });
+  const { audio, send, state } = setup();
+  state.isSpeaker = true;
+  state.output = { prepare: false, remote: true, target: null, release: false };
+  Object.assign(audio, { canPlayType: () => "probably" });
+  const create = vi.fn(() => audio as unknown as HTMLAudioElement);
+  const sign = vi.fn(async () => ({ url: "/signed", info: { mimeType: "audio/webm", duration: 100, transcoded: false } }));
+  const player = new PartySpeaker(send, sign, vi.fn(), vi.fn(), create);
+  try {
+    await player.poll(true);
+    expect(audio).toMatchObject({ src: "/signed?format=safari-opus" });
+    Object.assign(audio, { ended: true });
+    sign.mockImplementationOnce(async () => {
+      Object.assign(audio, { ended: false });
+      return { url: "/retry", info: { mimeType: "audio/mp4", duration: 100, transcoded: false } };
+    });
+    await player.poll();
+    expect(audio).toMatchObject({ src: "/retry?format=safari", muted: false, currentTime: 23 });
+    expect(create).toHaveBeenCalledOnce();
+    expect(send.mock.calls.map(([c]) => c.action)).not.toContain("ended");
+  } finally {
+    player.destroy();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("stops immediately on confirmed removal", async () => {
+  const { player, send, audio } = setup();
+  await player.poll(true);
+  send.mockRejectedValueOnce(Object.assign(new Error(), { code: "NOT_FOUND" }));
+  await player.poll();
+  expect(audio.removeAttribute).toHaveBeenCalledWith("src");
+  player.destroy();
+});
+
+it("unlocks one element in the click and keeps it through muted preparation and completion", async () => {
+  const { player, send, state, audio } = setup();
+  const create = vi.fn();
+  vi.stubGlobal("Audio", class { constructor() { create(); return audio; } });
+  state.isSpeaker = true;
+  state.output = { prepare: false, remote: true, target: null, release: false };
+  try {
+    await player.poll();
+    expect(create).not.toHaveBeenCalled();
+    const tap = player.playHere();
+    expect(audio.play).toHaveBeenCalledOnce();
+    await tap;
+    expect(create).toHaveBeenCalledOnce();
+    expect(audio).toMatchObject({ loop: false, src: "/signed", muted: false });
+    Object.assign(audio, { ended: true });
+    await player.poll();
+    expect(send).toHaveBeenLastCalledWith({ action: "ended", partyId: "p", entryId: "e", revision: 4 });
+  } finally {
+    player.destroy();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reports time from the start of the song after loading a non-ranged stream", async () => {
+  const { audio, state, send } = setup();
+  state.isSpeaker = true;
+  state.output = { prepare: false, remote: true, target: null, release: false };
+  const sign = async () => ({ url: "/signed?key=test", info: { mimeType: "audio/mpeg", duration: 100, transcoded: true } });
+  const player = new PartySpeaker(send, sign, vi.fn(), vi.fn(), () => audio as unknown as HTMLAudioElement);
+  try {
+    await player.poll(true);
+    expect(audio).toMatchObject({ src: "/signed?key=test&start=23.000", currentTime: 0 });
+    audio.currentTime = 4;
+    await player.poll();
+    expect(send).toHaveBeenLastCalledWith({ action: "report", partyId: "p", entryId: "e", revision: 4, position: 27 });
+  } finally {
+    player.destroy();
+  }
 });

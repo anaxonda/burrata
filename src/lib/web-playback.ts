@@ -1,3 +1,5 @@
+import { BrowserAudio, BrowserFormats, playFailure, streamUrl, type SignedStream, type UnverifiedUpload } from "./browser-audio";
+export { playsOpus, wantsAac, type SignedStream, type UnverifiedUpload } from "./browser-audio";
 import { exactYouTubeMusicTrack } from "./album-navigation";
 import { audioSessionType } from "./audio-session";
 import { isStationPlaybackTrack } from "./radio-song-identity";
@@ -8,19 +10,6 @@ import type { ClientSession, PlaybackBackend, PlaybackEventName } from "./playba
 import type { Candidate, NativePlaybackSnapshot, Track } from "./types";
 import { randomUuid } from "./uuid";
 import { sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
-
-/** A signed, short-lived pair of URLs for one track (see `POST /v1/stream/sign`). */
-/** What plays without being verified as the song; `sourceMetadata` says who found it: the AI (`aiMatched`) or its album (`albumSongSource`). */
-export interface UnverifiedUpload { id: string; provider: string; title: string; uploader?: string | null; url: string; sourceMetadata: Record<string, unknown> }
-export interface SignedStream {
-  url: string;
-  downloadUrl: string;
-  expiresInSeconds: number;
-  /** What a HEAD would report, answered with the signature (saves a round trip). */
-  info?: { beatKey?: string; analysisSourceId?: string; unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null };
-  /** The server's probe was refused: report it instead of resolving again with a HEAD. */
-  probeError?: { status: number; code?: string };
-}
 
 export type BeatReply = import("./stream-grid").StreamGridAnalysis & { done: boolean };
 export type BeatRequest = { key: string; clientId: string; mode: "off" | "light" | "balanced" | "accurate" };
@@ -80,20 +69,13 @@ interface Claim {
   abort: AbortController;
 }
 
-interface Slot {
+interface Slot extends BrowserAudio {
   claim: Claim | null;
-  /** The stream format asked for this song (`safari` or `safari-opus`). */
-  format?: string;
-  audio: HTMLAudioElement;
   entryId: string | null;
   baseUrl: string;
   /** When `baseUrl` stops working. */
   expiresAt: number;
   info: StreamInfo | null;
-  /** Seconds the stream starts at (transcodes restarted with `?start=`). */
-  offset: number;
-  /** Where to start, until the element can be told: the last seek wins. */
-  startAt: number | null;
   /** When a new beat ticket was last asked for. */
   beatsAskedAt: number;
 }
@@ -143,19 +125,6 @@ export const STATIONS_BUSY_TEXT = "Too many guests are listening to radio right 
 export const worthTryingAgain = (message: string | null | undefined) => message === HOST_BUSY_TEXT || message === LOOKUP_SLOW_TEXT || message === STATIONS_BUSY_TEXT;
 
 const clampVolume = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1);
-
-/** Safari (and every iOS browser) cannot play Opus in WebM. */
-export function wantsAac(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
-  return /Safari\//.test(userAgent) && !/Chrome\/|Chromium\/|CriOS\/|Android/.test(userAgent) || /iPhone|iPad|iPod/.test(userAgent);
-}
-
-/** Whether an element says it plays Opus in both containers the server passes through. */
-export function playsOpus(audio: Pick<HTMLAudioElement, "canPlayType"> | null): boolean {
-  return ["audio/webm; codecs=\"opus\"", "audio/ogg; codecs=\"opus\""].every((type) => audio?.canPlayType?.(type) === "probably");
-}
-
-/** An Opus file that ends this much before its length did not play to the end. */
-const EARLY_END_SECONDS = 5;
 
 /**
  * Browser playback: the queue, shuffle and repeat live here; audio comes from
@@ -304,7 +273,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private renewedEntry: string | null = null;
   private consecutiveFailures = 0;
   /** Songs whose unconverted Opus did not start: they are asked for as AAC. */
-  private readonly needsAac = new Set<string>();
+  private readonly formats = new BrowserFormats();
   private recordedGeneration = -1;
   /** Seconds the current song has stood still, and the tries since it last moved. */
   private frozen = { entryId: null as string | null, time: -1, seconds: 0, tries: 0 };
@@ -863,33 +832,27 @@ export class WebPlaybackBackend implements PlaybackBackend {
   // ------------------------------------------------------------ transport
 
   private makeSlot(): Slot {
-    const audio = this.deps.createAudio?.() ?? new Audio();
-    audio.preload = "auto";
-    const slot: Slot = { audio, claim: null, entryId: null, baseUrl: "", expiresAt: 0, info: null, offset: 0, startAt: null, beatsAskedAt: -Infinity };
-    audio.addEventListener("loadedmetadata", () => {
-      if (slot.startAt === null || !audio.src) return;
-      audio.currentTime = slot.startAt;
-      slot.startAt = null;
-    });
-    audio.addEventListener("timeupdate", () => { if (slot === this.current && slot.entryId) this.onTimeUpdate(); });
-    audio.addEventListener("ended", () => { if (slot === this.current && slot.entryId) void this.onEnded(); });
-    audio.addEventListener("waiting", () => { if (slot === this.current && slot.entryId && !this.paused) this.setStatus("buffering"); });
-    audio.addEventListener("playing", () => {
-      // iOS itself starts the prepared song when the current one hangs: another song than the one shown.
-      if (slot !== this.current && slot.entryId && !audio.paused) { void this.startedBySystem(slot); return; }
-      if (slot !== this.current || !slot.entryId || audio.paused) return;
-      this.consecutiveFailures = 0;
-      this.renewedEntry = null;
-      this.paused = false;
-      this.setStatus("playing");
-      if (this.busyRetries) { this.busyRetries = 0; this.planNext(); }
-    });
-    audio.addEventListener("error", () => {
-      if (!slot.entryId) return;
-      // A failed preload is dropped, so the handover loads it afresh.
-      if (slot !== this.current) this.release(slot);
-      else void this.onAudioError(slot);
-    });
+    const slot: Slot = Object.assign(new BrowserAudio(this.deps.createAudio, {
+      timeupdate: () => { if (slot === this.current && slot.entryId) this.onTimeUpdate(); },
+      ended: () => { if (slot === this.current && slot.entryId) void this.onEnded(); },
+      waiting: () => { if (slot === this.current && slot.entryId && !this.paused) this.setStatus("buffering"); },
+      playing: () => {
+        // iOS itself starts the prepared song when the current one hangs: another song than the one shown.
+        if (slot !== this.current && slot.entryId && !slot.audio.paused) { void this.startedBySystem(slot); return; }
+        if (slot !== this.current || !slot.entryId || slot.audio.paused) return;
+        this.consecutiveFailures = 0;
+        this.renewedEntry = null;
+        this.paused = false;
+        this.setStatus("playing");
+        if (this.busyRetries) { this.busyRetries = 0; this.planNext(); }
+      },
+      error: () => {
+        if (!slot.entryId) return;
+        // A failed preload is dropped, so the handover loads it afresh.
+        if (slot !== this.current) this.release(slot);
+        else void this.onAudioError(slot);
+      },
+    }), { claim: null, entryId: null, baseUrl: "", expiresAt: 0, info: null, beatsAskedAt: -Infinity });
     return slot;
   }
 
@@ -926,14 +889,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
     slot.info = null;
     slot.baseUrl = "";
     slot.expiresAt = 0;
-    slot.offset = 0;
-    slot.startAt = null;
     slot.beatsAskedAt = -Infinity;
-    try {
-      slot.audio.pause();
-      slot.audio.removeAttribute("src");
-      slot.audio.load();
-    } catch { /* detached element */ }
+    slot.reset();
   }
 
   /** End playback and everything still loading for it. */
@@ -988,21 +945,12 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private formatFor(trackId: string): "safari" | "safari-opus" | undefined {
-    if (!this.deps.preferAac) return undefined;
-    return this.deps.nativeOpus && !this.needsAac.has(trackId) ? "safari-opus" : "safari";
-  }
-
-  private streamUrl(base: string, start = 0, format?: string): string {
-    const extra: string[] = [];
-    if (format) extra.push(`format=${format}`);
-    if (start > 0) extra.push(`start=${start.toFixed(3)}`);
-    if (!extra.length) return base;
-    return `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
+    return this.formats.forTrack(trackId, this.deps.preferAac, this.deps.nativeOpus);
   }
 
   private async probe(base: string, format: string | undefined, ended: AbortSignal): Promise<StreamInfo> {
     const response = await this.bounded(ended, PROBE_TIMEOUT_MS, (signal) =>
-      this.fetchImpl(this.streamUrl(base, 0, format), { method: "HEAD", signal }));
+      this.fetchImpl(streamUrl(base, 0, format), { method: "HEAD", signal }));
     if (!response.ok) throw new StreamRefusal(response.status, response.headers.get("x-burrata-error"));
     const duration = Number(response.headers.get("x-burrata-duration"));
     return {
@@ -1050,7 +998,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       if (!(await this.prepare(claim, this.queue[index], true))) return;
       // A station is live: opened early it would only hold a conversion on the server.
       if (isStationPlaybackTrack(this.queue[index])) { this.release(slot); return; }
-      slot.audio.src = this.streamUrl(slot.baseUrl, 0, slot.format);
+      slot.loadStream(slot.baseUrl, 0, slot.info);
       slot.audio.load();
     } catch {
       // Preload is best effort: the handover loads it again and reports then.
@@ -1120,11 +1068,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         return;
       }
       // Seeking may have moved the start while the track was resolving.
-      const start = slot.startAt ?? 0;
-      const restarts = slot.info?.transcoded === true;
-      slot.offset = restarts ? start : 0;
-      slot.startAt = !restarts && start > 0 ? start : null; // applied once the length is known
-      slot.audio.src = this.streamUrl(slot.baseUrl, slot.offset, slot.format);
+      slot.loadStream(slot.baseUrl, slot.startAt ?? 0, slot.info);
     }
     this.applyVolume();
     // Pause may have been pressed while the track was resolving.
@@ -1220,15 +1164,15 @@ export class WebPlaybackBackend implements PlaybackBackend {
       await slot.audio.play();
     } catch (failure) {
       if (!this.owns(claim)) return;
-      const blocked = failure instanceof DOMException && failure.name === "NotAllowedError";
-      if (blocked) {
+      const reason = playFailure(failure);
+      if (reason === "blocked") {
         this.paused = true;
         this.leaveStation();
         this.message = "Press play to start (the browser blocked autoplay).";
         this.setStatus("paused");
         return;
       }
-      if (!(failure instanceof DOMException && failure.name === "AbortError")) {
+      if (reason === "stream") {
         await this.onAudioError(slot);
       }
     }
@@ -1254,7 +1198,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         return;
       }
       // canPlayType can promise too much: ask once for this song as AAC before counting a failure.
-      if (this.passedOpus(slot)) {
+      if (slot.passedOpus(slot.info)) {
         await this.reloadAsAac(slot.audio.currentTime > 0 ? this.position() : this.lastPosition);
         return;
       }
@@ -1359,23 +1303,18 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private async onEnded(): Promise<void> {
     // Safari can take a decoding fault in the middle of an Opus file for its end.
-    const slot = this.current, length = slot.info?.duration ?? 0;
-    if (this.passedOpus(slot) && length - slot.audio.currentTime > EARLY_END_SECONDS) {
+    const slot = this.current;
+    if (slot.endedEarly(slot.info)) {
       await this.reloadAsAac(this.position(), true);
       return;
     }
     await this.advance(false);
   }
 
-  /** Safari plays this song's Opus file by itself; the server can still send it as AAC. */
-  private passedOpus(slot: Slot): boolean {
-    return slot.format === "safari-opus" && /webm|ogg/.test(slot.info?.mimeType ?? "");
-  }
-
   private async reloadAsAac(position: number, autoplay = !this.paused): Promise<void> {
     const track = this.queue[this.index];
     if (!track) return;
-    this.needsAac.add(track.id);
+    this.formats.retryAsAac(track.id);
     this.signed.delete(track.id);
     // The same play goes on: it is not recorded twice.
     if (this.recordedGeneration === this.generation) this.recordedGeneration++;
@@ -1534,7 +1473,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (slot.info?.transcoded) {
       // No byte ranges on a transcode: restart the stream at the new offset.
       slot.offset = target;
-      slot.audio.src = this.streamUrl(slot.baseUrl, target, slot.format);
+      slot.audio.src = streamUrl(slot.baseUrl, target, slot.format);
       if (!this.paused) {
         this.status = "buffering";
         await this.play(slot.claim);

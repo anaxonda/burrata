@@ -10022,6 +10022,7 @@ describe("saved recording navigation", () => {
     await settle();
     try {
       if (who === "a web guest") {
+        webDevice.me = { kind: "guest", permissions: { library: { mode: "none" }, searchOnline: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } };
         webDevice.active = { player: {} as never, http: {} as never, guest: true };
         await settle();
         expect(document.querySelector('[data-testid="artist-tab-local"]')).toBeNull();
@@ -10032,7 +10033,7 @@ describe("saved recording navigation", () => {
       expect(mocks.call.mock.calls.filter(([command]) => command === "match_artist_playback_sources").length > 0).toBe(who === "a refused match");
       expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({ action: "play", tracks: expect.arrayContaining([expect.objectContaining({ id: savedTrack.id })]) }) });
       expect(document.body.textContent).not.toContain("Could not load tracks");
-    } finally { webDevice.active = null; }
+    } finally { webDevice.active = null; webDevice.me = null; }
   });
 
   it("shows a web guest the linked source's top tracks without the host's link corrections", async () => {
