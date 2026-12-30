@@ -215,6 +215,13 @@ impl NothingFits {
         }
     }
 
+    pub(super) async fn as_needed(&self, latest: Clock) {
+        tokio::select! {
+            () = self.wait() => {}
+            () = tokio::time::sleep_until(latest) => {}
+        }
+    }
+
     async fn wait(&self) {
         self.signal.notified().await;
     }
@@ -2163,7 +2170,7 @@ fn remembered_choice(track: &Track, record: &Value) -> Option<Candidate> {
 }
 
 /// Failures that mean "not found", not a broken connection or an unusable output.
-fn helps_with(error: &str) -> bool {
+pub(super) fn helps_with(error: &str) -> bool {
     use crate::playback_failure::FailureCategory;
     matches!(
         crate::playback_failure::classify(error).category,
@@ -2291,10 +2298,7 @@ pub(super) async fn resolve(
                 AskAi::AsNeeded => {
                     // Something fitted at first, but it is still not playing: leave the AI and
                     // its choice time to start.
-                    tokio::select! {
-                        () = trace.nothing_fits.wait() => {}
-                        () = tokio::time::sleep_until(after(NEEDED_AT_LATEST)) => {}
-                    }
+                    trace.nothing_fits.as_needed(after(NEEDED_AT_LATEST)).await
                 }
                 AskAi::AfterSeconds => tokio::time::sleep_until(after(ask_after_seconds)).await,
             }

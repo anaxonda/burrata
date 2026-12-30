@@ -1,6 +1,12 @@
+// @ts-expect-error Node types are not part of the app config.
+import process from "node:process";
+// @ts-expect-error Node types are not part of the app config.
 import { spawnSync } from "node:child_process";
+// @ts-expect-error Node types are not part of the app config.
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+// @ts-expect-error Node types are not part of the app config.
 import { tmpdir } from "node:os";
+// @ts-expect-error Node types are not part of the app config.
 import { join } from "node:path";
 import { expect, it } from "vitest";
 

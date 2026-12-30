@@ -631,6 +631,27 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
     .is_none());
 }
 
+fn recovery_io(
+    track: &Track,
+    row: &Candidate,
+    metadata: &Value,
+    deadline: PlaybackDeadline,
+) -> Arc<acquisition::RecoveryAcquisitionFixture> {
+    Arc::new(acquisition::RecoveryAcquisitionFixture {
+        audio: acquisition::preview_audio_from_metadata(row, &with_selected_stream(metadata))
+            .unwrap(),
+        roles: None,
+        request: track.clone(),
+        deadline: deadline.instant(),
+        allow_earlier_deadline: true,
+        role_reads: Default::default(),
+        extractions: Default::default(),
+        validations: Default::default(),
+        hold_extraction: false,
+        extraction_started: Default::default(),
+    })
+}
+
 #[tokio::test]
 async fn one_early_extraction_keeps_fresh_verification_and_ai_request_count() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -652,22 +673,7 @@ async fn one_early_extraction_keeps_fresh_verification_and_ai_request_count() {
         for overlap in [false, true] {
             let deadline = PlaybackDeadline::after(Duration::from_secs(20));
             let trace = SourceTrace::new(None, None, None);
-            let io = Arc::new(acquisition::RecoveryAcquisitionFixture {
-                audio: acquisition::preview_audio_from_metadata(
-                    &row,
-                    &with_selected_stream(&metadata),
-                )
-                .unwrap(),
-                roles: None,
-                request: track.clone(),
-                deadline: deadline.instant(),
-                allow_earlier_deadline: true,
-                role_reads: Default::default(),
-                extractions: Default::default(),
-                validations: Default::default(),
-                hold_extraction: false,
-                extraction_started: Default::default(),
-            });
+            let io = recovery_io(&track, &row, &metadata, deadline);
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
             let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
                 .with_recovery_fixture_for_test(io.clone());
@@ -703,7 +709,7 @@ async fn one_early_extraction_keeps_fresh_verification_and_ai_request_count() {
                 assert!(trace.found_uploads().is_empty());
                 EarlyExtraction::retain_leader(&mut early, Some(&row));
                 let audio = if let Some(early) = early {
-                    early.finish().await?.unwrap()
+                    early.finish(&row).await?.unwrap()
                 } else {
                     manager
                         .extract_playback_audio_traced_preparing_alternate(
@@ -732,13 +738,15 @@ async fn one_early_extraction_keeps_fresh_verification_and_ai_request_count() {
             let mut asks = 0;
             let result = ai_match::beside(
                 normal,
-                |_| true,
+                ai_match::helps_with,
                 || {
                     asks += 1;
                     async { ai_match::Help::Nothing }
                 },
                 &AtomicBool::new(false),
-                std::future::pending(),
+                trace
+                    .nothing_fits
+                    .as_needed(tokio::time::Instant::now() + Duration::from_secs(10)),
                 deadline.instant(),
                 deadline.instant(),
             )
@@ -749,6 +757,118 @@ async fn one_early_extraction_keeps_fresh_verification_and_ai_request_count() {
             outcomes.push((result, asks));
         }
         assert_eq!(outcomes[0], outcomes[1]);
+    }
+}
+
+fn split_fixture(overlap: bool, enrich: bool) -> acquisition::SplitPlaybackFixture {
+    let (_, first, mut info) = cases()
+        .into_iter()
+        .find(|(name, _, _)| *name == "auto-generated topic upload")
+        .unwrap();
+    // Both uploads look right at search time. Only A's fresh duration disagrees.
+    info["duration"] = json!(214);
+    let mut second = first.clone();
+    second.id = "youtube:TopicDef456".into();
+    second.url = "https://www.youtube.com/watch?v=TopicDef456".into();
+    let mut catalog = first.clone();
+    catalog.source_metadata = Some(json!({"playbackMusicCatalogCandidate":true,
+        "catalogArtist":request().artist,"catalogTitle":first.title}));
+    acquisition::SplitPlaybackFixture {
+        flat: vec![first, second],
+        catalog: if enrich { vec![catalog] } else { vec![] },
+        overlap,
+        first_info: with_selected_stream(&info),
+        first_direct: enrich.then(|| direct_stream("TopicAbc123", 214.)),
+        splits: Default::default(),
+        ordinary: Default::default(),
+        started: Default::default(),
+        hold: false,
+    }
+}
+
+#[tokio::test]
+async fn unavailable_or_enriched_split_leaves_one_attempt_for_the_verified_upload() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for enrich in [false, true] {
+        for overlap in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(
+                crate::test_support::open_store(&directory.path().join("split.sqlite")).unwrap(),
+            );
+            let mut track = request();
+            track.album = None;
+            store.save_track(&track).unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.preferred_streaming_source = "youtube".into();
+            settings.streaming_fallback_enabled = false;
+            settings.matching_level = MatchLevel::Balanced;
+            let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+            let fixture = Arc::new(split_fixture(overlap, enrich));
+            let mut second_info = fixture.first_info.clone();
+            second_info["id"] = json!("TopicDef456");
+            second_info["duration"] = json!(159);
+            let io = recovery_io(&track, &fixture.flat[1], &second_info, deadline);
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(io.clone());
+            manager.set_app_service(Some(fixture.clone()));
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let trace = SourceTrace::new(None, None, None).with_test_sink(Arc::new(move |event| {
+                if event["phase"] == "full_identity_check" {
+                    sink.lock().unwrap().push(event["details"].clone());
+                }
+            }));
+            let (_stop, cancel) = watch::channel(false);
+            let pass = AliasResolutionPass::default();
+            let normal = Box::pin(resolve_serial(
+                &store,
+                &manager,
+                &track,
+                None,
+                cancel,
+                settings,
+                &trace,
+                &[],
+                deadline,
+                2,
+                &pass,
+            ));
+            let mut asks = 0;
+            let source = ai_match::beside(
+                normal,
+                ai_match::helps_with,
+                || {
+                    asks += 1;
+                    async { ai_match::Help::Nothing }
+                },
+                &AtomicBool::new(false),
+                trace
+                    .nothing_fits
+                    .as_needed(tokio::time::Instant::now() + Duration::from_secs(10)),
+                deadline.instant(),
+                deadline.instant(),
+            )
+            .await
+            .unwrap();
+            let a = fixture.flat[0].id.clone();
+            let b = fixture.flat[1].id.clone();
+            assert_eq!(source.candidate.unwrap().id, b);
+            assert_eq!(asks, 0);
+            assert_eq!(trace.extraction_attempts_used(), 2);
+            assert!(!trace.can_spend_extraction_for("youtube"));
+            assert_eq!(*fixture.splits.lock().unwrap(), vec![a.clone(), b.clone()]);
+            assert_eq!(
+                *fixture.ordinary.lock().unwrap(),
+                if enrich { vec![b] } else { vec![a, b] }
+            );
+            assert_eq!(io.validations.load(Ordering::SeqCst), 1);
+            let checks = events.lock().unwrap();
+            assert_eq!(checks.len(), 2);
+            assert_eq!(checks[0]["ok"], false);
+            assert_eq!(checks[0]["candidateArtistMetadataPresent"], enrich);
+            assert_eq!(checks[1]["ok"], true);
+        }
     }
 }
 
@@ -767,7 +887,11 @@ async fn changed_leader_aborts_the_read_without_refunding_its_slot() {
         "Mais Que Nada",
         "Sergio Mendes & Brasil '66 - Topic",
     );
-    // On this single-thread runtime the task cannot run before we discard it.
+    let fixture = Arc::new(acquisition::SplitPlaybackFixture {
+        hold: true,
+        ..split_fixture(true, false)
+    });
+    manager.set_app_service(Some(fixture.clone()));
     let mut slot = EarlyExtraction::start(
         &manager,
         &Settings::default(),
@@ -777,8 +901,12 @@ async fn changed_leader_aborts_the_read_without_refunding_its_slot() {
         PlaybackDeadline::after(Duration::from_secs(20)),
         true,
     );
+    tokio::time::timeout(Duration::from_secs(2), fixture.started.notified())
+        .await
+        .unwrap();
     let handle = slot.as_ref().unwrap().task.0.abort_handle();
-    row.duration_seconds = Some(500.);
+    row.id = "youtube:OtherAbc123".into();
+    row.url = "https://www.youtube.com/watch?v=OtherAbc123".into();
     EarlyExtraction::retain_leader(&mut slot, Some(&row));
     assert!(slot.is_none());
     tokio::task::yield_now().await;

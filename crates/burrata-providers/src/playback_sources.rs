@@ -583,6 +583,7 @@ pub struct SourceTrace {
     pub exact_release_projection: bool,
     extraction_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     extraction_ceiling: usize,
+    prepaid_youtube_fallback: Option<Arc<std::sync::atomic::AtomicBool>>,
     original_playlist_youtube_link: Option<OriginalPlaylistYoutubeLink>,
     recorded_acquisition_attempt: bool,
     native_startup: Option<NativeStartupResolution>,
@@ -766,6 +767,7 @@ impl SourceTrace {
             exact_release_projection: false,
             extraction_attempts: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             extraction_ceiling: ORDINARY_EXTRACTION_LIMIT,
+            prepaid_youtube_fallback: None,
             original_playlist_youtube_link: None,
             recorded_acquisition_attempt: false,
             native_startup: None,
@@ -1413,6 +1415,11 @@ impl SourceTrace {
     /// Advisory preflight only; the launch-time reservation remains atomic.
     pub fn can_spend_extraction_for(&self, provider: &str) -> bool {
         self.extraction_attempts_used() < self.extraction_ceiling
+            || (provider == "youtube"
+                && self
+                    .prepaid_youtube_fallback
+                    .as_ref()
+                    .is_some_and(|slot| slot.load(std::sync::atomic::Ordering::Acquire)))
             || (self.extraction_ceiling == ORDINARY_EXTRACTION_LIMIT
                 && self.source_rescue.lock().is_ok_and(|state| {
                     !state.1 && state.0.as_deref().is_some_and(|failed| failed != provider)
@@ -1420,6 +1427,16 @@ impl SourceTrace {
     }
 
     pub fn try_spend_extraction_for(&self, provider: &str) -> bool {
+        // Only the ordinary fallback's trace and its cache worker share this
+        // reservation. A cache hit or cancellation cannot refund it to siblings.
+        if provider == "youtube"
+            && self
+                .prepaid_youtube_fallback
+                .as_ref()
+                .is_some_and(|slot| slot.swap(false, std::sync::atomic::Ordering::AcqRel))
+        {
+            return true;
+        }
         if self.try_spend_extraction() {
             return true;
         }
@@ -8536,10 +8553,16 @@ impl<T> ResolverTask<Option<T>> {
     }
 }
 
+enum EarlyAudio {
+    Ordinary(acquisition::PreviewAudio),
+    Split(Option<(acquisition::PreviewAudio, Value)>),
+}
+
 struct EarlyExtraction {
+    split: bool,
     row: Candidate,
     prepared: Arc<std::sync::Mutex<Option<acquisition::PreviewAudio>>>,
-    task: ResolverTask<Result<Option<acquisition::PreviewAudio>, String>>,
+    task: ResolverTask<Result<EarlyAudio, String>>,
 }
 
 impl EarlyExtraction {
@@ -8585,6 +8608,7 @@ impl EarlyExtraction {
                         deadline,
                     )
                     .await
+                    .map(EarlyAudio::Split)
             } else {
                 acquisition
                     .extract_playback_audio_traced_preparing_alternate(
@@ -8596,18 +8620,37 @@ impl EarlyExtraction {
                         Some(alternate),
                     )
                     .await
-                    .map(Some)
+                    .map(EarlyAudio::Ordinary)
             }
         }));
         Some(Self {
+            split,
             row,
             prepared,
             task,
         })
     }
 
-    async fn finish(mut self) -> Result<Option<acquisition::PreviewAudio>, String> {
-        (&mut self.task.0).await.unwrap_or(Ok(None))
+    async fn finish(
+        mut self,
+        leader: &Candidate,
+    ) -> Result<Option<acquisition::PreviewAudio>, String> {
+        let Ok(result) = (&mut self.task.0).await else {
+            return Ok(None);
+        };
+        match result? {
+            EarlyAudio::Ordinary(audio) => Ok(Some(audio)),
+            EarlyAudio::Split(None) => Ok(None),
+            EarlyAudio::Split(Some((audio, info))) => {
+                // Reproject fresh identity from the original response when the
+                // catalog added evidence while the transport was in flight.
+                if same_candidate_search_row(leader, &self.row) {
+                    Ok(Some(audio))
+                } else {
+                    Ok(acquisition::split_youtube_preview_audio(leader, &info, audio).ok())
+                }
+            }
+        }
     }
 
     fn retain_leader(slot: &mut Option<Self>, leader: Option<&Candidate>) {
@@ -8615,7 +8658,12 @@ impl EarlyExtraction {
             if !leader.is_some_and(|row| {
                 row.source.is_none()
                     && row.chapters == early.row.chapters
-                    && same_candidate_search_row(row, &early.row)
+                    && row.provider == early.row.provider
+                    && row.id == early.row.id
+                    && row.url == early.row.url
+                    && (early.split
+                        || crate::youtube_recording_metadata::catalog_context_key(row)
+                            == crate::youtube_recording_metadata::catalog_context_key(&early.row))
             }) {
                 *slot = None;
             }
@@ -9619,6 +9667,13 @@ async fn resolve_serial(
                 ));
             }
         }
+        let split_allowed = direct_youtube_enabled();
+        // CI disables live direct transport. Only this manager has fake split reads.
+        #[cfg(test)]
+        let split_allowed = split_allowed
+            || acquisition
+                .app_service::<acquisition::SplitPlaybackFixture>()
+                .is_some();
         let mut early_extraction = None;
         let start_leader = |rows: Vec<Candidate>| {
             if provider != "youtube"
@@ -9657,7 +9712,7 @@ async fn resolve_serial(
                 &settings,
                 pinned,
                 attempt_limit,
-                direct_youtube_enabled(),
+                split_allowed,
                 deadline,
             );
             EarlyExtraction::start(
@@ -10057,7 +10112,7 @@ async fn resolve_serial(
                         attempted_mapping_id.as_deref(),
                         pinned,
                         attempt_limit,
-                        direct_youtube_enabled(),
+                        split_allowed,
                         deadline,
                         &provider,
                     ) {
@@ -10523,14 +10578,15 @@ async fn resolve_serial(
                 &settings,
                 pinned,
                 attempt_limit,
-                direct_youtube_enabled(),
+                split_allowed,
                 deadline,
             ) && trace.can_spend_extraction_for("youtube");
+            let prepaid_split = early_extraction.as_ref().is_some_and(|early| early.split);
             let discovery_deadline =
                 if !pinned && provider == "youtube" && !trace.recorded_acquisition_attempt {
                     let more = attempt + 1 < candidate_entries.len()
                         && total_candidate_attempts < attempt_limit
-                        && trace.extraction_attempts_used() == 0;
+                        && trace.extraction_attempts_used() == usize::from(prepaid_split);
                     let turn = if more {
                         CatalogTurn::Preferred
                     } else {
@@ -10544,11 +10600,11 @@ async fn resolve_serial(
             let resolved = Box::pin(async {
                 let deadline = discovery_deadline;
                 let split_audio = if let Some(early) = early_extraction.take() {
-                    early.finish().await?
+                    early.finish(&candidate).await?
                 } else if split_eligible {
                     acquisition.extract_youtube_split_playback_audio(
                         &candidate, &settings, cancel.clone(), trace.clone().into(), deadline,
-                    ).await?.filter(|_| trace.try_spend_extraction_for("youtube"))
+                    ).await?.map(|(audio, _)| audio).filter(|_| trace.try_spend_extraction_for("youtube"))
                 } else {
                     None
                 };
@@ -10587,12 +10643,16 @@ async fn resolve_serial(
                         )
                         .await?
                 } else {
+                    let mut fallback_trace = trace.clone();
+                    if prepaid_split {
+                        fallback_trace.prepaid_youtube_fallback = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+                    }
                     acquisition
                         .extract_playback_audio_traced_preparing_alternate(
                             &candidate,
                             &settings,
                             cancel.clone(),
-                            trace.clone().into(),
+                            fallback_trace.into(),
                             deadline,
                             Some(prepared_alternate.clone()),
                         )
