@@ -13,7 +13,7 @@ import BurrataUpdate from "./BurrataUpdate.svelte";
 const notice = {enabled:true,version:"0.1.69",tag:"v0.1.69"};
 let component: ReturnType<typeof mount>;
 afterEach(() => { unmount(component); vi.useRealTimers(); vi.resetAllMocks(); document.body.innerHTML = ""; });
-async function render(caps: object, status: typeof notice | null | Error = notice) {
+async function render(caps: object, status: (typeof notice & {retryAfterMs?: number}) | null | Error = notice) {
   capabilities.mockReturnValue(caps);
   if (status instanceof Error) call.mockRejectedValueOnce(status);
   else call.mockResolvedValueOnce(status);
@@ -100,4 +100,35 @@ it("distinguishes a current version from a failed check", async () => {
   await tick(); await tick();
   expect(document.body.textContent).toContain("Could not check. Try again later.");
   expect(document.body.textContent).not.toContain("You have the latest version.");
+});
+
+it("restores the remaining minute on remount", async () => {
+  vi.useFakeTimers();
+  await render({});
+  call.mockResolvedValueOnce(notice);
+  button("Check now").click();
+  await tick(); await tick();
+  await unmount(component);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await render({}, {...notice, retryAfterMs: 30_000});
+  expect(button("Check now").disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(button("Check now").disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(button("Check now").disabled).toBe(false);
+  await unmount(component);
+  await render({}, {...notice, retryAfterMs: 0});
+  expect(button("Check now").disabled).toBe(false);
+});
+
+it.each([{code:"RATE_LIMITED"}, "Wait a minute between checks."])("handles a check from another window (%s)", async failure => {
+  vi.useFakeTimers();
+  await render({});
+  call.mockRejectedValueOnce(failure).mockResolvedValueOnce({...notice, retryAfterMs: 5000});
+  button("Check now").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(document.body.textContent).toContain("Wait a minute between checks.");
+  expect(document.body.textContent).not.toContain("Could not check");
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(button("Check now").disabled).toBe(false);
 });

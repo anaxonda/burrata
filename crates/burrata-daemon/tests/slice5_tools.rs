@@ -317,15 +317,23 @@ async fn burrata_update_preference_controls_status_and_manual_checks() {
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     saved["manual"] = json!(chrono::Utc::now().timestamp_millis());
     std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
-    assert!(h
-        .full("burrata_update", json!({"action":"check"}))
-        .await
-        .is_err());
     assert_eq!(
-        h.full("get_app_status", json!({"detail":"summary"}))
+        h.full("burrata_update", json!({"action":"check"}))
             .await
-            .unwrap()["burrataUpdate"],
-        off
+            .unwrap_err(),
+        "RATE_LIMITED"
     );
+    let mut status = h
+        .full("get_app_status", json!({"detail":"summary"}))
+        .await
+        .unwrap()["burrataUpdate"]
+        .clone();
+    let wait = status
+        .as_object_mut()
+        .unwrap()
+        .remove("retryAfterMs")
+        .unwrap();
+    assert!((1..=60_000).contains(&wait.as_i64().unwrap()));
+    assert_eq!(status, off);
     h.daemon.shutdown().await;
 }

@@ -342,7 +342,13 @@ pub(super) fn call<'a>(
                 }
                 crate::app_update::change(&ctx.store, action, a["version"].as_str())
                     .await
-                    .map_err(CommandError::failed)?
+                    .map_err(|message| {
+                        if message == crate::app_update::CHECK_PAUSED {
+                            CommandError::new(ErrorCode::RateLimited, message)
+                        } else {
+                            CommandError::failed(message)
+                        }
+                    })?
             }
             "update_settings" => {
                 let patch = a

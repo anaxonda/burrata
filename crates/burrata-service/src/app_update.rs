@@ -14,6 +14,7 @@ use std::{
 
 const LATEST: &str = "https://api.github.com/repos/anaxonda/burrata/releases/latest";
 const FILE: &str = "burrata-update.json";
+pub(crate) const CHECK_PAUSED: &str = "Wait a minute between checks.";
 const CHECK_FAILED: &str = "Could not check. Try again later.";
 const LIMIT: usize = 512 * 1024;
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -128,6 +129,13 @@ impl State {
         true
     }
 
+    fn retry_after_ms(&self, now: i64) -> i64 {
+        self.manual
+            .map(|at| now.saturating_sub(at))
+            .filter(|age| (0..60_000).contains(age))
+            .map_or(0, |age| 60_000 - age)
+    }
+
     async fn check_now(
         &mut self,
         dir: &Path,
@@ -135,11 +143,8 @@ impl State {
         own: Option<&Version>,
         url: &str,
     ) -> Result<Value, String> {
-        if self
-            .manual
-            .is_some_and(|at| (0..60_000).contains(&now.saturating_sub(at)))
-        {
-            return Err(CHECK_FAILED.into());
+        if self.retry_after_ms(now) > 0 {
+            return Err(CHECK_PAUSED.into());
         }
         // A press authorizes one request, independently of the daily preference.
         self.manual = Some(now);
@@ -230,7 +235,11 @@ pub fn status(store: &Store) -> Value {
     store
         .data_directory()
         .and_then(|dir| State::load(dir).ok())
-        .map(|s| s.status(s.available(installed().as_ref())))
+        .map(|s| {
+            let mut status = s.status(s.available(installed().as_ref()));
+            status["retryAfterMs"] = json!(s.retry_after_ms(chrono::Utc::now().timestamp_millis()));
+            status
+        })
         .unwrap_or(Value::Null)
 }
 
@@ -468,6 +477,8 @@ mod tests {
         let mut state = State::load(dir).unwrap();
         assert!(state.disabled);
         assert_eq!(state.checked, Some(101));
+        assert_eq!(state.retry_after_ms(30_101), 30_000);
+        assert_eq!(state.retry_after_ms(60_101), 0);
         state.disabled = false;
         state
             .check(

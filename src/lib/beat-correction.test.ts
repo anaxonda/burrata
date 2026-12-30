@@ -231,9 +231,24 @@ it("saves half tempo after an earlier tap moves the first beat before zero", () 
   const analysis = { bpm: 120, beatGrid: { firstBeatMs: 50, beatDeltasMs: [500, 500, 500, 500] } };
   const shown = parseBeatGrid({ bpmAnalysis: { ...analysis, beatCorrection: { referenceMs: 930, periodMs: 500 } } })!;
   expect(shown.firstBeatMs).toBe(-70);
-  const beatCorrection = octaveCorrection(shown, 60);
+  const beatCorrection = octaveCorrection(shown, 60, parseBeatGrid({ bpmAnalysis: analysis }));
   expect(beatCorrection.referenceMs).toBe(930);
   const reloaded = parseBeatGrid({ bpmAnalysis: { ...analysis, beatCorrection } })!;
   expect(reloaded.bpm).toBe(60);
   expect(reloaded.beatsMs).toEqual([-70, 930, 1930]);
+});
+
+it("reloads uneven measured beats after earlier taps and a half-tempo choice", () => {
+  const track = { provenance: { bpmAnalysis: { bpm: 125, confidence: .9,
+    beatGrid: { firstBeatMs: 50, beatDeltasMs: [420,420,480,480,480,480,480,480] } } } } as Track;
+  const raw = parseBeatGrid(track.provenance)!;
+  const shifted = trackWithBeatCorrection(track, { referenceMs: 770, periodMs: 420 });
+  const shown = parseBeatGrid(shifted.track.provenance)!;
+  expect(shown.firstBeatMs).toBe(-70);
+  const saved = octaveCorrection(shown, 62.5, raw);
+  const reload = trackWithBeatCorrection(track, saved);
+  expect(reload.tapped).toBe(false);
+  const grid = parseBeatGrid(reload.track.provenance)!;
+  expect(grid.bpm).toBe(62.5);
+  expect(grid.beatsMs).toEqual([-70, 770, 1730, 2690, 3650]);
 });

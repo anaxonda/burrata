@@ -4394,13 +4394,18 @@ async fn withdrawing_library_during_hub_apply_rolls_back_the_page_and_receipt() 
     ops.retain(|op| op.kind == "note" || (op.kind == "device" && op.key == id));
     assert_eq!(ops.len(), 2);
     // The hub has a note from another origin to relay on this same link.
-    let writer = node("Writer", false).await;
-    writer.pair_to(&hub, Tier::Manage);
-    writer
-        .store()
+    // No scheduler can race the explicit sync after the pairing wait expires.
+    let (writers, open_writer) = manual_initiator();
+    let (writer_store, writer) = open_writer();
+    let (_, writer_token) = hub.daemon.devices.create("Writer", Tier::Manage).unwrap();
+    hub.add_to(&writers, &writer_token);
+    writer.set_device_name("Writer").unwrap();
+    writer_store
         .set_note("artist", "name:writer", "Writer", "private", None)
         .unwrap();
-    join(&writer, &hub, json!(["library"])).await;
+    writer.set_first_sync_wait(std::time::Duration::ZERO);
+    join_service(&writer, &hub, json!(["library"])).await;
+    writer.sync_now(None).await.unwrap();
     assert!(hub
         .store()
         .get_note("artist", "name:writer")

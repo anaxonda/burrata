@@ -6484,6 +6484,90 @@ mod tests {
     }
 
     #[test]
+    fn library_withdrawal_in_second_chunk_preserves_only_committed_receipts() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (_source, a) = open();
+        let (dir, b) = open();
+        let sender = a.sync_device_id().unwrap();
+        let categories = vec![CATEGORY_LIBRARY.to_owned()];
+        for i in 0..=APPLY_CHUNK {
+            let key = format!("name:artist{i}");
+            a.set_note("artist", &key, "Artist", "private", None)
+                .unwrap();
+        }
+        a.sync_collect().unwrap();
+        a.sync_put_local(KIND_DEVICE, &sender, &json!({"name":"A"}))
+            .unwrap();
+        let (mut ops, more) = a
+            .sync_ops_for(&Default::default(), &categories, 100)
+            .unwrap();
+        assert!(!more);
+        ops.retain(|op| op.kind == KIND_NOTE || op.kind == KIND_DEVICE);
+        assert_eq!(ops.last().unwrap().kind, KIND_DEVICE);
+        assert_eq!(ops.len(), APPLY_CHUNK + 2);
+        // Device verification withdraws permission inside the second transaction,
+        // after its note has been processed but before either receipt commits.
+        let allowed = Arc::new(AtomicBool::new(true));
+        let switch = allowed.clone();
+        b.set_sync_verifier(Arc::new(move |_, _, _| {
+            switch.store(false, Ordering::SeqCst);
+            true
+        }));
+        let check = || {
+            if allowed.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err("withdrawn".to_owned())
+            }
+        };
+        assert_eq!(
+            b.sync_apply_page_checked(&sender, false, &ops, &categories, false, false, &check)
+                .unwrap_err(),
+            "withdrawn"
+        );
+        drop(b);
+        let b = Store::open(
+            &dir.path().join("l.sqlite"),
+            Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        for (i, op) in ops.iter().enumerate() {
+            assert_eq!(
+                b.sync_record(&op.kind, &op.key).unwrap().is_some(),
+                i < APPLY_CHUNK
+            );
+        }
+        let vv = b.sync_vv_for(&sender).unwrap();
+        let sequence = |op: &SyncOp| op.delivery.as_ref().unwrap().1.to_string();
+        assert_eq!(
+            vv[&cursor(&sender, KIND_NOTE, &sender)],
+            sequence(&ops[APPLY_CHUNK - 1])
+        );
+        assert!(!vv.contains_key(&cursor(&sender, KIND_DEVICE, &sender)));
+        let (remaining, _) = a.sync_ops_for(&vv, &categories, 100).unwrap();
+        assert_eq!(
+            remaining.iter().filter(|op| op.kind == KIND_NOTE).count(),
+            1
+        );
+        allowed.store(true, Ordering::SeqCst);
+        b.sync_apply_page_checked(
+            &sender,
+            false,
+            &remaining,
+            &categories,
+            false,
+            false,
+            &check,
+        )
+        .unwrap();
+        let vv = b.sync_vv_for(&sender).unwrap();
+        for op in &ops[APPLY_CHUNK..] {
+            assert!(b.sync_record(&op.kind, &op.key).unwrap().is_some());
+            assert_eq!(vv[&cursor(&sender, &op.kind, &sender)], sequence(op));
+        }
+    }
+
+    #[test]
     fn only_new_untouched_lists_defer_and_an_empty_final_page_flushes() {
         let (_da, a) = open();
         let (_db, b) = open();

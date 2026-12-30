@@ -432,6 +432,48 @@ async fn track_edits_saves_and_restores() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn tempo_choice_and_undo_preserve_a_newer_library_title() {
+    let h = Harness::start().await;
+    let queued = Track {
+        id: "local:tempo".into(),
+        provider: "local".into(),
+        provider_id: "tempo".into(),
+        title: "Queued title".into(),
+        artist: "Fixture Artist".into(),
+        bpm: Some(110.0),
+        ..Default::default()
+    };
+    h.store().save_track(&queued).unwrap();
+    h.full(
+        "update_track",
+        json!({"trackId":queued.id,"fields":{"title":"Newer title"}}),
+    )
+    .await
+    .unwrap();
+
+    // Match the two requests asserted by the playing-info integration test.
+    for bpm in [55.0, queued.bpm.unwrap()] {
+        let result = h
+            .full(
+                "update_track",
+                json!({"trackId":queued.id,"fields":{"bpm":bpm}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["track"]["title"], "Newer title");
+        let reopened = burrata_store::storage::Store::open_alongside(
+            &h._dir.path().join("burrata.sqlite"),
+            burrata_daemon::hooks::store_hooks(),
+        )
+        .unwrap();
+        let saved = reopened.get_track(&queued.id).unwrap().unwrap();
+        assert_eq!(saved.title, "Newer title");
+        assert_eq!(saved.bpm, Some(bpm));
+    }
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn download_watches_and_dependency_check() {
     let h = Harness::start().await;
     let track = h.save_track("watch-1", "Waiting");

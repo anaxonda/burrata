@@ -483,6 +483,8 @@ pub struct DeviceSyncService {
     connections: Arc<dyn ConnectionsHost>,
     name: String,
     hub: bool,
+    #[cfg(test)]
+    before_reply: std::sync::OnceLock<fn(&Self, &Value)>,
     minter: std::sync::OnceLock<Arc<dyn TokenMinter>>,
     embedded_permissions: Mutex<Option<std::sync::Weak<dyn TokenMinter>>>,
     shown: std::sync::OnceLock<Arc<ShownChanges>>,
@@ -1029,6 +1031,8 @@ impl DeviceSyncService {
             connections,
             name: name.into(),
             hub,
+            #[cfg(test)]
+            before_reply: std::sync::OnceLock::new(),
             minter: std::sync::OnceLock::new(),
             embedded_permissions: Mutex::new(None),
             shown: std::sync::OnceLock::new(),
@@ -2623,6 +2627,10 @@ impl DeviceSyncService {
         if beats {
             // This version answers `beats`; one without it is never asked.
             reply["beats"] = json!(true);
+        }
+        #[cfg(test)]
+        if let Some(before_reply) = self.before_reply.get() {
+            before_reply(self, &reply);
         }
         check().map_err(fail)?;
         cleanup.done();

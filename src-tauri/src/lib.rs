@@ -7280,19 +7280,26 @@ async fn remove_unsorted_library_entries(
 #[tauri::command]
 async fn update_track(
     state: State<'_, AppState>,
-    track: Track,
+    track: Option<Track>,
+    track_id: Option<String>,
+    fields: Option<serde_json::Value>,
     library_artist_credits: Option<Vec<storage::library::LibraryArtistCredit>>,
 ) -> Result<Track> {
+    let id = track
+        .as_ref()
+        .map(|row| row.id.as_str())
+        .or(track_id.as_deref())
+        .ok_or_else(|| "Track was not found".to_string())?;
     service_tool(
         &state,
         "update_track",
-        serde_json::json!({"track": track, "libraryArtistCredits": library_artist_credits}),
+        serde_json::json!({"track": track, "trackId": id, "fields": fields, "libraryArtistCredits": library_artist_credits}),
     )
     .await?;
     // The editor keeps the file path the web copy hides.
     state
         .store
-        .get_track(&track.id)?
+        .get_track(id)?
         .ok_or_else(|| "Track was not found".to_string())
 }
 #[tauri::command]
