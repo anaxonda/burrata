@@ -12757,7 +12757,9 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     // A hydrated track may be saved again. Keep the exact-audio overlay
     // out of ordinary listing metadata and the library sync log.
     for (field, source) in [("bpm", "bpmAnalysis"), ("key", "keyAnalysis")] {
-        if metadata["provenance"][source]["source"] == "device-sync" {
+        if metadata["provenance"][source]["source"] == "device-sync"
+            || metadata["provenance"][source]["exactAudioOverlay"] == true
+        {
             metadata[field] = serde_json::Value::Null;
             if let Some(provenance) = metadata["provenance"].as_object_mut() {
                 provenance.remove(source);
@@ -13422,6 +13424,7 @@ fn fast_asset_sort_track(
         conn,
         &mut track,
         burrata_core::analysis_model::file_beat_key(&asset.hash),
+        None,
     );
     if !track.provenance.is_object() {
         track.provenance = serde_json::json!({});
@@ -14609,9 +14612,13 @@ fn finish_local_hydration(
         None => beat_sync::stream_key(conn, &track.id),
         _ => None,
     };
-    let mut track = finish_hydration(hooks, track, manual, selected)?;
-    beat_sync::fill(conn, &mut track, shared_key);
-    Ok(track)
+    finish_hydration(
+        hooks,
+        track,
+        manual,
+        selected,
+        shared_key.map(|key| (conn, key)),
+    )
 }
 
 fn finish_hydration(
@@ -14619,7 +14626,9 @@ fn finish_hydration(
     mut track: Track,
     manual: serde_json::Value,
     selected: Option<SelectedHydrationAsset>,
+    shared: Option<(&Connection, String)>,
 ) -> Result<Track> {
+    let mut completed = None;
     if let Some(provenance) = track.provenance.as_object_mut() {
         provenance.remove("approximateExcerpt");
     }
@@ -14707,31 +14716,12 @@ fn finish_hydration(
             track.bpm = asset.track.bpm;
             if track.bpm.is_some() {
                 copy_analysis_provenance(&mut track, &asset.track, "bpmAnalysis");
-            } else if let Some((_, _, payload)) = analysis
-                .as_ref()
-                .filter(|(status, ..)| matches!(status.as_str(), "complete" | "completed"))
-            {
-                track.bpm = payload.get("bpm").and_then(serde_json::Value::as_f64);
-                if track.bpm.is_some() {
-                    copy_payload_provenance(&mut track, payload, "bpmAnalysis");
-                }
             }
         }
         if !cross_recording && track.key.is_none() && !manual_has_key {
             track.key = asset.track.key.clone();
             if track.key.is_some() {
                 copy_analysis_provenance(&mut track, &asset.track, "keyAnalysis");
-            } else if let Some((_, _, payload)) = analysis
-                .as_ref()
-                .filter(|(status, ..)| matches!(status.as_str(), "complete" | "completed"))
-            {
-                track.key = payload
-                    .get("key")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned);
-                if track.key.is_some() {
-                    copy_payload_provenance(&mut track, payload, "keyAnalysis");
-                }
             }
         }
         if let Some((status, version, payload)) = analysis {
@@ -14739,11 +14729,32 @@ fn finish_hydration(
                 track.provenance = serde_json::json!({});
             }
             track.provenance["localAnalysis"] = serde_json::json!({"status":status,"version":version,"provenance":payload.get("provenance").unwrap_or(&payload)});
+            if !cross_recording && matches!(status.as_str(), "complete" | "completed") {
+                completed = Some(payload);
+            }
         }
     }
     // Keep malformed legacy rows readable. The activation boundary rejects
     // them before any source can be played under the chapter's identity.
     let _ = hooks.hydrate_chapter_range(&mut track);
+    // Only compare analyses after provider values, edits and file tags.
+    if let Some((conn, key)) = shared {
+        beat_sync::fill(conn, &mut track, Some(key), completed.as_ref());
+    }
+    if let Some(payload) = completed {
+        if track.bpm.is_none() && manual.get("bpm").is_none() {
+            track.bpm = payload["bpm"].as_f64();
+            if track.bpm.is_some() {
+                copy_payload_provenance(&mut track, &payload, "bpmAnalysis");
+            }
+        }
+        if track.key.is_none() && manual.get("key").is_none() {
+            track.key = payload["key"].as_str().map(str::to_owned);
+            if track.key.is_some() {
+                copy_payload_provenance(&mut track, &payload, "keyAnalysis");
+            }
+        }
+    }
     if track.normalized_genre.is_none() {
         track.normalized_genre = track.genre.as_ref().map(|g| {
             g.to_lowercase()

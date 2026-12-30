@@ -230,14 +230,11 @@ pub struct StreamLookup {
 }
 
 pub fn load_record(store: &Store, identity: &StreamIdentity) -> Option<StreamLoudnessRecord> {
-    let local = local_record(store, identity);
-    let Some(audio) = &identity.audio else {
-        return local;
-    };
-    let Some(value) = audio
-        .shared_beat_key()
-        .and_then(|key| store.synced_loudness(&key, true))
-    else {
+    let audio = identity.audio.as_ref()?;
+    let local = local_record(store, identity, audio);
+    let Some(value) = audio.shared_beat_key().and_then(|key| {
+        store.synced_loudness_after(&key, true, local.as_ref().map(|r| r.measured_at.as_str()))
+    }) else {
         return local;
     };
     let record = StreamLoudnessRecord {
@@ -254,28 +251,24 @@ pub fn load_record(store: &Store, identity: &StreamIdentity) -> Option<StreamLou
         duration_seconds: value["durationSeconds"].as_f64()?,
         discontinuities: 0,
     };
-    if !record.validate()
-        || local
-            .as_ref()
-            .is_some_and(|own| own.heard_seconds >= record.heard_seconds)
-    {
+    if !record.validate() {
         return local;
     }
     Some(record)
 }
 
-fn local_record(store: &Store, identity: &StreamIdentity) -> Option<StreamLoudnessRecord> {
+fn local_record(
+    store: &Store,
+    identity: &StreamIdentity,
+    expected: &crate::stream_analysis::AnalysisResource,
+) -> Option<StreamLoudnessRecord> {
     let value = store
         .read_analysis_cache_record(NAMESPACE, &identity.source_identity_sha256)
         .ok()??;
-    if let Some(expected) = &identity.audio {
-        if let Some(bound) = value.get("exactAudio") {
-            let saved: crate::stream_analysis::AnalysisResource =
-                serde_json::from_value(bound.clone()).ok()?;
-            if saved.shared_beat_key() != expected.shared_beat_key() {
-                return None;
-            }
-        }
+    let saved: crate::stream_analysis::AnalysisResource =
+        serde_json::from_value(value.get("exactAudio")?.clone()).ok()?;
+    if saved.shared_beat_key()? != expected.shared_beat_key()? {
+        return None;
     }
     let record = serde_json::from_value::<StreamLoudnessRecord>(value).ok()?;
     (record.validate()
@@ -314,16 +307,28 @@ pub fn lookup(store: &Store, track: &Track, candidate: Option<&Candidate>) -> Op
     resolved_lookup(store, track, candidate, &serde_json::Value::Null)
 }
 
+pub(crate) fn bind_resolution(
+    store: &Store,
+    track: &Track,
+    candidate: Option<&Candidate>,
+    quality: &serde_json::Value,
+) -> Option<StreamIdentity> {
+    let identity = resolved_identity(track, candidate, quality);
+    if let Some(audio) = identity.as_ref().and_then(|i| i.audio.as_ref()) {
+        let _ = store.bind_stream_audio(audio);
+    } else if track.local_path.is_none() && track.asset_id.is_none() {
+        let _ = store.clear_stream_audio(&track.id);
+    }
+    identity
+}
+
 pub(crate) fn resolved_lookup(
     store: &Store,
     track: &Track,
     candidate: Option<&Candidate>,
     quality: &serde_json::Value,
 ) -> Option<StreamLookup> {
-    let identity = resolved_identity(track, candidate, quality)?;
-    if let Some(audio) = &identity.audio {
-        let _ = store.bind_stream_audio(audio);
-    }
+    let identity = bind_resolution(store, track, candidate, quality)?;
     let source = load_record(store, &identity)
         .map(StreamLoudnessSource::Measured)
         .or_else(|| {
@@ -711,7 +716,9 @@ impl StreamLoudnessObserver {
         duration: f64,
         quality: &serde_json::Value,
     ) {
-        let Some(identity) = resolved_identity(track, candidate, quality) else {
+        let Some(identity) =
+            resolved_identity(track, candidate, quality).filter(|i| i.audio.is_some())
+        else {
             return;
         };
         self.cancel_generation(generation);
@@ -1116,12 +1123,16 @@ mod tests {
         );
         let other = candidate("youtube", "vid2", None);
 
-        let first = lookup(&store, &t, Some(&hinted)).unwrap();
+        let quality = serde_json::json!({"formatId":"251","codec":"opus"});
+        let first = resolved_lookup(&store, &t, Some(&hinted), &quality).unwrap();
         assert_eq!(first.info().state, StreamLoudnessState::Estimated);
         assert_eq!(first.info().lufs, Some(-10.0));
         assert_eq!(first.info().estimate_origin.as_deref(), Some("YouTube"));
         assert_eq!(
-            lookup(&store, &t, Some(&other)).unwrap().info().state,
+            resolved_lookup(&store, &t, Some(&other), &quality)
+                .unwrap()
+                .info()
+                .state,
             StreamLoudnessState::NotYetMeasured
         );
 
@@ -1140,19 +1151,27 @@ mod tests {
             measured_at: "2026-12-13T00:00:00Z".into(),
         };
         save_record(&store, &record).unwrap();
-        let second = lookup(&store, &t, Some(&hinted)).unwrap();
+        assert_eq!(
+            lookup(&store, &t, Some(&hinted)).unwrap().info().state,
+            StreamLoudnessState::Estimated
+        );
+        save_bound(&store, &record, Some(&first.identity)).unwrap();
+        let second = resolved_lookup(&store, &t, Some(&hinted), &quality).unwrap();
         assert_eq!(second.info().state, StreamLoudnessState::Measured);
         assert_eq!(second.info().lufs, Some(-9.8));
         // The sibling source is unaffected.
         assert_eq!(
-            lookup(&store, &t, Some(&other)).unwrap().info().state,
+            resolved_lookup(&store, &t, Some(&other), &quality)
+                .unwrap()
+                .info()
+                .state,
             StreamLoudnessState::NotYetMeasured
         );
         // A corrupt or foreign payload is ignored rather than trusted.
         store
             .write_analysis_cache_record(
                 NAMESPACE,
-                &lookup(&store, &t, Some(&other))
+                &resolved_lookup(&store, &t, Some(&other), &quality)
                     .unwrap()
                     .identity
                     .source_identity_sha256,
@@ -1161,7 +1180,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            lookup(&store, &t, Some(&other)).unwrap().info().state,
+            resolved_lookup(&store, &t, Some(&other), &quality)
+                .unwrap()
+                .info()
+                .state,
             StreamLoudnessState::NotYetMeasured
         );
     }
@@ -1223,7 +1245,8 @@ mod tests {
         let store = store();
         let t = track("spotify", "sp1");
         let c = candidate("youtube", "quietish", None);
-        let identity = identity_for(&t, Some(&c)).unwrap();
+        let quality = serde_json::json!({"formatId":"251","codec":"opus"});
+        let identity = resolved_identity(&t, Some(&c), &quality).unwrap();
         let record = |lufs: f64, peak: f64| StreamLoudnessRecord {
             schema_version: SCHEMA_VERSION,
             analyzer_version: ANALYZER_VERSION.into(),
@@ -1240,8 +1263,10 @@ mod tests {
         };
         let mut settings = LoudnessSettings::default();
         settings.mode = NormalizationMode::Track;
-        save_record(&store, &record(-22.0, -6.0)).unwrap();
-        let status = lookup(&store, &t, Some(&c)).unwrap().status(&settings);
+        save_bound(&store, &record(-22.0, -6.0), Some(&identity)).unwrap();
+        let status = resolved_lookup(&store, &t, Some(&c), &quality)
+            .unwrap()
+            .status(&settings);
         assert!(
             (status.applied_gain_db - 4.0).abs() < 1e-9,
             "{}",
@@ -1252,8 +1277,10 @@ mod tests {
             Some(MeasurementProvenance::StreamObserved)
         );
         // Close to full scale: headroom (-1 dBTP ceiling) caps the boost.
-        save_record(&store, &record(-24.0, -3.5)).unwrap();
-        let status = lookup(&store, &t, Some(&c)).unwrap().status(&settings);
+        save_bound(&store, &record(-24.0, -3.5), Some(&identity)).unwrap();
+        let status = resolved_lookup(&store, &t, Some(&c), &quality)
+            .unwrap()
+            .status(&settings);
         assert!(
             (status.applied_gain_db - 2.5).abs() < 1e-9,
             "{}",
@@ -1298,14 +1325,15 @@ mod tests {
         assert_eq!(plan.pending_status().stream, status.stream);
         // The stored measurement arrives after the plan was made: the plan the
         // output holds is a value, so the level it applies cannot move.
-        let identity = identity_for(&t, Some(&loud)).unwrap();
-        save_record(
+        let quality = serde_json::json!({"formatId":"251","codec":"opus"});
+        let identity = resolved_identity(&t, Some(&loud), &quality).unwrap();
+        save_bound(
             &store,
             &StreamLoudnessRecord {
                 schema_version: SCHEMA_VERSION,
                 analyzer_version: ANALYZER_VERSION.into(),
-                provider: identity.provider,
-                source_identity_sha256: identity.source_identity_sha256,
+                provider: identity.provider.clone(),
+                source_identity_sha256: identity.source_identity_sha256.clone(),
                 recording_id: t.id.clone(),
                 integrated_lufs: -12.0,
                 true_peak_dbtp: -1.0,
@@ -1315,10 +1343,13 @@ mod tests {
                 discontinuities: 0,
                 measured_at: "2026-12-13T00:00:00Z".into(),
             },
+            Some(&identity),
         )
         .unwrap();
         assert_eq!(plan.select(2).applied_gain_db, -10.0);
-        let next = lookup(&store, &t, Some(&loud)).unwrap().status(&settings);
+        let next = resolved_lookup(&store, &t, Some(&loud), &quality)
+            .unwrap()
+            .status(&settings);
         assert!(
             (next.applied_gain_db + 6.0).abs() < 1e-9,
             "{}",

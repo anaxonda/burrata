@@ -5,7 +5,7 @@
 //! the record log, its fingerprints or its snapshots. Both sides name a song by
 //! `AnalysisResource::shared_beat_key`, a correction by its audio key.
 //!
-//! * Analyses need no clock: the greater of (method, model context, bytes) wins,
+//! * For beat grids, the greater of (method, model context, bytes) wins,
 //!   whatever the order of arrival. A lost result is computed again, so removing
 //!   one is not an event.
 //! * A correction is the owner's edit: the later one wins, a removal leaves a
@@ -711,7 +711,7 @@ impl Store {
                     tap_note(&tx, &me, &key, at)?;
                 }
             }
-            if row(&tx, kind, &key)?.is_some_and(|old| old >= new) {
+            if row(&tx, kind, &key)?.is_some_and(|old| !measurements::wins(kind, &new, &old)) {
                 continue;
             }
             put(&tx, kind, &key, &new, peer_mark(peer))?;
@@ -888,11 +888,13 @@ mod tests {
             duration_seconds: 250.,
             measured_at: "fixture".into(),
             bpm: bpm.map(|bpm| BpmMeasurement {
+                provenance: None,
                 bpm,
                 confidence: 0.8,
                 related_tempo_alternative_bpm: None,
             }),
             key: key.then(|| KeyMeasurement {
+                provenance: None,
                 key: "Dm".into(),
                 confidence: 1.,
                 whole_track_key: "Dm".into(),

@@ -772,10 +772,12 @@ async fn analyze_one(
         }
     };
     let Some(candidate) = resolved.candidate.as_ref() else {
+        let _ = store.clear_stream_audio(&track.id);
         result.error = Some("Resolved source has no stable provider recording identity".into());
         return result;
     };
     if !matches_expected_source(candidate, exact_source) {
+        let _ = store.clear_stream_audio(&track.id);
         result.error = Some("Resolved playback source changed; no analysis was cached".into());
         return result;
     }
@@ -788,6 +790,7 @@ async fn analyze_one(
         .and_then(crate::stream_analysis::StreamAudioVariant::identity_sha256)
         .is_some_and(|expected| Some(expected) != resolved_variant_digest)
     {
+        let _ = store.clear_stream_audio(&track.id);
         result.error = Some("Resolved audio format changed; no analysis was cached".into());
         return result;
     }
@@ -797,6 +800,7 @@ async fn analyze_one(
         selected_candidate,
         resolved_variant.as_ref(),
     ) else {
+        let _ = store.clear_stream_audio(&track.id);
         result.error = Some("Resolved provider does not support stable stream analysis".into());
         return result;
     };
@@ -1377,11 +1381,13 @@ mod tests {
             coverage: 1.0,
             measured_at: "2026-10-25T12:00:00Z".into(),
             bpm: Some(BpmMeasurement {
+                provenance: None,
                 bpm: 124.0,
                 confidence: 0.9,
                 related_tempo_alternative_bpm: Some(62.0),
             }),
             key: Some(KeyMeasurement {
+                provenance: None,
                 key: "Am".into(),
                 confidence: 0.8,
                 whole_track_key: "Am".into(),

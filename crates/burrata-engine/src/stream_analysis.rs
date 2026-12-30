@@ -110,6 +110,20 @@ pub async fn analyze_registered_asset(
         return Err(AnalysisError::ResourceChanged);
     }
 
+    let mut cached = cached;
+    if let Some(old) = &mut cached {
+        let origin = MeasurementOrigin {
+            synced: false,
+            measured_at: old.measured_at.clone(),
+            method: 1,
+        };
+        if let Some(b) = &mut old.bpm {
+            b.provenance.get_or_insert(origin.clone());
+        }
+        if let Some(k) = &mut old.key {
+            k.provenance.get_or_insert(origin);
+        }
+    }
     let record = WholeTrackAnalysis {
         schema_version: SCHEMA_VERSION,
         analyzer_version: ANALYZER_VERSION.into(),
@@ -125,6 +139,7 @@ pub async fn analyze_registered_asset(
         bpm: bpm
             .flatten()
             .map(|value| BpmMeasurement {
+                provenance: None,
                 bpm: value.bpm,
                 confidence: value.confidence,
                 related_tempo_alternative_bpm: value.related_tempo_bpm,
@@ -133,6 +148,7 @@ pub async fn analyze_registered_asset(
         key: key
             .flatten()
             .map(|value| KeyMeasurement {
+                provenance: None,
                 key: value.key,
                 confidence: value.confidence,
                 whole_track_key: value.whole_track_key,
@@ -255,35 +271,23 @@ pub(crate) fn with_shared(
     duration: Option<f64>,
     local: Option<WholeTrackAnalysis>,
 ) -> Option<WholeTrackAnalysis> {
-    let Some(shared) = store.synced_measurements(resource, |d| {
-        duration.is_none_or(|expected| cache_duration_matches(resource, expected, d))
-    }) else {
-        return local;
-    };
-    let Some(mut own) = local else {
-        return Some(shared);
-    };
-    // A complete local cache may also include waveform and beat details.
-    // The sync table compares methods independently for each measurement.
-    if let Some(bpm) = shared.bpm {
-        if own
-            .bpm
-            .as_ref()
-            .is_none_or(|b| b.confidence <= bpm.confidence)
-        {
-            own.bpm = Some(bpm);
+    // The waveform cache is indexed by recording. A matching recording
+    // alone cannot carry measurements across a change of encoding.
+    let local = local.and_then(|mut record| {
+        if record.resource.shared_beat_key() != resource.shared_beat_key() {
+            record.waveform.as_ref()?;
+            record.resource = resource.clone();
+            record.bpm = None;
+            record.key = None;
+            record.beat_grid = None;
         }
-    }
-    if let Some(key) = shared.key {
-        if own
-            .key
-            .as_ref()
-            .is_none_or(|k| k.agreement_count <= key.agreement_count)
-        {
-            own.key = Some(key);
-        }
-    }
-    Some(own)
+        Some(record)
+    });
+    store.merge_measurements(
+        resource,
+        |d| duration.is_none_or(|expected| cache_duration_matches(resource, expected, d)),
+        local,
+    )
 }
 
 async fn detect_with_cancel<T>(
@@ -1026,6 +1030,7 @@ impl WholeTrackCapture {
             measured_at,
             bpm: known_bpm.or_else(|| {
                 bpm.map(|value| BpmMeasurement {
+                    provenance: None,
                     bpm: value.bpm,
                     confidence: value.confidence,
                     related_tempo_alternative_bpm: value.related_tempo_bpm,
@@ -1033,6 +1038,7 @@ impl WholeTrackCapture {
             }),
             key: known_key.or_else(|| {
                 key.map(|value| KeyMeasurement {
+                    provenance: None,
                     key: value.key,
                     confidence: value.confidence,
                     whole_track_key: value.whole_track_key,
@@ -1346,11 +1352,13 @@ mod tests {
             coverage: 1.0,
             measured_at: "2026-10-25T12:00:00Z".into(),
             bpm: Some(BpmMeasurement {
+                provenance: None,
                 bpm: 120.0,
                 confidence: 0.85,
                 related_tempo_alternative_bpm: Some(60.0),
             }),
             key: Some(KeyMeasurement {
+                provenance: None,
                 key: "Am".into(),
                 confidence: 0.8,
                 whole_track_key: "Am".into(),
@@ -1366,6 +1374,156 @@ mod tests {
             waveform: None,
             beat_grid: None,
         }
+    }
+
+    #[test]
+    fn unproven_resolution_clears_listing_and_album_after_restart() {
+        use crate::{album_loudness, stream_loudness as level};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let store = crate::open_test_store(&path).unwrap();
+        let peer = crate::open_test_store(&dir.path().join("peer.sqlite")).unwrap();
+        let track = Track {
+            id: "youtube:one".into(),
+            provider: "youtube".into(),
+            provider_id: "one".into(),
+            artist: "Artist".into(),
+            title: "One".into(),
+            ..Default::default()
+        };
+        store.save_track(&track).unwrap();
+        let candidate = burrata_core::models::Candidate {
+            provider: "youtube".into(),
+            id: "one".into(),
+            ..Default::default()
+        };
+        let quality = json!({"formatId":"251","codec":"opus"});
+        let identity = level::resolved_lookup(&store, &track, Some(&candidate), &quality)
+            .unwrap()
+            .identity;
+        let mut known = result();
+        known.resource = identity.audio.clone().unwrap();
+        peer.offer_measurements(&known.resource, &known).unwrap();
+        level::save_bound(
+            &peer,
+            &level::StreamLoudnessRecord {
+                schema_version: level::SCHEMA_VERSION,
+                analyzer_version: level::ANALYZER_VERSION.into(),
+                provider: identity.provider.clone(),
+                source_identity_sha256: identity.source_identity_sha256.clone(),
+                recording_id: track.id.clone(),
+                integrated_lufs: -18.,
+                true_peak_dbtp: -2.,
+                sample_rate: 48000,
+                heard_seconds: 180.,
+                duration_seconds: 180.,
+                discontinuities: 0,
+                measured_at: known.measured_at,
+            },
+            Some(&identity),
+        )
+        .unwrap();
+        store
+            .beat_sync_apply("peer", &peer.beat_sync_page("local", "").unwrap())
+            .unwrap();
+        let members = [album_loudness::AlbumMemberRef::from_track(&track)];
+        let before = store.get_track(&track.id).unwrap().unwrap();
+        assert_eq!(
+            (before.bpm, before.key.as_deref()),
+            (Some(120.), Some("Am"))
+        );
+        assert!(album_loudness::member_measurements(&store, &members)[0].is_some());
+        store.save_track(&before).unwrap();
+        while store.backfill_sort_availability_batch(10).unwrap() != 0 {}
+        level::resolved_lookup(&store, &track, Some(&candidate), &Value::Null).unwrap();
+        drop(store);
+        let store = crate::open_test_store(&path).unwrap();
+        let after = store.get_track(&track.id).unwrap().unwrap();
+        assert_eq!((after.bpm, after.key), (None, None));
+        assert!(album_loudness::member_measurements(&store, &members)[0].is_none());
+    }
+
+    #[test]
+    fn newer_peer_measurement_wins_in_list_and_track_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&dir.path().join("library.sqlite")).unwrap();
+        let peer = crate::open_test_store(&dir.path().join("peer.sqlite")).unwrap();
+        let path = dir.path().join("fixture.flac");
+        std::fs::write(&path, b"fixture").unwrap();
+        let track = Track {
+            id: "fixture:one".into(),
+            provider: "fixture".into(),
+            provider_id: "one".into(),
+            artist: "Artist".into(),
+            title: "One".into(),
+            ..Default::default()
+        };
+        store.save_track(&track).unwrap();
+        let hash = burrata_core::file_identity::hash_file(&path).unwrap();
+        store
+            .save_asset(&burrata_core::models::LocalAsset {
+                id: "asset".into(),
+                recording_id: track.id.clone(),
+                path: path.to_string_lossy().into_owned(),
+                hash: hash.clone(),
+                source_codec: "flac".into(),
+                final_codec: "flac".into(),
+                source_bitrate: None,
+                final_bitrate: None,
+                sample_rate: Some(48000),
+                channels: Some(2),
+                bit_depth: None,
+                duration_seconds: Some(180.),
+                size_bytes: Some(7),
+                bitrate_origin: None,
+                processing: "ready".into(),
+                track: track.clone(),
+            })
+            .unwrap();
+        let mut old = result();
+        old.resource = AnalysisResource::RegisteredAsset {
+            asset_id: "asset".into(),
+            recording_id: track.id.clone(),
+            file_hash: hash.clone(),
+        };
+        store
+            .save_analysis_record(
+                "asset",
+                &hash,
+                ASSET_ANALYSIS_VERSION,
+                "completed",
+                &json!({"bpm":120.,"key":"Am","analysis":old}),
+            )
+            .unwrap();
+        let mut new = old.clone();
+        new.measured_at = "2026-10-26T00:00:00Z".into();
+        new.bpm.as_mut().unwrap().bpm = 105.;
+        new.bpm.as_mut().unwrap().confidence = 0.7;
+        new.key = None;
+        peer.offer_measurements(&new.resource, &new).unwrap();
+        store
+            .beat_sync_apply("peer", &peer.beat_sync_page("local", "").unwrap())
+            .unwrap();
+        peer.beat_sync_apply("local", &store.beat_sync_page("peer", "").unwrap())
+            .unwrap();
+        for got in [
+            store.list_tracks("library", None).unwrap().remove(0),
+            store.get_track(&track.id).unwrap().unwrap(),
+        ] {
+            assert_eq!(got.bpm, Some(105.));
+            assert_eq!(got.key.as_deref(), Some("Am"));
+            assert_eq!(got.provenance["bpmAnalysis"]["source"], "device-sync");
+        }
+        let cached = read_asset_cache(&store, "asset", &hash).unwrap().unwrap();
+        assert_eq!(cached.bpm.unwrap().bpm, 105.);
+        assert_eq!(
+            peer.synced_measurements(&new.resource, |_| true)
+                .unwrap()
+                .bpm
+                .unwrap()
+                .bpm,
+            105.
+        );
     }
 
     #[test]
@@ -1393,7 +1551,14 @@ mod tests {
                 })
                 .unwrap();
         }
-        let got = capture.finish(12., "fixture".into()).unwrap();
+        let mut got = capture.finish(12., "fixture".into()).unwrap();
+        for origin in [
+            got.bpm.as_mut().unwrap().provenance.take().unwrap(),
+            got.key.as_mut().unwrap().provenance.take().unwrap(),
+        ] {
+            assert!(origin.synced);
+            assert_eq!(origin.measured_at, known.measured_at);
+        }
         assert_eq!(got.bpm, known.bpm);
         assert_eq!(got.key, known.key);
         assert!(with_shared(&b, &resource(), Some(125.), None).is_none());
@@ -1671,14 +1836,11 @@ mod tests {
         record.validate().unwrap();
     }
 
-    #[test]
-    fn chunked_stereo_capture_recovers_known_a_minor_and_complete_waveform() {
+    fn push_a_minor(capture: &mut WholeTrackCapture) {
         let sample_rate = 48_000_usize;
         let channels = 2_usize;
         let chunk_frames = sample_rate * 2;
         let chord_frequencies = [220.0, 261.6256, 329.6276];
-        let mut capture = WholeTrackCapture::new_with_waveform(5, resource(), 20.0, 0.0).unwrap();
-
         for chunk in 0..10 {
             let chunk_start_frame = chunk * chunk_frames;
             let mut interleaved = Vec::with_capacity(chunk_frames * channels);
@@ -1703,7 +1865,68 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
 
+    #[test]
+    fn received_tempo_keeps_its_origin_when_only_key_is_detected() {
+        use crate::observed_analysis::ObservedAnalysis;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let peer = crate::open_test_store(&dir.path().join("peer.sqlite")).unwrap();
+        let mut tempo = result();
+        tempo.duration_seconds = 20.;
+        tempo.key = None;
+        peer.offer_measurements(&resource(), &tempo).unwrap();
+        let local_date = "2026-10-27T00:00:00Z";
+        {
+            let store = Arc::new(crate::open_test_store(&path).unwrap());
+            store
+                .beat_sync_apply("peer", &peer.beat_sync_page("local", "").unwrap())
+                .unwrap();
+            let mut capture = WholeTrackCapture::new(5, resource(), 20., 0.).unwrap();
+            capture.set_beat_grid(false);
+            capture.reuse(&store, None);
+            push_a_minor(&mut capture);
+            let record = capture.finish(20., local_date.into()).unwrap();
+            ObservedAnalysis::new(store).cache_record(record).unwrap();
+        }
+        let store = Arc::new(crate::open_test_store(&path).unwrap());
+        let record = ObservedAnalysis::new(store)
+            .cached_resource(&resource())
+            .unwrap();
+        let applied = apply_analysis(
+            &Track {
+                id: resource().recording_id().into(),
+                ..Default::default()
+            },
+            &record,
+            &ApplyAnalysisSelection {
+                fields: [AnalysisMetric::Bpm, AnalysisMetric::Key]
+                    .into_iter()
+                    .collect(),
+                policies: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(applied.bpm, Some(120.));
+        assert_eq!(applied.key.as_deref(), Some("Am"));
+        assert_eq!(applied.provenance["bpmAnalysis"]["source"], "device-sync");
+        assert_eq!(
+            applied.provenance["bpmAnalysis"]["measuredAt"],
+            tempo.measured_at
+        );
+        assert_eq!(
+            applied.provenance["keyAnalysis"]["source"],
+            "decodedPlaybackPcm"
+        );
+        assert_eq!(applied.provenance["keyAnalysis"]["measuredAt"], local_date);
+    }
+
+    #[test]
+    fn chunked_stereo_capture_recovers_known_a_minor_and_complete_waveform() {
+        let mut capture = WholeTrackCapture::new_with_waveform(5, resource(), 20.0, 0.0).unwrap();
+
+        push_a_minor(&mut capture);
         let record = capture.finish(20.0, "2026-10-27T00:00:00Z".into()).unwrap();
         let key = record
             .key

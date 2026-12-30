@@ -344,7 +344,18 @@ pub enum AnalysisMetric {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MeasurementOrigin {
+    pub synced: bool,
+    pub measured_at: String,
+    pub method: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BpmMeasurement {
+    /// Absent for a fresh detection made at the enclosing record's date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<MeasurementOrigin>,
     pub bpm: f64,
     /// Normalized onset autocorrelation strength; not a calibrated probability.
     pub confidence: f64,
@@ -355,6 +366,9 @@ pub struct BpmMeasurement {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyMeasurement {
+    /// Absent for a fresh detection made at the enclosing record's date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<MeasurementOrigin>,
     pub key: String,
     pub confidence: f64,
     pub whole_track_key: String,
@@ -696,9 +710,9 @@ pub fn apply_analysis(
                 }
                 next.bpm = Some(value.bpm);
                 next.provenance["bpmAnalysis"] = json!({
-                    "source":source, "resourceIdentity":analysis.resource.cache_identity().map_err(|_| AnalysisError::InvalidResource)?,
+                    "source":if value.provenance.as_ref().is_some_and(|p| p.synced) { "device-sync" } else { source }, "resourceIdentity":analysis.resource.cache_identity().map_err(|_| AnalysisError::InvalidResource)?,
                     "scope":"wholeTrack", "durationSeconds":analysis.duration_seconds, "coverage":analysis.coverage,
-                    "analyzerVersion":analysis.analyzer_version, "measuredAt":analysis.measured_at,
+                    "analyzerVersion":analysis.analyzer_version, "measuredAt":value.provenance.as_ref().map_or(&analysis.measured_at, |p| &p.measured_at),
                     "confidence":value.confidence, "confidenceMeaning":"normalized onset autocorrelation; not calibrated",
                     "relatedTempoAlternativeBpm":value.related_tempo_alternative_bpm
                 });
@@ -715,9 +729,9 @@ pub fn apply_analysis(
                 }
                 next.key = Some(value.key.clone());
                 next.provenance["keyAnalysis"] = json!({
-                    "source":source, "resourceIdentity":analysis.resource.cache_identity().map_err(|_| AnalysisError::InvalidResource)?,
+                    "source":if value.provenance.as_ref().is_some_and(|p| p.synced) { "device-sync" } else { source }, "resourceIdentity":analysis.resource.cache_identity().map_err(|_| AnalysisError::InvalidResource)?,
                     "scope":"wholeTrack", "durationSeconds":analysis.duration_seconds, "coverage":analysis.coverage,
-                    "analyzerVersion":analysis.analyzer_version, "measuredAt":analysis.measured_at,
+                    "analyzerVersion":analysis.analyzer_version, "measuredAt":value.provenance.as_ref().map_or(&analysis.measured_at, |p| &p.measured_at),
                     "confidence":value.confidence, "confidenceMeaning":"fraction of five windows agreeing with whole-track classifier; not calibrated",
                     "wholeTrackKey":value.whole_track_key, "windowKeys":value.window_keys, "agreementCount":value.agreement_count
                 });

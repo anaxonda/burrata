@@ -201,7 +201,7 @@ impl AlbumLoudnessSummary {
 }
 
 /// Measurements for the members, in member order. Stream records are found by
-/// the recording id they were measured for (one store query for the album).
+/// recording id and checked against the currently resolved audio.
 pub fn member_measurements(
     store: &Store,
     members: &[AlbumMemberRef],
@@ -237,6 +237,18 @@ pub fn member_measurements(
     ) {
         for row in rows {
             // Newest first: the first valid record per recording wins.
+            let Ok(audio) = serde_json::from_value::<crate::stream_analysis::AnalysisResource>(
+                row["exactAudio"].clone(),
+            ) else {
+                continue;
+            };
+            if !matches!(&audio, crate::stream_analysis::AnalysisResource::Stream { provider, recording_id, source_identity_sha256, .. }
+                if row["provider"] == provider.as_str() && row["recordingId"] == recording_id.as_str()
+                    && row["sourceIdentitySha256"] == source_identity_sha256.as_str())
+                || !store.matches_bound_stream(&audio)
+            {
+                continue;
+            }
             if let Ok(record) = serde_json::from_value::<stream_loudness::StreamLoudnessRecord>(row)
             {
                 if record.validate() {
@@ -251,28 +263,36 @@ pub fn member_measurements(
         .map(|(member, asset_id)| match asset_id.as_deref() {
             Some(asset_id) => local_measurement(store, member, asset_id),
             None if member.local_path.is_some() => None,
-            None => streams
-                .get(&member.track_id)
-                .map(|record| MemberMeasurement {
+            None => {
+                let local = streams.get(&member.track_id);
+                let (integrated_lufs, peak, duration) = if let Some(level) = store
+                    .bound_stream_loudness_after(
+                        &member.track_id,
+                        local.map(|r| r.measured_at.as_str()),
+                    ) {
+                    (
+                        level["integratedLufs"].as_f64()?,
+                        level["truePeakDbtp"].as_f64()?,
+                        level["durationSeconds"].as_f64()?,
+                    )
+                } else {
+                    let record = local?;
+                    (
+                        record.integrated_lufs,
+                        record.true_peak_dbtp,
+                        record.duration_seconds,
+                    )
+                };
+                Some(MemberMeasurement {
                     track_id: member.track_id.clone(),
                     source: MemberSource::Stream,
-                    integrated_lufs: record.integrated_lufs,
-                    true_peak_dbtp: Some(record.true_peak_dbtp),
+                    integrated_lufs,
+                    true_peak_dbtp: Some(peak),
                     weight_seconds: positive(member.duration_seconds)
-                        .or_else(|| positive(Some(record.duration_seconds)))
+                        .or_else(|| positive(Some(duration)))
                         .unwrap_or(1.0),
                 })
-                .or_else(|| {
-                    let level = store.bound_stream_loudness(&member.track_id)?;
-                    Some(MemberMeasurement {
-                        track_id: member.track_id.clone(),
-                        source: MemberSource::Stream,
-                        integrated_lufs: level["integratedLufs"].as_f64()?,
-                        true_peak_dbtp: Some(level["truePeakDbtp"].as_f64()?),
-                        weight_seconds: positive(member.duration_seconds)
-                            .or_else(|| level["durationSeconds"].as_f64())?,
-                    })
-                }),
+            }
         })
         .collect()
 }
@@ -735,15 +755,14 @@ pub async fn measure_stream_track(
     if resolved.station.is_some() || resolved.source.cenc.is_some() {
         return Err("Radio and encrypted sources cannot be measured".into());
     }
-    let identity = stream_loudness::resolved_identity(
+    let identity = stream_loudness::bind_resolution(
+        store,
         &resolver_track,
         resolved.candidate.as_ref(),
         &resolved.quality,
     )
+    .filter(|identity| identity.audio.is_some())
     .ok_or("This source has no stable identity to store a measurement for")?;
-    if let Some(audio) = &identity.audio {
-        let _ = store.bind_stream_audio(audio);
-    }
     if stream_loudness::load_record(store, &identity).is_some() {
         return Ok(());
     }
@@ -1136,6 +1155,42 @@ mod tests {
         }
     }
 
+    fn save_stream(
+        store: &Store,
+        record: &stream_loudness::StreamLoudnessRecord,
+        variant: char,
+    ) -> crate::stream_analysis::AnalysisResource {
+        let audio = crate::stream_analysis::AnalysisResource::Stream {
+            provider: record.provider.clone(),
+            recording_id: record.recording_id.clone(),
+            source_identity_sha256: record.source_identity_sha256.clone(),
+            audio_variant_sha256: Some(variant.to_string().repeat(64)),
+            playback_only: false,
+        };
+        store.bind_stream_audio(&audio).unwrap();
+        let identity = stream_loudness::StreamIdentity {
+            provider: record.provider.clone(),
+            source_identity_sha256: record.source_identity_sha256.clone(),
+            audio: Some(audio.clone()),
+        };
+        stream_loudness::save_bound(store, record, Some(&identity)).unwrap();
+        audio
+    }
+
+    #[test]
+    fn album_uses_the_resolved_encoding_even_with_an_older_local_record() {
+        let store = memory_store();
+        let peer = memory_store();
+        save_stream(&store, &stream_record("rec-a", -12., -1.), 'a');
+        let resolved = save_stream(&peer, &stream_record("rec-a", -18., -3.), 'b');
+        store
+            .beat_sync_apply("peer", &peer.beat_sync_page("local", "").unwrap())
+            .unwrap();
+        store.bind_stream_audio(&resolved).unwrap();
+        let levels = member_measurements(&store, &[member("rec-a")]);
+        assert_eq!(levels[0].as_ref().unwrap().integrated_lufs, -18.);
+    }
+
     #[tokio::test]
     async fn automatic_job_rechecks_passive_results_without_publishing_a_partial_album() {
         let store = memory_store();
@@ -1154,7 +1209,7 @@ mod tests {
             id: "rec-a".into(),
             ..Track::default()
         };
-        stream_loudness::save_record(&store, &stream_record("rec-a", -12.0, -1.0)).unwrap();
+        save_stream(&store, &stream_record("rec-a", -12.0, -1.0), 'a');
         assert!(jobs
             .start(
                 store.clone(),
@@ -1163,7 +1218,7 @@ mod tests {
                 None
             )
             .is_err());
-        stream_loudness::save_record(&store, &stream_record("rec-b", -16.0, -1.0)).unwrap();
+        save_stream(&store, &stream_record("rec-b", -16.0, -1.0), 'a');
         let other = Track {
             id: "rec-b".into(),
             ..Track::default()
@@ -1204,8 +1259,8 @@ mod tests {
         let members = vec![member("rec-a"), member("rec-b"), member("rec-c")];
         let none = summarize(&store, &members, 0);
         assert_eq!((none.measured, none.total, none.complete), (0, 3, false));
-        stream_loudness::save_record(&store, &stream_record("rec-a", -12.0, -1.0)).unwrap();
-        stream_loudness::save_record(&store, &stream_record("rec-c", -16.0, -3.0)).unwrap();
+        save_stream(&store, &stream_record("rec-a", -12.0, -1.0), 'a');
+        save_stream(&store, &stream_record("rec-c", -16.0, -3.0), 'a');
         let partial = summarize(&store, &members, 0);
         assert_eq!(
             (partial.measured, partial.total, partial.complete),
@@ -1218,8 +1273,8 @@ mod tests {
         };
         // Until every track is measured the per-track gain applies (no album status).
         assert!(album_status(&settings, &partial, None).is_none());
-        // The last measurement arrives (for the same recording, a different source is fine).
-        stream_loudness::save_record(&store, &stream_record("rec-b", -14.0, -2.0)).unwrap();
+        // The last measurement arrives.
+        save_stream(&store, &stream_record("rec-b", -14.0, -2.0), 'a');
         let done = summarize(&store, &members, 0);
         assert_eq!((done.measured, done.total, done.complete), (3, 3, true));
         let lufs = done.album_lufs.unwrap();

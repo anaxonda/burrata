@@ -606,7 +606,7 @@ pub async fn analyze_selected_assets(
             .ok_or("Selected local audio asset is no longer registered")?;
         let resource =
             LoudnessResourceIdentity::track(&asset.id, &asset.hash, AudioRange::WHOLE_FILE);
-        if let Some(record) = shared_record(&store, &resource, None) {
+        if let Some(record) = shared_record(&store, &resource, None, None) {
             // A peer cannot prove this machine's Opus decoder capability.
             if !asset.final_codec.eq_ignore_ascii_case("opus") {
                 records.push(record);
@@ -1041,13 +1041,20 @@ pub fn cached_record(
             {
                 continue;
             }
-            return Ok(Some(record));
+            return Ok(shared_record(
+                store,
+                expected_resource,
+                expected_analyzer_version,
+                Some(&record.measured_at),
+            )
+            .or(Some(record)));
         }
     }
     Ok(shared_record(
         store,
         expected_resource,
         expected_analyzer_version,
+        None,
     ))
 }
 
@@ -1055,6 +1062,7 @@ fn shared_record(
     store: &Store,
     resource: &LoudnessResourceIdentity,
     expected: Option<&str>,
+    local_at: Option<&str>,
 ) -> Option<LoudnessRecord> {
     let member = resource.members.first()?;
     if resource.scope != ResourceScope::Track
@@ -1064,7 +1072,7 @@ fn shared_record(
         return None;
     }
     let key = burrata_core::analysis_model::file_beat_key(&member.file_hash)?;
-    let mut value = store.synced_loudness(&key, false)?;
+    let mut value = store.synced_loudness_after(&key, false, local_at)?;
     value["resource"] = serde_json::to_value(resource).ok()?;
     value["schemaVersion"] = LOUDNESS_SCHEMA_VERSION.into();
     value["analyzerVersion"] = LOUDNESS_ANALYZER_VERSION.into();
@@ -1377,11 +1385,13 @@ mod tests {
             analyzer_version: ANALYZER_VERSION.into(),
             measured_at: "fixture".into(),
             bpm: Some(BpmMeasurement {
+                provenance: None,
                 bpm: 110.,
                 confidence: 0.8,
                 related_tempo_alternative_bpm: None,
             }),
             key: Some(KeyMeasurement {
+                provenance: None,
                 key: "G".into(),
                 whole_track_key: "G".into(),
                 confidence: 1.,
@@ -1404,9 +1414,12 @@ mod tests {
         let track = b.get_track(&file.track.id).unwrap().unwrap();
         assert_eq!(track.bpm, Some(88.));
         assert_eq!(track.key.as_deref(), Some("G"));
-        let hit = crate::stream_analysis::read_asset_cache(&b, &member.asset_id, &member.file_hash)
-            .unwrap()
-            .unwrap();
+        let mut hit =
+            crate::stream_analysis::read_asset_cache(&b, &member.asset_id, &member.file_hash)
+                .unwrap()
+                .unwrap();
+        assert!(hit.bpm.as_mut().unwrap().provenance.take().unwrap().synced);
+        assert!(hit.key.as_mut().unwrap().provenance.take().unwrap().synced);
         assert_eq!(hit.bpm, analysis.bpm);
         assert_eq!(hit.key, analysis.key);
         assert!(

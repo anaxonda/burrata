@@ -3,7 +3,8 @@
 //! onto the wire: it can contain local IDs, paths, decoder proofs and waveforms.
 use super::*;
 use burrata_core::analysis_model::{
-    validate_bpm, validate_key, BpmMeasurement, KeyMeasurement, ANALYZER_VERSION, SCHEMA_VERSION,
+    validate_bpm, validate_key, BpmMeasurement, KeyMeasurement, MeasurementOrigin,
+    ANALYZER_VERSION, SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
 
@@ -93,7 +94,8 @@ pub(super) fn measurement(kind: i64, method: i64, bytes: &[u8]) -> Option<Row> {
     }
     let (quality, payload) = match kind {
         BPM => {
-            let (d, b): (f64, BpmMeasurement) = serde_json::from_slice(bytes).ok()?;
+            let (d, mut b): (f64, BpmMeasurement) = serde_json::from_slice(bytes).ok()?;
+            b.provenance = None;
             validate_bpm(&b).ok()?;
             if !duration_ok(d) {
                 return None;
@@ -104,7 +106,8 @@ pub(super) fn measurement(kind: i64, method: i64, bytes: &[u8]) -> Option<Row> {
             )
         }
         KEY => {
-            let (d, k): (f64, KeyMeasurement) = serde_json::from_slice(bytes).ok()?;
+            let (d, mut k): (f64, KeyMeasurement) = serde_json::from_slice(bytes).ok()?;
+            k.provenance = None;
             validate_key(&k).ok()?;
             if !duration_ok(d) {
                 return None;
@@ -123,16 +126,65 @@ pub(super) fn measurement(kind: i64, method: i64, bytes: &[u8]) -> Option<Row> {
     Some((method * SCALE + quality, String::new(), payload))
 }
 
-pub(super) fn incoming(kind: i64, rank: i64, origin: &str, payload: &[u8]) -> Option<Row> {
-    let value = measurement(kind, rank / SCALE, payload)?;
-    (origin.is_empty() && rank == value.0).then_some(value)
+// For measurements the existing origin slot carries only a UTC measurement
+// date. Older rows have no date. Never accept arbitrary origin text.
+fn date(raw: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .filter(|d| (0..MAX_CLOCK_MS).contains(&d.timestamp_millis()))
+        .map(|d| {
+            d.to_utc()
+                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+        })
+        .unwrap_or_default()
 }
 
-fn offer(conn: &Connection, kind: i64, key: &str, value: impl Serialize) -> Result<()> {
-    let Some(new) = measurement(kind, METHOD, &serde_json::to_vec(&value).map_err(err)?) else {
+pub(super) fn wins(kind: i64, new: &Row, old: &Row) -> bool {
+    if !matches!(kind, BPM | KEY | LOUDNESS) {
+        return new > old;
+    }
+    let rank = |r: &Row| chrono::DateTime::parse_from_rfc3339(&r.1).ok();
+    (rank(new), new) > (rank(old), old)
+}
+
+pub(super) fn incoming(kind: i64, rank: i64, origin: &str, payload: &[u8]) -> Option<Row> {
+    let mut value = measurement(kind, rank / SCALE, payload)?;
+    value.1 = date(origin);
+    (origin == value.1 && rank == value.0).then_some(value)
+}
+
+fn dated(
+    kind: i64,
+    value: impl Serialize,
+    at: &str,
+    provenance: Option<&MeasurementOrigin>,
+) -> Option<Row> {
+    let mut new = measurement(
+        kind,
+        provenance.map_or(METHOD, |p| p.method),
+        &serde_json::to_vec(&value).ok()?,
+    )?;
+    new.1 = date(provenance.map_or(at, |p| p.measured_at.as_str()));
+    Some(new)
+}
+
+fn offer(
+    conn: &Connection,
+    kind: i64,
+    key: &str,
+    value: impl Serialize,
+    at: &str,
+    provenance: Option<&MeasurementOrigin>,
+) -> Result<()> {
+    // Received fields are already in the exchange table. Do not re-publish
+    // them as fresh local detections when another field is added.
+    if provenance.is_some_and(|p| p.synced) {
+        return Ok(());
+    }
+    let Some(new) = dated(kind, value, at, provenance) else {
         return Ok(());
     };
-    if row(conn, kind, key)?.is_none_or(|old| old < new) {
+    if row(conn, kind, key)?.is_none_or(|old| wins(kind, &new, &old)) {
         put(conn, kind, key, &new, 0)?;
     }
     Ok(())
@@ -144,10 +196,24 @@ pub(super) fn offer_track(conn: &Connection, key: &str, record: &WholeTrackAnaly
         put_own(conn, key, d, grid)?;
     }
     if let Some(b) = &record.bpm {
-        offer(conn, BPM, key, (d, b))?;
+        offer(
+            conn,
+            BPM,
+            key,
+            (d, b),
+            &record.measured_at,
+            b.provenance.as_ref(),
+        )?;
     }
     if let Some(k) = &record.key {
-        offer(conn, KEY, key, (d, k))?;
+        offer(
+            conn,
+            KEY,
+            key,
+            (d, k),
+            &record.measured_at,
+            k.provenance.as_ref(),
+        )?;
     }
     Ok(())
 }
@@ -193,6 +259,8 @@ pub(super) fn file_level(conn: &Connection, id: &str) -> Result<()> {
             "stereoMixIntegratedLufs":v["stereoMixIntegratedLufs"],"stereoMixTruePeakDbtp":v["stereoMixTruePeakDbtp"],
             "stereoMixMatrix":v["stereoMixMatrix"],"stereoMixLayout":v["stereoMixLayout"]
         }),
+        v["measuredAt"].as_str().unwrap_or_default(),
+        None,
     )
 }
 
@@ -234,6 +302,8 @@ pub(super) fn stream_level(conn: &Connection, id: &str) -> Result<()> {
             "sampleRate":v["sampleRate"],"channels":2,
             "durationSeconds":v["durationSeconds"],"heardSeconds":v["heardSeconds"]
         }),
+        v["measuredAt"].as_str().unwrap_or_default(),
+        None,
     )
 }
 
@@ -241,12 +311,69 @@ fn field<T: serde::de::DeserializeOwned>(
     conn: &Connection,
     kind: i64,
     key: &str,
-) -> Option<(f64, T)> {
-    let (rank, _, bytes) = row(conn, kind, key).ok()??;
-    if rank / SCALE < METHOD {
+    local: impl FnOnce() -> Option<Row>,
+) -> Option<(f64, T, MeasurementOrigin)> {
+    let (shared, synced): (Row, bool) = conn
+        .prepare_cached("SELECT rank,origin,payload,via<>0 FROM beat_sync WHERE kind=?1 AND key=?2")
+        .ok()?
+        .query_row(params![kind, key], |r| {
+            Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?))
+        })
+        .ok()?;
+    if shared.0 / SCALE < METHOD || local().is_some_and(|old| !wins(kind, &shared, &old)) {
         return None;
     }
-    serde_json::from_slice(&bytes).ok()
+    let (duration, value) = serde_json::from_slice(&shared.2).ok()?;
+    Some((
+        duration,
+        value,
+        MeasurementOrigin {
+            synced,
+            measured_at: shared.1,
+            method: shared.0 / SCALE,
+        },
+    ))
+}
+
+fn fields(
+    conn: &Connection,
+    key: &str,
+    local: Option<&WholeTrackAnalysis>,
+    matches: impl Fn(f64) -> bool,
+) -> (Option<(f64, BpmMeasurement)>, Option<(f64, KeyMeasurement)>) {
+    let bpm = field::<BpmMeasurement>(conn, BPM, key, || {
+        local.and_then(|r| {
+            let b = r.bpm.as_ref()?;
+            dated(
+                BPM,
+                (r.duration_seconds, b),
+                &r.measured_at,
+                b.provenance.as_ref(),
+            )
+        })
+    })
+    .filter(|(d, ..)| matches(*d))
+    .map(|(d, mut b, p)| {
+        b.provenance = Some(p);
+        (d, b)
+    });
+    let musical = field::<KeyMeasurement>(conn, KEY, key, || {
+        local.and_then(|r| {
+            let k = r.key.as_ref()?;
+            dated(
+                KEY,
+                (r.duration_seconds, k),
+                &r.measured_at,
+                k.provenance.as_ref(),
+            )
+        })
+    })
+    .filter(|(d, ..)| matches(*d))
+    .map(|(d, mut k, p)| {
+        k.provenance = Some(p);
+        (d, k)
+    });
+    (bpm, musical)
 }
 
 impl Store {
@@ -255,10 +382,31 @@ impl Store {
         resource: &AnalysisResource,
         matches: impl Fn(f64) -> bool,
     ) -> Option<WholeTrackAnalysis> {
-        let key = resource.shared_beat_key()?;
-        let conn = self.lock_read_connection().ok()?;
-        let bpm = field(&conn, BPM, &key).filter(|(d, _)| matches(*d));
-        let musical = field(&conn, KEY, &key).filter(|(d, _)| matches(*d));
+        self.merge_measurements(resource, matches, None)
+    }
+
+    pub fn merge_measurements(
+        &self,
+        resource: &AnalysisResource,
+        matches: impl Fn(f64) -> bool,
+        local: Option<WholeTrackAnalysis>,
+    ) -> Option<WholeTrackAnalysis> {
+        let Some(key) = resource.shared_beat_key() else {
+            return local;
+        };
+        let Ok(conn) = self.lock_read_connection() else {
+            return local;
+        };
+        let (bpm, musical) = fields(&conn, &key, local.as_ref(), matches);
+        if let Some(mut own) = local {
+            if let Some((_, b)) = bpm {
+                own.bpm = Some(b);
+            }
+            if let Some((_, k)) = musical {
+                own.key = Some(k);
+            }
+            return Some(own);
+        }
         let duration_seconds = bpm
             .as_ref()
             .map(|p| p.0)
@@ -279,7 +427,22 @@ impl Store {
     }
 
     pub fn synced_loudness(&self, key: &str, stream: bool) -> Option<Value> {
-        let (rank, _, bytes) = row(&*self.lock_read_connection().ok()?, LOUDNESS, key).ok()??;
+        self.synced_loudness_after(key, stream, None)
+    }
+
+    pub fn synced_loudness_after(
+        &self,
+        key: &str,
+        stream: bool,
+        local_at: Option<&str>,
+    ) -> Option<Value> {
+        let (rank, at, bytes) = row(&*self.lock_read_connection().ok()?, LOUDNESS, key).ok()??;
+        if local_at.is_some_and(|local| {
+            chrono::DateTime::parse_from_rfc3339(&at).ok()
+                <= chrono::DateTime::parse_from_rfc3339(local).ok()
+        }) {
+            return None;
+        }
         let v: Level = serde_json::from_slice(&bytes).ok()?;
         if rank / SCALE < METHOD || v.duration_seconds.is_some() != stream {
             return None;
@@ -315,31 +478,53 @@ impl Store {
         if !matches!(audio, AnalysisResource::Stream { .. }) {
             return Ok(());
         }
-        let Some(key) = audio.shared_beat_key() else {
-            return Ok(());
-        };
-        let id = audio.recording_id();
+        self.set_stream_audio(audio.recording_id(), audio.shared_beat_key())
+    }
+
+    pub fn clear_stream_audio(&self, id: &str) -> Result<()> {
+        self.set_stream_audio(id, None)
+    }
+
+    fn set_stream_audio(&self, id: &str, key: Option<String>) -> Result<()> {
         if id.len() > 512 {
             return Ok(());
         }
         let conn = self.lock_connection()?;
-        if stream_key(&conn, id).as_ref() == Some(&key) {
+        if stream_key(&conn, id) == key {
             return Ok(());
         }
         let tx = conn.unchecked_transaction().map_err(err)?;
-        tx.execute(
-            "INSERT OR REPLACE INTO beat_stream_audio(id,key) VALUES(?1,?2)",
-            params![id, key],
-        )
-        .map_err(err)?;
-        tx.execute("DELETE FROM beat_stream_audio WHERE rowid<=(SELECT rowid FROM beat_stream_audio ORDER BY rowid DESC LIMIT 1 OFFSET ?1)",[MAX_RESULTS]).map_err(err)?;
+        if let Some(key) = key {
+            tx.execute(
+                "INSERT OR REPLACE INTO beat_stream_audio(id,key) VALUES(?1,?2)",
+                params![id, key],
+            )
+            .map_err(err)?;
+            tx.execute("DELETE FROM beat_stream_audio WHERE rowid<=(SELECT rowid FROM beat_stream_audio ORDER BY rowid DESC LIMIT 1 OFFSET ?1)",[MAX_RESULTS]).map_err(err)?;
+        } else {
+            tx.execute("DELETE FROM beat_stream_audio WHERE id=?1", [id])
+                .map_err(err)?;
+        }
         tx.execute("UPDATE catalog_listings SET sort_metadata_projection=NULL,sort_projection_revision=NULL,sort_availability_revision=NULL,sort_availability_mask=NULL WHERE id=?1",[id]).map_err(err)?;
         tx.commit().map_err(err)
     }
 
+    pub fn matches_bound_stream(&self, audio: &AnalysisResource) -> bool {
+        audio.shared_beat_key().is_some_and(|key| {
+            self.lock_read_connection()
+                .ok()
+                .and_then(|conn| stream_key(&conn, audio.recording_id()))
+                == Some(key)
+        })
+    }
+
     pub fn bound_stream_loudness(&self, id: &str) -> Option<Value> {
+        self.bound_stream_loudness_after(id, None)
+    }
+
+    pub fn bound_stream_loudness_after(&self, id: &str, local_at: Option<&str>) -> Option<Value> {
         let key = stream_key(&*self.lock_read_connection().ok()?, id)?;
-        self.synced_loudness(&key, true)
+        self.synced_loudness_after(&key, true, local_at)
     }
 }
 
@@ -354,29 +539,71 @@ pub(crate) fn index_file(conn: &Connection, id: &str, hash: &str) -> Result<()> 
     Ok(())
 }
 
-pub(crate) fn fill(conn: &Connection, track: &mut Track, key: Option<String>) {
+pub(crate) fn fill(
+    conn: &Connection,
+    track: &mut Track,
+    key: Option<String>,
+    payload: Option<&Value>,
+) {
     let Some(key) = key else { return };
     if track.playback_range.is_some() {
         return;
     }
+    if (track.bpm.is_some() || track.provenance["manualFields"].get("bpm").is_some())
+        && (track.key.is_some() || track.provenance["manualFields"].get("key").is_some())
+    {
+        return;
+    }
+    let file = track.asset_id.is_some();
+    let local = payload
+        .and_then(|v| v.get("analysis"))
+        .and_then(|v| serde_json::from_value::<WholeTrackAnalysis>(v.clone()).ok())
+        .filter(|r| r.resource.shared_beat_key().as_ref() == Some(&key) && r.validate().is_ok());
+    let (bpm, musical) = fields(conn, &key, local.as_ref(), |d| {
+        local.as_ref().is_none_or(|r| {
+            (r.duration_seconds - d).abs() <= 0.05_f64.max(r.duration_seconds * 0.001)
+        })
+    });
     if track.bpm.is_none() && track.provenance["manualFields"].get("bpm").is_none() {
-        if let Some((_, b)) = field::<BpmMeasurement>(conn, BPM, &key) {
+        if let Some(b) = bpm.map(|(_, b)| b).or_else(|| local.as_ref()?.bpm.clone()) {
             track.bpm = Some(b.bpm);
             copy_provenance_value(
                 track,
                 "bpmAnalysis",
-                json!({"source":"device-sync","confidence":b.confidence}),
+                provenance(b.provenance.as_ref(), b.confidence, local.as_ref(), file),
             );
         }
     }
     if track.key.is_none() && track.provenance["manualFields"].get("key").is_none() {
-        if let Some((_, k)) = field::<KeyMeasurement>(conn, KEY, &key) {
+        if let Some(k) = musical
+            .map(|(_, k)| k)
+            .or_else(|| local.as_ref()?.key.clone())
+        {
             track.key = Some(k.key);
             copy_provenance_value(
                 track,
                 "keyAnalysis",
-                json!({"source":"device-sync","confidence":k.confidence}),
+                provenance(k.provenance.as_ref(), k.confidence, local.as_ref(), file),
             );
         }
     }
+}
+
+fn provenance(
+    origin: Option<&MeasurementOrigin>,
+    confidence: f64,
+    local: Option<&WholeTrackAnalysis>,
+    file: bool,
+) -> Value {
+    let source = if origin.is_some_and(|p| p.synced) {
+        "device-sync"
+    } else if file {
+        "decodedFilePcm"
+    } else {
+        "decodedPlaybackPcm"
+    };
+    let at = origin
+        .map(|p| &p.measured_at)
+        .or_else(|| local.map(|r| &r.measured_at));
+    json!({"source":source,"confidence":confidence,"measuredAt":at,"exactAudioOverlay":true})
 }

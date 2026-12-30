@@ -4334,8 +4334,14 @@ impl Store {
             row.get(column + 3).map_err(err)?,
         );
         let (track, manual) = apply_hydration_metadata(track, values)?;
-        serde_json::to_value(finish_hydration(self.hooks.as_ref(), track, manual, None)?)
-            .map_err(err)
+        serde_json::to_value(finish_hydration(
+            self.hooks.as_ref(),
+            track,
+            manual,
+            None,
+            None,
+        )?)
+        .map_err(err)
     }
 
     pub fn list_collection_views(&self) -> Result<Vec<PlaylistCollectionView>> {

@@ -1082,11 +1082,13 @@ mod tests {
             coverage: 1.0,
             measured_at: "2026-10-27T00:00:00Z".into(),
             bpm: Some(BpmMeasurement {
+                provenance: None,
                 bpm: 120.0,
                 confidence: 0.8,
                 related_tempo_alternative_bpm: Some(60.0),
             }),
             key: Some(KeyMeasurement {
+                provenance: None,
                 key: "Am".into(),
                 confidence: 0.8,
                 whole_track_key: "Am".into(),
@@ -1389,11 +1391,13 @@ mod tests {
                 coverage: 1.0,
                 measured_at: "2026-10-25T12:00:00Z".into(),
                 bpm: Some(BpmMeasurement {
+                    provenance: None,
                     bpm: 120.0,
                     confidence: 0.9,
                     related_tempo_alternative_bpm: Some(60.0),
                 }),
                 key: Some(KeyMeasurement {
+                    provenance: None,
                     key: "Am".into(),
                     confidence: 0.8,
                     whole_track_key: "Am".into(),
