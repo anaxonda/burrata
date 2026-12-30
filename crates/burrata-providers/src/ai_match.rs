@@ -1492,7 +1492,7 @@ impl Asker {
                         &identity,
                         &nothing_key(&self.connection, &self.track),
                         self.still_next.is_some(),
-                        error.status.is_some(),
+                        error.refusal.definitely_rejected(),
                     )
                 })?;
                 return Err(error.message);

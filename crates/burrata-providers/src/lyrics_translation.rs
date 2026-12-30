@@ -362,6 +362,14 @@ pub(crate) enum ServiceRefusal {
 }
 
 impl ServiceRefusal {
+    /// A gateway or transport failure can follow a billable completion.
+    pub(crate) fn definitely_rejected(self) -> bool {
+        match self {
+            Self::Key | Self::Credit | Self::Model | Self::Busy(_) => true,
+            Self::Unreachable | Self::Other => false,
+        }
+    }
+
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::Key => "your AI key is missing or invalid.",

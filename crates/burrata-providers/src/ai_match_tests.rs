@@ -427,9 +427,21 @@ async fn public_replay_respects_album_refusals_and_keeps_failed_extractions_on_t
     );
 }
 
+// Age only the recording reservation. The daily guest counter shares its namespace.
+fn expire_guest_reservation(dir: &tempfile::TempDir) {
+    let db = rusqlite::Connection::open(dir.path().join("ai.sqlite")).unwrap();
+    let changed = db.execute(
+        "UPDATE provider_cache SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',expires_at,'-24 hours','-1 minute')
+         WHERE namespace='library.ai-requests.v1' AND key LIKE 'retry:%'
+         AND julianday(expires_at) BETWEEN julianday('now','+23 hours','+59 minutes') AND julianday('now','+24 hours','+1 minute')",
+        [],
+    ).unwrap();
+    assert_eq!(changed, 1);
+}
+
 #[tokio::test]
 async fn guest_refuses_fresh_metadata_then_plays_closest_without_changing_owner_choice() {
-    let (_dir, server) = store();
+    let (dir, server) = store();
     let track = named("guest-closest");
     let channel = "Han Seo-Bin - Topic";
     let stale = upload("aaaaaaaaaaa", &track.title, channel, 229.);
@@ -458,6 +470,7 @@ async fn guest_refuses_fresh_metadata_then_plays_closest_without_changing_owner_
             server
                 .remember_ai_match_nothing(&track.id, "expired", 0)
                 .unwrap();
+            expire_guest_reservation(&dir);
         }
         let (_public_dir, public) = store();
         let mut settings = public.settings().unwrap();
@@ -2881,8 +2894,14 @@ async fn missing_key_and_unreachable_service_are_distinct_from_no_match() {
     assert!(state.message().unwrap().contains("missing or invalid"));
 }
 
-/// Either reject the question or close before the promised body is complete.
-async fn interrupted_service(reject_first: bool) -> (String, Arc<AtomicUsize>) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstReply {
+    Truncated,
+    GatewayTimeout,
+    PaymentRequired,
+}
+
+async fn interrupted_service(reply: FirstReply) -> (String, Arc<AtomicUsize>) {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -2904,7 +2923,9 @@ async fn interrupted_service(reject_first: bool) -> (String, Arc<AtomicUsize>) {
             assert!((1..=MAX_REQUEST_BYTES).contains(&length));
             socket.read_exact(&mut vec![0; length]).await.unwrap();
             let first = count.fetch_add(1, Ordering::SeqCst) == 0;
-            let reply = if first && reject_first {
+            let reply = if first && reply == FirstReply::GatewayTimeout {
+                "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else if first && reply == FirstReply::PaymentRequired {
                 "HTTP/1.1 402 Payment Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             } else {
                 "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{"
@@ -2917,14 +2938,29 @@ async fn interrupted_service(reject_first: bool) -> (String, Arc<AtomicUsize>) {
 
 #[tokio::test]
 async fn interrupted_guest_question_stays_reserved_across_sessions_and_restart() {
+    for reply in [
+        FirstReply::Truncated,
+        FirstReply::GatewayTimeout,
+        FirstReply::PaymentRequired,
+    ] {
+        check_guest_reservation(reply).await;
+    }
+}
+
+async fn check_guest_reservation(reply: FirstReply) {
     let (dir, initial) = store();
-    let (address, calls) = interrupted_service(false).await;
+    let (address, calls) = interrupted_service(reply).await;
     let track = named("guest-interrupted");
     let (_public_dir, public) = store();
     let isolated = playback_manager(&public, "http://127.0.0.1:1/v1".into());
     let settings = public.settings().unwrap();
     drop(initial);
-    for _ in 0..2 {
+    let mut expected = 1;
+    for round in 0..3 {
+        if round == 2 {
+            expire_guest_reservation(&dir);
+            expected += 1;
+        }
         let server =
             Arc::new(crate::test_support::open_store(&dir.path().join("ai.sqlite")).unwrap());
         server.set_guest_ai_gate(Arc::new(|_, _, _| Some(u32::MAX)));
@@ -2955,10 +2991,17 @@ async fn interrupted_guest_question_stays_reserved_across_sessions_and_restart()
             )
             .await;
             assert!(matches!(result, Help::Nothing));
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(calls.load(Ordering::SeqCst), expected);
             assert!(!server
                 .ai_match_found_nothing(&track.id, &nothing_key(&connection, &track))
                 .unwrap());
+            if reply == FirstReply::PaymentRequired && expected == 1 {
+                manager
+                    .connections()
+                    .set_credential("lyrics_translation", "replacement", false)
+                    .unwrap();
+                expected += 1;
+            }
         }
     }
 }
@@ -2966,17 +3009,22 @@ async fn interrupted_guest_question_stays_reserved_across_sessions_and_restart()
 #[tokio::test]
 async fn automatic_soulseek_retries_rejections_but_not_lost_replies() {
     use crate::connections::ConnectionUpdate;
-    for rejected in [false, true] {
+    for reply in [
+        FirstReply::Truncated,
+        FirstReply::GatewayTimeout,
+        FirstReply::PaymentRequired,
+    ] {
+        let rejected = reply == FirstReply::PaymentRequired;
         let (dir, initial) = store();
         let path = dir.path().join("ai.sqlite");
         drop(initial);
-        let (address, calls) = interrupted_service(rejected).await;
+        let (address, calls) = interrupted_service(reply).await;
         let track = named("automatic-interrupted");
         for round in 0..2 {
-            if round == 1 {
+            if round == 1 && !rejected {
                 // The persistent cache uses wall time, not Tokio's clock.
                 let db = rusqlite::Connection::open(&path).unwrap();
-                let changed = db.execute("UPDATE provider_cache SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',expires_at,'-1 hour') WHERE namespace=?1",
+                let changed = db.execute("UPDATE provider_cache SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',expires_at,'-1 hour') WHERE namespace=?1 AND json_extract(payload,'$.pending')=1",
                     [crate::storage::ai_match::SOULSEEK_QUESTIONS]).unwrap();
                 assert_eq!(changed, 1);
             }

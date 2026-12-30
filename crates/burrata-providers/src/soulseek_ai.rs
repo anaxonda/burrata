@@ -187,7 +187,7 @@ impl Search<'_> {
             Ok(response) => response,
             Err(error) => {
                 // A lost or unreadable reply may already have cost money.
-                if error.status.is_some() {
+                if error.refusal.definitely_rejected() {
                     save(&Value::Null, 0)?;
                 }
                 return None;
