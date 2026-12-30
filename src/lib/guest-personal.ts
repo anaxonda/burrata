@@ -115,7 +115,15 @@ export class GuestPersonal {
   private async history(options: Record<string, unknown>) {
     const provider = text(options.provider), station = text(options.stationId);
     const from = Date.parse(text(options.from)), to = Date.parse(text(options.to));
-    const rows = (await this.shown(this.store.history())).flatMap((entry) => {
+    let records = this.store.history();
+    const query = text(options.query).trim();
+    if (query) {
+      // Visibility can hydrate a shared listing on the host. Reject known misses
+      // first, but keep older plays that need a listing to supply their text.
+      const matches = new Set(filterTracks(records.flatMap(({ track }) => track ? [track] : []), { query }));
+      records = records.filter(({ track }) => !track || matches.has(track));
+    }
+    const rows = (await this.shown(records)).flatMap((entry) => {
       const track = entry.track;
       const provenance = (track.provenance ?? {}) as Record<string, unknown>;
       const radio = track.provider === "radio" || typeof provenance.radioStationName === "string";

@@ -56,6 +56,25 @@ describe("a web guest's own history and likes", () => {
     expect(await personal.run("list_favorite_track_ids", {})).toEqual(["a"]);
   });
 
+  it("checks visibility only for matching snapshots and plays needing host text", async () => {
+    const storage = memory();
+    const sessionId = "guest-000000000000001-old";
+    storage.setItem(`burrata.guest.v3.guest.play.${sessionId}`, JSON.stringify({ trackId: "old", playedAt: 1, sessionId }));
+    const visible = vi.fn(async (ids: string[]) => ({
+      visible: ids.filter(id => id !== "hidden"),
+      tracks: [song("old", { title: "Match from host" })],
+    }));
+    const { store, personal } = setup(storage, visible);
+    store.recordPlay(song("skip"));
+    store.recordPlay(song("hidden", { title: "Match hidden" }));
+    store.recordPlay(song("allowed", { title: "Match saved" }));
+    const page = await history(personal, { query: "match", limit: 1 });
+    expect(visible).toHaveBeenCalledWith(["allowed", "hidden", "old"]);
+    expect(titles(page)).toEqual(["Match saved"]);
+    expect(page).toMatchObject({ total: 2, hasMore: true });
+    expect(titles(await history(personal, { query: "host" }))).toEqual(["Match from host"]);
+  });
+
   it("answers Liked Songs as a track list", async () => {
     const { personal } = setup();
     for (const [id, title] of [["2", "Two"], ["1", "One"]]) await personal.run("set_favorite", { track: song(id, { title }), value: true });
