@@ -2180,6 +2180,15 @@ describe("selected playback restore startup gate", () => {
     table.dispatchEvent(new Event("scroll"));
     await settle();
     expect(table.textContent).toContain("Recording 099");
+    // Play uses the position in the whole list, not in the rendered window.
+    mocks.call.mockClear();
+    [...table.querySelectorAll("li")].find(row => row.textContent?.includes("Recording 099"))!
+      .querySelector<HTMLElement>(".track-title")!.click();
+    await settle();
+    const played = JSON.stringify(mocks.call.mock.calls);
+    expect(played).toContain('"action":"play"');
+    expect(played).toContain('"startIndex":99');
+    expect(played).toContain('"trackId":"local:99"');
   });
 
   it("releases startup maintenance only after the first Library page settles", async () => {
