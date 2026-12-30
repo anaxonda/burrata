@@ -2853,8 +2853,23 @@ async fn http_refusals_pause_matching_without_pinning_the_song() {
             }
             assert!(!connections.matching_status().paused());
         }
+        if code == 503 {
+            // A server error may follow a paid completion. Only this recording
+            // stays on cooldown, even though the service is available for retries.
+            assert!(!ask(track.clone(), AiUse::Ask).await);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(!store.ai_match_found_nothing(&track.id, &key).unwrap());
+            store
+                .remember_ai_match_refusal(
+                    &track.id,
+                    &key,
+                    &billing_identity(&connection, &track),
+                    0,
+                )
+                .unwrap();
+        }
         assert!(!ask(track.clone(), AiUse::Ask).await);
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{code} {detail}");
         let current = connections.ai_connection(AiTask::SongMatching).unwrap();
         assert!(store
             .ai_match_found_nothing(&track.id, &nothing_key(&current, &track))
