@@ -1027,15 +1027,6 @@ impl YouTubeSupportManager {
             .await
     }
 
-    /// Start the helper before the first YouTube request needs it, so the first
-    /// cold extraction or mpv launch does not also pay for its startup. Errors
-    /// are ignored: the on-demand path reports them when playback needs them.
-    pub async fn warm_provider(&self) {
-        if self.provider_assets_ready() {
-            let _ = self.ensure_provider().await;
-        }
-    }
-
     async fn ensure_provider_with_probe_gate<F, Fut>(
         &self,
         before_probe: F,

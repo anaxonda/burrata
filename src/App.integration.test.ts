@@ -2143,6 +2143,54 @@ describe("selected playback restore startup gate", () => {
     for(const command of deferred) expect(commands()).toContain(command);
   });
 
+  it("waits for playback ownership before loading paused song details and Library markers", async () => {
+    savedChartTracks = Array.from({ length: 100 }, (_, index) => ({
+      ...savedTrack, id: "local:" + index, title: "Recording " + String(index).padStart(3, "0"),
+    }));
+    localStorage.setItem("burrata.playback-queue.v1", JSON.stringify({
+      tracks: [savedTrack], entryIds: ["paused"], currentIndex: 0, repeat: "off",
+    }));
+    const original = mocks.call.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "get_playback_snapshot") await gate;
+      if (command === "get_jellyfin_status") return { visible: true, snapshotStale: true };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    const commands = () => mocks.call.mock.calls.map(([command]) => command);
+    const later = ["notes_get", "notes_markers", "list_track_bookmarks", "get_beat_correction",
+      "get_output_delay", "list_track_files_for_recordings", "get_subsonic_status", "get_jellyfin_status",
+      "refresh_jellyfin", "remote_download", "list_favorite_track_ids"];
+    await settle();
+    const table = document.querySelector<HTMLElement>(".track-scroll")!;
+    try {
+      expect(commands()).toContain("get_playback_snapshot");
+      expect(table.textContent).toContain("Recording 000");
+      expect(table.textContent).not.toContain("Recording 099");
+      for (const command of later) expect(commands()).not.toContain(command);
+    } finally {
+      release();
+    }
+    await settle();
+    for (const command of later) expect(commands()).toContain(command);
+    table.scrollTop = 5700;
+    table.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(table.textContent).toContain("Recording 099");
+    // Play uses the position in the whole list, not in the rendered window.
+    mocks.call.mockClear();
+    [...table.querySelectorAll("li")].find(row => row.textContent?.includes("Recording 099"))!
+      .querySelector<HTMLElement>(".track-title")!.click();
+    await settle();
+    const played = JSON.stringify(mocks.call.mock.calls);
+    expect(played).toContain('"action":"play"');
+    expect(played).toContain('"startIndex":99');
+    expect(played).toContain('"trackId":"local:99"');
+  });
+
   it("releases startup maintenance only after the first Library page settles", async () => {
     const original = mocks.call.getMockImplementation()!;
     let finishPage!: (page: { tracks: Track[]; total: number }) => void;
