@@ -53,6 +53,7 @@ describe("LoudnessSettings", () => {
     const control = target.querySelector<HTMLButtonElement>('[aria-label^="Measure online songs"]')!;
     expect(control.textContent).toContain("Only while played");
     expect(target.textContent).toContain("whole album (about 50 MB)");
+    expect(target.textContent).toContain("Ahead on Wi-Fi waits if Burrata can’t tell whether the connection is metered.");
     await pickChoice(control, label, settle);
     expect(mocks.call).toHaveBeenCalledWith("set_loudness_settings", { settings: { ...settings, measureOnlineSongs } });
   });

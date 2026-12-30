@@ -1,5 +1,5 @@
 //! Tells the shared audio-quality logic whether the active network is metered (mobile data), so the
-//! "On mobile data" streaming-quality choice applies. Polled over JNI: no Kotlin callback needed, and
+//! "On mobile data" streaming-quality choice applies. Polled over JNI, and
 //! a metered Wi-Fi hotspot counts as mobile data on purpose.
 
 use std::time::Duration;
@@ -116,6 +116,14 @@ pub(crate) fn apply(reading: Result<bool, String>) {
 }
 
 pub(crate) fn spawn_monitor() {
+    #[cfg(target_os = "android")]
+    let _ = burrata_core::audio_quality::UNMETERED_NOW.set(|| {
+        let allowed = matches!(active_network_metered(true), Ok(false));
+        if !allowed {
+            invalidate_album_network();
+        }
+        allowed
+    });
     let _ = burrata_service::app_update::MOBILE_NETWORK_ALLOWED
         .set(|| matches!(active_network_metered(true), Ok(false)));
     tokio::spawn(async {
@@ -155,4 +163,20 @@ pub extern "system" fn Java_org_burrata_discovery_MainActivity_syncNetwork(
     unmetered: jni::sys::jboolean,
 ) {
     burrata_service::device_sync::mobile_state(visible != 0, unmetered != 0);
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_burrata_discovery_PlaybackService_albumNetworkChanged(
+    _: jni::JNIEnv,
+    _: jni::objects::JObject,
+) {
+    invalidate_album_network();
+}
+
+#[cfg(target_os = "android")]
+fn invalidate_album_network() {
+    // Wake even if a poll sees the same handle again. Only the permission
+    // to use unmetered data expires here, not the battery reading.
+    burrata_core::audio_quality::BACKGROUND.send_modify(|state| state.0 = true);
 }

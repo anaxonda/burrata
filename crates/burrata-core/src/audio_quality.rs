@@ -11,21 +11,20 @@ use std::sync::{
 static ON_MOBILE_DATA: AtomicBool = AtomicBool::new(false);
 // Unknown Android connectivity must never authorize an album download.
 #[cfg(target_os = "android")]
-static BACKGROUND: RwLock<(bool, bool, i64)> = RwLock::new((true, true, 0));
+pub static BACKGROUND: std::sync::LazyLock<tokio::sync::watch::Sender<(bool, bool, i64)>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel((true, true, 0)).0);
+
+#[cfg(target_os = "android")]
+pub static UNMETERED_NOW: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
 
 #[cfg(target_os = "android")]
 pub fn set_background_conditions(metered: bool, saver: bool, network: i64) {
-    if let Ok(mut state) = BACKGROUND.write() {
-        *state = (metered, saver, network);
-    }
-}
-
-#[cfg(target_os = "android")]
-pub fn background_conditions() -> (bool, bool, i64) {
-    BACKGROUND
-        .read()
-        .map(|state| *state)
-        .unwrap_or((true, true, 0))
+    BACKGROUND.send_if_modified(|state| {
+        let next = (metered, saver, network);
+        let changed = *state != next;
+        *state = next;
+        changed
+    });
 }
 
 static CURRENT: RwLock<Option<QualityConfig>> = RwLock::new(None);

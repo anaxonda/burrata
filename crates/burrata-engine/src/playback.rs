@@ -3703,7 +3703,7 @@ impl PlaybackService {
         Ok(status)
     }
 
-    pub(crate) fn loudness_settings_changed(&self) {
+    pub fn loudness_settings_changed(&self) {
         self.inner.album_wake.send_modify(|_| {});
     }
 

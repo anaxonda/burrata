@@ -17,7 +17,7 @@ use crate::{
         AudioRange, GainDecision, LoudnessMeasurement, LoudnessResourceIdentity,
         MeasurementProvenance, NormalizationMode,
     },
-    loudness_manager::{LoudnessSettings, LoudnessStatus, LoudnessStatusKind},
+    loudness_manager::{LoudnessSettings, LoudnessStatus, LoudnessStatusKind, MeasureOnlineSongs},
     stream_loudness::{self, StreamMeasurement},
 };
 use burrata_core::models::Track;
@@ -482,6 +482,12 @@ pub struct AlbumLoudnessJobs {
     jobs: Mutex<HashMap<String, JobEntry>>,
     pub(crate) finished: tokio::sync::Notify,
     #[cfg(test)]
+    pub(crate) network: std::sync::OnceLock<watch::Sender<(bool, bool, i64)>>,
+    #[cfg(test)]
+    pub(crate) probes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(crate) unmetered_now: std::sync::OnceLock<fn() -> bool>,
+    #[cfg(test)]
     pub(crate) record_resolutions: std::sync::OnceLock<RecordingResolver>,
 }
 
@@ -513,7 +519,7 @@ impl AlbumLoudnessJobs {
         local_tools: Option<(std::path::PathBuf, std::path::PathBuf)>,
     ) -> Result<AlbumMeasureJob, String> {
         validate_tracks(&tracks)?;
-        self.start_batch(store, acquisition, tracks, local_tools, false)
+        self.start_batch(store, acquisition, tracks, local_tools, None)
     }
 
     // Automatic batches can be just one missing track. Never publish a
@@ -524,8 +530,9 @@ impl AlbumLoudnessJobs {
         acquisition: Arc<AcquisitionManager>,
         tracks: Vec<Track>,
         local_tools: Option<(std::path::PathBuf, std::path::PathBuf)>,
-        automatic: bool,
+        policy: Option<MeasureOnlineSongs>,
     ) -> Result<AlbumMeasureJob, String> {
+        let automatic = policy.is_some();
         let job_id = uuid::Uuid::new_v4().to_string();
         let (cancel, cancel_rx) = watch::channel(false);
         let snapshot = AlbumMeasureJob {
@@ -588,6 +595,13 @@ impl AlbumLoudnessJobs {
                 let before = member_measurements(&store, std::slice::from_ref(&members[index]));
                 let outcome = if before.first().is_some_and(Option::is_some) {
                     Ok("already-measured")
+                } else if track.asset_id.is_none()
+                    && policy == Some(MeasureOnlineSongs::Wifi)
+                    && !manager.wifi_allowed()
+                {
+                    // The network may have changed since the listener sampled it.
+                    manager.cancel(&job_id);
+                    break;
                 } else {
                     measure_track(
                         #[cfg(test)]
@@ -625,6 +639,19 @@ impl AlbumLoudnessJobs {
             manager.finished.notify_one();
         });
         Ok(snapshot)
+    }
+
+    fn wifi_allowed(&self) -> bool {
+        #[cfg(test)]
+        if let Some(check) = self.unmetered_now.get() {
+            return check();
+        }
+        #[cfg(target_os = "android")]
+        return burrata_core::audio_quality::UNMETERED_NOW
+            .get()
+            .is_some_and(|check| check());
+        #[cfg(not(target_os = "android"))]
+        true
     }
 
     pub fn get(&self, job_id: &str) -> Option<AlbumMeasureJob> {
@@ -1247,7 +1274,13 @@ mod tests {
             manual.push(job.job_id);
         }
         let job = jobs
-            .start_batch(store, acquisition, vec![track], None, true)
+            .start_batch(
+                store,
+                acquisition,
+                vec![track],
+                None,
+                Some(MeasureOnlineSongs::Always),
+            )
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), jobs.finished.notified())
             .await

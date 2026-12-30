@@ -310,14 +310,20 @@ impl Conditions {
         if wake.has_changed().unwrap_or(true) {
             return None;
         }
-        jobs.start_batch(store.clone(), acquisition.clone(), vec![track], tools, true)
-            .ok()
-            .map(|job| job.job_id)
+        jobs.start_batch(
+            store.clone(),
+            acquisition.clone(),
+            vec![track],
+            tools,
+            Some(policy),
+        )
+        .ok()
+        .map(|job| job.job_id)
     }
 
-    async fn read(ahead: bool, restricted: &mut bool) -> Self {
+    async fn read(ahead: bool) -> Self {
         let (cost, saver, network) = host_conditions(ahead).await;
-        let metered = cost.restrict_wifi(restricted);
+        let metered = cost.restrict_wifi();
         Self {
             network,
             metered,
@@ -330,7 +336,6 @@ pub(super) fn listen(service: Weak<PlaybackService>, mut wake: watch::Receiver<T
     burrata_core::rt::spawn(async move {
         let mut attempted = HashSet::new();
         let mut revision = None;
-        let mut restricted = false;
         while wake.changed().await.is_ok() {
             let mut trigger = *wake.borrow_and_update();
             if trigger.generation == 0 {
@@ -365,6 +370,13 @@ pub(super) fn listen(service: Weak<PlaybackService>, mut wake: watch::Receiver<T
             pending.sort_by_key(|track| track.asset_id.is_none());
             let mut running: Option<String> = None;
             let mut previous = None;
+            let mut retry_secs = 2;
+            #[cfg(target_os = "android")]
+            let mut network = Some(burrata_core::audio_quality::BACKGROUND.subscribe());
+            #[cfg(all(test, not(target_os = "android")))]
+            let mut network = jobs.network.get().map(|sender| sender.subscribe());
+            #[cfg(all(not(test), not(target_os = "android")))]
+            let mut network: Option<watch::Receiver<(bool, bool, i64)>> = None;
             while !pending.is_empty() {
                 if wake.has_changed().unwrap_or(true) {
                     break;
@@ -374,7 +386,16 @@ pub(super) fn listen(service: Weak<PlaybackService>, mut wake: watch::Receiver<T
                 if let Some(id) = &running {
                     let Some(job) = jobs.get(id) else { break };
                     if job.state == "cancelled" {
-                        break;
+                        // A dispatch refusal invalidates the network before it
+                        // cancels the job. Explicit cancellation stays final.
+                        if network
+                            .as_ref()
+                            .is_some_and(|rx| rx.has_changed().unwrap_or(false))
+                        {
+                            running = None;
+                        } else {
+                            break;
+                        }
                     }
                     if job.state == "completed" {
                         if let Some(player) = service.upgrade() {
@@ -389,9 +410,11 @@ pub(super) fn listen(service: Weak<PlaybackService>, mut wake: watch::Receiver<T
                     value = async {
                         #[cfg(test)]
                         if jobs.record_resolutions.get().is_some() {
-                            return Conditions { network: "test".into(), metered: true, paused: false };
+                            jobs.probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let metered = jobs.network.get().is_none_or(|sender| sender.borrow().0);
+                            return Conditions { network: "test".into(), metered, paused: false };
                         }
-                        Conditions::read(ahead, &mut restricted).await
+                        Conditions::read(ahead).await
                     } => value,
                     changed = wake.changed() => {
                         if changed.is_ok() { wake.mark_changed(); }
@@ -421,9 +444,31 @@ pub(super) fn listen(service: Weak<PlaybackService>, mut wake: watch::Receiver<T
                         continue;
                     }
                 }
+                // Monitor active work closely. When blocked, limit external
+                // system probes while still responding to policy and queue edits.
+                retry_secs = if running.is_some() {
+                    2
+                } else {
+                    (retry_secs * 2).min(300)
+                };
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    _ = tokio::time::sleep(Duration::from_secs(retry_secs)) => {}
                     _ = jobs.finished.notified() => {}
+                    _ = async {
+                        match &mut network {
+                            Some(receiver) => { let _ = receiver.changed().await; }
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {
+                        if settings.measure_online_songs == MeasureOnlineSongs::Wifi
+                            && pending[0].asset_id.is_none()
+                        {
+                            if let Some(id) = running.take() {
+                                jobs.cancel(&id);
+                            }
+                        }
+                        retry_secs = 2;
+                    }
                     changed = wake.changed() => {
                         if changed.is_err() { break; }
                         let next = *wake.borrow_and_update();
@@ -453,15 +498,8 @@ enum Cost {
 }
 
 impl Cost {
-    // Keep a restriction across queue changes and temporary loss of the
-    // system service. Only a successful reading can lift it.
-    fn restrict_wifi(self, restricted: &mut bool) -> bool {
-        match self {
-            Self::Unsupported => {}
-            Self::Failed => *restricted = true,
-            Self::Known(metered) => *restricted = metered,
-        }
-        *restricted
+    fn restrict_wifi(self) -> bool {
+        !matches!(self, Self::Known(false))
     }
 }
 
@@ -473,8 +511,8 @@ fn desktop_cost(reading: Result<String, Cost>) -> (Cost, String) {
     };
     let cost = match network.lines().next() {
         Some("u 1" | "u 3" | "Fixed" | "Variable") => Cost::Known(true),
-        Some("u 2" | "u 4" | "Unrestricted") => Cost::Known(false),
-        Some("u 0" | "Unknown") => Cost::Unsupported,
+        Some("u 2" | "Unrestricted") => Cost::Known(false),
+        Some("u 0" | "u 4" | "Unknown") => Cost::Unsupported,
         _ => Cost::Failed,
     };
     (cost, network)
@@ -552,7 +590,13 @@ async fn host_conditions(ahead: bool) -> (Cost, bool, String) {
     };
     let (cost, network) = match reading {
         Ok(network) if !network.is_empty() => (
-            Cost::Known(network.to_lowercase().contains("expensive")),
+            // scutil can flag expensive links, but absence of the flag
+            // does not confirm an unmetered connection.
+            if network.to_lowercase().contains("expensive") {
+                Cost::Known(true)
+            } else {
+                Cost::Unsupported
+            },
             network,
         ),
         Ok(_) => (Cost::Failed, String::new()),
@@ -587,7 +631,7 @@ async fn host_conditions(ahead: bool) -> (Cost, bool, String) {
 
 #[cfg(target_os = "android")]
 async fn host_conditions(_: bool) -> (Cost, bool, String) {
-    let (metered, saver, network) = burrata_core::audio_quality::background_conditions();
+    let (metered, saver, network) = *burrata_core::audio_quality::BACKGROUND.borrow();
     (Cost::Known(metered), saver, network.to_string())
 }
 
@@ -685,42 +729,42 @@ mod tests {
         ))
     }
 
-    fn import_volume(
+    fn import_preferences(
         manager: &crate::backup_manager::BackupManager,
         dir: &Path,
-        policy: MeasureOnlineSongs,
+        policy: Option<MeasureOnlineSongs>,
     ) {
         use crate::backup_state::{SettingsArchive, SettingsImportSelection};
         use crate::loudness_manager::SETTINGS_KEY;
         let path = dir.join("settings.json");
-        let archive = SettingsArchive {
+        let mut archive = SettingsArchive {
             format: "org.burrata.settings".into(),
             schema_version: 1,
             snapshot_id: uuid::Uuid::new_v4().to_string(),
             created_at: chrono::Utc::now().to_rfc3339(),
             application: json!({}),
-            preferences: [(
-                SETTINGS_KEY.to_owned(),
-                json!({"mode":"album", "measureOnlineSongs":policy}),
-            )]
-            .into_iter()
-            .collect(),
             ..Default::default()
         };
+        let mut selection = SettingsImportSelection::default();
+        if let Some(policy) = policy {
+            archive.preferences.insert(
+                SETTINGS_KEY.to_owned(),
+                json!({"mode":"album", "measureOnlineSongs":policy}),
+            );
+            selection.preference_keys.push(SETTINGS_KEY.into());
+        } else {
+            let key = "burrata.stream-media-analysis-enabled.v1";
+            archive.frontend_preferences.insert(key.into(), json!(true));
+            selection.frontend_preference_keys.push(key.into());
+        }
         std::fs::write(&path, serde_json::to_vec(&archive).unwrap()).unwrap();
         let preview = manager.inspect_settings_path(&path).unwrap();
         manager
-            .apply_settings_import(
-                &preview.preview_id,
-                SettingsImportSelection {
-                    preference_keys: vec![SETTINGS_KEY.into()],
-                    ..Default::default()
-                },
-            )
+            .apply_settings_import(&preview.preview_id, selection)
             .unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn restrictive_import_cancels_active_album_on_metered_connection() {
         use crate::restore_work_policy::{no_enrichment_progress, ResumeAutomaticWork};
         struct TestHost;
@@ -735,7 +779,11 @@ mod tests {
                 Box::pin(async { Err("No test artwork".into()) })
             }
         }
-        for policy in [MeasureOnlineSongs::Played, MeasureOnlineSongs::Wifi] {
+        for policy in [
+            Some(MeasureOnlineSongs::Played),
+            Some(MeasureOnlineSongs::Wifi),
+            None,
+        ] {
             let data = tempfile::tempdir().unwrap();
             let store = Arc::new(
                 crate::storage_open::open_store(&data.path().join("library.sqlite")).unwrap(),
@@ -769,19 +817,59 @@ mod tests {
             );
             let (record, mut calls) = mpsc::unbounded_channel();
             player.album_jobs().record_resolutions.set(record).unwrap();
+            if policy.is_none() {
+                player
+                    .album_jobs()
+                    .network
+                    .set(watch::channel((true, false, 1)).0)
+                    .unwrap();
+                player
+                    .set_loudness_settings(LoudnessSettings {
+                        measure_online_songs: MeasureOnlineSongs::Wifi,
+                        ..original.clone()
+                    })
+                    .unwrap();
+            }
             {
                 let mut state = player.inner.state.lock().unwrap();
                 *state = playing();
+                state.status = "paused".into();
                 state.queue.push(song("fourth"));
                 player.observe_album_queue(&state);
+            }
+            if policy.is_none() {
+                // A metered hour must not launch a system probe every two seconds.
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                let probes = player
+                    .album_jobs()
+                    .probes
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                assert!((1..=20).contains(&probes), "{probes} probes");
+                assert!(calls.try_recv().is_err());
+                // A network callback interrupts the backoff, then cancels
+                // the held resolver before the next active polling interval.
+                let network = player.album_jobs().network.get().unwrap();
+                network.send_replace((false, false, 2));
+                let (_, mut held) = tokio::time::timeout(Duration::from_secs(1), calls.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                network.send_replace((true, false, 3));
+                tokio::time::timeout(Duration::from_secs(1), held.closed())
+                    .await
+                    .unwrap();
+                player.set_loudness_settings(original.clone()).unwrap();
             }
             let (id, mut first) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(id, "jellyfin:third");
-            import_volume(&manager, data.path(), policy);
-            if policy == MeasureOnlineSongs::Wifi {
+            import_preferences(&manager, data.path(), policy);
+            if policy.is_none() {
+                assert_eq!(player.loudness_settings().unwrap(), original);
+            }
+            if policy == Some(MeasureOnlineSongs::Wifi) {
                 let review = restore_work_policy::state(&store, &no_enrichment_progress).unwrap();
                 restore_work_policy::review(
                     &store,
@@ -794,7 +882,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            tokio::time::timeout(Duration::from_secs(5), first.closed())
+            tokio::time::timeout(Duration::from_secs(1), first.closed())
                 .await
                 .unwrap();
             // Even a dispatcher that missed the wake must reject its old permission.
@@ -892,7 +980,7 @@ mod tests {
             )
             .unwrap();
             let manager = BackupManager::new(data.path().to_owned(), store, Arc::new(history));
-            import_volume(&manager, data.path(), policy);
+            import_preferences(&manager, data.path(), Some(policy));
             drop(manager);
 
             let store = crate::storage_open::open_store(&db).unwrap();
@@ -953,13 +1041,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn wifi_waits_for_a_reliable_unmetered_reading_after_timeout() {
-        let store = Store::open(
-            Path::new(":memory:"),
-            Arc::new(burrata_store::hooks::NoopStoreHooks),
-        )
-        .unwrap();
+    #[tokio::test]
+    async fn wifi_waits_for_a_reliable_unmetered_reading_after_timeout() {
+        let data = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::storage_open::open_store(&data.path().join("library.sqlite")).unwrap());
+        let acquisition = test_acquisition(store.clone());
+        let jobs = AlbumLoudnessJobs::new();
+        let (record, mut calls) = mpsc::unbounded_channel();
+        jobs.record_resolutions.set(record).unwrap();
+        let (_sender, wake) = watch::channel(Trigger::from_state(&playing()));
         let state = playing();
         let settings = LoudnessSettings {
             mode: NormalizationMode::Album,
@@ -967,40 +1058,68 @@ mod tests {
             ..Default::default()
         };
         let album = Album::playing(&state, Trigger::from_state(&state), &settings).unwrap();
-        let pending = album.pending(&store, true, &HashSet::new());
+        crate::loudness_manager::save_settings(&store, &settings).unwrap();
+        let mut pending = album.pending(&store, true, &HashSet::new());
         for (program, metered, unmetered) in [
-            ("powershell.exe", "Fixed\nadapter", "Unrestricted\nadapter"),
-            ("busctl", "u 3\no /connection", "u 2\no /connection"),
+            ("powershell.exe", "Fixed", "Unrestricted"),
+            ("busctl", "u 3", "u 2"),
         ] {
-            let mut restricted = false;
-            assert!(!Cost::Unsupported.restrict_wifi(&mut restricted));
-            let mut starts = Vec::new();
-            for (reading, expected) in [
-                (Ok(metered.to_owned()), 0),
-                (system_reading(program, None), 0),
-                (Ok(metered.to_owned()), 0),
-                (Ok(unmetered.to_owned()), 1),
+            for reading in [
+                Err(Cost::Unsupported),
+                Ok("Unknown".into()),
+                Ok("u 0".into()),
+                Ok("u 4".into()),
+                system_reading(program, Some(Err(std::io::ErrorKind::NotFound.into()))),
+                Ok(metered.to_owned()),
+                system_reading(program, None),
             ] {
                 let (cost, network) = desktop_cost(reading);
                 let conditions = Conditions {
                     network,
                     paused: false,
-                    metered: cost.restrict_wifi(&mut restricted),
+                    metered: cost.restrict_wifi(),
                 };
-                if let Some(track) =
-                    conditions.eligible(&store, settings.measure_online_songs, &pending)
-                {
-                    starts.push(track.id.as_str());
-                }
-                assert_eq!(starts.len(), expected);
+                assert!(conditions
+                    .start_pending(
+                        &store,
+                        &jobs,
+                        &acquisition,
+                        settings.measure_online_songs,
+                        &mut pending,
+                        &wake
+                    )
+                    .is_none());
+                assert!(calls.try_recv().is_err());
             }
-            assert_eq!(starts, ["jellyfin:third"]);
+            let (cost, network) = desktop_cost(Ok(unmetered.into()));
+            let conditions = Conditions {
+                network,
+                paused: false,
+                metered: cost.restrict_wifi(),
+            };
+            // Wi-Fi disappears after eligibility, before the resolver runs.
+            jobs.unmetered_now.get_or_init(|| || false);
+            let id = conditions
+                .start_pending(
+                    &store,
+                    &jobs,
+                    &acquisition,
+                    settings.measure_online_songs,
+                    &mut pending,
+                    &wake,
+                )
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), jobs.finished.notified())
+                .await
+                .unwrap();
+            assert_eq!(jobs.get(&id).unwrap().state, "cancelled");
+            assert!(calls.try_recv().is_err());
             for reading in [
                 system_reading(program, None),
                 Ok(String::new()),
                 Err(Cost::Unsupported),
             ] {
-                assert!(desktop_cost(reading).0.restrict_wifi(&mut restricted));
+                assert!(desktop_cost(reading).0.restrict_wifi());
             }
         }
     }

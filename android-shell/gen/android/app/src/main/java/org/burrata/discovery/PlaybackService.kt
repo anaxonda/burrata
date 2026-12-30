@@ -77,8 +77,17 @@ class PlaybackService : Service() {
 
   override fun onBind(intent: Intent?): IBinder? = null
 
+  private external fun albumNetworkChanged()
+  private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
+  private val albumNetwork = object : android.net.ConnectivityManager.NetworkCallback() {
+    override fun onLost(network: android.net.Network) = albumNetworkChanged()
+    override fun onAvailable(network: android.net.Network) = albumNetworkChanged()
+    override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) = albumNetworkChanged()
+  }
+
   override fun onCreate() {
     super.onCreate()
+    runCatching { connectivity?.registerDefaultNetworkCallback(albumNetwork) }
     audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
     notifications = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     notifications.createNotificationChannel(
@@ -144,6 +153,7 @@ class PlaybackService : Service() {
   }
 
   override fun onDestroy() {
+    runCatching { connectivity?.unregisterNetworkCallback(albumNetwork) }
     // Without an activity nothing else holds this process: end it so no idle daemon lingers.
     if (!MainActivity.alive) { Handler(Looper.getMainLooper()).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 500) }
     artwork.close()

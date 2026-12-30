@@ -286,6 +286,7 @@ pub fn spawn(
                 // Persist one occurrence per airing, including a later repeat.
                 // The value is retained through metadata expiry so repeated poll
                 // responses cannot create duplicate history entries.
+                let previous = transitions.occurrence;
                 if let Some(occurrence) = transitions.observe(metadata.as_ref()) {
                     if let Some(item) = metadata.as_ref() {
                         // Timestamp the moment this generation observes the song
@@ -297,20 +298,23 @@ pub fn spawn(
                         // record_radio_occurrence, and uses the canonical radio song
                         // Track builder there.
                         let persisted = history
-                            .record_radio_occurrence(
+                            .write_radio_occurrence(
                                 &store,
                                 &listening_session_id,
                                 &occurrence_key,
                                 &listened_at,
                                 &station,
                                 item,
+                                occurrence == previous,
                             )
                             .unwrap_or(false);
+                        let live_id = format!("radio-live:{listening_session_id}:{occurrence}");
+                        live_history.retain(|entry| entry["id"] != live_id);
                         if !persisted {
                             live_history.insert(
                                 0,
                                 json!({
-                                    "id": format!("radio-live:{listening_session_id}:{occurrence}"),
+                                    "id": live_id,
                                     "track": crate::playback_history::radio_song_track(&station, item),
                                     "playedAt": listened_at,
                                     "stationName": station.name,
@@ -729,6 +733,8 @@ struct MetadataTransitions {
     // A plain fingerprint can settle under the station's more specific mix title.
     fingerprint: Option<RadioTrackMetadata>,
     boundary: Option<StationChange>,
+    // Keep the provisional row identity even when the crossfade window expires.
+    early_tag: Option<RadioTrackMetadata>,
 }
 
 struct StationChange {
@@ -746,6 +752,7 @@ impl MetadataTransitions {
 
     fn interrupted(&mut self, checks: &mut Checks, clock: &mut SongClock) {
         self.boundary = None;
+        self.early_tag = None;
         self.fingerprint = None;
         checks.interrupted();
         clock.interrupted();
@@ -814,6 +821,13 @@ impl MetadataTransitions {
                     checks.crossfade(now);
                     return None;
                 }
+                if self
+                    .current
+                    .as_ref()
+                    .is_some_and(|old| radio::same_radio_airing(old, &change.tag))
+                {
+                    self.early_tag = Some(change.tag.clone());
+                }
                 established = Some(&change.previous);
             } else if radio::same_radio_airing(&change.tag, &found) {
                 if !change.confirmed {
@@ -846,7 +860,7 @@ impl MetadataTransitions {
         Some(item)
     }
 
-    /// Returns the new occurrence number only on a track transition. Callers
+    /// Returns the row to write on a transition, reusing an early tag's key. Callers
     /// skip this while paused or buffering, so silence in the observation stream
     /// does not create an artificial expiry.
     fn observe(&mut self, metadata: Option<&RadioTrackMetadata>) -> Option<u64> {
@@ -859,9 +873,23 @@ impl MetadataTransitions {
             .current
             .as_ref()
             .is_some_and(|old| radio::same_radio_airing(old, metadata));
-        self.current = Some(metadata.clone());
+        let old = self.current.replace(metadata.clone());
         if same {
             return None;
+        }
+        if let Some(tag) = &self.early_tag {
+            if old
+                .as_ref()
+                .is_some_and(|old| radio::same_radio_airing(old, tag))
+            {
+                // Recognition restored the outgoing song. Its row already exists.
+                return None;
+            }
+            let confirmed = radio::same_radio_airing(metadata, tag);
+            self.early_tag = None;
+            if confirmed {
+                return Some(self.occurrence);
+            }
         }
         self.occurrence = self.occurrence.saturating_add(1);
         Some(self.occurrence)
@@ -923,6 +951,7 @@ mod tests {
         checks: Checks,
         clock: SongClock,
         shown: Option<RadioTrackMetadata>,
+        writes: Vec<(u64, bool, RadioTrackMetadata)>,
     }
 
     impl Replay {
@@ -945,7 +974,15 @@ mod tests {
                     &mut self.clock,
                 );
             }
-            self.transitions.observe(self.shown.as_ref());
+            self.observe();
+        }
+
+        fn observe(&mut self) {
+            let previous = self.transitions.occurrence;
+            if let Some(id) = self.transitions.observe(self.shown.as_ref()) {
+                self.writes
+                    .push((id, id == previous, self.shown.clone().unwrap()));
+            }
         }
 
         fn sample(&mut self, start: f64, answer: f64, song: &RadioTrackMetadata) {
@@ -967,8 +1004,8 @@ mod tests {
                 &mut self.checks,
                 &mut self.clock,
             ) {
-                self.transitions.observe(Some(&item));
                 self.shown = Some(item);
+                self.observe();
             }
         }
 
@@ -1175,7 +1212,39 @@ mod tests {
             }
             r.tag(50.0 + lead, &b);
             assert_eq!(r.song().title, "B");
-            assert_eq!(r.transitions.occurrence, if lead > 5.0 { 4 } else { 2 });
+            assert_eq!(r.transitions.occurrence, 2);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("history.sqlite");
+            let store = crate::open_test_store(&dir.path().join("library.sqlite")).unwrap();
+            let station: RadioStation = serde_json::from_value(json!({
+                "id":"test", "name":"Test FM", "streamUrl":"https://radio.example/stream",
+                "sourceUrl":"https://radio.example/"
+            }))
+            .unwrap();
+            let history = PlaybackHistory::open(&path).unwrap();
+            for (index, (id, correction, item)) in r.writes.iter().enumerate() {
+                assert!(history
+                    .write_radio_occurrence(
+                        &store,
+                        "session",
+                        &format!("1:{id}"),
+                        &format!("2026-10-14T10:0{index}:00Z"),
+                        &station,
+                        item,
+                        *correction
+                    )
+                    .unwrap());
+            }
+            drop(history);
+            let rows = PlaybackHistory::open(&path).unwrap().list(10, 0).unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].track.title, "B");
+            assert_eq!(rows[1].track.title, "A");
+            assert!(rows[0].played_at.starts_with(if lead > 5.0 {
+                "2026-10-14T10:02"
+            } else {
+                "2026-10-14T10:01"
+            }));
         }
     }
 
