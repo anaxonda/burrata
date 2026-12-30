@@ -15820,7 +15820,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   .party-session input { min-width: 0; }
   .party-vote { position: relative; }
   .party-vote span { position: absolute; bottom: 0; right: 0; padding: 1px 3px; border-radius: 8px; background: var(--raised); color: var(--text); font-size: 10px; line-height: 1; }
-  .player-scrubber progress { flex: 1; width: 0; height: 4px; border: none; border-radius: 2px; overflow: hidden; accent-color: var(--accent); }
+  .app-shell:not(.phone) .party-vote span { right: -11px; bottom: -4px; }
+  .player-scrubber progress { flex: 1; width: 0; height: 4px; border: none; border-radius: 2px; overflow: hidden; appearance: none; background: color-mix(in srgb, var(--text) 24%, transparent); }
+  .player-scrubber progress::-webkit-progress-bar { background: transparent; }
+  .player-scrubber progress::-webkit-progress-value { background: var(--accent); }
+  .player-scrubber progress::-moz-progress-bar { background: var(--accent); }
   .app-shell.np-open:not(.phone) .party-transport:has(.play-button + .party-vote)::before { content: ""; width: 32px; flex: none; }
   .now-playing-load-state {
     position: fixed;
