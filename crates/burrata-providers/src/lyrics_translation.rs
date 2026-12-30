@@ -229,21 +229,21 @@ impl ChatCompletionTransport for ReqwestChatCompletionTransport {
             })?;
         let status = response.status().as_u16();
         let content_length = response.content_length();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| {
+                v.parse().ok().map(Duration::from_secs).or_else(|| {
+                    let date = chrono::DateTime::parse_from_rfc2822(v).ok()?;
+                    Some(
+                        (date.with_timezone(&chrono::Utc) - chrono::Utc::now())
+                            .to_std()
+                            .unwrap_or_default(),
+                    )
+                })
+            });
         if status != 200 {
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| {
-                    v.parse().ok().map(Duration::from_secs).or_else(|| {
-                        let date = chrono::DateTime::parse_from_rfc2822(v).ok()?;
-                        Some(
-                            (date.with_timezone(&chrono::Utc) - chrono::Utc::now())
-                                .to_std()
-                                .unwrap_or_default(),
-                        )
-                    })
-                });
             // Only a 403 needs a bounded look at the error message. Never pass
             // provider text (which can echo credentials) into errors.
             let mut body = Vec::new();
@@ -285,7 +285,7 @@ impl ChatCompletionTransport for ReqwestChatCompletionTransport {
         }
         Ok(ChatCompletionHttpResponse {
             status,
-            retry_after: None,
+            retry_after,
             content_length,
             body: bytes,
         })
@@ -473,7 +473,11 @@ pub(crate) async fn chat_result(
     }
     let envelope: Value = serde_json::from_slice(&response.body)
         .map_err(|_| format!("{service} returned invalid JSON"))?;
-    if let Some(error) = envelope.get("error").filter(|e| !e.is_null()) {
+    if let Some(error) = envelope
+        .get("error")
+        .filter(|e| !e.is_null())
+        .or_else(|| envelope["choices"][0].get("error").filter(|e| !e.is_null()))
+    {
         let code = &error["code"];
         if let Some(status) = code
             .as_u64()

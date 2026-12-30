@@ -1452,7 +1452,7 @@ impl Asker {
                     &self.track.id,
                     &service,
                     self.still_next.is_some(),
-                    Some((&identity, &nothing_key(&self.connection, &self.track))),
+                    Some(&identity),
                     self.listener.as_deref(),
                 )
             })?

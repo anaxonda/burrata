@@ -349,13 +349,7 @@ impl Store {
         scheduled: bool,
         identity: Option<&str>,
     ) -> Result<bool> {
-        self.spend_playback_match(
-            track_id,
-            service,
-            scheduled,
-            identity.map(|id| (id, id)),
-            None,
-        )
+        self.spend_playback_match(track_id, service, scheduled, identity, None)
     }
 
     // None is the owner's own request. Zero denies spending without changing remembered choices.
@@ -399,11 +393,9 @@ impl Store {
         track_id: &str,
         service: &str,
         scheduled: bool,
-        // Billing survives prompt changes, while a cached refusal is prompt-specific.
-        keys: Option<(&str, &str)>,
+        identity: Option<&str>,
         listener: Option<&str>,
     ) -> Result<bool> {
-        let identity = keys.map(|(billing, _)| billing);
         let limit = self.playback_limit(track_id, listener, scheduled)?;
         if limit == Some(0) {
             return Ok(false);
@@ -462,16 +454,28 @@ impl Store {
             (key, if scheduled { "1" } else { "0" })
         };
 
+        // A guest reservation follows the recording across sessions and prompt
+        // changes. Check before any debit so another caller cannot release it.
+        let guest_key = identity.map(|id| retry_key(track_id, id));
+        let now = chrono::Utc::now();
+        if let Some(recording) = &guest_key {
+            let reserved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1 AND key=?2 AND expires_at>?3)",
+                params![REQUESTS, recording, now.to_rfc3339()],
+                |row| row.get(0),
+            ).map_err(err)?;
+            if reserved {
+                return Ok(false);
+            }
+        }
         if let Some(max) = limit {
             if !Self::debit_ai_request(&tx, "guest-match", max)? {
                 return Ok(false);
             }
-            // A cancelled request or failed open must not let a replay spend again.
-            if let Some((_, refusal)) = keys {
-                let until = chrono::Utc::now()
-                    + chrono::Duration::seconds(Self::AI_MATCH_UNSURE_SECONDS as i64);
-                tx.execute("INSERT OR REPLACE INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)",
-                    params![NOTHING, track_id, json!({"service":refusal}).to_string(), until.to_rfc3339()]).map_err(err)?;
+            if let Some(recording) = guest_key {
+                let until = now + chrono::Duration::seconds(Self::AI_MATCH_UNSURE_SECONDS as i64);
+                tx.execute("INSERT OR REPLACE INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,'1',?3)",
+                    params![REQUESTS, recording, until.to_rfc3339()]).map_err(err)?;
             }
         }
         if let Some(identity) = identity.filter(|_| scheduled) {
@@ -515,8 +519,8 @@ impl Store {
             params![NOTHING, track, refusal]).map_err(err)?;
         if rejected {
             tx.execute(
-                "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2",
-                params![NEXT_REQUESTS, retry_key(track, identity)],
+                "DELETE FROM provider_cache WHERE namespace IN (?1,?2) AND key=?3",
+                params![NEXT_REQUESTS, REQUESTS, retry_key(track, identity)],
             )
             .map_err(err)?;
             if scheduled {

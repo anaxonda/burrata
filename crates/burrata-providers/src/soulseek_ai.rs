@@ -178,15 +178,18 @@ impl Search<'_> {
         if self.status.paused() {
             return None;
         }
-        save(&Value::Null, UNSURE_TTL)?;
+        save(&json!({"pending":true}), UNSURE_TTL)?;
         let response = match self
             .status
             .request(self.connection, request, self.transport)
             .await
         {
             Ok(response) => response,
-            Err(_) => {
-                save(&Value::Null, 0)?;
+            Err(error) => {
+                // A lost or unreadable reply may already have cost money.
+                if error.status.is_some() {
+                    save(&Value::Null, 0)?;
+                }
                 return None;
             }
         };
