@@ -15024,8 +15024,8 @@ describe("native playback frontend", () => {
       mocks.call.mockImplementation(async (command, args) => {
         if (command === "get_beat_correction" && source === "typed") return { correction: { referenceMs: 250, periodMs: 60000 / 73 } };
         if (command === "update_track" && source === "tagged") {
-          const updated = (args as {track: Track}).track;
-          return { ...updated, provenance: { ...track.provenance, manualFields: { bpm: true } } };
+          const { fields, track: row } = args as { fields?: Partial<Track>; track?: Track };
+          return { ...track, title: "Newer title", ...row, ...fields, provenance: { ...track.provenance, manualFields: { bpm: true } } };
         }
         if (command === "get_settings") return { ...await original(command, args), liveBpmEnabled: true };
         if (command === "get_live_playback_estimates") return { bpm: {
@@ -15034,8 +15034,9 @@ describe("native playback frontend", () => {
         } };
         return original(command, args);
       });
-      mountNative(makeNativeSnapshot({ generation: 36, seekSerial: 0, status: "playing", paused: false,
-        track, trackId: track.id, queue: [track], currentIndex: 0, position: 10, duration: 240 }));
+      const snapshot = makeNativeSnapshot({ generation: 36, seekSerial: 0, status: "playing", paused: false,
+        track, trackId: track.id, queue: [track], currentIndex: 0, position: 10, duration: 240 });
+      mountNative(snapshot);
       await settle();
       const label = source === "estimated" || source === "typed" ? "146 / 73 BPM" : source === "single" ? "110 BPM" : "110 / 55 BPM";
       expect.soft(document.querySelector(".shared-track-list")?.textContent).toContain(label);
@@ -15044,10 +15045,11 @@ describe("native playback frontend", () => {
       expect.soft(document.querySelector(".live-bpm dd")?.textContent).toBe(source === "single" ? "110 BPM" : "110 / 220 BPM");
       if (source === "tagged") {
         document.querySelector<HTMLButtonElement>('[aria-label="Use 55 BPM"]')!.click(); await settle();
-        expect(sent("update_track")[0]?.track.bpm).toBe(55);
+        expect(sent("update_track")[0]).toEqual({ trackId: track.id, fields: { bpm: 55 } });
+        emitNative({ ...snapshot, revision: 2, position: 11 }); await settle();
         expect(document.querySelector(".playing-info")?.textContent).toContain("Tempo55 / 110 BPM");
         button("Undo")!.click(); await settle();
-        expect(sent("update_track")[1]?.track.bpm).toBe(110);
+        expect(sent("update_track")[1]).toEqual({ trackId: track.id, fields: { bpm: 110 } });
         expect(document.querySelector(".playing-info")?.textContent).toContain("Tempo" + label);
       }
       eventHandlers.get("automation-player-panel")!({ event: "automation-player-panel", id: 1, payload: { requestId: "open-np", panel: "now-playing" } });

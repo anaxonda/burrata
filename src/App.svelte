@@ -1793,10 +1793,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const beats = tapBeats(), pair = playingPair;
     if (!hostTools || !beats || !pair) return;
     if (taggedBpm && playingTrack && !beatOnRadio) {
-      const track = playingTrack, previous = taggedBpm;
+      const trackId = playingTrack.id, previous = taggedBpm;
       async function saveTempo(bpm: number) {
         try {
-          const updated = await call<Track>("update_track", { track: { ...track, bpm } });
+          const updated = await call<Track>("update_track", { trackId, fields: { bpm } });
           if (infoTrack?.id === updated.id) infoTrack = updated;
           await handleLibraryUpdated(updated);
           return true;
@@ -3994,6 +3994,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     nativeEngineEnabled=snapshot.engine==="native";nativePlaybackStatus=snapshot.status;nativePlaybackGeneration=snapshot.generation;nativeNaturalQueueEnd=snapshot.naturalQueueEnd===true;
     if (snapshot.engine !== "native") return;
     const snapshotTrack = snapshot.track ? {...autoplayMetadataLookup.peek(autoplayTrackWithLibraryMetadata(snapshot.track, tracks)),favorite:isFavorite(snapshot.track)} : null;
+    // Position updates can repeat the queue's original tempo after a library edit.
+    if (snapshotTrack && playingTrack?.id === snapshotTrack.id && previousNativeSnapshot?.track?.id === snapshotTrack.id
+      && previousNativeSnapshot.track.bpm === snapshotTrack.bpm && analysisFieldIsManual(playingTrack, "bpm")) {
+      const provenance = snapshotTrack.provenance as { manualFields?: Record<string, unknown> } | null;
+      snapshotTrack.bpm = playingTrack.bpm;
+      snapshotTrack.provenance = { ...provenance, manualFields: { ...provenance?.manualFields, bpm: true } };
+    }
     const assetId = nativeCoverAssetId(snapshot);
     const previousAssetId = nativeCoverAssetId(previousNativeSnapshot);
     if (snapshotTrack) {
