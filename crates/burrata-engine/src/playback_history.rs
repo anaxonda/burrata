@@ -1,7 +1,7 @@
 use burrata_core::matching::normalize_title_ignoring_intraword_apostrophes as radio_title_key;
 use burrata_core::models::Track;
 use burrata_providers::radio::{RadioStation, RadioTrackMetadata};
-use burrata_store::storage::{PlayStat, PlayStatsSource, Store};
+use burrata_store::storage::{HistoryLookup, PlayStat, PlayStatsSource, Store};
 use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{
     params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Transaction,
@@ -1174,6 +1174,9 @@ impl PlaybackHistory {
         };
         let mut total = 0usize;
         let mut items = Vec::with_capacity(limit);
+        // Availability is per listing, except for deleted listings whose paths
+        // belong to individual snapshots. Keep resolved results across chunks.
+        let mut resolved = HashMap::new();
         for ids in row_ids.chunks(256) {
             let placeholders = (1..=ids.len())
                 .map(|index| format!("?{index}"))
@@ -1207,46 +1210,93 @@ impl PlaybackHistory {
                 }
                 entries
             };
-            let mut metadata = HashMap::new();
-            if query.is_some() {
-                let mut needed = raw_entries
-                    .values()
-                    .map(|entry| &entry.track)
-                    .filter(|track| {
-                        placeholder_title(track) || unknown_artist(track) || missing_album(track)
-                    })
-                    .map(|track| track.id.as_str())
-                    .collect::<Vec<_>>();
-                needed.sort_unstable();
-                needed.dedup();
-                metadata = store.history_track_metadata(&needed)?;
+            let matches = |entry: &PlaybackHistoryEntry, current: Option<&Track>| {
+                query.as_ref().is_none_or(|query| {
+                    let text = history_search_text(entry, current);
+                    query.split_whitespace().all(|term| text.contains(term))
+                })
+            };
+            let needs_text = |track: &Track| {
+                query.is_some()
+                    && (placeholder_title(track) || unknown_artist(track) || missing_album(track))
+            };
+            let mut needed: HashMap<&str, Vec<&PlaybackHistoryEntry>> = HashMap::new();
+            for entry in raw_entries.values() {
+                let track = &entry.track;
+                if resolved.contains_key(&track.id) {
+                    continue;
+                }
+                if needs_text(track) || (downloaded_filter.is_some() && matches(entry, None)) {
+                    needed.entry(&track.id).or_default().push(entry);
+                }
+            }
+            let listing_ids = needed.keys().copied().collect::<Vec<_>>();
+            let mut batch = store.history_lookup(
+                &listing_ids,
+                query.is_some(),
+                downloaded_filter.is_some(),
+                |track| {
+                    needed[track.id.as_str()]
+                        .iter()
+                        .any(|entry| matches(entry, Some(track)))
+                },
+            )?;
+            for id in listing_ids {
+                if !batch.contains_key(id) {
+                    batch.insert(id.to_owned(), HistoryLookup::Deleted);
+                }
             }
             // The IN query has no explicit order, so walk the captured rowid
             // sequence to retain the original SQL sort order.
             for row_id in ids {
-                let Some(mut entry) = raw_entries.remove(row_id) else {
+                let Some(entry) = raw_entries.remove(row_id) else {
                     continue;
                 };
-                if let Some(query) = &query {
-                    let text = history_search_text(&entry, metadata.get(&entry.track.id));
-                    if !query.split_whitespace().all(|term| text.contains(term)) {
+                let lookup = batch
+                    .get(&entry.track.id)
+                    .or_else(|| resolved.get(&entry.track.id));
+                let current = match lookup {
+                    // A complete snapshot may share an ID with a rejected placeholder.
+                    Some(HistoryLookup::Rejected) if needs_text(&entry.track) => continue,
+                    Some(HistoryLookup::Current { metadata, .. }) => metadata.as_deref(),
+                    _ => None,
+                };
+                if !matches(&entry, current) {
+                    continue;
+                }
+                if let Some(wanted) = downloaded_filter {
+                    let available = match lookup {
+                        Some(HistoryLookup::Current { available, .. }) => *available,
+                        Some(HistoryLookup::ChangedIdentity) => {
+                            entry.track.local_availability == "available"
+                        }
+                        _ => historical_file_exists(&entry.track),
+                    };
+                    if wanted != available {
                         continue;
                     }
                 }
-                let on_page = total >= offset && items.len() < limit;
-                if downloaded_filter.is_some() || on_page {
-                    entry = enrich_entry(store, entry)?;
-                    if downloaded_filter.is_some_and(|wanted| {
-                        wanted != (entry.track.local_availability == "available")
-                    }) {
-                        continue;
-                    }
-                }
-                if on_page {
+                if total >= offset && items.len() < limit {
                     items.push(entry);
                 }
                 total += 1;
             }
+            if downloaded_filter.is_some() {
+                resolved.extend(
+                    batch
+                        .into_iter()
+                        .filter(|(_, result)| !matches!(result, HistoryLookup::Rejected)),
+                );
+            }
+        }
+        let page_ids = items
+            .iter()
+            .map(|entry| entry.track.id.as_str())
+            .collect::<Vec<_>>();
+        let tracks = store.history_page_tracks(&page_ids)?;
+        for entry in &mut items {
+            let current = tracks.get(&entry.track.id);
+            apply_history_track(&mut entry.track, current);
         }
         Ok(PlaybackHistoryPage {
             has_more: offset.saturating_add(items.len()) < total,
@@ -1520,42 +1570,43 @@ fn enrich_entry(
     Ok(entry)
 }
 
-#[cfg(test)]
-thread_local! {
-    static HISTORY_HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+fn historical_file_exists(track: &Track) -> bool {
+    track
+        .local_path
+        .as_deref()
+        .is_some_and(|path| Path::new(path).is_file())
 }
 
 fn enrich_track(store: &Store, mut historical: Track) -> Result<Track, String> {
-    #[cfg(test)]
-    HISTORY_HYDRATIONS.with(|count| count.set(count.get() + 1));
-    let Some(current) = store.get_track(&historical.id)? else {
-        historical.local_availability = if historical
-            .local_path
-            .as_deref()
-            .is_some_and(|path| Path::new(path).is_file())
-        {
+    let current = store.get_track(&historical.id)?;
+    apply_history_track(&mut historical, current.as_ref());
+    Ok(historical)
+}
+
+fn apply_history_track(historical: &mut Track, current: Option<&Track>) {
+    let Some(current) = current else {
+        historical.local_availability = if historical_file_exists(historical) {
             "available"
         } else {
             "none"
         }
         .into();
-        return Ok(historical);
+        return;
     };
     if current.id != historical.id {
-        return Ok(historical);
+        return;
     }
     // Availability is current state, not a property of the historical play.
     historical.local_availability = current.local_availability.clone();
     historical.local_path = current.local_path.clone();
     historical.asset_id = current.asset_id.clone();
-    let (title, artist, album) = history_fields(&historical, Some(&current));
+    let (title, artist, album) = history_fields(historical, Some(current));
     let fields = (
         title.to_owned(),
         artist.to_owned(),
         album.map(str::to_owned),
     );
     (historical.title, historical.artist, historical.album) = fields;
-    Ok(historical)
 }
 
 fn placeholder_title(track: &Track) -> bool {
@@ -2042,14 +2093,18 @@ mod tests {
     }
 
     fn save_fixture_asset(store: &Store, dir: &Path, track: &Track) -> std::path::PathBuf {
-        let audio_path = dir.join("summary-fixture.flac");
+        save_named_asset(store, dir, track, "summary-asset")
+    }
+
+    fn save_named_asset(store: &Store, dir: &Path, track: &Track, id: &str) -> std::path::PathBuf {
+        let audio_path = dir.join(format!("{id}.flac"));
         std::fs::write(&audio_path, b"fixture audio").unwrap();
         store
             .save_asset(&burrata_core::models::LocalAsset {
-                id: "summary-asset".into(),
+                id: id.into(),
                 recording_id: String::new(),
                 path: audio_path.to_string_lossy().into_owned(),
-                hash: "fixture-hash".into(),
+                hash: format!("fixture-hash-{id}"),
                 source_codec: "flac".into(),
                 final_codec: "flac".into(),
                 source_bitrate: None,
@@ -2329,9 +2384,14 @@ mod tests {
         let mut deleted = track();
         deleted.title = "Original".into();
         deleted.local_availability = "available".into();
+        deleted.local_path = Some(dir.path().join("gone.flac").to_string_lossy().into_owned());
         history
             .record("deleted", "catalog", &deleted, None)
             .unwrap();
+
+        deleted.local_path = Some(path.to_string_lossy().into_owned());
+        deleted.local_availability = "none".into();
+        history.record("orphan", "catalog", &deleted, None).unwrap();
 
         for field in ["sourceOrder", "title", "artist"] {
             let options = PlaybackHistorySearchOptions {
@@ -2349,15 +2409,17 @@ mod tests {
             assert_eq!(url.title, "Edited");
             assert_eq!(url.album.as_deref(), Some("Tagged"));
             assert_eq!(url.local_availability, "available");
-            for query in [
-                "edited PERFORMER",
-                "placeholder",
-                "unknown",
-                "tagged",
-                "original",
-                "harbor",
-                "interlude",
-                "artist",
+            let originals = &["known", "airing", "deleted", "orphan"][..];
+            for (query, sessions) in [
+                ("", &["url", "known", "airing", "deleted", "orphan"][..]),
+                ("edited PERFORMER", &["url"][..]),
+                ("placeholder", &[][..]),
+                ("unknown", &[][..]),
+                ("tagged", &["url", "known"][..]),
+                ("original", originals),
+                ("harbor", &["airing"][..]),
+                ("interlude", &["known"][..]),
+                ("artist", originals),
             ] {
                 for availability in [
                     None,
@@ -2368,12 +2430,9 @@ mod tests {
                     let matches = all
                         .iter()
                         .filter(|row| {
-                            let text = history_search_text(row, None);
-                            let available = row.track.local_availability == "available";
-                            query
-                                .to_lowercase()
-                                .split_whitespace()
-                                .all(|term| text.contains(term))
+                            let available = row.session_id != "deleted";
+                            assert_eq!(row.track.local_availability == "available", available);
+                            sessions.contains(&row.session_id.as_str())
                                 && match availability {
                                     Some("downloaded") => available,
                                     Some("not-downloaded") => !available,
@@ -2381,12 +2440,12 @@ mod tests {
                                 }
                         })
                         .collect::<Vec<_>>();
-                    for offset in [0, 1, 4] {
+                    for offset in 0..=matches.len() as u32 {
                         let actual = history
                             .search(
                                 &store,
                                 PlaybackHistorySearchOptions {
-                                    query: Some(query.into()),
+                                    query: (!query.is_empty()).then(|| query.into()),
                                     availability: availability.map(str::to_owned),
                                     limit: 1,
                                     offset,
@@ -2431,36 +2490,65 @@ mod tests {
             .items
             .iter()
             .all(|entry| entry.track.album.as_deref() == Some("Tagged")));
+
+        // The complete radio snapshot shares the rejected placeholders' ID.
+        let station = history
+            .search(
+                &store,
+                PlaybackHistorySearchOptions {
+                    query: Some("harbor".into()),
+                    limit: 10,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(station.total, 1);
+        assert_eq!(station.items[0].session_id, "airing");
     }
 
     #[test]
-    fn text_search_hydrates_only_page_or_availability_candidates() {
+    fn history_search_bounds_store_work_across_chunks() {
+        use burrata_store::storage::history_counts;
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
         let store = crate::open_test_store(&dir.path().join("library.sqlite")).unwrap();
-        let snapshot = imported_url_track("https://example.invalid/placeholder");
-        let mut current = snapshot.clone();
-        current.title = "Repaired".into();
-        store.save_track(&current).unwrap();
         for i in 0..260 {
+            let mut current = track();
+            current.id = format!("catalog:{i}");
+            current.provider_id = i.to_string();
+            current.title = format!("Song {i}");
+            current.duration_seconds = Some(180.);
+            current.provenance = serde_json::json!({});
+            store.save_track(&current).unwrap();
             history
-                .record(&i.to_string(), "import", &snapshot, None)
+                .record(&i.to_string(), "catalog", &current, None)
                 .unwrap();
+            current.album = Some("Tagged".into());
+            current.provenance["autotag"] = serde_json::json!({});
+            let path = save_named_asset(&store, dir.path(), &current, &format!("asset-{i}"));
+            std::fs::remove_file(path).unwrap();
         }
-        history.record("other", "catalog", &track(), None).unwrap();
-        for (query, availability, total, calls) in [
-            ("repaired", None, 260, 3),
-            ("repaired", Some("all"), 260, 3),
-            ("absent", None, 0, 0),
-            ("artist track", Some("not-downloaded"), 1, 1),
-            ("artist track", Some("downloaded"), 0, 1),
+        let mut first = track();
+        first.id = "catalog:0".into();
+        first.provider_id = "0".into();
+        first.title = "Song 0".into();
+        history.record("repeat", "catalog", &first, None).unwrap();
+        // Counts include the returned page's normal shared-file lookup.
+        for (query, availability, total, counts) in [
+            (Some("absent"), None, 0, (0, 0, 0)),
+            (Some("absent"), Some("downloaded"), 0, (0, 0, 0)),
+            // Text alone releases metadata after each chunk, including the repeated listing.
+            (Some("tagged"), Some("all"), 261, (3, 264, 3)),
+            (Some("tagged"), Some("not-downloaded"), 261, (3, 263, 3)),
+            (None, Some("downloaded"), 0, (0, 260, 2)),
+            (None, Some("not-downloaded"), 261, (3, 263, 3)),
         ] {
-            HISTORY_HYDRATIONS.with(|count| count.set(0));
+            history_counts::take();
             let page = history
                 .search(
                     &store,
                     PlaybackHistorySearchOptions {
-                        query: Some(query.into()),
+                        query: query.map(str::to_owned),
                         availability: availability.map(str::to_owned),
                         limit: 3,
                         offset: 255,
@@ -2469,8 +2557,46 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(page.total, total);
-            assert_eq!(page.items.len(), if total == 260 { 3 } else { 0 });
-            assert_eq!(HISTORY_HYDRATIONS.with(|count| count.get()), calls);
+            assert_eq!(page.items.len(), counts.0);
+            assert_eq!(history_counts::take(), counts, "{query:?} {availability:?}");
+        }
+    }
+
+    #[test]
+    fn history_search_skips_malformed_asset_alongside_valid_tags() {
+        let dir = tempdir().unwrap();
+        let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
+        let store = crate::open_test_store(&dir.path().join("library.sqlite")).unwrap();
+        for id in ["broken", "valid"] {
+            let snapshot = imported_url_track(&format!("https://example.invalid/{id}"));
+            history.record(id, "import", &snapshot, None).unwrap();
+            let mut current = snapshot;
+            current.title = "Catalog".into();
+            store.save_track(&current).unwrap();
+            current.album = Some("Tagged".into());
+            current.provenance["autotag"] = serde_json::json!({});
+            save_named_asset(&store, dir.path(), &current, id);
+        }
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("UPDATE local_assets SET payload='{' WHERE id='broken'", [])
+            .unwrap();
+        for (query, expected) in [("catalog", 2), ("tagged", 1)] {
+            let page = history
+                .search(
+                    &store,
+                    PlaybackHistorySearchOptions {
+                        query: Some(query.into()),
+                        limit: 10,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(page.total, expected);
+            if expected == 1 {
+                assert_eq!(page.items[0].session_id, "valid");
+            }
         }
     }
 

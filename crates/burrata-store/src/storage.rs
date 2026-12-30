@@ -302,6 +302,43 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
     Ok(())
 }
 
+#[cfg(feature = "test-support")]
+pub mod history_counts {
+    use std::cell::Cell;
+    thread_local! {
+        static HYDRATIONS: Cell<usize> = const { Cell::new(0) };
+        static MATCHES: Cell<usize> = const { Cell::new(0) };
+        static KEY_CHECKS: Cell<usize> = const { Cell::new(0) };
+    }
+    pub(super) fn hydrated() {
+        HYDRATIONS.with(|n| n.set(n.get() + 1));
+    }
+    pub(super) fn matched() {
+        MATCHES.with(|n| n.set(n.get() + 1));
+    }
+    pub(super) fn checked_keys() {
+        KEY_CHECKS.with(|n| n.set(n.get() + 1));
+    }
+    pub fn take() -> (usize, usize, usize) {
+        (
+            HYDRATIONS.with(|n| n.replace(0)),
+            MATCHES.with(|n| n.replace(0)),
+            KEY_CHECKS.with(|n| n.replace(0)),
+        )
+    }
+}
+
+/// Filter data only. A rejected batch may have different snapshots in a later batch.
+pub enum HistoryLookup {
+    Deleted,
+    ChangedIdentity,
+    Rejected,
+    Current {
+        metadata: Option<Box<Track>>,
+        available: bool,
+    },
+}
+
 pub struct Store {
     entity_presence: Mutex<HashMap<String, library::PresenceSlot>>,
     play_stats: play_stats::PlayStatsState,
@@ -3896,16 +3933,26 @@ impl Store {
         }))
     }
 
-    /// Display metadata only for history placeholders. Never use this for availability.
-    pub fn history_track_metadata(&self, ids: &[&str]) -> Result<HashMap<String, Track>> {
+    /// The predicate checks the snapshots in this batch without taking any locks.
+    pub fn history_lookup(
+        &self,
+        ids: &[&str],
+        text: bool,
+        availability: bool,
+        matches: impl Fn(&Track) -> bool,
+    ) -> Result<HashMap<String, HistoryLookup>> {
         let mut tracks = HashMap::new();
         for chunk in ids.chunks(256) {
             let conn = self.lock_connection()?;
             let placeholders = vec!["?"; chunk.len()].join(",");
+            let needs_assets = if availability {
+                "1"
+            } else {
+                "EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=l.recording_id
+                  AND CASE WHEN json_valid(a.payload) THEN json_type(a.payload,'$.track.provenance.autotag')='object' END)"
+            };
             let mut stmt = conn.prepare(&format!(
-                "SELECT l.id,l.metadata,r.favorite,r.disposition,r.manual_metadata,l.recording_id,s.value,
-                        EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=l.recording_id
-                               AND json_type(a.payload,'$.track.provenance.autotag')='object')
+                "SELECT l.id,l.metadata,r.favorite,r.disposition,r.manual_metadata,l.recording_id,s.value,{needs_assets}
                  FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
                  LEFT JOIN settings s ON s.key=('preferredAsset.' || l.recording_id)
                  WHERE l.id IN ({placeholders})"
@@ -3913,7 +3960,7 @@ impl Store {
             let mut rows = stmt
                 .query(rusqlite::params_from_iter(chunk.iter()))
                 .map_err(err)?;
-            let mut tagged = Vec::new();
+            let mut pending = Vec::new();
             while let Some(row) = rows.next().map_err(err)? {
                 let id: String = row.get(0).map_err(err)?;
                 let track = decode(row.get(1).map_err(err)?)?;
@@ -3924,54 +3971,105 @@ impl Store {
                 );
                 let (track, _) = apply_hydration_metadata(track, values)?;
                 if track.id != id {
-                    continue;
-                }
-                if row.get::<_, bool>(7).map_err(err)? {
+                    tracks.insert(id, HistoryLookup::ChangedIdentity);
+                } else if row.get::<_, bool>(7).map_err(err)? {
                     let preferred = row
                         .get::<_, Option<String>>(6)
                         .map_err(err)?
                         .map(decode::<String>)
                         .transpose()?;
-                    tagged.push((row.get::<_, String>(5).map_err(err)?, preferred, track));
+                    pending.push((row.get::<_, String>(5).map_err(err)?, preferred, track));
                 } else {
-                    tracks.insert(id, track);
+                    tracks.insert(
+                        id,
+                        HistoryLookup::Current {
+                            metadata: Some(Box::new(track)),
+                            available: false,
+                        },
+                    );
                 }
             }
-            if tagged.is_empty() {
+            if pending.is_empty() {
                 continue;
             }
-            let recordings = tagged.iter().map(|(id, _, _)| id.clone()).collect();
+            let recordings = pending.iter().map(|(id, _, _)| id.clone()).collect();
             let assets = recording_assets(&conn, &recordings)?;
             let settings = current_matching_settings(&conn);
             let mut keyed = None;
-            for (recording, preferred, mut track) in tagged {
-                if let Some(rows) = assets.get(&recording) {
+            for (recording, preferred, mut track) in pending {
+                let selected = assets.get(&recording).and_then(|rows| {
                     let eligible =
                         eligible_hydration_rows(self.hooks.as_ref(), rows, &track, &settings);
-                    if let Some((_, path, _, payload)) =
-                        select_hydration_asset(&eligible, preferred.as_deref())
-                    {
+                    select_hydration_asset(&eligible, preferred.as_deref())
+                });
+                let present = selected.as_ref().is_some_and(|row| {
+                    burrata_core::local_source::is_file_without_host(Path::new(&row.1))
+                });
+                let mut tagged = None;
+                if text {
+                    if let Some((_, _, _, payload)) = selected {
                         let asset: LocalAsset = decode(payload)?;
-                        // A missing tagged file still supplies tags unless a shared
-                        // file replaces it. Shared files never supply display text.
-                        if asset.track.provenance["autotag"].is_object()
-                            && (burrata_core::local_source::is_file_without_host(Path::new(&path))
-                                || local_matches::find_with_keys(
-                                    self.hooks.as_ref(),
-                                    &conn,
-                                    &track,
-                                    &settings,
-                                    *keyed.get_or_insert_with(|| {
-                                        local_matches::ensure_asset_keys(&conn).is_ok()
-                                    }),
-                                )?
-                                .is_none())
-                        {
-                            track = apply_autotag(track, &asset)?;
+                        if asset.track.provenance["autotag"].is_object() {
+                            tagged = Some(apply_autotag(track.clone(), &asset)?);
                         }
                     }
                 }
-                tracks.insert(track.id.clone(), track);
+                // Missing files still supply tags unless a shared file replaces them.
+                // Only resolve that ambiguity if it can change a snapshot's result.
+                if !present && !matches(&track) && !tagged.as_ref().is_some_and(&matches) {
+                    tracks.insert(track.id, HistoryLookup::Rejected);
+                    continue;
+                }
+                let shared = !present
+                    && (availability || tagged.is_some())
+                    && local_matches::find_with_keys(
+                        self.hooks.as_ref(),
+                        &conn,
+                        &track,
+                        &settings,
+                        *keyed
+                            .get_or_insert_with(|| local_matches::ensure_asset_keys(&conn).is_ok()),
+                    )?
+                    .is_some();
+                if !shared {
+                    if let Some(display) = tagged {
+                        track = display;
+                    }
+                }
+                tracks.insert(
+                    track.id.clone(),
+                    HistoryLookup::Current {
+                        metadata: text.then(|| Box::new(track)),
+                        available: present || shared,
+                    },
+                );
+            }
+        }
+        Ok(tracks)
+    }
+
+    /// Reuse the key freshness check only while holding the same writer lock.
+    pub fn history_page_tracks(&self, ids: &[&str]) -> Result<HashMap<String, Track>> {
+        let mut tracks = HashMap::new();
+        for chunk in ids.chunks(256) {
+            let conn = self.lock_connection()?;
+            let mut ready = false;
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT id,metadata FROM catalog_listings WHERE id IN ({placeholders})"
+                ))
+                .map_err(err)?;
+            let mut rows = stmt
+                .query(rusqlite::params_from_iter(chunk.iter()))
+                .map_err(err)?;
+            while let Some(row) = rows.next().map_err(err)? {
+                let id: String = row.get(0).map_err(err)?;
+                let track = decode(row.get(1).map_err(err)?)?;
+                tracks.insert(
+                    id,
+                    hydrate_with_match_keys(self.hooks.as_ref(), &conn, track, &mut ready)?,
+                );
             }
         }
         Ok(tracks)
@@ -15446,6 +15544,8 @@ fn finish_hydration(
     selected: Option<SelectedHydrationAsset>,
     shared: Option<(&Connection, String)>,
 ) -> Result<Track> {
+    #[cfg(feature = "test-support")]
+    history_counts::hydrated();
     let mut completed = None;
     if let Some(provenance) = track.provenance.as_object_mut() {
         provenance.remove("approximateExcerpt");

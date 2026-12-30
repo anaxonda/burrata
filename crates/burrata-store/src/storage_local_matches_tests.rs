@@ -166,6 +166,55 @@ fn exact_cross_provider_file_hydrates_without_merging_recordings() {
 }
 
 #[test]
+fn history_filters_follow_shared_file_replacement_of_missing_tags() {
+    let (dir, store) = db();
+    let requested = request();
+    store.save_track(&requested).unwrap();
+    let mut missing = asset(
+        "missing",
+        "Baba",
+        None,
+        &requested.artist,
+        None,
+        None,
+        &dir.path().join("missing.flac"),
+        false,
+    );
+    missing.track = requested.clone();
+    missing.recording_id = requested.id.clone();
+    missing.track.album = Some("Offline tags".into());
+    missing.track.provenance = serde_json::json!({"autotag": {}});
+    store.save_asset(&missing).unwrap();
+    for shared in [false, true] {
+        if shared {
+            add_matching_asset(&dir, &store, "replacement");
+        }
+        let hydrated = store.get_track(&requested.id).unwrap().unwrap();
+        assert_eq!(hydrated.local_availability == "available", shared);
+        for text in [false, true] {
+            let results = store
+                .history_lookup(&[&requested.id], text, true, |track| {
+                    !text || track.album == requested.album
+                })
+                .unwrap();
+            let HistoryLookup::Current {
+                metadata,
+                available,
+            } = &results[&requested.id]
+            else {
+                panic!("expected a current listing")
+            };
+            assert_eq!(*available, shared);
+            if text {
+                assert_eq!(metadata.as_ref().unwrap().album, hydrated.album);
+            } else {
+                assert!(metadata.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn a_playback_match_is_not_a_file_the_track_owns() {
     let (dir, store) = db();
     let requested = request();
