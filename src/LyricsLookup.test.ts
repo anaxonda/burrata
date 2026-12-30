@@ -499,7 +499,7 @@ describe("looking up words in lyrics", () => {
     lyricsLookup.set(true);
     lyricsTranslationChoice.set(true);
     let connection = DIRECT;
-    const translateLyrics = vi.fn(async (sourceHash: string) => ({ sourceHash, targetLanguage: "en", provider: "openRouter", model: connection.model, fallbackUsed: false, lines: LINES }));
+    const translateLyrics = vi.fn(async (sourceHash: string, _lines: unknown, _progress: unknown, _signal: AbortSignal, options?: {targetLanguage?: string}) => ({ sourceHash, targetLanguage: options?.targetLanguage ?? "en", provider: "openRouter", model: connection.model, fallbackUsed: false, lines: LINES }));
     const props = { translateLyrics, changeTranslationLanguage: vi.fn(async () => {}), wordLookup: { manage: true, translate: true, words: false, ai: DIRECT } };
     const { target } = await show(props);
     expect(translateLyrics).toHaveBeenCalledOnce();
@@ -521,6 +521,16 @@ describe("looking up words in lyrics", () => {
       expect(popup()!.querySelector(".lookup-language")!.textContent).toContain("Swedish");
       expect(translateLyrics).not.toHaveBeenCalled();
       expect(phrases()).toEqual([]);
+      if (state === "enabled") {
+        await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
+        const retry = target.querySelector<HTMLButtonElement>(".translation-notice button")!;
+        expect(retry?.textContent).toBe("Retry translation");
+        expect(translateLyrics).not.toHaveBeenCalled();
+        await click(retry);
+        expect(translateLyrics).toHaveBeenCalledOnce();
+        expect(translateLyrics.mock.calls[0]?.[4]?.targetLanguage).toBe("sv");
+        expect(target.querySelector(".translation-notice")).toBeNull();
+      }
       if (state === "delayed") {
         destroy!(); document.body.innerHTML = "";
         await show({ ...props, track: { ...track, id: "next", title: "Next" }, wordLookup: { ...props.wordLookup, ai: connection } });

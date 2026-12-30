@@ -351,9 +351,11 @@ describe("LyricsPanel", () => {
     expect(target.querySelector(".lyrics-menu")?.textContent).not.toContain("Next line in");
     target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
     const preview = target.querySelector(".lyrics-timing-notice small")!;
+    expect(target.querySelector("p.active")?.textContent).toBe("Current cue");
     expect(preview.textContent).toBe("Next line in 9.9 s");
     target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click(); await settle();
     expect(target.querySelector("p.active")?.textContent).toBe("Current cue");
+    expect(target.querySelector(".lyrics-timing-notice small")).toBe(preview);
     expect(preview.textContent).toBe("Next line in 10.0 s");
   });
   it("highlights a line later by the output delay, separate from the per-song timing offset",async()=>{
@@ -528,11 +530,68 @@ describe("LyricsPanel", () => {
     expect(target.querySelector(".lyrics-sync")?.textContent).toContain("Synced to the identified audio");
   });
 
-  it("bounds the scrolling menu between the phone heading and player even with extra notices", async () => {
+  it("resets cancelling saved and identified offsets through a seek and remount", async () => {
+    const key = JSON.stringify([track.provider, track.providerId, "cancel", 0]);
+    lyricsTiming.set(key, 2);
+    const result: CurrentTrackLyrics = {status:"synced", provider:"lrclib", sourceHash:"cancel", lines:[{timeSeconds:10,text:"Verse"}]};
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(LyricsPanelScopeHarness, {target, props:{initialTrack:track, initialPosition:10, pinned:true,
+      loadLyrics:async () => result, syncLyrics:async () => ({offsetSeconds:-2})}});
+    destroy = () => unmount(instance);
+    await settle();
+    target.querySelector<HTMLButtonElement>(".lyrics-sync button")!.click(); await settle();
+    const reset = target.querySelector<HTMLButtonElement>(".lyrics-reset")!;
+    expect(reset.textContent).toBe("0.0 s");
+    expect(reset.disabled).toBe(false);
+    reset.click(); await settle();
+    expect(reset.disabled).toBe(true);
+    expect(target.querySelector("p.active")?.textContent).toBe("Verse");
+    instance.seek(9); await settle();
+    expect(target.querySelector("p.active")).toBeNull();
+    expect(lyricsTiming.get(key)).toBe(0);
+    await destroy();
+    const next = render(result, 9, {pinned:true}); await settle();
+    expect(next.target.querySelector(".lyrics-reset")?.textContent).toBe("0.0 s");
+  });
+
+  it("uses the unrounded identification offset for Space near the midpoint between cues", async () => {
+    const {target} = render({status:"synced", provider:"lrclib", lines:[
+      {timeSeconds:10,text:"First"}, {timeSeconds:11,text:"Second"},
+    ]}, 10.48, {pinned:true, syncLyrics:async () => ({offsetSeconds:0.04})});
+    await settle();
+    target.querySelector<HTMLButtonElement>(".lyrics-sync button")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
+    window.dispatchEvent(new KeyboardEvent("keydown", {code:"Space", key:" ", bubbles:true, cancelable:true}));
+    await settle();
+    expect(target.querySelector(".lyrics-timing-notice span")?.textContent).toBe("1 tap · −0.5 s");
+  });
+
+  it("applies the phone menu rule and keeps the last action working with extra notices", async () => {
+    // jsdom can check selector matching and activation, but has no layout or hit testing.
     // @ts-expect-error Node types are outside the app tsconfig.
     const { readFileSync } = await import("node:fs");
     const css = readFileSync("src/phone-layout.css", "utf8");
-    const rule = css.split(".phone-player-tabs .lyrics-menu-content {")[1].split("}")[0];
+    const [, selector, rule] = css.match(/([^{}]*\.phone-player-tabs \.lyrics-menu-content)\s*\{([^}]+)\}/)!;
+    const findLyrics = vi.fn(async () => ({scopeId:"scope",status:"ok",candidates:[]}));
+    const {target} = render({status:"synced",provider:"lrclib",sourceHash:"phone",lines:[{timeSeconds:1,text:"Verse"}]},
+      0, {inlineRequested:true, pinned:true, syncLyrics:async () => null, findLyrics, chooseLyrics:vi.fn()});
+    const shell = document.createElement("div");
+    shell.className = "app-shell phone phone-np np-expanded";
+    shell.style.cssText = "width:320px;height:568px";
+    document.body.append(shell);
+    shell.append(target);
+    target.className = "phone-player-tabs";
+    await settle();
+    target.querySelector<HTMLElement>(".lyrics-menu summary")!.click(); await settle();
+    const menu = target.querySelector<HTMLElement>(".lyrics-menu-content")!;
+    expect(menu.matches(selector!.trim())).toBe(true);
+    menu.querySelector<HTMLButtonElement>(".lyrics-sync button")!.click(); await settle();
+    expect(menu.querySelector(".lyrics-sync [role=status]")).toBeTruthy();
+    const buttons = menu.querySelectorAll("button");
+    const last = buttons[buttons.length - 1]!;
+    expect(last.textContent).toBe("Other lyric results");
+    last.click(); await settle();
+    expect(findLyrics).toHaveBeenCalledOnce();
     expect(rule).toContain("top: min(100% + 4px, 56px)");
     expect(rule).toContain("max-height: calc(100dvh - var(--np-head) - 56px - var(--np-bar) - 8px)");
     expect(rule).toContain("overflow-y: auto");
