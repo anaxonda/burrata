@@ -448,6 +448,8 @@ struct JobEntry {
 pub struct AlbumLoudnessJobs {
     jobs: Mutex<HashMap<String, JobEntry>>,
     pub(crate) finished: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) record_resolutions: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl AlbumLoudnessJobs {
@@ -555,6 +557,8 @@ impl AlbumLoudnessJobs {
                     Ok("already-measured")
                 } else {
                     measure_track(
+                        #[cfg(test)]
+                        manager.record_resolutions.get(),
                         &store,
                         &acquisition,
                         track,
@@ -661,6 +665,7 @@ pub(crate) fn validate_tracks(tracks: &[Track]) -> Result<(), String> {
 }
 
 async fn measure_track(
+    #[cfg(test)] record: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
     store: &Arc<Store>,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -681,6 +686,11 @@ async fn measure_track(
         .await
         .map(|_| ())
     } else {
+        #[cfg(test)]
+        if let Some(record) = record {
+            record.send(track.id.clone()).unwrap();
+            return Err("Test resolver stopped before download".into());
+        }
         measure_stream_track(store, acquisition, track, cancel).await
     }
 }

@@ -269,6 +269,38 @@ impl Conditions {
         })
     }
 
+    fn start_pending(
+        &self,
+        store: &Arc<Store>,
+        jobs: &Arc<AlbumLoudnessJobs>,
+        acquisition: &Arc<AcquisitionManager>,
+        policy: MeasureOnlineSongs,
+        pending: &mut Vec<Track>,
+        wake: &watch::Receiver<Trigger>,
+    ) -> Option<String> {
+        let mut track = self.eligible(store, policy, pending)?.clone();
+        // A download can start or finish while earlier songs are measured.
+        if track.asset_id.is_none() {
+            if store.download_pending_for_track(&track.id).unwrap_or(true) {
+                pending.remove(0);
+                return None;
+            }
+            prefer_saved_copy(store, &mut track);
+        }
+        let tools = store.settings().ok().map(|s| {
+            (
+                burrata_providers::tools::executable(&s.ffmpeg_path, "ffmpeg"),
+                burrata_providers::tools::executable(&s.ffprobe_path, "ffprobe"),
+            )
+        });
+        if wake.has_changed().unwrap_or(true) {
+            return None;
+        }
+        jobs.start_batch(store.clone(), acquisition.clone(), vec![track], tools, true)
+            .ok()
+            .map(|job| job.job_id)
+    }
+
     async fn read(ahead: bool, restricted: &mut bool) -> Self {
         let (cost, saver, network) = host_conditions(ahead).await;
         let metered = cost.restrict_wifi(restricted);
@@ -356,37 +388,17 @@ pub(super) fn listen(service: Weak<PlaybackService>, mut wake: watch::Receiver<T
                     previous = Some(conditions.clone());
                 }
                 if running.is_none() {
-                    if let Some(track) =
-                        conditions.eligible(&store, settings.measure_online_songs, &pending)
-                    {
-                        // A download can start or finish while earlier songs are measured.
-                        let mut track = track.clone();
-                        if track.asset_id.is_none() {
-                            if store.download_pending_for_track(&track.id).unwrap_or(true) {
-                                pending.remove(0);
-                                continue;
-                            }
-                            prefer_saved_copy(&store, &mut track);
-                        }
-                        let tools = store.settings().ok().map(|s| {
-                            (
-                                burrata_providers::tools::executable(&s.ffmpeg_path, "ffmpeg"),
-                                burrata_providers::tools::executable(&s.ffprobe_path, "ffprobe"),
-                            )
-                        });
-                        if wake.has_changed().unwrap_or(true) {
-                            break;
-                        }
-                        running = jobs
-                            .start_batch(
-                                store.clone(),
-                                acquisition.clone(),
-                                vec![track],
-                                tools,
-                                true,
-                            )
-                            .ok()
-                            .map(|job| job.job_id);
+                    let count = pending.len();
+                    running = conditions.start_pending(
+                        &store,
+                        &jobs,
+                        &acquisition,
+                        settings.measure_online_songs,
+                        &mut pending,
+                        &wake,
+                    );
+                    if pending.len() != count {
+                        continue;
                     }
                 }
                 tokio::select! {
@@ -640,8 +652,52 @@ mod tests {
         assert!(Album::playing(&s, Trigger::from_state(&s), &settings).is_none());
     }
 
-    #[test]
-    fn importing_only_volume_requires_review_before_album_downloads() {
+    async fn check_album_dispatch(store: Arc<Store>, settings: &LoudnessSettings, approved: bool) {
+        let state = playing();
+        let trigger = Trigger::from_state(&state);
+        let (_sender, wake) = watch::channel(trigger);
+        let album = Album::playing(&state, trigger, settings).unwrap();
+        let policy = settings.measure_online_songs;
+        let mut pending = album.pending(
+            &store,
+            policy != MeasureOnlineSongs::Played,
+            &HashSet::new(),
+        );
+        let connections = Arc::new(
+            burrata_providers::connections::ConnectionManager::with_keyring(
+                store.clone(),
+                burrata_providers::connections::MemoryCredentialStore::new(),
+            ),
+        );
+        let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        ));
+        let jobs = AlbumLoudnessJobs::new();
+        let (record, mut calls) = mpsc::unbounded_channel();
+        jobs.record_resolutions.set(record).unwrap();
+        for metered in [true, false] {
+            let conditions = Conditions {
+                network: "test".into(),
+                paused: false,
+                metered,
+            };
+            let started =
+                conditions.start_pending(&store, &jobs, &acquisition, policy, &mut pending, &wake);
+            let expected = approved && (!metered || policy == MeasureOnlineSongs::Always);
+            assert_eq!(started.is_some(), expected);
+            if expected {
+                tokio::time::timeout(Duration::from_secs(5), jobs.finished.notified())
+                    .await
+                    .unwrap();
+                assert_eq!(calls.try_recv().unwrap(), "jellyfin:third");
+            }
+            assert!(calls.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn importing_only_volume_requires_review_before_album_downloads() {
         use crate::backup_manager::BackupManager;
         use crate::backup_state::{SettingsArchive, SettingsImportSelection};
         use crate::loudness_manager::{load_settings, SETTINGS_KEY};
@@ -655,6 +711,31 @@ mod tests {
             let data = tempfile::tempdir().unwrap();
             let db = data.path().join("library.sqlite");
             let store = Arc::new(crate::storage_open::open_store(&db).unwrap());
+            // A settings-only review is already open with stream analysis enabled.
+            let marker = restore_work_policy::pause_selected_for_settings_import(
+                None,
+                &[AutomaticWorkKind::BackgroundStreamMediaAnalysis],
+            )
+            .unwrap()
+            .unwrap();
+            store
+                .set_json_preference(restore_work_policy::PREFERENCE_KEY, &marker)
+                .unwrap();
+            let initial = restore_work_policy::state(&store, &no_enrichment_progress).unwrap();
+            let previous = restore_work_policy::review(
+                &store,
+                ResumeAutomaticWork {
+                    revision: initial.revision,
+                    background_stream_media_analysis: true,
+                    ..Default::default()
+                },
+                &no_enrichment_progress,
+            )
+            .unwrap();
+            assert_eq!(
+                previous.measure_online_songs,
+                Some(MeasureOnlineSongs::Played)
+            );
             let history = PlaybackHistory::open_with_barrier(
                 &data.path().join("history.sqlite"),
                 store.library_write_barrier(),
@@ -703,49 +784,46 @@ mod tests {
                 ),
                 ahead
             );
-            let state = playing();
-            let album = Album::playing(&state, Trigger::from_state(&state), &settings).unwrap();
-            let pending = album.pending(&store, ahead, &HashSet::new());
-            let candidate = |store: &Store, metered| {
-                Conditions {
-                    network: "test".into(),
-                    paused: false,
-                    metered,
-                }
-                .eligible(store, settings.measure_online_songs, &pending)
-                .map(|track| track.id.as_str())
-            };
-            assert_eq!(candidate(&store, true), None);
-            assert_eq!(candidate(&store, false), None);
+            let store = Arc::new(store);
             if ahead {
+                let stale = ResumeAutomaticWork {
+                    revision: previous.revision,
+                    background_stream_media_analysis: true,
+                    ..Default::default()
+                };
+                assert!(
+                    restore_work_policy::review(&store, stale, &no_enrichment_progress).is_err()
+                );
+                check_album_dispatch(store.clone(), &settings, false).await;
                 restore_work_policy::review(
                     &store,
-                    ResumeAutomaticWork::default(),
+                    ResumeAutomaticWork {
+                        revision: review.revision,
+                        ..Default::default()
+                    },
                     &no_enrichment_progress,
                 )
                 .unwrap();
                 drop(store);
-                let store = crate::storage_open::open_store(&db).unwrap();
+                let store = Arc::new(crate::storage_open::open_store(&db).unwrap());
                 let reopened = restore_work_policy::state(&store, &no_enrichment_progress).unwrap();
                 assert!(reopened.snapshot_id.is_none());
                 assert!(reopened.reviewed_at.is_some());
                 assert_eq!(reopened.measure_online_songs, Some(policy));
-                assert_eq!(candidate(&store, true), None);
-                assert_eq!(candidate(&store, false), None);
+                check_album_dispatch(store.clone(), &settings, false).await;
                 restore_work_policy::review(
                     &store,
                     ResumeAutomaticWork {
+                        revision: reopened.revision,
                         background_stream_media_analysis: true,
                         ..Default::default()
                     },
                     &no_enrichment_progress,
                 )
                 .unwrap();
-                assert_eq!(candidate(&store, false), Some("jellyfin:third"));
-                assert_eq!(
-                    candidate(&store, true).is_some(),
-                    policy == MeasureOnlineSongs::Always
-                );
+                check_album_dispatch(store, &settings, true).await;
+            } else {
+                check_album_dispatch(store, &settings, false).await;
             }
         }
     }

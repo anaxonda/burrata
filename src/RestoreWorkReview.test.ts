@@ -6,9 +6,11 @@ const mocks = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("./lib/api", () => ({ call: mocks.call }));
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import { importBackupSettings } from "./lib/backup-settings-import";
 import RestoreWorkReview from "./RestoreWorkReview.svelte";
 
 const pausedPolicy = {
+  revision: "before",
   reviewRequired: true,
   snapshotId: "snapshot-test",
   reviewedAt: null,
@@ -64,6 +66,7 @@ describe("RestoreWorkReview", () => {
     await settle();
     expect(call).toHaveBeenNthCalledWith(2, "review_restored_automatic_work", {
       resume: {
+        revision: "before",
         metadataRetagAnalysis: true,
         assetAutotag: false,
         backgroundSourcePreparation: false,
@@ -75,6 +78,53 @@ describe("RestoreWorkReview", () => {
     expect(onReviewed).toHaveBeenCalledTimes(2);
     expect(onReviewed.mock.calls[1][0].reviewRequired).toBe(false);
     expect(onReviewed.mock.calls[1][0].categories.find((category: { kind: string }) => category.kind === "background_stream_media_analysis").paused).toBe(false);
+  });
+
+  it("reloads a mounted review before allowing an imported Always ahead choice", async () => {
+    const before = {
+      ...pausedPolicy, reviewRequired: false, reviewedAt: "2026-12-29T12:00:00Z",
+      categories: pausedPolicy.categories.map(category => ({ ...category, paused: false })),
+    };
+    const after = { ...pausedPolicy, revision: "after", measureOnlineSongs: "always" };
+    mocks.call.mockResolvedValueOnce(before).mockResolvedValueOnce({}).mockResolvedValueOnce(after);
+    const instance = mount(RestoreWorkReview, { target: document.body });
+    destroy = () => unmount(instance);
+    await settle();
+    const stream = () => document.querySelectorAll<HTMLInputElement>("input")[3];
+    expect(stream().checked).toBe(true);
+    expect(document.body.textContent).toContain("On playback");
+
+    await importBackupSettings("preview", { application: false, preferenceKeys: ["loudness.v1"], frontendPreferenceKeys: [] });
+    await settle();
+    expect(mocks.call).toHaveBeenNthCalledWith(2, "apply_backup_settings", expect.anything());
+    expect(mocks.call).toHaveBeenNthCalledWith(3, "get_restore_work_policy");
+    expect(stream().checked).toBe(false);
+    expect(document.body.textContent).toContain("“Always ahead” lets Burrata download unplayed songs even on mobile data.");
+    expect(document.body.textContent).toContain("Mobile data charges may apply.");
+    mocks.call.mockResolvedValueOnce(after);
+    document.querySelector("button")!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenLastCalledWith("review_restored_automatic_work", {
+      resume: expect.objectContaining({ revision: "after", backgroundStreamMediaAnalysis: false }),
+    });
+  });
+
+  it("shows a stale save error with the new policy and clears old selections", async () => {
+    const message = "Automatic work settings changed. Review your choices again.";
+    mocks.call.mockResolvedValueOnce(pausedPolicy)
+      .mockRejectedValueOnce(new Error(message))
+      .mockResolvedValueOnce({ ...pausedPolicy, revision: "new", measureOnlineSongs: "always" });
+    const instance = mount(RestoreWorkReview, { target: document.body });
+    destroy = () => unmount(instance);
+    await settle();
+    document.querySelectorAll("input")[3].click();
+    await settle();
+    document.querySelector("button")!.click();
+    await settle();
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(message);
+    expect(document.querySelectorAll("input")[3].checked).toBe(false);
+    expect(document.body.textContent).toContain("Mobile data charges may apply.");
+    expect(document.body.textContent).not.toContain("was resumed");
   });
 
   it.each([
@@ -135,6 +185,7 @@ describe("RestoreWorkReview", () => {
 
     expect(call).toHaveBeenNthCalledWith(2, "review_restored_automatic_work", {
       resume: {
+        revision: "before",
         metadataRetagAnalysis: true,
         assetAutotag: false,
         backgroundSourcePreparation: true,

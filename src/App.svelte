@@ -157,6 +157,7 @@
   }
   import LibraryCleanup from "./LibraryCleanup.svelte";
   import EnrichmentReview from "./EnrichmentReview.svelte";
+  import { importBackupSettings } from "./lib/backup-settings-import";
   import type { BackupInspection, BackupMediaEstimate, BackupMediaRootPreview, BackupProgress, BackupSchedule, SettingsImportPreview, SettingsImportSelection } from "./BackupRestore.svelte";
   import type { ImportChoice } from "./ImportHub.svelte";
   import type { DirectoryBrowserLocation, DirectoryBrowserSnapshot } from "./DirectoryBrowser.svelte";
@@ -10530,7 +10531,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       streamMediaAnalysisRestorePolicyReady = false;
       streamMediaAnalysisRestorePaused = true;
     }
-    const result = await call<{ frontendPreferences?: Record<string, unknown> }>("apply_backup_settings", { previewId, selection });
+    const result = await importBackupSettings(previewId, selection);
     let frontendPreferencesPending = false;
     if (result.frontendPreferences && Object.keys(result.frontendPreferences).length) {
       try {

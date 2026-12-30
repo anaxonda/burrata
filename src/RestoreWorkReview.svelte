@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { LoudnessSettings } from "./lib/loudness-normalization";
+  import { settingsImports } from "./lib/backup-settings-import";
   import { call } from "./lib/api";
 
   type WorkKind = "metadata_retag_analysis" | "asset_autotag" | "background_source_preparation" | "background_stream_media_analysis" | "playlist_enrichment";
@@ -13,6 +14,7 @@
     progress?: { done: number; remaining: number; skipped: number };
   };
   type Policy = {
+    revision?: string | null;
     reviewRequired: boolean;
     snapshotId: string | null;
     reviewedAt: string | null;
@@ -70,38 +72,59 @@
     },
   };
 
-  async function load() {
+  let request = 0;
+  async function load(message = "") {
+    const current = ++request;
+    policy = null;
+    notice = "";
+    saving = false;
     loading = true;
-    error = "";
+    error = message;
     try {
-      policy = await call<Policy>("get_restore_work_policy");
+      const fresh = await call<Policy>("get_restore_work_policy");
+      if (current !== request) return;
+      policy = fresh;
+      for (const key of Object.keys(resume) as (keyof Resume)[]) resume[key] = false;
       for (const category of policy.categories) resume[copy[category.kind].resumeKey] = !category.paused;
       onReviewed?.(policy);
     } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure);
+      if (current === request) error = failure instanceof Error ? failure.message : String(failure);
     } finally {
-      loading = false;
+      if (current === request) loading = false;
     }
   }
 
   async function saveReview() {
     if (saving || !policy) return;
+    const current = ++request;
     saving = true; error = ""; notice = "";
     try {
-      policy = await call<Policy>("review_restored_automatic_work", { resume });
+      const reviewed = await call<Policy>("review_restored_automatic_work", {
+        resume: { ...resume, revision: policy.revision ?? null },
+      });
+      if (current !== request) return;
+      policy = reviewed;
       onReviewed?.(policy);
       notice = Object.values(resume).some(Boolean)
         ? "Your selected automatic work was resumed. Unselected categories remain paused."
         : "Review saved. Automatic work remains paused.";
     } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure);
-      await load();
+      if (current !== request) return;
+      await load(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      saving = false;
+      if (current === request) saving = false;
     }
   }
 
-  onMount(() => { void load(); });
+  onMount(() => {
+    const reload = () => void load();
+    settingsImports.addEventListener("applied", reload);
+    reload();
+    return () => {
+      request++;
+      settingsImports.removeEventListener("applied", reload);
+    };
+  });
 </script>
 
 {#if policy?.snapshotId || policy?.reviewRequired || policy?.reviewedAt || loading || error}
