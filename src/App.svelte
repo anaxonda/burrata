@@ -12009,7 +12009,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           // Only the changed keys, so unsaved edits elsewhere in Settings survive.
           const next = { ...settings } as Record<string, unknown>;
           for (const key of keys) if (key in fresh) next[key] = (fresh as unknown as Record<string, unknown>)[key];
+          const regroup = next.hideLibraryDuplicates !== settings.hideLibraryDuplicates;
           settings = next as unknown as Settings;
+          // The server picks the rows; the page request itself doesn't depend on this setting.
+          if (regroup && desktop() && showsLocalTrackTable(view)) void loadLocalPage(false, localPageOptions());
         }).catch(() => {});
       });
       register<{reason?: string}>("monochrome-check-needed", () => {

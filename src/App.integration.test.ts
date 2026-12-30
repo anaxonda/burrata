@@ -2239,6 +2239,34 @@ describe("selected playback restore startup gate", () => {
     expect(localStorage.getItem(key)).toContain("Changed title");
   });
 
+  it("reloads the open Library when another client changes the duplicates setting", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    const handlers = new Map<string, (event: { event: string; id: number; payload: unknown }) => void>();
+    mocks.listen.mockImplementation(async (event: string, handler: (event: { event: string; id: number; payload: unknown }) => void) => {
+      handlers.set(event, handler);
+      return () => {};
+    });
+    let hide = false;
+    mocks.call.mockImplementation(async (command, args) => {
+      const value = await original(command, args);
+      return command === "get_settings" ? { ...(value as object), hideLibraryDuplicates: hide } : value;
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const pages = () => mocks.call.mock.calls.filter(([name]) => name === "list_tracks_page").length;
+    const before = pages();
+    const change = async (key: string) => {
+      handlers.get("settings-changed")!({ event: "settings-changed", id: 1, payload: { keys: [key] } });
+      await settle();
+    };
+    await change("hideLibraryDuplicates");
+    expect(pages()).toBe(before);
+    hide = true;
+    await change("hideLibraryDuplicates");
+    expect(pages()).toBe(before + 1);
+  });
+
   it("releases startup maintenance only after the first Library page settles", async () => {
     const original = mocks.call.getMockImplementation()!;
     let finishPage!: (page: { tracks: Track[]; total: number }) => void;
