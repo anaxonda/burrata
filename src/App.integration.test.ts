@@ -15271,6 +15271,23 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>('.player-overflow-item[data-action="timing"]')!.click(); await settle();
     }
     const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
+    it("keeps speaker delay visible until the next refresh recovers the device", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      let offline = true;
+      try {
+        await openTiming(gridTrack, 200, command => {
+          if (offline && command === "get_output_delay") throw new Error("Device unavailable");
+        });
+        expect(document.querySelector(".dm .od-error")?.textContent).toContain("Trying again shortly");
+        expect(button("+0.01")!.disabled).toBe(true);
+        offline = false;
+        await vi.advanceTimersByTimeAsync(15_000);
+        await settle();
+        expect(document.querySelector(".dm .od-error")).toBeNull();
+        expect(document.querySelector(".dm .od-line")?.textContent).toBe("Playing on: Speakers · 0.20 s late (measured)");
+        expect(button("+0.01")!.disabled).toBe(false);
+      } finally { vi.useRealTimers(); }
+    });
     it("opens the same timing menu from lyrics and Now Playing with the current line", async () => {
       await openTiming(gridTrack, 200, command => command === "get_current_track_lyrics"
         ? { status: "synced", provider: "lrclib", lines: [{ timeSeconds: 1, text: "First cue" }] } : undefined);

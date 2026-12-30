@@ -61,7 +61,7 @@
       {/if}
       {#if error}<p class="od-error" role="alert">{error}</p>{/if}
       <span>Fine adjustment</span>
-      <TimingAdjust speaker {adjustment} disabled={busy} onReset={record?.measuredDelayMs != null || latencyMs !== 0 ? onReset : undefined} />
+      <TimingAdjust speaker {adjustment} disabled={busy || (!record && Boolean(error))} onReset={record?.measuredDelayMs != null || latencyMs !== 0 ? onReset : undefined} />
     </section>
   {/if}
   {@render afterSpeaker?.()}

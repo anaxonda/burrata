@@ -1622,7 +1622,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       } else {
         record = loadWebRecord(localStorage, webDeviceKey(activeWebAudio()?.sinkId), "This browser", webSystemDelayMs(webAudioContext()));
       }
-    } catch (error) { if (surface) outputDelayError = humanMessage(error instanceof Error ? error.message : String(error)); return false; }
+    } catch (error) {
+      if (!outputDelay) outputDelayError = "Couldn’t read the speaker delay. Trying again shortly.";
+      else if (surface) outputDelayError = humanMessage(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+    if (!outputDelay) outputDelayError = "";
     const changed = !outputDelay || outputDelay.deviceKey !== record.deviceKey;
     outputDelay = record;
     if (changed) {
