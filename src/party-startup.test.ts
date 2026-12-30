@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { webDevice } from "./lib/web-device.svelte";
 
 const boot = vi.hoisted(() => ({ mount: vi.fn(), app: vi.fn(), installWebPlayer: vi.fn() }));
@@ -9,6 +9,15 @@ vi.mock("./lib/web-player", () => ({ installWebPlayer: boot.installWebPlayer }))
 vi.mock("./lib/native-dropdown", () => ({ installNativeDropdowns: vi.fn() }));
 vi.mock("./lib/page-scroll", () => ({ installPageScroll: vi.fn() }));
 vi.mock("./lib/viewport-reset", () => ({ keepDocumentAtTop: vi.fn() }));
+
+beforeEach(() => {
+  sessionStorage.clear();
+  const listeners = vi.spyOn(window, "addEventListener");
+  return () => {
+    for (const [name, listener] of listeners.mock.calls) if (name === "vite:preloadError") window.removeEventListener(name, listener);
+    listeners.mockRestore();
+  };
+});
 
 it("starts an installed party tab on App with scoped HTTP and reloads stale chunks only once", async () => {
   document.body.innerHTML = '<link rel="manifest"><div id="app"></div>';
@@ -52,6 +61,45 @@ it("starts an installed party tab on App with scoped HTTP and reloads stale chun
     webDevice.detach();
     if (any) Object.defineProperty(AbortSignal, "any", any);
     if (old) Object.defineProperty(AbortSignal.prototype, "throwIfAborted", old);
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["owner", "guest"])("defers a stale chunk reload while the %s browser is playing", async role => {
+  vi.resetModules();
+  const { webDevice: device } = await import("./lib/web-device.svelte");
+  document.body.innerHTML = '<div id="app"></div>';
+  const reload = vi.fn();
+  vi.stubGlobal("location", { hash: "", pathname: "/", search: "", reload });
+  vi.stubGlobal("fetch", async (url: string) => Response.json(url === "/v1/web/session"
+    ? { role, hostId: "fixture" } : { structuredContent: { result: { kind: role } } }));
+  let status = "playing";
+  let changed!: () => void;
+  const off = vi.fn();
+  const backend = {
+    snapshot: () => ({ status }),
+    on: vi.fn((_name, fn) => { changed = fn; return off; }),
+    command: vi.fn(), dispose: vi.fn(),
+  };
+  boot.installWebPlayer.mockResolvedValue({ backend, otherSession: async () => null });
+  try {
+    await import("./main");
+    await vi.waitFor(() => expect(device.active?.guest).toBe(role === "guest"));
+    const mismatch = () => window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    mismatch();
+    mismatch();
+    expect(backend.on).toHaveBeenCalledOnce();
+    expect(backend.command).not.toHaveBeenCalled();
+    expect(backend.dispose).not.toHaveBeenCalled();
+    changed();
+    expect(reload).not.toHaveBeenCalled();
+    status = "idle";
+    changed();
+    expect(off).toHaveBeenCalledOnce();
+    mismatch();
+    expect(reload).toHaveBeenCalledOnce();
+  } finally {
+    device.detach();
     vi.unstubAllGlobals();
   }
 });

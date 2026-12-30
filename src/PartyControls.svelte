@@ -19,8 +19,9 @@
     output: { remote: boolean; target: string | null; otherQueue?: boolean };
     outputError?: string;
   };
-  let { summary, integrated = false, owner = false, onchange }: {
-    summary: RoleSummary;
+  let { summary, children, integrated = false, owner = false, onchange }: {
+    summary?: RoleSummary;
+    children?: import("svelte").Snippet;
     integrated?: boolean;
     owner?: boolean;
     onchange?: () => void;
@@ -48,8 +49,9 @@
       if (serial === ticket) error = errorText(failure, "Could not read the party.");
     }
   }
+  const hasRoles = $derived(!!summary);
   $effect(() => {
-    if (!open) return;
+    if (!open || !hasRoles) return;
     void refresh();
     const timer = setInterval(() => void refresh(), 2500);
     return () => { clearInterval(timer); serial++; };
@@ -85,10 +87,11 @@
 </script>
 
 <button type="button" class="secondary" data-testid="party-controls-open" onclick={() => { partyId = ""; view = undefined; error = ""; editing = false; open = true; }}>
-  {summary.isHost ? "Host controls" : "Party roles"}{summary.isHost && (summary.pending || summary.request) ? " · Request" : ""}
+  {integrated ? "Party" : summary?.isHost ? "Host controls" : "Party roles"}{summary?.isHost && (summary.pending || summary.request) ? " · Request" : ""}
 </button>
 {#if open}
   <SharingSheet title="Party roles" onclose={() => open = false}>
+    {#if children}<div class="actions">{@render children()}</div>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
     {#if view}
       {@const s = view}
@@ -160,7 +163,7 @@
           {/if}
         {/if}
       </div>
-    {:else if !error}
+    {:else if summary && !error}
       <p role="status">Loading party…</p>
     {/if}
   </SharingSheet>

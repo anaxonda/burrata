@@ -15,8 +15,9 @@ it("leaves Cancel and Save of Party permissions at the bottom of their sheet, no
   expect(page).not.toContain(".party-panel");
 });
 
-it("cuts long party and guest names with an ellipsis", () => {
-  const css = guest.match(/\.party-session strong, \.party-session > button \{([^}]*)\}/)?.[1];
+it("keeps the party header to one row and truncates long names", () => {
+  expect(guest).toMatch(/\.party-session \{[^}]*height: 44px/);
+  const css = guest.match(/\.party-session strong, \.party-session > :global\(button\) \{([^}]*)\}/)?.[1];
   for (const part of ["min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"]) expect(css).toContain(part);
 });
 
@@ -30,4 +31,12 @@ it("sizes the portrait queue row to its header, optional votes and expanded list
 
 it("leaves room for majority and the number spinner in Votes needed", () => {
   expect(readFileSync("src/PartyPanel.svelte", "utf8")).toMatch(/input\[placeholder="majority"\] \{ width: 7rem;/);
+});
+
+it("centres the party play button without adding a spacer to the mini player", () => {
+  const phone: string = readFileSync("src/phone-layout.css", "utf8");
+  expect(phone).toMatch(/\.phone\.phone-np [^{]*\.party-transport:has\(\.play-button \+ \.party-vote\)::before \{[^}]*width: 44px/);
+  expect(phone).toMatch(/playback-queue-panel > \.list-header \{ padding-inline: 18px 10px/);
+  expect(readFileSync("src/PlaybackQueuePanel.svelte", "utf8")).toMatch(/\.party-remove \{ order: 3;/);
+  expect(guest).toMatch(/\.party-ended \{ display: grid; gap: 1rem;/);
 });

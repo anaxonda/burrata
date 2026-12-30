@@ -9320,11 +9320,19 @@ describe("saved recording navigation", () => {
       webDevice.me = { kind: "guest", permissions: { ...permissions, beats: false, searchOnline: false } };
       await settle();
       expect(document.querySelector("#dual-tempo-setting, #lyrics-lookup-setting, #np-ring")).toBeNull();
-      eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
-        requestId: "forbidden-settings", target: { kind: "view", view: "settings", settingsCategory: "connections", settingsTarget: "devices-sharing-title" },
-      } });
+      document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!.click();
       await settle();
-      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "forbidden-settings", status: "failed" }));
+      expect(document.querySelector("main")?.dataset.view).toBe("library");
+      // The category alone must be rejected before navigation. A bad target has its own check.
+      for (const settingsTarget of [undefined, "devices-sharing-title"]) {
+        const requestId = settingsTarget ? "forbidden-target" : "forbidden-settings";
+        eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
+          requestId, target: { kind: "view", view: "settings", settingsCategory: "connections", settingsTarget },
+        } });
+        await settle();
+        expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId, status: "failed" }));
+        expect(document.querySelector("main")?.dataset.view).toBe("library");
+      }
       const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 30));
       eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 2, payload: {
         requestId: "allowed-settings", target: { kind: "view", view: "settings", settingsCategory: "general", settingsTarget: "animations-setting" },
@@ -16961,6 +16969,31 @@ describe("narrow phone navigation", () => {
       Reflect.deleteProperty(document.documentElement, "requestFullscreen");
       webDevice.active = null; webDevice.me = null;
     }
+  });
+
+  it("opens General from a listening guest settings link on a phone", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    mocks.http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    webDevice.active = { http: mocks.http, guest: true };
+    webDevice.me = { kind: "guest", permissions: null };
+    try {
+      bootAddress.hash = "#/settings/general";
+      await mountPhone();
+      await vi.waitFor(() => expect(document.querySelector(".settings-page-header h2")?.textContent).toBe("General"));
+      expect(document.querySelector(".settings-content")?.textContent).toContain("These are kept in this browser only.");
+      expect(document.querySelector(".phone-library-home")).toBeNull();
+    } finally {
+      mocks.http = undefined;
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
+  it("opens the Connections deep link on a phone after startup", async () => {
+    bootAddress.hash = "#/settings/connections";
+    await mountPhone();
+    await vi.waitFor(() => expect(document.querySelector(".settings-page-header h2")?.textContent).toBe("Connections"));
+    expect(document.querySelector("#devices-sharing-title")).toBeTruthy();
   });
 
   it("opens Settings as a category list; a category is its own page and Back returns to the list", async () => {

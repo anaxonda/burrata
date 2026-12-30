@@ -283,7 +283,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   $effect(() => {
     if (!webDevice.active?.guest) return;
     const load = () => void call<Collection[]>("list_collections").then(rows => { collections = rows; }).catch(() => {});
-    load();
+    // A party loads its first lists below, once the host grants are known.
+    if (!webDevice.party) load();
     window.addEventListener("burrata:guest-playlists-changed", load);
     return () => window.removeEventListener("burrata:guest-playlists-changed", load);
   });
@@ -299,6 +300,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   });
   // What the library pages offer this reader: a guest gets the same pages, with only what it was granted.
   const page = $derived(webDevice.partyPage ?? pageCapabilities(Boolean(webDevice.active?.guest || capabilities().guest), webDevice.me));
+  const guestEmpty = $derived(remoteParty && !partyView ? "Connecting to the party…" : webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…");
   const partyDetails = $derived(!remoteParty || page.catalogPages || page.library);
   const guestGrant = $derived(remoteParty ? JSON.stringify([page.library, page.hostPlaylists, page.personal, page.sources, page.catalogPages, page.lyrics]) : webDevice.active?.guest && webDevice.me?.kind === "guest" ? JSON.stringify(webDevice.me.permissions) : "");
   $effect(() => {
@@ -337,7 +339,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
       historyRequest++;
       historyItems = []; historyTotal = 0; historyHasMore = false;
       savedFavoriteIds = new Set();
-      void refreshFavorites().catch(() => {});
+      if (page.personal) void refreshFavorites().catch(() => {});
       if (view === "history") void loadHistory();
       if (view === "library" || view === "collections" || view === "favorites") void loadLocalPage();
     });
@@ -1365,7 +1367,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Phone Settings: the Tab bar editor is its own page, opened from a row. */
   let phoneTabPage = $state(false);
   /** Another device's sections and names arrive through sync: read them again whenever the playlists page opens. */
-  $effect(() => { if (playlistsPageShown) void refreshPlaylistOrganization(); });
+  $effect(() => { if (!remoteParty && playlistsPageShown) void refreshPlaylistOrganization(); });
   // Wide layouts: list pages dock their search field in this header's slot (lib/header-dock.svelte.ts).
   $effect(() => { headerDock.host = !phone; return () => { headerDock.host = false; }; });
   $effect(() => { if (view !== "settings" || settingsCategory !== "general") phoneTabPage = false; });
@@ -3135,7 +3137,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if(currentKey!==boundKey)untrack(()=>{void refreshPlayingTrackDetection();});
   });
   const previousRadioQueue = $derived(previousRadioDetections(sessionRadioQueueHistory, radioSessionId, radioSessionStationId, radioOccurrenceId).map(item=>({...item,track:{...item.track,favorite:isFavorite(item.track)}})));
-  onMount(()=>{if(desktop())afterStartup(()=>{for(const provider of ["spotify","youtube"] as const)void call<{writeSyncEnabled?:boolean;connected?:boolean}>("remote_playlist_connection_status",{provider}).then(status=>{remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:status?.writeSyncEnabled===true};if(status?.connected===true&&!signedInSidebarSources.includes(provider))signedInSidebarSources=[...signedInSidebarSources,provider];}).catch(()=>{});});});
+  onMount(()=>{if(hostTools && desktop())afterStartup(()=>{for(const provider of ["spotify","youtube"] as const)void call<{writeSyncEnabled?:boolean;connected?:boolean}>("remote_playlist_connection_status",{provider}).then(status=>{remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:status?.writeSyncEnabled===true};if(status?.connected===true&&!signedInSidebarSources.includes(provider))signedInSidebarSources=[...signedInSidebarSources,provider];}).catch(()=>{});});});
   // Online sources appear in the sidebar only after an import or sign-in.
   let signedInSidebarSources = $state<string[]>([]);
   let mpvStatusRequested = false;
@@ -4961,6 +4963,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   async function loadAssetFilesForTracks(pageTracks: Track[], append: boolean, isCurrent: () => boolean) {
+    if (!hostTools) return;
     const recordingIds = [...new Set(pageTracks.map(track => track.id))].slice(0, 200);
     if (!recordingIds.length) { if (!append && isCurrent()) { assets = []; pageFilesByTrack = {}; analysisStatuses = []; } return; }
     let groups: { trackId: string; files: LocalAsset[] }[];
@@ -5181,7 +5184,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   let assetCountRequest = 0;
   $effect(() => {
-    const shouldCount = view === "library" && desktop();
+    const shouldCount = hostTools && view === "library" && desktop();
     const request = ++assetCountRequest;
     if (!shouldCount || startupLibraryPagePending) return;
     untrack(() => {
@@ -5210,6 +5213,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     else untrack(()=>{localPageRequest++;});
   });
   $effect(() => {
+    if (!hostTools) return;
     const signature = detailAssetTrackSignature;
     if (signature === loadedDetailAssetSignature || signature === activeDetailAssetSignature) return;
     activeDetailAssetSignature = signature;
@@ -6704,7 +6708,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   $effect(() => {
     const track = playingTrack;
-    const key = track && !isStationPlaybackTrack(track) ? bookmarkTrackSignature(track) : "";
+    const key = hostTools && track && !isStationPlaybackTrack(track) ? bookmarkTrackSignature(track) : "";
     if (key === bookmarkLoadKey) return;
     bookmarkLoadKey = key;
     const token = ++bookmarkLoadToken;
@@ -6728,7 +6732,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => {
     void noteAnchorRevision;
     const track = playingTrack;
-    if (!track || !desktop() || isStationPlaybackTrack(track)) { playingNoteAnchors = []; return; }
+    if (!hostTools || !track || !desktop() || isStationPlaybackTrack(track)) { playingNoteAnchors = []; return; }
     let current = true;
     void noteStack({ trackId: track.id }).then(result => { if (current) playingNoteAnchors = noteAnchorsOf(result?.notes ?? []); }).catch(() => { if (current) playingNoteAnchors = []; });
     return () => { current = false; };
@@ -13159,7 +13163,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     untrack(() => {
       if (!capabilities().guest && !webDownloads) void refreshJobs(true);
       phoneSection = startupSection();
-      if (launchedOnPhone && !backRoutes.length && view === "library" && !libraryBrowser.entity && libraryBrowser.tab === "tracks") {
+      if (launchedOnPhone && parseRouteHash(initialAddress).kind === "home" && !backRoutes.length && view === "library" && !libraryBrowser.entity && libraryBrowser.tab === "tracks") {
         // The saved page is restored behind the Library list. Whatever the user picks while it loads wins.
         const restoring = openSection(phoneSection, false, false);
         backRoutes = [];
@@ -13858,6 +13862,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {@const saved = remoteParty.playlist}
         <button type="button" onclick={() => void savePartyPlaylist(saved).catch(failure => setNotice(String(failure)))}>Save this party's playlist</button>
       {/if}
+      <button type="button" onclick={() => { history.replaceState(null, "", "#guest"); location.reload(); }}>Guest access</button>
       {#if notice}<p role="status">{notice}</p>{/if}
     </section>
   {:else}
@@ -13896,24 +13901,32 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     <!-- Outside the tabs and Now Playing: the party's sound must not stop when the page changes. -->
     {#if remoteParty && !webDevice.ended}
-      <div class="party-bar party-session" bind:offsetHeight={partyBarHeight}>
+      <div class="party-bar party-session" hidden={showFullNowPlaying} bind:offsetHeight={partyBarHeight}>
         {#if partyView}
           <strong>{partyView.partyName || partyView.settings?.hostName || "Party"}</strong>
           {#if partyView.you}
-            {#if renamingParty}
-              <form onsubmit={event => { event.preventDefault(); void renamePartyGuest(); }}>
-                <input aria-label="Your name" maxlength="24" bind:value={partyNameDraft} />
-                <button>Save</button><button type="button" onclick={() => renamingParty = false}>Cancel</button>
-              </form>
-            {:else}
-              <button onclick={() => { partyNameDraft = partyView?.you?.name ?? ""; renamingParty = true; }}>{partyView.you.name}</button>
-            {/if}
-            {@const wait = partyState?.you?.nextAddInSeconds ?? 0}
-            <span>{wait ? addBlockedReason(partyView.you, wait) : limitText(partyView.you)}</span>
+            {@const count = `${partyView.you.queued} of ${partyView.you.limit}`}
+            <small role="group" aria-label={`${count} songs queued`}>{count}</small>
           {/if}
-          {#if partyView.nowPlaying?.pausedBy && partyState?.paused}<span>Paused by {partyView.nowPlaying.pausedBy}</span>{/if}
-          {#if partyView.roles}<PartyControls integrated summary={partyView.roles} onchange={() => remoteParty?.refresh()} />{/if}
-          {#if partyView.speakerAvailable}<PartySpeaker />{/if}
+          {#snippet partySheet(speaker?: import("svelte").Snippet)}
+            <PartyControls integrated summary={partyView?.roles} onchange={() => remoteParty?.refresh()}>
+              {#if partyView?.you}
+                {#if renamingParty}
+                  <form onsubmit={event => { event.preventDefault(); void renamePartyGuest(); }}>
+                    <input aria-label="Your name" maxlength="24" bind:value={partyNameDraft} />
+                    <button>Save</button><button type="button" onclick={() => renamingParty = false}>Cancel</button>
+                  </form>
+                {:else}
+                  <button onclick={() => { partyNameDraft = partyView?.you?.name ?? ""; renamingParty = true; }}>{partyView.you.name}</button>
+                {/if}
+                {@const wait = partyState?.you?.nextAddInSeconds ?? 0}
+                <span>{wait ? addBlockedReason(partyView.you, wait) : limitText(partyView.you)}</span>
+              {/if}
+              {#if partyView?.nowPlaying?.pausedBy && partyState?.paused}<span>Paused by {partyView.nowPlaying.pausedBy}</span>{/if}
+              {@render speaker?.()}
+            </PartyControls>
+          {/snippet}
+          {#if partyView.speakerAvailable}<PartySpeaker panel={partySheet} />{:else}{@render partySheet()}{/if}
         {:else}<span role="status">Connecting to the party…</span>{/if}
       </div>
     {:else if guestPartyBar}
@@ -13987,7 +14000,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>
     {:else if webDevice.active?.guest && webDevice.sharingClosed}<p class="banner error" role="status" data-testid="guest-sharing-closed">{SHARING_CLOSED_TEXT}</p>{/if}
     {#if phoneHomeShown}
-      <PhoneLibraryHome views={page.views} empty={hostTools ? "" : webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…"} lastOpened={phoneSection} onOpen={id => void openHomeSection(id)} {runningDownloads} failedDownloads={failedDownloads.length} />
+      <PhoneLibraryHome views={page.views} empty={hostTools ? "" : guestEmpty} lastOpened={phoneSection} onOpen={id => void openHomeSection(id)} {runningDownloads} failedDownloads={failedDownloads.length} />
     {/if}
     {#if !showFullNowPlaying}{@render notifications(false)}{/if}
     {#if backupHydrationReady && soulseekConfigured}<SoulseekWishlist startupStorage={backupStartupPersistence} visible={showSavedSoulseekSearches} onClose={()=>showSavedSoulseekSearches=false} onReview={async(value)=>{showSavedSoulseekSearches=false;await navigate("search");query=value;catalogSearchSource="soulseek";catalogSearchKind="tracks";catalogSearchRequest++;}} />{/if}
@@ -14072,7 +14085,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if view === "library" && !hostTools && !pageViews.length}
-      <p class="playlists-page-empty guest-nothing" role="status">{webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…"}</p>
+      <p class="playlists-page-empty guest-nothing" role="status">{guestEmpty}</p>
     {:else if playlistsPageShown}
       {@const needle = phonePlaylistFilter.trim().toLowerCase()}
       {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
@@ -15677,13 +15690,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     </div>
 
     <div class="player-center" inert={npBarAway}>
-      <div class="player-transport">
+      <div class="player-transport" class:party-transport={!!remoteParty}>
         {#if barShows("shuffle")}<button class="icon-button transport-mode" title={shuffleEnabled ? "Shuffle: on. Turn off shuffle." : "Shuffle: off. Turn on shuffle."} aria-label="Shuffle" aria-pressed={shuffleEnabled} onclick={toggleShuffle}><TransportIcon name="shuffle" /></button>{/if}
         {#if barShows("autoplayRadio")}<button class="icon-button transport-mode" aria-label="Autoplay radio after queue" title={autoQueueRadio ? "Autoplay radio: on. Turn off related tracks after the queue." : "Autoplay radio: off. Turn on related tracks after the queue."} aria-pressed={autoQueueRadio} onclick={()=>autoQueueRadio=!autoQueueRadio}>∞ Radio</button>{/if}
         {#if barShows("previous")}<button class="icon-button" title="Previous recording" aria-label="Previous recording" onclick={() => { void advanceQueue(-1); }}><TransportIcon name="previous" /></button>{/if}
         {#if !remoteParty || partyActions?.pause || partyActions?.resume}{@render playButton()}{/if}
         {#if partyActions?.next}
-          <button class="party-vote" disabled={!!partyActions.next.disabledReason} onclick={() => void advanceQueue(1)}>{partyActions.next.label}</button>
+          {@const vote = !page.manageParty && page.skip === "vote" ? partyState?.skip : null}
+          {@const label = vote && partyState?.you?.votedToSkip ? `Voted · ${vote.votes} of ${vote.needed}` : partyActions.next.label}
+          <button class="icon-button party-vote" title={label} aria-label={label} aria-pressed={vote ? !!partyState?.you?.votedToSkip : undefined}
+            disabled={!!partyActions.next.disabledReason} onclick={() => void advanceQueue(1)}>
+            <TransportIcon name="next" />
+            {#if vote}<span aria-hidden="true">{vote.votes}/{vote.needed}</span>{/if}
+          </button>
         {/if}
         {#if barShows("next")}<button class="icon-button" title="Next recording" aria-label="Next recording" onclick={() => { void advanceQueue(1); }}><TransportIcon name="next" /></button>{/if}
         {#if barShows("repeat")}<button class="icon-button transport-mode" title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true">↻</span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>{/if}
@@ -15694,7 +15713,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>{/if}
       {#if !liveRadioPlayback}<div class="player-scrubber">
         <span class="time">{time(playerPosition)}</span>
-        {#if waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)}
+        {#if remoteParty}
+          <progress aria-label="Playback progress" value={playerPosition} max={playerDuration || 1}></progress>
+        {:else if waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)}
           <WaveformSeek position={heardSeconds} duration={playerDuration} playing={!paused && !bufferingAudio && !heardHeld && !seekBarUnseen} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             generation={waveformGeneration} trackId={waveformTrackId} waveform={playbackWaveformForDisplay}
@@ -15784,17 +15805,23 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
 
 <style>
-  .party-ended { grid-area: 1 / 1 / -1 / -1; margin: auto; padding: 1rem; text-align: center; }
-  .party-ended h1 { color: var(--party); font-size: 1.4rem; }
+  .party-ended { display: grid; gap: 1rem; grid-area: 1 / 1 / -1 / -1; margin: auto; padding: 1rem; text-align: center; }
+  .party-ended h1 { margin: 0; color: var(--party); font-size: 1.4rem; }
   .party-bar { flex: none; display: flow-root; }
   .app-shell { --party: #e879f9; }
   .app-shell.light { --party: #a21caf; }
-  .party-session { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .35rem .75rem; background: color-mix(in srgb, var(--party) 12%, var(--base)); }
-  .party-session strong { color: var(--party); }
-  .party-session strong, .party-session > button { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .party-session[hidden] { display: none; }
+  .party-session { display: flex; height: 44px; box-sizing: border-box; align-items: center; gap: .5rem; padding-inline: .75rem; background: color-mix(in srgb, var(--party) 12%, var(--base)); }
+  .party-session small { white-space: nowrap; }
+  .party-session strong { flex: 1; color: var(--party); }
+  .party-session strong, .party-session > :global(button) { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .party-session form { display: flex; max-width: 100%; }
+  .party-session button { overflow-wrap: anywhere; }
   .party-session input { min-width: 0; }
-  .party-vote { font-size: .78rem; max-width: 8rem; white-space: normal; line-height: 1.15; }
+  .party-vote { position: relative; }
+  .party-vote span { position: absolute; bottom: 0; right: 0; padding: 1px 3px; border-radius: 8px; background: var(--raised); color: var(--text); font-size: 10px; line-height: 1; }
+  .player-scrubber progress { flex: 1; width: 0; height: 4px; border: none; border-radius: 2px; overflow: hidden; accent-color: var(--accent); }
+  .app-shell.np-open:not(.phone) .party-transport:has(.play-button + .party-vote)::before { content: ""; width: 32px; flex: none; }
   .now-playing-load-state {
     position: fixed;
     inset: 0;

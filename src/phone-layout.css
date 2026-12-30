@@ -357,6 +357,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone.phone-np > footer.player .player-scrubber .seek { height: auto; min-height: 28px; }
 .app-shell.phone.phone-np > footer.player .player-transport { grid-column: 2; grid-row: 3; display: flex; width: 100%; justify-content: space-around; align-items: center; gap: 0; }
 .app-shell.phone.phone-np > footer.player .player-transport > button { display: inline-grid; min-width: 44px; }
+.app-shell.phone.phone-np > footer.player .party-transport:has(.play-button + .party-vote)::before { content: ""; flex: none; width: 44px; }
 .app-shell.phone.phone-np > footer.player .player-transport .play-button { width: var(--np-play); height: auto; aspect-ratio: 1; min-width: 48px; }
 .app-shell.phone.phone-np > footer.player .player-transport .play-button-icon svg { width: 30px; height: 30px; }
 /* Output and more flank the transport, sharing its grid row. */
@@ -705,7 +706,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .queue-header .queue-tools-toggle, .app-shell.phone .playback-queue-panel .list-header .queue-tools-toggle { border: none; background: transparent; font-size: 20px; }
 /* Inline phone queue: the count and the tools button share the filter/sort row. */
 /* In line with the covers of the rows below. */
-.app-shell.phone .playback-queue-panel > .list-header { padding-inline-start: 18px; }
+.app-shell.phone .playback-queue-panel > .list-header { padding-inline: 18px 10px; }
 .app-shell.phone .playback-queue-panel .list-header .queue-count { margin-left: auto; font-size: 14px; white-space: nowrap; }
 .app-shell.phone .playback-queue-panel :is(button, summary, select) { min-width: 44px; min-height: 44px; }
 .app-shell.phone .playback-queue-panel .queue-selection { flex-wrap: wrap; }

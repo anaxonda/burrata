@@ -587,7 +587,7 @@
             </QueueRow>
             {#if party}
               {#if !webDevice.partyBusy && party.supports({ action: "remove", index })}
-                <button aria-label={`Remove ${track.title}`} onclick={() => onRemove(index)}>Remove</button>
+                <button class="icon-button party-remove" aria-label={`Remove ${track.title}`} onclick={() => onRemove(index)}><MenuIcon name="close" /></button>
               {/if}
             {:else}
             <SetTracks {track} short onPlay={entry => entry.chapter && onPlayChapter ? onPlayChapter(track, entry.chapter, index) : entry.observation && onSeekDetection ? onSeekDetection(track, entry.observation, index) : undefined} />
@@ -724,6 +724,7 @@
   .queue-selection span { flex: 1; color: var(--muted); font-size: 10px; }
   .queue-selection button { min-height: 28px; padding: 4px 7px; font-size: 10px; }
   .queue-selection button:disabled { opacity: .5; }
+  .party-remove { order: 3; flex: none; }
   .queue-list article { display: flex; align-items: center; gap: 3px; min-width: 0; padding: 4px 3px; border-bottom: 1px solid color-mix(in srgb, var(--line) 66%, transparent); border-radius: 7px; }
   .queue-list article.current { background: color-mix(in srgb, var(--accent) 10%, transparent); }
   .track-duration { flex: 0 0 auto; padding-left: 4px; color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }

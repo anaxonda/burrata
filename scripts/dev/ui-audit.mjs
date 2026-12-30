@@ -73,12 +73,16 @@ function auditParty({ owner = false, active = true, delegated = false, skip = "v
       case "get_party": return state.active ? { ...state, partyId: "night", defaults, guests, link } : { active: false, defaults, settings: defaults };
       case "get_party_state": if (state.offline) throw new TypeError("Failed to fetch"); return state;
       case "party_control": return { ...roles, partyId: "night", revision: 12, actor: "member0", members: guests, request: "member2", playback: state, output: { remote: true }, settings, link };
-      case "get_my_permissions": return { kind: "guest", permissions: { searchOnline: true, beats: true, library: { mode: "all" }, playback: "none", browserPlaylists: true } };
+      case "get_my_permissions": return { kind: "guest", permissions: { searchOnline: true, beats: true, library: { mode: "all" }, playback: "none", browserPlaylists: true, editPlaylists: { mode: "none" }, spotify: "off", youtube: "off" } };
       case "list_collections": case "list_playlists": return ["By the water", "Late nights at the Glass Harbour Observatory"].map((name,i) => ({ id: "c"+i, name, trackCount: 12, durationSeconds: 2964, artworkUrl: cover(i) }));
       case "ui_list_tracks_page": case "list_tracks_page": case "get_release_tracks": return { tracks: tracks.slice(1), total: 12, offset: 0, limit: 50 };
       case "get_release_editions": case "catalog_artist_suggestions": case "catalog_search_release_links": return [];
       case "get_artist_tracks": return { artist, items: tracks, warnings: [] };
-      case "get_lyrics": return { status: "unsynced", provider: "lrclib", plainLyrics: "The lighthouse counts the hours\nOn the windows of the train\nWe took the long way home\nTo see the sea again\n\nA paper moon above us\nAnd the tide beneath the pier\nI still hear the station bells\nWhenever you are near" };
+      case "get_lyrics": return { status: "synced", provider: "lrclib", lines: [
+        "The lighthouse counts the hours", "On the windows of the train", "We took the long way home",
+        "To see the sea again", "A paper moon above us", "And the tide beneath the pier",
+        "I still hear the station bells", "Whenever you are near",
+      ].map((text, i) => ({ text, timeSeconds: 36 + i * 10 })) };
       case "search_source": {
         const sourceId = args.sourceIds[0];
         const results = sourceId === "discogs" ? [{ id: "discogs:123", kind: "album", sourceId, title: release.title, url: release.sourceUrl, artworkUrl: cover(0), data: release }] :
@@ -111,6 +115,21 @@ function auditParty({ owner = false, active = true, delegated = false, skip = "v
   };
 }
 
+// Wait through lazy imports and startup reads. A selector alone can match a hidden page.
+async function visible(p, selector, text = "", inViewport = true) {
+  const check = `[...document.querySelectorAll(${JSON.stringify(selector)})].some(el => {
+    const b = el.getBoundingClientRect();
+    return b.width && b.height && getComputedStyle(el).visibility !== "hidden"
+      && (!${inViewport} || (b.bottom > 0 && b.top < innerHeight && b.right > 0 && b.left < innerWidth))
+      && el.textContent.includes(${JSON.stringify(text)});
+  })`;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (await p.eval(check)) return;
+    await sleep(100);
+  }
+  throw new Error("Missing visible " + selector + " " + text);
+}
+
 const scenes = JSON.parse(fs.readFileSync(new URL("./ui-audit.scenes.json", import.meta.url), "utf8"));
 let failures = 0;
 for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
@@ -121,7 +140,22 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
     if (sc.playing || (layout === "panel" && sc.scroll)) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing(sc.art, sc.scroll) });
     if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init.startsWith("auditParty(") ? `window.auditParty = ${auditParty.toString()}; ${sc.init}` : sc.init });
     await p.goto(URL_BASE + (sc.url ?? "/") + (sc.url && theme === "light" ? "?light=1" : "") + (sc.hash ?? ""));
+    if (sc.heading) {
+      await visible(p, ".app-shell[aria-busy=false]", "", false);
+      if (sc.name.startsWith("party-host-")) {
+        await visible(p, "#devices-sharing-title", "Devices & Sharing", false);
+        await p.eval("document.querySelector('#devices-sharing-title').closest('details').open = true");
+        await visible(p, "#guest-permissions:not(:disabled)", "", false);
+        await p.eval("document.querySelector('#guests-parties-title').scrollIntoView({block:'center'})");
+        await sleep(400);
+      } else if (sc.name === "party-guest-album") {
+        await visible(p, sc.steps[0].click, "", false);
+      } else if (sc.name.startsWith("party-guest-")) {
+        await visible(p, ".party-session strong", "Glass Harbour");
+      }
+    }
     for (const st of sc.steps) {
+      if (st.click?.startsWith(".permission-tabs")) await visible(p, st.click);
       if (st.eval) { const v = await p.eval(st.eval); if (st.print) console.log("EVAL", JSON.stringify(v)); }
       if (st.click) await p.eval(click(st.click));
       if (st.clickText) await p.eval(`(() => { const t = ${JSON.stringify(st.clickText[1])}; const el = [...document.querySelectorAll(${JSON.stringify(st.clickText[0])})].filter(e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden"; }).filter(e => (e.textContent || "").includes(t)).sort((a, b) => (a.textContent || "").length - (b.textContent || "").length)[0]; if (!el) return false; el.click(); return true; })()`);
@@ -131,6 +165,10 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
       if (layout === "collapsed") await p.eval(click(".library-sidebar:not(.compact) .rail-toggle"));
       if (layout === "panel") await p.eval(click("footer.player .queue-toggle[aria-pressed=false]"));
       await sleep(400);
+    }
+    if (sc.heading) {
+      await visible(p, ...sc.heading);
+      if (sc.expectVisible) await visible(p, sc.expectVisible);
     }
     const file = path.join(OUT, `${sc.name}${layout ? "-" + layout : ""}-${w}x${h}-${theme}.png`);
     await p.shot(file);
@@ -154,6 +192,6 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
         await p.shot(file.replace(/\.png$/, `-${phase}.png`));
       }
     }
-  } finally { await p.close(); }
+  } catch (error) { failures++; console.error(sc.name, w, h, theme, error); } finally { await p.close(); }
 }
 process.exit(failures ? 1 : 0);

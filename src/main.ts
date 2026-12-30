@@ -52,16 +52,26 @@ const startPageScroll = () => { if (!tauriApp() && !inAndroidApp()) installPageS
 async function startWeb(): Promise<boolean> {
   // A tab can outlive a deployment. Retry missing chunks once per tab,
   // without interrupting playback or a speaker transfer.
-  window.addEventListener("vite:preloadError", event => {
+  let stopWaiting: (() => void) | undefined;
+  function recoverAssets(event?: Event) {
     if (!navigator.onLine || document.querySelector("[data-party-speaker]") || webDevice.partyView?.speakerAvailable) return;
     try {
       const key = "burrata.assetReload";
       if (sessionStorage.getItem(key)) return;
+      const backend = webDevice.active?.player?.backend;
+      if (backend && ["playing", "buffering", "resolving"].includes(backend.snapshot().status)) {
+        // Leave the failed import to the normal retry UI until local playback stops.
+        stopWaiting ??= backend.on("native-playback-state", () => recoverAssets());
+        return;
+      }
+      stopWaiting?.();
+      stopWaiting = undefined;
       sessionStorage.setItem(key, "1");
-      event.preventDefault();
+      event?.preventDefault();
       location.reload();
     } catch { /* With no loop guard, leave the normal retry UI in charge. */ }
-  });
+  }
+  window.addEventListener("vite:preloadError", recoverAssets);
   const http = new HttpTransport({
     onUnauthorized: () => {
       if (webDevice.party) {

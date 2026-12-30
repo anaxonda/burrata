@@ -453,7 +453,7 @@ export class HttpTransport implements Transport {
     if (this.guest && this.guestPersonal?.handles(command, args)) return this.guestPersonal.run(command, args) as T;
     if (this.guest && this.guestCollections) {
       if (command === "list_collections") {
-        const host = await this.invoke<Collection[]>("list_collections", {}).catch(() => [] as Collection[]);
+        const host = this.allows("list_collections") ? await this.invoke<Collection[]>("list_collections", {}).catch(() => [] as Collection[]) : [];
         return [...(Array.isArray(host) ? host : []), ...(await this.guestCollections.list())] as T;
       }
       const mine = await this.guestCollections.handle(command, args);

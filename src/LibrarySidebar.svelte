@@ -273,6 +273,7 @@
   let notedPlaylists = $state(new Set<string>());
   onMount(() => {
     let alive = true;
+    if (restrictedLibrary) return;
     const loadNoted = () => { void notedPlaylistIds().then(ids => { if (alive) notedPlaylists = ids; }).catch(() => {}); };
     loadNoted();
     window.addEventListener(NOTES_CHANGED_EVENT, loadNoted);

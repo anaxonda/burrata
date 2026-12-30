@@ -6,7 +6,7 @@
   import { transport } from "./lib/transport";
   import type { HttpTransport } from "./lib/http-transport";
 
-  let { starter = false, trackId, beforePlay }: { starter?: boolean; trackId?: string; beforePlay?: () => void } = $props();
+  let { starter = false, trackId, beforePlay, panel }: { panel?: import("svelte").Snippet<[import("svelte").Snippet]>; starter?: boolean; trackId?: string; beforePlay?: () => void } = $props();
   let roles = $state<PartyRoles>();
   let aiMatched = $state(false);
   let error = $state(false);
@@ -55,7 +55,10 @@
   {/if}
   {#if error}<span role="status">Check the party connection and try again.</span>{/if}
 {/snippet}
-{#if roles}
+{#if panel}
+  {#snippet buttons()}{#if roles}{@render controls(roles)}{/if}{/snippet}
+  {@render panel(buttons)}
+{:else if roles}
   {#if starter}
     <div class="banner" data-party-speaker data-testid="party-starter-bar">{@render controls(roles)}{#if addError}<span role="alert">{addError}</span>{/if}</div>
   {:else}{@render controls(roles)}{/if}

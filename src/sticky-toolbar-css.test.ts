@@ -40,7 +40,7 @@ describe("desktop sticky track toolbars", () => {
     expect(owned).toMatch(/padding-block-start:\s*0;/);
     expect(owned).toMatch(/--album-filter-inset:\s*var\(--album-padding-inline\)/);
     expect(embedded).toMatch(/padding:\s*0;/);
-    expect(embedded).toMatch(/--album-filter-inset:\s*var\(--library-inline-inset,/);
+    expect(embedded).toMatch(/--album-filter-inset:\s*var\(--library-inline-inset, 0px\)/);
     expect(bar).toMatch(/position:\s*sticky;/);
     expect(bar).toMatch(/margin-inline:\s*calc\(-1 \* var\(--sticky-inset, 0px\)\)/);
     expect(bar).toMatch(/padding-inline:\s*var\(--sticky-inset, 0px\)/);

@@ -207,7 +207,7 @@
   });
   $effect(() => {
     void notesRevision;
-    if (!showNotes) return;
+    if (!showNotes || party) return;
     const indexes: number[] = [];
     for (const row of visibleRows) {
       if (row.kind === "track") indexes.push(row.trackIndex);

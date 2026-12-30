@@ -20,6 +20,7 @@ afterEach(async () => {
   setTransport(previous);
   document.body.innerHTML = "";
   localStorage.clear();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -38,7 +39,7 @@ it("uses only the party session for search, playback, history and ownership on t
     queue: [{ ...item, entryId: "b", own: false }, { ...item, entryId: "c" }],
     skip: { mode: "vote", votes: 2, needed: 3 },
     you: { name: "Ann", votedToSkip: false, canAdd: true, queued: 1, limit: 3, nextAddInSeconds: 0 },
-    capabilities: { version: 1, savedLibrary: true, sources: ["deezer", "discogs"], add: true, pause: true, skip: "vote", removeOwn: true, lyrics: true, catalogPages: true },
+    capabilities: { version: 1, playlists: 2, savedLibrary: true, sources: ["deezer", "discogs"], add: true, pause: true, skip: "vote", removeOwn: true, lyrics: true, catalogPages: true },
   };
   const artist = { provider: "discogs", id: "42" };
   const release = { release: { provider: "discogs", id: "123" }, title: "Second album", sourceUrl: "https://www.discogs.com/release/123",
@@ -52,7 +53,7 @@ it("uses only the party session for search, playback, history and ownership on t
     if (request.name === "search_source" && request.arguments.sourceIds[0] === "discogs") await catalog;
     if (request.name === "party_vote_skip") view.you.votedToSkip = true;
     const result = request.name === "get_party_state" ? view :
-      request.name === "ui_list_tracks_page" ? { tracks: [{ ...track, id: "local:1", title: "Shared song", provider: "local", providerId: "1", provenance: {} }], total: 1 } :
+      request.name === "list_collections" ? [] : request.name === "ui_list_tracks_page" ? { tracks: [{ ...track, id: "local:1", title: "Shared song", provider: "local", providerId: "1", provenance: {} }], total: 1 } :
       request.name === "get_lyrics" ? { status: "unavailable", provider: "lrclib" } :
       request.name === "party_control" ? { partyId: "party", revision: 4 } :
       request.name === "get_artist_profile" ? { artist: { artist, name: "Band", sourceUrl: release.credits[0]!.sourceUrl },
@@ -66,25 +67,54 @@ it("uses only the party session for search, playback, history and ownership on t
       request.name === "search_source" ? { results: [{ kind: "track", id: "2", sourceId: "deezer", title: "Second", track: { ...track, id: "deezer:2", title: "Second" } }] } : {};
     return Response.json({ structuredContent: { result } });
   } });
+  const rust = import.meta.glob("../crates/burrata-daemon/src/party.rs", { query: "?raw", import: "default", eager: true });
+  const policy = String(Object.values(rust)[0]);
+  const allowed = new Set(["PARTY_GUEST_TOOLS", "PARTY_PAGES", "PARTY_LIBRARY_TOOLS"].flatMap(name =>
+    policy.split("const " + name + ":")[1]!.split("];")[0]!.match(/\w+(?="[,])/g) ?? []));
+  expect(allowed.has("get_party_state")).toBe(true);
+  const refused: string[] = [];
+  const allows = http.allows.bind(http);
+  vi.spyOn(http, "allows").mockImplementation(tool => {
+    if (!allows(tool) || !allowed.has(tool)) refused.push(tool);
+    return allows(tool);
+  });
+  vi.spyOn(await import("./lib/boot-address"), "takeBootAddress").mockReturnValueOnce("#/");
   setTransport(http);
   webDevice.attachParty(http, "fixture", 60000);
+  await vi.waitFor(() => expect(webDevice.partyView).toBeTruthy());
   const app = mount(App, { target: document.body });
   cleanup = () => unmount(app);
   const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
-  await vi.waitFor(() => expect(button(".party-vote")?.textContent).toContain("Vote to skip · 2 of 3"), { timeout: 5000 });
-  expect(button(".party-session").textContent).toContain("1 of 3 queued");
-  expect(button(".player .player-track-title").textContent).toContain("First");
+  await vi.waitFor(() => expect(button(".party-vote")?.title).toContain("Vote to skip · 2 of 3"), { timeout: 5000 });
+  expect(button(".party-vote").textContent?.trim()).toBe("2/3");
+  expect(button(".party-vote svg")).toBeTruthy();
+  expect(button(".party-vote").getAttribute("aria-pressed")).toBe("false");
+  expect(button(".party-session [aria-label='1 of 3 songs queued']").textContent).toBe("1 of 3");
+  expect(document.querySelectorAll(".party-session button")).toHaveLength(1);
+  expect(button(".party-session").textContent).not.toContain("Ann");
+  button(".party-session button").click();
+  await vi.waitFor(() => expect(button("dialog .actions button")?.textContent).toBe("Ann"));
+  button("dialog .actions button").click();
+  await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('dialog [aria-label="Your name"]')?.value).toBe("Ann"));
+  button('dialog [aria-label="Close"]').click();
+  await vi.waitFor(() => expect(button(".player .player-track-title").textContent).toContain("First"));
   await vi.waitFor(() => expect(button('.track-title[title="Add to party queue"]')?.textContent).toContain("Shared song"), { timeout: 5000 });
+  expect([...refused, ...sent.map(row => row.name).filter(name => !allowed.has(name))]).toEqual([]);
+  vi.mocked(http.allows).mockRestore();
+  expect(button(".player-scrubber progress")).toBeTruthy();
+  expect(button(".player-scrubber input")).toBeNull();
   expect(button(".collection-play, .collection-shuffle")).toBeNull();
   button(".play-button").click();
   await vi.waitFor(() => expect(sent).toContainEqual({ name: "party_set_paused", arguments: { paused: true } }));
   await vi.waitFor(() => expect(button(".party-vote")).toBeTruthy());
   button(".party-vote").click();
   await vi.waitFor(() => expect(button(".party-vote")?.disabled).toBe(true));
-  expect(button(".party-vote").textContent).toContain("Voted");
+  expect(button(".party-vote").getAttribute("aria-pressed")).toBe("true");
+  expect(button(".party-vote").title).toBe("Voted · 2 of 3");
   button(".queue-toggle").click();
   await vi.waitFor(() => expect(button('[aria-label="Remove First"]')).toBeTruthy());
   expect(document.querySelectorAll('[aria-label="Remove First"]')).toHaveLength(1);
+  expect(button(".party-remove svg")).toBeTruthy();
   expect(document.querySelector(".queue-drag-select, .clear-queue")).toBeNull();
   button('[aria-label="Remove First"]').click();
   await vi.waitFor(() => expect(sent).toContainEqual({ name: "party_control", arguments: { action: "removeOwn", entryId: "c", partyId: "party", revision: 4 } }));
@@ -114,6 +144,7 @@ it("uses only the party session for search, playback, history and ownership on t
   expect(button(".collection-play, .collection-shuffle")).toBeNull();
   button('[aria-label="Open fullscreen lyrics"]').click();
   await vi.waitFor(() => expect(sent.find(call => call.name === "get_lyrics")?.arguments.visibleTrack).toMatchObject({ trackId: track.id, durationSeconds: 180 }));
+  view.capabilities.playlists = 0;
   view.capabilities.lyrics = view.capabilities.savedLibrary = view.capabilities.catalogPages = false;
   await webDevice.party!.refresh();
   await vi.waitFor(() => expect(button('.lyrics-panel, [aria-label="Open fullscreen lyrics"], .result-row, .artist-page, .collection-play')).toBeNull());
@@ -126,7 +157,7 @@ it("uses only the party session for search, playback, history and ownership on t
   history()!.click();
   await vi.waitFor(() => expect(button(".history-page")?.textContent).toContain("Party · Test party"));
   expect(audio).not.toHaveBeenCalled();
-  expect(sent.map(row => row.name).filter(name => !["get_party_state", "ui_list_tracks_page", "party_set_paused", "get_lyrics", "party_vote_skip", "party_control", "search_source", "party_add_to_queue", "catalog_artist_suggestions", "get_release_tracks", "get_release_editions", "catalog_search_release_links",
+  expect(sent.map(row => row.name).filter(name => !["list_collections", "get_party_state", "ui_list_tracks_page", "party_set_paused", "get_lyrics", "party_vote_skip", "party_control", "search_source", "party_add_to_queue", "catalog_artist_suggestions", "get_release_tracks", "get_release_editions", "catalog_search_release_links",
     "get_artist_profile", "get_artist_releases", "get_artist_tracks", "get_artist_artwork", "get_artist_collaborations", "catalog_artist_crosswalk"].includes(name))).toEqual([]);
   view.active = false;
   await webDevice.party!.refresh();
@@ -139,6 +170,8 @@ it("uses only the party session for search, playback, history and ownership on t
 it("freezes controls offline, recovers on focus and saves only the heard playlist after end", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.spyOn(await import("./lib/phone.svelte"), "isPhone").mockReturnValue(true);
+  vi.stubGlobal("innerWidth", 390);
   const save = vi.spyOn(await import("./lib/save-text-file"), "saveTextFile").mockResolvedValue(null);
   const track = { id: "local:1", title: "Sea", artist: "Wave" };
   const view = { active: true, partyName: "Night", status: "paused",
@@ -154,12 +187,25 @@ it("freezes controls offline, recovers on focus and saves only the heard playlis
   webDevice.attachParty(http, "fixture", 60000);
   const app = mount(App, { target: document.body });
   cleanup = () => unmount(app);
-  const skip = () => document.querySelector(".party-vote")?.textContent;
+  const skip = () => document.querySelector(".party-vote")?.getAttribute("aria-label");
   await vi.waitFor(() => expect(skip()).toContain("Skip"));
-  expect(document.body.textContent).toContain("Paused by Ann");
+  document.querySelector<HTMLButtonElement>(".party-session button")!.click();
+  await vi.waitFor(() => expect(document.querySelector("dialog")?.textContent).toContain("Paused by Ann"));
+  document.querySelector<HTMLButtonElement>('dialog [aria-label="Close"]')!.click();
+  document.querySelector<HTMLElement>(".now-playing-open")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".party-session")?.hasAttribute("hidden")).toBe(true));
+  expect(document.querySelector(".phone-np .player-scrubber progress")).toBeTruthy();
+  expect(document.querySelector(".party-vote span")).toBeNull();
+  view.capabilities.skip = "off";
+  await webDevice.party!.refresh();
+  await vi.waitFor(() => expect(skip()).toBeFalsy());
+  document.querySelector<HTMLButtonElement>('[aria-label="Close Now Playing"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector(".party-session")?.hasAttribute("hidden")).toBe(false));
+  view.capabilities.skip = "direct";
   offline = true;
   await webDevice.party!.refresh();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Connecting to the party"));
+  expect(document.body.textContent).not.toContain("has not shared");
   expect(skip()).toBeFalsy();
   offline = false;
   window.dispatchEvent(new Event("focus"));
@@ -169,8 +215,15 @@ it("freezes controls offline, recovers on focus and saves only the heard playlis
   const exportButton = () => [...document.querySelectorAll("button")].find(b => b.textContent === "Save this party's playlist");
   await vi.waitFor(() => expect(exportButton()).toBeTruthy());
   expect(document.querySelector("footer.player, .library-sidebar, .party-session")).toBeNull();
+  expect(document.querySelector(".party-ended")?.textContent).toContain("Guest access");
   exportButton()!.click();
   await vi.waitFor(() => expect(save).toHaveBeenCalledWith(expect.stringMatching(/^Night .*m3u8$/), expect.stringContaining("Wave - Sea (added by Jo #extra)"), "audio/x-mpegurl"));
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
+  const replace = vi.spyOn(history, "replaceState").mockImplementation(() => {});
+  document.querySelector<HTMLButtonElement>(".party-ended button:nth-of-type(2)")!.click();
+  expect(replace).toHaveBeenCalledWith(null, "", "#guest");
+  expect(reload).toHaveBeenCalledOnce();
   save.mockRestore();
 });
 
@@ -190,14 +243,40 @@ it("restores a party search on hard reload after a slow first grant", async () =
     if (request.name === "search_source") sources.push(...request.arguments.sourceIds);
     return Response.json({ structuredContent: { result: { results: [], complete: true } } });
   } });
+  // Observe attempts before the transport can catch a refusal and return local lists.
+  const calls = vi.spyOn(http as unknown as { invoke(name: string): Promise<unknown> }, "invoke");
   setTransport(http);
   webDevice.attachParty(http, "fixture", 60000);
   const app = mount(App, { target: document.body });
   cleanup = () => unmount(app);
   boot.mockRestore();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Connecting to the party"));
+  expect(document.body.textContent).not.toContain("has not shared");
   expect(sources).toEqual([]);
   ready();
   await vi.waitFor(() => expect(sources).toEqual(["deezer"]), { timeout: 4000 });
   expect(document.querySelector<HTMLInputElement>(".search-form input")?.value).toBe("Glass");
+  expect(calls.mock.calls.map(([name]) => name).filter(name => !http.allows(name))).toEqual([]);
+});
+
+it("opens the shared playlist list on a phone when the grant arrives before mount", async () => {
+  vi.spyOn((await import("./lib/guest-playlists")).getGuestPlaylistStore(), "list").mockResolvedValue([]);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.spyOn(await import("./lib/phone.svelte"), "isPhone").mockReturnValue(true);
+  vi.stubGlobal("innerWidth", 390);
+  vi.spyOn(await import("./lib/boot-address"), "takeBootAddress").mockReturnValueOnce("#/library/playlists");
+  const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
+    const { name } = JSON.parse(String(init?.body));
+    const result = name === "get_party_state" ? { active: true, capabilities: { version: 1, savedLibrary: true, playlists: 2 } }
+      : name === "list_collections" ? [{ id: "c1", name: "By the water", trackCount: 12 }] : { tracks: [], total: 0 };
+    return Response.json({ structuredContent: { result } });
+  } });
+  setTransport(http);
+  webDevice.attachParty(http, "fixture", 60000);
+  await vi.waitFor(() => expect(webDevice.partyView).toBeTruthy());
+  const app = mount(App, { target: document.body });
+  cleanup = () => unmount(app);
+  await vi.waitFor(() => expect(document.querySelector(".phone-playlists-page")?.textContent).toContain("By the water"));
+  expect(document.querySelector(".phone-library-home")).toBeNull();
 });
