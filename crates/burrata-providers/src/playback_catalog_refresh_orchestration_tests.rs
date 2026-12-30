@@ -237,6 +237,10 @@ else:
             };
             store.save_track(&original).unwrap();
             let track = store.get_track(&original.id).unwrap().unwrap();
+            // A rejected recording leaves a spare search for original names.
+            // Cache an empty result for this Spotify ID so neither title triggers
+            // live alias discovery under the shared playback deadline.
+            crate::native_names::remember_for_test(&store, &track, &[], &[]);
             let saved = serde_json::to_value(&track).unwrap();
             let recording_id = store.recording_id(&track.id).unwrap();
             let settings = serde_json::to_value(store.settings().unwrap()).unwrap();
@@ -495,8 +499,13 @@ else:
                 .await
                 .err()
                 .as_deref(),
-            Some("The resolved audio source identity does not match this recording")
+            Some("The resolved audio source identity does not match this recording"),
+            "{:#?}",
+            f.events.lock().unwrap()
         );
+        f.assert_exact_read();
+        f.assert_no_media_access();
+        assert_eq!(f.phase_count("alias_lookup_start"), 0);
         assert_eq!(f.accepted_refresh_count(), 1);
         assert_eq!(f.trace.extraction_attempts_used(), 1);
         let extracts = f
