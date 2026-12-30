@@ -59,7 +59,8 @@ async function startWeb(): Promise<boolean> {
       const key = "burrata.assetReload";
       if (sessionStorage.getItem(key)) return;
       const backend = webDevice.active?.player?.backend;
-      if (backend && ["playing", "buffering", "resolving"].includes(backend.snapshot().status)) {
+      // A failed track can still advance automatically to a playable successor.
+      if (backend && !["idle", "ended", "paused"].includes(backend.snapshot().status)) {
         // Leave the failed import to the normal retry UI until local playback stops.
         stopWaiting ??= backend.on("native-playback-state", () => recoverAssets());
         return;

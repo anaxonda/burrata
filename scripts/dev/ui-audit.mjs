@@ -169,6 +169,9 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
     if (sc.heading) {
       await visible(p, ...sc.heading);
       if (sc.expectVisible) await visible(p, sc.expectVisible);
+      if (sc.expectAbsent && await p.eval(`!!document.querySelector(${JSON.stringify(sc.expectAbsent)})`)) {
+        throw new Error("Unexpected element " + sc.expectAbsent);
+      }
     }
     const file = path.join(OUT, `${sc.name}${layout ? "-" + layout : ""}-${w}x${h}-${theme}.png`);
     await p.shot(file);

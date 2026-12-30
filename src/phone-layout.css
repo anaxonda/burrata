@@ -1148,13 +1148,14 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
     display: grid; grid-template-columns: 1fr 1fr; row-gap: 0; column-gap: 0;
     margin-inline: calc(6px - clamp(2px, calc(50vw - 164px), 20px)); width: auto; min-height: 0;
   }
-  .app-shell.phone.phone-np > footer.player .player-scrubber > :is(.seek-control, .seek, .waveform-seek-frame) { grid-column: 1 / -1; grid-row: 1; }
+  .app-shell.phone.phone-np > footer.player .player-scrubber > :is(.seek-control, .seek, .waveform-seek-frame, progress) { grid-column: 1 / -1; grid-row: 1; }
+  .app-shell.phone.phone-np > footer.player .player-scrubber > progress { width: 100%; }
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time { grid-row: 2; margin-inline: 8px; }
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time:first-child { grid-column: 1; justify-self: start; }
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time:last-child { grid-column: 2; justify-self: end; text-align: right; }
   /* With a panel open, and on a small phone, they stand beside it: one row less. */
   .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber { grid-template-columns: 40px minmax(0, 1fr) 40px; column-gap: 8px; height: 44px; }
-  .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber > :is(.seek-control, .seek, .waveform-seek-frame) { grid-column: 2; }
+  .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber > :is(.seek-control, .seek, .waveform-seek-frame, progress) { grid-column: 2; }
   .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber > .time { grid-row: 1; margin-inline: 0; }
   .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber > .time:first-child { justify-self: end; text-align: right; }
   .app-shell.phone.phone-np:is(.np-expanded, .phone-small) > footer.player .player-scrubber > .time:last-child { grid-column: 3; justify-self: start; text-align: left; }

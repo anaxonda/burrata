@@ -10,6 +10,7 @@ import { webDevice } from "./lib/web-device.svelte";
 import { rememberParty } from "./lib/party";
 import { GuestStore } from "./lib/guest-store";
 import App from "./App.svelte";
+import scenes from "../scripts/dev/ui-audit.scenes.json";
 
 const previous = transport();
 let cleanup: (() => Promise<void>) | undefined;
@@ -196,9 +197,12 @@ it("freezes controls offline, recovers on focus and saves only the heard playlis
   await vi.waitFor(() => expect(document.querySelector(".party-session")?.hasAttribute("hidden")).toBe(true));
   expect(document.querySelector(".phone-np .player-scrubber progress")).toBeTruthy();
   expect(document.querySelector(".party-vote span")).toBeNull();
+  const forbidden = scenes.find(scene => scene.name === "party-guest-off")!.expectAbsent!;
+  expect(document.querySelector(forbidden)).toBe(document.querySelector(".party-vote"));
   view.capabilities.skip = "off";
   await webDevice.party!.refresh();
   await vi.waitFor(() => expect(skip()).toBeFalsy());
+  expect(document.querySelector(forbidden)).toBeNull();
   document.querySelector<HTMLButtonElement>('[aria-label="Close Now Playing"]')!.click();
   await vi.waitFor(() => expect(document.querySelector(".party-session")?.hasAttribute("hidden")).toBe(false));
   view.capabilities.skip = "direct";

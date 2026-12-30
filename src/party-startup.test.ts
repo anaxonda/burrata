@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
+import type { Track } from "./lib/types";
 import { webDevice } from "./lib/web-device.svelte";
 
 const boot = vi.hoisted(() => ({ mount: vi.fn(), app: vi.fn(), installWebPlayer: vi.fn() }));
@@ -73,33 +74,56 @@ it.each(["owner", "guest"])("defers a stale chunk reload while the %s browser is
   vi.stubGlobal("location", { hash: "", pathname: "/", search: "", reload });
   vi.stubGlobal("fetch", async (url: string) => Response.json(url === "/v1/web/session"
     ? { role, hostId: "fixture" } : { structuredContent: { result: { kind: role } } }));
-  let status = "playing";
-  let changed!: () => void;
-  const off = vi.fn();
-  const backend = {
-    snapshot: () => ({ status }),
-    on: vi.fn((_name, fn) => { changed = fn; return off; }),
-    command: vi.fn(), dispose: vi.fn(),
-  };
+  const { WebPlaybackBackend } = await import("./lib/web-playback");
+  class SilentAudio extends EventTarget {
+    readyState = 4;
+    paused = true;
+    currentTime = 0;
+    duration = NaN;
+    async play() { this.paused = false; this.dispatchEvent(new Event("playing")); }
+    pause() { this.paused = true; }
+    load() {}
+    removeAttribute() {}
+  }
+  const backend = new WebPlaybackBackend({
+    signStream: async id => ({ url: `/s/${id}`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600 }),
+    fetch: async url => new Response(null, { status: String(url).endsWith("/bad") ? 404 : 200 }),
+    createAudio: () => new SilentAudio() as unknown as HTMLAudioElement,
+    mediaSession: null,
+  });
+  const states: string[] = [];
+  backend.on("native-playback-state", () => states.push(backend.snapshot().status));
+  const subscribe = vi.spyOn(backend, "on");
+  const dispose = vi.spyOn(backend, "dispose");
   boot.installWebPlayer.mockResolvedValue({ backend, otherSession: async () => null });
   try {
     await import("./main");
     await vi.waitFor(() => expect(device.active?.guest).toBe(role === "guest"));
     const mismatch = () => window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    const tracks = ["first", "bad", "good"].map(id => ({
+      id, provider: "local", providerId: id, sourceUrl: id, title: id, artist: "Artist", durationSeconds: 100,
+    } as Track));
+    await backend.command({ action: "play", tracks, index: 0 });
+    expect(backend.snapshot().status).toBe("playing");
+    const command = vi.spyOn(backend, "command");
     mismatch();
     mismatch();
-    expect(backend.on).toHaveBeenCalledOnce();
-    expect(backend.command).not.toHaveBeenCalled();
-    expect(backend.dispose).not.toHaveBeenCalled();
-    changed();
+    expect(command).not.toHaveBeenCalled();
+    expect(subscribe).toHaveBeenCalledOnce();
+    expect(dispose).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
-    status = "idle";
-    changed();
-    expect(off).toHaveBeenCalledOnce();
+    await backend.command({ action: "next" });
+    const failure = states.indexOf("failed");
+    expect(states.slice(failure, failure + 2)).toEqual(["failed", "resolving"]);
+    expect(backend.snapshot()).toMatchObject({ status: "playing", trackId: "good" });
+    expect(reload).not.toHaveBeenCalled();
+    await backend.command({ action: "stop" });
+    expect(reload).toHaveBeenCalledOnce();
     mismatch();
     expect(reload).toHaveBeenCalledOnce();
   } finally {
     device.detach();
+    backend.dispose();
     vi.unstubAllGlobals();
   }
 });
