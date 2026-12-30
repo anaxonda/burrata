@@ -478,7 +478,6 @@ pub struct DeviceSyncService {
     // A gated store task can outlive the async request that started it.
     service: std::sync::Weak<Self>,
     fast: fast::Fast,
-    relay: relay::Relay,
     store: Arc<Store>,
     peers: Arc<dyn PeerDirectory>,
     secrets: Arc<dyn SecretStore>,
@@ -486,7 +485,7 @@ pub struct DeviceSyncService {
     name: String,
     hub: bool,
     #[cfg(test)]
-    before_reply: std::sync::OnceLock<fn(&Self, &Value)>,
+    before_reply: std::sync::OnceLock<Box<dyn Fn(&Self, &Value) + Send + Sync>>,
     minter: std::sync::OnceLock<Arc<dyn TokenMinter>>,
     embedded_permissions: Mutex<Option<std::sync::Weak<dyn TokenMinter>>>,
     shown: std::sync::OnceLock<Arc<ShownChanges>>,
@@ -1028,7 +1027,6 @@ impl DeviceSyncService {
         Arc::new_cyclic(|service| Self {
             service: service.clone(),
             fast: fast::Fast::new(),
-            relay: relay::Relay::default(),
             store,
             peers,
             secrets,
@@ -1921,9 +1919,6 @@ impl DeviceSyncService {
             "request_v4" => self.peer_request(&caller, &args),
             "confirm_v4" => self.peer_confirm(&caller, &args),
             "exchange_v4" => self.peer_exchange(&caller, &args).await,
-            "sealed_wait" | "sealed_answer" | "sealed_check" => {
-                self.relay_call(&caller, &args).await
-            }
             "wait" => self.peer_wait(&caller, &args).await,
             "beats" => self.peer_beats(&caller, &args).await,
             "hubs" => self.peer_hubs(&caller, &args).await,
@@ -2511,12 +2506,12 @@ impl DeviceSyncService {
     async fn peer_exchange(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
         let id = a["from"].as_str().unwrap_or_default().to_owned();
         inline(|| self.require_link_owner(caller, &id))?;
-        let (peer_vv, mut ops) = exchange_page(a, &id)?;
+        let (peer_vv, ops) = exchange_page(a, &id)?;
         let running = self.stops.admit(&id);
         let began = Instant::now();
         let mut gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
         let gate_wait = began.elapsed();
-        // Only a live relay check can release the gate before the reply.
+        // The gate is held from here to the reply, so a stop waits for all of it.
         let link = inline(|| -> Result<SyncPeer, CommandError> {
             running.check().map_err(fail)?;
             self.require_link_owner(caller, &id)?;
@@ -2533,8 +2528,6 @@ impl DeviceSyncService {
             }
             self.link(&id)
         })?;
-        let (previous, nonce) = self.next_challenge(&id)?;
-        self.check_delivery(&id, previous.as_deref(), a, &mut ops)?;
         let sealed_in = ops.iter().any(|op| op.kind == KIND_SEALED && !op.deleted);
         let ops_in = ops.len();
         // Only the first page of a session needs a full local snapshot.
@@ -2624,7 +2617,7 @@ impl DeviceSyncService {
         let beats = shares_beats(&send_categories);
         let step = running.clone();
         let select_check = check.clone();
-        let (served, mut _gate) = on_store_gated(&self.store, gate, move |s| {
+        let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
             step.check()?;
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_select");
@@ -2654,27 +2647,7 @@ impl DeviceSyncService {
         if let Some(before_reply) = self.before_reply.get() {
             before_reply(self, &reply);
         }
-        reply["challenge"] = json!(nonce);
-        if (first || sealed_in)
-            && permissions.connections
-            && self.store.sync_has_relay_for(&id).map_err(fail)?
-        {
-            reply["sealedWait"] = json!(true);
-        }
-        if relay::needs_confirmation(&reply, &id) {
-            // Never hold the store gate while asking another device.
-            let epoch = self.store.sync_restore_epoch();
-            drop(_gate);
-            self.confirm_delivery(&id, &a["challenge"], &mut reply)
-                .await?;
-            _gate = exchange_slot(&self.gate, Duration::from_secs(2)).await?;
-            running.step(&self.store).map_err(fail)?;
-            self.require_link_owner(caller, &id)?;
-            if epoch != self.store.sync_restore_epoch() {
-                return Err(fail(STOPPED));
-            }
-        }
-        self.release_envelopes(&mut reply)?;
+        self.release_envelopes(&mut reply, more_in)?;
         self.note_progress(&id, ops_in, reply["ops"].as_array().map_or(0, Vec::len));
         check().map_err(fail)?;
         cleanup.done();
@@ -3660,7 +3633,7 @@ impl DeviceSyncService {
         let (client, primary) = self.dial_sync(&link.peer_id, dir_id).await?;
         let me = self.device_id()?;
         let (beats, left) = self
-            .exchange_rounds(link, running, &client, me, dir_id, probe)
+            .exchange_rounds(link, running, &client, me, probe)
             .await?;
         if let Some(primary) = primary {
             self.learn_after_exchange(dir_id, primary, &client).await;
@@ -3681,7 +3654,6 @@ impl DeviceSyncService {
         running: &Running,
         client: &RemoteClient,
         me: String,
-        dir_id: &str,
         probe: Option<&'static str>,
     ) -> Result<(Option<BTreeMap<String, String>>, Left), CommandError> {
         let mut peer_vv = BTreeMap::new();
@@ -3689,7 +3661,6 @@ impl DeviceSyncService {
         let mut left = Left::More;
         // What each side had taken after the last page that got through.
         let (mut reached, mut idle_rounds) = ((BTreeMap::new(), BTreeMap::new()), 0);
-        let mut challenge = Value::Null;
         let mut takes_beats = false;
         let library_negotiated = link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         for round in 0..max_rounds {
@@ -3698,7 +3669,7 @@ impl DeviceSyncService {
             let prepare_probe = sync_fixture_phase(sample, round, "collect_select");
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
-            let (ops, more_out, our_vv, check) = {
+            let (ops, more_out, our_vv, check, gate) = {
                 let gate = Arc::clone(&self.gate).lock_owned().await;
                 let peer = link.peer_id.clone();
                 let (permissions, check) = self.page_permissions(&peer)?;
@@ -3739,17 +3710,14 @@ impl DeviceSyncService {
                 })
                 .await?;
                 let (ops, more, vv) = result.map_err(fail)?;
-                (ops, more, wire_vv(vv, permissions), check)
+                (ops, more, wire_vv(vv, permissions), check, _gate)
             };
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
             let mut message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first,"more":more_out});
-            let nonce = hex(&ring_random::<24>()?);
-            message["challenge"] = json!(nonce);
-            if relay::needs_confirmation(&message, &link.peer_id) {
-                self.confirm_delivery(&link.peer_id, &challenge, &mut message)
-                    .await?;
-            }
-            self.release_envelopes(&mut message)?;
+            self.release_envelopes(&mut message, false)?;
+            let more_out = message["more"] == true;
+            // Serialize selection and final validation with incoming withdrawals.
+            drop(gate);
             let ops_sent = message["ops"].as_array().map_or(0, Vec::len);
             check().map_err(fail)?;
             let called = Instant::now();
@@ -3774,14 +3742,7 @@ impl DeviceSyncService {
                 );
             }
             let apply_probe = sync_fixture_phase(sample, round, "apply");
-            let (vv, mut incoming) = exchange_page(&reply, &link.peer_id)?;
-            self.check_delivery(&link.peer_id, Some(&nonce), &reply, &mut incoming)?;
-            challenge = reply["challenge"].clone();
-            if reply["sealedWait"] == true && self.relay_link(&link.peer_id).is_ok() {
-                if let Ok(reverse) = self.dial(dir_id) {
-                    self.listen_for_delivery(&link.peer_id, reverse);
-                }
-            }
+            let (vv, incoming) = exchange_page(&reply, &link.peer_id)?;
             peer_vv = vv;
             let ops_received = incoming.len();
             if let Some(origin) = sample {
@@ -4153,55 +4114,6 @@ impl DeviceSyncService {
                 })
             })
             .unwrap_or(false)
-    }
-
-    // Pages can outlive selection. A stale slot must stay invalid even if
-    // consent was restored and a fresh copy now occupies the same key.
-    fn release_envelopes(&self, page: &mut Value) -> Result<(), CommandError> {
-        let Some(ops) = page["ops"].as_array_mut() else {
-            return Ok(());
-        };
-        if !ops
-            .iter()
-            .any(|op| op["kind"] == KIND_SEALED && op["deleted"] == false)
-        {
-            return Ok(());
-        }
-        let me = self.device_id()?;
-        let _guard = self.sharing_lock.lock().map_err(|_| fail(STOPPED))?;
-        let mut trusted = None;
-        let mut keep = Vec::with_capacity(ops.len());
-        for op in ops.drain(..) {
-            if op["kind"] == KIND_SEALED && op["deleted"] == false && op["origin"] == me {
-                let key = op["key"].as_str().unwrap_or_default();
-                let Some((_, to)) = key.rsplit_once('/') else {
-                    continue;
-                };
-                let provider = op["payload"]["provider"].as_str().unwrap_or_default();
-                if !self.connections_enabled()
-                    || !self.peer_connections_allowed(to)?
-                    || !self
-                        .store
-                        .sync_record(KIND_SEALED, key)
-                        .map_err(fail)?
-                        .is_some_and(|(hlc, _)| op["hlc"] == hlc)
-                {
-                    continue;
-                }
-                if trusted.is_none() {
-                    trusted = Some(self.trusted_devices()?);
-                }
-                let Some(member) = trusted.as_ref().and_then(|m| m.get(to)) else {
-                    continue;
-                };
-                if !member.receives || !self.provider_allowed(to, member, provider)? {
-                    continue;
-                }
-            }
-            keep.push(op);
-        }
-        *ops = keep;
-        Ok(())
     }
 
     fn provider_allowed(

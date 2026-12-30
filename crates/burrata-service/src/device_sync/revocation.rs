@@ -236,7 +236,7 @@ mod tests {
                 .any(|op| op["key"] == key && op["deleted"] == false)
         };
         let mut allowed = request.clone();
-        sync.release_envelopes(&mut allowed).unwrap();
+        sync.release_envelopes(&mut allowed, false).unwrap();
         assert!(carries(&allowed, &ai) && carries(&allowed, &sibling));
         // A grant withdrawn independently of this prepared page must be
         // re-read even if the slot still exists (as on older installations).
@@ -244,7 +244,7 @@ mod tests {
             .sync_set_meta(&format!("hubgrant:{id}"), r#"["lastfm"]"#)
             .unwrap();
         let mut restricted = request.clone();
-        sync.release_envelopes(&mut restricted).unwrap();
+        sync.release_envelopes(&mut restricted, false).unwrap();
         assert!(
             !carries(&restricted, &ai)
                 && carries(&restricted, &sibling)
@@ -257,14 +257,15 @@ mod tests {
             )
             .unwrap();
         sync.before_reply
-            .set(|service, reply| {
+            .set(Box::new(|service, reply| {
                 assert!(reply["ops"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .any(|op| op["payload"]["provider"] == connections::AI));
                 service.set_ai_key_enabled(false).unwrap();
-            })
+            }))
+            .ok()
             .unwrap();
         let caller = Caller {
             device_id: "token".into(),
@@ -320,89 +321,145 @@ mod tests {
                 &json!({"from":me,"provider":connections::AI,"sealed":"fresh"}),
             )
             .unwrap();
-        sync.release_envelopes(&mut request).unwrap();
+        sync.release_envelopes(&mut request, false).unwrap();
         assert!(!carries(&request, &ai) && !carries(&request, &sibling));
         assert!(carries(&request, &relay));
     }
 
     #[tokio::test]
-    async fn a_relay_upload_cannot_reuse_a_previous_page_release() {
+    async fn prepared_relay_pages_recheck_withdrawals_and_preserve_receipt_prefixes() {
         let dir = tempfile::tempdir().unwrap();
         let peers = Arc::new(NoPeers::default());
         let sender = service(&dir.path().join("sender.db"), peers.clone());
+        let carrier = service(&dir.path().join("carrier.db"), peers.clone());
+        let hub = service(&dir.path().join("hub.db"), peers.clone());
         let phone = service(&dir.path().join("phone.db"), peers);
         let categories = [CATEGORY_CONNECTIONS.to_owned()];
-        for device in [&sender, &phone] {
+        let from = sender.device_id().unwrap();
+        let to = phone.device_id().unwrap();
+        let via = hub.device_id().unwrap();
+        for (device, peer) in [(&hub, &to), (&phone, &via)] {
             device.set_token_minter(Arc::new(Tokens::default()));
             device
                 .store
-                .sync_peer_activate("relay", "Relay", &categories, "responder")
+                .sync_peer_activate(peer, "Peer", &categories, "responder")
                 .unwrap();
-            device.store.sync_set_meta("link:relay", "token").unwrap();
+            device
+                .store
+                .sync_set_meta(&format!("link:{peer}"), "token")
+                .unwrap();
         }
-        let from = sender.device_id().unwrap();
-        let to = phone.device_id().unwrap();
-        let keys = sender.keys().unwrap();
-        phone
-            .pin_member(&from, &keys.public_hex(), &keys.sign_public_hex(), false, 0)
-            .unwrap();
-        let keys = phone.keys().unwrap();
-        sender
-            .pin_member(&to, &keys.public_hex(), &keys.sign_public_hex(), false, 0)
-            .unwrap();
-        phone.set_connections_enabled(true).unwrap();
-        let (records, _) = phone
-            .store
-            .sync_ops_for(&BTreeMap::new(), &categories, BATCH)
-            .unwrap();
-        sender.store.sync_apply(&records, &categories).unwrap();
-        let key = format!("lastfm/{to}");
-        sender
-            .store
-            .sync_put_local(
-                KIND_SEALED,
-                &key,
-                &json!({"from":from,"provider":"lastfm","sealed":"fixture","sig":"fixture"}),
-            )
-            .unwrap();
-        let (ops, _) = sender
-            .store
-            .sync_ops_for(&BTreeMap::new(), &categories, BATCH)
-            .unwrap();
-        let mut op = ops.into_iter().find(|o| o.kind == KIND_SEALED).unwrap();
-        op.delivery = Some(("relay".into(), 1));
         let caller = Caller {
             device_id: "token".into(),
-            name: "Relay".into(),
+            name: "Peer".into(),
             owner: true,
             connections_only: false,
             local: false,
         };
-        let probe = json!({"protocol":PROTOCOL,"from":"relay","continue":true,"vv":{"@connections-enabled":"~1"},"ops":[]});
-        let first = phone.peer_exchange(&caller, &probe).await.unwrap();
-        let mut query =
-            json!({"op":"sealed_check","from":"relay","nonce":first["challenge"],"slots":{}});
-        query["slots"][&key] = json!(op.hlc);
-        let mut upload = probe.clone();
-        upload["ops"] = json!([op]);
-        upload["releases"] = sender.relay_call(&caller, &query).await.unwrap();
-        assert!(upload["releases"][&key].is_string());
-        // The first response was lost. Even the exact same version needs a fresh release.
-        phone.peer_exchange(&caller, &probe).await.unwrap();
-        let retry = phone.peer_exchange(&caller, &upload).await.unwrap();
-        assert!(phone
+        let ai = format!("{}/{from}/{to}", connections::AI);
+        let sibling = format!("lastfm/{to}");
+        let put = |key: &str, provider: &str, body: &str| {
+            sender
+                .store
+                .sync_put_local(
+                    KIND_SEALED,
+                    key,
+                    &json!({"from":from,"provider":provider,"sealed":body}),
+                )
+                .unwrap();
+        };
+        let select = |device: &DeviceSyncService| {
+            device
+                .store
+                .sync_ops_for(&BTreeMap::new(), &categories, BATCH)
+                .unwrap()
+                .0
+        };
+        put(&ai, connections::AI, "old");
+        put(&sibling, "lastfm", "unchanged");
+        carrier
             .store
-            .sync_record(KIND_SEALED, &key)
+            .sync_apply(&select(&sender), &categories)
+            .unwrap();
+        hub.store
+            .sync_apply(&select(&carrier), &categories)
+            .unwrap();
+        let mut upload = json!({"protocol":PROTOCOL,"from":via,"continue":true,
+            "vv":{"@connections-enabled":"~1"},"ops":select(&hub)});
+        let mut replaced = upload.clone();
+        let probe = json!({"protocol":PROTOCOL,"from":to,"continue":true,
+            "vv":{"@connections-enabled":"~1"},"ops":[]});
+        let mut initial = probe.clone();
+        initial["continue"] = json!(false);
+        initial["more"] = json!(true);
+        let waiting = hub.peer_exchange(&caller, &initial).await.unwrap();
+        assert_eq!(waiting["more"], true);
+        assert!(waiting["ops"]
+            .as_array()
             .unwrap()
-            .is_none());
-        query["nonce"] = retry["challenge"].clone();
-        upload["releases"] = sender.relay_call(&caller, &query).await.unwrap();
+            .iter()
+            .all(|op| op["kind"] != KIND_SEALED));
+        sender.set_ai_key_enabled(false).unwrap();
+        carrier
+            .store
+            .sync_apply(&select(&sender), &categories)
+            .unwrap();
+        let withdrawal = select(&carrier);
+        let cats = categories.clone();
+        let slot = ai.clone();
+        // Inject the carrier's committed page at the selection boundary.
+        // Real exchanges now hold the gate continuously through this point.
+        hub.before_reply
+            .set(Box::new(move |service, page| {
+                assert!(page["ops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op["payload"]["sealed"] == "old"));
+                service
+                    .store
+                    .sync_apply_with(&withdrawal, &cats, false)
+                    .unwrap();
+                assert!(service
+                    .store
+                    .sync_record(KIND_SEALED, &slot)
+                    .unwrap()
+                    .is_none());
+            }))
+            .ok()
+            .unwrap();
+        let reply = hub.peer_exchange(&caller, &probe).await.unwrap();
+        hub.release_envelopes(&mut upload, false).unwrap();
+        for page in [&reply, &upload] {
+            assert!(page["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|op| op["kind"] != KIND_SEALED));
+            assert_eq!(page["more"], true);
+        }
+        phone.peer_exchange(&caller, &upload).await.unwrap();
+        assert!(phone.store.sync_record(KIND_SEALED, &ai).unwrap().is_none());
+        // A fresh selection can send the unrelated provider without a live author.
+        upload["ops"] = json!(select(&hub));
+        hub.release_envelopes(&mut upload, false).unwrap();
         phone.peer_exchange(&caller, &upload).await.unwrap();
         assert!(phone
             .store
-            .sync_record(KIND_SEALED, &key)
+            .sync_record(KIND_SEALED, &sibling)
             .unwrap()
             .is_some());
+        assert!(phone.store.sync_record(KIND_SEALED, &ai).unwrap().is_none());
+        sender.set_ai_key_enabled(true).unwrap();
+        put(&ai, connections::AI, "new");
+        hub.store.sync_apply(&select(&sender), &categories).unwrap();
+        assert!(hub.store.sync_record(KIND_SEALED, &ai).unwrap().is_some());
+        hub.release_envelopes(&mut replaced, false).unwrap();
+        assert!(!replaced["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["key"] == ai));
     }
 
     #[tokio::test]
@@ -419,14 +476,15 @@ mod tests {
             .unwrap();
         sync.store.sync_collect().unwrap();
         sync.before_reply
-            .set(|service, reply| {
+            .set(Box::new(|service, reply| {
                 assert!(reply["ops"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .any(|op| op["kind"] == "note" && op["key"] == "artist|name:x"));
                 service.minter.get().unwrap().revoke("token").unwrap();
-            })
+            }))
+            .ok()
             .unwrap();
         let caller = Caller {
             device_id: "token".into(),

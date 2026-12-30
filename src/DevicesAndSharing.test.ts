@@ -174,6 +174,7 @@ describe("Devices and Sharing", () => {
     const target = render();
     await settle();
     const ai = target.querySelector<HTMLInputElement>("#sync-ai-key")!;
+    expect(target.querySelector("#sync-ai-key-hint")?.textContent).toContain("A hub that already has the key can still forward it until it learns you turned sharing off.");
     expect(ai.checked).toBe(false);
     ai.click();
     await settle();

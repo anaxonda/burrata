@@ -1043,7 +1043,7 @@ fn all_bytes(dir: &std::path::Path) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn offline_withdrawal_blocks_first_delivery_from_a_restarted_relay() {
+async fn withdrawal_reaches_the_relay_before_first_delivery_and_survives_restart() {
     use burrata_daemon::sync_peers::CredentialSecrets;
     use burrata_providers::connections::{ConnectionManager, ConnectionUpdate};
     use burrata_store::{
@@ -1114,9 +1114,15 @@ async fn offline_withdrawal_blocks_first_delivery_from_a_restarted_relay() {
     empty();
     desktop.set_ai_key_enabled(false).unwrap();
     assert!(ds.sync_record(KIND_SEALED, &slot).unwrap().is_none());
+    assert_eq!(clock(&hub), original);
+    desktop.sync_now(None).await.unwrap();
+    assert!(hub
+        .store()
+        .sync_record(KIND_SEALED, &slot)
+        .unwrap()
+        .is_none());
     phone.sync_now(None).await.unwrap();
     empty();
-    assert_eq!(clock(&hub), original);
     hub.store().sync_compact().unwrap();
     hub.daemon.shutdown().await;
     let hub = node_at("Hub", true, hub.dir, hub.keyring).await;
@@ -1126,7 +1132,11 @@ async fn offline_withdrawal_blocks_first_delivery_from_a_restarted_relay() {
     );
     pp.set_address(&pi, &address).unwrap();
     dp.set_address(&di, &address).unwrap();
-    assert_eq!(clock(&hub), original);
+    assert!(hub
+        .store()
+        .sync_record(KIND_SEALED, &slot)
+        .unwrap()
+        .is_none());
     hub.store()
         .set_note("artist", "name:restart", "Restart", "After restart", None)
         .unwrap();
@@ -1136,7 +1146,17 @@ async fn offline_withdrawal_blocks_first_delivery_from_a_restarted_relay() {
     desktop.set_ai_key_enabled(true).unwrap();
     desktop.reseal(false).await.unwrap();
     desktop.sync_now(None).await.unwrap();
-    assert_ne!(clock(&hub), original);
+    let fresh = clock(&hub);
+    assert_ne!(fresh, original);
+    drop(desktop);
+    hub.daemon.shutdown().await;
+    let hub = node_at("Hub", true, hub.dir, hub.keyring).await;
+    let address = format!(
+        "https://127.0.0.1:{}",
+        hub.daemon.network_addr.unwrap().port()
+    );
+    pp.set_address(&pi, &address).unwrap();
+    assert_eq!(clock(&hub), fresh);
     phone.sync_now(None).await.unwrap();
     assert_eq!(
         ps.sync_record(KIND_SEALED, &slot).unwrap().unwrap().0,
