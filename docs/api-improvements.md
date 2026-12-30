@@ -455,6 +455,10 @@ Set the download daemon's music directory to the existing music library before e
 
 ## Output delay (2026-12-19)
 
+Now Playing → Timing & controls… and Settings → Playback → Output delay share Speaker delay and This song's beat. Test sound and Music use the microphone. Tapping uses clicks. Confirm a measurement with Use it or choose Discard. Fine adjustment accepts seconds or milliseconds (±2 s). Reset clears the speaker measurement and adjustment while keeping song beats.
+
+Lyrics options → Timing… opens the same menu. For synced lyrics, choose Open lyrics if needed. Positive values show words later. Tap along sets the timing from line starts. Lyrics timing stays separate from the speaker and beat corrections.
+
 - New tools `get_output_delay` (read), `set_output_delay` and `measure_output_delay` (manage). Gaps:
   - `measure_output_delay` returns the result without saving; confirming means a second call (`set_output_delay` with `measuredDelayMs`). There is no single "measure and save" call on purpose (the UI asks first).
   - No tool lists every stored device record; `get_output_delay` only describes the current output. A `list_output_delays` would help support/debug.

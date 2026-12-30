@@ -262,6 +262,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { topModal } from "./lib/modal-stack";
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
   import NpDisplayMenu from "./NpDisplayMenu.svelte";
+  import { TIMING_MENU, adjustableLyrics, type TimingMenu, type LyricsPanelTiming } from "./lib/timing-menu";
   import NpTimingMenu from "./NpTimingMenu.svelte";
   import { activePresetKey, allPresets, deletePreset as deleteNpPreset, findPreset, loadPartyDisplay, matchingPresetId, savePartyDisplay, parseUserPresets, renamePreset as renameNpPreset, savePreset as saveNpPreset, serializeUserPresets, type NpDisplayConfig } from "./lib/np-display";
   import OutputSelector from "./OutputSelector.svelte";
@@ -603,7 +604,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { CLICK_ACCENTS, estimateClickDelay, playClickTrack, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
   import TapDelayOverlay from "./TapDelayOverlay.svelte";
   import OutputDelayControl from "./OutputDelayControl.svelte";
-  import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSecondsWith, spinMultiplierKey, parseSpinMultiplier, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, BEAT_LATENCY_LIMIT_MS, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
+  import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSecondsWith, spinMultiplierKey, parseSpinMultiplier, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
   import { spinLockFor } from "./lib/spin-lock";
   import {providerNavigationSnapshots} from "./lib/provider-navigation-snapshots";
   import { sortTracks, filterTracks, playableDuration, type TrackSortField, type SortDirection } from "./lib/track-sort";
@@ -1664,7 +1665,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   $effect(() => {
     if (startupPending) return;
-    if (!playingTrack) return;
+    if (!playingTrack && !(hostTools && view === "settings" && settingsCategory === "playback")) return;
     // untrack: outside the native app refresh runs synchronously and reads/writes outputDelay, which would re-trigger this effect forever.
     untrack(() => { void refreshOutputDelay(); });
     const timer = setInterval(() => { if (!document.hidden) void refreshOutputDelay(); }, 15000);
@@ -1676,7 +1677,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (!(await refreshOutputDelay(true))) return;
       const measuredKey = outputDelay?.deviceKey ?? "";
       if (nativeOutputDelay()) {
-        if (!(await ensureAndroidMic())) { outputDelayError = "Microphone access was not allowed — use the slider"; return; }
+        if (!(await ensureAndroidMic())) { outputDelayError = "Microphone access was not allowed — use Fine adjustment"; return; }
         const result = await call<{ delayMs: number; confidence: number }>("measure_output_delay", { method });
         outputDelayPending = { deviceKey: measuredKey, delayMs: result.delayMs, confidence: result.confidence, method: "mic" };
       } else {
@@ -1688,7 +1689,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
-      outputDelayError = /denied|NotAllowed|Permission/i.test(text) ? "Microphone access was not allowed — use the slider" : humanMessage(text);
+      outputDelayError = /denied|NotAllowed|Permission/i.test(text) ? "Microphone access was not allowed — use Fine adjustment" : humanMessage(text);
     } finally { outputDelayBusy = false; }
   }
   async function acceptOutputDelay() {
@@ -1702,7 +1703,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await persistOutputDelay({ measuredDelayMs: pending.delayMs, method: pending.method });
   }
 
-  // Tap to the beat / Fix a late speaker (clicks): no microphone; works on plain HTTP, phones and guests.
+  // Tap to the beat / Speaker delay: tap along (clicks): no microphone; works on plain HTTP, phones and guests.
   import { SampleClock, projected, scheduleCue } from "./lib/visual-time";
   const sampleClock = new SampleClock();
   let visualSample = $state.raw(sampleClock.receive(undefined, false));
@@ -1934,7 +1935,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // The clicks sound on this device; the delay would be saved for the server's speakers.
     if (!clicksReachOutput(capabilities())) { outputDelayError = REMOTE_CLICKS_MESSAGE; return; }
     const ctx = webAudioContext();
-    if (!ctx) { outputDelayError = "This browser cannot play the clicks — use the slider"; return; }
+    if (!ctx) { outputDelayError = "This browser cannot play the clicks — use Fine adjustment"; return; }
     outputDelayError = ""; outputDelayPending = null; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
     const run = ++tapRun;
     // Music that is still loading would start in the middle of the clicks.
@@ -1957,6 +1958,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     void clicks.done.then(() => setTimeout(() => { if (run === tapRun && tapSession?.mode === "clicks") void finishTap(); }, 3300));
   }
   const outputDelayControlProps = $derived.by(() => ({
+    showSpeaker: Boolean(outputDelay || outputDelayBusy || outputDelayError),
+    latencyMs: npBeatLatency, onLatency: (ms: number) => { npBeatLatency = parseBeatLatency(ms); },
+    beatInfo: beatsAllowed ? npBeatInfo : null, pair: beatPair,
+    onEnableBeatDetection: () => changeBeatMode(isPhone() ? "balanced" : "accurate"),
+    onRemoveBeat: hasBeatCorrection ? () => void removeBeatCorrection() : undefined,
+    clicksNote: clicksReachOutput(capabilities()) ? "" : REMOTE_CLICKS_MESSAGE,
+    musicNote: !playingTrack || paused ? "Play music to measure with Music." : "",
     record: outputDelay, busy: outputDelayBusy, pending: outputDelayPending, error: outputDelayError, measureNote: outputDelayMeasureNote, tapBeatNote, onTapBeat: beatsAllowed && !(capabilities().guest && beatOnRadio) ? () => void startTapBeat() : null, onTapClicks: () => void startTapClicks(),
     onMeasure: (method: "signal" | "music") => void measureOutputDelayNow(method), onAccept: () => void acceptOutputDelay(), onDiscard: () => { outputDelayPending = null; },
     onReset: () => { outputDelayError = ""; npBeatLatency = 0; void persistOutputDelay({ reset: true }); },
@@ -2106,8 +2114,44 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const sideBySideCapable = $derived.by(() => sideBySideActive(true, phone, screenWidth));
   let showDisplayMenu = $state(false);
   let showTimingMenu = $state(false);
-  // They belong to Now Playing: however it closes, they do not come back with it the next time.
-  $effect(() => { if (!showFullNowPlaying && !kioskOpen) { showDisplayMenu = false; showTimingMenu = false; } });
+  // A fullscreen panel can temporarily cover inline lyrics. Restore the previous
+  // panel when it closes, retaining each panel's own radio and sync state.
+  let lyricPanels = $state.raw<LyricsPanelTiming[]>([]);
+  const currentPanel = $derived(lyricPanels[lyricPanels.length - 1]);
+  setContext<TimingMenu>(TIMING_MENU, {
+    open: () => openTimingMenu(),
+    register(panel) {
+      lyricPanels = [...untrack(() => lyricPanels), panel];
+      return () => { lyricPanels = untrack(() => lyricPanels).filter(item => item !== panel); };
+    },
+  });
+  const timingHost = $derived.by(() => showFullNowPlaying || kioskOpen || showFullscreenLyrics || inlineLyrics);
+  $effect(() => {
+    if (!showFullNowPlaying && !kioskOpen) showDisplayMenu = false;
+    if (!timingHost) showTimingMenu = false;
+  });
+
+  // Only look up a hidden song while the menu is open. Hand the same result
+  // to the panel on Open lyrics, and ignore late replies after a song change.
+  const timingSong = $derived.by(() => showTimingMenu && !currentPanel && page.lyrics && currentLyricsTrack
+    && (!stationPlaying || (radioLyrics?.clock && radioLyrics.durationSeconds)) && JSON.stringify([
+    currentLyricsTrack.id, currentLyricsTrack.title, currentLyricsTrack.artist, currentLyricsTrack.durationSeconds,
+  ]));
+  let timingLyrics = $state.raw<CurrentTrackLyrics | null>(null);
+  $effect(() => {
+    timingLyrics = null;
+    const song = timingSong;
+    if (!song) return;
+    let active = true;
+    untrack(loadCurrentLyrics).then(result => {
+      if (active && song === timingSong && adjustableLyrics(result)) timingLyrics = result;
+    }).catch(() => {});
+    return () => { active = false; };
+  });
+  function openTimingLyrics() {
+    if (phoneNowPlaying) selectPhonePanel("lyrics");
+    else showFullscreenLyrics = true;
+  }
   function openTimingMenu(rect?: DOMRect | null) { displayMenuAnchor = rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height } : null; showTimingMenu = true; }
   let displayMenuAnchor = $state<{ left: number; top: number; right: number; bottom: number; width: number; height: number } | null>(null);
   function openDisplayMenu(rect?: DOMRect | null) { displayMenuAnchor = rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height } : null; showDisplayMenu = true; }
@@ -14398,9 +14442,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
           {/if}
           {#if hostTools}
-          <SettingRow label="Output delay" hint={`Lyrics, beat views, the waveform playhead and the party screen follow the sound, not the audio buffer, so AirPlay and Bluetooth speakers need a delay. It is kept per speaker and applied automatically. The fine adjustment (${npBeatLatency > 0 ? "+" : ""}${npBeatLatency} ms) is added on top; a lyric file's own timing is separate.`}>
-            <div id="output-delay" tabindex="-1"><OutputDelayControl {...outputDelayControlProps} />
-            <input type="range" aria-label="Output delay fine adjustment" min={-BEAT_LATENCY_LIMIT_MS} max={BEAT_LATENCY_LIMIT_MS} step="10" value={npBeatLatency} oninput={(event) => { npBeatLatency = parseBeatLatency(event.currentTarget.value); }} /></div>
+          <SettingRow label="Output delay" wrap={false} wide>
+            <div id="output-delay" tabindex="-1"><OutputDelayControl {...outputDelayControlProps} /></div>
           </SettingRow>
           {#if phone}
           <SettingRow label="Seek bar in landscape" hint="Full width puts the seek bar (or waveform) along the bottom or top of the whole screen.">
@@ -15277,7 +15320,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPortableHistory}<PortableHistory {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onClose={()=>showPortableHistory=false} />{/if}
     {/key}
   </main>
-  {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={song ? "Tap to the beat" : "Fix a late speaker"} hint={song ? isPhone() ? "Tap anywhere in time with the music." : "Tap anywhere, or press Space, in time with the music." : "The music is paused. Count ONE, two, three, four with the clicks and tap only on the high ONE."} count={tapSession.count} wanted={song ? TAPS_WANTED : CLICK_ACCENTS} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
+  {#if tapSession}{@const song = tapSession.mode === "beat"}<TapDelayOverlay title={song ? "Tap to the beat" : "Speaker delay: tap along"} hint={song ? isPhone() ? "Tap anywhere in time with the music." : "Tap anywhere, or press Space, in time with the music." : "The music is paused. Count ONE, two, three, four with the clicks and tap only on the high ONE."} count={tapSession.count} wanted={song ? TAPS_WANTED : CLICK_ACCENTS} waiting={tapSession.waiting || song && tapSongWaiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
     <PartyLayer onclose={closeKiosk} onJump={partyElsewhere ? undefined : partyJump} paused={partyElsewhere ? undefined : paused} standalone={partyElsewhere || !playingTrack || !showFullNowPlaying} onOpenDisplay={playingTrack && !partyElsewhere ? rect => openDisplayMenu(rect) : undefined} onOpenSettings={() => { closeKiosk(); openShareSettings(); }} />
   {/if}
@@ -15510,7 +15553,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
   {#if showDisplayMenu && (showFullNowPlaying || kioskOpen)}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} beatOff={!beatDetectionOn} beats={beatsAllowed} canSideBySide={sideBySideCapable} showFullArtwork={showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} coverTint={npCoverTint} onCoverTint={(value) => { npCoverTint = parseCoverTintMode(value); }} hideControls={npHideControls} onHideControls={(value) => { npHideControls = value; }} spinMultiplier={npSpinMultiplier} onSpinMultiplier={(value) => { npSpinMultiplier = parseSpinMultiplier(value); }} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onClose={() => { showDisplayMenu = false; }} />{/if}
-  {#if showTimingMenu && (showFullNowPlaying || kioskOpen)}<NpTimingMenu pair={beatPair} config={npConfig} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} outputDelay={{ ...outputDelayControlProps, onRemoveBeat: hasBeatCorrection ? () => void removeBeatCorrection() : undefined }} beatInfo={beatsAllowed ? npBeatInfo : null} onEnableBeatDetection={() => changeBeatMode(isPhone() ? "balanced" : "accurate")} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onMoreSettings={playbackSettings ? openNowPlayingSettings : undefined} onClose={() => { showTimingMenu = false; }} />{/if}
+  {#if showTimingMenu && timingHost}<NpTimingMenu lyrics={currentPanel?.adjustment} onOpenLyrics={!currentPanel && timingLyrics ? openTimingLyrics : undefined} outputDelay={outputDelayControlProps} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onMoreSettings={playbackSettings ? openNowPlayingSettings : undefined} onClose={() => { showTimingMenu = false; }} />{/if}
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if showFullNowPlaying}<p class="sr-only" role="status" data-testid="np-loading-status">{npLoadingSpoken ? "Loading…" : ""}</p>{/if}
@@ -15554,7 +15597,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#snippet playerLyrics(inline: boolean)}
   {#if playingTrack}
     <LyricsPanel outputDelayMs={visualDelayMs} onStation={stationPlaying} radio={radioLyrics} onRadioLyricsShown={radioLyricsShown} sample={visualSample} playing={!paused && !bufferingAudio} playbackIdentity={lyricsClockIdentity} transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={remoteParty ? undefined : seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={chapterAbsolutePosition(playingTrack, position)} fullscreenRequested={!inline} inlineRequested={inline} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
-      loadLyrics={loadCurrentLyrics} findLyrics={page.lyrics ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined}
+      loadLyrics={() => timingLyrics ? Promise.resolve(timingLyrics) : loadCurrentLyrics()} findLyrics={page.lyrics ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined}
       translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} {translationFallbackAvailable} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} wordLookup={remoteParty ? null : { manage: hostTools, translate: hostTools, explain: hostTools && wordExplanationAvailable, words: hostTools && !lyricsTranslationByModel, ai: hostTools ? lyricsTranslationModel : null, reload: async () => setLyricsTranslation(await call<LyricsTranslationStatus>("get_connections")) }} openTranslationSettings={hostTools ? openTranslationSettings : undefined} />
   {/if}
   {/snippet}

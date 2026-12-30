@@ -51,8 +51,10 @@ describe("effective delay", () => {
     expect(effectiveMs(rec({ systemDelayMs: 1500, measuredDelayMs: 1840, manualAdjustMs: 40 }))).toBe(1880);
   });
   it("describes the source", () => {
-    expect(describeDelay(rec({ measuredDelayMs: 1840 }))).toBe("AirPlay Living room: +1.84 s (measured)");
-    expect(describeDelay(rec({ systemDelayMs: 1500 }))).toBe("AirPlay Living room: +1.50 s (reported by system)");
+    expect(describeDelay(rec())).toBe("Playing on: AirPlay Living room · no delay");
+    expect(describeDelay(rec({ label: "Snapcast_Stream", kind: "network", measuredDelayMs: 1200, manualAdjustMs: 50 }))).toBe("Playing on: Snapcast_Stream · 1.20 s late (measured)");
+    expect(describeDelay(rec({ measuredDelayMs: 1840 }))).toBe("Playing on: AirPlay Living room · 1.84 s late (measured)");
+    expect(describeDelay(rec({ systemDelayMs: 1500 }))).toBe("Playing on: AirPlay Living room · 1.50 s late (reported by system)");
   });
   it("reads host answers defensively", () => {
     expect(recordFromHost({ deviceKey: "a", manualAdjustMs: 99999, systemDelayMs: "x" })).toMatchObject({ manualAdjustMs: 2000, systemDelayMs: null });

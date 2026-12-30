@@ -3,6 +3,7 @@
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 // @ts-expect-error Node types are not part of the app build.
 import { readFileSync } from "node:fs";
+import { timingContext } from "./test-lyrics-timing.svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
@@ -26,7 +27,7 @@ async function advance(ms: number) {
 }
 async function render(extra: Record<string, unknown>) {
   const target = document.createElement("div"); document.body.append(target);
-  const instance = mount(Harness, { target, props: { initialTrack: track, loadLyrics: async () => ({ status: "synced" as const, provider: "lrclib" as const, lines }), ...extra } as never });
+  const instance = mount(Harness, { target, context: timingContext(target), props: { initialTrack: track, loadLyrics: async () => ({ status: "synced" as const, provider: "lrclib" as const, lines }), ...extra } as never });
   destroy = () => unmount(instance);
   await settle();
   const active = () => target.querySelector("p.active")?.textContent?.trim();
@@ -79,6 +80,7 @@ describe("lyrics clock", () => {
   it("measures taps between reports on the same delayed clock as the highlight", async () => {
     const view = await render({ initialPosition: 9.9, initialPlaying: true, outputDelayMs: 200 });
     await view.show();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-timing-link")!.click(); await settle();
     view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
     await advance(700);
     expect(view.active()).toBe("Second");
@@ -153,7 +155,8 @@ describe("lyrics on radio", () => {
       const view = await render({ initialTrack: song, onStation: true, initialRadio: { ...recording, clock }, initialPosition: 502,
         loadLyrics: async () => ({ ...synced, sourceHash: "hash" }) });
       await view.show();
-      const shift = () => view.target.querySelector(".lyrics-timing-stepper span")?.textContent;
+      view.target.querySelector<HTMLButtonElement>(".lyrics-timing-link")!.click(); await settle();
+      const shift = () => view.target.querySelector(".timing-stepper span")?.textContent;
       const click = async (selector: string) => { view.target.querySelector<HTMLButtonElement>(selector)!.click(); await settle(); };
       expect(shift()).toBe("0.0 s");
       await click('[aria-label="Shift lyrics earlier by 0.1 seconds"]');
@@ -181,6 +184,7 @@ describe("lyrics on radio", () => {
     const view = await render({ initialTrack: station, initialRadio: { ...recording, clock: { ...clock, speed: 1.02 } },
       initialPosition: position(7.995), outputDelayMs: 500 });
     await view.show();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-timing-link")!.click(); await settle();
     view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
     expect(view.active()).toBeUndefined();
     expect(view.target.querySelector(".lyrics-timing-preview")?.textContent).toBe("Next line in 0.0 s");
@@ -189,7 +193,7 @@ describe("lyrics on radio", () => {
     expect(view.target.querySelector(".lyrics-timing-preview")?.textContent).toBe("Next line in 1.9 s");
     view.target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click(); await settle();
     view.target.querySelector<HTMLButtonElement>(".lyrics-timing-notice button")!.click(); await settle();
-    expect(view.target.querySelector(".lyrics-timing-stepper span")?.textContent).toBe("0.0 s");
+    expect(view.target.querySelector(".timing-stepper span")?.textContent).toBe("0.0 s");
     view.instance.replacePosition(position(179.995)); await settle();
     expect(view.active()).toBe("Second");
     view.instance.replacePosition(position(180.005)); await settle();
@@ -203,6 +207,7 @@ describe("lyrics on radio", () => {
     expect(view.target.querySelector(".lyrics-timing")).toBeNull();
     view.instance.replaceRadio({...recording,clock}); await settle();
     const saved = localStorage.getItem("burrata.lyrics-timing.v1");
+    view.target.querySelector<HTMLButtonElement>(".lyrics-timing-link")!.click(); await settle();
     view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
     view.target.querySelector<HTMLButtonElement>(".lyrics-set-line")!.click(); await settle();
     expect(view.target.querySelector(".lyrics-timing-notice")?.textContent).toContain("1 tap · −1.2 s");
@@ -213,10 +218,11 @@ describe("lyrics on radio", () => {
     window.dispatchEvent(space);
     expect(space.defaultPrevented).toBe(false);
     view.instance.replaceRadio({...recording,clock}); await settle();
+    view.target.querySelector<HTMLButtonElement>(".lyrics-timing-link")!.click(); await settle();
     view.target.querySelector<HTMLButtonElement>(".lyrics-align-action")!.click(); await settle();
     view.instance.replaceRadio({...recording,clock,title:"Another"}); await settle();
     expect(view.target.querySelector(".lyrics-timing-notice")).toBeNull();
-    expect(view.target.querySelector(".lyrics-reset")?.textContent).toBe("0.0 s");
+    expect(view.target.querySelector(".timing-value")?.textContent).toBe("0.0 s");
   });
 
   it("times the song the desktop shows, which is no radio track by its provider", async () => {

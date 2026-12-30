@@ -15271,6 +15271,42 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>('.player-overflow-item[data-action="timing"]')!.click(); await settle();
     }
     const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
+    it("opens the same timing menu from lyrics and Now Playing with the current line", async () => {
+      await openTiming(gridTrack, 200, command => command === "get_current_track_lyrics"
+        ? { status: "synced", provider: "lrclib", lines: [{ timeSeconds: 1, text: "First cue" }] } : undefined);
+      const headings = () => [...document.querySelectorAll(".dm h3")].map(h => h.textContent);
+      expect(headings()).toEqual(["Speaker delay", "Lyrics timing", "This song's beat"]);
+      button("Open lyrics")!.click(); await settle();
+      expect(headings()).toEqual(["Lyrics timing", "Speaker delay", "This song's beat"]);
+      expect(document.querySelector(".current-lyric")?.textContent).toBe("First cue");
+      document.querySelector(".lyrics-scroll")!.dispatchEvent(new Event("scroll"));
+      await settle();
+      button("+1")!.click(); await settle();
+      document.querySelector<HTMLButtonElement>(".action-menu-close")!.click(); await settle();
+      document.querySelector<HTMLElement>(".lyrics-menu summary")!.click(); await settle();
+      expect(document.querySelector(".lyrics-menu .timing-stepper")).toBeNull();
+      button("Timing…")!.click(); await settle();
+      expect(document.querySelector(".lyrics-timing .timing-value")?.textContent).toBe("+1.0 s");
+      button("Tap along")!.click(); await settle();
+      expect(document.querySelector(".dm")).toBeNull();
+      expect(document.querySelector(".lyrics-timing-notice")).toBeTruthy();
+    });
+
+    it("omits plain lyrics and shares the speaker adjustment with Settings", async () => {
+      await openTiming(gridTrack, null, command => command === "get_current_track_lyrics"
+        ? { status: "unsynced", provider: "lrclib", plainLyrics: "Untimed words" } : undefined);
+      expect(button("Open lyrics")).toBeUndefined();
+      button("+0.01")!.click(); await settle();
+      document.querySelector<HTMLButtonElement>(".action-menu-close")!.click(); await settle();
+      eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
+        requestId: "speaker-timing", target: { kind: "view", view: "settings", settingsCategory: "playback" },
+      } });
+      await settle(); await settle();
+      expect(document.querySelector("#output-delay .timing-value")?.textContent).toBe("+0.01 s");
+      expect(document.querySelector("#output-delay input[type=range]")).toBeNull();
+      expect(document.querySelector("#output-delay")?.textContent).toContain("This song's beat");
+    });
+
     /** `late`: how long after the key went down the page handles it. */
     const press = (late = 0) => {
       const event = new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true });
@@ -15635,7 +15671,7 @@ describe("native playback frontend", () => {
     it("does not play clicks on a remote control of the server's speakers", async () => {
       await openTiming(gridTrack, null);
       mocks.webPhone = true;
-      button("Fix a late speaker")!.click(); await settle();
+      button("Tapping")!.click(); await settle();
       expect(document.body.textContent).toContain("The clicks would play on this device");
       expect(document.querySelector("[data-tap-delay]")).toBeNull();
       expect(mocks.call).not.toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
@@ -15647,8 +15683,9 @@ describe("native playback frontend", () => {
       onTestFinished(() => { vi.unstubAllGlobals(); });
       const snapshot = await openTiming(gridTrack, null);
       emitNative({ ...snapshot, revision: ++revision, status, paused: status !== "playing" }); await settle();
-      button("Fix a late speaker")!.click(); await settle();
+      button("Tapping")!.click(); await settle();
       expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
+      expect(overlay()).toContain("Speaker delay: tap along");
       expect(overlay()).toContain("only on the high ONE");
       await new Promise(resolve => setTimeout(resolve, 1200));
       const { CLICK_OFFSETS_MS, CLICKS_PER_ACCENT } = await import("./lib/tap-delay");
@@ -15757,7 +15794,7 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>('.player-overflow-item[data-action="timing"]')!.click(); await settle();
       await automate({ action: "play", trackIds: ["radio_song:A"] });
       expect(lookups()).toEqual(["radio_song:A"]);
-      [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Fix a late speaker")!.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Tapping")!.click(); await settle();
       expect(sent("pause")).toHaveLength(1);
       await expectDropped();
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await settle();

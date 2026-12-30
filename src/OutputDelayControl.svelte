@@ -1,9 +1,20 @@
 <script lang="ts">
+  import TimingAdjust from "./TimingAdjust.svelte";
+  import { pairLabel, type TempoPair } from "./lib/live-bpm";
   import InfoPopover from "./InfoPopover.svelte";
   import { describeDelay, formatSeconds, type OutputDelayRecord } from "./lib/output-delay";
 
-  let { record, busy = false, pending = null, error = "", measureNote = "", tapBeatNote = "", onMeasure, onTapBeat, onTapClicks, onRemoveBeat, onAccept, onDiscard, onReset }: {
+  let { record, showSpeaker = true, afterSpeaker, latencyMs = record?.manualAdjustMs ?? 0, onLatency, beatInfo, pair, onEnableBeatDetection, clicksNote = "", musicNote = "", busy = false, pending = null, error = "", measureNote = "", tapBeatNote = "", onMeasure, onTapBeat, onTapClicks, onRemoveBeat, onAccept, onDiscard, onReset }: {
+    showSpeaker?: boolean;
+    afterSpeaker?: import("svelte").Snippet;
     record: OutputDelayRecord | null;
+    latencyMs?: number;
+    onLatency?: (ms: number) => void;
+    clicksNote?: string;
+    musicNote?: string;
+    pair?: TempoPair | null;
+    beatInfo?: { kind: "grid" | "tapped" | "live" | "tempo" | "analyzing" | "none" | "off"; bpm?: number | null; origin?: "library" | "stream" } | null;
+    onEnableBeatDetection?: () => void;
     busy?: boolean;
     pending?: { delayMs: number; confidence?: number; spreadMs?: number } | null;
     error?: string;
@@ -21,38 +32,75 @@
     onDiscard?: () => void;
     onReset?: () => void;
   } = $props();
-  const canReset = $derived(Boolean(record && (record.measuredDelayMs != null || record.manualAdjustMs !== 0)));
+  const adjustment = {
+    get seconds() { return latencyMs / 1000; },
+    setSeconds: (seconds: number) => onLatency?.(Math.round(seconds * 1000)),
+  };
 </script>
 
 <div class="od" data-output-delay>
-  {#if onTapBeat !== null}
-    <div class="od-actions"><span class="od-action"><button type="button" class="primary" disabled={busy || Boolean(tapBeatNote)} title={tapBeatNote || undefined} onclick={() => onTapBeat?.()}>Tap to the beat</button>
-      <InfoPopover label="About Tap to the beat">Beat missing or off? Tap along with the song that is playing. Only this song's beat changes.</InfoPopover></span>
-      {#if onRemoveBeat}<button type="button" disabled={busy} onclick={() => onRemoveBeat()}>Remove beat correction</button>{/if}</div>
-    {#if tapBeatNote}<small>{tapBeatNote}</small>{/if}
+  {#if showSpeaker}
+    <section>
+      <header><h3>Speaker delay</h3>
+        <InfoPopover label="About speaker delay">How late you hear this speaker. Lyrics, beat views and the party screen wait for it. Test sound: the music pauses and the microphone listens to a short test sound; most precise. Music: the microphone listens to the song that is playing. Tapping: the music pauses and you tap along with clicks; no microphone needed. You see the result before it is used. Reset forgets the measured delay and sets the fine adjustment to 0; beats you tapped stay.</InfoPopover>
+      </header>
+      <p class="od-line">{record ? describeDelay(record) : "Looking for the output device…"}</p>
+      {#if pending}
+        <p class="od-confirm" role="alert">{pending.spreadMs != null ? "Tapped" : "Measured"} {formatSeconds(pending.delayMs)} ({pending.spreadMs != null ? `taps within ±${pending.spreadMs} ms` : `match strength ${(pending.confidence ?? 0).toFixed(0)}`}). System {record?.systemDelayMs == null ? "unknown" : formatSeconds(record.systemDelayMs)}, previous measurement {record?.measuredDelayMs == null ? "none" : formatSeconds(record.measuredDelayMs)}. Use it for this output?
+          <button type="button" onclick={() => onAccept?.()}>Use it</button>
+          <button type="button" onclick={() => onDiscard?.()}>Discard</button></p>
+      {:else}
+        <span>Measure it with:</span>
+        <div class="od-actions">
+          <button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("signal")}>{busy ? "Listening…" : "Test sound"}</button>
+          <button type="button" disabled={busy || Boolean(measureNote || musicNote)} onclick={() => onMeasure?.("music")}>Music</button>
+          <button type="button" disabled={busy || Boolean(clicksNote)} onclick={() => onTapClicks?.()}>Tapping</button>
+        </div>
+        {#if measureNote || musicNote}<small>{measureNote || musicNote}</small>{/if}
+        {#if clicksNote}<small>{clicksNote}</small>{/if}
+      {/if}
+      {#if error}<p class="od-error" role="alert">{error}</p>{/if}
+      <span>Fine adjustment</span>
+      <TimingAdjust speaker {adjustment} disabled={busy} onReset={record?.measuredDelayMs != null || latencyMs !== 0 ? onReset : undefined} />
+    </section>
   {/if}
-  <p class="od-line" role="status">{record ? describeDelay(record) : "Looking for the output device…"}</p>
-  {#if pending}
-    <p class="od-confirm" role="alert">{pending.spreadMs != null ? "Tapped" : "Measured"} {formatSeconds(pending.delayMs)} ({pending.spreadMs != null ? `taps within ±${pending.spreadMs} ms` : `match strength ${(pending.confidence ?? 0).toFixed(0)}`}). System {record?.systemDelayMs == null ? "unknown" : formatSeconds(record.systemDelayMs)}, previous measurement {record?.measuredDelayMs == null ? "none" : formatSeconds(record.measuredDelayMs)}. Use it for this output?
-      <button type="button" onclick={() => onAccept?.()}>Use it</button>
-      <button type="button" onclick={() => onDiscard?.()}>Discard</button></p>
-  {:else}
-    <div class="od-actions">
-      <span class="od-action"><button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("signal")}>{busy ? "Listening…" : "Measure exactly"}</button>
-        <InfoPopover label="About Measure exactly">The music pauses for a few seconds while the microphone listens to a short test sound from this speaker. The most precise way. You see the result before it is used.</InfoPopover></span>
-      <span class="od-action"><button type="button" disabled={busy || Boolean(measureNote)} onclick={() => onMeasure?.("music")}>Measure with the music</button>
-        <InfoPopover label="About Measure with the music">The microphone listens to the song that is playing instead of a test sound. Play it loud enough; a noisy room makes it less precise.</InfoPopover></span>
-      <span class="od-action"><button type="button" disabled={busy} onclick={() => onTapClicks?.()}>Fix a late speaker</button>
-        <InfoPopover label="About Fix a late speaker">For a speaker that plays late, not for a song's beat. The music pauses and you tap along with clicks. You see the result before it is used.</InfoPopover></span>
-      <span class="od-action"><button type="button" disabled={!canReset || busy} onclick={() => onReset?.()}>Reset</button>
-        <InfoPopover label="About Reset">Forgets the measured delay of this speaker and sets the fine adjustment to 0. Beats you tapped stay.</InfoPopover></span>
-    </div>
+  {@render afterSpeaker?.()}
+  {#if onTapBeat || beatInfo}
+    <section>
+      <header><h3>This song's beat</h3>
+        <InfoPopover label="About this song's beat">Beat missing or off? Tap along with the song that is playing. Only this song's beat changes.</InfoPopover>
+      </header>
+      {#if beatInfo}
+        <p class="dm-beatinfo" role="status" data-kind={beatInfo.kind}>
+          {#if beatInfo.kind === "grid"}{beatInfo.origin === "stream" ? "Analysed beat grid (from this stream)." : "Analysed beat grid."}
+          {:else if beatInfo.kind === "tapped"}Following the beat you tapped.
+          {:else if beatInfo.kind === "live"}Following the live tempo{beatInfo.bpm ? ` (${pair ? pairLabel(pair) : Math.round(beatInfo.bpm) + " BPM"})` : ""}.
+          {:else if beatInfo.kind === "tempo"}Live tempo{beatInfo.bpm ? ` ${pair ? pairLabel(pair) : Math.round(beatInfo.bpm) + " BPM"}` : ""}: the beat position is approximate, so effects stay subtle.
+          {:else if beatInfo.kind === "analyzing"}No beat info for this track yet. Analyzing…
+          {:else if beatInfo.kind === "off"}Beat detection is off.{#if onEnableBeatDetection} <button type="button" class="dm-link" onclick={onEnableBeatDetection}>Turn on</button>{/if}
+          {:else}No beat info for this track, so Pulse and Ring have nothing to follow.{/if}
+        </p>
+      {/if}
+      {#if onTapBeat}
+        <div class="od-actions">
+          <button type="button" disabled={busy || Boolean(tapBeatNote)} onclick={onTapBeat}>Tap to the beat</button>
+          {#if onRemoveBeat}<button type="button" disabled={busy} onclick={onRemoveBeat}>Remove beat correction</button>{/if}
+        </div>
+        {#if tapBeatNote && beatInfo?.kind !== "off"}<small>{tapBeatNote}</small>{/if}
+      {/if}
+    </section>
   {/if}
-  {#if error}<p class="od-error" role="alert">{error}</p>{/if}
-  {#if measureNote}<small>{measureNote}. Tapping works without a microphone.</small>{:else}<small>Measure exactly pauses music briefly and plays a short test sound while the microphone listens.</small>{/if}
 </div>
 
 <style>
-  .od{display:grid;gap:.35rem}.od-line,.od-confirm,.od-error{margin:0;font-size:.88rem}.od-error{color:#ffb4a8}
-  .od-actions{display:flex;gap:.5rem .75rem;flex-wrap:wrap}.od-action{display:inline-flex;align-items:center;gap:.35rem}.od small{color:#b5beb8}
+  .od, section { display:grid; gap:6px; min-width:0; font-size:13px; overflow-wrap:anywhere }
+  section + section { border-top:1px solid var(--line); margin-top:6px; padding-top:8px }
+  header,.od-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+  header { justify-content:space-between }
+  h3,p { margin:0; font-size:inherit }
+  .od-error { color:#ffb4a8 }
+  .od-actions button,.od-confirm button { width:auto; padding:4px 8px; min-height:44px; justify-content:center }
+  .od-actions button { flex:1 0 auto; width:auto !important; margin:0; font-size:13px }
+  small,.dm-beatinfo { color:var(--muted); font-size:12px }
+  .dm-link { width:auto; color:var(--accent); text-decoration:underline }
 </style>

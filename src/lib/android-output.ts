@@ -19,7 +19,7 @@ export function androidMicBridge(host: Host = window as unknown as Host): boolea
   return localAndroidControls() && androidPort(host) !== undefined;
 }
 
-/** True when the microphone may be used; asks the first time (only called when the person taps "Measure exactly"). */
+/** True when the microphone may be used; asks the first time (only called for "Test sound" or "Music"). */
 export async function ensureAndroidMic(host: Host = window as unknown as Host, timeoutMs = 60_000): Promise<boolean> {
   const port = androidPort(host);
   if (!port) return true;
