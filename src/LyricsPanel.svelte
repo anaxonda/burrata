@@ -588,7 +588,8 @@
     temporaryTimingOffset = 0;
     timingFromLine = false; timingNotice = "";
     loading = false;
-    editing = false; draft = ""; choiceError = "";
+    if (!sameRecording) { editing = false; draft = ""; }
+    choiceError = "";
     songLyrics = null;
     transcript = null; transcriptOpen = false; transcriptBusy = false; transcriptMessage = "";
     pairAlternatingLines = false; sourceTranslationEnabled = true; showTranslation = false; saveMessage = "";

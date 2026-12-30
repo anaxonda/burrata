@@ -8,9 +8,7 @@
   let { theme, onTheme, display, hostTools, children }: {
     theme: string; onTheme: (value: string) => void; display?: Snippet; hostTools: boolean; children?: Snippet;
   } = $props();
-  const nameKey = "burrata.guest.deviceName";
-  function readName() { try { return localStorage.getItem(nameKey) ?? ""; } catch { return ""; } }
-  function saveName(name: string) { try { localStorage.setItem(nameKey, name.trim()); } catch { /* storage unavailable */ } }
+  import { readName, saveName } from "./lib/device-name";
   function choose(value: string) {
     if (!hostTools) {
       try { localStorage.setItem("burrata.guest.theme", value); } catch { /* storage unavailable */ }

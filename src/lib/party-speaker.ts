@@ -31,6 +31,11 @@ export class PartySpeaker {
     private create = () => new Audio(),
   ) {}
 
+  private watchPlayback() {
+    clearTimeout(this.deadline);
+    this.deadline = setTimeout(() => this.stop(), 10000);
+  }
+
   private stop() {
     this.stream?.dispose();
     this.stream = undefined;
@@ -115,6 +120,11 @@ export class PartySpeaker {
       if (!this.stream && !tap) return;
       const stream = this.stream ??= new SingleStream(this.create);
       const audio = stream.audio;
+      if (item.paused && state.isSpeaker) {
+        audio.pause();
+        clearTimeout(this.deadline);
+        if (!tap) return;
+      }
       if (this.entry !== item.entryId || stream.needsFallback(item.track.id)) {
         audio.muted = true;
         audio.pause();
@@ -140,7 +150,11 @@ export class PartySpeaker {
         if (!state.isHost && !state.output.prepare) return;
         if (state.isHost) state = await command("pause", { paused: false });
       }
-      if (audio.paused) await audio.play();
+      if (audio.paused) {
+        // After a remote resume the first report can itself lose the connection.
+        if (!audio.muted) this.watchPlayback();
+        await audio.play();
+      }
       if (this.stopped) return;
       if (audio.muted) {
         // Signing and buffering can outlast a handoff. Recheck before making sound.
@@ -171,8 +185,7 @@ export class PartySpeaker {
         await command("report", { position: stream.position });
         if (this.stopped) return;
       }
-      clearTimeout(this.deadline);
-      this.deadline = setTimeout(() => this.stop(), 10000);
+      this.watchPlayback();
     } catch (failure) {
       const gone = !state && (failure as { code?: string } | null)?.code === "NOT_FOUND";
       if (!this.entry || gone) this.stop();

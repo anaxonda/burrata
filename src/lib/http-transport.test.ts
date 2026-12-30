@@ -207,9 +207,9 @@ describe("HttpTransport browser playback", () => {
   });
 
   it("says when a song is only made ready", async () => {
-    const fetchMock = vi.fn(async () => reply({ url: "/a", downloadUrl: "/b", expiresInSeconds: 3600 }));
+    const fetchMock = vi.fn(async () => reply({ url: "/a", expiresInSeconds: 3600 }));
     const http = new HttpTransport({ fetch: fetchMock as never, base: "" });
-    await http.signStream("t", { probe: true, preload: true });
+    expect((await http.signStream("t", { probe: true, preload: true })).downloadUrl).toBeUndefined();
     await http.signStream("t", { probe: true });
     const sent = (fetchMock.mock.calls as unknown as [string, { body: string }][]).map(([, init]) => JSON.parse(init.body));
     expect(sent).toEqual([{ trackId: "t", probe: true, preload: true }, { trackId: "t", probe: true }]);

@@ -47,10 +47,12 @@ it("uses only the party session for search, playback, history and ownership on t
     format: "Vinyl, LP, Album", tracks: [], credits: [{ name: "Band", artist, role: "artist credit", sourceUrl: "https://www.discogs.com/artist/42" }] };
   let finishCatalog!: () => void;
   const catalog = new Promise<void>(done => finishCatalog = done);
+  let offline = false;
   const sent: { name: string; arguments: Record<string, unknown> }[] = [];
   const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
     const request = JSON.parse(String(init?.body ?? "{}"));
     sent.push(request);
+    if (offline && request.name === "get_party_state") throw new Error("offline");
     if (request.name === "search_source" && request.arguments.sourceIds[0] === "discogs") await catalog;
     if (request.name === "party_vote_skip") view.you.votedToSkip = true;
     const result = request.name === "get_party_state" ? view :
@@ -143,6 +145,13 @@ it("uses only the party session for search, playback, history and ownership on t
   button(".album-artist-link").click();
   await vi.waitFor(() => expect(button(".artist-page")?.textContent).toContain("Fixture biography"), { timeout: 4000 });
   expect(button(".collection-play, .collection-shuffle")).toBeNull();
+  offline = true;
+  await webDevice.party!.refresh();
+  expect(webDevice.party!.actions).toEqual({});
+  expect(button(".artist-page")?.textContent).toContain("Fixture biography");
+  offline = false;
+  await webDevice.party!.refresh();
+  expect(button(".artist-page")?.textContent).toContain("Fixture biography");
   button('[aria-label="Open fullscreen lyrics"]').click();
   await vi.waitFor(() => expect(sent.find(call => call.name === "get_lyrics")?.arguments.visibleTrack).toMatchObject({ trackId: track.id, durationSeconds: 180 }));
   view.capabilities.playlists = 0;
@@ -268,12 +277,13 @@ it("opens the shared playlist list on a phone when the grant arrives before moun
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.spyOn(await import("./lib/phone.svelte"), "isPhone").mockReturnValue(true);
+  let grantRevision = 0;
   vi.stubGlobal("innerWidth", 390);
   vi.spyOn(await import("./lib/boot-address"), "takeBootAddress").mockReturnValueOnce("#/library/playlists");
   const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
     const { name } = JSON.parse(String(init?.body));
-    const result = name === "get_party_state" ? { active: true, capabilities: { version: 1, savedLibrary: true, playlists: 2 } }
-      : name === "list_collections" ? [{ id: "c1", name: "By the water", trackCount: 12 }] : { tracks: [], total: 0 };
+    const result = name === "get_party_state" ? { active: true, grantRevision, capabilities: { version: 1, savedLibrary: true, playlists: 1 } }
+      : name === "list_collections" ? [{ id: String(grantRevision), name: grantRevision ? "In the hills" : "By the water", trackCount: 12 }] : { tracks: [], total: 0 };
     return Response.json({ structuredContent: { result } });
   } });
   setTransport(http);
@@ -283,4 +293,8 @@ it("opens the shared playlist list on a phone when the grant arrives before moun
   cleanup = () => unmount(app);
   await vi.waitFor(() => expect(document.querySelector(".phone-playlists-page")?.textContent).toContain("By the water"));
   expect(document.querySelector(".phone-library-home")).toBeNull();
+  grantRevision++;
+  await webDevice.party!.refresh();
+  await vi.waitFor(() => expect(document.querySelector(".phone-playlists-page")?.textContent).toContain("In the hills"));
+  expect(document.body.textContent).not.toContain("By the water");
 });

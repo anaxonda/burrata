@@ -184,6 +184,8 @@ describe("GuestStore", () => {
     const sign = vi.fn(async () => ({ downloadUrl: url }));
     const prepare = async (asked: string) => { await Promise.resolve(); steps.push(`ready ${asked}`); };
     const save = vi.fn((given: string) => { steps.push(`save ${given}`); });
+    await expect(downloadToThisDevice("local:x", { sign: async () => ({}), prepare, save })).rejects.toThrow("Downloads aren’t allowed.");
+    expect(steps).toEqual([]);
     await downloadToThisDevice("local:x", { sign, prepare, save });
     expect(sign).toHaveBeenCalledWith("local:x");
     expect(steps).toEqual([`ready ${url}`, `save ${url}`]);

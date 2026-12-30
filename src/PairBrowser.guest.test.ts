@@ -56,6 +56,7 @@ function type(target: HTMLElement, value: string) {
 describe("the guest entry page follows the host's current rules", () => {
   it("drops the code field and joins without a code when the host turns the requirement off after the page loaded", async () => {
     location.hash = "#guest";
+    localStorage.setItem("burrata.guest.deviceName", "Kitchen");
     status = open({ guestEntryRequiresCode: true });
     const { target, onPaired } = render();
     await settle();
@@ -64,7 +65,7 @@ describe("the guest entry page follows the host's current rules", () => {
     pair.mockResolvedValue(session);
     await submitForm(target);
     expect(pair).toHaveBeenCalledTimes(1);
-    expect(pair.mock.calls[0][0]).toMatchObject({ guest_entry: true });
+    expect(pair.mock.calls[0][0]).toMatchObject({ guest_entry: true, name: "Kitchen" });
     expect(pair.mock.calls[0][0]).not.toHaveProperty("code");
     expect(onPaired).toHaveBeenCalled();
   });

@@ -6,7 +6,7 @@
   import { transport } from "./lib/transport";
   import type { HttpTransport } from "./lib/http-transport";
 
-  let { starter = false, trackId, beforePlay, panel }: { panel?: import("svelte").Snippet<[import("svelte").Snippet]>; starter?: boolean; trackId?: string; beforePlay?: () => void } = $props();
+  let { starter = false, onGone, trackId, beforePlay, panel }: { panel?: import("svelte").Snippet<[import("svelte").Snippet]>; starter?: boolean; onGone?: () => void; trackId?: string; beforePlay?: () => void } = $props();
   let roles = $state<PartyRoles>();
   let aiMatched = $state(false);
   let error = $state(false);
@@ -18,7 +18,7 @@
       (args) => partyTool("party_control", args),
       (id, options) => (transport() as HttpTransport).signStream(id, options),
       (value, matched) => { roles = value; aiMatched = matched; error = false; },
-      (gone) => { if (gone) roles = undefined; else error = true; },
+      (gone) => { if (gone) { roles = undefined; clearInterval(timer); onGone?.(); } else error = true; },
     );
     void player.poll();
     const timer = setInterval(() => void player.poll(), 1800);

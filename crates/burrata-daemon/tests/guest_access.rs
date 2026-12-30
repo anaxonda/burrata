@@ -390,6 +390,21 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
             .header("origin", base(&host));
         async move { request.send().await.unwrap().status().as_u16() }
     };
+    let signed: Value = net
+        .http
+        .post(net.url("/v1/stream/sign"))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .header("cookie", &cookie)
+        .json(&json!({"trackId":shared_track}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(signed["url"].is_string());
+    assert!(signed.get("downloadUrl").is_none());
     assert_eq!(stream(&hidden_track, false).await, 403);
     assert_ne!(stream(&shared_track, false).await, 403);
     assert_eq!(

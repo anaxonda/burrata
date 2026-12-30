@@ -141,7 +141,7 @@ export class PartyPlayer implements PlayerController {
       };
       const name = view.partyName || view.settings?.hostName || "Party";
       this.playlist = rememberParty(name, view.history);
-      if (status === "playing" && item && this.heard !== item.entryId && this.page.personal) {
+      if (status === "playing" && item && item.started !== false && this.heard !== item.entryId && this.page.personal) {
         this.heard = item.entryId;
         this.record?.(queue[0]!, name);
       }
@@ -172,8 +172,10 @@ export class PartyPlayer implements PlayerController {
             (cmd.mode === "append" ? !!actions.append : cmd.mode === "next" && !!actions.playNext));
       }
       case "remove": {
-        const row = this.view?.queue?.[cmd.index - (this.view?.nowPlaying ? 1 : 0)];
-        return !!actions.remove && !!row && (this.page.manageParty || row.own === true);
+        const current = this.view?.nowPlaying;
+        const row = current && cmd.index === 0 ? current : this.view?.queue?.[cmd.index - (current ? 1 : 0)];
+        return !!actions.remove && !!row && (row === current ? row.removable === true :
+          this.page.manageParty || (row.removable ?? row.own) === true);
       }
       default: return !!actions[cmd.action] && !actions[cmd.action]?.disabledReason;
     }

@@ -2494,7 +2494,7 @@ struct StreamSignBody {
 
 /// Mint 1-hour signed stream and download links for one track, bound to the
 /// caller's device, so `<audio src>` and a plain download link work without
-/// custom headers. Guests may mint them (they can stream and download).
+/// custom headers. Only include a download link when the device can save the song.
 async fn sign_stream(
     State(state): State<WebState>,
     headers: HeaderMap,
@@ -2577,6 +2577,31 @@ async fn sign_stream(
         track: entitled_track,
         public_only,
     } = entitled_track;
+    // A starter can play a party song outside their own library grant.
+    let allow_download = match device.as_ref() {
+        Some(d) if !crate::stream::download_allowed(&state.web.devices, d) => false,
+        Some(d)
+            if d.is_guest()
+                && state
+                    .remote
+                    .service()
+                    .party
+                    .starter_stream(d, &body.track_id) =>
+        {
+            crate::stream::authorize_guest_stream(
+                &state.remote.service().ctx,
+                &state.web.devices,
+                Some(d),
+                &body.track_id,
+                true,
+                false,
+            )
+            .await
+            .is_ok()
+        }
+        Some(d) if d.is_guest() => !body.track_id.starts_with("radio:"),
+        _ => true,
+    };
     let device_id = match device {
         Some(device) => device.id,
         None if state.loopback.as_ref().is_some_and(|tokens| {
@@ -2591,9 +2616,11 @@ async fn sign_stream(
     let signer = state.remote.signer();
     let mut answer = json!({
         "url": signer.sign(&body.track_id, &device_id, false, now),
-        "downloadUrl": signer.sign(&body.track_id, &device_id, true, now),
         "expiresInSeconds": crate::stream::SIGNED_TTL.as_secs(),
     });
+    if allow_download {
+        answer["downloadUrl"] = json!(signer.sign(&body.track_id, &device_id, true, now));
+    }
     if body.probe {
         match crate::stream::probe(
             state.remote.service(),
@@ -2798,6 +2825,17 @@ async fn name_ticket(
     let service = state.remote.service().clone();
     let mut refusal = None;
     let wanted = match (body.track_id, body.zip) {
+        (Some(_), None)
+            if caller
+                .device
+                .as_ref()
+                .is_some_and(|d| !crate::stream::download_allowed(&state.web.devices, d)) =>
+        {
+            save_window::Wanted::Nothing(
+                "TOKEN_SCOPE_DENIED",
+                "The host has not allowed guest downloads.".into(),
+            )
+        }
         (Some(id), None)
             if !crate::stream::count_saved_song(
                 &service.ctx,

@@ -6288,7 +6288,7 @@ impl Store {
             }
         }
         for (key, listing) in observations {
-            tx.execute("INSERT OR IGNORE INTO radio_favorite_links(observation,recording_id)
+            tx.execute("INSERT OR REPLACE INTO radio_favorite_links(observation,recording_id)
                 SELECT ?1,r.id FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id WHERE l.id=?2",
                 params![key,listing]).map_err(err)?;
         }
@@ -8605,6 +8605,46 @@ mod tests {
         let tracks: Vec<Track> = ids.iter().map(|i| track(i)).collect();
         store.replace_playlist_entries(&pid, &tracks).unwrap();
         pid
+    }
+
+    #[test]
+    fn reassigned_radio_favorite_survives_restart_and_resync() {
+        let (_da, a) = open();
+        let (db, b) = open();
+        let pid = playlist_with(&a, &["first", "second"]);
+        a.set_json_preference(FAVORITES_PREFERENCE, &json!({"favoritesPlaylistId":pid}))
+            .unwrap();
+        let key = format!("radio_song:{}#album:studio", "a".repeat(64));
+        for id in ["first", "second"] {
+            a.add_favorite(&pid, &track(id), Some(&key)).unwrap();
+            settle(&a, &b);
+            assert_eq!(b.favorite_radio_observations().unwrap(), [key.clone()]);
+        }
+        drop(b);
+        let b = Store::open(
+            &db.path().join("l.sqlite"),
+            Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        settle(&a, &b);
+        b.unlike_radio_observation(&pid, &key).unwrap();
+        settle(&a, &b);
+        for store in [&a, &b] {
+            assert!(
+                store
+                    .get_track(&track("first").id)
+                    .unwrap()
+                    .unwrap()
+                    .favorite
+            );
+            assert!(
+                !store
+                    .get_track(&track("second").id)
+                    .unwrap()
+                    .unwrap()
+                    .favorite
+            );
+        }
     }
 
     #[test]

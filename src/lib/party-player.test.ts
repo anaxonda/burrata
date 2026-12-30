@@ -128,3 +128,32 @@ it("drops stale reads, including a poll that returns after removal", async () =>
   expect(player.ended).toContain("no longer");
   expect(player.actions).toEqual({});
 });
+
+it("waits for the browser report and allows removing the first song until then", async () => {
+  const { player, view, record, send } = fixture();
+  Object.assign(view.nowPlaying!, { started: false, removable: true });
+  await player.refresh();
+  expect(record).not.toHaveBeenCalled();
+  const remove = { action: "remove", index: 0 } as const;
+  await player.command(remove);
+  expect(send).toHaveBeenCalledWith("party_control", expect.objectContaining({ action: "removeOwn", entryId: "a" }));
+  Object.assign(view.nowPlaying!, { started: true, removable: false });
+  await player.refresh();
+  expect(player.supports(remove)).toBe(false);
+  expect(record).toHaveBeenCalledOnce();
+});
+
+it("writes a full party log once until it changes", async () => {
+  const { player, view } = fixture();
+  localStorage.clear();
+  const write = vi.spyOn(Storage.prototype, "setItem");
+  try {
+    view.history = Array.from({ length: 500 }, (_, i) => ({ id: String(i), title: "Song", artist: "A", addedBy: null }));
+    await player.refresh();
+    await player.refresh();
+    expect(write).toHaveBeenCalledOnce();
+    view.history[0]!.title = "Updated";
+    await player.refresh();
+    expect(write).toHaveBeenCalledTimes(2);
+  } finally { write.mockRestore(); }
+});

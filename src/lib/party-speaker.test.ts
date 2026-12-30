@@ -288,3 +288,35 @@ it.each([false, true])("rechecks the assignment after restarting a converted str
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ action: "report", position: 17 }));
   } finally { player.destroy(); }
 });
+
+it("resumes on the same element after a long remote pause and stops on connection loss", async () => {
+  vi.useFakeTimers();
+  const { player, audio, state, send, sign } = setup();
+  try {
+    state.isHost = false;
+    state.isSpeaker = true;
+    state.output = { target: null, remote: true, prepare: false, release: false };
+    const item = state.playback!.nowPlaying!;
+    audio.pause.mockImplementation(() => { Object.assign(audio, { paused: true }); });
+    const play = audio.play.getMockImplementation()!;
+    audio.play.mockImplementation(async () => { await play(); Object.assign(audio, { paused: false }); });
+    await player.poll(true);
+    expect(audio).toMatchObject({ paused: false, muted: false });
+    item.paused = true;
+    for (let i = 0; i < 5; i++) {
+      await player.poll();
+      await vi.advanceTimersByTimeAsync(3000);
+    }
+    expect(audio).toMatchObject({ paused: true });
+    item.paused = false;
+    send.mockResolvedValueOnce(state).mockRejectedValueOnce(new Error("report lost"));
+    await player.poll();
+    expect(audio).toMatchObject({ paused: false, muted: false, currentTime: 23 });
+    expect(sign).toHaveBeenCalledOnce();
+    send.mockRejectedValue(new Error("offline"));
+    await player.poll();
+    await vi.advanceTimersByTimeAsync(10001);
+    expect(audio).toMatchObject({ paused: true });
+    expect(audio.removeAttribute).toHaveBeenCalledWith("src");
+  } finally { player.destroy(); vi.useRealTimers(); }
+});

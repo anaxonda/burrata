@@ -67,3 +67,7 @@ export async function renameOldBrowser(
   }
   return null;
 }
+
+const nameKey = "burrata.guest.deviceName";
+export function readName() { try { return localStorage.getItem(nameKey) ?? ""; } catch { return ""; } }
+export function saveName(name: string) { try { localStorage.setItem(nameKey, name.trim()); } catch { /* storage unavailable */ } }

@@ -300,9 +300,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   });
   // What the library pages offer this reader: a guest gets the same pages, with only what it was granted.
   const page = $derived(webDevice.partyPage ?? pageCapabilities(Boolean(webDevice.active?.guest || capabilities().guest), webDevice.me));
-  const guestEmpty = $derived(remoteParty && !partyView ? "Connecting to the party…" : webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…");
+  const guestEmpty = $derived(remoteParty && !partyState?.connected ? "Connecting to the party…" : webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…");
   const partyDetails = $derived(!remoteParty || page.catalogPages || page.library);
-  const guestGrant = $derived(remoteParty ? JSON.stringify([page.library, page.hostPlaylists, page.personal, page.sources, page.catalogPages, page.lyrics]) : webDevice.active?.guest && webDevice.me?.kind === "guest" ? JSON.stringify(webDevice.me.permissions) : "");
+  const guestGrant = $derived(remoteParty ? JSON.stringify([partyView?.grantRevision, page.library, page.hostPlaylists, page.personal, page.sources, page.catalogPages, page.lyrics]) : webDevice.active?.guest && webDevice.me?.kind === "guest" ? JSON.stringify(webDevice.me.permissions) : "");
   $effect(() => {
     if (!guestGrant) return;
     untrack(() => {
@@ -13902,7 +13902,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <!-- Outside the tabs and Now Playing: the party's sound must not stop when the page changes. -->
     {#if remoteParty && !webDevice.ended}
       <div class="party-bar party-session" hidden={showFullNowPlaying} bind:offsetHeight={partyBarHeight}>
-        {#if partyView}
+        {#if partyView && partyState?.connected}
           <strong>{partyView.partyName || partyView.settings?.hostName || "Party"}</strong>
           {#if partyView.you}
             {@const count = `${partyView.you.queued} of ${partyView.you.limit}`}
@@ -13930,7 +13930,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {:else}<span role="status">Connecting to the party…</span>{/if}
       </div>
     {:else if guestPartyBar}
-      <div class="party-bar" bind:offsetHeight={partyBarHeight}><PartySpeaker starter trackId={playingTrack?.id} beforePlay={() => { if (nativeSnapshot?.status === "playing") togglePlayback(); }} /></div>
+      <div class="party-bar" bind:offsetHeight={partyBarHeight}><PartySpeaker starter onGone={() => { startedGuestParty = false; if (webDevice.me) webDevice.me.partyMember = false; }} trackId={playingTrack?.id} beforePlay={() => { if (nativeSnapshot?.status === "playing") togglePlayback(); }} /></div>
     {/if}
     {#key activeWorkspaceTab}
     {#snippet listSearch()}

@@ -3,10 +3,10 @@ import { createSilentTrack } from "./silent-track";
 /** What plays without being verified as the song; `sourceMetadata` says who found it: the AI (`aiMatched`) or its album (`albumSongSource`). */
 export interface UnverifiedUpload { id: string; provider: string; title: string; uploader?: string | null; url: string; sourceMetadata: Record<string, unknown> }
 
-/** A signed, short-lived pair of URLs for one track (see `POST /v1/stream/sign`). */
+/** A signed stream URL and, when allowed, a download URL (see `POST /v1/stream/sign`). */
 export interface SignedStream {
   url: string;
-  downloadUrl: string;
+  downloadUrl?: string;
   expiresInSeconds: number;
   /** What a HEAD would report, answered with the signature (saves a round trip). */
   info?: { beatKey?: string; analysisSourceId?: string; unverified?: UnverifiedUpload; transcoded: boolean; duration: number | null; mimeType: string | null };

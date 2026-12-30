@@ -19,6 +19,8 @@ export interface PartyTrack {
 }
 
 export interface PartyItem {
+  removable?: boolean;
+  started?: boolean;
   entryId: string;
   track: PartyTrack;
   addedBy: string | null;
@@ -103,6 +105,7 @@ export interface PartyYou {
 
 /** `get_party_state`: what a guest sees. */
 export interface PartyGuestState {
+  grantRevision?: number;
   capabilities?: {
     version: number;
     sources: string[];
@@ -259,7 +262,11 @@ const LAST_KEY = "burrata.party.last";
 export function rememberParty(name: string, tracks: PartyHistoryTrack[] | undefined) {
   if (!tracks?.length) return null;
   const saved = { name, date: new Date().toISOString().slice(0, 10), tracks };
-  try { store()?.setItem(LAST_KEY, JSON.stringify(saved)); } catch { /* Not kept. */ }
+  try {
+    const storage = store();
+    const value = JSON.stringify(saved);
+    if (storage?.getItem(LAST_KEY) !== value) storage?.setItem(LAST_KEY, value);
+  } catch { /* Not kept. */ }
   return saved;
 }
 export function lastParty(): { name: string; date: string; tracks: PartyHistoryTrack[] } | null {

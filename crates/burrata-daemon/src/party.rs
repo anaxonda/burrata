@@ -910,6 +910,15 @@ struct Active {
     #[serde(deserialize_with = "recovery::history")]
     log: Vec<Logged>,
     #[serde(skip)]
+    guest_history: Option<GuestHistory>,
+    #[cfg(test)]
+    #[serde(skip)]
+    history_rows_projected: usize,
+    #[serde(default)]
+    grant_revision: u64,
+    #[serde(skip)]
+    reported_entry: Option<String>,
+    #[serde(skip)]
     playing_session: Option<String>,
 }
 
@@ -933,6 +942,12 @@ impl Logged {
 
 const LOG_LIMIT: usize = 500;
 
+struct GuestHistory {
+    generation: Option<(i64, i64)>,
+    entries: HashSet<String>,
+    rows: Vec<Value>,
+}
+
 fn queue_song(track: &Track) -> bool {
     !matches!(
         track.provider.as_str(),
@@ -947,7 +962,10 @@ impl Active {
             .is_some_and(|item| item.device_id == actor)
             && !self.started_entries.contains(entry)
             // Older checkpoints only recorded starts in history.
-            && !self.log.iter().any(|row| row.entry_id == entry)
+            && !self.guest_history.as_ref().map_or_else(
+                || self.log.iter().any(|row| row.entry_id == entry),
+                |cache| cache.entries.contains(entry),
+            )
     }
 
     fn played(&mut self, entry: &str, session: Option<String>, track: &Value) -> bool {
@@ -968,6 +986,7 @@ impl Active {
         {
             return started;
         }
+        self.guest_history = None;
         self.log.push(Logged {
             entry_id: entry.to_owned(),
             track_id: id.to_owned(),
@@ -999,6 +1018,60 @@ impl Active {
 
     fn history(&self) -> Vec<Value> {
         self.log.iter().map(Logged::view).collect()
+    }
+
+    fn projected_history(&mut self, ctx: &ServiceCtx) -> &[Value] {
+        let settings = &self.rules;
+        // Playlist edits can withdraw access without changing the party settings.
+        let generation = if !settings.library_access.saved_library
+            && settings.library_access.playlists.mode != Reach::None
+        {
+            crate::off_worker(|| ctx.store.playlist_sync_generation()).ok()
+        } else {
+            Some((0, 0))
+        };
+        if self.adding.is_some()
+            || generation.is_none()
+            || self
+                .guest_history
+                .as_ref()
+                .is_some_and(|cache| cache.generation != generation)
+        {
+            self.guest_history = None;
+        }
+        #[cfg(test)]
+        if self.guest_history.is_none() {
+            self.history_rows_projected += self.log.len();
+        }
+        let adding = self.adding.as_ref();
+        let log = &self.log;
+        &self
+            .guest_history
+            .get_or_insert_with(|| {
+                let rows = log
+                    .iter()
+                    .map(|entry| {
+                        let mut row = entry.view();
+                        let id = &entry.track_id;
+                        if !settings.library_access.saved_library
+                            && (entry.added_by.is_some()
+                                || adding.is_some_and(|(track, _)| track == id))
+                            && !party_shares(ctx, settings, id)
+                        {
+                            let public = public_row(ctx, id);
+                            row["title"] = public["title"].clone();
+                            row["artist"] = public["artist"].clone();
+                        }
+                        row
+                    })
+                    .collect();
+                GuestHistory {
+                    generation,
+                    entries: log.iter().map(|row| row.entry_id.clone()).collect(),
+                    rows,
+                }
+            })
+            .rows
     }
 
     fn connected_count(&self) -> usize {
@@ -1320,6 +1393,10 @@ impl Party {
     }
     fn update_rules(&self, active: &mut Active, settings: &PartySettings) {
         if active.rules != *settings {
+            if active.rules.library_access != settings.library_access {
+                active.grant_revision += 1;
+                active.guest_history = None;
+            }
             active.rules = settings.clone();
             self.grants_changed.notify_waiters();
         }
@@ -2405,23 +2482,6 @@ impl Party {
         }
         Self::sync_votes(ctx, active, view["currentEntryId"].as_str(), &entries);
         self.prune(active);
-        let mut history = active.history();
-        if !settings.library_access.saved_library {
-            for row in &mut history {
-                let Some(id) = row["id"].as_str().map(str::to_owned) else {
-                    continue;
-                };
-                let adding = active
-                    .adding
-                    .as_ref()
-                    .is_some_and(|(adding, _)| *adding == id);
-                if (row["addedBy"].is_string() || adding) && !party_shares(ctx, &settings, &id) {
-                    let public = public_row(ctx, &id);
-                    row["title"] = public["title"].clone();
-                    row["artist"] = public["artist"].clone();
-                }
-            }
-        }
         let connected = active.connected_count();
         let needed = votes_needed(&settings, connected);
         let mut out = json!({
@@ -2434,9 +2494,10 @@ impl Party {
             "queue": view["queue"],
             "queueTotal": view["queueTotal"],
             "skip": {"mode": settings.skip_mode, "votes": active.votes.len(), "needed": needed},
-            "history": history,
+            "grantRevision": active.grant_revision,
             "partyName": settings.display_name(&device_label(ctx)),
         });
+        out["history"] = Value::Array(active.projected_history(ctx).to_vec());
         if let Some(device) = caller.filter(Device::is_party_guest) {
             if let Some(guest) = active.guests.get(&device.id) {
                 let pending = Self::pending_for(active, &device.id, &entries, index, &status);
@@ -2473,6 +2534,15 @@ impl Party {
                         _ => continue,
                     };
                     for row in rows {
+                        let entry = row["entryId"].as_str().unwrap_or_default();
+                        let removable =
+                            (key == "queue" || active.output.is_some() || status == "idle")
+                                && active.owns_unplayed(&device.id, entry);
+                        if key == "nowPlaying" && active.output.is_some() {
+                            let started = active.reported_entry.as_deref() == Some(entry);
+                            row["started"] = json!(started);
+                        }
+                        row["removable"] = json!(removable);
                         row["own"] = json!(row["entryId"]
                             .as_str()
                             .and_then(|entry| active.items.get(entry))
@@ -2588,6 +2658,7 @@ impl Party {
         impl Drop for Adding<'_> {
             fn drop(&mut self) {
                 if let Some(active) = self.0.lock().as_mut() {
+                    active.guest_history = None;
                     active.adding = None;
                 }
             }
@@ -3824,6 +3895,54 @@ mod tests {
             assert_eq!(live["nowPlaying"]["entryId"], added["entryId"]);
             assert_eq!(request("get_lyrics", args).await, before);
         }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn full_guest_history_is_reused_until_the_playlist_grant_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let party = &host.service.party;
+        let ctx = &host.service.ctx;
+        let a = ctx.store.create_collection("A").unwrap().id;
+        let b = ctx.store.create_collection("B").unwrap().id;
+        ctx.store
+            .replace_playlist_entries(&a, &[test_track()])
+            .unwrap();
+        let share =
+            |id: &str| json!({"libraryAccess":{"playlists":{"mode":"selected","playlists":[id]}}});
+        party.set_settings(ctx, &share(&a)).unwrap();
+        {
+            let mut state = party.lock();
+            let active = state.as_mut().unwrap();
+            for n in 0..LOG_LIMIT {
+                active.log.push(Logged {
+                    entry_id: n.to_string(),
+                    track_id: test_track().id,
+                    title: "Private title".into(),
+                    artist: String::new(),
+                    added_by: Some("Ann".into()),
+                });
+            }
+        }
+        let first = party.guest_view(ctx).unwrap();
+        assert_eq!(first["history"][0]["title"], "Private title");
+        assert_eq!(first["history"].as_array().unwrap().len(), LOG_LIMIT);
+        let projected = || party.lock().as_ref().unwrap().history_rows_projected;
+        assert_eq!(projected(), LOG_LIMIT);
+        assert_eq!(party.guest_view(ctx).unwrap()["history"], first["history"]);
+        assert_eq!(projected(), LOG_LIMIT);
+        party.set_settings(ctx, &share(&b)).unwrap();
+        let next = party.guest_view(ctx).unwrap();
+        assert_ne!(next["grantRevision"], first["grantRevision"]);
+        assert_ne!(next["history"][0]["title"], "Private title");
+        ctx.store
+            .replace_playlist_entries(&b, &[test_track()])
+            .unwrap();
+        assert_eq!(
+            party.guest_view(ctx).unwrap()["history"][0]["title"],
+            "Private title"
+        );
         host.shutdown().await;
     }
 

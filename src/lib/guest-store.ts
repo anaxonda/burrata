@@ -244,7 +244,7 @@ export type ReadyDownload = { share: () => Promise<boolean> };
 export async function downloadToThisDevice(
   trackId: string,
   deps: {
-    sign: (trackId: string) => Promise<{ downloadUrl: string }>;
+    sign: (trackId: string) => Promise<{ downloadUrl?: string }>;
     /** Resolves once the file can be fetched without waiting; rejects with words to show. */
     prepare: (url: string) => Promise<void>;
     save?: (url: string) => void;
@@ -256,6 +256,7 @@ export async function downloadToThisDevice(
 ): Promise<ReadyDownload | null> {
   let { downloadUrl } = await deps.sign(trackId);
   deps.signal?.throwIfAborted();
+  if (!downloadUrl) throw new Error("Downloads aren’t allowed.");
   if (deps.safari) downloadUrl += `${downloadUrl.includes("?") ? "&" : "?"}format=safari`;
   await deps.prepare(downloadUrl);
   deps.signal?.throwIfAborted();

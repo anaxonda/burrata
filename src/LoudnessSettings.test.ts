@@ -106,3 +106,11 @@ describe("LoudnessSettings", () => {
     expect(onCancelAnalysis).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each(["Macintosh", "Linux"])("explains the Wi-Fi limitation only on macOS (%s)", async agent => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+  const instance = mount(LoudnessSettings, { target: document.body, props: { settings: { mode: "album" }, onSettingsSaved: vi.fn() } });
+  destroy = () => unmount(instance);
+  await settle();
+  expect(document.querySelector("#loudness-online-setting")?.textContent?.includes("macOS can’t confirm")).toBe(agent === "Macintosh");
+});

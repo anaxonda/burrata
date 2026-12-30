@@ -1,7 +1,7 @@
 <script lang="ts">
   import "./guest-tokens.css";
   import { fetchStatus, logoutBrowser, pairBrowser, WebCallError, type WebSession } from "./lib/http-transport";
-  import { deviceNameFromUserAgent } from "./lib/device-name";
+  import { deviceNameFromUserAgent, readName } from "./lib/device-name";
   import { useGuestManifest } from "./lib/install-app";
   import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty, forgetLastParty, lastParty, savePartyPlaylist } from "./lib/party";
 
@@ -32,8 +32,8 @@
   let guestOpen = $state(false);
   let error = $state((() => { try { const why = sessionStorage.getItem("burrata.guest.endedReason") ?? ""; sessionStorage.removeItem("burrata.guest.endedReason"); sessionStorage.removeItem("burrata.guest.active"); return why; } catch { return ""; } })());
   let busy = $state(false);
-  /** This browser's name in the owner's device list: prefilled from the user agent, editable before pairing. */
-  let deviceName = $state(deviceNameFromUserAgent(typeof navigator !== "undefined" ? navigator.userAgent : "", typeof navigator !== "undefined" ? navigator.platform : ""));
+  /** This browser's name in the owner's device list: use the saved name first, then the user agent. */
+  let deviceName = $state(readName() || deviceNameFromUserAgent(typeof navigator !== "undefined" ? navigator.userAgent : "", typeof navigator !== "undefined" ? navigator.platform : ""));
   let name = $state(savedPartyName());
   /** After a party session stopped: ended, or removed (the party is still on). */
   let partyNotice = $state("");

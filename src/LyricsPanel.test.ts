@@ -1238,3 +1238,26 @@ it("translates a new song only after the person switched translation on, until i
   expect(translateLyrics).toHaveBeenCalledTimes(2);
   expect(target.textContent).not.toContain("Translated three");
 });
+
+it("keeps a pasted draft through a delayed duration but closes it for another recording", async () => {
+  const target = document.createElement("div");
+  document.body.append(target);
+  const initialTrack = { ...track, durationSeconds: undefined };
+  const loadLyrics = async () => ({ status: "unsynced", provider: "lrclib", scopeId: "fixture", plainLyrics: "Original" });
+  const instance = mount(LyricsPanelScopeHarness, { target, props: { initialTrack, loadLyrics, chooseLyrics: loadLyrics } });
+  destroy = () => unmount(instance);
+  await settle();
+  target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();
+  await settle();
+  [...target.querySelectorAll("button")].find(b => b.textContent === "Paste lyrics")!.click();
+  await settle();
+  const input = target.querySelector("textarea")!;
+  input.value = "Unfinished";
+  input.dispatchEvent(new Event("input"));
+  instance.replaceTrack({ ...initialTrack, durationSeconds: 178 });
+  await settle();
+  expect(target.querySelector("textarea")?.value).toBe("Unfinished");
+  instance.replaceTrack({ ...initialTrack, id: "other" });
+  await settle();
+  expect(target.querySelector("textarea")).toBeNull();
+});

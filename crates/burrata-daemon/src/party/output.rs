@@ -274,6 +274,7 @@ impl Party {
                 out.position = position;
                 if !out.paused || position > 0. {
                     let track = out.rows[0]["track"].clone();
+                    a.reported_entry = Some(entry.to_owned());
                     a.played(entry, None, &track);
                 }
                 // Position samples don't invalidate a host editing settings.
@@ -869,6 +870,9 @@ mod tests {
             .scope(member.clone(), async {
                 let state = p.tool(ctx, "party_control", &state_args).await.unwrap();
                 assert_eq!(state["playback"]["status"], "paused");
+                let view = p.guest_view(ctx).unwrap();
+                assert_eq!(view["nowPlaying"]["removable"], true);
+                assert_eq!(view["nowPlaying"]["started"], false);
                 let remove = control("removeOwn", &first["entryId"], &state);
                 let reply = p.tool(ctx, "party_control", &remove).await.unwrap();
                 assert_eq!(reply, json!({"changed":true}));
@@ -904,15 +908,26 @@ mod tests {
             .unwrap();
         let remove = control("removeOwn", entry, &fresh);
         assert!(CALLER
-            .scope(member, p.tool(ctx, "party_control", &remove))
+            .scope(member.clone(), p.tool(ctx, "party_control", &remove))
             .await
             .is_err());
         let mut play = control("pause", entry, &fresh);
         play["paused"] = json!(false);
         let playing = p.output_action(ctx, &d.id, &play).unwrap();
+        assert_eq!(
+            CALLER
+                .scope(member.clone(), async { p.guest_view(ctx).unwrap() })
+                .await["nowPlaying"]["started"],
+            false
+        );
         let mut report = control("report", entry, &playing);
         report["position"] = json!(1.);
         p.output_action(ctx, &d.id, &report).unwrap();
+        let observed = CALLER
+            .scope(member, async { p.guest_view(ctx).unwrap() })
+            .await;
+        assert_eq!(observed["nowPlaying"]["started"], true);
+        assert_eq!(observed["nowPlaying"]["removable"], false);
         let remove = control("removeOwn", entry, &playing);
         assert!(CALLER
             .scope(d.clone(), p.tool(ctx, "party_control", &remove))

@@ -16,6 +16,7 @@
     onRetryAnalysis?: () => void;
   } = $props();
 
+  const mac = typeof navigator !== "undefined" && /Macintosh/i.test(navigator.userAgent) && !(navigator.maxTouchPoints > 1);
   let mode = $derived(settings.mode);
   let saveError = $state("");
 
@@ -78,7 +79,7 @@
   </SettingRow>
   {#if saveError}<p class="loudness-error" role="alert">{saveError}</p>{/if}
   {#if mode === "album"}
-    <SettingRow id="loudness-online-setting" label="Measure online songs" info="Only while played uses no extra data. Measuring ahead loads the whole album (about 50 MB). Mobile data charges may apply. Ahead on Wi-Fi waits if Burrata can’t tell whether the connection is metered.">
+    <SettingRow id="loudness-online-setting" label="Measure online songs" info={`Only while played uses no extra data. Measuring ahead loads the whole album (about 50 MB). Mobile data charges may apply. ${mac ? "Ahead on Wi-Fi loads nothing ahead because macOS can’t confirm an unmetered connection." : "Ahead on Wi-Fi waits if Burrata can’t tell whether the connection is metered."}`}>
       <SettingChoice label="Measure online songs" value={settings.measureOnlineSongs ?? "played"} options={[{value:"played",label:"Only while played"},{value:"wifi",label:"Ahead on Wi-Fi"},{value:"always",label:"Always ahead"}]} onchange={changeOnline} />
     </SettingRow>
   {/if}

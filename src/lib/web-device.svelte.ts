@@ -119,10 +119,10 @@ class WebDevice {
     const unsubscribe = player.subscribe(state => {
       this.partyState = state;
       this.partyBusy = player.busy;
-      this.partyView = state?.connected ? player.view : null;
+      this.partyView = player.view;
       this.ended = player.ended;
       const page = player.page;
-      const key = JSON.stringify([player.ended, page.sources, page.library, page.hostPlaylists, page.catalogPages, page.lyrics, page.beats, page.personal]);
+      const key = JSON.stringify([player.ended, player.view?.grantRevision, page.sources, page.library, page.hostPlaylists, page.catalogPages, page.lyrics, page.beats, page.personal]);
       if (grant === key) return;
       grant = key;
       http.setPartyTools(player.ended ? [] : partyTools(page));

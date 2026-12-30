@@ -1363,9 +1363,11 @@ pub(crate) async fn authorize_stream(
     download: bool,
     signing: bool,
 ) -> Result<StreamGrant, Refused> {
+    if download {
+        return authorize_guest_stream(ctx, devices, device, id, true, signing).await;
+    }
     let starter = device.is_some_and(|d| {
-        !download
-            && d.is_guest()
+        d.is_guest()
             && !d.is_party_guest()
             && party.starter_stream(d, id)
             && devices
@@ -1399,6 +1401,19 @@ pub(crate) async fn authorize_stream(
     })
 }
 
+pub(crate) fn download_allowed(
+    devices: &crate::tokens::TokenStore,
+    device: &crate::tokens::Device,
+) -> bool {
+    !device.is_party_guest()
+        && (!device.is_guest()
+            || match devices.listening_guest_permissions(&device.id) {
+                Some(Some(permissions)) => permissions.save_to_device,
+                Some(None) => true,
+                None => false,
+            })
+}
+
 pub(crate) async fn authorize_guest_stream(
     ctx: &burrata_service::ServiceCtx,
     devices: &crate::tokens::TokenStore,
@@ -1407,6 +1422,9 @@ pub(crate) async fn authorize_guest_stream(
     download: bool,
     signing: bool,
 ) -> Result<StreamGrant, Refused> {
+    if download && device.is_some_and(|d| d.is_party_guest()) {
+        return Err(Refused::NotAllowed);
+    }
     let Some(device) = device.filter(|d| d.is_guest() && !d.is_party_guest()) else {
         return Ok(StreamGrant {
             track: None,
@@ -2713,6 +2731,19 @@ async fn serve_as(
     headers: HeaderMap,
     download: bool,
 ) -> Response<Body> {
+    // ZIP retrieval also goes through here, before per-track authorization.
+    if download
+        && caller
+            .device
+            .as_ref()
+            .is_some_and(|d| !download_allowed(&state.signer.devices, d))
+    {
+        return error(
+            StatusCode::FORBIDDEN,
+            "TOKEN_SCOPE_DENIED",
+            "The host has not allowed guest downloads.",
+        );
+    }
     // Signed links and ordinary sessions must both belong to a live guest.
     if let Some(device) = &caller.device {
         if device.is_party_guest() && !state.service.party.touch(&device.id) {

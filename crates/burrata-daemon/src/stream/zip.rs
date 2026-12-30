@@ -489,13 +489,7 @@ pub(crate) fn start(
                 .ok_or_else(denied)?,
         );
         // The same switch every song is checked for; said once instead of for each of them.
-        let allowed = !guest
-            || match signer.devices.listening_guest_permissions(&device.id) {
-                Some(Some(permissions)) => permissions.save_to_device,
-                Some(None) => true,
-                None => false,
-            };
-        if !allowed || device.is_party_guest() {
+        if !super::download_allowed(&signer.devices, device) {
             return Err(denied());
         }
     }

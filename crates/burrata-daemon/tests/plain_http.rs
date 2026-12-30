@@ -115,7 +115,12 @@ async fn call(http: &Client, host: &EmbeddedHost, token: &str, name: &str, args:
 }
 
 fn seed(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool) -> String {
-    let path = dir.join(format!("{name}.wav"));
+    seed_audio(source, dir, name, explicit, false)
+}
+
+fn seed_audio(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool, mp3: bool) -> String {
+    let path = dir.join(format!("{name}.{}", if mp3 { "mp3" } else { "wav" }));
+    let codec = if mp3 { "mp3" } else { "pcm_s16le" };
     let mut bytes = b"RIFF".to_vec();
     bytes.extend_from_slice(&(36u32 + 16000).to_le_bytes());
     bytes.extend_from_slice(b"WAVEfmt ");
@@ -127,6 +132,12 @@ fn seed(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool) -> Strin
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&16000u32.to_le_bytes());
     bytes.resize(44 + 16000, 0);
+    if mp3 {
+        // Silent MPEG-1 layer III frames, 128 kbps at 44.1 kHz.
+        let mut frame = [0u8; 417];
+        frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0xc0]);
+        bytes = frame.repeat(39);
+    }
     std::fs::write(&path, bytes).unwrap();
     let id = format!("local:{name}");
     let track = Track {
@@ -154,12 +165,16 @@ fn seed(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool) -> Strin
             id: format!("asset-{name}"),
             recording_id: String::new(),
             path: path.to_string_lossy().into_owned(),
-            hash: format!("hash-{name}"),
-            source_codec: "pcm_s16le".into(),
-            final_codec: "pcm_s16le".into(),
+            hash: if mp3 {
+                burrata_providers::media::hash_file(&path).unwrap()
+            } else {
+                format!("hash-{name}")
+            },
+            source_codec: codec.into(),
+            final_codec: codec.into(),
             source_bitrate: None,
             final_bitrate: None,
-            sample_rate: Some(8_000),
+            sample_rate: Some(if mp3 { 44_100 } else { 8_000 }),
             channels: Some(1),
             bit_depth: Some(16),
             duration_seconds: Some(1.0),
@@ -597,6 +612,76 @@ async fn post_json(
     (status, response.json().await.unwrap_or(Value::Null))
 }
 
+async fn check_party_downloads(
+    host: &EmbeddedHost,
+    https: &Client,
+    cookie: &str,
+    id: &str,
+) -> String {
+    use burrata_daemon::stream::{device_authorizer, router, StreamSigner};
+    let origin = base(host);
+    let (status, body) = post_json(
+        https,
+        &origin,
+        "/v1/stream/sign",
+        cookie,
+        json!({"trackId":id}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(body.get("downloadUrl").is_none());
+    let url = format!("{origin}{}", body["url"].as_str().unwrap());
+    let member = reqwest::Url::parse(&url)
+        .unwrap()
+        .query_pairs()
+        .find(|(key, _)| key == "dev")
+        .unwrap()
+        .1
+        .into_owned();
+    assert_eq!(https.get(url).send().await.unwrap().status(), 200);
+    for suffix in ["", "?prepare=1"] {
+        let response = https
+            .get(format!("{origin}/v1/stream/{id}/download{suffix}"))
+            .header("origin", &origin)
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
+    }
+    let (status, _) = post_json(
+        https,
+        &origin,
+        "/v1/zip",
+        cookie,
+        json!({"tracks":[{"id":id}]}),
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    // Supply a valid download signature independently of the signing endpoint.
+    let signer = Arc::new(StreamSigner::new(vec![1; 32], host.devices().clone()));
+    let app = router(
+        host.service.clone(),
+        device_authorizer(host.devices().clone()),
+        signer.clone(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let link = signer.sign(id, &member, true, chrono::Utc::now().timestamp() as u64);
+    for suffix in ["", "&prepare=1"] {
+        let response = reqwest::get(format!("http://{address}{link}{suffix}"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
+        let error: Value = response.json().await.unwrap();
+        assert_eq!(error_code(&error), "TOKEN_SCOPE_DENIED");
+    }
+    server.abort();
+    member
+}
+
 /// F1: a party guest may sign and stream only tracks in the party queue (the
 /// host's copy only when the host queued it), unless the host shares the library; on both listeners.
 #[tokio::test(flavor = "multi_thread")]
@@ -606,7 +691,7 @@ async fn a_party_guest_signs_and_streams_only_queued_tracks() {
     let source = host_services(source_dir.path()).await;
     let ids: Vec<String> = ["q1", "q2"]
         .iter()
-        .map(|name| seed(&source, source_dir.path(), name, false))
+        .map(|name| seed_audio(&source, source_dir.path(), name, false, true))
         .collect();
     let host = share(&source, share_dir.path()).await.unwrap();
     wait_for_tls(&host).await;
@@ -758,6 +843,7 @@ async fn a_party_guest_signs_and_streams_only_queued_tracks() {
         .await;
         assert_eq!(status, 403, "{base}");
     }
+    check_party_downloads(&host, &https, &https_cookie, &ids[0]).await;
     // A downloadable link is refused for the unqueued track too (HTTPS only).
     let download = https
         .get(format!("{https_base}/v1/stream/{}/download", ids[1]))
@@ -795,6 +881,20 @@ async fn a_party_guest_signs_and_streams_only_queued_tracks() {
         .await
         .unwrap();
     assert!(![401, 403].contains(&direct.status().as_u16()));
+    let member = check_party_downloads(&host, &https, &https_cookie, &ids[0]).await;
+    let state = call(
+        &https,
+        &host,
+        &owner,
+        "party_control",
+        json!({"action":"state"}),
+    )
+    .await;
+    let roles = result(&state);
+    result(&call(&https, &host, &owner, "party_control", json!({
+        "action":"give", "target": member, "partyId":roles["partyId"], "revision":roles["revision"]
+    })).await);
+    check_party_downloads(&host, &https, &https_cookie, &ids[0]).await;
     // The owner is never limited by the queue.
     let owner_stream = https
         .get(format!("{https_base}/v1/stream/{}", ids[1]))
@@ -1780,12 +1880,9 @@ async fn the_save_window_has_its_own_port_beside_the_guest_listener() {
     assert_eq!(get(&link).await.unwrap().status(), 403);
     let late = json!({"ticket": ticket(4), "trackId": song});
     assert_eq!(name(&cookie, late).await.unwrap().status(), 202);
-    let late = ask(&ticket(4)).await["downloadUrl"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let late = get(&format!("{late}&prepare=1")).await.unwrap();
-    assert_eq!(late.status(), 403);
+    let late = ask(&ticket(4)).await;
+    assert_eq!(late["error"]["code"], "TOKEN_SCOPE_DENIED");
+    assert!(late.get("downloadUrl").is_none());
     // A removed device: its ticket and links are over.
     let body = json!({"ticket": ticket(5), "trackId": song});
     assert_eq!(name(&cookie, body).await.unwrap().status(), 202);
