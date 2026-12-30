@@ -337,12 +337,12 @@ impl Party {
                     continue;
                 };
                 // Record before saving, including repeat-one with unchanged queue position.
-                a.observe_playing(&engine);
+                let started = a.observe_playing(&engine);
                 if a.adding.is_some() {
                     continue;
                 }
                 let identity = (engine.queue_position(), a.log.len());
-                if last.as_ref() != Some(&identity) {
+                if started || last.as_ref() != Some(&identity) {
                     last = Some(identity);
                     let _ = p.checkpoint(a);
                 }
@@ -497,6 +497,7 @@ mod tests {
         let j = p.recovery.get().unwrap();
         let active = p.lock().take().unwrap();
         let mut saved = json!([active, []]);
+        saved[0].as_object_mut().unwrap().remove("started_entries");
         saved[0]["rules"]
             .as_object_mut()
             .unwrap()

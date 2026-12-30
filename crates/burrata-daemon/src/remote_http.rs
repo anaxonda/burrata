@@ -861,6 +861,7 @@ async fn gated_call(
     } else {
         None
     };
+    let mut lyric_track = None;
     if let Some(rules) = &party_rules {
         if crate::party::PARTY_LYRICS.contains(&name) {
             let id = call.arguments["visibleTrack"]["trackId"]
@@ -868,15 +869,13 @@ async fn gated_call(
                 .filter(|id| !id.is_empty() && id.len() <= 2000)
                 .ok_or_else(party_denied)?;
             let ctx = &state.service.ctx;
-            if !state.service.party.visible_song(ctx, id)
-                && !crate::party::party_shares(ctx, rules, id)
-                && crate::off_worker(|| ctx.store.public_catalog_track(id))
-                    .ok()
-                    .flatten()
-                    .is_none()
-            {
-                return Err(party_denied());
-            }
+            let row = crate::off_worker(|| state.service.party.lyric_listing(ctx, rules, id))
+                .ok_or_else(party_denied)?;
+            lyric_track = Some(json!({
+                "trackName":row["title"], "artistName":row["artist"],
+                "albumName":row["album"].as_str().filter(|s| !s.trim().is_empty()),
+                "durationSeconds":row["durationSeconds"].as_f64().unwrap_or_default()
+            }));
         }
         if name == "get_playlist_artwork" {
             let shared = crate::party::party_shared_playlists(&state.service.ctx.store, rules);
@@ -1094,7 +1093,12 @@ async fn gated_call(
         name: call.name.clone(),
         arguments: match &guest_perms {
             Some(perms) => {
-                crate::guest_access::sanitize_guest_args(perms, &call.name, &call.arguments)
+                let mut args =
+                    crate::guest_access::sanitize_guest_args(perms, &call.name, &call.arguments);
+                if let Some(track) = &lyric_track {
+                    args["visibleTrack"] = track.clone();
+                }
+                args
             }
             None => call.arguments.clone(),
         },

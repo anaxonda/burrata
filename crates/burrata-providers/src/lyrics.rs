@@ -20,6 +20,11 @@ const LOOKUP_BUDGET: Duration = Duration::from_secs(14);
 tokio::task_local! {
     pub(crate) static TEST_ENDPOINTS: (Url, Url);
 }
+#[cfg(feature = "test-support")]
+tokio::task_local! {
+    /// A single LRCLIB response scoped to an in-process server test.
+    pub static TEST_RECORD: (String, ApiRecord);
+}
 const CACHE_LIMIT: usize = 128;
 
 #[derive(Debug, Clone)]
@@ -357,6 +362,10 @@ pub fn valid_request(request: &LyricsRequest) -> bool {
 /// The public sources alone, without the host's remembered choices, files or recognition cache:
 /// LRCLIB, and YouTube Music for a song LRCLIB does not have.
 pub async fn public_lyrics(request: &LyricsRequest) -> LyricsResponse {
+    #[cfg(feature = "test-support")]
+    if let Ok((_, record)) = TEST_RECORD.try_with(Clone::clone) {
+        return classify_record(request, record);
+    }
     let primary = lrclib_lyrics(request, LOOKUP_BUDGET).await;
     if !missing(&primary) {
         return primary;
