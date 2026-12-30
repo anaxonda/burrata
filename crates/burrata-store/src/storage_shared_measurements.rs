@@ -218,6 +218,24 @@ pub(super) fn offer_track(conn: &Connection, key: &str, record: &WholeTrackAnaly
     Ok(())
 }
 
+// Use the same wire fields to rank local levels during exchange and playback.
+fn level_payload(v: &Value, stream: bool) -> Value {
+    if stream {
+        json!({
+            "integratedLufs":v["integratedLufs"],"truePeakDbtp":v["truePeakDbtp"],
+            "sampleRate":v["sampleRate"],"channels":2,
+            "durationSeconds":v["durationSeconds"],"heardSeconds":v["heardSeconds"]
+        })
+    } else {
+        json!({
+            "integratedLufs":v["integratedLufs"],"truePeakDbtp":v["truePeakDbtp"],
+            "sampleRate":v["sampleRate"],"channels":v["channels"],
+            "stereoMixIntegratedLufs":v["stereoMixIntegratedLufs"],"stereoMixTruePeakDbtp":v["stereoMixTruePeakDbtp"],
+            "stereoMixMatrix":v["stereoMixMatrix"],"stereoMixLayout":v["stereoMixLayout"]
+        })
+    }
+}
+
 pub(super) fn file_level(conn: &Connection, id: &str) -> Result<()> {
     let found: Option<(String, String)> = conn
         .query_row(
@@ -253,12 +271,7 @@ pub(super) fn file_level(conn: &Connection, id: &str) -> Result<()> {
         conn,
         LOUDNESS,
         &key,
-        json!({
-            "integratedLufs":v["integratedLufs"],"truePeakDbtp":v["truePeakDbtp"],
-            "sampleRate":v["sampleRate"],"channels":v["channels"],
-            "stereoMixIntegratedLufs":v["stereoMixIntegratedLufs"],"stereoMixTruePeakDbtp":v["stereoMixTruePeakDbtp"],
-            "stereoMixMatrix":v["stereoMixMatrix"],"stereoMixLayout":v["stereoMixLayout"]
-        }),
+        level_payload(&v, false),
         v["measuredAt"].as_str().unwrap_or_default(),
         None,
     )
@@ -297,11 +310,7 @@ pub(super) fn stream_level(conn: &Connection, id: &str) -> Result<()> {
         conn,
         LOUDNESS,
         &key,
-        json!({
-            "integratedLufs":v["integratedLufs"],"truePeakDbtp":v["truePeakDbtp"],
-            "sampleRate":v["sampleRate"],"channels":2,
-            "durationSeconds":v["durationSeconds"],"heardSeconds":v["heardSeconds"]
-        }),
+        level_payload(&v, true),
         v["measuredAt"].as_str().unwrap_or_default(),
         None,
     )
@@ -427,25 +436,29 @@ impl Store {
     }
 
     pub fn synced_loudness(&self, key: &str, stream: bool) -> Option<Value> {
-        self.synced_loudness_after(key, stream, None)
+        self.synced_loudness_after(key, stream, None::<&Value>)
     }
 
     pub fn synced_loudness_after(
         &self,
         key: &str,
         stream: bool,
-        local_at: Option<&str>,
+        local: Option<&impl Serialize>,
     ) -> Option<Value> {
-        let (rank, at, bytes) = row(&*self.lock_read_connection().ok()?, LOUDNESS, key).ok()??;
-        if local_at.is_some_and(|local| {
-            chrono::DateTime::parse_from_rfc3339(&at).ok()
-                <= chrono::DateTime::parse_from_rfc3339(local).ok()
-        }) {
+        let shared = row(&*self.lock_read_connection().ok()?, LOUDNESS, key).ok()??;
+        let v: Level = serde_json::from_slice(&shared.2).ok()?;
+        if shared.0 / SCALE < METHOD || v.duration_seconds.is_some() != stream {
             return None;
         }
-        let v: Level = serde_json::from_slice(&bytes).ok()?;
-        if rank / SCALE < METHOD || v.duration_seconds.is_some() != stream {
-            return None;
+        if let Some(local) = local {
+            let local = serde_json::to_value(local).ok()?;
+            let at = local["measuredAt"].as_str().unwrap_or_default();
+            // Partial levels have no exchange rank but still have a date.
+            let old = dated(LOUDNESS, level_payload(&local, stream), at, None)
+                .unwrap_or_else(|| (0, date(at), Vec::new()));
+            if !wins(LOUDNESS, &shared, &old) {
+                return None;
+            }
         }
         serde_json::to_value(v).ok()
     }
@@ -519,12 +532,16 @@ impl Store {
     }
 
     pub fn bound_stream_loudness(&self, id: &str) -> Option<Value> {
-        self.bound_stream_loudness_after(id, None)
+        self.bound_stream_loudness_after(id, None::<&Value>)
     }
 
-    pub fn bound_stream_loudness_after(&self, id: &str, local_at: Option<&str>) -> Option<Value> {
+    pub fn bound_stream_loudness_after(
+        &self,
+        id: &str,
+        local: Option<&impl Serialize>,
+    ) -> Option<Value> {
         let key = stream_key(&*self.lock_read_connection().ok()?, id)?;
-        self.synced_loudness_after(&key, true, local_at)
+        self.synced_loudness_after(&key, true, local)
     }
 }
 

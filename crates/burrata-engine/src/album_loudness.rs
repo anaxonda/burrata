@@ -265,11 +265,9 @@ pub fn member_measurements(
             None if member.local_path.is_some() => None,
             None => {
                 let local = streams.get(&member.track_id);
-                let (integrated_lufs, peak, duration) = if let Some(level) = store
-                    .bound_stream_loudness_after(
-                        &member.track_id,
-                        local.map(|r| r.measured_at.as_str()),
-                    ) {
+                let (integrated_lufs, peak, duration) = if let Some(level) =
+                    store.bound_stream_loudness_after(&member.track_id, local)
+                {
                     (
                         level["integratedLufs"].as_f64()?,
                         level["truePeakDbtp"].as_f64()?,

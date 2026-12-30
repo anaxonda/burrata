@@ -2161,12 +2161,12 @@ mod tests {
             assert!(refused.unwrap_err().contains("not proven"));
         }
 
-        // The measurement serves this session, and nothing of it is stored.
+        // An unresolved playback-only source cannot authorize reuse or persistence.
         let observed = ObservedAnalysis::new(store.clone());
         let mut record = analysis();
         record.resource = marked.clone();
         observed.cache_record(record.clone()).unwrap();
-        assert_eq!(observed.cached(&song, Some(&by_name)), Some(record.clone()));
+        assert_eq!(observed.cached(&song, Some(&by_name)), None);
         assert_eq!(observed.cached(&song, Some(&proven)), None);
         drop((observed, store));
         let store = Arc::new(crate::open_test_store(&path).unwrap());

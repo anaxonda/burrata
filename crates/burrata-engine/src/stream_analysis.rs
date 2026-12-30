@@ -274,7 +274,12 @@ pub(crate) fn with_shared(
     // The waveform cache is indexed by recording. A matching recording
     // alone cannot carry measurements across a change of encoding.
     let local = local.and_then(|mut record| {
-        if record.resource.shared_beat_key() != resource.shared_beat_key() {
+        let same_audio = record
+            .resource
+            .shared_beat_key()
+            .zip(resource.shared_beat_key())
+            .is_some_and(|(cached, current)| cached == current);
+        if !same_audio {
             record.waveform.as_ref()?;
             record.resource = resource.clone();
             record.bpm = None;

@@ -232,9 +232,10 @@ pub struct StreamLookup {
 pub fn load_record(store: &Store, identity: &StreamIdentity) -> Option<StreamLoudnessRecord> {
     let audio = identity.audio.as_ref()?;
     let local = local_record(store, identity, audio);
-    let Some(value) = audio.shared_beat_key().and_then(|key| {
-        store.synced_loudness_after(&key, true, local.as_ref().map(|r| r.measured_at.as_str()))
-    }) else {
+    let Some(value) = audio
+        .shared_beat_key()
+        .and_then(|key| store.synced_loudness_after(&key, true, local.as_ref()))
+    else {
         return local;
     };
     let record = StreamLoudnessRecord {
@@ -1054,6 +1055,54 @@ mod tests {
         assert_eq!(server.provider, "jellyfin");
     }
 
+    fn full_level(identity: &StreamIdentity) -> StreamLoudnessRecord {
+        StreamLoudnessRecord {
+            schema_version: SCHEMA_VERSION,
+            analyzer_version: ANALYZER_VERSION.into(),
+            provider: identity.provider.clone(),
+            source_identity_sha256: identity.source_identity_sha256.clone(),
+            recording_id: identity.audio.as_ref().unwrap().recording_id().into(),
+            integrated_lufs: -21.,
+            true_peak_dbtp: -3.,
+            sample_rate: 48000,
+            heard_seconds: 200.,
+            duration_seconds: 200.,
+            discontinuities: 0,
+            measured_at: "2026-10-25T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn equal_date_levels_converge_for_stream_and_album_playback() {
+        let (a, b) = (store(), store());
+        let t = track("spotify", "fixture");
+        let c = candidate("youtube", "source", None);
+        let quality = serde_json::json!({"formatId":"251","codec":"opus"});
+        let identity = resolved_identity(&t, Some(&c), &quality).unwrap();
+        let mut level = full_level(&identity);
+        save_bound(&a, &level, Some(&identity)).unwrap();
+        level.integrated_lufs = -15.;
+        save_bound(&b, &level, Some(&identity)).unwrap();
+        let from_a = a.beat_sync_page("b", "").unwrap();
+        let from_b = b.beat_sync_page("a", "").unwrap();
+        a.beat_sync_apply("b", &from_b).unwrap();
+        b.beat_sync_apply("a", &from_a).unwrap();
+        let refs = [crate::album_loudness::AlbumMemberRef::from_track(&t)];
+        for device in [&a, &b] {
+            let hit = resolved_lookup(device, &t, Some(&c), &quality).unwrap();
+            let winner = device.bound_stream_loudness(&t.id).unwrap();
+            assert_eq!(winner["integratedLufs"].as_f64(), Some(-21.));
+            assert_eq!(hit.info().lufs, Some(-21.));
+            assert_eq!(
+                crate::album_loudness::member_measurements(device, &refs)[0]
+                    .as_ref()
+                    .unwrap()
+                    .integrated_lufs,
+                -21.
+            );
+        }
+    }
+
     #[test]
     fn shared_stream_level_requires_full_coverage_and_the_resolved_encoding() {
         let (a, b) = (store(), store());
@@ -1061,20 +1110,8 @@ mod tests {
         let c = candidate("youtube", "source", None);
         let quality = serde_json::json!({"formatId":"251","codec":"opus"});
         let identity = resolved_identity(&t, Some(&c), &quality).unwrap();
-        let mut record = StreamLoudnessRecord {
-            schema_version: SCHEMA_VERSION,
-            analyzer_version: ANALYZER_VERSION.into(),
-            provider: identity.provider.clone(),
-            source_identity_sha256: identity.source_identity_sha256.clone(),
-            recording_id: t.id.clone(),
-            integrated_lufs: -21.,
-            true_peak_dbtp: -3.,
-            sample_rate: 48000,
-            heard_seconds: 120.,
-            duration_seconds: 200.,
-            discontinuities: 0,
-            measured_at: "fixture".into(),
-        };
+        let mut record = full_level(&identity);
+        record.heard_seconds = 120.;
         save_bound(&a, &record, Some(&identity)).unwrap();
         assert_eq!(
             b.beat_sync_apply("a", &a.beat_sync_page("b", "").unwrap())

@@ -1107,6 +1107,18 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_encoding_cannot_reuse_tempo_or_key_from_the_same_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let observed = ObservedAnalysis::new(Arc::new(
+            crate::open_test_store(&dir.path().join("library.sqlite")).unwrap(),
+        ));
+        let first = session_only_fixture_record();
+        let unresolved = first.resource.clone();
+        observed.cache_record(first).unwrap();
+        assert!(observed.cached_resource(&unresolved).is_none());
+    }
+
+    #[test]
     fn playback_cache_available_during_persistence() {
         let dir = tempfile::tempdir().unwrap();
         let observed = ObservedAnalysis::new(Arc::new(
@@ -1177,7 +1189,9 @@ mod tests {
         let candidate = session_fixture_candidate();
         let record = session_only_fixture_record();
         let mut replacement_candidate = candidate.clone();
-        replacement_candidate.id = "youtube:fixture-video-2".into();
+        // A content-bound source can be reused after restart.
+        replacement_candidate.provider = "jellyfin".into();
+        replacement_candidate.id = "2".repeat(64);
         let mut replacement_record = record.clone();
         replacement_record.resource = resource_for(&track, Some(&replacement_candidate)).unwrap();
 

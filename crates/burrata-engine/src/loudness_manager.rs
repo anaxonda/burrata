@@ -1041,11 +1041,16 @@ pub fn cached_record(
             {
                 continue;
             }
+            // Decoder proof covers this measurement only. A peer cannot supply
+            // that proof or inherit it from a local Opus analysis.
+            if !record.opus_decoder_proofs.is_empty() {
+                return Ok(Some(record));
+            }
             return Ok(shared_record(
                 store,
                 expected_resource,
                 expected_analyzer_version,
-                Some(&record.measured_at),
+                Some(&record),
             )
             .or(Some(record)));
         }
@@ -1062,7 +1067,7 @@ fn shared_record(
     store: &Store,
     resource: &LoudnessResourceIdentity,
     expected: Option<&str>,
-    local_at: Option<&str>,
+    local: Option<&LoudnessRecord>,
 ) -> Option<LoudnessRecord> {
     let member = resource.members.first()?;
     if resource.scope != ResourceScope::Track
@@ -1072,7 +1077,7 @@ fn shared_record(
         return None;
     }
     let key = burrata_core::analysis_model::file_beat_key(&member.file_hash)?;
-    let mut value = store.synced_loudness_after(&key, false, local_at)?;
+    let mut value = store.synced_loudness_after(&key, false, local)?;
     value["resource"] = serde_json::to_value(resource).ok()?;
     value["schemaVersion"] = LOUDNESS_SCHEMA_VERSION.into();
     value["analyzerVersion"] = LOUDNESS_ANALYZER_VERSION.into();
@@ -1427,6 +1432,58 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn newer_peer_level_keeps_verified_local_opus_gain() {
+        let (_a, a, resource) = verification_fixture(1024);
+        let (_b, b, _) = verification_fixture(1024);
+        let member = &resource.members[0];
+        let decoder = "b".repeat(64);
+        let mut own = record(
+            MeasurementProvenance::FfmpegAnalysis,
+            -24.,
+            -3.,
+            &member.asset_id,
+        );
+        own.resource = resource.clone();
+        own.analyzer_version = LOUDNESS_ANALYZER_VERSION.into();
+        own.opus_decoder_proofs
+            .push(crate::loudness::OpusDecoderProof {
+                asset_id: member.asset_id.clone(),
+                file_hash: member.file_hash.clone(),
+                decoder_sha256: decoder.clone(),
+                probe_schema_version: 1,
+            });
+        save_record(&a, &own).unwrap();
+        let mut peer = record(
+            MeasurementProvenance::FfmpegAnalysis,
+            -10.,
+            -1.,
+            &member.asset_id,
+        );
+        peer.resource = resource.clone();
+        peer.analyzer_version = LOUDNESS_ANALYZER_VERSION.into();
+        peer.measured_at = "2026-10-26T00:00:00Z".into();
+        save_record(&b, &peer).unwrap();
+        assert_eq!(
+            a.beat_sync_apply("b", &b.beat_sync_page("a", "").unwrap())
+                .unwrap(),
+            1
+        );
+
+        let got = cached_record(&a, &resource, None).unwrap().unwrap();
+        assert_eq!(got.integrated_lufs, own.integrated_lufs);
+        assert!(got.opus_decoder_proofs.iter().any(|p| p.validates_for(
+            &member.asset_id,
+            &member.file_hash,
+            &decoder
+        )));
+        let settings = LoudnessSettings {
+            mode: NormalizationMode::Track,
+            ..Default::default()
+        };
+        assert!(decide_for_measurements(&settings, Some(&got), None, None).applied_gain_db > 0.);
     }
 
     #[test]
