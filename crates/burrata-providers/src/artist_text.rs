@@ -3,7 +3,7 @@
 //! else: no other feature reads it, and it is neither synced nor backed up.
 use crate::{
     connections::{AiTask, ArtistTexts, ConnectionManager, LyricsTranslationConnection},
-    lyrics_translation::{post_chat_completion_with_transport, ChatCompletionTransport},
+    lyrics_translation::{chat_result, ChatCompletionTransport},
     Store,
 };
 use burrata_core::{models::Track, recording_identity::search_fold};
@@ -188,15 +188,13 @@ pub async fn write(
     if connections.settings()?.lyrics_translation.artist_texts != ArtistTexts::On {
         return Ok(ArtistText::default());
     }
-    let Ok(connection) = connections.ai_connection(AiTask::Information) else {
-        return Ok(ArtistText::default());
-    };
+    let connection = connections.ai_connection(AiTask::Information)?;
     let service = format!("{:x}", Sha256::digest(connection.base_url.as_bytes()));
     if store.get_provider_cache(BACKOFF, &service)?.is_some() {
-        return Ok(ArtistText::default());
+        return Err("[throttled] AI service busy".into());
     }
     let facts = facts(track);
-    let answer = post_chat_completion_with_transport(
+    let answer = chat_result(
         &connection,
         body(&connection, &facts),
         8 * 1024,
@@ -207,11 +205,14 @@ pub async fn write(
     .await;
     if answer
         .as_ref()
-        .is_err_and(|e| e.ends_with("HTTP 429") || e.ends_with("HTTP 503"))
+        .is_err_and(|e| matches!(e.status, Some(429 | 503)))
     {
         store.set_provider_cache(BACKOFF, &service, &json!(true), 60)?;
     }
-    let answer = answer?;
+    let answer = answer.map_err(|e| match e.refusal {
+        crate::lyrics_translation::ServiceRefusal::Credit => "[credit] AI credit limit".to_owned(),
+        _ => crate::media_context_lookup::tag_error_category(&e.message),
+    })?;
     let (text, names) = answer["choices"][0]["message"]["content"]
         .as_str()
         .and_then(|answer| checked_text(answer, &facts))
@@ -273,6 +274,7 @@ mod tests {
                 .push(serde_json::from_slice(&body).unwrap());
             tokio::task::yield_now().await;
             Ok(ChatCompletionHttpResponse {
+                retry_after: None,
                 status: if self.answer == "busy" { 429 } else { 200 },
                 content_length: None,
                 body: json!({"choices":[{"message":{"content":self.answer}}]})
@@ -362,10 +364,10 @@ mod tests {
             artist: "Another".into(),
             ..song()
         };
-        assert_eq!(
-            write(&store, &manager, &other, &ai).await.unwrap(),
-            ArtistText::default()
-        );
+        assert!(write(&store, &manager, &other, &ai)
+            .await
+            .unwrap_err()
+            .contains("[throttled]"));
         assert_eq!(ai.sent.lock().unwrap().len(), 1);
     }
 
@@ -407,8 +409,12 @@ mod tests {
                 answer: NOTE,
                 sent: Mutex::default(),
             };
-            let found = write(&store, &manager, &track, &ai).await.unwrap();
-            assert_eq!(found, ArtistText::default());
+            let found = write(&store, &manager, &track, &ai).await;
+            if key.is_none() {
+                assert!(found.unwrap_err().contains("[not_configured]"));
+            } else {
+                assert_eq!(found.unwrap(), ArtistText::default());
+            }
             assert!(ai.sent.lock().unwrap().is_empty());
         }
     }

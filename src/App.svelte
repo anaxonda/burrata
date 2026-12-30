@@ -427,6 +427,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PortableHistory from "./PortableHistory.svelte";
   import MonochromeSession from "./MonochromeSession.svelte";
   import { claimMonochromeNotice, resetMonochromeNotice } from "./lib/monochrome-notice";
+  import { aiUnavailable, matchingNotice } from "./lib/ai-matching";
   import AiMatchingSettings from "./AiMatchingSettings.svelte";
   import SettingRow from "./SettingRow.svelte";
   import FolderField from "./FolderField.svelte";
@@ -1226,11 +1227,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let lyricsAIThenGoogle = $state(false);
   let lyricsTranslationByModel = $state(false);
   let contextLookupConfigured = $state(false);
-  type LyricsTranslationStatus = { settings: { lyricsTranslation?: { targetLanguage?: string; secondLanguage?: string; lastLanguage?: string; enabled?: boolean; aiFirst?: boolean; provider?: "openaiCompatible" | "googleFree" | "auto"; baseUrl?: string; model?: string; taskModels?: TaskModels; artistTexts?: "on" | "off" } }; lyricsTranslationCredential?: { present?: boolean }; wordExplanationAvailable?: boolean; phraseModelAvailable?: boolean; contextLookupAvailable?: boolean };
+  let matchingIssue = $state("");
+  type LyricsTranslationStatus = { aiMatchingError?: string; settings: { lyricsTranslation?: { targetLanguage?: string; secondLanguage?: string; lastLanguage?: string; enabled?: boolean; aiFirst?: boolean; provider?: "openaiCompatible" | "googleFree" | "auto"; baseUrl?: string; model?: string; taskModels?: TaskModels; artistTexts?: "on" | "off" } }; lyricsTranslationCredential?: { present?: boolean }; wordExplanationAvailable?: boolean; phraseModelAvailable?: boolean; contextLookupAvailable?: boolean };
   /** The AI model that may translate lyrics, always or after the free service failed. */
   let wordExplanationAvailable = $state(false);
   let lyricsTranslationModel = $state<PhraseModel | null>(null);
   function setLyricsTranslation(status: LyricsTranslationStatus) {
+    matchingIssue = status.aiMatchingError ?? "";
     const settings = status.settings.lyricsTranslation, provider = settings?.provider;
     setLyricsTranslationLanguages(settings);
     aiArtistTexts = settings?.artistTexts === "on";
@@ -4048,7 +4051,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       lastSkippedTrackFailureKey=skippedMessage;
       skipNoticeNeedsYtDlp=failureNeedsYtDlpUpdate(skippedFailure);snapshotSkippedTrackId=skippedFailure.trackId??null;
       {const offer=playAnywayOffer(skippedFailure);skipNoticePlayAnyway=offer&&skippedFailure.trackId?{trackId:skippedFailure.trackId,offer}:null;}
-      if(!failure && isNew && !askForAlbumSource(skippedFailure))setNotice(skippedMessage, "persistent", "playbackSkip");
+      if(!failure && isNew && !askForAlbumSource(skippedFailure))setNotice(skippedMessage + (skippedFailure.aiMatchingUnavailable ? " " + aiUnavailable : ""), "persistent", "playbackSkip");
     }else {lastSkippedTrackFailureKey="";skipNoticeNeedsYtDlp=false;skipNoticePlayAnyway=null;clearPlaybackSkipNotice();}
     nativeEngineEnabled=snapshot.engine==="native";nativePlaybackStatus=snapshot.status;nativePlaybackGeneration=snapshot.generation;nativeNaturalQueueEnd=snapshot.naturalQueueEnd===true;
     if (snapshot.engine !== "native") return;
@@ -7433,6 +7436,27 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const currentPlaybackSourceFailure = $derived.by(() => {
     const failure = nativeSnapshot?.diagnostics?.lastSourceFailure;
     return failure && (!failure.trackId || failure.trackId === playingTrack?.id) ? failure : null;
+  });
+  const matchingFailed = $derived(currentPlaybackSourceFailure?.aiMatchingUnavailable || nativeSnapshot?.playerMessage?.endsWith(aiUnavailable));
+  // Key the status read to the failure, not every playback clock update.
+  const matchingFailureKey = $derived.by(() => {
+    if (matchingFailed && nativeSnapshot?.status === "failed") return `failed:${nativeSnapshot.generation}`;
+    const skipped = nativeSnapshot?.diagnostics?.lastSkippedTrackFailure;
+    return skipped?.aiMatchingUnavailable && !currentPlaybackSourceFailure ? `skip:${skipped.trackId}` : "";
+  });
+  $effect(() => {
+    const settingsOpen = view === "settings" && settingsCategory === "playback" && settings.aiMatching?.enabled;
+    if (!hostTools || !(matchingFailureKey || settingsOpen)) return;
+    const skipped = matchingFailureKey.startsWith("skip:") ? untrack(() => nativeSnapshot?.diagnostics?.lastSkippedTrackFailure) : null;
+    let current = true;
+    void call<LyricsTranslationStatus>("get_connections").then(status => {
+      if (!current) return;
+      matchingIssue = status.aiMatchingError ?? "";
+      if (skipped && noticeState.owner === "playbackSkip") {
+        setNotice(nativeSkipMessage(skipped) + " " + matchingNotice(hostTools, matchingIssue), "persistent", "playbackSkip");
+      }
+    }).catch(() => {});
+    return () => { current = false; };
   });
   const playbackTerminalMessage = $derived.by(() => {
     if (worthTryingAgain(nativeSnapshot?.playerMessage)) return nativeSnapshot!.playerMessage!;
@@ -13789,8 +13813,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if showPlaybackError}
         {#key playerErrorKey}
           {@const awaitingPremiere = (currentPlaybackSourceFailure?.reason ?? playerErrorMessage) === FIXED_RESOLVER_FAILURES.youtubePremierePending}
+          {@const failureText = missingDownloadPlaybackFailure ? "Your downloaded file is no longer on disk, and no matching online source was found." : awaitingPremiere ? FIXED_RESOLVER_FAILURES.youtubePremierePending : playbackTerminalMessage || (playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable.")}
           <div class="banner error player-error" role="alert">
-            <span>{missingDownloadPlaybackFailure ? "Your downloaded file is no longer on disk, and no matching online source was found." : awaitingPremiere ? FIXED_RESOLVER_FAILURES.youtubePremierePending : playbackTerminalMessage || (playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable.")}</span>
+            <span>{failureText}{matchingFailed ? (/[.!?]$/.test(failureText) ? " " : ". ") + matchingNotice(hostTools, matchingIssue) : ""}</span>
             <div class="player-error-actions">
               {#if failureNeedsYtDlpUpdate(nativeSnapshot?.diagnostics?.lastSourceFailure)}<button class="player-error-update" type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(() => { if (playingTrack) void nativeCommand({action:"resume"}); })}>{ytUpdateLabel}</button>{/if}
               {#if currentFailureAnotherSource && !currentFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(currentFailureAnotherSource)}>Choose another source</button>{/if}
@@ -14295,7 +14320,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingRow label="Recording matching" hint={settings.matchingLevel === "flexible" ? "Also uses the alternatives you allow under Advanced." : "Plays only the requested recording; metadata may differ."} infoLabel="About recording matching" info="This app-wide rule applies to both playback and downloads. Strict plays only the requested recording, allowing metadata and credit variations. Flexible can also use the alternatives you allow under Advanced, such as another release, live version or remix, labeled when used.">
             <SettingChoice id="recording-matching" label="Recording match level" value={settings.matchingLevel === "flexible" ? "flexible" : "balanced"} options={[{value:"balanced",label:"Strict"},{value:"flexible",label:"Flexible"}]} onchange={(value) => { settings.matchingLevel = value as "balanced" | "flexible"; void saveSettingsFields(["matchingLevel"], "Recording matching saved."); }} />
           </SettingRow>
-          <AiMatchingSettings value={settings.aiMatching} startTimeoutSeconds={playbackStartupTimeoutSeconds()} connected={contextLookupConfigured} onchange={(value) => { settings.aiMatching = value; void saveSettingsFields(["aiMatching"], "AI matching saved."); }} onConnect={() => void openSettingsCategory("connections", "ai-connection")} />
+          <AiMatchingSettings issue={hostTools ? matchingIssue : ""} value={settings.aiMatching} startTimeoutSeconds={playbackStartupTimeoutSeconds()} connected={contextLookupConfigured} onchange={(value) => { matchingIssue = ""; settings.aiMatching = value; void saveSettingsFields(["aiMatching"], "AI matching saved."); }} onConnect={() => void openSettingsCategory("connections", "ai-connection")} />
         </SettingsDisclosure>
         {/if}
         <SettingsDisclosure headingId="landscape-seek-title" title="Now Playing display">
@@ -14634,7 +14659,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
           <BrowserConnections {call} onWriteSyncChange={(provider,enabled)=>remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:enabled}} onChanged={() => { void refreshSearchSources(); }} onBrowse={(source)=>void searchProviderPlaylists(source)}
             sidebarPlaylists={sidebarLayout.showAccountPlaylists} onSidebarPlaylistsChange={(value) => void persistSidebar({...sidebarLayout,showAccountPlaylists:value})}>
-            {#snippet services()}<ConnectionsSetup onChanged={(status) => { updateSoulseekConfiguration(status); setLyricsTranslation(status);contextLookupRevision++; sourceCapabilities={soulseek:soulseekConfigured,discogs:status.settings.discogsEnabled}; void refreshSearchSources(); void loadAutotagState().catch(()=>{}); }} />{/snippet}
+            {#snippet services()}<ConnectionsSetup {matchingIssue} onChanged={(status) => { updateSoulseekConfiguration(status); setLyricsTranslation(status);contextLookupRevision++; sourceCapabilities={soulseek:soulseekConfigured,discogs:status.settings.discogsEnabled}; void refreshSearchSources(); void loadAutotagState().catch(()=>{}); }} />{/snippet}
             <div class="media-server-settings">
               <div id="subsonic-settings"><SubsonicSettings {call} status={subsonicStatus} onStatus={status => void acceptMediaServerStatus("subsonic", status)} /></div>
               <div id="jellyfin-settings"><SubsonicSettings provider="jellyfin" {call} status={jellyfinStatus} onStatus={status => void acceptMediaServerStatus("jellyfin", status)} /></div>

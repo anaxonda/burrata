@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aiMatchingLimit, askChoice, askOptions, defaultAiMatching, matchedByAi, playChoice, playOptions, typedSeconds, withAsk, withinLimit, withPlay } from "./ai-matching";
+import { matchingNotice, aiMatchingLimit, askChoice, askOptions, defaultAiMatching, matchedByAi, playChoice, playOptions, typedSeconds, withAsk, withinLimit, withPlay } from "./ai-matching";
 
 const at = (askAfterSeconds: number, playAfterSeconds: number) => ({ enabled: true, ask: "afterSeconds" as const, askAfterSeconds, playAfterSeconds });
 
@@ -36,4 +36,10 @@ describe("AI matching settings", () => {
     expect(matchedByAi({ sourceMetadata: { playbackOnly: true } })).toBe(false);
     expect(matchedByAi(null)).toBe(false);
   });
+});
+
+it("never includes host key details for guests", () => {
+  const issue = "AI matching couldn't help: your AI key is missing or invalid.";
+  expect(matchingNotice(false, issue)).toBe("AI matching isn't available right now.");
+  expect(matchingNotice(true, issue)).toBe(issue);
 });

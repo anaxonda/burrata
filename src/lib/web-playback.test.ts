@@ -928,6 +928,13 @@ describe("WebPlaybackBackend", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("shows a generic AI refusal on a guest stream", async () => {
+    const { backend, signStream } = setup();
+    signStream.mockResolvedValue({url:"/s", downloadUrl:"/d", expiresInSeconds:3600, probeError:{status:404,code:"AI_MATCHING_UNAVAILABLE"}} as never);
+    await backend.command({action:"play", tracks:[track("a")], index:0});
+    expect(backend.snapshot().playerMessage).toBe("This track has no playable source. AI matching isn't available right now.");
+  });
+
   it("stays on a song the server is still looking for, and plays it when it is found", async () => {
     vi.useFakeTimers();
     try {

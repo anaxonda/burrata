@@ -12948,6 +12948,9 @@ fn startup_source_failure_snapshot(state: &State, track: &Track, error: &str) ->
     let mut snapshot = source_failure_snapshot(track, error);
     let evidence = state.playback_startup_evidence;
     if state.first_audio_ms.is_none() {
+        if evidence.ai_matching_unavailable {
+            snapshot["aiMatchingUnavailable"] = json!(true);
+        }
         if let Some(message) =
             evidence.terminal_message(error, Instant::now() >= restart_deadline(state))
         {
@@ -12972,9 +12975,16 @@ fn startup_snapshot_preserves_failure_policy_and_reports_missing_download_eviden
     let track = Track::default();
     let mut state = State::default();
     state.playback_startup_evidence.missing_download = true;
+    state.playback_startup_evidence.include(
+        burrata_core::playback_failure::PlaybackStartupEvidence {
+            ai_matching_unavailable: true,
+            ..Default::default()
+        },
+    );
     let no_match = burrata_providers::playback_sources::SOURCE_IDENTITY_REJECTED;
     let snapshot = startup_source_failure_snapshot(&state, &track, no_match);
     assert_eq!(snapshot["reason"], no_match);
+    assert_eq!(snapshot["aiMatchingUnavailable"], true);
     assert_eq!(snapshot["missingDownloadWithoutVerifiedSource"], true);
     let snapshot = startup_source_failure_snapshot(&state, &track, "yt-dlp operation timed out");
     assert_eq!(snapshot["missingDownloadWithoutVerifiedSource"], false);

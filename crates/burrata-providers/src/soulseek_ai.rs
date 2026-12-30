@@ -105,6 +105,7 @@ fn conflicting_folder(track: &Track, row: &Candidate, names: &[String]) -> bool 
 }
 
 struct Search<'a> {
+    status: Arc<MatchingStatus>,
     store: &'a Store,
     track: &'a Track,
     connection: &'a LyricsTranslationConnection,
@@ -174,17 +175,24 @@ impl Search<'_> {
             }
             Some(())
         };
-        save(&Value::Null, UNSURE_TTL)?;
-        let response = post_chat_completion_with_transport(
-            self.connection,
-            request,
-            MAX_REQUEST_BYTES,
-            MAX_RESPONSE_BYTES,
-            SERVICE,
-            self.transport,
-        )
-        .await
-        .ok()?;
+        if self.status.paused() {
+            return None;
+        }
+        save(&json!({"pending":true}), UNSURE_TTL)?;
+        let response = match self
+            .status
+            .request(self.connection, request, self.transport)
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                // A lost or unreadable reply may already have cost money.
+                if error.refusal.definitely_rejected() {
+                    save(&Value::Null, 0)?;
+                }
+                return None;
+            }
+        };
         if !enabled(self.store, track) {
             return None;
         }
@@ -314,10 +322,10 @@ pub async fn for_chooser(
     let store = manager.store();
     let rows = manager.cached_soulseek_files(track, &settings)?;
     let _asking = Asking::begin(&track.id)?;
-    let connection =
-        run_store_on_blocking_worker(|| manager.connections().ai_connection(AiTask::SongMatching))
-            .ok()?;
+    let status = manager.connections().matching_status();
+    let connection = status.connection(manager)?;
     let search = Search {
+        status,
         store: &store,
         track,
         connection: &connection,
@@ -501,9 +509,8 @@ pub async fn automatic(
     owner_settings(manager, track)?;
     let store = manager.store();
     let _asking = Asking::begin(&track.id)?;
-    let connection =
-        run_store_on_blocking_worker(|| manager.connections().ai_connection(AiTask::SongMatching))
-            .ok()?;
+    let status = manager.connections().matching_status();
+    let connection = status.connection(manager)?;
     let transport: &dyn ChatCompletionTransport = &ReqwestChatCompletionTransport;
     #[cfg(test)]
     let fake = manager.app_service::<super::tests::FakeAi>();
@@ -512,6 +519,7 @@ pub async fn automatic(
         .as_deref()
         .map_or(transport, |ai| ai as &dyn ChatCompletionTransport);
     let search = Search {
+        status,
         store: &store,
         track,
         connection: &connection,
