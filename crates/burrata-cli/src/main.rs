@@ -3585,6 +3585,7 @@ const CACHING_TOOLS: &[&str] = &[
     "resolve_radio_station_artwork_large",
     "resolve_recording_metadata",
     "resolve_track_album",
+    "resolve_youtube_link",
     "search_audio_sources",
     "search_source",
     "search_tracks",

@@ -4,6 +4,7 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import { TRACK_MENU_DEFAULTS } from "./lib/track-menu-defaults";
 import TrackMenu from "./TrackMenu.svelte";
 import { SOURCE_OPENER } from "./lib/source-opening";
 import { TRACK_BOOKMARKS } from "./lib/track-bookmark-context";
@@ -345,13 +346,35 @@ describe("TrackMenu missing file", () => {
     await tick();
     expect(entry()).toBeUndefined();
     unmount(instance); document.body.innerHTML = "";
-    instance = mount(TrackMenu, { target: document.body, props: { onClose: vi.fn(), track: { ...track, localAvailability: "missing" }, onRemoveFileRecord } as never });
+    instance = mount(TrackMenu, { target: document.body, props: { onClose: vi.fn(), track: { ...track, localAvailability: "missing" }, onDownload: vi.fn(), onRemoveFileRecord } as never });
     destroy = () => unmount(instance);
     await tick();
+    expect(document.querySelector(".track-menu")?.textContent).toContain("Re-download…");
     entry()!.click(); await tick();
     expect(onRemoveFileRecord).not.toHaveBeenCalled();
     const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].filter(b => /remove/i.test(b.textContent ?? "")).slice(-1)[0]!;
     confirm.click(); await tick();
     expect(onRemoveFileRecord).toHaveBeenCalledTimes(1);
   });
+});
+
+it.each(["library", "playlist", "album", "artist", "search", "history", "queue", "nowPlaying", "radio", "party", "group", "queueOnly"])("copies from the single-track menu in %s only", async context => {
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  if (context === "party") vi.spyOn(webDevice, "partyPage", "get").mockReturnValue({ library: true } as never);
+  const copyYouTube = vi.fn(), play = vi.fn(), queue = vi.fn();
+  const row = context === "radio" ? { ...track, provider: "radio_song" } : track;
+  const instance = mount(TrackMenu, {
+    target: document.body,
+    props: { track: row, contexts: [context], group: context === "group", queueOnly: context === "queueOnly", onClose: vi.fn() } as never,
+    context: new Map([[TRACK_MENU_DEFAULTS, { copyYouTube, play, queue }]]),
+  });
+  destroy = () => unmount(instance);
+  await tick();
+  const item = document.querySelector<HTMLButtonElement>('[data-action="copyYouTube"]');
+  if (context === "party" || context === "group" || context === "queueOnly") { expect(item).toBeNull(); return; }
+  expect(item?.textContent?.trim()).toBe("Copy YouTube link");
+  item!.click();
+  expect(copyYouTube).toHaveBeenCalledWith(row);
+  expect(play).not.toHaveBeenCalled();
+  expect(queue).not.toHaveBeenCalled();
 });

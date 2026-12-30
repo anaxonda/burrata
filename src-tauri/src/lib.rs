@@ -2619,6 +2619,19 @@ async fn catalog_artist_crosswalk(
 }
 
 #[tauri::command]
+async fn resolve_youtube_link(
+    state: State<'_, AppState>,
+    track: Track,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "resolve_youtube_link",
+        serde_json::json!({"trackId": track.id, "track": track}),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn catalog_search_verified_playback_links(
     state: State<'_, AppState>,
     tracks: Vec<models::Track>,
@@ -10774,7 +10787,7 @@ pub fn run() {
             search_radio_stations, add_radio_station, add_custom_radio_station, edit_radio_station_url, get_radio_playlist_option, set_radio_playlist_option, list_radio_playlist_targets, remove_radio_station,
              get_sidebar_layout,
             save_sidebar_layout,
-            list_search_sources, youtube_upload_dates, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, get_artist_overrides, set_artist_override, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
+            list_search_sources, youtube_upload_dates, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, get_artist_overrides, set_artist_override, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, resolve_youtube_link, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
             get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete,  automation_queued_playback_update,  automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,

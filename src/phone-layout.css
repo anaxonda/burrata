@@ -126,7 +126,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 /* ---- Page header and chips ---------------------------------------------------------- */
 .app-shell.phone > main > header { padding: 0 8px; min-height: 44px; }
 .app-shell.phone > main > header h1 { font-size: 22px; }
-.app-shell.phone > main button:not(.track-title):not(.artist-link):not(.album-link):not(.station-link):not(.note-mark):not(:where(.ec-title, .album-title)),
+.app-shell.phone > main button:not(.track-title):not(.artist-link):not(.album-link):not(.station-link):not(.note-mark):not(:where(.ec-title, .album-title, .set-tracks-badge)),
 .app-shell.phone > main select,
 .app-shell.phone > main summary:not(.info-popover > summary) { min-height: 44px; }
 .app-shell.phone > main > header { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
@@ -471,6 +471,9 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .track-list-viewport li .track-subtitle > .album { min-width: 0; }
 .app-shell.phone .track-list-viewport li .source-badge,
 .app-shell.phone .track-list-viewport li .provider-badge { transform: scale(.8); transform-origin: left center; }
+
+.app-shell.phone .track-list-viewport li .track-subtitle:has(> :is(.chapter-link, .set-tracks-badge)) { overflow: visible; }
+.app-shell.phone .track-list-viewport li .track-subtitle > button.chapter-link { flex: 0 1 auto; pointer-events: auto; }
 
 /* ---- Mini-player: thin progress line on the top edge, play/pause and directional swipes ---------- */
 .mini-progress { display: none; }
@@ -991,7 +994,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Parts that do not fit are dropped whole (lib/fit-subtitle), and the artist takes the room they leave. */
 .app-shell.phone .shared-track-list li .track-subtitle[data-drop~="album"] > .album,
 .app-shell.phone .shared-track-list li .track-subtitle[data-drop~="source"] > .row-meta { display: none; }
-.app-shell.phone .shared-track-list .track-subtitle > span.row-artist { flex: 0 1 auto; max-width: none; min-width: 0; }
+.app-shell.phone .shared-track-list .track-subtitle:not(:has(> .chapter-link)) > span.row-artist { flex: 0 1 auto; max-width: none; min-width: 0; }
 /* With nothing after it, the album is the last span: it must still give way, or the row edge cuts it mid-letter. */
 .app-shell.phone .shared-track-list .track-subtitle > span.album:last-of-type { flex: 0 1 auto; max-width: none; }
 /* Classical: composer, movement, length, read as one line that is cut once at its end. A long name leaves room for the movement. */
@@ -999,7 +1002,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .shared-track-list .track-subtitle:has(> .classical-movement) > span { display: inline; max-width: none; overflow: visible; }
 .app-shell.phone .shared-track-list .track-subtitle > span.track-composer { display: inline-block; max-width: 65%; overflow: hidden; vertical-align: bottom; }
 /* "Downloaded" is in the row's menu; only a file that is missing still says so in the list. */
-.app-shell.phone .track-list-viewport li .track-subtitle > .local-asset-status:not(.local-asset-missing) { display: none; }
+.app-shell.phone .track-list-viewport li .track-subtitle > .local-asset-status:not(.local-asset-missing):not(.streamable) { display: none; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter { flex: 1 1 auto; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter input { min-height: 44px; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter-close,

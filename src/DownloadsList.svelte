@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ChapterLink from "./ChapterLink.svelte";
+  import { chapterOrigin } from "./lib/chapter-origin";
   import PageError from "./PageError.svelte";
   import EmptyState from "./EmptyState.svelte";
   import MenuIcon from "./MenuIcon.svelte";
@@ -236,8 +238,10 @@
   {#snippet row(job: DownloadJob)}
     {@const state = rowStatus(job)}
     {@const title = downloadTitle(job)}
-    <ListRow as="li" class="download-row" icon="↓" {title} subtitle={[job.track.artist || "Artist not identified", jobAlbum(job), downloadSourceLabel(job)].filter(Boolean).join(" · ")}
+    {@const origin = chapterOrigin(job.track)}
+    <ListRow as="li" class="download-row" icon="↓" {title} subtitle={origin && !origin.album ? job.track.artist : [job.track.artist || "Artist not identified", jobAlbum(job), downloadSourceLabel(job)].filter(Boolean).join(" · ")}
       selected={selecting && selected.has(job.id)} onmenu={rowGroups(job).length ? point => openMenu(job, point) : undefined} menuLabel={`Actions for ${title}`}>
+      {#snippet subtitleEnd()}{#if origin && !origin.album}<ChapterLink {origin} separator={Boolean(job.track.artist)} />{/if}{/snippet}
       {#snippet leading()}{#if selecting}<input type="checkbox" class="download-row-check" aria-label={`Select ${title}`} checked={selected.has(job.id)} onchange={event => toggle(job.id, event.currentTarget.checked)} />{/if}{/snippet}
       {#snippet below()}
         <span class="download-row-status" data-status={importFailed(job) ? "failed" : state.kind}>{state.label}{#if serverNote(job)}{" · " + serverNote(job)}{/if}</span>

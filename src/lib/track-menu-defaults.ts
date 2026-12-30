@@ -7,6 +7,7 @@ import type { Track } from "./types";
  */
 export const TRACK_MENU_DEFAULTS = Symbol("track-menu-defaults");
 export type TrackMenuDefaults = {
+  copyYouTube?: (track: Track) => void;
   play?: (track: Track) => void;
   playlist?: (track: Track) => void;
   details?: (track: Track) => void;

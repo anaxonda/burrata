@@ -177,6 +177,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("playlist-export-settings", "library"),
     ("group-unspecified-release-types-setting", "library"),
     ("library-catalog-filter-setting", "library"),
+    ("mark-missing-downloads-setting", "library"),
     ("playlist-shortcuts-settings", "library"),
     ("dj-xml-settings", "library"),
     ("history-mirror-settings-title", "library"),

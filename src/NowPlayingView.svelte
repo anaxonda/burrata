@@ -6,6 +6,8 @@
 </script>
 
 <script lang="ts">
+  import ChapterLink from "./ChapterLink.svelte";
+  import { chapterOrigin } from "./lib/chapter-origin";
   import { topModal } from "./lib/modal-stack";
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
   import HeartIcon from "./HeartIcon.svelte";
@@ -277,6 +279,7 @@
   const showSetArtwork = $derived(artworkMode !== "detected" || !detectedArtworkUrl);
   const artistText = $derived(displayArtist ?? track.artist ?? "");
   /** The album line is dropped when it only repeats the artist or the title (internet radio: station name as artist and album). */
+  const origin = $derived(chapterOrigin(track));
   const showAlbum = $derived.by(() => {
     const norm = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
     const album = norm(track.album);
@@ -350,7 +353,7 @@
       {#if artistText.trim()}{@const shownArtist = shortArtistCredit(artistText)}{#if onArtist}<button class="artist-link entity-link" title={shownArtist.truncated ? shownArtist.full : undefined} onclick={onArtist}>{shownArtist.text}</button>{:else}<p class="artist-caption">{shownArtist.text}</p>{/if}
       {:else if featuredArtist}{#if onArtist}<button class="artist-link entity-link" title="Featured artist from the video title" onclick={onArtist}>{featuredArtist}</button>{:else}<p class="artist-caption">{featuredArtist}</p>{/if}
       {:else}<p class="artist-caption">Artist unknown</p>{/if}
-      {#if showAlbum}
+      {#if origin && !origin.album}<ChapterLink {origin} />{:else if showAlbum}
         {#if onAlbum}<button class="album-link entity-link" onclick={onAlbum}>{track.album}</button>
         {:else}<p class="album-caption">{track.album}</p>{/if}
       {/if}

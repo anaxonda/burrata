@@ -616,6 +616,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "showProviderCounts",
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
+    "markMissingDownloads",
     "markUnplayableRadioSongs",
     "groupUnspecifiedReleaseTypes",
     "artistLinking",
@@ -6440,6 +6441,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         | "showProviderCounts"
         | "searchSuggestionsEnabled"
         | "showLibraryCatalogFilter"
+        | "markMissingDownloads"
         | "markUnplayableRadioSongs"
         | "groupUnspecifiedReleaseTypes"
         | "crossfadeEnabled"
@@ -10432,6 +10434,7 @@ mod tests {
     fn new_application_preferences_are_portable_and_validated() {
         let current = Settings {
             show_provider_counts: false,
+            mark_missing_downloads: true,
             search_suggestions_enabled: false,
             crossfade_enabled: true,
             crossfade_seconds: 9,
@@ -10443,6 +10446,7 @@ mod tests {
         let portable = portable_application_fields(&original);
         let restored = application_from_archive(&serde_json::json!(portable)).unwrap();
         assert!(!restored.show_provider_counts);
+        assert!(restored.mark_missing_downloads);
         assert!(!restored.search_suggestions_enabled);
         assert!(restored.crossfade_enabled);
         assert_eq!(restored.crossfade_seconds, 9);

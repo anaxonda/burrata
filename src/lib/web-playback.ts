@@ -18,6 +18,7 @@ export type BeatRequest = { key: string; clientId: string; mode: "off" | "light"
 export interface WebPlaybackDeps {
   streamBeats?(request: BeatRequest): Promise<BeatReply>;
   stationDetails?(stationId: string): Promise<{ nowPlaying?: RadioTrackMetadata | null; songId?: string }>;
+  ensureVideoListing?(video: Track, signal: AbortSignal): Promise<boolean>;
   signStream(trackId: string, options?: { probe?: boolean; format?: string; preload?: boolean }, signal?: AbortSignal): Promise<SignedStream>;
   /** A URL the OS media controls can load for this track's artwork, when any. */
   artworkUrl?(track: Track): Promise<string | null> | string | null;
@@ -930,8 +931,16 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const format = this.formatFor(track.id);
     // The link's life starts when the server signs it, which is before its probe: count from the request.
     const asked = this.now();
-    const fresh = await this.bounded(ended, SIGN_TIMEOUT_MS, (signal) =>
-      this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}), ...(preload ? { preload } : {}) }, signal));
+    const fresh = await this.bounded(ended, SIGN_TIMEOUT_MS, async (signal) => {
+      // A browser restart can interrupt registration after the queue has already been saved.
+      if (this.deps.ensureVideoListing && (track.provenance as { wholeVideo?: boolean } | null)?.wholeVideo === true
+          && track.id === `youtube:${track.providerId}` && /^[A-Za-z0-9_-]{11}$/.test(track.providerId)
+          && track.sourceUrl === `https://www.youtube.com/watch?v=${track.providerId}`) {
+        if (!await this.deps.ensureVideoListing(track, signal)) throw new StreamRefusal(404);
+        signal.throwIfAborted();
+      }
+      return this.deps.signStream(track.id, { probe: true, ...(format ? { format } : {}), ...(preload ? { preload } : {}) }, signal);
+    });
     const entry = { ...fresh, expiresAt: asked + fresh.expiresInSeconds * 1000 };
     if (cache !== this.signed || fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
     this.signed.delete(track.id);

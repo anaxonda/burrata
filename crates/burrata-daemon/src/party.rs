@@ -253,6 +253,7 @@ pub const LIBRARY_READ_TOOLS: &[&str] = &[
     "list_tracks",
     "list_tracks_page",
     "query_tracks",
+    "resolve_youtube_link",
     "search_library",
     "ui_list_library_entities",
     "ui_list_tracks_page",

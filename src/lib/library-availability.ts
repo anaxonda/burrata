@@ -1,3 +1,4 @@
+import { isCatalogSelection } from "./source-lock";
 import type { LocalAsset, Track } from "./types";
 
 type Presence = "present" | "missing" | "unverified";
@@ -11,11 +12,27 @@ export function filePresence(file: LocalAsset | Track): Presence {
     : file.localAvailability === "missing" ? "missing" : "unverified";
 }
 
-export function trackAvailabilityLabel(track: Track, streamVerified: boolean): string | null {
+export const MARK_MISSING_DOWNLOADS = Symbol("mark-missing-downloads");
+
+function canPlayOnline(track: Track): boolean {
+  const online = (url: unknown) => typeof url === "string" && /^https?:\/\//i.test(url);
+  if (online(track.sourceUrl) || online(track.playbackRange?.sourceUrl)) return true;
+  // Catalog recordings can be matched even without a saved playback URL.
+  if (isCatalogSelection(track) || ["youtube", "youtube-music", "youtube_music", "radio_song", "soundcloud", "bandcamp", "jellyfin", "subsonic", "deezer", "itunes", "applemusic", "tidal", "lastfm"].includes(track.provider)) return true;
+  const data = track.provenance as { sourceUrl?: string; audioCandidate?: { url?: string }; portablePlaybackSource?: { sourceId?: string }; sources?: unknown[] } | null;
+  return online(data?.sourceUrl) || online(data?.audioCandidate?.url) || Boolean(data?.portablePlaybackSource?.sourceId)
+    || (Array.isArray(data?.sources) && data.sources.some(source => {
+      const item = source as { url?: string; sourceUrl?: string } | null;
+      return online(source) || online(item?.url) || online(item?.sourceUrl);
+    }));
+}
+
+export function trackAvailabilityLabel(track: Track, markMissing = false, knownOnline = false): string | null {
   const presence = filePresence(track);
   if (presence === "present") return "Downloaded";
   if (presence !== "missing") return null;
-  return streamVerified ? "Not on disk · streams" : "Not available";
+  if (!knownOnline && !canPlayOnline(track)) return "File missing";
+  return markMissing ? "File missing · streams" : null;
 }
 
 export function deduplicateTrackFiles(assets: readonly LocalAsset[]): LocalAsset[] {

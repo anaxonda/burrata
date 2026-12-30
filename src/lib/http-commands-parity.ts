@@ -299,6 +299,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // --- radio recommendations (the tools take a saved track's id, not the whole track) ---
   get_song_radio: adapted("get_song_radio", (a) => ({ ...listingRef(a.track), candidate: a.candidate, limit: a.limit })),
   get_chart_memberships: resultOnly("get_chart_memberships", field("memberships")),
+  resolve_youtube_link: adapted("resolve_youtube_link", (a) => listingRef(a.track)),
   resolve_portable_playback_candidate: adapted("resolve_portable_playback_candidate", (a) => listingRef(a.track), field("candidate")),
   prepare_download_match_identity: exact("prepare_download_match_identity"),
 

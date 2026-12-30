@@ -44,6 +44,18 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("PlaybackQueuePanel filter", () => {
+  it("shows a chapter origin without a parent badge and preserves queue playback", async () => {
+    const onPlay = vi.fn();
+    const target = render({ onPlay, tracks: [{ ...track, album: "Live set", playbackRange: {
+      parentTrackId: "parent", chapterId: "one", parentTitle: "Live set", sourceUrl: track.sourceUrl, startTime: 65, endTime: 170,
+    } }] });
+    await tick();
+    expect(target.querySelector(".chapter-link")?.textContent).toBe("from Live set");
+    expect(target.querySelector(".set-tracks-badge")).toBeNull();
+    target.querySelector<HTMLButtonElement>(".chapter-play")!.click();
+    expect(onPlay).toHaveBeenCalledWith(0);
+  });
+
   it("narrows the queue rows with the shared filter field", async () => {
     const rows = [["a", "Blue Train"], ["b", "Kind of Blue"], ["c", "So What"]].map(([id, title]) => ({ ...track, id, providerId: id, title }));
     const target = render({ tracks: rows });
@@ -576,18 +588,22 @@ describe("queue occurrence selection and movement",()=>{
 
 
 describe("queue keyboard focus after reorder",()=>{
-  it("keeps consecutive arrows on the selected duplicate occurrence",async()=>{
+  it.each([".queue-drag-select", ".chapter-play"])("keeps consecutive arrows on the selected duplicate occurrence via %s",async selector=>{
     const onMove=vi.fn(async()=>{}),onPlay=vi.fn();
-    const target=render({tracks:[track,track,{...track,id:"third"}],onMove,onPlay});await tick();
-    const grip=target.querySelectorAll<HTMLButtonElement>(".queue-drag-select")[1]!;
-    grip.click();grip.focus();await tick();
+    const row = selector === ".chapter-play" ? { ...track, playbackRange: {
+      parentTrackId: "parent", chapterId: "one", parentTitle: "Live set", sourceUrl: track.sourceUrl, startTime: 65, endTime: 170,
+    } } : track;
+    const target=render({tracks:[row,row,{...track,id:"third"}],onMove,onPlay});await tick();
+    const grip=target.querySelectorAll<HTMLButtonElement>(selector)[1]!;
+    if (selector === ".queue-drag-select") grip.click();
+    grip.focus();await tick();
     grip.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",bubbles:true,cancelable:true}));
     for(let i=0;i<10;i++)await Promise.resolve();await tick();
-    expect(document.activeElement).toBe(target.querySelectorAll(".queue-drag-select")[0]);
+    expect(document.activeElement).toBe(target.querySelectorAll(selector)[0]);
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));
     for(let i=0;i<10;i++)await Promise.resolve();await tick();
     expect(onMove.mock.calls).toEqual([[1,0],[1,0]]);
-    expect(document.activeElement).toBe(target.querySelectorAll(".queue-drag-select")[1]);
+    expect(document.activeElement).toBe(target.querySelectorAll(selector)[1]);
     expect(onPlay).not.toHaveBeenCalled();
   });
   it("stops a failed batch and permits a new selection without playback",async()=>{

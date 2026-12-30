@@ -6,6 +6,8 @@
 </script>
 
 <script lang="ts">
+  import ChapterLink from "./ChapterLink.svelte";
+  import { chapterOrigin } from "./lib/chapter-origin";
   import { onDestroy, type Snippet } from "svelte";
   import { call } from "./lib/api";
   import TrackList from "./TrackList.svelte";
@@ -118,7 +120,8 @@
         <summary>Most played</summary>
         <ol>
           {#each summary.mostPlayed as row (row.track.id || row.track.title)}
-            <li><span class="title">{row.track.title}</span><small>{row.track.album ?? row.track.artist}</small><span class="count">{row.count} {row.count === 1 ? "play" : "plays"}</span></li>
+            {@const origin = chapterOrigin(row.track)}
+            <li><span class="title">{row.track.title}</span><small>{#if origin && !origin.album}{row.track.artist}<ChapterLink {origin} separator={Boolean(row.track.artist)} />{:else}{row.track.album ?? row.track.artist}{/if}</small><span class="count">{row.count} {row.count === 1 ? "play" : "plays"}</span></li>
           {/each}
         </ol>
       </details>
@@ -148,6 +151,7 @@
   .most-played ol { list-style:none; margin:.6rem 0 0; padding:0; display:flex; flex-direction:column; gap:.3rem; }
   .most-played li { display:flex; gap:.6rem; align-items:baseline; min-width:0; font-size:13px; }
   .most-played .title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .most-played small:has(:global(.chapter-link)) { display:flex; align-items:baseline; gap:4px; overflow:visible; }
   .most-played small { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted,#a3a8ae); }
   .most-played .count { flex:none; color:var(--muted,#a3a8ae); font-variant-numeric:tabular-nums; }
   .history-day { margin:.6rem 0 0; font-size:15px; display:flex; gap:.6rem; align-items:baseline; }

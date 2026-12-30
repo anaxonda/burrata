@@ -534,6 +534,14 @@ describe("PlayingInfo compact metadata", () => {
     expect(target.textContent).not.toContain("Find higher-quality download");
   });
 
+  it("keeps the chapter origin alongside a real album in Track info", async () => {
+    const target = render({ ...radioTrack, provider: "chapter", album: "Own album",
+      provenance: { chapter: { parentTrackId: "youtube:video", parentTitle: "Live set" } } });
+    await settle();
+    expect(target.querySelector(".album")?.textContent).toBe("Own album");
+    expect(target.querySelector(".chapter-link")?.textContent).toBe("from Live set");
+  });
+
   it("groups missing downloads, hides Use this file, and offers recovery actions", async () => {
     const asset = { id: "asset-1", recordingId: radioTrack.id, path: "/music/radio.flac", hash: "h", sourceCodec: "flac", finalCodec: "FLAC", processing: "complete", track: radioTrack, presence: "missing" };
     const duplicate = { ...asset, id: "asset-2", path: "/music/radio (2).flac" };

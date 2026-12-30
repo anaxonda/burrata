@@ -1726,7 +1726,8 @@ fn providers(track: &Track, settings: &Settings) -> Vec<String> {
 }
 
 fn servers_allowed(track: &Track, settings: &Settings) -> bool {
-    crate::library_copy::eligible(track, settings, &[], false)
+    !youtube_link::active()
+        && crate::library_copy::eligible(track, settings, &[], false)
         && burrata_core::library_copy::CopyQuality::parse(&settings.library_copy_quality)
             .allows(None, false)
 }

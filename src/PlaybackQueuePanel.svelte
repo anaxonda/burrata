@@ -260,7 +260,8 @@
         await tick();
         // Keep repeated arrow presses on the moved occurrence, without stealing focus.
         if (document.activeElement === focusOrigin || document.activeElement === document.body) {
-          const selector = focusOrigin.classList.contains("track-select") ? ".track-select" : ".queue-drag-select";
+          const selector = focusOrigin.matches(".track-select, .chapter-play")
+            ? ":is(button.track-select, .track-select > button.chapter-play)" : ".queue-drag-select";
           const firstSelected = plan.selected[0];
           if (firstSelected !== undefined) panel?.querySelectorAll<HTMLElement>(`.queue-list article ${selector}`)[visibleQueueRows.findIndex(row => row.index === firstSelected)]?.focus();
         }

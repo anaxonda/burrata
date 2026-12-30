@@ -453,6 +453,7 @@ pub const GUEST_SETTINGS_KEYS: &[&str] = &[
     "hideLibraryDuplicates",
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
+    "markMissingDownloads",
     "markUnplayableRadioSongs",
     "groupUnspecifiedReleaseTypes",
     "artistBiographySourceOrder",
@@ -1073,6 +1074,7 @@ mod tests {
         "list_tracks",
         "list_tracks_page",
         "load_youtube_video_description",
+        "resolve_youtube_link",
         "playback_state",
         "prepare_download_match_identity",
         "prepare_spotify_recording_crosswalk",
@@ -1426,11 +1428,12 @@ mod tests {
             "playlistDirectories": ["/x"],
             "preferredDownloadSource": "soulseek",
             "crossfadeSeconds": 4,
+            "markMissingDownloads": true,
         });
         guest_settings(&mut settings);
         assert_eq!(
             settings,
-            serde_json::json!({"theme":"dark","crossfadeSeconds":4})
+            serde_json::json!({"theme":"dark","crossfadeSeconds":4,"markMissingDownloads":true})
         );
     }
 

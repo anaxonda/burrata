@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ChapterLink from "./ChapterLink.svelte";
+  import { chapterOrigin } from "./lib/chapter-origin";
   import { topModal } from "./lib/modal-stack";
   import { fitSubtitle } from "./lib/fit-subtitle";
   import { flowsInPage, getScrollTop, offsetWithin, setOffsetWithin, setScrollTop, shown, viewportHeightOf, viewportTopOf } from "./lib/page-scroll";
@@ -11,7 +13,7 @@
   import { confirmDialog } from "./lib/confirm.svelte";
   import { radioSongNeedsSource } from "./lib/radio-song";
   import { radioMarking } from "./lib/radio-marking.svelte";
-  import { trackAvailabilityLabel } from "./lib/library-availability";
+  import { MARK_MISSING_DOWNLOADS, trackAvailabilityLabel } from "./lib/library-availability";
   import { ALBUM_LOOKUP_PENDING } from "./lib/album-navigation";
   import HeartIcon from "./HeartIcon.svelte";
   import { DISPLAY_LINKED_ARTIST_CREDIT } from "./lib/artist-display-name";
@@ -58,7 +60,7 @@
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
     tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload: downloadAction, onFavorite, onNext: nextAction, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist: artistAction, onAlbum: albumAction, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
-    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onContextRow, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionPicked, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, metaTail, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderHandles = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
+    forceMissingLabels = false, hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onContextRow, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionPicked, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, metaTail, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderHandles = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
     showLibraryStatus?: boolean;
@@ -139,6 +141,7 @@
     isCurrentRow?: (track: Track, index: number) => boolean;
     playingTrackId?: string;
     bufferingTrackId?: string;
+    forceMissingLabels?: boolean;
     playingFromStream?: boolean;
     paused?: boolean;
     playbackFailed?: boolean;
@@ -726,6 +729,7 @@
     const destination = fromPosition - 1 + (event.key === "ArrowUp" ? -1 : 1);
     void movePlaylistOccurrence(track, fromPosition, destination);
   }
+  const markMissing = getContext<(() => boolean) | undefined>(MARK_MISSING_DOWNLOADS);
   const playingArtwork = getContext<PlayingArtwork | undefined>(PLAYING_ARTWORK);
   const displayLinkedCredit = getContext<((name: string, artist?: ArtistRef | null) => string) | undefined>(DISPLAY_LINKED_ARTIST_CREDIT);
   const canOpenCredit = $derived(party ? party.catalogPages : !webDevice.active?.guest || webDevice.allowed.search);
@@ -792,14 +796,15 @@
     {@const upcomingYoutube = showUpcomingAvailability && isUpcomingYouTubeUpload(track)}
     {@const featuredArtist = youtubeFeaturedArtist(track)}
     {@const artistName = (displayLinkedCredit?.(track.artist) ?? track.artist) || featuredArtist}
-    {@const albumName = phoneLayout && artistName ? "" : displayAlbum(track.album)}
+    {@const origin = chapterOrigin(track)}
+    {@const albumName = origin ? origin.album : phoneLayout && artistName ? "" : displayAlbum(track.album)}
     {@const providerCount = showProviderCounts ? trackProviderCount(track) : null}
     {@const jellyfinMatch = downloadLink.match(track)}
     <!-- The second line on a phone says who and how long; album and source are in the row's menu. -->
-    {@const rowTail = metaTail?.(track, index) ?? (phoneLayout && duration !== null ? clock(duration) : null)}
+    {@const rowTail = origin && !origin.album ? null : metaTail?.(track, index) ?? (phoneLayout && duration !== null ? clock(duration) : null)}
     <!-- The length also has a column; the second line shows it only where that column is hidden. -->
     {@const tailInColumn = !phoneLayout && duration !== null && rowTail === clock(duration)}
-    {@const rowHead = phoneRows && artistName ? null : meta?.(track, index)}
+    {@const rowHead = (origin && !origin.album) || (phoneRows && artistName) ? null : meta?.(track, index)}
     {@const rowMeta = [rowHead, rowTail].filter(Boolean).join(" · ")}
     {@const occurrencePosition = playlistPosition(track)}
     {@const favorite = favoriteMembership?.(track) ?? track.favorite}
@@ -812,7 +817,7 @@
       {@const cover = playingArtwork?.(track.id)}
       <span class="artwork placeholder" aria-hidden="true"><ArtworkImage urls={cover ? [cover.url] : trackArtworkSources(track)} onArtworkError={cover?.onError} artworkLookup={cover ? undefined : trackArtworkLookup(track)} /></span>
     {/snippet}
-    {@const availabilityLabel = trackAvailabilityLabel(track, Boolean(playingTrack && current && !buffering && !failed && (playingFromStream ?? (!playingTrack.localPath || playingTrack.localAvailability === "missing"))))}
+    {@const availabilityLabel = trackAvailabilityLabel(track, forceMissingLabels || markMissing?.(), Boolean(jellyfinMatch) || (current && !buffering && !failed && playingFromStream === true))}
     {@const rowSelectionKey = selectionKey(track, index)}
     {@const selectedOccurrence = selectedTrackIds.includes(track.id) || selectedTrackIds.includes(rowSelectionKey) || selectedForPlaylist.includes(rowSelectionKey) || (!showSelection && selectedTrackId === track.id)}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
@@ -864,8 +869,9 @@
             {#if phoneLayout}
             {:else if performerCredits.length}<span aria-hidden="true">{" · "}</span><span class="credits">{@render creditLinks(performerCredits)}</span>
             {:else if classicalRow.performers.length}<span aria-hidden="true">{" · "}</span><span class="credits">{#each classicalRow.performers as performer, performerIndex (performer)}{@const name = displayLinkedCredit?.(performer) ?? performer}{#if performerIndex > 0}<span aria-hidden="true">{", "}</span>{/if}{#if canOpenCredit && (onArtist || openCreditArtist)}<button class="artist-link" aria-label={`Find recordings by ${performer}`} title={performer} onclick={() => openPerformer(track, performer)}>{name}</button>{:else}<span title={performer}>{name}</span>{/if}{/each}</span>{/if}
-            {#if albumName}<span class="album">{" · "}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}<bdi>{albumName}</bdi>{/if}</button>{:else}<bdi>{albumName}</bdi>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
-            {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
+            {#if origin && !origin.album}<ChapterLink {origin} separator={Boolean(artistName || classical?.credits.length)} />{/if}
+          {#if albumName}<span class="album">{" · "}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}<bdi>{albumName}</bdi>{/if}</button>{:else}<bdi>{albumName}</bdi>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
+            {#if availabilityLabel}<span class="local-asset-status" class:streamable={availabilityLabel === "File missing · streams"} class:local-asset-missing={availabilityLabel === "File missing"}>{availabilityLabel}</span>{/if}
             {#if rowHead}<span class="row-meta">{" · "}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail" class:in-column={tailInColumn}>{" · "}{rowTail}</span>{/if}
             {#if !queueOnly}<SetTracks {track} />{/if}
           </div>
@@ -877,8 +883,9 @@
           {#if classical?.credits.length}
             <span class="credits">{@render creditLinks(classical.credits)}</span>
           {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{@const creditNames = [...new Map(artistCreditNames(artistName).map(name => [name.toLowerCase(), name])).values()]}{#if onArtist && !phoneRows && creditNames.length > 1 && !shownArtist.truncated}<span class="credits row-artist">{#each creditNames as creditName, creditIndex (creditIndex)}{#if creditIndex > 0}<span aria-hidden="true">{", "}</span>{/if}{#if canOpenCredit}<button class="artist-link" dir="auto" aria-label={`Find recordings by ${creditName}`} onclick={() => openPerformer(track, creditName)}>{creditName}</button>{:else}<span dir="auto">{creditName}</span>{/if}{/each}</span>{:else if onArtist && !phoneRows}<button class="artist-link row-artist" dir="auto" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span class="row-artist" dir="auto" title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.artist}<NoteMark kind="artist" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{/if}
+          {#if origin && !origin.album}<ChapterLink {origin} separator={Boolean(artistName || classical?.credits.length)} />{/if}
           {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}<bdi>{albumName}</bdi>{/if}</button>{:else}<bdi>{albumName}</bdi>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
-          {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
+          {#if availabilityLabel}<span class="local-asset-status" class:streamable={availabilityLabel === "File missing · streams"} class:local-asset-missing={availabilityLabel === "File missing"}>{availabilityLabel}</span>{/if}
           {#if rowHead}<span class="row-meta">{artistName || albumName ? " · " : ""}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail" class:in-column={tailInColumn}>{rowHead || artistName || albumName ? " · " : ""}{rowTail}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
           {#if phoneLayout && showPlayCounts}{@const phonePlays = trackPlayCount(track)}{#if phonePlays !== null}<span class="plays-inline" title={`${phonePlays.toLocaleString("en-US")} plays`}>{artistName || albumName || rowMeta ? " · " : ""}{formatPlayCount(phonePlays)}</span>{/if}{/if}
@@ -955,6 +962,9 @@
   .track-title, .artist-link, .album-link { min-height: 0; }
   /* One line across the free width: the names give way with an ellipsis of their own, the short facts after them stay. */
   div.track-subtitle { display:flex; align-items:baseline; gap:4px; }
+  div.track-subtitle:has(> :global(.chapter-link)) { overflow:visible; }
+  div.track-subtitle:has(> :global(.chapter-link)) > :is(.row-artist, .credits) { flex-shrink:0; max-width:50%; }
+  div.track-subtitle > :global(.chapter-link) { flex:0 1 auto; }
   div.track-subtitle > :global(*) { flex:none; white-space:nowrap; }
   div.track-subtitle > :is(.row-artist, .credits, .album, .row-meta, .classical-movement, .track-composer) { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
   /* With an album on the line only the album gives way; who made it and where it comes from stay whole up to their share. */

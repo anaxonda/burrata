@@ -761,6 +761,10 @@ async fn gated_call(
             perms
         })
     };
+    let youtube_link = call.name == "resolve_youtube_link";
+    if youtube_link && (device.is_party_guest() || device.is_guest() && guest_perms.is_none()) {
+        return Err(party_denied());
+    }
     let reservation = guest_perms
         .as_ref()
         .filter(|_| call.name == "add_tracks_to_playlist")
@@ -922,10 +926,19 @@ async fn gated_call(
     }
     if let Some(perms) = guest_perms
         .as_ref()
-        .filter(|_| matches!(call.name.as_str(), "get_track" | "get_tracks"))
+        .filter(|_| youtube_link || matches!(call.name.as_str(), "get_track" | "get_tracks"))
     {
         // Each requested track must be one this guest could stream (shared or an online result).
-        let ids = crate::guest_access::track_ids_of(&call.arguments);
+        let ids = if youtube_link {
+            // Never resolve guest-supplied metadata against the host library.
+            call.arguments["trackId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 2000)
+                .map(|id| vec![id.to_owned()])
+                .unwrap_or_default()
+        } else {
+            crate::guest_access::track_ids_of(&call.arguments)
+        };
         if ids.is_empty() || ids.len() > 200 {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
@@ -958,13 +971,13 @@ async fn gated_call(
                 rows.push(json!(track));
                 continue;
             }
-            let track = crate::stream::authorize_guest_stream(
+            let grant = crate::stream::authorize_guest_stream(
                 &state.service.ctx,
                 &state.devices,
                 Some(device),
                 &id,
                 false,
-                false,
+                youtube_link,
             )
             .await
             .map_err(|refused| match refused {
@@ -975,9 +988,32 @@ async fn gated_call(
                     ErrorCode::Busy,
                     "This song could not be looked up just now. Try again in a moment.",
                 ),
-            })?
-            .track
-            .ok_or_else(|| CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared"))?;
+            })?;
+            let track = grant.track.ok_or_else(|| {
+                CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared")
+            })?;
+            if youtube_link {
+                if dry_run {
+                    return Ok(Value::Null);
+                }
+                let result = crate::stream::guest_youtube_link(
+                    &state.service,
+                    &track,
+                    grant.public_only,
+                    device.id.clone(),
+                )
+                .await
+                .map_err(|_| {
+                    CommandError::new(ErrorCode::Busy, "Couldn’t reach YouTube. Try again.")
+                })?;
+                if state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
+                    return Err(CommandError::new(
+                        ErrorCode::TokenScopeDenied,
+                        "Guest permissions changed",
+                    ));
+                }
+                return Ok(result);
+            }
             rows.push(json!(track));
         }
         let mut projected = guest_track_rows(rows);
