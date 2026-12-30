@@ -8,6 +8,7 @@
 //     --test plain_http -- --ignored e2e_serve
 //   node scripts/dev/party-plain-http-check.mjs /tmp/e2e.json     # then writes /tmp/e2e.json.stop when done
 import { spawn } from "node:child_process";
+import { browserProfile } from "./browser-profile.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,9 +20,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = "") => { results.push(ok); console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  (" + detail + ")" : ""}`); };
 const port = 9777;
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), "party-chrome-"));
+const { directory: profile, children } = browserProfile("party-chrome-");
 const chrome = spawn(process.env.CHROME || "/usr/bin/chromium", ["--headless=new", `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, "--no-first-run", "--disable-gpu", "--mute-audio", "--no-sandbox", "--window-size=420,860", "about:blank"], { stdio: "ignore" });
-process.on("exit", () => chrome.kill("SIGTERM"));
+children.push(chrome);
 let page;
 for (let i = 0; i < 150 && !page; i++) { try { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch {} if (!page) await sleep(200); }
 const ws = new WebSocket(page.webSocketDebuggerUrl);

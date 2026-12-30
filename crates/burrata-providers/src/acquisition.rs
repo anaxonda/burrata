@@ -5287,6 +5287,7 @@ pub async fn overlap_spotify_catalog_lookup<F, C, CF>(
     catalog: C,
     cancel: watch::Receiver<bool>,
     deadline: crate::playback_util::PlaybackDeadline,
+    observe_flat_batch: Option<Box<dyn FnOnce(Vec<Candidate>) + Send>>,
 ) -> Result<(Vec<Candidate>, bool), String>
 where
     F: std::future::Future<Output = Result<(Vec<Candidate>, bool), String>>,
@@ -5331,7 +5332,7 @@ where
                 None => catalog.await,
             }
         },
-        None,
+        observe_flat_batch,
         crate::recording_match::MatchLevel::Balanced,
     )
     .await?;
@@ -5588,7 +5589,7 @@ where
     .map(|(found, _cacheable)| found)
 }
 
-/// Diagnostic-only observation point: `found` is the complete flat-search
+/// Early extraction observation point: `found` is the complete flat-search
 /// batch, while the optional catalog branch is still pending. This never
 /// changes what is cached or returned by the search.
 pub async fn complete_playback_candidate_search_observed<F, Fut>(
@@ -6115,6 +6116,16 @@ pub async fn resolve_preview_audio_with_prepared_alternate(
     }
 }
 
+fn reserve_extractor_launch(
+    trace: Option<&crate::trace_sink::TraceHandle>,
+    candidate: &Candidate,
+) -> Result<(), String> {
+    if trace.is_some_and(|trace| !trace.try_spend_extraction_for(&candidate.provider)) {
+        return Err(crate::playback_util::EXTRACTION_ATTEMPTS_EXHAUSTED.into());
+    }
+    Ok(())
+}
+
 pub async fn extract_preview_audio_with_prepared_alternate(
     candidate: &Candidate,
     settings: &Settings,
@@ -6318,12 +6329,7 @@ async fn extract_preview_audio_with_prepared_alternate_untimed(
         "--".into(),
         candidate.url.clone(),
     ]);
-    if trace
-        .as_ref()
-        .is_some_and(|trace| !trace.try_spend_extraction_for(&candidate.provider))
-    {
-        return Err(crate::playback_util::EXTRACTION_ATTEMPTS_EXHAUSTED.into());
-    }
+    reserve_extractor_launch(trace.as_ref(), candidate)?;
     if let Some(trace) = &trace {
         trace.event("source_context", &candidate.provider, serde_json::json!({
             "sourcePageUrl":candidate.url,
@@ -9165,6 +9171,19 @@ pub struct RecoveryAcquisitionFixture {
 }
 
 #[cfg(test)]
+pub(crate) struct SplitPlaybackFixture {
+    pub flat: Vec<Candidate>,
+    pub catalog: Vec<Candidate>,
+    pub overlap: bool,
+    pub first_info: Value,
+    pub first_direct: Option<PreviewAudio>,
+    pub splits: Mutex<Vec<String>>,
+    pub ordinary: Mutex<Vec<String>>,
+    pub started: tokio::sync::Notify,
+    pub hold: bool,
+}
+
+#[cfg(test)]
 pub(crate) struct NativeRetryFixture {
     pub ordinary: bool,
     pub shared: bool,
@@ -11219,7 +11238,6 @@ impl AcquisitionManager {
         Ok(warmed_count)
     }
 
-    #[cfg(feature = "playback-early-candidate-experiment")]
     pub async fn prefetch_playback_candidates_with_early_observer(
         &self,
         track: &Track,
@@ -11255,6 +11273,26 @@ impl AcquisitionManager {
         trace: Option<crate::trace_sink::TraceHandle>,
         observe_flat_batch: Option<Box<dyn FnOnce(Vec<Candidate>) + Send>>,
     ) -> Result<Vec<Candidate>, String> {
+        #[cfg(test)]
+        if let Some(fixture) = self.app_service::<SplitPlaybackFixture>() {
+            assert_eq!(provider_ids[0], "youtube");
+            if fixture.overlap {
+                observe_flat_batch.unwrap()(fixture.flat.clone());
+                if uses_managed_ytdlp(&settings.yt_dlp_path) {
+                    tokio::time::timeout(Duration::from_secs(2), fixture.started.notified())
+                        .await
+                        .unwrap();
+                } else {
+                    // Give a premature ordinary launch a turn before merging.
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    assert!(fixture.ordinary.lock().unwrap().is_empty());
+                }
+            }
+            return Ok(merge_playback_candidate_rows(
+                fixture.flat.clone(),
+                fixture.catalog.clone(),
+            ));
+        }
         #[cfg(test)]
         if let Some(fixture) = self.app_service::<NativeRetryFixture>() {
             return fixture
@@ -11448,8 +11486,7 @@ impl AcquisitionManager {
                             Ok(result)
                         }
                     };
-                    if observe_flat_batch.is_none()
-                        && query_trace.is_some()
+                    if query_trace.is_some()
                         && spotify_catalog_lookup_can_overlap(track, provider_ids, settings)
                         && !optional_playback_research_budget(deadline.remaining()).is_zero()
                     {
@@ -11460,6 +11497,7 @@ impl AcquisitionManager {
                             catalog,
                             cancel.clone(),
                             deadline,
+                    observe_flat_batch,
                         )
                         .await;
                     }
@@ -11611,7 +11649,8 @@ impl AcquisitionManager {
     /// a metadata-only run of the ordinary extractor (identity evidence) and
     /// the direct AAC transport (stream). `Ok(None)` means the split was not
     /// available and the caller must use the ordinary extraction unchanged.
-    /// This spends no extraction budget; the caller spends it on use.
+    /// The caller reserves the attempt. Keep the identity response alongside
+    /// the stream so a speculative caller can apply a later catalog merge.
     pub async fn extract_youtube_split_playback_audio(
         &self,
         candidate: &Candidate,
@@ -11619,7 +11658,7 @@ impl AcquisitionManager {
         cancel: watch::Receiver<bool>,
         trace: crate::trace_sink::TraceHandle,
         deadline: crate::playback_util::PlaybackDeadline,
-    ) -> Result<Option<PreviewAudio>, String> {
+    ) -> Result<Option<(PreviewAudio, Value)>, String> {
         if *cancel.borrow() {
             return Err("Cancelled".into());
         }
@@ -11632,6 +11671,22 @@ impl AcquisitionManager {
                 "youtube",
                 serde_json::json!({"reason":reason}),
             );
+            return Ok(None);
+        }
+        #[cfg(test)]
+        if let Some(fixture) = self.app_service::<SplitPlaybackFixture>() {
+            fixture.splits.lock().unwrap().push(candidate.id.clone());
+            fixture.started.notify_one();
+            if fixture.hold {
+                std::future::pending::<()>().await;
+            }
+            if candidate.id == fixture.flat[0].id {
+                if let Some(direct) = fixture.first_direct.clone() {
+                    let audio =
+                        split_youtube_preview_audio(candidate, &fixture.first_info, direct)?;
+                    return Ok(Some((audio, fixture.first_info.clone())));
+                }
+            }
             return Ok(None);
         }
         let stamp = self.playback_provider_stamp("youtube")?;
@@ -11675,7 +11730,9 @@ impl AcquisitionManager {
             }
             let mut audio = direct.audio;
             audio.provider_session = Some(stamp.clone());
-            split_youtube_preview_audio(candidate, &info, audio).map_err(|error| ("combine", error))
+            split_youtube_preview_audio(candidate, &info, audio)
+                .map(|audio| (audio, info))
+                .map_err(|error| ("combine", error))
         })();
         trace.event(
             "split_extraction_end",
@@ -11690,7 +11747,7 @@ impl AcquisitionManager {
             return Err("Cancelled".into());
         }
         match outcome {
-            Ok(audio) if audio.provider_session_current() => Ok(Some(audio)),
+            Ok((audio, info)) if audio.provider_session_current() => Ok(Some((audio, info))),
             Ok(_) => Err("Audio source provider session changed during resolution".into()),
             Err((_, error)) if error == "Cancelled" || error == "CANCELLED" => {
                 Err("Cancelled".into())
@@ -11753,6 +11810,14 @@ impl AcquisitionManager {
         deadline: crate::playback_util::PlaybackDeadline,
         prepared: Option<Arc<Mutex<Option<PreviewAudio>>>>,
     ) -> Result<PreviewAudio, String> {
+        #[cfg(test)]
+        if let Some(fixture) = self.app_service::<SplitPlaybackFixture>() {
+            fixture.ordinary.lock().unwrap().push(candidate.id.clone());
+            reserve_extractor_launch(Some(&trace), candidate)?;
+            if candidate.id == fixture.flat[0].id {
+                return preview_audio_from_metadata(candidate, &fixture.first_info);
+            }
+        }
         #[cfg(any(test, feature = "test-support"))]
         if self.recovery_fixture.is_some() {
             return self
@@ -17817,7 +17882,6 @@ mod tests {
                 &providers,
                 async move {
                     wait_for_catalog.await.unwrap();
-                    flat_finished.send(()).unwrap();
                     Ok((flat_rows, true))
                 },
                 |research_deadline| async move {
@@ -17828,6 +17892,10 @@ mod tests {
                 },
                 cancel,
                 deadline,
+                Some(Box::new(move |rows| {
+                    assert_eq!(rows.len(), 2);
+                    flat_finished.send(()).unwrap();
+                })),
             ),
         )
         .await
@@ -17856,6 +17924,7 @@ mod tests {
             },
             cancel,
             crate::playback_util::PlaybackDeadline::after(Duration::from_secs(20)),
+            None,
         );
         let (result, ()) = tokio::time::timeout(Duration::from_secs(1), async {
             tokio::join!(request, async {
@@ -17894,6 +17963,7 @@ mod tests {
                     crate::playback_util::PlaybackDeadline::after(
                         PLAYBACK_EXTRACTION_RESERVE + Duration::from_millis(25),
                     ),
+                    None,
                 )
             })
             .await

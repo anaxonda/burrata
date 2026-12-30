@@ -630,3 +630,357 @@ fn speculative_split_uses_the_row_the_ordered_loop_tries_first() {
     )
     .is_none());
 }
+
+fn recovery_io(
+    track: &Track,
+    row: &Candidate,
+    metadata: &Value,
+    deadline: PlaybackDeadline,
+) -> Arc<acquisition::RecoveryAcquisitionFixture> {
+    Arc::new(acquisition::RecoveryAcquisitionFixture {
+        audio: acquisition::preview_audio_from_metadata(row, &with_selected_stream(metadata))
+            .unwrap(),
+        roles: None,
+        request: track.clone(),
+        deadline: deadline.instant(),
+        allow_earlier_deadline: true,
+        role_reads: Default::default(),
+        extractions: Default::default(),
+        validations: Default::default(),
+        hold_extraction: false,
+        extraction_started: Default::default(),
+    })
+}
+
+#[tokio::test]
+async fn one_early_extraction_keeps_fresh_verification_and_ai_request_count() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let directory = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(crate::test_support::open_store(&directory.path().join("early.sqlite")).unwrap());
+    let track = request();
+    store.save_track(&track).unwrap();
+    let settings = Settings::default();
+    let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
+    let (_stop, cancel) = watch::channel(false);
+    let (_, row, mut metadata) = cases()
+        .into_iter()
+        .find(|(name, _, _)| *name == "auto-generated topic upload")
+        .unwrap();
+    for (seconds, expected) in [(159, true), (214, false)] {
+        metadata["duration"] = json!(seconds);
+        let mut outcomes = Vec::new();
+        for overlap in [false, true] {
+            let deadline = PlaybackDeadline::after(Duration::from_secs(20));
+            let trace = SourceTrace::new(None, None, None);
+            let io = recovery_io(&track, &row, &metadata, deadline);
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(io.clone());
+            let normal = async {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let checks = async {
+                    let _ = tx.send(vec![row.clone(), row.clone()]);
+                    if overlap {
+                        tokio::time::timeout(
+                            Duration::from_secs(1),
+                            io.extraction_started.notified(),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                };
+                let (_, mut early) = while_checking(checks, rx, |rows| {
+                    let leader =
+                        early_leader(&store, &track, &settings, &trace, &aliases, rows, &[], None)
+                            .unwrap();
+                    EarlyExtraction::start(
+                        &manager,
+                        &settings,
+                        leader.candidate,
+                        cancel.clone(),
+                        &trace,
+                        deadline,
+                        false,
+                        false,
+                    )
+                })
+                .await;
+                assert_eq!(early.is_some(), overlap);
+                assert!(trace.found_uploads().is_empty());
+                EarlyExtraction::retain_leader(&mut early, Some(&row));
+                let audio = if let Some(early) = early {
+                    early.finish(&row).await?.unwrap()
+                } else {
+                    manager
+                        .extract_playback_audio_traced_preparing_alternate(
+                            &row,
+                            &settings,
+                            cancel.clone(),
+                            trace.clone().into(),
+                            deadline,
+                            None,
+                        )
+                        .await?
+                };
+                verify_with_playback_alias_context(
+                    &track,
+                    &aliases,
+                    &mut row.clone(),
+                    &audio,
+                    true,
+                    MatchLevel::Balanced,
+                    &store,
+                    Default::default(),
+                )
+                .map(VerifiedRecordingProof::diagnostic_label)
+                .ok_or_else(|| SOURCE_IDENTITY_REJECTED.to_owned())
+            };
+            let mut asks = 0;
+            let result = ai_match::beside(
+                normal,
+                ai_match::helps_with,
+                || {
+                    asks += 1;
+                    async { ai_match::Help::Nothing }
+                },
+                &AtomicBool::new(false),
+                trace
+                    .nothing_fits
+                    .as_needed(tokio::time::Instant::now() + Duration::from_secs(10)),
+                deadline.instant(),
+                deadline.instant(),
+            )
+            .await;
+            assert_eq!(io.extractions.load(Ordering::SeqCst), 1);
+            assert_eq!(result.is_ok(), expected);
+            assert_eq!(asks, if result.is_ok() { 0 } else { 1 });
+            outcomes.push((result, asks));
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
+    }
+}
+
+fn split_fixture(overlap: bool, enrich: bool) -> acquisition::SplitPlaybackFixture {
+    let (_, first, mut info) = cases()
+        .into_iter()
+        .find(|(name, _, _)| *name == "auto-generated topic upload")
+        .unwrap();
+    // Both uploads look right at search time. Only A's fresh duration disagrees.
+    info["duration"] = json!(214);
+    let mut second = first.clone();
+    second.id = "youtube:TopicDef456".into();
+    second.url = "https://www.youtube.com/watch?v=TopicDef456".into();
+    let mut catalog = first.clone();
+    let track = request();
+    catalog.source_metadata = Some(json!({
+        "provider":"youtube", "playbackMusicCatalogCandidate":true,
+        "catalogArtist":track.artist, "catalogTitle":first.title,
+        "catalogAlbum":track.album, "catalogRequestedAlbum":track.album,
+        "catalogDurationSeconds":159, "catalogRequestedDurationSeconds":track.duration_seconds,
+        "albumBrowseId":"MPREb_fixture",
+        "catalogArtistCredits":[{"name":track.artist,"providerId":CHANNEL_ID}]
+    }));
+    assert!(crate::youtube_recording_metadata::catalog_context_key(&first).is_none());
+    assert!(crate::youtube_recording_metadata::catalog_context_key(&catalog).is_some());
+    acquisition::SplitPlaybackFixture {
+        flat: vec![first, second],
+        catalog: if enrich { vec![catalog] } else { vec![] },
+        overlap,
+        first_info: with_selected_stream(&info),
+        first_direct: enrich.then(|| direct_stream("TopicAbc123", 214.)),
+        splits: Default::default(),
+        ordinary: Default::default(),
+        started: Default::default(),
+        hold: false,
+    }
+}
+
+#[tokio::test]
+async fn catalog_merge_leaves_one_attempt_for_the_verified_upload() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for (enrich, external) in [(false, false), (true, false), (true, true)] {
+        for overlap in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(
+                crate::test_support::open_store(&directory.path().join("split.sqlite")).unwrap(),
+            );
+            let mut track = request();
+            track.album = None;
+            store.save_track(&track).unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.preferred_streaming_source = "youtube".into();
+            settings.streaming_fallback_enabled = false;
+            settings.matching_level = MatchLevel::Balanced;
+            let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+            if external {
+                settings.yt_dlp_path = "/fixture/external/yt-dlp".into();
+            }
+            let fixture = Arc::new(split_fixture(overlap, enrich));
+            let mut second_info = fixture.first_info.clone();
+            second_info["id"] = json!("TopicDef456");
+            second_info["duration"] = json!(159);
+            let io = recovery_io(&track, &fixture.flat[1], &second_info, deadline);
+            let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+                .with_recovery_fixture_for_test(io.clone());
+            manager.set_app_service(Some(fixture.clone()));
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let trace = SourceTrace::new(None, None, None).with_test_sink(Arc::new(move |event| {
+                if event["phase"] == "full_identity_check" {
+                    sink.lock().unwrap().push(event["details"].clone());
+                }
+            }));
+            let (_stop, cancel) = watch::channel(false);
+            let pass = AliasResolutionPass::default();
+            let normal = Box::pin(resolve_serial(
+                &store,
+                &manager,
+                &track,
+                None,
+                cancel,
+                settings,
+                &trace,
+                &[],
+                deadline,
+                2,
+                &pass,
+            ));
+            let mut asks = 0;
+            let source = ai_match::beside(
+                normal,
+                ai_match::helps_with,
+                || {
+                    asks += 1;
+                    async { ai_match::Help::Nothing }
+                },
+                &AtomicBool::new(false),
+                trace
+                    .nothing_fits
+                    .as_needed(tokio::time::Instant::now() + Duration::from_secs(10)),
+                deadline.instant(),
+                deadline.instant(),
+            )
+            .await
+            .unwrap();
+            let a = fixture.flat[0].id.clone();
+            let b = fixture.flat[1].id.clone();
+            assert_eq!(source.candidate.unwrap().id, b);
+            assert_eq!(asks, 0);
+            assert_eq!(trace.extraction_attempts_used(), 2);
+            assert!(!trace.can_spend_extraction_for("youtube"));
+            assert_eq!(
+                *fixture.splits.lock().unwrap(),
+                if external {
+                    vec![]
+                } else {
+                    vec![a.clone(), b.clone()]
+                }
+            );
+            assert_eq!(
+                *fixture.ordinary.lock().unwrap(),
+                if enrich && !external {
+                    vec![b]
+                } else {
+                    vec![a, b]
+                }
+            );
+            assert_eq!(io.validations.load(Ordering::SeqCst), 1);
+            let checks = events.lock().unwrap();
+            assert_eq!(checks.len(), 2);
+            assert_eq!(checks[0]["ok"], false);
+            assert_eq!(checks[0]["candidateArtistMetadataPresent"], enrich);
+            assert_eq!(checks[1]["ok"], true);
+        }
+    }
+}
+
+#[tokio::test]
+async fn changed_leader_aborts_the_read_without_refunding_its_slot() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        crate::test_support::open_store(&directory.path().join("discard.sqlite")).unwrap(),
+    );
+    let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+    let manager = AcquisitionManager::new_for_playback_test(store, connections);
+    let trace = SourceTrace::new(None, None, None);
+    let (_stop, cancel) = watch::channel(false);
+    let mut row = candidate(
+        "TopicAbc123",
+        "Mais Que Nada",
+        "Sergio Mendes & Brasil '66 - Topic",
+    );
+    let fixture = Arc::new(acquisition::SplitPlaybackFixture {
+        hold: true,
+        ..split_fixture(true, false)
+    });
+    manager.set_app_service(Some(fixture.clone()));
+    let mut slot = EarlyExtraction::start(
+        &manager,
+        &Settings::default(),
+        row.clone(),
+        cancel,
+        &trace,
+        PlaybackDeadline::after(Duration::from_secs(20)),
+        true,
+        false,
+    );
+    tokio::time::timeout(Duration::from_secs(2), fixture.started.notified())
+        .await
+        .unwrap();
+    let handle = slot.as_ref().unwrap().task.0.abort_handle();
+    row.id = "youtube:OtherAbc123".into();
+    row.url = "https://www.youtube.com/watch?v=OtherAbc123".into();
+    EarlyExtraction::retain_leader(&mut slot, Some(&row));
+    assert!(slot.is_none());
+    tokio::task::yield_now().await;
+    assert!(handle.is_finished());
+    assert_eq!(trace.extraction_attempts_used(), 1);
+    assert!(trace.try_spend_extraction_for("youtube"));
+    assert!(!trace.try_spend_extraction_for("youtube"));
+}
+
+#[tokio::test]
+async fn catalog_fallback_waits_only_while_it_can_change_the_decision() {
+    let (stop, cancel) = watch::channel(false);
+    for needed in [false, true] {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let lookup = ResolverTask(spawn_resolver(async move { rx.await.ok() }));
+        if needed {
+            tx.send(()).unwrap();
+        }
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            lookup.fallback(needed, cancel.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.is_some(), needed);
+    }
+    let lookup = ResolverTask(spawn_resolver(std::future::pending::<Option<()>>()));
+    let handle = lookup.0.abort_handle();
+    stop.send_replace(true);
+    assert_eq!(
+        lookup.fallback(true, cancel).await.unwrap_err(),
+        "Cancelled"
+    );
+    tokio::task::yield_now().await;
+    assert!(handle.is_finished());
+}
+
+#[test]
+fn release_lookup_stops_when_optional_verification_no_longer_fits() {
+    let estimate = Duration::from_secs(8);
+    let reserve = OUTPUT_RESERVE + acquisition::PLAYBACK_EXTRACTION_RESERVE + estimate;
+    let spare = Duration::from_millis(500);
+    assert_eq!(release_lookup_budget(reserve + spare, estimate), spare);
+    assert_eq!(release_lookup_budget(reserve, estimate), Duration::ZERO);
+    assert!(catalog_attempt_budget(
+        reserve - Duration::from_millis(1),
+        CatalogTurn::Optional,
+        estimate
+    )
+    .is_none());
+}

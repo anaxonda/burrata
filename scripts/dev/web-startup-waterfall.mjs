@@ -10,8 +10,8 @@
 // another finished: a sequential hop) and the time until the first library row is visible.
 // Test tooling only: nothing here is shipped in the product.
 import { spawn, execFileSync } from "node:child_process";
+import { browserProfile } from "./browser-profile.mjs";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,10 +22,8 @@ const T = path.resolve(process.env.BURRATA_TARGET_DIR || path.join(REPO, "src-ta
 const DIST = path.resolve(process.env.WEB_DIST || path.join(REPO, "dist"));
 const PORT = Number(process.env.WEB_WATERFALL_PORT || 18793);
 const BASE = `http://127.0.0.1:${PORT}`;
-const W = fs.mkdtempSync(path.join(os.tmpdir(), "burrata-waterfall-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const procs = [];
-process.on("exit", () => { for (const p of procs) { try { p.kill("SIGTERM"); } catch {} } fs.rmSync(W, { recursive: true, force: true }); });
+const { directory: W, children: procs } = browserProfile("burrata-waterfall-");
 const chromeBin = process.env.CHROME || ["google-chrome-stable", "chromium"].map((n) => `/usr/bin/${n}`).find((f) => fs.existsSync(f));
 
 const media = path.join(W, "media"); fs.mkdirSync(media);
@@ -37,7 +35,7 @@ for (let i = 1; i <= 3; i++) {
 }
 execFileSync(path.join(T, "examples/seed_local_tracks"), [path.join(W, "data"), ...args]);
 const daemon = spawn(path.join(T, "burrata-daemon"), ["--data-dir", path.join(W, "data"), "--listen", `127.0.0.1:${PORT}`, "--no-playback", "--web-ui", DIST], { stdio: "ignore", env: { ...process.env, RUST_MIN_STACK: "16777216" } });
-procs.push(daemon);
+process.prependOnceListener("exit", () => { try { daemon.kill("SIGTERM"); } catch {} });
 for (let i = 0; i < 150; i++) { try { if ((await fetch(BASE + "/v1/web/status")).ok) break; } catch {} await sleep(200); }
 const out = execFileSync(path.join(T, "burrata-daemon"), ["--data-dir", path.join(W, "data"), "pair"], { encoding: "utf8" });
 const code = (out.match(/#pair=([A-Z0-9-]+)/) || out.match(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/))[1];

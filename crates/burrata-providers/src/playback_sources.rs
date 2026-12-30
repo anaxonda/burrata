@@ -583,6 +583,7 @@ pub struct SourceTrace {
     pub exact_release_projection: bool,
     extraction_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     extraction_ceiling: usize,
+    prepaid_youtube_fallback: Option<Arc<std::sync::atomic::AtomicBool>>,
     original_playlist_youtube_link: Option<OriginalPlaylistYoutubeLink>,
     recorded_acquisition_attempt: bool,
     native_startup: Option<NativeStartupResolution>,
@@ -766,6 +767,7 @@ impl SourceTrace {
             exact_release_projection: false,
             extraction_attempts: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             extraction_ceiling: ORDINARY_EXTRACTION_LIMIT,
+            prepaid_youtube_fallback: None,
             original_playlist_youtube_link: None,
             recorded_acquisition_attempt: false,
             native_startup: None,
@@ -1413,6 +1415,11 @@ impl SourceTrace {
     /// Advisory preflight only; the launch-time reservation remains atomic.
     pub fn can_spend_extraction_for(&self, provider: &str) -> bool {
         self.extraction_attempts_used() < self.extraction_ceiling
+            || (provider == "youtube"
+                && self
+                    .prepaid_youtube_fallback
+                    .as_ref()
+                    .is_some_and(|slot| slot.load(std::sync::atomic::Ordering::Acquire)))
             || (self.extraction_ceiling == ORDINARY_EXTRACTION_LIMIT
                 && self.source_rescue.lock().is_ok_and(|state| {
                     !state.1 && state.0.as_deref().is_some_and(|failed| failed != provider)
@@ -1420,6 +1427,16 @@ impl SourceTrace {
     }
 
     pub fn try_spend_extraction_for(&self, provider: &str) -> bool {
+        // Only the ordinary fallback's trace and its cache worker share this
+        // reservation. A cache hit or cancellation cannot refund it to siblings.
+        if provider == "youtube"
+            && self
+                .prepaid_youtube_fallback
+                .as_ref()
+                .is_some_and(|slot| slot.swap(false, std::sync::atomic::Ordering::AcqRel))
+        {
+            return true;
+        }
         if self.try_spend_extraction() {
             return true;
         }
@@ -6796,6 +6813,14 @@ fn catalog_attempt_budget(
     (!budget.is_zero()).then_some(budget)
 }
 
+// Once an optional release can no longer get its verification turn,
+// waiting for its locator cannot change the outcome.
+fn release_lookup_budget(remaining: Duration, estimate: Duration) -> Duration {
+    remaining
+        .saturating_sub(OUTPUT_RESERVE + acquisition::PLAYBACK_EXTRACTION_RESERVE + estimate)
+        .min(Duration::from_millis(2500))
+}
+
 fn catalog_deadline(parent: PlaybackDeadline, turn: CatalogTurn) -> Option<PlaybackDeadline> {
     let now = tokio::time::Instant::now();
     let budget = catalog_attempt_budget(
@@ -8449,15 +8474,99 @@ fn split_extraction_eligible(
             .is_some_and(|id| acquisition::youtube_video_id(&candidate.url).as_deref() == Some(id))
 }
 
-/// A split read started while the Search gate waits for the bounded Spotify
-/// role read. It is consumed only by the identical row; otherwise it is
-/// aborted. It never spends extraction budget until it is consumed.
-struct SpeculativeSplit {
-    candidate_id: String,
-    task: Option<tokio::task::JoinHandle<Result<Option<acquisition::PreviewAudio>, String>>>,
+// Keep the abort guard alive even while awaiting the task. Dropping a bare
+// JoinHandle on timeout would detach the extractor or catalog request.
+struct ResolverTask<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for ResolverTask<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
-impl SpeculativeSplit {
+// Preliminary scoring has no authority to publish results to the AI, record
+// failures, or accept a source. The full merged batch is always scored again.
+#[allow(clippy::too_many_arguments)]
+fn early_leader(
+    store: &Store,
+    track: &Track,
+    settings: &Settings,
+    trace: &SourceTrace,
+    aliases: &crate::artist_credit_aliases::VerifiedPlaybackArtistAliases,
+    rows: Vec<Candidate>,
+    failed: &[FailedPlaybackCandidate],
+    attempted_mapping_id: Option<&str>,
+) -> Option<OrderedGateCandidate> {
+    let mut aliases = aliases.clone();
+    for row in &rows {
+        include_candidate_aliases(&mut aliases, track, row, None);
+    }
+    let accepted = rows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, mut row)| {
+            rescore_candidate_with_verified_aliases(
+                track,
+                aliases.tracks(),
+                aliases.isrc_enriched(),
+                &mut row,
+            );
+            let gate = policy_matching::evaluate_with_trace_and_options(
+                track,
+                aliases.tracks(),
+                aliases.isrc_enriched(),
+                aliases.verified_recording_isrc(),
+                &row,
+                settings.matching_level,
+                store,
+                settings.flexible_matching,
+                trace,
+            );
+            gate.accepted().then_some((index + 1, row, gate))
+        })
+        .collect();
+    rank_accepted_provider_candidates(
+        track,
+        accepted,
+        settings.matching_level,
+        failed,
+        attempted_mapping_id,
+    )
+    .into_iter()
+    .next()
+}
+
+impl<T> ResolverTask<Option<T>> {
+    async fn fallback(
+        mut self,
+        needed: bool,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<Option<T>, String> {
+        if !needed {
+            return Ok(None);
+        }
+        tokio::select! {
+            biased;
+            _ = wait_for_cancellation(cancel) => Err("Cancelled".into()),
+            result = &mut self.0 => Ok(result.ok().flatten()),
+        }
+    }
+}
+
+enum EarlyAudio {
+    Ordinary(acquisition::PreviewAudio),
+    Split(Option<(acquisition::PreviewAudio, Value)>),
+}
+
+struct EarlyExtraction {
+    split: bool,
+    row: Candidate,
+    prepared: Arc<std::sync::Mutex<Option<acquisition::PreviewAudio>>>,
+    task: ResolverTask<Result<EarlyAudio, String>>,
+}
+
+impl EarlyExtraction {
+    #[allow(clippy::too_many_arguments)]
     fn start(
         acquisition: &AcquisitionManager,
         settings: &Settings,
@@ -8465,57 +8574,122 @@ impl SpeculativeSplit {
         cancel: watch::Receiver<bool>,
         trace: &SourceTrace,
         deadline: PlaybackDeadline,
-    ) -> Self {
+        split: bool,
+        catalog_pending: bool,
+    ) -> Option<Self> {
+        // The regular extractor reserves its own slot on launch. A split
+        // normally charges on consumption, but a discarded read counts too.
+        let split = split
+            && acquisition
+                .direct_youtube_skip_reason(&candidate, settings)
+                .is_none();
+        // Only split reads retain raw identity for reprojection. Linked album
+        // credits can change the ordinary cache key and cost a second launch.
+        if catalog_pending && !split {
+            return None;
+        }
+        if split {
+            if !trace.try_spend_extraction_for("youtube") {
+                return None;
+            }
+            trace.event(
+                "split_extraction_speculative_start",
+                "youtube",
+                json!({"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate)}),
+            );
+        }
         let acquisition = acquisition.clone();
         let settings = settings.clone();
         let trace = trace.clone();
-        let candidate_id = candidate.id.clone();
-        trace.event(
-            "split_extraction_speculative_start",
-            "youtube",
-            json!({"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate)}),
-        );
-        let task = spawn_resolver(async move {
-            acquisition
-                .extract_youtube_split_playback_audio(
-                    &candidate,
-                    &settings,
-                    cancel,
-                    trace.into(),
-                    deadline,
-                )
-                .await
-        });
-        Self {
-            candidate_id,
-            task: Some(task),
+        let row = candidate.clone();
+        let prepared = Arc::new(std::sync::Mutex::new(None));
+        let alternate = prepared.clone();
+        let task = ResolverTask(spawn_resolver(async move {
+            if split {
+                acquisition
+                    .extract_youtube_split_playback_audio(
+                        &candidate,
+                        &settings,
+                        cancel,
+                        trace.into(),
+                        deadline,
+                    )
+                    .await
+                    .map(EarlyAudio::Split)
+            } else {
+                acquisition
+                    .extract_playback_audio_traced_preparing_alternate(
+                        &candidate,
+                        &settings,
+                        cancel,
+                        trace.into(),
+                        deadline,
+                        Some(alternate),
+                    )
+                    .await
+                    .map(EarlyAudio::Ordinary)
+            }
+        }));
+        Some(Self {
+            split,
+            row,
+            prepared,
+            task,
+        })
+    }
+
+    async fn finish(
+        mut self,
+        leader: &Candidate,
+    ) -> Result<Option<acquisition::PreviewAudio>, String> {
+        let Ok(result) = (&mut self.task.0).await else {
+            return Ok(None);
+        };
+        match result? {
+            EarlyAudio::Ordinary(audio) => Ok(Some(audio)),
+            EarlyAudio::Split(None) => Ok(None),
+            EarlyAudio::Split(Some((audio, info))) => {
+                // Reproject fresh identity from the original response when the
+                // catalog added evidence while the transport was in flight.
+                if same_candidate_search_row(leader, &self.row) {
+                    Ok(Some(audio))
+                } else {
+                    Ok(acquisition::split_youtube_preview_audio(leader, &info, audio).ok())
+                }
+            }
         }
     }
 
-    async fn take_for(
-        slot: &mut Option<Self>,
-        candidate: &Candidate,
-        trace: &SourceTrace,
-    ) -> Option<Result<Option<acquisition::PreviewAudio>, String>> {
-        let speculative = slot.take()?;
-        if speculative.candidate_id != candidate.id {
-            trace.event(
-                "split_extraction_speculative_discarded",
-                "youtube",
-                json!({"reason":"different_leading_row"}),
-            );
-            return None;
+    fn retain_leader(slot: &mut Option<Self>, leader: Option<&Candidate>) {
+        if let Some(early) = slot {
+            if !leader.is_some_and(|row| {
+                row.source.is_none()
+                    && row.chapters == early.row.chapters
+                    && row.provider == early.row.provider
+                    && row.id == early.row.id
+                    && row.url == early.row.url
+                    && (early.split
+                        || crate::youtube_recording_metadata::catalog_context_key(row)
+                            == crate::youtube_recording_metadata::catalog_context_key(&early.row))
+            }) {
+                *slot = None;
+            }
         }
-        let mut speculative = speculative;
-        let task = speculative.task.take()?;
-        Some(task.await.unwrap_or(Ok(None)))
     }
 }
 
-impl Drop for SpeculativeSplit {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
+async fn while_checking<T>(
+    checks: impl std::future::Future<Output = T>,
+    batch: tokio::sync::oneshot::Receiver<Vec<Candidate>>,
+    start: impl FnOnce(Vec<Candidate>) -> Option<EarlyExtraction>,
+) -> (T, Option<EarlyExtraction>) {
+    tokio::pin!(checks);
+    tokio::select! {
+        biased;
+        result = &mut checks => (result, None),
+        rows = batch => {
+            let early = rows.ok().and_then(start);
+            (checks.await, early)
         }
     }
 }
@@ -8727,13 +8901,7 @@ fn automatic_bandcamp_discovery(
     provider == "bandcamp" && !pinned && no_selected_candidates
 }
 
-struct OrdinarySearchTask(tokio::task::JoinHandle<Result<Vec<Candidate>, String>>);
-
-impl Drop for OrdinarySearchTask {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
+type OrdinarySearchTask = ResolverTask<Result<Vec<Candidate>, String>>;
 
 async fn resolve_serial(
     store: &Store,
@@ -9460,14 +9628,113 @@ async fn resolve_serial(
                 }
             }
         }
-        let mut parallel_search: Option<(Instant, OrdinarySearchTask)> = None;
-        if provider == "youtube"
+        // MusicBrainz is a fallback only. Give it the same bounded window
+        // alongside discovery, and drop it as soon as ranked rows rule it out.
+        let mut album_lookup = None;
+        let fresh_youtube_search = provider == "youtube"
             && candidates.is_empty()
             && !pinned
             && !alias_pass.retry
             && attempt_limit > 1
             && total_candidate_attempts == 0
-            && trace.extraction_attempts_used() == 0
+            && trace.extraction_attempts_used() == 0;
+        if fresh_youtube_search
+            && mapping_fingerprint.is_some()
+            && deadline.remaining() >= Duration::from_secs(9)
+        {
+            if let Some((release, recording)) = track
+                .album
+                .as_deref()
+                .and_then(|album| musicbrainz_release_request(track, album))
+            {
+                let (release, recording) = (release.to_owned(), recording.to_owned());
+                let track = track.clone();
+                let store = acquisition.alias_store();
+                let cancel = cancel.clone();
+                let until = PlaybackDeadline::at(deadline.cap(Duration::from_millis(2750)));
+                album_lookup = Some((
+                    Instant::now(),
+                    ResolverTask(spawn_resolver(async move {
+                        tokio::time::timeout_at(
+                            until.instant(),
+                            ExactYoutubeRelease::find_musicbrainz(
+                                store,
+                                &track,
+                                track.album.as_deref()?,
+                                &release,
+                                &recording,
+                                cancel,
+                                until,
+                            ),
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                    })),
+                ));
+            }
+        }
+        let split_allowed = direct_youtube_enabled();
+        // CI disables live direct transport. Only this manager has fake split reads.
+        #[cfg(test)]
+        let split_allowed = split_allowed
+            || acquisition
+                .app_service::<acquisition::SplitPlaybackFixture>()
+                .is_some();
+        let mut early_extraction = None;
+        let start_leader = |rows: Vec<Candidate>, catalog_pending: bool| {
+            if provider != "youtube"
+                || pinned
+                || attempt_limit < 2
+                || trace.recorded_acquisition_attempt
+                || trace.extraction_attempts_used() != 0
+                || trace.extraction_ceiling < 2
+                || *cancel.borrow()
+            {
+                return None;
+            }
+            let until = catalog_deadline(deadline, CatalogTurn::Preferred)?;
+            let first = early_leader(
+                store,
+                track,
+                &settings,
+                trace,
+                &verified_artist_aliases,
+                rows,
+                failed,
+                attempted_mapping_id.as_deref(),
+            )?;
+            let row = first.candidate;
+            if row.provider != "youtube"
+                || row.source.is_some()
+                || first.gate.shared.relationship
+                    == crate::recording_match::MatchRelationship::Alternative
+                || direct_youtube_explicit_id(track, &row, attempt_limit).is_some()
+            {
+                return None;
+            }
+            let split = split_extraction_eligible(
+                track,
+                &row,
+                &settings,
+                pinned,
+                attempt_limit,
+                split_allowed,
+                deadline,
+            );
+            EarlyExtraction::start(
+                acquisition,
+                &settings,
+                row,
+                cancel.clone(),
+                trace,
+                until,
+                split,
+                catalog_pending,
+            )
+        };
+        let mut parallel_search: Option<(Instant, OrdinarySearchTask)> = None;
+        if fresh_youtube_search
             && trace.can_spend_extraction_for("youtube")
             && catalog_deadline(deadline, CatalogTurn::Optional).is_some()
         {
@@ -9476,6 +9743,7 @@ async fn resolve_serial(
                 .as_deref()
                 .zip(mapping_fingerprint.as_deref())
             {
+                let (page_tx, page_rx) = tokio::sync::oneshot::channel();
                 if !failed_unlocked_audio_search_candidate(track, &provider, failed) {
                     let acquisition = acquisition.clone();
                     let track = track.clone();
@@ -9491,8 +9759,8 @@ async fn resolve_serial(
                     );
                     parallel_search = Some((
                         Instant::now(),
-                        OrdinarySearchTask(spawn_resolver(async move {
-                            acquisition
+                        ResolverTask(spawn_resolver(async move {
+                            let found = acquisition
                                 .prefetch_playback_candidates_cancelled_traced(
                                     &track,
                                     &artists,
@@ -9502,21 +9770,33 @@ async fn resolve_serial(
                                     deadline,
                                     search_trace.into(),
                                 )
-                                .await
+                                .await;
+                            if let Ok(rows) = &found {
+                                let _ = page_tx.send(rows.clone());
+                            }
+                            found
                         })),
                     ));
                 }
                 let start = Instant::now();
-                let lookup_deadline =
-                    PlaybackDeadline::at(deadline.cap(Duration::from_millis(2500)));
-                let release = tokio::select! {
-                    biased;
-                    _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
-                    result = tokio::time::timeout_at(
-                        lookup_deadline.instant(),
-                        ExactYoutubeRelease::find(acquisition.alias_store(), track, recording, trace.release_recovery_nomination, cancel.clone(), lookup_deadline),
-                    ) => result.unwrap_or(Err("timeout")),
+                let lookup_deadline = PlaybackDeadline::at(deadline.cap(release_lookup_budget(
+                    deadline.remaining(),
+                    crate::youtube_extraction_estimate::p90(),
+                )));
+                let lookup = async {
+                    tokio::select! {
+                        biased;
+                        _ = wait_for_cancellation(cancel.clone()) => Err("Cancelled".to_owned()),
+                        result = tokio::time::timeout_at(
+                            lookup_deadline.instant(),
+                            ExactYoutubeRelease::find(acquisition.alias_store(), track, recording, trace.release_recovery_nomination, cancel.clone(), lookup_deadline),
+                        ) => Ok(result.unwrap_or(Err("timeout"))),
+                    }
                 };
+                let (release, early) =
+                    while_checking(lookup, page_rx, |rows| start_leader(rows, false)).await;
+                early_extraction = early;
+                let release = release?;
                 trace.event(
                     "isrc_release_lookup",
                     "youtube",
@@ -9565,7 +9845,7 @@ async fn resolve_serial(
                 }
             }
         }
-        let mut speculative_split: Option<SpeculativeSplit> = None;
+
         if candidates.is_empty()
             && !pinned
             && !alias_pass.retry
@@ -9608,7 +9888,8 @@ async fn resolve_serial(
                     attempt_limit,
                     deadline,
                 );
-            #[cfg(feature = "playback-early-candidate-experiment")]
+            #[cfg(not(feature = "playback-early-candidate-experiment"))]
+            let early_enabled = false;
             let search_result = if let Some(leads) = equivalent {
                 Ok((leads, None::<()>))
             } else if let Some((_, search)) = parallel_search.as_mut() {
@@ -9625,11 +9906,14 @@ async fn resolve_serial(
                         &settings,
                         cancel.clone(),
                         deadline,
-                        trace.clone(),
+                        trace.clone().into(),
                     )
                     .await
                     .map(|found| (found, None::<()>))
             } else if early_enabled {
+                #[cfg(not(feature = "playback-early-candidate-experiment"))]
+                unreachable!();
+                #[cfg(feature = "playback-early-candidate-experiment")]
                 prefetch_with_early_candidate_experiment(
                     acquisition,
                     track,
@@ -9652,41 +9936,24 @@ async fn resolve_serial(
                     }
                     (found, None::<()>)
                 })
-            } else {
-                acquisition
-                    .prefetch_playback_candidates_cancelled_traced(
-                        track,
-                        &alternate_search_artists,
-                        std::slice::from_ref(&provider),
-                        &settings,
-                        cancel.clone(),
-                        deadline,
-                        trace.clone().with_event_provider(&provider),
-                    )
-                    .await
-                    .map(|found| (found, None::<()>))
-            };
-            #[cfg(not(feature = "playback-early-candidate-experiment"))]
-            let search_result = if let Some(leads) = equivalent {
-                Ok((leads, None::<()>))
-            } else if let Some((_, search)) = parallel_search.as_mut() {
-                (&mut search.0)
-                    .await
-                    .unwrap_or_else(|_| Err("Parallel YouTube search stopped".into()))
-                    .map(|found| (found, None::<()>))
-            } else if recover_failed_audio_candidate {
-                acquisition
-                    .prefetch_playback_candidates_after_audio_candidate_failure_traced(
-                        track,
-                        &alternate_search_artists,
-                        &provider,
-                        &settings,
-                        cancel.clone(),
-                        deadline,
-                        trace.clone().into(),
-                    )
-                    .await
-                    .map(|found| (found, None::<()>))
+            } else if provider == "youtube" && attempt_limit > 1 && total_candidate_attempts == 0 {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let search = acquisition.prefetch_playback_candidates_with_early_observer(
+                    track,
+                    &alternate_search_artists,
+                    std::slice::from_ref(&provider),
+                    &settings,
+                    cancel.clone(),
+                    deadline,
+                    trace.clone().with_event_provider(&provider).into(),
+                    Box::new(move |rows| {
+                        let _ = tx.send(rows);
+                    }),
+                );
+                let (result, early) =
+                    while_checking(search, rx, |rows| start_leader(rows, true)).await;
+                early_extraction = early;
+                result.map(|found| (found, None::<()>))
             } else {
                 acquisition
                     .prefetch_playback_candidates_cancelled_traced(
@@ -9724,9 +9991,6 @@ async fn resolve_serial(
                     continue;
                 }
             };
-            #[cfg(feature = "playback-early-candidate-experiment")]
-            let mut found = found.0;
-            #[cfg(not(feature = "playback-early-candidate-experiment"))]
             let mut found = found.0;
             trace.event(
                 "search_end",
@@ -9842,30 +10106,37 @@ async fn resolve_serial(
             let (mut gate_evidence, mut gate_filtered, mut alias_rejections, mut preview) =
                 evaluate_gate(found);
             if role_pending_at_first_score {
-                let split_input = gate_filtered
-                    .iter()
-                    .map(|(_, candidate, path)| (candidate.clone(), *path))
-                    .collect::<Vec<_>>();
-                if let Some(leading) = speculative_split_candidate(
-                    track,
-                    &settings,
-                    &split_input,
-                    failed,
-                    attempted_mapping_id.as_deref(),
-                    pinned,
-                    attempt_limit,
-                    direct_youtube_enabled(),
-                    deadline,
-                    &provider,
-                ) {
-                    speculative_split = Some(SpeculativeSplit::start(
-                        acquisition,
+                if early_extraction.is_none()
+                    && trace.extraction_attempts_used() == 0
+                    && trace.extraction_ceiling >= 2
+                {
+                    let split_input = gate_filtered
+                        .iter()
+                        .map(|(_, candidate, path)| (candidate.clone(), *path))
+                        .collect::<Vec<_>>();
+                    if let Some(leading) = speculative_split_candidate(
+                        track,
                         &settings,
-                        leading,
-                        cancel.clone(),
-                        trace,
+                        &split_input,
+                        failed,
+                        attempted_mapping_id.as_deref(),
+                        pinned,
+                        attempt_limit,
+                        split_allowed,
                         deadline,
-                    ));
+                        &provider,
+                    ) {
+                        early_extraction = EarlyExtraction::start(
+                            acquisition,
+                            &settings,
+                            leading,
+                            cancel.clone(),
+                            trace,
+                            deadline,
+                            true,
+                            false,
+                        );
+                    }
                 }
                 let role = trace.await_spotify_track_role_context(track).await;
                 if role.is_some() && !role_context_at_first_score {
@@ -9885,8 +10156,8 @@ async fn resolve_serial(
             for candidate in &alias_rejections {
                 alias_pass.remember(candidate);
             }
-            // Evaluate every collected row before spending either extraction
-            // slot. Early provisional matches must not hide a later candidate
+            // Rank the full batch before consuming any early result.
+            // Early provisional matches must not hide a later candidate
             // that already satisfies recording identity and catalog duration.
             let ranked_entries = finalize_ranked_provider_candidates(
                 track,
@@ -9902,6 +10173,10 @@ async fn resolve_serial(
                 total_candidate_attempts,
                 global_attempt_cap,
                 provider_attempt_count,
+            );
+            EarlyExtraction::retain_leader(
+                &mut early_extraction,
+                ranked_entries.first().map(|entry| &entry.candidate),
             );
             let alias_lookahead_candidate = ranked_entries
                 .first()
@@ -9989,30 +10264,14 @@ async fn resolve_serial(
             }
         }
 
-        if provider == "youtube"
-            && candidates.is_empty()
-            && !pinned
-            && !alias_pass.retry
-            && attempt_limit > 1
-            && total_candidate_attempts == 0
-            && trace.extraction_attempts_used() == 0
-            && deadline.remaining() >= Duration::from_secs(9)
-        {
-            if let Some((fingerprint, album)) =
-                mapping_fingerprint.as_deref().zip(track.album.as_deref())
-            {
-                if let Some((release_id, recording_id)) = musicbrainz_release_request(track, album)
-                {
-                    let started = Instant::now();
-                    let lookup_deadline =
-                        PlaybackDeadline::at(deadline.cap(Duration::from_millis(2750)));
-                    let release = tokio::select! {
-                        biased;
-                        _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
-                        result = tokio::time::timeout_at(lookup_deadline.instant(), ExactYoutubeRelease::find_musicbrainz(
-                            acquisition.alias_store(), track, album, release_id, recording_id, cancel.clone(), lookup_deadline,
-                        )) => result.ok().flatten(),
-                    };
+        if let Some((started, lookup)) = album_lookup {
+            let needed = candidates.is_empty()
+                && total_candidate_attempts == 0
+                && trace.extraction_attempts_used() == 0
+                && deadline.remaining() >= Duration::from_secs(9);
+            let release = lookup.fallback(needed, cancel.clone()).await?;
+            if needed {
+                if let Some(fingerprint) = mapping_fingerprint.as_deref() {
                     trace.event(
                         "musicbrainz_release_lookup",
                         "youtube",
@@ -10193,7 +10452,9 @@ async fn resolve_serial(
             // A catalog refresh can verify a previously extracted candidate
             // again using the same metadata. Only a fresh extraction needs a
             // remaining slot, and the acquisition path still reserves it.
+            EarlyExtraction::retain_leader(&mut early_extraction, Some(queued_candidate));
             let can_try = pinned
+                || early_extraction.is_some()
                 || trace.can_spend_extraction_for(&provider)
                 || (!trace.recorded_acquisition_attempt
                     && !crate::bandcamp::needs_fresh_exact_source(track, queued_candidate)
@@ -10315,7 +10576,10 @@ async fn resolve_serial(
                 &provider,
                 json!({"attempt":attempt+1,"ordinal":candidate_ordinal,"sourcePageUrl":candidate.url,"sourceFingerprint":source_diagnostic_fingerprint(&candidate),"trackFingerprint":recording_identity_fingerprint(track)}),
             );
-            let prepared_alternate = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let prepared_alternate = early_extraction
+                .as_ref()
+                .map(|early| early.prepared.clone())
+                .unwrap_or_default();
             let mut extracted_identity_rejected = false;
             let mut extracted_audio = false;
             let mut probed_url = None;
@@ -10325,14 +10589,15 @@ async fn resolve_serial(
                 &settings,
                 pinned,
                 attempt_limit,
-                direct_youtube_enabled(),
+                split_allowed,
                 deadline,
             ) && trace.can_spend_extraction_for("youtube");
+            let prepaid_split = early_extraction.as_ref().is_some_and(|early| early.split);
             let discovery_deadline =
                 if !pinned && provider == "youtube" && !trace.recorded_acquisition_attempt {
                     let more = attempt + 1 < candidate_entries.len()
                         && total_candidate_attempts < attempt_limit
-                        && trace.extraction_attempts_used() == 0;
+                        && trace.extraction_attempts_used() == usize::from(prepaid_split);
                     let turn = if more {
                         CatalogTurn::Preferred
                     } else {
@@ -10345,25 +10610,13 @@ async fn resolve_serial(
             // Keep the extraction and recovery state machine out of the serial retry loop.
             let resolved = Box::pin(async {
                 let deadline = discovery_deadline;
-                let split_audio = if split_eligible {
-                    let split = match SpeculativeSplit::take_for(&mut speculative_split, &candidate, trace).await {
-                        Some(result) => result,
-                        None => {
-                            acquisition
-                                .extract_youtube_split_playback_audio(
-                                    &candidate,
-                                    &settings,
-                                    cancel.clone(),
-                                    trace.clone().into(),
-                                    deadline,
-                                )
-                                .await
-                        }
-                    }?;
-                    // The split read replaces this attempt's extractor run.
-                    split.filter(|_| trace.try_spend_extraction_for("youtube"))
+                let split_audio = if let Some(early) = early_extraction.take() {
+                    early.finish(&candidate).await?
+                } else if split_eligible {
+                    acquisition.extract_youtube_split_playback_audio(
+                        &candidate, &settings, cancel.clone(), trace.clone().into(), deadline,
+                    ).await?.map(|(audio, _)| audio).filter(|_| trace.try_spend_extraction_for("youtube"))
                 } else {
-                    speculative_split = None;
                     None
                 };
                 if split_audio.is_some() && trace.spotify_track_role_pending() {
@@ -10401,12 +10654,16 @@ async fn resolve_serial(
                         )
                         .await?
                 } else {
+                    let mut fallback_trace = trace.clone();
+                    if prepaid_split {
+                        fallback_trace.prepaid_youtube_fallback = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+                    }
                     acquisition
                         .extract_playback_audio_traced_preparing_alternate(
                             &candidate,
                             &settings,
                             cancel.clone(),
-                            trace.clone().into(),
+                            fallback_trace.into(),
                             deadline,
                             Some(prepared_alternate.clone()),
                         )
@@ -12929,7 +13186,7 @@ async fn prefetch_with_early_candidate_experiment(
         settings,
         cancel.clone(),
         deadline,
-        trace.clone().with_event_provider(provider),
+        trace.clone().with_event_provider(provider).into(),
         Box::new(move |batch| {
             let _ = batch_tx.send(batch);
         }),
