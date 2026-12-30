@@ -1,4 +1,3 @@
-import { WHOLE_VIDEO } from "./chapter-origin";
 import { aiUnavailable } from "./ai-matching";
 import { BrowserAudio, BrowserFormats, playFailure, streamUrl, type SignedStream, type UnverifiedUpload } from "./browser-audio";
 export { playsOpus, wantsAac, type SignedStream, type UnverifiedUpload } from "./browser-audio";
@@ -933,7 +932,10 @@ export class WebPlaybackBackend implements PlaybackBackend {
     // The link's life starts when the server signs it, which is before its probe: count from the request.
     const asked = this.now();
     const fresh = await this.bounded(ended, SIGN_TIMEOUT_MS, async (signal) => {
-      if (WHOLE_VIDEO in track && this.deps.ensureVideoListing) {
+      // A browser restart can interrupt registration after the queue has already been saved.
+      if (this.deps.ensureVideoListing && (track.provenance as { wholeVideo?: boolean } | null)?.wholeVideo === true
+          && track.id === `youtube:${track.providerId}` && /^[A-Za-z0-9_-]{11}$/.test(track.providerId)
+          && track.sourceUrl === `https://www.youtube.com/watch?v=${track.providerId}`) {
         if (!await this.deps.ensureVideoListing(track, signal)) throw new StreamRefusal(404);
         signal.throwIfAborted();
       }

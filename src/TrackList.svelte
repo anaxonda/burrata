@@ -944,6 +944,7 @@
   /* One line across the free width: the names give way with an ellipsis of their own, the short facts after them stay. */
   div.track-subtitle { display:flex; align-items:baseline; gap:4px; }
   div.track-subtitle:has(> :global(.chapter-link)) { overflow:visible; }
+  div.track-subtitle:has(> :global(.chapter-link)) > :is(.row-artist, .credits) { flex-shrink:0; max-width:50%; }
   div.track-subtitle > :global(.chapter-link) { flex:0 1 auto; }
   div.track-subtitle > :global(*) { flex:none; white-space:nowrap; }
   div.track-subtitle > :is(.row-artist, .credits, .album, .row-meta, .classical-movement, .track-composer) { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }

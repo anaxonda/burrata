@@ -3,8 +3,6 @@ import { displayAlbum } from "./track-display";
 import type { Candidate, Track } from "./types";
 
 export const CHAPTER_ORIGIN = Symbol("chapter-origin");
-// Only newly constructed videos need a catalog check. Symbols stay out of saved queues.
-export const WHOLE_VIDEO = Symbol("whole-video");
 export type ChapterOrigin = { parent: Track; video?: Track; sourceLabel: string; candidate?: Candidate; sourceUrl: string; chapterId?: string; start?: number; album: string | null };
 export type ChapterOpener = { readonly enabled: boolean; open(origin: ChapterOrigin): void };
 
@@ -37,12 +35,11 @@ export function chapterOrigin(track: Track): ChapterOrigin | null {
   const url = chapterUrl && source?.label === "YouTube" ? new URL(sourceUrl) : null;
   const providerId = url?.hostname === "youtu.be" ? url.pathname.slice(1)
     : url?.pathname === "/watch" ? url.searchParams.get("v") : null;
-  const video: (Track & { [WHOLE_VIDEO]: true }) | undefined = providerId && /^[A-Za-z0-9_-]{11}$/.test(providerId) ? {
-    [WHOLE_VIDEO]: true,
+  const video: Track | undefined = providerId && /^[A-Za-z0-9_-]{11}$/.test(providerId) ? {
     id: `youtube:${providerId}`, provider: "youtube", providerId, title, favorite: false,
     sourceUrl: `https://www.youtube.com/watch?v=${providerId}`, artist: candidate?.uploader ?? parent.artist,
     durationSeconds: range?.parentDurationSeconds ?? candidate?.durationSeconds,
-    artworkUrl: candidate?.artworkUrl, provenance: { sourceKind: "audioSearch" },
+    artworkUrl: candidate?.artworkUrl, provenance: { sourceKind: "audioSearch", wholeVideo: true },
   } : undefined;
   return { parent, video, candidate, sourceLabel: source?.label ?? "source", sourceUrl, chapterId: range?.chapterId ?? chapter?.id, start: range?.startTime ?? chapter?.startSeconds, album: borrowed ? null : album };
 }

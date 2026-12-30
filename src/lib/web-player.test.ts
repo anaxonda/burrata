@@ -98,6 +98,35 @@ describe("installWebPlayer", () => {
     expect(signed).toEqual(["youtube:abcdefghijk", "youtube:lmnopqrstuv", "youtube:abcdefghijk"]);
   });
 
+  it("retries a whole video lookup interrupted before the saved queue was reopened", async () => {
+    vi.stubGlobal("Audio", FakeAudio);
+    const video = chapterOrigin({ ...track, id: "chapter:one", sourceUrl: "https://youtu.be/abcdefghijk",
+      provenance: { chapter: { parentTrackId: "spotify:shared" } } })!.video!;
+    const http = fakeHttp();
+    const first = await installWebPlayer(http as never, { guest: false, storage: new MemoryStorage() });
+    http.callTool.mockRejectedValueOnce(new Error("Interrupted"));
+    await first.backend.command({ action: "play", tracks: [video], index: 0 });
+    const session = JSON.parse(JSON.stringify(first.backend.exportSession()));
+    first.disconnect();
+
+    const retry = fakeHttp({ session });
+    const signed = { url: "/stream/" + video.id, downloadUrl: "/d", expiresInSeconds: 3600,
+      info: { transcoded: false, duration: 50, mimeType: "audio/mpeg" } };
+    retry.signStream.mockResolvedValue(signed);
+    const original = retry.callTool.getMockImplementation()!;
+    retry.callTool.mockImplementation(async (name, args) => {
+      if (name === "get_tracks") return [];
+      if (name === "search_source") return { results: [{ track: { id: video.id } }] };
+      return original(name, args);
+    });
+    const restored = await installWebPlayer(retry as never, { guest: false, storage: new MemoryStorage() });
+    try {
+      await restored.backend.command({ action: "resume" });
+      expect(retry.callTool).toHaveBeenCalledWith("search_source", expect.objectContaining({ query: video.sourceUrl }), false, expect.any(AbortSignal));
+      expect(restored.backend.snapshot()).toMatchObject({ trackId: video.id, paused: false });
+    } finally { restored.disconnect(); }
+  });
+
   it.each([false, true])("rejects a different upload and leaves guest access to signing (guest %s)", async guest => {
     vi.stubGlobal("Audio", FakeAudio);
     const video = chapterOrigin({ ...track, id: "chapter:one", sourceUrl: "https://youtu.be/abcdefghijk",

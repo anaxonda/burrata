@@ -42,7 +42,7 @@ const playing = (art, longList) => `(() => {
 function chapterSongs() {
   const invoke = window.__TAURI__.core.invoke;
   const chapters = ["First light", "Paper moons", "Night train"].map((title, i) => ({
-    id: "ch" + i, title, startTime: i * 600, endTime: (i + 1) * 600, confidence: "review",
+    id: "ch" + i, title, suggestedTrack: { title, artist: "Silver Fen" }, startTime: i * 600, endTime: (i + 1) * 600, confidence: "review",
   }));
   const candidate = { id: "video", provider: "youtube", title: "Harbour radio live session from the old ferry terminal",
     url: "https://www.youtube.com/watch?v=abcdefghijk", chapters, durationSeconds: 1800 };
@@ -72,6 +72,10 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
     if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init });
     await p.goto(URL_BASE + (sc.url ?? "/") + (sc.url && theme === "light" ? "?light=1" : "") + (sc.hash ?? ""));
     for (const st of sc.steps) {
+      if (st.assert && !await p.eval(st.assert)) {
+        console.error(sc.name, w, h, "failed assertion:", st.assert);
+        failures++;
+      }
       if (st.eval) { const v = await p.eval(st.eval); if (st.print) console.log("EVAL", JSON.stringify(v)); }
       if (st.click) await p.eval(click(st.click));
       if (st.clickText) await p.eval(`(() => { const t = ${JSON.stringify(st.clickText[1])}; const el = [...document.querySelectorAll(${JSON.stringify(st.clickText[0])})].filter(e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden"; }).filter(e => (e.textContent || "").includes(t)).sort((a, b) => (a.textContent || "").length - (b.textContent || "").length)[0]; if (!el) return false; el.click(); return true; })()`);
