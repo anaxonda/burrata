@@ -27,7 +27,10 @@
     player = new PartySpeaker(
       (args) => partyTool("party_control", args),
       (id, options) => (transport() as HttpTransport).signStream(id, options),
-      (value, matched) => { roles = value; aiMatched = matched; error = false; },
+      (value, matched) => {
+        if (roles?.partyId === value.partyId && value.revision < roles.revision) return;
+        roles = value; aiMatched = matched; error = false;
+      },
       (gone) => { if (gone) { roles = undefined; clearInterval(timer); onGone?.(); } else error = true; },
     );
     async function poll() {
@@ -67,10 +70,10 @@
   const request = $derived(pending ? roles?.request : null);
   let dismissed = $state<string | null>(null);
   $effect(() => { if (request !== dismissed) dismissed = null; });
-  function controlsChanged(action: string) {
-    if (action === "refuse" && roles) {
+  function controlsChanged(action: string, result: Pick<PartyRoles, "partyId" | "revision">) {
+    if (action === "refuse" && roles?.partyId === result.partyId && roles.revision <= result.revision) {
       // Retire the old poll result even if the same person asks again before the next poll.
-      roles = { ...roles, request: null, pending: false };
+      roles = { ...roles, revision: result.revision, request: null, pending: false };
       dismissed = null;
     }
     onchange?.();

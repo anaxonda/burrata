@@ -59,12 +59,20 @@ it("shows only the current host request and clears speaker notices on recovery f
     (instance as { show(): void }).show();
     await vi.advanceTimersByTimeAsync(0);
     const refuse = [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find(b => b.textContent === "Refuse")!;
+    const stale = structuredClone(state);
+    let finishPoll!: () => void;
+    h.call.mockImplementationOnce(() => new Promise(resolve => { finishPoll = () => resolve(stale); }));
+    await poll();
+    state.revision++;
     state.request = null;
     refuse.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(bar()).toBeUndefined();
     expect(document.querySelector("dialog")?.textContent).not.toContain("Refuse");
     document.querySelector<HTMLButtonElement>('dialog [aria-label="Close"]')!.click();
+    finishPoll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bar()).toBeUndefined();
     // No speaker poll saw the empty interval.
     state.request = "a";
     state.revision++;

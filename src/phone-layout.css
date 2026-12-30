@@ -1686,19 +1686,23 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 .app-shell.phone .one-row > .hero-back > .party-button { position: absolute; top: 4px; right: 0; }
 .app-shell.phone :is(.artist-heading, .playlist-header).one-row:has(.party-button) { padding-right: 44px; }
 .app-shell.phone .album-hero.one-row:has(.party-button) .identity > .artist-name { margin-right: 44px; }
-/* Trade cover width for the button without changing the cover's layout height or rewrapping the text. */
-.app-shell.phone :is(.artist-banner, .playlist-header):not(.one-row):has(> .hero-back > .party-button) :is(.identity, .playlist-identity) { margin-right: 36px; }
-.app-shell.phone :is(.artist-banner, .playlist-header):not(.one-row):has(> .hero-back > .party-button) :is(.portrait, .playlist-hero-cover) {
-  margin-right: -36px; scale: .5; transform-origin: left bottom;
+/* Keep the cover in its normal slot and let the title wrap beside Party. */
+.app-shell.phone :is(.artist-heading, .playlist-header):not(.one-row):has(> .hero-back > .party-button) :is(.artist-name, .playlist-identity) { margin-right: var(--party-clearance, 36px); }
+.app-shell.phone :is(.artist-heading, .playlist-header):not(.one-row):has(> .hero-back > .party-button) :is(.portrait, .playlist-hero-cover) { translate: 0 var(--party-art-offset, 0px); }
+.app-shell.phone .album-hero:not(.one-row):has(> .hero-back > .party-button) .identity { margin-right: 36px; }
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) and (min-width: DESKTOP_MIN_WIDTH) {
+  /* In the sticky album column the title is already below Party. */
+  .app-shell.phone .album-detail > .album-hero:not(.one-row):has(> .hero-back > .party-button) .identity { margin-right: 0; }
 }
 .app-shell.phone .station-page-options:has(.party-button) { display: flex; }
 .app-shell.phone .station-hero:has(.party-button) .eyebrow { visibility: hidden; height: 36px; }
 .app-shell.phone.phone-small :has(> .mobile-list-title) > .party-button { order: 4; }
 /* Let the field shrink before it pushes a touch target outside the row. */
 .app-shell.phone :is(.list-header, .phone-playlists-header, .phone-list-filter-with-actions, .history-filters):has(> .party-button) .list-header-filter {
-  min-width: 0; padding-inline: 4px; gap: 2px; overflow: hidden;
+  min-width: 0;
 }
-.app-shell.phone :is(.list-header, .phone-playlists-header, .phone-list-filter-with-actions, .history-filters):has(> .party-button) .filter-funnel { display: none; }
 .app-shell.phone .list-header:has(> .party-button) { column-gap: 2px; }
+/* Hidden navigation cancels exactly one gap per button until the row pins. */
+.app-shell.phone [data-hero-row]:not([data-pinned]) .list-header:has(> .party-button) { column-gap: 6px; }
 .app-shell.phone .list-header:has(> .party-button) > .party-button { display: grid; }
 .app-shell.phone .search-form:has(> .party-button) > button.primary:not(.icon-submit) { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }

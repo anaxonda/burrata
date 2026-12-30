@@ -182,6 +182,26 @@
   let partyBarHeight = $state(0);
   let partySpeaker = $state<PartySpeaker>();
   let partyWaiting = $state(false);
+
+  // Another title line moves centered portraits and bottom-aligned playlist covers.
+  // Measure their normal offset on resize, without changing the header's scroll height.
+  function keepPartyArtwork(button: HTMLElement) {
+    const header = button.closest<HTMLElement>(".artist-heading, .playlist-header");
+    if (!header || !button.parentElement?.matches(".hero-back") || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      header.style.removeProperty("--party-art-offset");
+      const art = header.querySelector(".portrait, .playlist-hero-cover");
+      if (!art || header.classList.contains("one-row")) return;
+      const top = () => art.getBoundingClientRect().top - header.getBoundingClientRect().top;
+      const wrapped = top();
+      header.style.setProperty("--party-clearance", "0px");
+      const offset = top() - wrapped;
+      header.style.removeProperty("--party-clearance");
+      if (offset) header.style.setProperty("--party-art-offset", offset + "px");
+    });
+    observer.observe(header);
+    return { destroy() { observer.disconnect(); header.style.removeProperty("--party-art-offset"); } };
+  }
   import GuestStartParty from "./GuestStartParty.svelte";
   import {
     applyBackupFrontendPreferences,
@@ -13934,7 +13954,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#snippet partyTrigger()}
     {#if partySpeaker && !showFullNowPlaying}
       {@const label = partyWaiting ? "Party, request waiting" : "Party"}
-      <button type="button" class="icon-button party-button" class:waiting={partyWaiting} data-testid="party-controls-open" data-party-connected={remoteParty && partyState?.connected ? "" : undefined}
+      <button type="button" use:keepPartyArtwork class="icon-button party-button" class:waiting={partyWaiting} data-testid="party-controls-open" data-party-connected={remoteParty && partyState?.connected ? "" : undefined}
         aria-label={label} title={label} aria-haspopup="dialog" onclick={() => partySpeaker?.show()}><PartyHat size={22} /></button>
     {/if}
   {/snippet}

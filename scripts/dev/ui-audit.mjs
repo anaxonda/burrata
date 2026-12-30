@@ -147,12 +147,21 @@ function partyPlacement(scene, pinned) {
   if (phone && (box.width < 44 || box.height < 44)) return "Party target too small";
   if (![box.left + 2, box.right - 2].every(x => button.contains(document.elementFromPoint(x, box.top + box.height / 2)))) return "Party covered";
   const header = button.closest("header, .library-topbar, .search-form, [data-hero-row], .phone-playlists-header") || button.parentElement;
+  const hero = phone && scene.partyHero && button.closest(".hero-back");
+  const art = hero && header.querySelector(".portrait, .playlist-hero-cover");
+  const title = hero && header.querySelector(".artist-name, .playlist-hero-name");
+  const cover = art && rect(art);
   const height = rect(header).height;
+  const titleHeight = title ? rect(title).height : 0;
   const marker = document.createComment("Party");
   button.replaceWith(marker);
   const without = rect(header).height;
+  const plainCover = art && rect(art);
+  const wrap = title ? titleHeight - rect(title).height : 0;
   marker.replaceWith(button);
-  if (height !== without) return "Party changed header height from " + without + " to " + height;
+  if (hero && (!cover?.width || !cover.height || ["width", "height", "left", "top"].some(key => Math.abs(cover[key] - plainCover[key]) > 0.1))) return "Party changed hero artwork";
+  // A taller title can use some of the space already occupied by the cover.
+  if (height < without || height - without > Math.max(0, wrap)) return "Party changed header height from " + without + " to " + height;
   const sameLine = other => Math.abs(box.top + box.height / 2 - other.top - other.height / 2) <= 2;
   const gear = document.querySelector(phone ? ".phone-home-settings" : ".library-sidebar:not(.compact) .header-settings");
   if (phone && !phone.classList.contains("phone-landscape") && scene.name === "party-guest-home" && !gear?.getClientRects().length) return "Missing Library Settings";
@@ -163,9 +172,17 @@ function partyPlacement(scene, pinned) {
     return "Party missing from the navigation row";
   }
   if (phone && scene.partyHero) {
-    const row = pinned ? "[data-hero-row][data-pinned]" : ".hero-back";
+    const stickyAlbum = phone.classList.contains("phone-landscape") && innerWidth >= 700 && scene.partyHero === ".album-filter-bar";
+    const row = pinned && !stickyAlbum ? "[data-hero-row][data-pinned]" : ".hero-back";
     if (!button.closest(row) || !sameLine(rect(button.closest(row).querySelector(".mobile-list-back")))) return "Party must share the Back row";
-    if (!pinned && Math.abs(rect(header).right - box.right) > 5) return "Party missing from the top right";
+    if (hero && Math.abs(rect(header).right - box.right) > 5) return "Party missing from the top right";
+    const field = phone.querySelector(scene.partyHero + " .list-header-filter");
+    const icon = field?.querySelector(".filter-funnel svg");
+    const input = field?.querySelector("input");
+    if (!icon?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || !rect(icon).width || !rect(icon).height) return "Missing filter icon";
+    const bounds = rect(field);
+    if (bounds.left < 0 || bounds.right > innerWidth) return "Filter outside viewport";
+    if (!input || !rect(input).width || rect(icon).left < bounds.left || rect(icon).right > rect(input).left || rect(input).left - bounds.left < 12) return "Filter text needs space after the icon";
   }
   for (const item of header.querySelectorAll("h1, h2, button, input, summary, [role=tab]")) {
     if (item === button || item.contains(button)) continue;
@@ -232,7 +249,7 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
     await p.shot(file);
     const ov = await p.eval(`(() => { const o = []; for (const e of document.querySelectorAll("body *")) { const b = e.getBoundingClientRect(); if (b.width && (b.right > innerWidth + 1 || b.left < -1) && getComputedStyle(e).position !== "fixed" && !e.closest("[aria-hidden=true],.sr-only")) { o.push((e.className?.baseVal ?? e.className ?? "").toString().slice(0, 40) + "@" + Math.round(b.left) + "-" + Math.round(b.right)); if (o.length > 4) break; } } return o.join(" | "); })()`);
     console.log(path.basename(file), ov ? "OVERFLOW " + ov : "", p.errors().slice(0, 2), process.env.UNK ? await p.eval("JSON.stringify([...new Set(window.__unknown)])") : "");
-    const partyScroll = sc.partyHero && await p.eval('!!document.querySelector(".app-shell.phone:not(.phone-landscape)")');
+    const partyScroll = sc.partyHero && await p.eval('!!document.querySelector(".app-shell.phone")');
     if (sc.scroll || partyScroll) {
       const status = await p.eval(`(${prepareScroll})(${JSON.stringify(sc.scroll || sc.partyHero)})`);
       if (status !== "ready") {
