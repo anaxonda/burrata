@@ -272,9 +272,10 @@ export const forgetLastParty = (): void => store()?.removeItem(LAST_KEY);
 
 /** An M3U8 text list: each track with who added it. */
 export function partyPlaylistText(party: { name: string; date: string; tracks: PartyHistoryTrack[] }): string {
-  const lines = ["#EXTM3U", `#PLAYLIST:${party.name} ${party.date}`];
+  const line = (value: string) => value.replace(/[\r\n]+/g, " ");
+  const lines = ["#EXTM3U", line(`#PLAYLIST:${party.name} ${party.date}`)];
   for (const track of party.tracks) {
-    lines.push(`#EXTINF:-1,${[track.artist, track.title].filter(Boolean).join(" - ")}${track.addedBy ? ` (added by ${track.addedBy})` : ""}`);
+    lines.push(line(`#EXTINF:-1,${[track.artist, track.title].filter(Boolean).join(" - ")}${track.addedBy ? ` (added by ${track.addedBy})` : ""}`));
   }
   return lines.join("\n") + "\n";
 }

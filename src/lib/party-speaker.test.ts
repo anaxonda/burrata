@@ -12,6 +12,7 @@ function setup() {
   const audio = { addEventListener: (name: string, handler: () => void) => events.set(name, handler),
     load: vi.fn(), pause: vi.fn(), play: vi.fn(async () => { events.get("loadedmetadata")?.(); }), muted: false, currentTime: 0, removeAttribute: vi.fn() };
   const send = vi.fn(async ({ action }: Record<string, unknown>) => {
+    if (action === "pause") state.playback!.nowPlaying!.paused = false;
     if (action === "ready") {
       expect(audio.muted).toBe(true);
       expect(audio.play).toHaveBeenCalledOnce();
@@ -25,6 +26,24 @@ function setup() {
 }
 
 describe("browser speaker", () => {
+  it("keeps the first occurrence silent until the report is acknowledged", async () => {
+    const { player, audio, send } = setup();
+    const respond = send.getMockImplementation()!;
+    let release!: () => void;
+    send.mockImplementation(async args => {
+      const state = await respond(args);
+      if (args.action !== "report") return state;
+      await new Promise<void>(resolve => release = resolve);
+      return { ...state, playback: undefined };
+    });
+    const starting = player.poll(true);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    expect(audio.muted).toBe(true);
+    release();
+    await starting;
+    expect(audio.muted).toBe(false);
+    player.destroy();
+  });
   it("waits for a tap, plays muted, then accepts the new revision", async () => {
     const { player, audio, send, sign } = setup();
     await player.poll();

@@ -142,6 +142,23 @@ describe("a party that is over, or an address without its link", () => {
     expect(target.textContent).not.toContain("Listen as a guest");
   });
 
+  it("forgets the previous export on joining an empty party, even after reload", async () => {
+    localStorage.setItem("burrata.party.name", "Ann");
+    for (const code of ["FIRST123", "NEXT1234"]) {
+      location.hash = "#party=" + code;
+      const { onPaired } = render();
+      await settle();
+      expect(onPaired).toHaveBeenCalled();
+      destroy?.();
+      if (code === "FIRST123") remember();
+    }
+    party = false;
+    const { target } = render();
+    await settle();
+    expect(notice(target)).toContain("The party has ended.");
+    expect(target.querySelector("[data-testid=party-save-playlist]")).toBeNull();
+  });
+
   it("says a dead party link's party has ended, and gives a paired browser its session back", async () => {
     party = false;
     location.hash = "#party=ABCD1234";

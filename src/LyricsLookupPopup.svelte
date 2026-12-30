@@ -386,15 +386,15 @@
   .lookup-tools .lookup-button { display: inline-flex; align-items: center; gap: 6px; width: auto; margin: 0; padding: 4px 10px; font-size: 13px; white-space: nowrap; }
   .lookup-tools :global(svg) { width: 14px; height: 14px; flex: none; }
   .lookup-language { flex: none; width: auto; min-width: 0; margin: 0; padding: 2px 0; background: transparent; border: 0; box-shadow: none; color: var(--context-menu-muted, var(--muted)); font-size: 13px; font-weight: 400; white-space: nowrap; }
-  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet :is(.phone-sheet-title, .phrase-languages) button.lookup-language) { width: auto; font-size: 13px; }
-  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .lookup .song-language select) { width: auto; margin: 0; }
+  :global(.app-shell.phone .phone-actions.phone-sheet :is(.phone-sheet-title, .phrase-languages) button.lookup-language) { width: auto; font-size: 13px; }
+  :global(.app-shell.phone .phone-actions.phone-sheet .lookup .song-language select) { width: auto; margin: 0; }
   /* Its text stands at the top, as close to the title as the text of a single word; below it the button reaches under what follows, to be large enough for a finger. */
   .phrase-languages { margin-bottom: -22px; }
-  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet:has(.phrase-languages) .phone-sheet-title) { margin-bottom: 0; padding-bottom: 0; }
+  :global(.app-shell.phone .phone-actions.phone-sheet:has(.phrase-languages) .phone-sheet-title) { margin-bottom: 0; padding-bottom: 0; }
   /* The words are marked in the lyrics too, which must stay in view: the title of a long selection is cut. */
-  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet:has(.phrase-languages) .phone-sheet-title h2) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; margin: 0; overflow: hidden; }
-  @media (max-height: 500px) { :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet:has(.phrase-languages) .phone-sheet-title h2) { -webkit-line-clamp: 2; line-clamp: 2; } }
-  :global(:is(.app-shell, .party-guest).phone .phone-actions.phone-sheet .lookup .phrase-languages button.lookup-language) { display: block; min-height: 44px; margin: 0; padding: 0; line-height: 1.45; text-align: start; vertical-align: top; }
+  :global(.app-shell.phone .phone-actions.phone-sheet:has(.phrase-languages) .phone-sheet-title h2) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; margin: 0; overflow: hidden; }
+  @media (max-height: 500px) { :global(.app-shell.phone .phone-actions.phone-sheet:has(.phrase-languages) .phone-sheet-title h2) { -webkit-line-clamp: 2; line-clamp: 2; } }
+  :global(.app-shell.phone .phone-actions.phone-sheet .lookup .phrase-languages button.lookup-language) { display: block; min-height: 44px; margin: 0; padding: 0; line-height: 1.45; text-align: start; vertical-align: top; }
   .lookup .song-language { display: flex; flex-direction: row; justify-content: flex-start; margin: 0; align-items: center; gap: 10px; font-size: 13px; }
   .song-language select { width: auto; margin: 0; }
   .lookup-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; justify-self: start; }

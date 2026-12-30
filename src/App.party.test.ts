@@ -26,6 +26,7 @@ afterEach(async () => {
 it("uses only the party session for search, playback, history and ownership on the normal queue", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
   const audio = vi.fn();
   vi.stubGlobal("Audio", audio);
   const track = { id: "deezer:1", provider: "deezer", title: "First", artist: "Band" };
@@ -42,10 +43,13 @@ it("uses only the party session for search, playback, history and ownership on t
   const artist = { provider: "discogs", id: "42" };
   const release = { release: { provider: "discogs", id: "123" }, title: "Second album", sourceUrl: "https://www.discogs.com/release/123",
     format: "Vinyl, LP, Album", tracks: [], credits: [{ name: "Band", artist, role: "artist credit", sourceUrl: "https://www.discogs.com/artist/42" }] };
+  let finishCatalog!: () => void;
+  const catalog = new Promise<void>(done => finishCatalog = done);
   const sent: { name: string; arguments: Record<string, unknown> }[] = [];
   const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
     const request = JSON.parse(String(init?.body ?? "{}"));
     sent.push(request);
+    if (request.name === "search_source" && request.arguments.sourceIds[0] === "discogs") await catalog;
     if (request.name === "party_vote_skip") view.you.votedToSkip = true;
     const result = request.name === "get_party_state" ? view :
       request.name === "ui_list_tracks_page" ? { tracks: [{ ...track, id: "local:1", title: "Shared song", provider: "local", providerId: "1", provenance: {} }], total: 1 } :
@@ -68,6 +72,7 @@ it("uses only the party session for search, playback, history and ownership on t
   cleanup = () => unmount(app);
   const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
   await vi.waitFor(() => expect(button(".party-vote")?.textContent).toContain("Vote to skip · 2 of 3"), { timeout: 5000 });
+  expect(button(".party-session").textContent).toContain("1 of 3 queued");
   expect(button(".player .player-track-title").textContent).toContain("First");
   await vi.waitFor(() => expect(button('.track-title[title="Add to party queue"]')?.textContent).toContain("Shared song"), { timeout: 5000 });
   expect(button(".collection-play, .collection-shuffle")).toBeNull();
@@ -93,6 +98,8 @@ it("uses only the party session for search, playback, history and ownership on t
   button("form.search-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(button(".result-row .track-title")?.title).toBe("Add to party queue"));
   expect(sent.find(row => row.name === "search_source")?.arguments.kinds).toEqual(["track", "artist", "album"]);
+  expect(button('[aria-label="Open album: Second album"]')).toBeNull();
+  finishCatalog();
   button(".result-row .track-title").click();
   await vi.waitFor(() => expect(sent).toContainEqual({ name: "party_add_to_queue", arguments: { trackId: "deezer:2" } }));
   expect(new GuestStore(localStorage, "fixture").history().map(row => row.track?.provenance)).toEqual([{ partyName: "Test party" }]);
@@ -106,7 +113,7 @@ it("uses only the party session for search, playback, history and ownership on t
   await vi.waitFor(() => expect(button(".artist-page")?.textContent).toContain("Fixture biography"), { timeout: 4000 });
   expect(button(".collection-play, .collection-shuffle")).toBeNull();
   button('[aria-label="Open fullscreen lyrics"]').click();
-  await vi.waitFor(() => expect(sent.some(call => call.name === "get_lyrics")).toBe(true));
+  await vi.waitFor(() => expect(sent.find(call => call.name === "get_lyrics")?.arguments.visibleTrack).toMatchObject({ trackId: track.id, durationSeconds: 180 }));
   view.capabilities.lyrics = view.capabilities.savedLibrary = view.capabilities.catalogPages = false;
   await webDevice.party!.refresh();
   await vi.waitFor(() => expect(button('.lyrics-panel, [aria-label="Open fullscreen lyrics"], .result-row, .artist-page, .collection-play')).toBeNull());
@@ -128,3 +135,69 @@ it("uses only the party session for search, playback, history and ownership on t
   expect(document.body.textContent).not.toContain("Save this party's playlist");
   expect(http.allows("party_add_to_queue")).toBe(false);
 }, 15000);
+
+it("freezes controls offline, recovers on focus and saves only the heard playlist after end", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const save = vi.spyOn(await import("./lib/save-text-file"), "saveTextFile").mockResolvedValue(null);
+  const track = { id: "local:1", title: "Sea", artist: "Wave" };
+  const view = { active: true, partyName: "Night", status: "paused",
+    nowPlaying: { entryId: "a", track, addedBy: "Host", pausedBy: "Ann" },
+    history: [{ ...track, addedBy: "Jo\n#extra" }],
+    capabilities: { version: 1, skip: "direct", sources: [], pause: false } };
+  let offline = false;
+  const http = new HttpTransport({ guest: true, fetch: async () => {
+    if (offline) throw new Error("offline");
+    return Response.json({ structuredContent: { result: view } });
+  } });
+  setTransport(http);
+  webDevice.attachParty(http, "fixture", 60000);
+  const app = mount(App, { target: document.body });
+  cleanup = () => unmount(app);
+  const skip = () => document.querySelector(".party-vote")?.textContent;
+  await vi.waitFor(() => expect(skip()).toContain("Skip"));
+  expect(document.body.textContent).toContain("Paused by Ann");
+  offline = true;
+  await webDevice.party!.refresh();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Connecting to the party"));
+  expect(skip()).toBeFalsy();
+  offline = false;
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(skip()).toContain("Skip"));
+  view.active = false;
+  await webDevice.party!.refresh();
+  const exportButton = () => [...document.querySelectorAll("button")].find(b => b.textContent === "Save this party's playlist");
+  await vi.waitFor(() => expect(exportButton()).toBeTruthy());
+  expect(document.querySelector("footer.player, .library-sidebar, .party-session")).toBeNull();
+  exportButton()!.click();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith(expect.stringMatching(/^Night .*m3u8$/), expect.stringContaining("Wave - Sea (added by Jo #extra)"), "audio/x-mpegurl"));
+  save.mockRestore();
+});
+
+it("restores a party search on hard reload after a slow first grant", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const boot = vi.spyOn(await import("./lib/boot-address"), "takeBootAddress").mockReturnValueOnce("#/search/Glass");
+  let ready!: () => void;
+  const grant = new Promise<void>(resolve => ready = resolve);
+  const sources: string[] = [];
+  const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    if (request.name === "get_party_state") {
+      await grant;
+      return Response.json({ structuredContent: { result: { active: true, capabilities: { version: 1, sources: ["deezer"] } } } });
+    }
+    if (request.name === "search_source") sources.push(...request.arguments.sourceIds);
+    return Response.json({ structuredContent: { result: { results: [], complete: true } } });
+  } });
+  setTransport(http);
+  webDevice.attachParty(http, "fixture", 60000);
+  const app = mount(App, { target: document.body });
+  cleanup = () => unmount(app);
+  boot.mockRestore();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Connecting to the party"));
+  expect(sources).toEqual([]);
+  ready();
+  await vi.waitFor(() => expect(sources).toEqual(["deezer"]), { timeout: 4000 });
+  expect(document.querySelector<HTMLInputElement>(".search-form input")?.value).toBe("Glass");
+});

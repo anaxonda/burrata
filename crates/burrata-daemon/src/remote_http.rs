@@ -869,8 +869,13 @@ async fn gated_call(
                 .filter(|id| !id.is_empty() && id.len() <= 2000)
                 .ok_or_else(party_denied)?;
             let ctx = &state.service.ctx;
-            let row = crate::off_worker(|| state.service.party.lyric_listing(ctx, rules, id))
-                .ok_or_else(party_denied)?;
+            let row = crate::off_worker(|| {
+                state
+                    .service
+                    .party
+                    .lyric_listing(ctx, rules, &device.id, id)
+            })
+            .ok_or_else(party_denied)?;
             lyric_track = Some(json!({
                 "trackName":row["title"], "artistName":row["artist"],
                 "albumName":row["album"].as_str().filter(|s| !s.trim().is_empty()),
@@ -1418,6 +1423,9 @@ async fn gated_call(
         ) {
             burrata_service::tracks::clear_provenance(&mut result);
         }
+    }
+    if device.is_party_guest() && name == "search_source" {
+        state.service.party.remember_search(&device.id, &result);
     }
     Ok(result)
 }

@@ -57,7 +57,7 @@
 {/snippet}
 {#if roles}
   {#if starter}
-    <div class="banner" data-testid="party-starter-bar">{@render controls(roles)}{#if addError}<span role="alert">{addError}</span>{/if}</div>
+    <div class="banner" data-party-speaker data-testid="party-starter-bar">{@render controls(roles)}{#if addError}<span role="alert">{addError}</span>{/if}</div>
   {:else}{@render controls(roles)}{/if}
 {/if}
 <style>

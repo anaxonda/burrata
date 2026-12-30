@@ -89,19 +89,6 @@ html.page-scroll .app-shell.phone > main :is(.playlist-selection-actions, .selec
   bottom: var(--page-bottom);
 }
 
-/* ---- The party guest page's lists ------------------------------------------------------------------------------- */
-html.page-scroll .party-guest:not([data-tab="now"]) {
-  position: relative; inset: auto; min-height: 100dvh; padding-bottom: var(--party-bottom, 120px);
-}
-html.page-scroll .party-guest:not([data-tab="now"]) .panes { flex: 1 0 auto; }
-html.page-scroll .party-guest:not([data-tab="now"]) .pane { flex: 0 0 auto; overflow: visible; }
-html.page-scroll .party-guest:not([data-tab="now"]) :is(.search-panel, .search-content) { flex: 0 0 auto; height: auto; min-height: 0; overflow: visible; }
-html.page-scroll .party-guest:not([data-tab="now"]) .bottom {
-  display: block; position: fixed; z-index: 56; left: 0; right: 0; bottom: 0; max-width: 32rem; margin: 0 auto; background: var(--base);
-}
-@media (max-height: 500px) {
-  html.page-scroll .party-guest:not([data-tab="now"]) .bottom { max-width: 56rem; }
-}
 /* Long lists swap their rows themselves: the browser's scroll anchoring would run away on a fast jump, also when it
    holds on to something below the list. Search keeps it: results arrive above the row being read. */
 html.page-scroll:has(.desktop-track-list, .track-list-viewport.virtualized):not(:has(.search-panel)) { overflow-anchor: none; }

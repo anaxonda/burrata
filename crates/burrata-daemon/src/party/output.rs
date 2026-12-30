@@ -769,6 +769,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saving_a_paused_unplayed_party_creates_no_playlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let before = ctx.store.user_created_playlist_ids().unwrap();
+        let ((guest, _, _), _) = p
+            .join(p.generation().as_deref(), Some("Ann"), None)
+            .unwrap();
+        let track = Track {
+            id: "deezer:123".into(),
+            provider: "deezer".into(),
+            provider_id: "123".into(),
+            title: "Song".into(),
+            ..Default::default()
+        };
+        ctx.store.cache_track(&track).unwrap();
+        {
+            let mut state = p.lock();
+            let active = state.as_mut().unwrap();
+            active.speaker = Some(guest.id.clone());
+            active.output = Some(Output::default());
+        }
+        CALLER
+            .scope(
+                guest,
+                p.tool(ctx, "party_add_to_queue", &json!({"trackId":track.id})),
+            )
+            .await
+            .unwrap();
+        let view = p.host_view(ctx).unwrap();
+        assert_eq!(view["status"], "paused");
+        assert_eq!(view["nowPlaying"]["track"]["id"], track.id);
+        let result = p
+            .tool(ctx, "party_end", &json!({"savePlaylist":true}))
+            .await
+            .unwrap();
+        assert!(result["playlist"].is_null());
+        assert_eq!(ctx.store.user_created_playlist_ids().unwrap(), before);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn guest_start_has_an_empty_queue_and_preserves_listening_session() {
         let dir = tempfile::tempdir().unwrap();
         let host = test_host(dir.path()).await;

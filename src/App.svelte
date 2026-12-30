@@ -13659,7 +13659,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     backRoutes = rootBehind && (view !== "library" || libraryBrowser.entity) ? [rootBehind] : []; forwardRoutes = [];
   }
   $effect(() => {
-    if (pageHistoryInstalled || startupPending || startupLibraryPagePending) return;
+    // The first grant resets restricted pages. Restore a reloaded route only
+    // after that reset, using the actual party sources and library permissions.
+    if (pageHistoryInstalled || startupPending || startupLibraryPagePending || (remoteParty && !partyView)) return;
     untrack(() => {
       installPageHistory({
         depth: () => backRoutes.length,
@@ -13849,6 +13851,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
 <div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+  {#if remoteParty && webDevice.ended}
+    <section class="party-ended">
+      <h1 role="status" data-testid="guest-ended">{webDevice.ended}</h1>
+      {#if remoteParty.playlist}
+        {@const saved = remoteParty.playlist}
+        <button type="button" onclick={() => void savePartyPlaylist(saved).catch(failure => setNotice(String(failure)))}>Save this party's playlist</button>
+      {/if}
+      {#if notice}<p role="status">{notice}</p>{/if}
+    </section>
+  {:else}
   {#if serverUnreachable}<div class="server-offline-notice" role="status"><span>{location.host}</span><span>&nbsp;not reachable — retrying…</span></div>{/if}
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} personalEntries={!hostTools && page.personal} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} showRadio={!hostTools && page.views!.includes("radio")} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
@@ -13886,7 +13898,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {#if remoteParty && !webDevice.ended}
       <div class="party-bar party-session" bind:offsetHeight={partyBarHeight}>
         {#if partyView}
-          <strong>{partyView.partyName || "Party"}</strong>
+          <strong>{partyView.partyName || partyView.settings?.hostName || "Party"}</strong>
           {#if partyView.you}
             {#if renamingParty}
               <form onsubmit={event => { event.preventDefault(); void renamePartyGuest(); }}>
@@ -13899,6 +13911,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {@const wait = partyState?.you?.nextAddInSeconds ?? 0}
             <span>{wait ? addBlockedReason(partyView.you, wait) : limitText(partyView.you)}</span>
           {/if}
+          {#if partyView.nowPlaying?.pausedBy && partyState?.paused}<span>Paused by {partyView.nowPlaying.pausedBy}</span>{/if}
           {#if partyView.roles}<PartyControls integrated summary={partyView.roles} onchange={() => remoteParty?.refresh()} />{/if}
           {#if partyView.speakerAvailable}<PartySpeaker />{/if}
         {:else}<span role="status">Connecting to the party…</span>{/if}
@@ -13972,10 +13985,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#if !showFullNowPlaying}{@render deviceDownload()}{/if}
     {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>
-      {#if remoteParty?.playlist}
-        {@const saved = remoteParty.playlist}
-        <button type="button" onclick={() => void savePartyPlaylist(saved).catch(failure => setNotice(String(failure)))}>Save this party's playlist</button>
-      {/if}
     {:else if webDevice.active?.guest && webDevice.sharingClosed}<p class="banner error" role="status" data-testid="guest-sharing-closed">{SHARING_CLOSED_TEXT}</p>{/if}
     {#if phoneHomeShown}
       <PhoneLibraryHome views={page.views} empty={hostTools ? "" : webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…"} lastOpened={phoneSection} onOpen={id => void openHomeSection(id)} {runningDownloads} failedDownloads={failedDownloads.length} />
@@ -15760,6 +15769,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   </footer>
   <LibraryCleanup open={showLibraryCleanup} {call} onClose={() => showLibraryCleanup=false} onRemoved={() => requestLocalPrefixRefresh(undefined,true)} />
   <EnrichmentReview open={showEnrichmentReview} {call} onClose={() => showEnrichmentReview=false} onChanged={() => requestLocalPrefixRefresh(undefined,true)} />
+  {/if}
 </div>
 
 {#if relocatePreview}
@@ -15774,11 +15784,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
 
 <style>
+  .party-ended { grid-area: 1 / 1 / -1 / -1; margin: auto; padding: 1rem; text-align: center; }
+  .party-ended h1 { color: var(--party); font-size: 1.4rem; }
   .party-bar { flex: none; display: flow-root; }
   .app-shell { --party: #e879f9; }
   .app-shell.light { --party: #a21caf; }
   .party-session { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .35rem .75rem; background: color-mix(in srgb, var(--party) 12%, var(--base)); }
-  .party-session strong { color: var(--party); overflow-wrap: anywhere; }
+  .party-session strong { color: var(--party); }
+  .party-session strong, .party-session > button { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .party-session form { display: flex; max-width: 100%; }
+  .party-session input { min-width: 0; }
   .party-vote { font-size: .78rem; max-width: 8rem; white-space: normal; line-height: 1.15; }
   .now-playing-load-state {
     position: fixed;

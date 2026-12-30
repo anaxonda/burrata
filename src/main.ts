@@ -50,8 +50,26 @@ const startPageScroll = () => { if (!tauriApp() && !inAndroidApp()) installPageS
 
 /** Browser mode: HTTP transport, pairing screen until the cookie session exists. */
 async function startWeb(): Promise<boolean> {
+  // A tab can outlive a deployment. Retry missing chunks once per tab,
+  // without interrupting playback or a speaker transfer.
+  window.addEventListener("vite:preloadError", event => {
+    if (!navigator.onLine || document.querySelector("[data-party-speaker]") || webDevice.partyView?.speakerAvailable) return;
+    try {
+      const key = "burrata.assetReload";
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+      event.preventDefault();
+      location.reload();
+    } catch { /* With no loop guard, leave the normal retry UI in charge. */ }
+  });
   const http = new HttpTransport({
     onUnauthorized: () => {
+      if (webDevice.party) {
+        // Re-enter through pairing so public status distinguishes removal from end.
+        history.replaceState(null, "", location.pathname + location.search);
+        location.reload();
+        return;
+      }
       // Say why the entry form came back (an expired or revoked guest) instead of reloading silently.
       try { if (sessionStorage.getItem("burrata.guest.active") === "1") sessionStorage.setItem("burrata.guest.endedReason", "Your guest access has ended."); } catch { /* storage unavailable */ }
       location.reload();
@@ -71,7 +89,7 @@ async function startWeb(): Promise<boolean> {
   });
   setTransport(http);
   // A browser that was paired before will almost surely open the app: fetch its code while the session check runs.
-  try { if (localStorage.getItem(PAIRED_HINT_KEY) === "1") { void loadApp().catch(() => {}); void loadPlayer().catch(() => {}); } } catch { /* no storage */ }
+  try { if (localStorage.getItem(PAIRED_HINT_KEY) === "1") { void loadApp().catch(() => {}); } } catch { /* no storage */ }
   let session;
   try {
     session = await fetchSession();
@@ -104,13 +122,9 @@ async function startWeb(): Promise<boolean> {
     return false;
   }
   if (session.party) {
-    // A party guest sees the party view (search, queue, add, vote), not the full app.
-    http.setGuest(true);
-    const { default: PartyGuest } = await import("./PartyGuest.svelte");
-    startPageScroll();
-    followSystemPageTone();
-    mount(PartyGuest, { target, props: { name: session.displayName ?? "" } });
-    return false;
+    useGuestManifest();
+    webDevice.attachParty(http, session.hostId ?? location.origin);
+    return true;
   }
   http.setGuest(session.role === "guest");
   if (session.role === "guest") useGuestManifest();

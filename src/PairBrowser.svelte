@@ -100,7 +100,7 @@
       if (guestEntry && !guestEntryRequiresCode) code = "";
       partyOn = status.party === true;
       if (partyCode ? status.party === false : hash !== "#guest" && wasInParty()) {
-        partyNotice = status.party ? "You are no longer in this party. Ask the host for the link again." : "The party has ended";
+        partyNotice = status.party ? "You are no longer in this party. Ask the host for the link again." : "The party has ended.";
       }
       return true;
     } catch {
@@ -142,6 +142,7 @@
     try {
       savePartyName(name);
       const session = await pairBrowser({ code, name: name.trim(), client: partyClientId() });
+      forgetLastParty();
       markPartyJoined(true);
       history.replaceState(null, "", location.pathname + location.search);
       onPaired(session);

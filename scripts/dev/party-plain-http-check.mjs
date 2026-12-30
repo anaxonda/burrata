@@ -43,23 +43,26 @@ try {
   await ev(`(()=>{const i=document.querySelector('[data-testid=party-name]');i.value='Ann';i.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
   await sleep(300);
   await ev(`document.querySelector('[data-testid=party-join] form button[type=submit]').click()`);
-  await waitFor("!!document.querySelector('[data-testid=party-guest]')", "the guest view");
+  await waitFor("!!document.querySelector('.party-session strong')", "the guest view");
   check("the guest joins the party over plain http", true);
   await shot("guest-joined");
-  await ev(`(()=>{const i=document.querySelector('[data-testid=party-search]');i.value='guestsong';i.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
+  await ev(`location.hash = "#/search"`);
+  await waitFor("!!document.querySelector('.search-form input')", "search");
+  await ev(`(()=>{const i=document.querySelector('.search-form input');i.value='guestsong';i.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
   await sleep(300);
-  await ev(`document.querySelector('.pane form button').click()`);
-  await waitFor("document.querySelectorAll('[data-testid=party-results] li').length > 0", "search results");
-  await ev(`[...document.querySelectorAll('[data-testid=party-results] button')].find(b=>/^Add$/.test(b.textContent)).click()`);
-  await waitFor("/Added/.test(document.querySelector('[data-testid=party-notice]')?.textContent || '')", "the Added confirmation");
+  await ev(`document.querySelector('.search-form').requestSubmit()`);
+  await waitFor("document.querySelectorAll('.result-row .track-title').length > 0", "search results");
+  await ev(`document.querySelector('.result-row .track-title').click()`);
+  await waitFor("/Added/.test(document.querySelector('.banner.notice')?.textContent || '')", "the Added confirmation");
   check("the guest searched and added a track", true);
   await shot("guest-added");
-  await waitFor("!document.querySelector('[data-testid=party-notice]')", "the Added confirmation to disappear", 15000);
+  await waitFor("!document.querySelector('.banner.notice')", "the Added confirmation to disappear", 15000);
   check("the Added confirmation disappears by itself", true);
-  const queue = await ev(`document.querySelector('[data-testid=party-up-next-count]')?.textContent || ''`);
-  await ev(`[...document.querySelectorAll('.tabs button')].find(b=>/Queue/.test(b.textContent)).click()`);
-  await waitFor("document.querySelectorAll('[data-testid=party-queue] li:not(.muted)').length === 1", "the queued track");
-  check("Up next counts the one upcoming track", /\(1\)/.test(await ev(`document.querySelector('[data-testid=party-up-next-count]')?.textContent || ''`)), queue);
+  await ev(`document.querySelector('.app-shell.phone .now-playing-open, .app-shell:not(.phone) .queue-toggle').click()`);
+  await sleep(400);
+  await ev(`document.querySelector('.phone #np-queue')?.click()`);
+  await waitFor("!!document.querySelector('[data-queue-index]')", "the queued track");
+  check("the guest can remove the one upcoming song", await ev(`document.querySelectorAll('[data-queue-index] button[aria-label^="Remove "]').length === 1`));
   await shot("guest-queue");
 
   // Everything else is refused over plain http, from the guest's own session.

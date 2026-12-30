@@ -276,6 +276,25 @@ fn decode_audio_page_cursor(
     Ok(cursor)
 }
 
+/// An offline second page through the normal discovery and caching path.
+#[cfg(feature = "test-support")]
+pub fn buffered_track_cursor(query: &str, track: Track) -> String {
+    let source = track.provider.clone();
+    encode_discovery_cursor(&DiscoveryBufferCursor {
+        source_id: source.clone(),
+        query: query.into(),
+        kinds: vec!["track".into()],
+        isrc: None,
+        uploaded: None,
+        provider_cursor: None,
+        buffered: vec![track_result(&source, track)],
+        complete: true,
+        progress: None,
+        warnings: vec![],
+    })
+    .unwrap()
+}
+
 fn encode_discovery_cursor(cursor: &DiscoveryBufferCursor) -> Result<String, String> {
     let bytes = serde_json::to_vec(cursor).map_err(|error| error.to_string())?;
     Ok(format!(

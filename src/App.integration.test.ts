@@ -9324,6 +9324,14 @@ describe("saved recording navigation", () => {
         requestId: "forbidden-settings", target: { kind: "view", view: "settings", settingsCategory: "connections", settingsTarget: "devices-sharing-title" },
       } });
       await settle();
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "forbidden-settings", status: "failed" }));
+      const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 30));
+      eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 2, payload: {
+        requestId: "allowed-settings", target: { kind: "view", view: "settings", settingsCategory: "general", settingsTarget: "animations-setting" },
+      } });
+      await settle();
+      bounds.mockRestore();
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "allowed-settings", status: "complete" }));
       expect(document.querySelector("#devices-sharing-title")).toBeNull();
       expect(document.querySelector(".settings-nav [aria-current=page]")?.textContent).toBe("General");
       expect(mocks.call.mock.calls.filter(([name]) => ["get_settings", "save_settings", "update_settings", "get_loudness_settings", "get_device_sync_status", "get_guest_access"].includes(name))).toEqual([]);

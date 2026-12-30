@@ -64,7 +64,7 @@
     if (!fullscreen || !panel) return;
     const node = panel, marker = document.createComment("lyrics-panel");
     // Inside the app's root element, which holds the theme colours (a menu had no background without them).
-    const home = node.closest(".app-shell, .party-guest") ?? document.body;
+    const home = node.closest(".app-shell") ?? document.body;
     node.before(marker);
     home.append(node);
     node.focus();

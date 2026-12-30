@@ -161,11 +161,18 @@ export class PartySpeaker {
           }
           if (state.output.release || state.playback?.nowPlaying?.paused) { audio.pause(); return; }
         }
+        // removeOwn remains legal until the server records this occurrence.
+        if (state.output.target || state.output.release || state.playback?.nowPlaying?.paused) { audio.pause(); return; }
+        const ack = await command("report", { position: stream.position });
+        if (this.stopped || this.stream !== stream || !ack.isSpeaker ||
+            ack.partyId !== state.partyId || ack.revision !== state.revision || ack.output.release) { this.stop(); return; }
         audio.muted = false;
+      } else if (!state.output.target) {
+        await command("report", { position: stream.position });
+        if (this.stopped) return;
       }
       clearTimeout(this.deadline);
       this.deadline = setTimeout(() => this.stop(), 10000);
-      if (!state.output.target) await command("report", { position: stream.position });
     } catch (failure) {
       const gone = !state && (failure as { code?: string } | null)?.code === "NOT_FOUND";
       if (!this.entry || gone) this.stop();

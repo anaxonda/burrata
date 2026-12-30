@@ -160,7 +160,7 @@
   $effect(() => { if (!embedded) setNowPlayingPage({ ambient: ambientBackground, floor: softCover?.floor ?? null, luma: backdropLuma }); });
   $effect(() => { if (!embedded) return () => setNowPlayingPage(null); });
   /** The backdrop lives beside the app shell content, not inside the (sometimes half-width) view, so it spans the whole screen. */
-  function portal(node: HTMLElement) { (node.closest(".app-shell, .party-guest") ?? document.body).appendChild(node); return { destroy() { node.remove(); } }; }
+  function portal(node: HTMLElement) { (node.closest(".app-shell") ?? document.body).appendChild(node); return { destroy() { node.remove(); } }; }
   const reducedMotion = $derived(reducedMotionPref.value);
   const driftCycle = $derived(driftSeconds(backgroundMovement, reducedMotion));
   let discEl = $state<HTMLElement>();

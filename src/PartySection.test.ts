@@ -9,10 +9,11 @@ const h = vi.hoisted(() => ({
   calls: [] as [string, unknown][],
   hostPlaybackEngine: undefined as boolean | undefined,
   active: true,
+  partyId: "",
 }));
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true, hostPlaybackEngine: h.hostPlaybackEngine }),
-  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); if (tool === "get_guest_access") return { guests: [] }; if (tool === "list_collections" || tool === "get_radio_stations") return []; return { active: h.active, partyName: "Lena's party", settings: { hostName: "Lena's party", queueLimit: 3, skipMode: "vote" }, link: null, guests: [{ id: "g1", name: "Ann", connected: true, pending: 2, adds: 2, joinedAt: 0 }] }; },
+  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); if (tool === "get_guest_access") return { guests: [] }; if (tool === "list_collections" || tool === "get_radio_stations") return []; return { ...(h.partyId ? { partyId: h.partyId, defaults: { lyrics: true } } : {}), active: h.active, partyName: "Lena's party", settings: { hostName: "Lena's party", queueLimit: 3, skipMode: "vote" }, link: null, guests: [{ id: "g1", name: "Ann", connected: true, pending: 2, adds: 2, joinedAt: 0 }] }; },
 }));
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 vi.mock("./ShareQrView.svelte", () => ({ default: () => {} }));
@@ -34,6 +35,7 @@ afterEach(() => {
   h.calls = [];
   h.hostPlaybackEngine = undefined;
   h.active = true;
+  h.partyId = "";
 });
 
 describe("PartySection party name", () => {
@@ -229,4 +231,29 @@ it("defaults lone voting on, only shows it for votes and saves off", async () =>
   target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
   await tick();
   expect(h.calls).toContainEqual(["set_party_settings", { arguments: { singleGuestSkip: false, skipMode: "vote" } }]);
+});
+
+it.each(["ended", "replaced"])("discards a dirty running draft when the party is %s", async change => {
+  vi.useFakeTimers();
+  try {
+    h.partyId = "first";
+    const instance = mount(PartySection, { target: document.body, props: { running: true, intervalMs: 1000 } });
+    destroy = () => unmount(instance);
+    await vi.advanceTimersByTimeAsync(10);
+    document.querySelector<HTMLButtonElement>("#guest-permissions")!.click();
+    await tick();
+    const tabs = () => document.querySelectorAll<HTMLButtonElement>(".permission-tabs button");
+    tabs()[2]!.click(); await tick();
+    document.querySelector<HTMLInputElement>("#party-lyrics")!.click(); await tick();
+    expect(tabs()[0]!.disabled).toBe(true);
+    h.active = change !== "ended";
+    h.partyId = "second";
+    await vi.advanceTimersByTimeAsync(1100);
+    for (const tab of [tabs()[0]!, tabs()[1]!]) {
+      expect(tab.disabled).toBe(false);
+      tab.click(); await tick();
+      expect(tab.getAttribute("aria-pressed")).toBe("true");
+    }
+    expect(document.querySelector<HTMLInputElement>("#party-lyrics")!.checked).toBe(true);
+  } finally { vi.useRealTimers(); }
 });

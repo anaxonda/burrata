@@ -8,8 +8,9 @@ import type { Track } from "./types";
 type Request = <T>(tool: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<T>;
 export const PARTY_ADD = "Add to party queue";
 
-export function partyTrack({ track }: PartyItem): Track {
+export function partyTrack({ track, duration }: PartyItem): Track {
   return { ...track, title: track.title || "Unknown track", artist: track.artist ?? "",
+    durationSeconds: track.durationSeconds || duration,
     provider: track.provider ?? "", providerId: "", sourceUrl: "", favorite: false,
     artworkUrl: partyArtworkSources(track)[0], provenance: {} } as Track;
 }
@@ -21,7 +22,6 @@ export class PartyPlayer implements PlayerController {
   private write?: AbortController;
   private reconciling = false;
   failure: unknown;
-  skipped = false;
   private sample?: PlayerState;
   private sampledAt = 0;
   private heard?: string | null;
@@ -188,15 +188,14 @@ export class PartyPlayer implements PlayerController {
   }
 
   // Guest controls follow the party rule even when the guest also has host controls.
-  async guestSkip(signal?: AbortSignal) {
+  private async guestSkip(signal?: AbortSignal) {
     const mode = this.page.skip;
     if (!this.supports({ action: "next" }) || mode === "off" ||
         (mode === "vote" && (!this.sample?.skip || !this.sample.you || this.sample.you.votedToSkip))) {
       throw new Error("Could not vote.");
     }
     await this.mutate(async send => {
-      const result = await send<{ skipped: boolean }>("party_vote_skip");
-      this.skipped = result?.skipped === true;
+      await send("party_vote_skip");
     }, signal);
   }
 
@@ -208,7 +207,6 @@ export class PartyPlayer implements PlayerController {
         const track = cmd.tracks[cmd.action === "play" ? cmd.index : 0]!;
         await send("party_add_to_queue", { trackId: track.id, ...(cmd.action === "queue" && cmd.mode === "next" ? { playNext: true } : {}) });
       } else if (cmd.action === "remove" || this.page.manageParty) {
-        this.skipped = cmd.action === "next";
         const entryId = cmd.action === "remove" ? this.sample?.queueEntryIds?.[cmd.index] : this.sample?.entryId;
         const { partyId, revision } = await send<{ partyId: string; revision: number }>("party_control", { action: "state" });
         const action = cmd.action === "remove" && !this.page.manageParty ? "removeOwn" :

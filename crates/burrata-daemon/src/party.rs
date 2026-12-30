@@ -830,6 +830,10 @@ fn now_unix() -> u64 {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GuestRec {
+    // Public results seen by this guest may differ from a host's edited listing.
+    // Do not persist the guest's searches in the recovery checkpoint.
+    #[serde(skip)]
+    search_rows: VecDeque<Value>,
     name: String,
     client: Option<String>,
     #[serde(with = "recovery::age")]
@@ -1352,19 +1356,64 @@ impl Party {
             .map(|a| a.rules.clone())
     }
 
+    pub(crate) fn remember_search(&self, actor: &str, page: &Value) {
+        let mut state = self.lock();
+        let Some(guest) = state.as_mut().and_then(|a| a.guests.get_mut(actor)) else {
+            return;
+        };
+        for row in page["results"].as_array().into_iter().flatten() {
+            let track = &row["track"];
+            if !row["sourceId"]
+                .as_str()
+                .is_some_and(|s| GUEST_SEARCH_SOURCES.contains(&s))
+                || !track["id"]
+                    .as_str()
+                    .and_then(|id| id.split_once(':'))
+                    .is_some_and(|(provider, _)| GUEST_SEARCH_SOURCES.contains(&provider))
+            {
+                continue;
+            }
+            let listing = json!({"id":track["id"], "title":track["title"], "artist":track["artist"],
+                "album":track["album"], "durationSeconds":track["durationSeconds"]});
+            if listing.to_string().len() <= 4096 {
+                guest.search_rows.push_front(listing);
+                guest.search_rows.truncate(200);
+            }
+        }
+    }
+
     pub(crate) fn lyric_listing(
         &self,
         ctx: &ServiceCtx,
         rules: &PartySettings,
+        actor: &str,
         id: &str,
     ) -> Option<Value> {
-        let view = self
-            .lock()
-            .as_ref()
-            .and_then(|a| self.queue_view(ctx, a, false).ok());
-        if let Some(view) = view {
-            if let Some(row) = std::iter::once(&view["nowPlaying"])
-                .chain(view["queue"].as_array().into_iter().flatten())
+        {
+            let state = self.lock();
+            let active = state.as_ref()?;
+            let guest = active.guests.get(actor)?;
+            let searched = guest.search_rows.iter().find(|row| row["id"] == id);
+            let view = self.queue_view(ctx, active, false).ok().unwrap_or_default();
+            let current = &view["nowPlaying"];
+            if current["track"]["id"] == id {
+                let mut listing = searched.unwrap_or(&current["track"]).clone();
+                if !listing["durationSeconds"].as_f64().is_some_and(|d| d > 0.)
+                    && current["duration"]
+                        .as_f64()
+                        .is_some_and(|d| (1.0..=3600.0).contains(&d))
+                {
+                    listing["durationSeconds"] = current["duration"].clone();
+                }
+                return Some(listing);
+            }
+            if let Some(row) = searched {
+                return Some(row.clone());
+            }
+            if let Some(row) = view["queue"]
+                .as_array()
+                .into_iter()
+                .flatten()
                 .find(|row| row["track"]["id"] == id)
             {
                 return Some(row["track"].clone());
@@ -1482,6 +1531,7 @@ impl Party {
         active.guests.insert(
             session.0.id.clone(),
             GuestRec {
+                search_rows: VecDeque::new(),
                 name: name.clone(),
                 client: sanitize_client(client),
                 joined: Instant::now(),
@@ -2073,6 +2123,7 @@ impl Party {
             active.guests.insert(
                 id.into(),
                 GuestRec {
+                    search_rows: VecDeque::new(),
                     name: "Guest".into(),
                     client,
                     joined: Instant::now(),
@@ -3066,6 +3117,18 @@ mod tests {
         assert_eq!(repeated["settings"], view["settings"]);
         assert!(!current_settings(ctx).lyrics);
         assert!(library_shared(&current_settings(ctx)));
+        host.shutdown().await;
+        let mut config = crate::DaemonConfig::new(dir.path().to_owned());
+        config.secrets_file = Some(dir.path().join("test-secrets"));
+        let host = crate::start(config).await.unwrap();
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let recovered = p.tool(ctx, "get_party", &json!({})).await.unwrap();
+        assert_eq!(&recovered["partyId"], id);
+        assert_eq!(recovered["settings"], view["settings"]);
+        assert_eq!(recovered["defaults"], next["defaults"]);
+        assert!(!current_settings(ctx).lyrics);
+        assert!(library_shared(&current_settings(ctx)));
         p.tool(ctx, "party_end", &json!({})).await.unwrap();
         let restarted = p.tool(ctx, "party_start", &json!({})).await.unwrap();
         assert_eq!(restarted["settings"], next["defaults"]);
@@ -3524,7 +3587,7 @@ mod tests {
         let host = test_host(dir.path()).await;
         let p = &host.service.party;
         let ctx = &host.service.ctx;
-        let ((_, session, _), _) = p.join(p.generation().as_deref(), None, None).unwrap();
+        let ((member, session, _), _) = p.join(p.generation().as_deref(), None, None).unwrap();
         let remote = RemoteState::new(
             host.service.clone(),
             host.devices.clone(),
@@ -3646,6 +3709,120 @@ mod tests {
                 ctx.store.get_json_preference(&key).unwrap().as_ref(),
                 Some(&choice)
             );
+        }
+
+        p.tool(ctx, "set_party_settings", &json!({"shareLibrary":false}))
+            .await
+            .unwrap();
+        let request = async |name: &str, arguments: Value| {
+            let call = serde_json::from_value(json!({"name":name,"arguments":arguments})).unwrap();
+            let (_, axum::Json(reply)) = lyrics::TEST_RECORD
+                .scope(
+                    ("42".into(), record.clone()),
+                    call_response(&remote, &headers, Ok(axum::Json(call)), false),
+                )
+                .await;
+            assert_eq!(reply["isError"], false, "{name}: {reply}");
+            reply["structuredContent"]["result"].clone()
+        };
+
+        // The public listing has no length, but this particular occurrence has
+        // an engine duration. The request's forged duration must not be used.
+        let short = Track {
+            id: "deezer:456".into(),
+            provider_id: "456".into(),
+            duration_seconds: None,
+            ..track.clone()
+        };
+        empty_queue(engine(ctx).unwrap()).await.unwrap();
+        ctx.store.cache_track(&short).unwrap();
+        let playing = Track {
+            duration_seconds: Some(180.),
+            ..short.clone()
+        };
+        engine(ctx)
+            .unwrap()
+            .execute(json!({"action":"restore","tracks":[playing]}))
+            .await
+            .unwrap();
+        let entry = engine(ctx).unwrap().queue_position().0[0].clone();
+        p.lock().as_mut().unwrap().earlier.insert(entry);
+        forged["trackId"] = json!(short.id);
+        let state = request("get_party_state", json!({})).await;
+        assert_eq!(state["nowPlaying"]["track"]["id"], short.id);
+        assert!(state["nowPlaying"]["track"]["durationSeconds"].is_null());
+        assert_eq!(state["nowPlaying"]["duration"], 180.0);
+        let candidates = request("search_lyric_candidates", json!({"visibleTrack":forged})).await;
+        assert_eq!(candidates["scopeId"], scope);
+        assert_eq!(candidates["candidates"][0]["automaticMatch"], true);
+
+        // Exercise authenticated search, queue addition and lyrics together.
+        // Only the provider page and the playback clock are synthetic.
+        let mut previous = None;
+        for number in ["781", "782"] {
+            let result = Track {
+                id: format!("deezer:{number}"),
+                provider_id: number.into(),
+                ..track.clone()
+            };
+            assert!(ctx.store.get_track(&result.id).unwrap().is_none());
+            if previous.is_some() {
+                ctx.store
+                    .save_track(&Track {
+                        title: "Private host edit".into(),
+                        duration_seconds: Some(310.),
+                        ..result.clone()
+                    })
+                    .unwrap();
+            }
+            let cursor =
+                burrata_providers::discovery::buffered_track_cursor("Fixture", result.clone());
+            let search = json!({"query":"Fixture","sourceIds":["deezer"],"kinds":["track"],"cursor":cursor,"limit":10});
+            let page = request("search_source", search).await;
+            let id = &page["results"][0]["track"]["id"];
+            assert_eq!(id, &json!(result.id));
+            forged["trackId"] = id.clone();
+            let args = json!({"visibleTrack":forged});
+            let before = request("get_lyrics", args.clone()).await;
+            assert_eq!(before["plainLyrics"], "Public fixture");
+            assert_eq!(before["match"]["durationDeltaSeconds"], 0.0);
+            if let Some(other) = previous {
+                assert_eq!(before, other);
+            }
+            previous = Some(before.clone());
+            {
+                let mut state = p.lock();
+                let active = state.as_mut().unwrap();
+                active.speaker = Some(member.id.clone());
+                active.rules.rate_limit_seconds = 0;
+                active.output = Some(output::Output {
+                    rows: (0..QUEUE_PAGE + 2)
+                        .map(|i| json!({"entryId":format!("old-{i}"),"track":track}))
+                        .collect(),
+                    ..Default::default()
+                });
+            }
+            let added = request("party_add_to_queue", json!({"trackId":id})).await;
+            assert_eq!(added["added"], true);
+            let waiting = request("get_party_state", json!({})).await;
+            assert!(waiting["queueTotal"].as_u64().unwrap() > QUEUE_PAGE as u64);
+            assert!(!waiting["queue"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["entryId"] == added["entryId"]));
+            assert_eq!(request("get_lyrics", args.clone()).await, before);
+            {
+                let mut state = p.lock();
+                let active = state.as_mut().unwrap();
+                for i in 0..QUEUE_PAGE + 2 {
+                    active.remove_remote(ctx, &format!("old-{i}")).unwrap();
+                }
+            }
+            let live = request("get_party_state", json!({})).await;
+            assert_eq!(live["status"], "playing");
+            assert_eq!(live["nowPlaying"]["entryId"], added["entryId"]);
+            assert_eq!(request("get_lyrics", args).await, before);
         }
         host.shutdown().await;
     }

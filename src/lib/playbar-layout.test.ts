@@ -42,10 +42,8 @@ it("moves the mini progress bar in whole device pixels", () => {
   expect(drawn.size).toBe(51);
 });
 
-it("gives neither mini progress bar a transition that every position report restarts", () => {
-  for (const file of ["src/phone-layout.css", "src/PartyGuest.svelte"]) {
-    const rules = readFileSync(file, "utf8").match(/^.*\.mini-progress > span \{[^}]*\}/gm) ?? [];
-    expect(rules, file).toHaveLength(1);
-    expect(rules[0], file).not.toMatch(/transition|animation/);
-  }
+it("keeps the shared mini progress bar free of transitions that every position report restarts", () => {
+  const rules = readFileSync("src/phone-layout.css", "utf8").match(/^.*\.mini-progress > span \{[^}]*\}/gm) ?? [];
+  expect(rules).toHaveLength(1);
+  expect(rules[0]).not.toMatch(/transition|animation/);
 });

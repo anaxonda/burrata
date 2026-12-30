@@ -10,7 +10,7 @@ const arg = (n, f) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ?
 const OUT = path.resolve(arg("out", "audit-shots")), URL_BASE = arg("url", "http://127.0.0.1:14203");
 const layout = arg("layout", "");
 const ONLY = arg("only", "").split(",").filter(Boolean);
-const VPS = arg("vp", "390x844,844x390,820x1180,1440x900").split(",").map(s => s.split("x").map(Number));
+const VPS = arg("vp", "320x568,360x760,390x844,844x390,820x1180,1440x900").split(",").map(s => s.split("x").map(Number));
 const THEMES = arg("theme", "dark,light").split(",");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 fs.mkdirSync(OUT, { recursive: true });
@@ -38,6 +38,79 @@ const playing = (art, longList) => `(() => {
     if (n === "browse_remote_playlist") return { title: "Night Drive", tracks: queue, items: queue, total: queue.length, nextCursor: null };
     return inv(cmd, a); };
 })();`;
+// Shared by the party scenes' init scripts. Browser scenes use real HTTP transport
+// against a local fixture. Only owner settings use the desktop bridge.
+function auditParty({ owner = false, active = true, delegated = false, skip = "vote", voted = false, own = false, listening = false } = {}) {
+  const invoke = window.__TAURI__.core.invoke;
+  const names = ["Ann", "Jo", "Mika"];
+  const guests = names.map((name, i) => ({ name, id: "member" + i, connected: true, pending: i + 1, adds: i + 4, joinedAt: Date.now() / 1000 - 3600 + i * 60 }));
+  const titles = ["The Long Way Home (Live at the Glass Harbour Observatory)", "Slow Bloom", "Night Drive", "Tide Table", "Copper Rain", "Sunday at the Station", "Long Shadows", "Paper Moons", "Static Garden", "Twelve Windows", "Across the Sound", "Lights on the Water", "Last Train to North Pier"];
+  const cover = i => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><rect width="400" height="400" fill="hsl(${i*68+216} 44% 29%)"/><circle cx="${130+i%4*42}" cy="168" r="116" fill="#f4a875"/><path d="M0 225L400 156V400H0" fill="#143c4c"/><path d="M0 306L400 209V400H0" fill="#276475"/><text x="26" y="365" font-family="sans-serif" font-size="26" fill="white">GLASS HARBOUR</text></svg>`);
+  const tracks = titles.map((title, i) => ({ id: "deezer:" + (100+i), providerId: String(100+i), provider: "deezer", title,
+    artist: ["Aurora Vale", "Hollow Pines", "Copper Lane"][i%3], album: "Glass Harbour", durationSeconds: 242+i, artworkUrl: cover(i), provenance: {} }));
+  const rows = tracks.map((track, i) => ({ entryId: "entry" + i, track, addedBy: names[(i+2)%3], own: i%3 === 1 }));
+  const settings = { hostName: "Glass Harbour · Friday night", sharing: { savedMusic: true, playlists: 2 }, queueLimit: 5, allowPlayNext: true,
+    skipMode: skip, voteThreshold: 2, rateLimitSeconds: 15, lyrics: true, catalogPages: true, pauseControl: "everyone", aiMatching: false, explicitFilter: true };
+  const roles = { isHost: delegated || owner, hostName: delegated ? "Ann" : "Lena", speakerName: "Living room", isSpeaker: false, pending: delegated };
+  const state = { active, partyName: settings.hostName, roles, settings, guests: 3, connected: 3, status: "playing",
+    nowPlaying: { ...rows[0], position: 68, duration: 242 }, queue: rows.slice(1), queueTotal: 12,
+    history: rows.slice(0, 5).map(r => ({ ...r.track, addedBy: r.addedBy })),
+    skip: { mode: skip, votes: 1, needed: 2 },
+    you: { name: "Ann", queued: 4, limit: 5, canAdd: true, nextAddInSeconds: 0, votedToSkip: voted },
+    capabilities: { version: 1, savedLibrary: true, playlists: 2, sources: ["deezer","discogs","musicbrainz"], catalogPages: true, lyrics: true,
+      add: true, playNext: true, pause: true, skip, removeOwn: true, manageParty: delegated } };
+  if (!own) state.queue.reverse();
+  const link = { display: "TIDE 4382", code: "TIDE4382", link: "https://music.example/#party=TIDE4382", expiresAt: Date.now()/1000+7200 };
+  const defaults = { ...settings, hostName: "Lena’s party", queueLimit: 3, allowPlayNext: false, sharing: { savedMusic: false, playlists: 0 } };
+  const artist = { provider: "musicbrainz", id: "mb-aurora" };
+  const release = { release: { provider: "discogs", id: "123" }, title: "Glass Harbour", sourceUrl: "https://www.discogs.com/release/123",
+    format: "Vinyl, LP, Album", artworkUrl: cover(0), tracks: [], credits: [{ name: "Aurora Vale", artist, role: "artist credit", sourceUrl: "https://musicbrainz.org/artist/mb-aurora" }] };
+  const answer = async (name, args) => {
+    switch (name) {
+      case "get_network_share": return { enabled: true, acknowledged: true, running: true, port: 9731, url: "https://music.example", clients: [], party: state.active, tls: { state: "ready" } };
+      case "get_device_sync_status": return { peers: [], incoming: [], outgoing: [], connections: [], trash: [] };
+      case "get_guest_access": return { libraryAccessVersion: 1, policy: null, guests, link: "https://music.example/#guest", admission: { code: null, expiresAt: null } };
+      case "get_party": return state.active ? { ...state, partyId: "night", defaults, guests, link } : { active: false, defaults, settings: defaults };
+      case "get_party_state": if (state.offline) throw new TypeError("Failed to fetch"); return state;
+      case "party_control": return { ...roles, partyId: "night", revision: 12, actor: "member0", members: guests, request: "member2", playback: state, output: { remote: true }, settings, link };
+      case "get_my_permissions": return { kind: "guest", permissions: { searchOnline: true, beats: true, library: { mode: "all" }, playback: "none", browserPlaylists: true } };
+      case "list_collections": case "list_playlists": return ["By the water", "Late nights at the Glass Harbour Observatory"].map((name,i) => ({ id: "c"+i, name, trackCount: 12, durationSeconds: 2964, artworkUrl: cover(i) }));
+      case "ui_list_tracks_page": case "list_tracks_page": case "get_release_tracks": return { tracks: tracks.slice(1), total: 12, offset: 0, limit: 50 };
+      case "get_release_editions": case "catalog_artist_suggestions": case "catalog_search_release_links": return [];
+      case "get_artist_tracks": return { artist, items: tracks, warnings: [] };
+      case "get_lyrics": return { status: "unsynced", provider: "lrclib", plainLyrics: "The lighthouse counts the hours\nOn the windows of the train\nWe took the long way home\nTo see the sea again\n\nA paper moon above us\nAnd the tide beneath the pier\nI still hear the station bells\nWhenever you are near" };
+      case "search_source": {
+        const sourceId = args.sourceIds[0];
+        const results = sourceId === "discogs" ? [{ id: "discogs:123", kind: "album", sourceId, title: release.title, url: release.sourceUrl, artworkUrl: cover(0), data: release }] :
+          sourceId === "deezer" ? tracks.filter(t => t.artist === "Aurora Vale").map(track => ({ sourceId, kind: "track", id: track.id, title: track.title, subtitle: track.artist, artworkUrl: track.artworkUrl, track })) : [];
+        return { sourceId, results, complete: true, warnings: [] };
+      }
+      default: return invoke(name, args);
+    }
+  };
+  window.auditPartyState = state;
+  window.auditPartyControl = async (action, selector) => {
+    const direct = document.querySelector(selector);
+    if (direct) return direct.click();
+    document.querySelector("footer.player .player-overflow-trigger")?.click();
+    await new Promise(requestAnimationFrame);
+    document.querySelector(`.player-overflow-item[data-action="${action}"]`)?.click();
+  };
+  if (owner) {
+    window.__TAURI__.core.invoke = (cmd, args) => cmd === "call_shared_tool" ? answer(args.name,args.arguments) : answer(cmd,args);
+    return;
+  }
+  delete window.__TAURI__;
+  window.EventSource = class extends EventTarget { close() {} };
+  window.fetch = async (url, init) => {
+    const path = new URL(url, location.href).pathname;
+    if (path === "/v1/web/session") return Response.json({ role: "guest", party: !listening, hostId: "night", displayName: "Ann", tier: "read", name: "Browser" });
+    if (path !== "/v1/call") return Response.json({});
+    const call = JSON.parse(init.body);
+    return Response.json({ structuredContent: { result: await answer(call.name, call.arguments) } });
+  };
+}
+
 const scenes = JSON.parse(fs.readFileSync(new URL("./ui-audit.scenes.json", import.meta.url), "utf8"));
 let failures = 0;
 for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
@@ -46,7 +119,7 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
   try {
     await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const inv = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => ["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(c === "call_shared_tool" ? a.name : c) ? null : inv(c, a); })()` });
     if (sc.playing || (layout === "panel" && sc.scroll)) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing(sc.art, sc.scroll) });
-    if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init });
+    if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init.startsWith("auditParty(") ? `window.auditParty = ${auditParty.toString()}; ${sc.init}` : sc.init });
     await p.goto(URL_BASE + (sc.url ?? "/") + (sc.url && theme === "light" ? "?light=1" : "") + (sc.hash ?? ""));
     for (const st of sc.steps) {
       if (st.eval) { const v = await p.eval(st.eval); if (st.print) console.log("EVAL", JSON.stringify(v)); }

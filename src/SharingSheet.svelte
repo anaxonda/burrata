@@ -57,6 +57,6 @@
     footer :global(button) { flex: 1 1 0; min-height: 44px; }
     footer :global(small) { flex: 1 1 100%; }
     dialog { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: 14px 14px 0 0; padding-bottom: var(--sai-bottom); transform: translateY(var(--sheet-y)); /* unset = none */ }
-    :global(:is(.app-shell, .party-guest).phone) dialog { max-width: 100%; }
+    :global(.app-shell.phone) dialog { max-width: 100%; }
   }
 </style>

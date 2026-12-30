@@ -616,7 +616,9 @@ export class HttpTransport implements Transport {
   private async invoke<T>(tool: string, args: Record<string, unknown>, keepalive = false, signal?: AbortSignal): Promise<T> {
     const scope = this.partyScope?.signal;
     if (scope && !tool.startsWith("party_") && tool !== "get_party_state") {
-      signal = signal ? AbortSignal.any([scope, signal]) : scope;
+      // Older browsers lack AbortSignal.any. Keep the caller's cancellation
+      // and discard the result below if its grant expired in the meantime.
+      signal = signal && AbortSignal.any ? AbortSignal.any([scope, signal]) : signal ?? scope;
     }
     if (!this.allows(tool)) {
       throw new WebCallError(
@@ -631,7 +633,7 @@ export class HttpTransport implements Transport {
     if (noArtist) throw new WebCallError(noArtist, "INVALID_ARGUMENT", 400);
     try {
       const answer = await (this.guest && !keepalive ? this.guestCall(tool, () => this.send<T>(tool, args, {}, false, signal)) : this.send<T>(tool, args, {}, keepalive, signal));
-      scope?.throwIfAborted();
+      if (scope?.aborted) throw scope.reason ?? new DOMException("Aborted", "AbortError");
       return answer;
     } catch (failure) {
       const confirm = this.options.confirmDeletion;
@@ -837,7 +839,7 @@ export interface WebSession {
   name: string;
   tier: string;
   remoteManage: boolean;
-  /** Joined through a party link (item 73c): the party view replaces the full app. */
+  /** Joined through a party link (item 73c): the app controls party playback. */
   party?: boolean;
   displayName?: string | null;
   /** The app's own embedded session (see `HttpTransportOptions.embedded`). */

@@ -88,6 +88,12 @@
     editingParty = true;
   }
   let partyDirty = $state(false);
+  $effect(() => {
+    if (runningId && party && (!party.active || party.partyId !== runningId)) {
+      partyDirty = false;
+      runningId = undefined;
+    }
+  });
   const saved = $derived(policy ?? newGuestDefault());
   // Project old scopes for display only. Editing a source or playlist scope
   // opts this policy into the new representation. No legacy grant implies a server grant.
