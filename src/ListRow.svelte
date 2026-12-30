@@ -6,10 +6,11 @@
   import { touchGestures } from "./lib/touch-gestures";
 
   export interface RowMenuPoint { x: number; y: number; rect: DOMRect | null }
-  let { title, subtitle = "", meta = "", round = false, active = false, selected = false, offline = "", device = "", art, icon = "", leading, below, trailing, onclick, oncontextmenu, onmenu, menuLabel = "", label, as = "div", class: className = "" }: {
+  let { title, subtitle = "", subtitleEnd, meta = "", round = false, active = false, selected = false, offline = "", device = "", art, icon = "", leading, below, trailing, onclick, oncontextmenu, onmenu, menuLabel = "", label, as = "div", class: className = "" }: {
     title: string;
     /** One secondary line, ellipsised. */
     subtitle?: string;
+    subtitleEnd?: Snippet;
     /** Short muted text at the trailing edge (a count, a time). */
     meta?: string;
     /** Round artwork (artists); square otherwise. */
@@ -60,6 +61,7 @@
       {#if offline}<span class="phone-row-icon" role="img" aria-label={offline} title={offline}>⇩</span>{/if}
       {#if device}<span class="phone-row-icon" role="img" aria-label={`On ${device}`} title={`On ${device}`}>▯</span>{/if}
       {#if subtitle}<!-- One name takes its own direction; several stay in order, each isolated (a right-to-left artist must not flip the line). -->{@const parts = subtitle.split(" · ")}<span class="phone-row-subtext bidi bidi-line" dir={parts.length === 1 ? "auto" : "ltr"}>{#if parts.length === 1}{subtitle}{:else}{#each parts as part, at}{at ? " · " : ""}<bdi>{part}</bdi>{/each}{/if}</span>{/if}
+      {@render subtitleEnd?.()}
     </span>
     {@render below?.()}
   </span>

@@ -38,6 +38,28 @@ const playing = (art, longList) => `(() => {
     if (n === "browse_remote_playlist") return { title: "Night Drive", tracks: queue, items: queue, total: queue.length, nextCursor: null };
     return inv(cmd, a); };
 })();`;
+// Synthetic Library rows for the default 390x844 and 1440x900 audits.
+function chapterSongs() {
+  const invoke = window.__TAURI__.core.invoke;
+  const chapters = ["First light", "Paper moons", "Night train"].map((title, i) => ({
+    id: "ch" + i, title, suggestedTrack: { title, artist: "Silver Fen" }, startTime: i * 600, endTime: (i + 1) * 600, confidence: "review",
+  }));
+  const candidate = { id: "video", provider: "youtube", title: "Harbour radio live session from the old ferry terminal",
+    url: "https://www.youtube.com/watch?v=abcdefghijk", chapters, durationSeconds: 1800 };
+  const parent = { id: "youtube:video", provider: "youtube", providerId: "video", sourceUrl: candidate.url, artist: "Silver Fen",
+    title: candidate.title, favorite: false, durationSeconds: 1800, provenance: { audioCandidate: candidate } };
+  const chapter = { ...parent, id: "chapter:youtube:video:ch1", provider: "chapter", providerId: "youtube:video:ch1",
+    title: chapters[1].title, album: parent.title, durationSeconds: 600,
+    provenance: { audioCandidate: candidate, chapter: { id: "ch1", parentTrackId: parent.id, parentTitle: parent.title, startSeconds: 600 } } };
+  const missing = { ...parent, id: "spotify:online", provider: "spotify", providerId: "online", sourceUrl: "", title: "Online copy",
+    localAvailability: "missing", durationSeconds: 240, provenance: {} };
+  const tracks = [chapter, parent, missing, { ...missing, id: "local:only", provider: "local", providerId: "only", title: "Local copy" }];
+  window.__TAURI__.core.invoke = (command, args) => {
+    const name = command === "call_shared_tool" ? args.name : command;
+    if (["list_tracks_page", "ui_list_tracks_page"].includes(name)) return Promise.resolve({ tracks, total: tracks.length, offset: 0, limit: 200 });
+    return invoke(command, args);
+  };
+}
 const scenes = JSON.parse(fs.readFileSync(new URL("./ui-audit.scenes.json", import.meta.url), "utf8"));
 let failures = 0;
 for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
@@ -46,9 +68,14 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
   try {
     await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const inv = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => ["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(c === "call_shared_tool" ? a.name : c) ? null : inv(c, a); })()` });
     if (sc.playing || (layout === "panel" && sc.scroll)) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing(sc.art, sc.scroll) });
+    if (sc.chapterSongs) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(${chapterSongs.toString()})()` });
     if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init });
     await p.goto(URL_BASE + (sc.url ?? "/") + (sc.url && theme === "light" ? "?light=1" : "") + (sc.hash ?? ""));
     for (const st of sc.steps) {
+      if (st.assert && !await p.eval(st.assert)) {
+        console.error(sc.name, w, h, "failed assertion:", st.assert);
+        failures++;
+      }
       if (st.eval) { const v = await p.eval(st.eval); if (st.print) console.log("EVAL", JSON.stringify(v)); }
       if (st.click) await p.eval(click(st.click));
       if (st.clickText) await p.eval(`(() => { const t = ${JSON.stringify(st.clickText[1])}; const el = [...document.querySelectorAll(${JSON.stringify(st.clickText[0])})].filter(e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden"; }).filter(e => (e.textContent || "").includes(t)).sort((a, b) => (a.textContent || "").length - (b.textContent || "").length)[0]; if (!el) return false; el.click(); return true; })()`);

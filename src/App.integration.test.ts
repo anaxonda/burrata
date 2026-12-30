@@ -9,6 +9,7 @@ import { streamAudioVariantIdentity, streamSourceIdentitySha256 } from "./lib/st
 import { prepareObservedWaveformBinding } from "./lib/observed-waveform-cache";
 import { LIVE_MEASUREMENT_CACHE_NAMESPACE, liveMeasurementCacheKey, type LiveMeasurementCacheRecord } from "./lib/live-measurement-cache";
 import { FIXED_RESOLVER_FAILURES } from "./lib/playback-failure";
+import { virtualChapterTrack } from "./lib/chapters";
 import { filePresence } from "./lib/library-availability";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true, webPhone: false, http: undefined as HttpTransport | undefined }));
@@ -15963,7 +15964,83 @@ it("defaults unspecified release grouping on and saves when turned off", async (
   }));
 });
 
-it("hides the optional catalog filter until enabled in Library settings", async () => {
+it("isolates saved videos sharing a parent from each other and ordinary playback", async () => {
+  const parent = { ...savedTrack, title: "Catalog parent" };
+  function video(id: string, title: string) {
+    const chapter = { id, title, startTime: 30, endTime: 180, confidence: "review" } as const;
+    const candidate = { ...youtubeCandidate(parent), id: "youtube:" + id, url: "https://www.youtube.com/watch?v=" + id, chapters: [chapter] };
+    return virtualChapterTrack(parent, candidate, chapter)!;
+  }
+  const first = video("abcdefghijk", "First song"), second = video("lmnopqrstuv", "Second song");
+  savedChartTracks = [parent, first, second];
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => { void unmount(instance); };
+  const links = () => document.querySelectorAll<HTMLButtonElement>(".track-subtitle .chapter-link");
+  const action = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".set-tracks-menu button")].find(button => button.textContent?.trim() === name)!;
+  await waitFor(() => expect(links()).toHaveLength(2));
+  for (const [index, song] of [first, second].entries()) {
+    links()[index]!.click();
+    await waitFor(() => expect(document.querySelector(".set-entry[aria-current]")?.textContent).toContain(song.title));
+    expect(document.querySelectorAll(".set-entry")).toHaveLength(1);
+    action("Open on YouTube").click();
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("open_external_url", { url: song.sourceUrl }));
+    await settle();
+    expect(document.querySelector(".track-subtitle .set-tracks-badge")).toBeNull();
+  }
+  links()[1]!.click();
+  await settle();
+  action("Play whole video").click();
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", {
+    command: expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: "youtube:lmnopqrstuv", providerId: "lmnopqrstuv", title: parent.title, sourceUrl: second.sourceUrl })],
+      candidate: undefined }),
+  }));
+  await settle();
+  [...document.querySelectorAll<HTMLButtonElement>(".track-title")].find(button => button.textContent?.trim() === parent.title)!.click();
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", {
+    command: expect.objectContaining({ action: "play", candidate: undefined, fromView: expect.objectContaining({ startTrackId: parent.id }) }),
+  }));
+});
+
+it("opens a legacy chapter's parent from Library and its menu without playing the excerpt", async () => {
+  const url = "https://www.youtube.com/watch?v=abcdefghijk";
+  const parentId = "spotify:catalog";
+  savedTrackDetectionMock = { resourceKey: "c".repeat(64), enabled: true, observations: [{
+    title: "Detected Song", artist: "Recognized Artist", detectedAtSeconds: 42,
+    capturedStartSeconds: 36, capturedEndSeconds: 51, observedAt: "2026-10-28T00:00:00Z",
+  }] };
+  const original = mocks.call.getMockImplementation()!;
+  mocks.call.mockImplementation(async (command, args) => command === "inspect_youtube_source"
+    ? { ...youtubeCandidate(savedTrack), url, chapters: chapterResults } : original(command, args));
+  savedChartTracks = [{ ...savedTrack, id: "chapter:" + parentId + ":two", provider: "chapter", sourceUrl: url,
+    album: "Long session", provenance: { chapter: { id: "two", parentTrackId: parentId, parentTitle: "Long session", startSeconds: 30 } } }];
+  chapterResults = [
+    { id: "one", title: "First", startTime: 0, endTime: 30, confidence: "review" },
+    { id: "two", title: "Saved Recording", startTime: 30, endTime: 180, confidence: "review" },
+  ];
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => { void unmount(instance); };
+  const link = () => document.querySelector<HTMLButtonElement>(".track-subtitle .chapter-link");
+  await waitFor(() => expect(link()?.textContent).toBe("from Long session ›"));
+  expect(document.querySelector(".track-subtitle .album")).toBeNull();
+  link()!.click();
+  await waitFor(() => expect(document.querySelector(".set-entry[aria-current]")?.textContent).toContain("Saved Recording"));
+  expect(mocks.call).toHaveBeenCalledWith("inspect_youtube_source", { url });
+  await waitFor(() => expect(document.querySelector(".set-tracks-menu")?.textContent).toContain("Detected Song"));
+  expect(mocks.call).toHaveBeenCalledWith("get_saved_track_detections", { track: expect.objectContaining({ id: "youtube:abcdefghijk" }) });
+  expect(document.body.textContent).toContain("3 songs · Long session");
+  const action = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".set-tracks-menu button")].find(button => button.textContent?.trim() === name)!;
+  action("Open on YouTube").click();
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("open_external_url", { url }));
+  await chooseTrackAction("Go to original video");
+  expect(document.querySelector(".track-subtitle .set-tracks-badge")).toBeNull();
+  action("Play whole video").click();
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", {
+    command: expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: "youtube:abcdefghijk", provider: "youtube", title: "Long session", sourceUrl: url })], candidate: undefined, index: 0 }),
+  }));
+});
+
+it("saves download marking and the optional catalog filter in Library settings", async () => {
+  savedChartTracks = [{ ...savedTrack, localAvailability: "missing" }];
   const instance = mount(App, { target: document.body });
   unmountApp = () => { void unmount(instance); };
   const artists = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Library views"] button')]
@@ -15978,6 +16055,12 @@ it("hides the optional catalog filter until enabled in Library settings", async 
   await settle();
   [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
     .find(button => button.textContent?.trim() === "Library")!.click();
+  const marking = () => document.querySelector<HTMLInputElement>('#mark-missing-downloads-setting');
+  await waitFor(() => expect(marking()?.checked).toBe(false));
+  marking()!.click();
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
+    settings: expect.objectContaining({ markMissingDownloads: true }),
+  }));
   const setting = () => document.querySelector<HTMLInputElement>('#library-catalog-filter-setting');
   await waitFor(() => expect(setting()?.checked).toBe(false));
   setting()!.click();
@@ -15987,6 +16070,10 @@ it("hides the optional catalog filter until enabled in Library settings", async 
 
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!.click();
   await waitFor(() => expect(artists()).toBeDefined());
+  const tracksTab = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Library views"] button')]
+    .find(button => button.textContent === "Tracks");
+  tracksTab!.click();
+  await waitFor(() => expect(document.querySelector(".local-asset-status")?.textContent).toBe("File missing · streams"));
   artists()!.click();
   await waitFor(() => expect(catalogFilter()).not.toBeNull());
 });
@@ -16765,6 +16852,7 @@ it("checks library roots after interactive startup and wires missing-root banner
   dialogCancel!.click();
   await settle();
 
+  expect(document.querySelector(".desktop-track-list")?.textContent).not.toContain("File missing · streams");
   showMissingBtn!.click();
   await settle();
   expect(mocks.call).toHaveBeenCalledWith(
@@ -16775,6 +16863,7 @@ it("checks library roots after interactive startup and wires missing-root banner
     .map((row) => row.textContent ?? "")
     .join("\n");
   expect(renderedRowsText).toContain("Missing On Disk Track");
+  expect(renderedRowsText).toContain("File missing · streams");
   expect(renderedRowsText).not.toContain("Never Downloaded Track");
   expect(renderedRowsText).not.toContain("Present Local Track");
 

@@ -346,9 +346,10 @@ describe("TrackMenu missing file", () => {
     await tick();
     expect(entry()).toBeUndefined();
     unmount(instance); document.body.innerHTML = "";
-    instance = mount(TrackMenu, { target: document.body, props: { onClose: vi.fn(), track: { ...track, localAvailability: "missing" }, onRemoveFileRecord } as never });
+    instance = mount(TrackMenu, { target: document.body, props: { onClose: vi.fn(), track: { ...track, localAvailability: "missing" }, onDownload: vi.fn(), onRemoveFileRecord } as never });
     destroy = () => unmount(instance);
     await tick();
+    expect(document.querySelector(".track-menu")?.textContent).toContain("Re-download…");
     entry()!.click(); await tick();
     expect(onRemoveFileRecord).not.toHaveBeenCalled();
     const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].filter(b => /remove/i.test(b.textContent ?? "")).slice(-1)[0]!;

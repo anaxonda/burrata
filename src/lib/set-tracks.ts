@@ -25,7 +25,7 @@ export const isSetLike = (track: Pick<Track, "durationSeconds">): boolean =>
 const norm = (value: string) => value.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 const recordingKey = (artist: string, title: string) => `${norm(artist)}\u0000${norm(title)}`;
 
-function chapterEntry(chapter: Chapter): SetEntry | null {
+export function chapterEntry(chapter: Chapter): SetEntry | null {
   if (!chapter || isPlaceholderChapterTitle(chapter.title) || !Number.isFinite(chapter.startTime)) return null;
   const suggested = chapter.suggestedTrack;
   let artist = suggested?.artist && suggested.artist !== "Unknown artist" ? suggested.artist : "";

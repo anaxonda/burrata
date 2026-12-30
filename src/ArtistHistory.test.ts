@@ -50,6 +50,12 @@ describe("ArtistHistory", () => {
     expect(target.querySelector(".history-summary")?.textContent).toContain("2 plays");
     expect(historyRequestCount()).toBe(requestCount);
   });
+  it("keeps the parent visible on a repeated chapter song", async () => {
+    const item = row("1", new Date().toISOString(), "Match Artist");
+    item.track.provenance = { chapter: { parentTrackId: "youtube:session", parentTitle: "Session" } };
+    const target = await render([item, { ...item, sessionId: "2" }], "test:chapter");
+    expect(target.querySelector(".most-played .chapter-link")?.textContent).toBe("from Session");
+  });
   it("shows an empty state when never played", async () => {
     const target = await render([row("1", new Date().toISOString(), "Other")], "test:b");
     expect(target.textContent).toContain("haven't played this artist yet");

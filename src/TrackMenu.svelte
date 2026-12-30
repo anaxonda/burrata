@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { CHAPTER_ORIGIN, chapterOrigin, type ChapterOpener } from "./lib/chapter-origin";
   import { inAndroidApp } from "./lib/android-app";
   import { getContext, onMount } from "svelte";
   import { TRACK_BOOKMARKS, type TrackBookmarksContext } from "./lib/track-bookmark-context";
@@ -48,6 +49,8 @@
   let showCatalogAlternatives = $state(false);
   let showDescription = $state(false);
   let sourceFailure = $state("");
+  const openerForChapter = getContext<ChapterOpener | undefined>(CHAPTER_ORIGIN);
+  const origin = $derived(chapterOrigin(track));
   const defaults = getContext<TrackMenuDefaults | undefined>(TRACK_MENU_DEFAULTS);
   const opener = getContext<SourceOpener | undefined>(SOURCE_OPENER);
   // Only for a YouTube video that actually has a description.
@@ -134,6 +137,9 @@
 <ActionSheet class={menuClass} label={`Actions for ${track.title}`} title={track.title} subtitle={track.artist || undefined} closeLabel="Close track actions" {anchor} {anchorRect} {playerHeight} {groups} {onClose}>
   {#snippet badge()}{#if !group && (track.localAvailability === "available" || (!track.localAvailability && track.localPath))}<span class="downloaded"><span aria-hidden="true">✓</span> Downloaded</span>{/if}{/snippet}
   {#snippet extra()}
+    {#if !group && !queueOnly && !guest && origin && openerForChapter?.enabled}
+      <button type="button" class="sheet-row" onclick={() => { openerForChapter.open(origin); onClose(); }}><MenuIcon name="play"/><span>Go to original video</span></button>
+    {/if}
     {#each moreActions as action (action.id)}
       <button type="button" class={["sheet-row more-action", action.className]} class:danger={action.destructive} class:destructive={action.destructive} data-action={action.id} disabled={action.disabled} title={action.reason} onclick={() => { onClose(); action.run(); }}><MenuIcon name={action.icon}/><span>{action.label}</span></button>
     {/each}

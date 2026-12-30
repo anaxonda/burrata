@@ -23,6 +23,23 @@
    }
   ]
  },
+ { "name": "chapter-sheet", "chapterSongs": true, "steps": [
+   { "clickText": ["button,a,li,[role=button],[role=tab],span,div", "Tracks"] },
+   { "wait": 1500 },
+   { "click": ".chapter-link" },
+   { "assert": "(() => { const titles = [...document.querySelectorAll('.set-entry-text strong')]; return titles.length === 3 && titles.every(t => t.checkVisibility() && t.getBoundingClientRect().width > 80); })()" },
+   { "assert": "document.querySelectorAll('.sheet-row > svg').length === 2 && getComputedStyle(document.querySelector('.set-entry[aria-current]')).backgroundColor !== 'rgba(0, 0, 0, 0)'" },
+   { "assert": "(() => { const h = document.querySelector('.phone-sheet-title'); return !h || (h.querySelector('small').offsetHeight <= 38 && h.querySelector('.sheet-close').offsetTop <= h.querySelector('h2').offsetTop); })()" },
+   { "eval": "Array.from(document.querySelectorAll('.set-entry-text strong'), t => t.getBoundingClientRect().width)", "print": true }
+ ] },
+ { "name": "chapter-songs", "chapterSongs": true, "scroll": ".track-area", "steps": [
+   { "clickText": ["button,a,li,[role=button],[role=tab],span,div", "Tracks"] },
+   { "wait": 1500 },
+   { "assert": "(() => { const b = document.querySelector('.set-tracks-badge'); return b.offsetHeight < 25 && (getComputedStyle(b.querySelector('.word')).display === 'none' || /3\\s+tracks/.test(b.innerText)); })()" },
+   { "assert": "(() => { const link = document.querySelector('.track-subtitle .chapter-link'), artist = link.parentNode.querySelector('.row-artist'); return artist.scrollWidth <= artist.clientWidth && getComputedStyle(link).color === getComputedStyle(artist).color; })()" },
+   { "assert": "(() => { const offsets = [...document.querySelectorAll('.track-copy .track-title')].map(t => t.getBoundingClientRect().top - t.closest('li').getBoundingClientRect().top); return Math.abs(offsets[0] - offsets[2]) <= 2; })()" },
+   { "eval": "Array.from(document.querySelectorAll('.track-subtitle')).map(row => [row.innerText, row.querySelector('.chapter-link')?.getBoundingClientRect().height])", "print": true }
+ ] },
  { "name": "track-info", "playing": true, "scroll": ".playing-info", "steps": [{ "eval": "(document.querySelector('.app-shell.phone .now-playing-open') || document.querySelector('footer.player [aria-label=\"Show track info\"]'))?.click()" }, { "click": "#np-info" }] },
  { "name": "artists", "hash": "#/library/artists", "scroll": ".library-filter-bar", "steps": [] },
  { "name": "albums", "hash": "#/library/albums", "scroll": ".library-filter-bar", "steps": [] },

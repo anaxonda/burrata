@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { chapterOrigin } from "./chapter-origin";
 import type { NativePlaybackSnapshot, Track } from "./types";
 import { onPlaybackTakeover } from "./playback-claim";
 import { BEAT_MAX_POLLS, BUSY_RETRY_MS, HOST_BUSY_TEXT, LOOKUP_SLOW_TEXT, STATIONS_BUSY_TEXT, WebPlaybackBackend, playsOpus, webBeatKey, watchWebBeats, wantsAac, worthTryingAgain, type WebPlaybackDeps } from "./web-playback";
@@ -445,6 +446,23 @@ describe("WebPlaybackBackend", () => {
       backend.dispose();
       vi.useRealTimers();
     }
+  });
+
+  it("signs and reuses the correct whole video for chapters sharing a catalog parent", async () => {
+    const { backend, audios, signStream } = setup();
+    for (const id of ["abcdefghijk", "lmnopqrstuv", "abcdefghijk"]) {
+      const song = track("chapter:" + id, {
+        sourceUrl: "https://youtu.be/" + id + "?t=30",
+        provenance: { chapter: { parentTrackId: "spotify:shared", parentTitle: "Session" } },
+      });
+      const video = chapterOrigin(song)!.video!;
+      expect(video).toMatchObject({ id: "youtube:" + id, providerId: id, title: "Session",
+        sourceUrl: "https://www.youtube.com/watch?v=" + id });
+      await backend.command({ action: "play", tracks: [video], index: 0 });
+      expect(audios.filter(audio => !audio.paused).map(audio => audio.src))
+        .toEqual([`/v1/stream/youtube:${id}?dev=d&exp=1&sig=s`]);
+    }
+    expect(signStream.mock.calls.map(([id]) => id)).toEqual(["youtube:abcdefghijk", "youtube:lmnopqrstuv"]);
   });
 
   it("plays a queue through a signed URL and reports the native snapshot shape", async () => {

@@ -229,7 +229,7 @@ pub const MAX_BATCH_BYTES: usize = 512 * 1024;
 
 /// Fields of the `application` settings object that sync. Everything else
 /// (audio device, paths, window, tab bar, secrets) is device-specific.
-pub const SYNCED_SETTING_KEYS: [&str; 26] = [
+pub const SYNCED_SETTING_KEYS: [&str; 27] = [
     // The group's one Liked Songs playlist (its id): see `apply_setting`.
     "favoritesPlaylistId",
     "theme",
@@ -242,6 +242,7 @@ pub const SYNCED_SETTING_KEYS: [&str; 26] = [
     "hideLibraryDuplicates",
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
+    "markMissingDownloads",
     "markUnplayableRadioSongs",
     "liveBpmEnabled",
     "liveKeyEnabled",
@@ -11286,11 +11287,14 @@ mod tests {
         let (_db, b) = open();
         let mut s = a.settings().unwrap();
         s.play_radio_on_click = !s.play_radio_on_click;
+        assert!(!s.mark_missing_downloads);
+        s.mark_missing_downloads = true;
         s.music_directory = "/home/a/music".into();
         a.save_settings(&s).unwrap();
         settle(&a, &b);
         let got = b.settings().unwrap();
         assert_eq!(got.play_radio_on_click, s.play_radio_on_click);
+        assert!(got.mark_missing_downloads);
         assert_ne!(
             got.music_directory, "/home/a/music",
             "paths are device specific"

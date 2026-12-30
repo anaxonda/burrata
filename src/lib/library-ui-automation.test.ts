@@ -71,6 +71,8 @@ describe("settings-search automation targets", () => {
   it("names each target once, with its category, and respects desktop-only settings", () => {
     const targets = settingsSearchTargets.map(entry => entry.target);
     expect(new Set(targets).size).toBe(targets.length);
+    expect(findSettings("missing files", false, true, false, false).map(item => item.target)).toContain("mark-missing-downloads-setting");
+    expect(settingForTarget("mark-missing-downloads-setting", true)).toEqual({ target: "mark-missing-downloads-setting", category: "library" });
     expect(settingForTarget("library-catalog-filter-setting", true)).toEqual({ target: "library-catalog-filter-setting", category: "library" });
     expect(settingForTarget("backup-settings", false)).toBeNull();
     expect(settingForTarget("backup-settings", true)?.category).toBe("library");

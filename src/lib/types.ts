@@ -440,6 +440,7 @@ export interface Settings {
   hideLibraryDuplicates?: boolean;
   searchSuggestionsEnabled?: boolean;
   showLibraryCatalogFilter?: boolean;
+  markMissingDownloads?: boolean;
   markUnplayableRadioSongs?: boolean;
   groupUnspecifiedReleaseTypes?: boolean;
   /** Preferred artist biography sources, first with text wins. */
