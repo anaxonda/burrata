@@ -26,6 +26,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "create_playlist",
   "delete_playlist",
   "delete_track_file",
+  "detect_beat_again",
   "device_sync_peer",
   "diagnose_youtube_support",
   "discover_music",

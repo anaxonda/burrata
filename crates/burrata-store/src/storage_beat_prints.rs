@@ -46,6 +46,15 @@ impl Store {
     pub fn save_beat_levels(&self, file_hash: &str, levels: &BeatLevels) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        Self::save_beat_levels_in(&tx, file_hash, levels)?;
+        tx.commit().map_err(err)
+    }
+
+    pub(super) fn save_beat_levels_in(
+        tx: &Connection,
+        file_hash: &str,
+        levels: &BeatLevels,
+    ) -> Result<()> {
         tx.execute(
             "INSERT OR REPLACE INTO beat_levels(file_hash,start_ms,level) VALUES(?1,?2,?3)",
             params![file_hash, levels.start_ms, levels.values],
@@ -56,7 +65,7 @@ impl Store {
             [MAX_LEVELS],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        Ok(())
     }
 
     pub fn beat_levels(&self, file_hash: &str) -> Result<Option<BeatLevels>> {

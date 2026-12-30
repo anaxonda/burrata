@@ -140,6 +140,9 @@ fn date(raw: &str) -> String {
 }
 
 pub(super) fn wins(kind: i64, new: &Row, old: &Row) -> bool {
+    if kind == ANALYSIS {
+        return (&new.1, new) > (&old.1, old);
+    }
     if !matches!(kind, BPM | KEY | LOUDNESS) {
         return new > old;
     }

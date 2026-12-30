@@ -109,6 +109,7 @@ import { playingSourceNote } from "./lib/playing-source";
     liveKeyStatus = undefined,
     liveBpmStatusReason = null,
     lastLiveBpm = null, lastLiveKey = null,
+    detect,
     analysisEstimate = null,
     analysisStatus = "",
     playbackSettings = true,
@@ -191,6 +192,7 @@ import { playingSourceNote } from "./lib/playing-source";
     liveKeyStatus?: "disabled" | "unsupported" | "paused" | "warming" | "estimating" | "insufficient" | "unavailable" | "waiting";
     lastLiveBpm?: { value: number; measuredAt: string; positionSeconds: number } | null;
     lastLiveKey?: { value: string; measuredAt: string; positionSeconds: number } | null;
+    detect?: { run: () => void; status: string };
     analysisEstimate?: { bpm?: { bpm: number } | null; key?: { key: string } | null } | null;
     analysisStatus?: string;
     /** This user has the Settings → Playback page; without it, do not point them there. */
@@ -638,6 +640,7 @@ import { playingSourceNote } from "./lib/playing-source";
       {#if unverifiedBy}<div class="album-match"><dt>Match</dt><dd data-testid="match-note">Matched by {unverifiedBy}, not verified{#if onRejectMatch && !aiDownload} <button type="button" class="playlist-membership-link" data-testid="reject-match" disabled={refusingSource} title={albumSource ? "Look for another source and never use this one for this album again" : "Look for another source and never use this upload for this song again"} onclick={() => void refuseSource()}>Not the right song</button>{/if}</dd></div>{/if}
       {#if candidate?.uploader}<div><dt>Uploader</dt><dd title={candidate.uploader}>{candidate.uploader}</dd></div>{/if}
       {#if track.bpm}{@const note = estimateNote(track, "bpm")}<div><dt>Tempo</dt><dd>{@render tempo(bpmNumber(note ? retimedBpm(track.bpm, correctedBpm) : track.bpm, true) + " BPM")}{note}</dd></div>{:else if analysisEstimate?.bpm && Number.isFinite(analysisEstimate.bpm.bpm) && analysisEstimate.bpm.bpm > 0}<div><dt>Tempo</dt><dd>{@render tempo(bpmNumber(retimedBpm(analysisEstimate.bpm.bpm, correctedBpm), true) + " BPM")} · estimated from audio</dd></div>{:else if analysisStatus}<div><dt>Tempo</dt><dd>{analysisStatusText()}</dd></div>{/if}
+      {#if detect}<div><dt>Beat</dt><dd><button type="button" disabled={detect.status === "Detecting…"} onclick={detect.run}>Detect again</button> <span role="status">{detect.status}</span></dd></div>{/if}
       {#if currentLiveBpm || acceptedLastLiveBpm}<div class="live-bpm" title={currentLiveBpm ? `Approximate tempo estimated from ${currentLiveBpm.windowSeconds.toFixed(1)} seconds of current playback${tempoHint ? `. ${tempoHint}` : ""}` : undefined}><dt>{currentLiveBpm ? "Live BPM" : "Last BPM"}</dt><dd>{#if currentLiveBpm}{@render tempo(liveBpmLabel(currentLiveBpm), livePair)}{:else if acceptedLastLiveBpm}{bpmNumber(acceptedLastLiveBpm.value, true)} BPM<small class="last-measurement">{lastMeasurementText(acceptedLastLiveBpm.measuredAt, acceptedLastLiveBpm.positionSeconds)}</small>{/if}</dd></div>{:else if currentLiveStatus && (playbackSettings || currentLiveStatus !== "disabled")}<div class="live-bpm" title={liveBpmStatusReason ?? undefined}><dt>Live BPM</dt><dd>{liveBpmStatusReason ? liveBpmStatusReason.slice(0, 160) : {disabled:"Disabled · enable in Settings → Playback",unsupported:"This source has no supported Web Audio PCM route",paused:"Paused",warming:"Listening for audio…",estimating:"Estimating BPM…",insufficient:"No live BPM reading yet",waiting:"Waiting for the current playback buffer…",unavailable:"Estimate temporarily unavailable"}[currentLiveStatus]}</dd></div>{/if}
       {#if !wholeSongKey && (currentLiveKey || acceptedLastLiveKey)}<div class="live-bpm" title={currentLiveKey ? `Provisional key profile from ${currentLiveKey.windowSeconds.toFixed(1)} seconds of current playback. This does not change saved track metadata.` : undefined}><dt>{currentLiveKey ? "Live key" : "Last key"}</dt><dd>{currentLiveKey ? `${currentLiveKey.key} · recent window` : acceptedLastLiveKey!.value}{#if acceptedLastLiveKey}<small class="last-measurement">{lastMeasurementText(acceptedLastLiveKey.measuredAt, acceptedLastLiveKey.positionSeconds)}</small>{/if}</dd></div>{:else if !wholeSongKey && liveKeyStatusText()}<div class="live-bpm live-key-status"><dt>Live key</dt><dd>{liveKeyStatusText()}</dd></div>{/if}
       {#if track.key}<div><dt>Key</dt><dd>{track.key}{estimateNote(track, "key")}</dd></div>{:else if wholeSongKey}<div><dt>Key</dt><dd>{wholeSongKey} · estimated from audio</dd></div>{:else if !currentLiveKey && !acceptedLastLiveKey}<div><dt>Key</dt><dd>{analysisStatus ? analysisStatusText() : "Not analyzed"}</dd></div>{/if}

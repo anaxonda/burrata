@@ -8248,6 +8248,21 @@ describe("saved recording navigation", () => {
     expect(reads("list_track_info_files")).toBe(reopenedReads);
   });
 
+  it("requests beat detection for the song opened from the library while stopped", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => command === "detect_beat_again"
+      ? { status: "The beat is detected the next time it plays.", deferred: true } : original(command, args));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    await chooseTrackAction("Track information");
+    const details = document.querySelector<HTMLElement>(".playing-info")!;
+    [...details.querySelectorAll("button")].find(b => b.textContent === "Detect again")!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("detect_beat_again", expect.objectContaining({ track: expect.objectContaining({ id: savedTrack.id }) }));
+    expect(details.textContent).toContain("The beat is detected the next time it plays.");
+  });
+
   it("opens the universal track information panel and adds its selected track to a playlist", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
@@ -15254,7 +15269,7 @@ describe("native playback frontend", () => {
       mocks.call.mockImplementation(async (command, args) => {
         if (command === "get_output_delay") return extra?.(command) ?? { ...delay };
         if (command === "set_output_delay") return Object.assign(delay, args?.measuredDelayMs === undefined ? {} : { measuredDelayMs: args.measuredDelayMs, measuredMethod: args.method });
-        if (command === "get_beat_correction") return { correction: null };
+        if (command === "get_beat_correction") return extra?.(command) ?? { correction: null };
         if (command === "set_beat_correction") return {};
         return extra?.(command) ?? original(command, args);
       });
@@ -15271,6 +15286,34 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>('.player-overflow-item[data-action="timing"]')!.click(); await settle();
     }
     const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
+    it("keeps the tap available after detection finds no beat", async () => {
+      await openTiming(gridTrack, 200, command => {
+        if (command === "get_beat_correction") return { correction: { referenceMs: 100, periodMs: 500 } };
+        if (command === "detect_beat_again") return { status: "No steady beat found" };
+      });
+      button("Detect again")!.click(); await settle();
+      expect(document.querySelector(".dm")?.textContent).toContain("No steady beat found");
+      expect(button("Remove beat correction")).toBeDefined();
+      expect(button("Detect again")!.disabled).toBe(false);
+    });
+
+    it("detects again from Timing and Track info without applying BPM metadata", async () => {
+      const track = { ...gridTrack, assetId: "fixture-asset" };
+      await openTiming(track, 200, command => command === "detect_beat_again" ? {
+        status: "Beat detected (120 BPM)", beatGrid: gridTrack.provenance.bpmAnalysis.beatGrid,
+      } : undefined);
+      button("Detect again")!.click(); await settle();
+      expect(sent("detect_beat_again")[0]).toMatchObject({ assetId: track.assetId, track: { id: track.id } });
+      expect(document.querySelector(".dm")?.textContent).toContain("Beat detected (120 BPM)");
+      document.querySelector<HTMLButtonElement>('[aria-label="Close timing and controls"]')!.click(); await settle();
+      eventHandlers.get("automation-player-panel")!({ event: "automation-player-panel", id: 2, payload: { requestId: "detect-info", panel: "info" } });
+      await settle(); await settle();
+      expect(document.querySelector(".playing-info")?.textContent).toContain("Detect again");
+      button("Detect again")!.click(); await settle();
+      expect(sent("detect_beat_again")).toHaveLength(2);
+      expect(sent("set_beat_correction")).toEqual([]);
+    });
+
     it("keeps speaker delay visible until the next refresh recovers the device", async () => {
       mockClickAudio();
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -15564,6 +15607,7 @@ describe("native playback frontend", () => {
     it.each([["with beats", gridTrack], ["without beats", { ...savedTrack, durationSeconds: 240 }]])("lets a guest tap to a song %s and keeps it in this browser without an error", async (_name, track) => {
       await asGuest();
       const snapshot = await openTiming(track, null);
+      expect(button("Detect again")).toBeUndefined();
       expect(button("Tap to the beat")!.disabled).toBe(false);
       button("Tap to the beat")!.click(); await settle();
       expect(overlay()).toContain("0 of 12");

@@ -289,11 +289,23 @@ pub(crate) fn with_shared(
         }
         Some(record)
     });
-    store.merge_measurements(
+    let mut record = store.merge_measurements(
         resource,
         |d| duration.is_none_or(|expected| cache_duration_matches(resource, expected, d)),
         local,
-    )
+    )?;
+    if let Some(mut grid) = store.replacement_beats(resource, |d| {
+        cache_duration_matches(resource, record.duration_seconds, d)
+    }) {
+        if let Some(mut previous) = record.beat_grid.take() {
+            let levels = previous.levels.take();
+            if previous == grid {
+                grid.levels = levels;
+            }
+        }
+        record.beat_grid = Some(grid);
+    }
+    Some(record)
 }
 
 async fn detect_with_cancel<T>(
@@ -1210,6 +1222,11 @@ impl SessionOnlyStreamAnalysisResults {
 }
 
 impl StreamAnalysisCache {
+    pub(crate) fn forget_audio(&mut self, audio: &AnalysisResource) {
+        self.records
+            .retain(|record| !same_audio(&record.resource, audio));
+    }
+
     pub fn insert(&mut self, mut record: WholeTrackAnalysis) -> Result<(), AnalysisError> {
         record.validate()?;
         let identity = record.resource.cache_identity()?;
@@ -1723,6 +1740,20 @@ mod tests {
                 .unwrap();
             // Library lists carry this payload.
             assert!(rows[0]["payload"]["analysis"]["beatGrid"]["levels"].is_null());
+
+            let asset = store.get_asset_by_id(id).unwrap().unwrap();
+            let resource = AnalysisResource::RegisteredAsset {
+                asset_id: id.to_string(),
+                recording_id: asset.recording_id,
+                file_hash: asset.hash,
+            };
+            store
+                .request_beat_reset(&resource, "fixture", true)
+                .unwrap();
+            assert!(grid(id).is_some());
+            assert!(!store.beat_reset_pending(&resource));
+            assert!(store.replacement_beats(&resource, |_| true).is_some());
+            assert!(grid(id).unwrap().levels.is_some());
 
             // Half a file is not the whole song.
             let cut = root.join(format!("cut.{id}"));
@@ -2929,7 +2960,19 @@ pub fn registered_grid(
     }
     let matches = || file_matches(path, &asset.hash, active);
     matches()?;
-    let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
+    let resource = AnalysisResource::RegisteredAsset {
+        asset_id: asset_id.into(),
+        recording_id: asset.recording_id.clone(),
+        file_hash: asset.hash.clone(),
+    };
+    let fresh = store.beat_reset_pending(&resource);
+    let read = || {
+        if fresh {
+            Some(None)
+        } else {
+            read_asset_cache(store, asset_id, &asset.hash).ok()
+        }
+    };
     let enough = |g: &BeatGridMeasurement| {
         model_context.is_none_or(|n| crate::beat_detection::sufficient(g, n))
     };
@@ -2937,7 +2980,7 @@ pub fn registered_grid(
         return Some(grid);
     }
     // Another device's beats come without levels: the file is read once for them.
-    let synced = synced_file_grid(store, &asset).filter(enough);
+    let synced = synced_file_grid(store, &asset).filter(|g| !fresh && enough(g));
     let file = burrata_core::local_source::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mono =
@@ -2975,11 +3018,6 @@ pub fn registered_grid(
     {
         return None;
     }
-    let resource = AnalysisResource::RegisteredAsset {
-        asset_id: asset_id.into(),
-        recording_id: asset.recording_id.clone(),
-        file_hash: asset.hash.clone(),
-    };
     let mut grid = if let Some(grid) = synced {
         Some(grid)
     } else if let Some(limit) = model_context {
@@ -3018,6 +3056,9 @@ pub fn registered_grid(
     record.validate().ok()?;
     if !active() {
         return None;
+    }
+    if fresh {
+        return store.finish_beat_reset(&record).ok()?.then_some(grid);
     }
     keep_levels(store, &asset.hash, &mut record);
     store.save_analysis_record(asset_id,&asset.hash,ASSET_ANALYSIS_VERSION,"completed",&json!({

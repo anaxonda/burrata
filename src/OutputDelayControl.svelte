@@ -4,7 +4,7 @@
   import InfoPopover from "./InfoPopover.svelte";
   import { describeDelay, formatSeconds, type OutputDelayRecord } from "./lib/output-delay";
 
-  let { record, showSpeaker = true, afterSpeaker, latencyMs = record?.manualAdjustMs ?? 0, onLatency, beatInfo, pair, onEnableBeatDetection, clicksNote = "", musicNote = "", busy = false, pending = null, error = "", measureNote = "", tapBeatNote = "", onMeasure, onTapBeat, onTapClicks, onRemoveBeat, onAccept, onDiscard, onReset }: {
+  let { record, showSpeaker = true, afterSpeaker, latencyMs = record?.manualAdjustMs ?? 0, onLatency, beatInfo, pair, onEnableBeatDetection, clicksNote = "", musicNote = "", busy = false, pending = null, error = "", measureNote = "", tapBeatNote = "", onMeasure, onTapBeat, onTapClicks, detect, onRemoveBeat, onAccept, onDiscard, onReset }: {
     showSpeaker?: boolean;
     afterSpeaker?: import("svelte").Snippet;
     record: OutputDelayRecord | null;
@@ -27,6 +27,7 @@
     onTapBeat?: (() => void) | null;
     onTapClicks?: () => void;
     /** Present only when this song has a beat correction. */
+    detect?: { run: () => void; status: string };
     onRemoveBeat?: () => void;
     onAccept?: () => void;
     onDiscard?: () => void;
@@ -61,7 +62,6 @@
         {#if clicksNote}<small>{clicksNote}</small>{/if}
       {/if}
       {#if error}<p class="od-error" role="alert">{error}</p>{/if}
-      <span>Fine adjustment</span>
       <TimingAdjust speaker {adjustment} disabled={busy || (!record && Boolean(error))} onReset={record?.measuredDelayMs != null || latencyMs !== 0 ? onReset : undefined} />
     </section>
   {/if}
@@ -69,7 +69,7 @@
   {#if onTapBeat || beatInfo}
     <section>
       <header><h3>Beat <small>only this song</small></h3>
-        <InfoPopover label="About this song's beat">Use this when only the beat is off. Tap along with the song that is playing. Changes only this song's beat.</InfoPopover>
+        <InfoPopover label="About this song's beat">Use this when only the beat is off. Tap along with the song that is playing. Changes only this song's beat. Detect again forgets the saved beat of this song and analyses it once more.</InfoPopover>
       </header>
       {#if beatInfo}
         <p class="dm-beatinfo" role="status" data-kind={beatInfo.kind}>
@@ -85,8 +85,10 @@
       {#if onTapBeat}
         <div class="od-actions">
           <button type="button" disabled={busy || Boolean(tapBeatNote)} onclick={onTapBeat}>Tap to the beat</button>
+          {#if detect}<button type="button" disabled={busy || detect.status === "Detecting…"} onclick={detect.run}>Detect again</button>{/if}
           {#if onRemoveBeat}<button type="button" disabled={busy} onclick={onRemoveBeat}>Remove beat correction</button>{/if}
         </div>
+        {#if detect?.status}<p role="status">{detect.status}</p>{/if}
         {#if tapBeatNote && beatInfo?.kind !== "off"}<small>{tapBeatNote}</small>{/if}
       {/if}
     </section>
@@ -95,9 +97,17 @@
 
 <style>
   .od, section { display:grid; gap:6px; min-width:0; font-size:13px; overflow-wrap:anywhere }
-  section + section { border-top:1px solid var(--line); margin-top:6px; padding-top:8px }
+  section:not(:first-child) { border-top:1px solid var(--line); margin-top:6px; padding-top:8px }
   header,.od-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
-  header { justify-content:space-between }
+  .od { container-type:inline-size }
+  .od :global(section > header) { display:flex; flex-wrap:nowrap; justify-content:space-between; align-items:center; height:32px; min-height:0; padding:0; margin:0 }
+  .od :global(header h3) { white-space:nowrap }
+  .od :global(header .info-popover summary) { width:28px; height:28px }
+  @media (pointer:coarse) { .od :global(header .info-popover summary::after) { inset:-8px } }
+  @container (max-width: 275px) { .od :global(h3 small) { display:none } }
+  :global(#output-delay) .od-actions button { flex:none }
+  :global(#output-delay) section { max-width:100% }
+  :global(#output-delay) .od :global(.timing-adjust) { max-width:360px }
   h3 small { font-weight:400 }
   h3,p { margin:0; font-size:inherit }
   .od-error { color:#ffb4a8 }

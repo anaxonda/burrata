@@ -25,6 +25,7 @@ const CONTROL_TOOLS: &[&str] = &[
     "cancel_selected_analysis",
 ];
 const MANAGE_TOOLS: &[&str] = &[
+    "detect_beat_again",
     "export_lyrics",
     "start_loudness_analysis",
     "start_waveform_analysis",
@@ -124,6 +125,36 @@ impl Harness {
             json!({"name":name,"arguments":arguments,"dryRun":true}),
         )
         .await
+    }
+}
+
+#[tokio::test]
+async fn detect_again_previews_and_defers_one_stream() {
+    let h = Harness::start().await;
+    let track = h.save_track("detect");
+    let args = json!({"trackId":track.id});
+    let audio = burrata_core::analysis_model::AnalysisResource::Stream {
+        recording_id: track.id,
+        provider: track.provider.clone(),
+        source_identity_sha256: burrata_core::analysis_model::stream_source_identity_digest(
+            &track.provider,
+            &track.provider_id,
+        )
+        .unwrap(),
+        audio_variant_sha256: None,
+        playback_only: false,
+    };
+    assert_eq!(
+        h.dry("detect_beat_again", args.clone()).await.unwrap()["dryRun"],
+        true
+    );
+    assert!(!h.store().beat_reset_pending(&audio));
+    for _ in 0..2 {
+        assert_eq!(
+            h.full("detect_beat_again", args.clone()).await.unwrap()["status"],
+            "The beat is detected the next time it plays."
+        );
+        assert!(h.store().beat_reset_pending(&audio));
     }
 }
 

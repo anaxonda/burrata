@@ -2679,6 +2679,25 @@ impl Store {
         payload: &serde_json::Value,
         protect_if_library_recording_id: Option<&str>,
     ) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        Self::write_cache_in(
+            &tx,
+            namespace,
+            cache_key,
+            payload,
+            protect_if_library_recording_id,
+        )?;
+        tx.commit().map_err(err)
+    }
+
+    fn write_cache_in(
+        tx: &Connection,
+        namespace: &str,
+        cache_key: &str,
+        payload: &serde_json::Value,
+        protect_if_library_recording_id: Option<&str>,
+    ) -> Result<()> {
         validate_analysis_cache_key(namespace, cache_key)?;
         let encoded = encode(payload)?;
         let payload_bytes = encoded.len();
@@ -2689,8 +2708,6 @@ impl Store {
             ));
         }
         let now = chrono::Utc::now().to_rfc3339();
-        let mut conn = self.lock_connection()?;
-        let tx = conn.transaction().map_err(err)?;
         tx.execute(
             "INSERT INTO analysis_cache_records(namespace,cache_key,payload,payload_bytes,updated_at,last_used_at,protected)
              VALUES(?1,?2,?3,?4,?5,?5,0)
@@ -2716,7 +2733,7 @@ impl Store {
         // A backlog (songs that left the library) is drained by maintenance, not by
         // whoever writes the next analysis.
         for _ in 0..ANALYSIS_CACHE_WRITE_EVICTIONS {
-            if analysis_cache_within_budget(&tx)? {
+            if analysis_cache_within_budget(tx)? {
                 break;
             }
             let evicted = tx
@@ -2732,7 +2749,7 @@ impl Store {
                 return Err("Analysis cache budget is smaller than the requested record".into());
             }
         }
-        tx.commit().map_err(err)
+        Ok(())
     }
 
     /// Enumerate a bounded namespace for one-time cache migration or restore.

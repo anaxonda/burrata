@@ -131,3 +131,15 @@ it("keeps lyrics and song beat available without speaker controls", async () => 
   expect(q(".lyrics-timing .info-content").textContent).toContain("Moves the lyrics of this song, on every speaker");
   expect(document.querySelector(".timing-stepper")).toBeNull();
 });
+
+it("keeps removing only the tap separate from detecting the beat again", async () => {
+  const run = vi.fn(), remove = vi.fn();
+  setup({ onTapBeat: vi.fn(), onRemoveBeat: remove, detect: { run, status: "No steady beat found" } });
+  await tick();
+  byText("Detect again").click();
+  expect(run).toHaveBeenCalledOnce();
+  expect(remove).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("No steady beat found");
+  byText("Remove beat correction").click();
+  expect(remove).toHaveBeenCalledOnce();
+});

@@ -5,7 +5,8 @@
 //! the record log, its fingerprints or its snapshots. Both sides name a song by
 //! `AnalysisResource::shared_beat_key`, a correction by its audio key.
 //!
-//! * For beat grids, the greater of (method, model context, bytes) wins,
+//! * Explicit re-detections carry a millisecond clock in origin and beat ordinary results.
+//!   For ordinary beat grids, the greater of (method, model context, bytes) wins,
 //!   whatever the order of arrival. A lost result is computed again, so removing
 //!   one is not an event.
 //! * A correction is the owner's edit: the later one wins, a removal leaves a
@@ -80,6 +81,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             rank INTEGER NOT NULL,origin TEXT NOT NULL DEFAULT '',payload BLOB NOT NULL,
             via INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,key)) WITHOUT ROWID;
          CREATE UNIQUE INDEX IF NOT EXISTS beat_sync_seq ON beat_sync(seq);
+         CREATE TABLE IF NOT EXISTS beat_reset(audio TEXT PRIMARY KEY,tap TEXT NOT NULL,shared INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS beat_stream_audio(id TEXT PRIMARY KEY,key TEXT NOT NULL);
          CREATE INDEX IF NOT EXISTS beat_stream_key ON beat_stream_audio(key);
          CREATE TABLE IF NOT EXISTS beat_sort_file(id TEXT PRIMARY KEY,key TEXT NOT NULL) WITHOUT ROWID;
@@ -239,7 +241,8 @@ fn put(conn: &Connection, kind: i64, key: &str, new: &Row, via: i64) -> Result<(
 fn put_own(conn: &Connection, key: &str, duration: f64, grid: &BeatGridMeasurement) -> Result<()> {
     let rank = level(grid);
     if grid.validate(duration).is_err()
-        || row(conn, ANALYSIS, key)?.is_some_and(|(old, _, _)| old >= rank)
+        || row(conn, ANALYSIS, key)?
+            .is_some_and(|(old, origin, _)| !origin.is_empty() || old >= rank)
     {
         return Ok(());
     }
@@ -502,7 +505,7 @@ fn collect(conn: &mut Connection, limit: usize) -> Result<bool> {
 /// Drop the analyses that changed longest ago. Corrections always stay.
 fn trim(conn: &Connection, keep: i64) -> Result<()> {
     conn.execute(
-        "DELETE FROM beat_sync WHERE kind<>1 AND seq<=
+        "DELETE FROM beat_sync WHERE kind<>1 AND NOT(kind=0 AND origin<>'') AND seq<=
             (SELECT seq FROM beat_sync ORDER BY seq DESC LIMIT 1 OFFSET ?1)",
         [keep],
     )
@@ -724,6 +727,11 @@ impl Store {
             if row(&tx, kind, &key)?.is_some_and(|old| !measurements::wins(kind, &new, &old)) {
                 continue;
             }
+            if kind == ANALYSIS && !new.1.is_empty() {
+                tx.execute("DELETE FROM beat_prints WHERE key=?1", [&key])
+                    .map_err(err)?;
+                tx.execute("DELETE FROM beat_levels WHERE file_hash IN (SELECT hash FROM local_assets WHERE id IN (SELECT id FROM beat_sort_file WHERE key=?1))",[&key]).map_err(err)?;
+            }
             put(&tx, kind, &key, &new, peer_mark(peer))?;
             changed += 1;
             if kind == TAP {
@@ -752,6 +760,195 @@ impl Store {
     }
 }
 
+// A stream without a known encoding targets the next rendition of that source.
+// Once known, only that encoding receives the result.
+fn reset_keys(resource: &AnalysisResource) -> Result<(String, String)> {
+    let source = resource.cache_identity().map_err(err)?;
+    let exact = resource.shared_beat_key().unwrap_or_else(|| source.clone());
+    Ok((exact, source))
+}
+
+impl Store {
+    pub fn cancel_beat_reset(&self, audio: &AnalysisResource) -> Result<()> {
+        let (key, source) = reset_keys(audio)?;
+        self.lock_connection()?
+            .execute(
+                "DELETE FROM beat_reset WHERE audio IN (?1,?2)",
+                params![key, source],
+            )
+            .map(drop)
+            .map_err(err)
+    }
+
+    // A catalog row may have no source until playback resolves it. Claim
+    // the request only from a whole-song analysis of that row.
+    pub fn defer_beat_reset(&self, id: &str, tap: &str, shared: bool) -> Result<()> {
+        self.queue_beat_reset(&format!("track:{id}"), tap, shared)
+    }
+
+    pub fn request_beat_reset(
+        &self,
+        audio: &AnalysisResource,
+        tap: &str,
+        shared: bool,
+    ) -> Result<()> {
+        let (key, _) = reset_keys(audio)?;
+        self.queue_beat_reset(&key, tap, shared)
+    }
+    fn queue_beat_reset(&self, key: &str, tap: &str, shared: bool) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "INSERT OR REPLACE INTO beat_reset(audio,tap,shared) VALUES(?1,?2,?3)",
+                params![key, tap, shared],
+            )
+            .map(drop)
+            .map_err(err)
+    }
+
+    pub fn beat_reset_pending(&self, audio: &AnalysisResource) -> bool {
+        let Ok((key, source)) = reset_keys(audio) else {
+            return false;
+        };
+        self.lock_read_connection()
+            .ok()
+            .and_then(|c| {
+                c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM beat_reset WHERE audio IN (?1,?2,?3))",
+                    params![key, source, format!("track:{}", audio.recording_id())],
+                    |r| r.get(0),
+                )
+                .ok()
+            })
+            .unwrap_or(false)
+    }
+
+    /// An explicit result takes precedence over every ordinary cached copy, even
+    /// a longer model pass retained by a peer or in memory before sync.
+    pub fn replacement_beats(
+        &self,
+        audio: &AnalysisResource,
+        matches: impl Fn(f64) -> bool,
+    ) -> Option<BeatGridMeasurement> {
+        let key = audio.shared_beat_key()?;
+        let (_, origin, payload) =
+            row(&*self.lock_read_connection().ok()?, ANALYSIS, &key).ok()??;
+        if origin.is_empty() {
+            return None;
+        }
+        unpack(&payload)
+            .filter(|(d, _)| matches(*d))
+            .map(|(_, g)| g)
+    }
+
+    // The cache, the edit clock and the correction tombstone commit together.
+    pub fn finish_beat_reset(&self, record: &WholeTrackAnalysis) -> Result<bool> {
+        record.validate().map_err(err)?;
+        let Some(grid) = record.beat_grid.as_ref().filter(|g| {
+            g.beat_count > 1
+                && (!g.accurate()
+                    || g.beat_count >= 3
+                        && g.beat_deltas_ms.iter().any(|d| (231..=1500).contains(d)))
+        }) else {
+            return Ok(false);
+        };
+        let audio = &record.resource;
+        let (key, source) = reset_keys(audio)?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let pending = tx
+            .query_row(
+                "SELECT tap,shared FROM beat_reset WHERE audio IN (?1,?2,?3)
+             ORDER BY audio=?1 DESC,audio=?2 DESC LIMIT 1",
+                params![key, source, format!("track:{}", audio.recording_id())],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some((tap, shared)) = pending else {
+            return Ok(false);
+        };
+        let now = chrono::Utc::now();
+        if let Some(id) = audio.shared_beat_key() {
+            let old = row(&tx, ANALYSIS, &id)?
+                .and_then(|r| r.1.parse::<i64>().ok())
+                .unwrap_or(0);
+            let clock = now.timestamp_millis().max(old + 1);
+            let bytes = pack(record.duration_seconds, grid)?;
+            if bytes.len() > MAX_ITEM_BYTES {
+                return Err("Beat grid is too large".into());
+            }
+            put(
+                &tx,
+                ANALYSIS,
+                &id,
+                &(level(grid), format!("{clock:013}"), bytes),
+                0,
+            )?;
+            tx.execute("DELETE FROM beat_prints WHERE key=?1", [&id])
+                .map_err(err)?;
+        }
+        match audio {
+            AnalysisResource::RegisteredAsset {
+                asset_id,
+                file_hash,
+                ..
+            } => {
+                let mut saved = record.clone();
+                let levels = saved.beat_grid.as_mut().and_then(|g| g.levels.take());
+                tx.execute("DELETE FROM beat_levels WHERE file_hash=?1", [file_hash])
+                    .map_err(err)?;
+                if let Some(levels) = levels {
+                    Self::save_beat_levels_in(&tx, file_hash, &levels)?;
+                }
+                tx.execute(
+                    "DELETE FROM asset_analyses WHERE file_hash=?1 AND version=?2",
+                    params![file_hash, ASSET_ANALYSIS_VERSION],
+                )
+                .map_err(err)?;
+                let inserted = tx.execute("INSERT INTO asset_analyses(asset_id,file_hash,version,status,payload,updated_at)
+                    SELECT id,hash,?3,'completed',?4,?5 FROM local_assets WHERE id=?1 AND hash=?2",
+                    params![asset_id, file_hash, ASSET_ANALYSIS_VERSION, encode(&json!({"analysis":saved}))?, now.to_rfc3339()]).map_err(err)?;
+                if inserted != 1 {
+                    return Err("Audio changed".into());
+                }
+            }
+            AnalysisResource::Stream { recording_id, .. } => {
+                Self::write_cache_in(&tx, STREAMS, &source, &json!(record), Some(recording_id))?;
+            }
+        }
+        tx.execute("DELETE FROM beat_corrections WHERE source_key=?1", [&tap])
+            .map_err(err)?;
+        if shared || is_shared_tap(&tx, &tap)? {
+            tx.execute("INSERT OR IGNORE INTO beat_tap_shared VALUES(?1)", [&tap])
+                .map_err(err)?;
+            let old = row(&tx, TAP, &tap)?.map_or(0, |r| r.0);
+            put(
+                &tx,
+                TAP,
+                &tap,
+                &(
+                    now.timestamp_millis().max(old + 1),
+                    sync_device_id_in(&tx)?,
+                    vec![],
+                ),
+                0,
+            )?;
+            tx.execute(
+                "DELETE FROM beat_sync_notes WHERE kind=1 AND key=?1",
+                [&tap],
+            )
+            .map_err(err)?;
+        }
+        tx.execute(
+            "DELETE FROM beat_reset WHERE audio IN (?1,?2,?3)",
+            params![key, source, format!("track:{}", audio.recording_id())],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(true)
+    }
+}
+
 fn checked(item: &Value) -> Option<(i64, String, Row)> {
     let (kind, key) = (item[0].as_i64()?, item[1].as_str()?);
     let (rank, origin, packed) = (item[2].as_i64()?, item[3].as_str()?, item[4].as_str()?);
@@ -770,7 +967,8 @@ fn checked(item: &Value) -> Option<(i64, String, Row)> {
         ANALYSIS => {
             // A newer method may use a grid this version cannot check: it is not kept.
             let (_, grid) = unpack(&payload)?;
-            origin.is_empty()
+            (origin.is_empty()
+                || (origin.len() == 13 && origin.bytes().all(|b| b.is_ascii_digit())))
                 && rank % LEVELS == grid.model_frames().unwrap_or(0) as i64
                 && (1..=1_000).contains(&(rank / LEVELS))
         }
@@ -1164,6 +1362,46 @@ mod tests {
         let mut bomb = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         bomb.write_all(&vec![b' '; 4 * 1024 * 1024]).unwrap();
         assert_eq!(unpack(&bomb.finish().unwrap()), None);
+    }
+
+    #[test]
+    fn reset_replaces_better_cached_grids_and_taps_in_either_order() {
+        for reverse in [false, true] {
+            let ((_a, a), (_b, b)) = (open(), open());
+            let audio = song(1, "a", Some("b"));
+            let other = song(1, "a", Some("d"));
+            let old = grid(3, 480);
+            let new = grid(2, 475);
+            a.offer_beats(&audio, 250., &old).unwrap();
+            a.offer_beats(&other, 250., &old).unwrap();
+            a.save_beat_print(&audio, 250., &old, &[1, 2, 3]).unwrap();
+            set(&a, "tap", Some(tap(100.)));
+            settle(&a, &b);
+            let stale = b.beat_sync_page("third", "").unwrap();
+            a.request_beat_reset(&audio, "tap", true).unwrap();
+            let mut result = results(audio.clone(), None, false);
+            result.beat_grid = Some(grid(3, 0));
+            assert!(!a.finish_beat_reset(&result).unwrap());
+            assert_eq!(beats(&a, &audio), Some(old.clone()));
+            assert_eq!(a.beat_correction("tap").unwrap(), Some(tap(100.)));
+            assert!(!a.beat_reset_pending(&other));
+            result.beat_grid = Some(new.clone());
+            assert!(a.finish_beat_reset(&result).unwrap());
+            assert!(!a.beat_reset_pending(&audio));
+            assert!(a.beat_prints(&other).unwrap().is_empty());
+            if reverse {
+                settle(&b, &a)
+            } else {
+                settle(&a, &b)
+            }
+            for store in [&a, &b] {
+                store.beat_sync_apply("third", &stale).unwrap();
+                store.offer_beats(&audio, 250., &old).unwrap();
+                assert_eq!(beats(store, &audio), Some(new.clone()));
+                assert_eq!(beats(store, &other), Some(old.clone()));
+                assert_eq!(store.beat_correction("tap").unwrap(), None);
+            }
+        }
     }
 
     #[test]

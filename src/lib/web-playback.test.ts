@@ -1082,9 +1082,11 @@ describe("beat polling while the server has no answer yet", () => {
       } as never);
       await backend.command({ action: "play", tracks: [track("a")], index: 0 });
       const playing = backend.currentAudioElement() as unknown as FakeAudio & { buffered: unknown };
-      const dispose = watchWebBeats("ticket", "light", vi.fn());
+      const unavailable = vi.fn();
+      const dispose = watchWebBeats("ticket", "light", vi.fn(), undefined, unavailable);
       const polls = () => asked.filter((mode) => mode !== "off").length;
       await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(unavailable).toHaveBeenCalledOnce();
       expect(polls()).toBe(BEAT_MAX_POLLS);
       (document as unknown as EventTarget).dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(60_000);

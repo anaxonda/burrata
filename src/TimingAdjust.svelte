@@ -2,7 +2,8 @@
   import { tick } from "svelte";
   import type { Adjustment } from "./lib/timing-menu";
 
-  let { adjustment, speaker = false, disabled = false, onReset }: {
+  let { adjustment, speaker = false, disabled = false, action, onReset }: {
+    action?: import("svelte").Snippet;
     adjustment: Adjustment;
     speaker?: boolean;
     disabled?: boolean;
@@ -66,18 +67,24 @@
     {/each}
   </div>
   <small role="status" class:quiet={!limited}>{limited ? "Limited to " + formatted + "." : formatted}</small>
+  <div class="adjust-line" class:speaker>
+    {#if speaker}Fine adjustment{:else}{@render action?.()}{/if}
   {#if value !== 0 || onReset}
     <button class="timing-reset" type="button" {disabled} onclick={() => {
       limited = false;
       if (onReset) onReset(); else adjustment.setSeconds(0);
     }}>Reset</button>
   {/if}
+  </div>
 </div>
 
 <style>
   .timing-stepper { display:grid; grid-template-columns:repeat(2,minmax(44px,1fr)) minmax(60px,1.55fr) repeat(2,minmax(44px,1fr)); gap:2px }
   .timing-stepper :is(button,input) { width:100%; min-width:0; box-sizing:border-box; padding:0; font-size:13px; font-variant-numeric:tabular-nums; white-space:nowrap; justify-content:center; text-align:center }
   .timing-adjust :is(button,input) { min-height:44px }
-  .timing-adjust .timing-reset { width:auto; margin-top:4px }
+  .timing-adjust { display:flex; flex-direction:column; gap:6px }
+  .adjust-line { display:flex; align-items:center; justify-content:space-between; min-height:44px }
+  .speaker { order:-1; min-height:30px }
+  .timing-adjust .timing-reset { width:auto !important; min-height:30px !important; margin:0 !important; background:none; color:var(--accent); border:none; padding:0 4px; font-size:13px }
   .quiet { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 </style>

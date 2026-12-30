@@ -719,7 +719,14 @@ impl Jobs {
                     && o.guest.as_ref().is_none_or(|allowed| allowed())
             })
             .ok_or(StatusCode::NOT_FOUND)?;
-        if let Some((client, mode, grid)) = &offer.ready {
+        // Drop an earlier answer when the owner starts a new pass. An empty
+        // answer for this client is final too, so a failed pass stops polling.
+        let resetting = !guest && store.beat_reset_pending(&offer.song.source);
+        if let Some((client, mode, grid)) = offer
+            .ready
+            .as_ref()
+            .filter(|(client, _, grid)| !resetting || (*client == req.client_id && grid.is_none()))
+        {
             // Return a fallback for the lifetime of this view. A later play
             // can reuse the same signed URL and retry with more memory.
             if (*client == req.client_id && *mode == req.mode)
@@ -775,6 +782,11 @@ impl Jobs {
         {
             s.views.remove(&device);
             return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        if resetting {
+            if let Some(offer) = s.offers.get_mut(&req.key) {
+                offer.ready = None;
+            }
         }
         s.views.insert(
             device.clone(),
@@ -1072,6 +1084,11 @@ fn saved(store: &Store, song: &Song, active: &dyn Fn() -> bool) -> Option<Grid> 
         }
         grid
     };
+    if let Some(grid) = store.replacement_beats(&song.source, |d| (d - song.duration).abs() < 0.1) {
+        if matches!(&song.source, Source::Stream { .. }) {
+            return Some(served(grid));
+        }
+    }
     let identity = match &song.source {
         Source::RegisteredAsset {
             asset_id,
@@ -1127,7 +1144,8 @@ fn analyze(
         return Some(grid);
     }
     let _slot = beat_detection::song_slot(active)?;
-    let best = saved(store, song, active);
+    let fresh = store.beat_reset_pending(&song.source);
+    let best = (!fresh).then(|| saved(store, song, active)).flatten();
     if best
         .as_ref()
         .is_some_and(|g| model.is_none_or(|n| beat_detection::sufficient(g, n)))
@@ -1162,16 +1180,33 @@ fn analyze(
     }
     // A source that is not proven to be the song only shows its beat while it plays.
     if !song.source.is_playback_only() {
-        let _ = store.write_analysis_cache_record(CACHE, &song.key, &json!(grid), None);
         // For the owner's other devices, on the clock of the source.
         let mut own = grid.clone();
         own.levels = None;
         if song.aac {
             shift(&mut own, -1024. * 1000. / 48000.);
         }
-        if song.names_exact_audio() && own.first_beat_ms >= 0. {
+        if fresh {
+            let result = WholeTrackAnalysis {
+                schema_version: stream_analysis::SCHEMA_VERSION,
+                analyzer_version: stream_analysis::ANALYZER_VERSION.into(),
+                resource: song.source.clone(),
+                duration_seconds: song.duration,
+                scope: "wholeTrack".into(),
+                coverage: 1.,
+                measured_at: chrono::Utc::now().to_rfc3339(),
+                bpm: None,
+                key: None,
+                waveform: None,
+                beat_grid: Some(own),
+            };
+            if !store.finish_beat_reset(&result).ok()? {
+                return None;
+            }
+        } else if song.names_exact_audio() && own.first_beat_ms >= 0. {
             let _ = store.offer_beats(&song.source, song.duration, &own);
         }
+        let _ = store.write_analysis_cache_record(CACHE, &song.key, &json!(grid), None);
     }
     Some(grid)
 }
@@ -1377,6 +1412,45 @@ mod tests {
             *audio_variant_sha256 = Some("b".repeat(64));
         }
         assert!(analyze(&store, &changed, None, Mode::Light, &|| true).is_none());
+    }
+
+    #[test]
+    fn owner_reset_ignores_a_ready_ticket_and_reports_an_empty_result_once() {
+        let (_dir, store) = test_store();
+        let song = Song::from_plan(&fixture(), Format::Auto).unwrap();
+        store
+            .request_beat_reset(&song.source, "tap", false)
+            .unwrap();
+        let jobs = Arc::new(Jobs::default());
+        let key = jobs.offer("owner".into(), song, None).unwrap();
+        let client_id = Uuid::new_v4();
+        let poll = || {
+            jobs.poll(
+                "owner".into(),
+                Request {
+                    key,
+                    client_id,
+                    mode: Mode::Light,
+                },
+                store.clone(),
+            )
+            .unwrap()
+        };
+        {
+            let mut s = jobs.state.lock().unwrap();
+            s.running = true;
+            s.offers.get_mut(&key).unwrap().ready =
+                Some((Uuid::new_v4(), Mode::Light, Some(planted(4))));
+        }
+        assert_eq!(poll(), json!({"done":false}));
+        jobs.state
+            .lock()
+            .unwrap()
+            .offers
+            .get_mut(&key)
+            .unwrap()
+            .ready = Some((client_id, Mode::Light, None));
+        assert_eq!(poll(), json!({"done":true,"beatGrid":null}));
     }
 
     #[test]

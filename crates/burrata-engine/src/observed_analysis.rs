@@ -592,6 +592,13 @@ impl ObservedAnalysis {
             .map_err(|_| "Stream analysis cache is unavailable")?;
         let resource = record.resource.clone();
         let duration = record.duration_seconds;
+        if self.store.beat_reset_pending(&resource) {
+            if resource.is_playback_only() || !self.store.finish_beat_reset(&record)? {
+                return Err("No steady beat found".into());
+            }
+            cache.forget_audio(&resource);
+            return cache.insert(record).map_err(|error| error.to_string());
+        }
         cache.insert(record).map_err(|error| error.to_string())?;
         let saved = cache
             .get_for_duration(&resource, duration)
@@ -672,6 +679,9 @@ impl ObservedAnalysis {
         resource: &AnalysisResource,
         duration: f64,
     ) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
+        if self.store.beat_reset_pending(resource) {
+            return None;
+        }
         self.store.synced_beats(resource, |found| {
             cache_duration_matches(resource, duration, found)
         })
@@ -826,6 +836,7 @@ impl ObservedAnalysis {
                 Some(record),
             )
         });
+        let cached = cached.filter(|_| !self.store.beat_reset_pending(&resource));
         tap.ahead.register(
             generation,
             candidate.map(|c| c.id.as_str()).unwrap_or_default(),
@@ -1112,6 +1123,51 @@ mod tests {
             waveform: None,
             beat_grid: None,
         }
+    }
+
+    #[test]
+    fn a_reset_replaces_the_in_memory_model_only_after_a_new_grid_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let observed = ObservedAnalysis::new(Arc::new(
+            crate::open_test_store(&dir.path().join("beats.db")).unwrap(),
+        ));
+        let mut record = session_only_fixture_record();
+        if let AnalysisResource::Stream {
+            audio_variant_sha256,
+            ..
+        } = &mut record.resource
+        {
+            *audio_variant_sha256 = Some("a".repeat(64));
+        }
+        let mut grid = crate::stream_analysis::fixture_model_grid();
+        grid.version = 4;
+        grid.beat_count = 61;
+        grid.beat_deltas_ms = vec![500; 60];
+        record.beat_grid = Some(grid.clone());
+        observed.cache_record(record.clone()).unwrap();
+        observed
+            .store
+            .request_beat_reset(&record.resource, "tap", false)
+            .unwrap();
+        record.beat_grid = None;
+        assert!(observed.cache_record(record.clone()).is_err());
+        assert_eq!(
+            observed
+                .cached_resource(&record.resource)
+                .unwrap()
+                .beat_grid,
+            Some(grid.clone())
+        );
+        grid.version = 2;
+        record.beat_grid = Some(grid.clone());
+        observed.cache_record(record.clone()).unwrap();
+        assert_eq!(
+            observed
+                .cached_resource(&record.resource)
+                .unwrap()
+                .beat_grid,
+            Some(grid)
+        );
     }
 
     #[test]

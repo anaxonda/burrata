@@ -25,11 +25,14 @@
         <InfoPopover label="Lyrics timing">Use this when only the lyrics are off. Moves the lyrics of this song, on every speaker; the speaker delay is already included. Words highlighted before they are sung? Tap +. After? Tap −.</InfoPopover>
       </header>
       {#if lyrics}
-        <TimingAdjust adjustment={lyrics} />
+        <TimingAdjust adjustment={lyrics}>
+        {#snippet action()}
         <button type="button" class="lyrics-align-action" onclick={() => {
           onClose();
           lyrics?.tap();
         }}>Tap along</button>
+        {/snippet}
+        </TimingAdjust>
       {:else}
         <button class="open-timing-lyrics" type="button" onclick={onOpenLyrics}>Open lyrics</button>
       {/if}
@@ -38,7 +41,7 @@
 {/snippet}
 
 <!-- The lyrics panel scrolls automatically whenever the active line changes. -->
-<ActionSheet dismissOnScroll={!lyrics} label="Timing and controls" title="Timing & controls" closeLabel="Close timing and controls" anchorRect={lyrics ? null : anchorRect} groups={[]} {onClose} class="np-display-menu">
+<ActionSheet dismissOnScroll={!lyrics} label="Timing and controls" title="Timing & controls" closeLabel="Close timing and controls" anchorRect={lyrics ? null : anchorRect} groups={[]} {onClose} class="np-display-menu timing-menu">
   {#snippet extra()}
     <div class="dm">
       {#if lyrics}<p class="current-lyric">{lyrics.line}</p>{/if}
@@ -67,9 +70,15 @@
     background:var(--surface); border-radius:10px;
   }
   .current-lyric:empty { visibility:hidden }
-  :global(.action-menu.np-display-menu:has(.current-lyric)) { top:23dvh; max-height:calc(77dvh - var(--menu-player-height) - 16px) }
+  :global(.action-menu.timing-menu) { width:min(332px,calc(100vw - 16px)); max-width:calc(100vw - 16px) }
+  :global(.action-menu.timing-menu:has(.current-lyric)) { right:12px; left:auto }
+  :global(.action-menu.timing-menu:has(.current-lyric)::backdrop) { background:transparent; backdrop-filter:none }
+  :global(.app-shell:has(.action-menu.timing-menu .current-lyric) .lyrics-panel.fullscreen) { padding-right:360px }
+  :global(.action-menu) .current-lyric { display:none }
+  :global(.app-shell.phone .phone-actions.phone-sheet:has(.dm)) { overflow:clip }
+  .lyrics-align-action { width:auto !important; margin:0 !important }
   :global(.app-shell.phone .phone-actions.phone-sheet:has(.current-lyric)) { max-height:calc(77dvh - var(--sai-top,0px)) }
-  header { display:flex; align-items:center; justify-content:space-between }
+  header { display:flex; align-items:center; justify-content:space-between; padding:0; margin:0; height:32px }
   section button { min-height:44px }
   h3 small { color:var(--muted); font-weight:400 }
   section:first-child { border-top:0; padding-top:0 }

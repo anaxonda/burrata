@@ -141,10 +141,10 @@ export function webBeatKey(entryId: string | null | undefined) {
   return (entryId && activeBackend?.beatKey(entryId)) || null;
 }
 
-export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurate", receive: (result: BeatReply) => void, sender?: WebPlaybackDeps["streamBeats"]) {
+export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurate", receive: (result: BeatReply) => void, sender?: WebPlaybackDeps["streamBeats"], unavailable?: () => void) {
   const backend = sender ? null : activeBackend;
   const send = sender ?? backend?.beatSender();
-  if (!send) return;
+  if (!send) { unavailable?.(); return; }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let clientId = "";
   let done = false;
@@ -175,6 +175,7 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
   function giveUp() {
     gaveUp = true;
     stop();
+    unavailable?.();
   }
   function stop() {
     clearTimeout(timer);
@@ -199,7 +200,7 @@ export function watchWebBeats(key: string, mode: "light" | "balanced" | "accurat
       }
     }
     failures = result ? 0 : failures + 1;
-    if (failures >= 5) { gaveUp = true; return; }
+    if (failures >= 5) { gaveUp = true; unavailable?.(); return; }
     if (result?.done) {
       done = true;
       receive(result);
