@@ -272,7 +272,7 @@ impl Party {
                     return Err(unavailable());
                 }
                 out.position = position;
-                if !out.paused {
+                if !out.paused || position > 0. {
                     let track = out.rows[0]["track"].clone();
                     a.played(entry, None, &track);
                 }
@@ -293,18 +293,17 @@ impl Party {
                 a.output.as_mut().unwrap().paused =
                     args["paused"].as_bool().ok_or_else(unavailable)?;
             }
-            "removeOwn"
-                if a.owns_unplayed(actor, entry)
-                    && a.output
-                        .as_ref()
-                        .is_some_and(|out| out.entry() != Some(entry)) =>
-            {
+            "removeOwn" | "drop" => {
+                let allowed = if action == "removeOwn" {
+                    a.owns_unplayed(actor, entry)
+                } else {
+                    host && a.output.is_some()
+                };
+                if !allowed {
+                    return Err(unavailable());
+                }
                 a.remove_remote(ctx, entry)?;
-                return Ok(a.roles(actor));
-            }
-            "drop" if host && a.output.is_some() => {
-                a.remove_remote(ctx, entry)?;
-                return Ok(a.roles(actor));
+                return Ok(json!({"changed":true}));
             }
             "add" if a.starter.as_deref() == Some(actor) => {
                 let id = args["trackId"]
@@ -809,28 +808,82 @@ mod tests {
             ..Default::default()
         };
         ctx.store.cache_track(&track).unwrap();
-        p.output_action(
-            ctx,
-            &d.id,
-            &json!({"action":"add","trackId":track.id,"partyId":state["partyId"],"revision":0}),
-        )
-        .unwrap();
         let ((member, _, _), _) = p
             .join(p.generation().as_deref(), Some("Ann"), None)
             .unwrap();
-        CALLER.scope(member,async {
-            let added = p.tool(ctx,"party_add_to_queue",&json!({"trackId":track.id})).await.unwrap();
-            let roles = p.tool(ctx,"party_control",&json!({"action":"state"})).await.unwrap();
-            let mut args = json!({"action":"removeOwn","partyId":roles["partyId"],"revision":roles["revision"],"entryId":roles["playback"]["nowPlaying"]["entryId"]});
-            assert!(p.tool(ctx,"party_control",&args).await.is_err());
-            args["entryId"] = added["entryId"].clone();
-            p.tool(ctx,"party_control",&args).await.unwrap();
-            assert!(p.tool(ctx,"party_control",&args).await.is_err());
-        }).await;
+        let add = json!({"trackId":track.id});
+        let state_args = json!({"action":"state"});
+        let control = |action: &str, entry: &Value, state: &Value| {
+            json!({
+                "action":action,"partyId":state["partyId"],"revision":state["revision"],"entryId":entry
+            })
+        };
+        let first = CALLER
+            .scope(member.clone(), p.tool(ctx, "party_add_to_queue", &add))
+            .await
+            .unwrap();
+        CALLER
+            .scope(member.clone(), async {
+                let state = p.tool(ctx, "party_control", &state_args).await.unwrap();
+                assert_eq!(state["playback"]["status"], "paused");
+                let remove = control("removeOwn", &first["entryId"], &state);
+                let reply = p.tool(ctx, "party_control", &remove).await.unwrap();
+                assert_eq!(reply, json!({"changed":true}));
+                for id in [&member.id, &d.id] {
+                    assert!(!reply.to_string().contains(id.as_str()));
+                }
+                let fresh = p.tool(ctx, "party_control", &state_args).await.unwrap();
+                assert_ne!(fresh["revision"], state["revision"]);
+                assert!(fresh["playback"]["nowPlaying"].is_null());
+                let retry = control("removeOwn", &first["entryId"], &fresh);
+                assert_eq!(
+                    p.tool(ctx, "party_control", &retry).await.unwrap_err().code,
+                    ErrorCode::PermissionDenied
+                );
+            })
+            .await;
+        let fresh = CALLER
+            .scope(d.clone(), p.tool(ctx, "party_control", &state_args))
+            .await
+            .unwrap();
+        let added = p
+            .output_action(
+                ctx,
+                &d.id,
+                &json!({"action":"add","trackId":track.id,
+            "partyId":fresh["partyId"],"revision":fresh["revision"]}),
+            )
+            .unwrap();
+        let entry = &added["entryId"];
+        let fresh = CALLER
+            .scope(member.clone(), p.tool(ctx, "party_control", &state_args))
+            .await
+            .unwrap();
+        let remove = control("removeOwn", entry, &fresh);
+        assert!(CALLER
+            .scope(member, p.tool(ctx, "party_control", &remove))
+            .await
+            .is_err());
+        let mut play = control("pause", entry, &fresh);
+        play["paused"] = json!(false);
+        let playing = p.output_action(ctx, &d.id, &play).unwrap();
+        let mut report = control("report", entry, &playing);
+        report["position"] = json!(1.);
+        p.output_action(ctx, &d.id, &report).unwrap();
+        let remove = control("removeOwn", entry, &playing);
+        assert!(CALLER
+            .scope(d.clone(), p.tool(ctx, "party_control", &remove))
+            .await
+            .is_err());
         assert_eq!(engine(ctx).unwrap().queue_position(), before);
         assert!(p.starter_stream(&d, &track.id));
-        assert!(p.lock().as_ref().unwrap().history().is_empty());
-        assert!(p.end(Some(ctx), true).unwrap()["playlist"].is_null());
+        assert_eq!(p.lock().as_ref().unwrap().history().len(), 1);
+        let drop_entry = control("drop", entry, &playing);
+        assert_eq!(
+            p.output_action(ctx, &d.id, &drop_entry).unwrap(),
+            json!({"changed":true})
+        );
+        p.end(Some(ctx), false).unwrap();
         assert!(devices.authenticate(&token).is_some());
         host.shutdown().await;
     }

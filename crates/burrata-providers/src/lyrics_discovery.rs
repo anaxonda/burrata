@@ -512,6 +512,14 @@ async fn search_records(
     let mut records = HashMap::new();
     let mut reachable = false;
     let lookup = async {
+        #[cfg(feature = "test-support")]
+        if let Ok((id, record)) = lyrics::TEST_RECORD.try_with(Clone::clone) {
+            reachable = true;
+            if plausible(&requests, &record) {
+                records.insert(id, record);
+            }
+            return Ok::<(), ()>(());
+        }
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(3))
             .connect_timeout(Duration::from_secs(2))

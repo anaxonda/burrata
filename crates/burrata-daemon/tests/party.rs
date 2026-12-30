@@ -1890,27 +1890,94 @@ async fn a_party_shares_only_the_chosen_playlists_and_follows_changes() {
         let (_, reply) = net.cookie_call(&ann, tool, args).await;
         assert_eq!(error_code(&reply), "TOKEN_SCOPE_DENIED", "{tool}: {reply}");
     }
-    // Missing provider arguments reach validation without starting any network request.
+    let store = &source.service.ctx.store;
+    let artist = json!({"provider":"monochrome","id":"12345"});
+    let mbid = "00000000-0000-4000-8000-000000000111";
+    let group = "00000000-0000-4000-8000-000000000222";
+    let portrait = "https://example.org/fixture.jpg";
+    let cache =
+        |ns: &str, key: &str, row: Value| store.set_provider_cache(ns, key, &row, 3600).unwrap();
+    cache(
+        "artists.profile.monochrome.v1",
+        "12345",
+        json!({"id":"12345","name":"Fixture Artist"}),
+    );
+    cache(
+        "artists.release-tracks.monochrome.v1",
+        "23456",
+        json!({"tracks":[
+            {"trackId":"34567","title":"Fixture Song","duration":180000,"trackNumber":1}
+        ]}),
+    );
+    cache(
+        "artists.portrait.chain.v1",
+        &format!("musicbrainz:{mbid}|"),
+        json!({"imageUrl":portrait}),
+    );
+    cache(
+        "artists.editions.musicbrainz.v1",
+        &format!("{group}:0"),
+        json!({
+            "release-count":1,"releases":[{"id":"00000000-0000-4000-8000-000000000333","title":"Fixture Edition"}]
+        }),
+    );
     for enabled in [true, false] {
         result(&set(json!({"catalogPages":enabled,"lyrics":enabled})).await);
-        for (tool, args) in [
-            ("get_artist_profile", json!({})),
-            ("get_release_tracks", json!({})),
-            ("get_release_editions", json!({})),
-            ("get_artist_artwork", json!({})),
+        for (tool, args, pointer, expected) in [
             (
-                "select_lyric_candidate",
-                json!({"visibleTrack":{"trackId":chosen,"trackName":"Song","artistName":"Artist"}}),
+                "get_artist_profile",
+                json!({"artist":artist}),
+                "/artist/name",
+                "Fixture Artist",
+            ),
+            (
+                "get_release_tracks",
+                json!({"artist":artist,"release":{
+                    "release":{"provider":"monochrome","id":"23456"},"title":"Fixture Album",
+                    "sourceUrl":"https://tracks.monochrome.st/releases/23456","credits":[]
+                }}),
+                "/tracks/0/title",
+                "Fixture Song",
+            ),
+            (
+                "get_release_editions",
+                json!({"artist":{"provider":"musicbrainz","id":mbid},"release":{
+                    "release":{"provider":"musicbrainz","id":group},"title":"Fixture Album",
+                    "sourceUrl":format!("https://musicbrainz.org/release-group/{group}"),"credits":[]
+                }}),
+                "/items/0/title",
+                "Fixture Edition",
+            ),
+            (
+                "get_artist_artwork",
+                json!({"artist":{"provider":"musicbrainz","id":mbid}}),
+                "/imageUrl",
+                portrait,
             ),
         ] {
             let (_, reply) = net.cookie_call(&ann, tool, args).await;
-            assert_eq!(
-                error_code(&reply) != "TOKEN_SCOPE_DENIED",
-                enabled,
-                "{tool}: {reply}"
-            );
+            if enabled {
+                assert_eq!(
+                    result(&reply).pointer(pointer).and_then(Value::as_str),
+                    Some(expected),
+                    "{tool}: {reply}"
+                );
+            } else {
+                assert_eq!(error_code(&reply), "TOKEN_SCOPE_DENIED", "{tool}: {reply}");
+            }
         }
     }
+    let (_, reply) = net
+        .cookie_call(
+            &ann,
+            "select_lyric_candidate",
+            json!({
+                "candidateId":"42","visibleTrack":{"trackId":chosen,"trackName":"Fixture chosen",
+                "artistName":"Fixture Artist","durationSeconds":1.0}
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&reply), "TOKEN_SCOPE_DENIED");
     result(&set(playlists("all", vec![])).await);
     assert_eq!(sees().await, ([true; 2], [true; 2], [true; 2]));
     result(&set(playlists("selected", vec![])).await);

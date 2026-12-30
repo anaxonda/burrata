@@ -887,6 +887,9 @@ struct Active {
     earlier: HashSet<String>,
     /// Queue occurrence id -> who added it.
     items: HashMap<String, Item>,
+    /// Guest occurrences that began playing, including starts beyond the history cap.
+    #[serde(default)]
+    started_entries: HashSet<String>,
     /// The track a guest is adding now, with the entries queued before it: the
     /// new entry is a guest's before `items` has its id.
     #[serde(skip)]
@@ -938,10 +941,19 @@ impl Active {
         self.items
             .get(entry)
             .is_some_and(|item| item.device_id == actor)
+            && !self.started_entries.contains(entry)
+            // Older checkpoints only recorded starts in history.
             && !self.log.iter().any(|row| row.entry_id == entry)
     }
 
     fn played(&mut self, entry: &str, session: Option<String>, track: &Value) -> bool {
+        let Some(id) = track["id"].as_str() else {
+            return false;
+        };
+        // A native start can arrive before the add receipt establishes ownership.
+        let started = self.guest_entry(entry, id)
+            && !self.started_entries.contains(entry)
+            && self.started_entries.insert(entry.to_owned());
         // The first report after restoring a checkpoint or changing speakers
         // continues the last entry. Only two distinct native sessions repeat it.
         let repeat =
@@ -950,11 +962,8 @@ impl Active {
         if self.log.len() >= LOG_LIMIT
             || (!repeat && self.log.last().is_some_and(|last| last.entry_id == entry))
         {
-            return false;
+            return started;
         }
-        let Some(id) = track["id"].as_str() else {
-            return false;
-        };
         self.log.push(Logged {
             entry_id: entry.to_owned(),
             track_id: id.to_owned(),
@@ -1063,6 +1072,7 @@ impl Active {
             .is_some_and(|p| p.can_replay_entry(entry))
         {
             self.items.remove(entry);
+            self.started_entries.remove(entry);
         }
     }
 
@@ -1324,16 +1334,31 @@ impl Party {
             .map(|a| a.rules.clone())
     }
 
-    pub(crate) fn visible_song(&self, ctx: &ServiceCtx, id: &str) -> bool {
-        self.lock()
+    pub(crate) fn lyric_listing(
+        &self,
+        ctx: &ServiceCtx,
+        rules: &PartySettings,
+        id: &str,
+    ) -> Option<Value> {
+        let view = self
+            .lock()
             .as_ref()
-            .and_then(|a| self.queue_view(ctx, a, false).ok())
-            .is_some_and(|view| {
-                view["nowPlaying"]["track"]["id"] == id
-                    || view["queue"]
-                        .as_array()
-                        .is_some_and(|rows| rows.iter().any(|r| r["track"]["id"] == id))
-            })
+            .and_then(|a| self.queue_view(ctx, a, false).ok());
+        if let Some(view) = view {
+            if let Some(row) = std::iter::once(&view["nowPlaying"])
+                .chain(view["queue"].as_array().into_iter().flatten())
+                .find(|row| row["track"]["id"] == id)
+            {
+                return Some(row["track"].clone());
+            }
+        }
+        let track = if party_shares(ctx, rules, id) {
+            ctx.store.get_track(id)
+        } else {
+            ctx.store.public_catalog_track(id)
+        }
+        .ok()??;
+        Some(compact_track(&json!(track)))
     }
 
     pub(crate) fn beats_allowed(&self, id: &str) -> bool {
@@ -1791,6 +1816,11 @@ impl Party {
                     .as_ref()
                     .is_some_and(|p| p.can_replay_entry(entry))
         });
+        if active.adding.is_none() {
+            active
+                .started_entries
+                .retain(|entry| active.items.contains_key(entry));
+        }
         if active.vote_entry.as_deref() != current {
             active.votes.clear();
             active.vote_entry = current.map(str::to_owned);
@@ -3372,6 +3402,155 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn party_lyrics_use_the_listing_and_leave_the_host_choice_alone() {
+        use crate::remote_http::{call_response, RemoteState};
+        use burrata_providers::{lyrics, lyrics_discovery};
+        // The service runs handlers on the blocking pool. Carry the fixture
+        // across that boundary just like the authenticated caller.
+        static FIXTURE: burrata_service::handlers::TaskContext =
+            burrata_service::handlers::TaskContext {
+                capture: || {
+                    lyrics::TEST_RECORD
+                        .try_with(|row| Box::new(row.clone()) as Box<dyn std::any::Any + Send>)
+                        .ok()
+                },
+                wrap: |value, work| {
+                    let row = value.downcast::<(String, lyrics::ApiRecord)>().unwrap();
+                    Box::pin(lyrics::TEST_RECORD.scope(*row, work))
+                },
+            };
+        burrata_service::handlers::register_task_context(&FIXTURE);
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let ((_, session, _), _) = p.join(p.generation().as_deref(), None, None).unwrap();
+        let remote = RemoteState::new(
+            host.service.clone(),
+            host.devices.clone(),
+            crate::remote::RemotePolicy {
+                remote_manage: false,
+            },
+            host.web.signer(),
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("host", "localhost".parse().unwrap());
+        headers.insert("origin", "https://localhost".parse().unwrap());
+        headers.insert("x-burrata-request", "1".parse().unwrap());
+        headers.insert(
+            "cookie",
+            format!("{}={session}", crate::web::COOKIE).parse().unwrap(),
+        );
+        let track = Track {
+            id: "deezer:123".into(),
+            provider: "deezer".into(),
+            provider_id: "123".into(),
+            title: "Fixture Song".into(),
+            artist: "Fixture Artist".into(),
+            album: Some("Fixture Album".into()),
+            duration_seconds: Some(180.0),
+            ..Default::default()
+        };
+        ctx.store.cache_track(&track).unwrap();
+        let visible = json!({"trackName":track.title,"artistName":track.artist,
+            "albumName":track.album,"durationSeconds":track.duration_seconds});
+        let (scope, _, _) = lyrics_discovery::context(
+            &Value::Null,
+            Some(serde_json::from_value(visible.clone()).unwrap()),
+        )
+        .unwrap();
+        let record = lyrics::ApiRecord {
+            track_name: track.title.clone(),
+            artist_name: track.artist.clone(),
+            album_name: track.album.clone(),
+            duration: 180.,
+            instrumental: false,
+            synced_lyrics: None,
+            plain_lyrics: Some("Public fixture".into()),
+        };
+        let mut forged = json!({"trackId":track.id,"trackName":"Other Song","artistName":"Other Artist",
+            "albumName":"Other Album","durationSeconds":321.0});
+        for name in [
+            "get_lyrics",
+            "search_lyric_candidates",
+            "select_lyric_candidate",
+        ] {
+            // Exercise the public catalog, the guest-visible queue and a shared
+            // library listing, each with the same forged metadata.
+            if name == "search_lyric_candidates" {
+                let queued = Track {
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    duration_seconds: track.duration_seconds,
+                    album: track.album.clone(),
+                    ..test_track()
+                };
+                forged["trackId"] = json!(queued.id);
+                engine(ctx)
+                    .unwrap()
+                    .execute(json!({"action":"restore","tracks":[queued]}))
+                    .await
+                    .unwrap();
+            } else if name == "select_lyric_candidate" {
+                let shared = Track {
+                    id: "local:shared".into(),
+                    provider: "local".into(),
+                    provider_id: "shared".into(),
+                    ..track.clone()
+                };
+                ctx.store.save_track(&shared).unwrap();
+                p.tool(ctx, "set_party_settings", &json!({"shareLibrary":true}))
+                    .await
+                    .unwrap();
+                forged["trackId"] = json!(shared.id);
+            }
+            let mut host_track = visible.clone();
+            host_track["trackId"] = forged["trackId"].clone();
+            let (host_scope, _, _) = lyrics_discovery::context(
+                &Value::Null,
+                Some(serde_json::from_value(host_track).unwrap()),
+            )
+            .unwrap();
+            let key = format!("lyrics.choice.v1.{host_scope}");
+            let choice = json!({"provider":"pasted","text":"Private host fixture"});
+            ctx.store.set_json_preference(&key, &choice).unwrap();
+            let mut args = json!({"visibleTrack":forged});
+            if name == "select_lyric_candidate" {
+                args["candidateId"] = json!("42");
+                args["scopeId"] = json!(scope);
+            }
+            let call = serde_json::from_value(json!({"name":name,"arguments":args})).unwrap();
+            let (_, axum::Json(reply)) = lyrics::TEST_RECORD
+                .scope(
+                    ("42".into(), record.clone()),
+                    call_response(&remote, &headers, Ok(axum::Json(call)), false),
+                )
+                .await;
+            assert_eq!(reply["isError"], false, "{name}: {reply}");
+            let result = &reply["structuredContent"]["result"];
+            if name != "get_lyrics" {
+                assert_eq!(result["scopeId"], scope);
+                assert_eq!(result["candidates"][0]["id"], "42");
+                assert_eq!(result["candidates"][0]["automaticMatch"], true);
+            }
+            if name != "search_lyric_candidates" {
+                assert_eq!(result["plainLyrics"], "Public fixture");
+                assert_eq!(result["match"]["durationDeltaSeconds"], 0.0);
+            }
+            assert!(ctx
+                .store
+                .get_json_preference(&format!("lyrics.choice.v1.{scope}"))
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                ctx.store.get_json_preference(&key).unwrap().as_ref(),
+                Some(&choice)
+            );
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn in_flight_party_reads_lose_their_grant() {
         let dir = tempfile::tempdir().unwrap();
         let host = test_host(dir.path()).await;
@@ -3620,6 +3799,56 @@ mod tests {
         // The last one playing: nothing is next; never underflows.
         assert_eq!(upcoming_total(5, 4, true), 0);
         assert_eq!(upcoming_total(0, 0, false), 0);
+    }
+
+    #[tokio::test]
+    async fn previous_does_not_make_the_501st_start_removable() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let id = p.generation().unwrap();
+        let ((guest, _, _), _) = p.join(Some(&id), Some("Ann"), None).unwrap();
+        let playback = engine(ctx).unwrap();
+        playback
+            .execute(json!({"action":"restore","index":1,"tracks":vec![test_track();2]}))
+            .await
+            .unwrap();
+        let entries = playback.queue_position().0;
+        assert_eq!(playback.queue_position().1, 1);
+        let revision = {
+            let mut state = p.lock();
+            let active = state.as_mut().unwrap();
+            active.items.insert(
+                entries[1].clone(),
+                Item {
+                    device_id: guest.id.clone(),
+                    name: "Ann".into(),
+                },
+            );
+            let track = json!(test_track());
+            for n in 0..LOG_LIMIT {
+                active.played(&entries[0], Some(format!("play-{n}")), &track);
+            }
+            assert_eq!(active.history().len(), LOG_LIMIT);
+            active.played(&entries[1], Some("last".into()), &track);
+            assert_eq!(active.history().len(), LOG_LIMIT);
+            *active = serde_json::from_value(json!(&*active)).unwrap();
+            active.revision
+        };
+        playback
+            .execute(json!({"action":"previous"}))
+            .await
+            .unwrap();
+        assert_eq!(playback.queue_position().1, 0);
+        let args =
+            json!({"action":"removeOwn","partyId":id,"revision":revision,"entryId":entries[1]});
+        assert!(CALLER
+            .scope(guest, p.tool(ctx, "party_control", &args))
+            .await
+            .is_err());
+        assert_eq!(playback.queue_position().0, entries);
+        host.shutdown().await;
     }
 
     #[test]
