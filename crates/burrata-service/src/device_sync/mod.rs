@@ -488,6 +488,7 @@ pub struct DeviceSyncService {
     minter: std::sync::OnceLock<Arc<dyn TokenMinter>>,
     embedded_permissions: Mutex<Option<std::sync::Weak<dyn TokenMinter>>>,
     shown: std::sync::OnceLock<Arc<ShownChanges>>,
+    sharing_lock: Mutex<()>,
     key_lock: Mutex<()>,
     inner: Mutex<Inner>,
     progress: Mutex<BTreeMap<String, Progress>>,
@@ -1036,6 +1037,7 @@ impl DeviceSyncService {
             minter: std::sync::OnceLock::new(),
             embedded_permissions: Mutex::new(None),
             shown: std::sync::OnceLock::new(),
+            sharing_lock: Mutex::new(()),
             key_lock: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
             progress: Mutex::new(BTreeMap::new()),
@@ -1365,12 +1367,20 @@ impl DeviceSyncService {
         if !self.is_hub(&id) {
             return Err(fail("that device was not linked here as a hub"));
         }
+        let _guard = self.sharing_lock.lock().map_err(|_| fail(STOPPED))?;
+        let previous = self.hub_grant(&id);
         self.store
-            .sync_set_meta(
+            .sync_set_sharing(
                 &format!("hubgrant:{id}"),
                 &serde_json::to_string(&providers).map_err(|e| fail(e.to_string()))?,
+                |provider, to| {
+                    to == id
+                        && !(previous.iter().any(|p| p == provider)
+                            && providers.iter().any(|p| p == provider))
+                },
             )
             .map_err(fail)?;
+        self.connections_changed();
         Ok(json!({"hub": id, "providers": providers}))
     }
 
@@ -1524,8 +1534,15 @@ impl DeviceSyncService {
     }
 
     pub fn set_ai_key_enabled(&self, enabled: bool) -> Result<Value, CommandError> {
+        let _guard = self.sharing_lock.lock().map_err(|_| fail(STOPPED))?;
+        // An older version may have left live slots behind while disabled.
+        let reset = !enabled || !connections::ai_enabled(&self.store);
         self.store
-            .sync_set_meta(connections::AI_SWITCH, if enabled { "1" } else { "0" })
+            .sync_set_sharing(
+                connections::AI_SWITCH,
+                if enabled { "1" } else { "0" },
+                |provider, _| reset && provider == connections::AI,
+            )
             .map_err(fail)?;
         self.publish_device()?;
         self.connections_changed();
@@ -1557,21 +1574,19 @@ impl DeviceSyncService {
     pub fn connections_enabled(&self) -> bool {
         self.store
             .sync_meta("connections_enabled")
-            .ok()
-            .flatten()
-            .is_none_or(|v| v != "0")
+            .is_ok_and(|v| v.as_deref() != Some("0"))
     }
 
     pub fn set_connections_enabled(&self, enabled: bool) -> Result<Value, CommandError> {
-        if enabled {
-            self.store
-                .sync_delete_meta("connections_enabled")
-                .map_err(fail)?;
-        } else {
-            self.store
-                .sync_set_meta("connections_enabled", "0")
-                .map_err(fail)?;
-        }
+        let _guard = self.sharing_lock.lock().map_err(|_| fail(STOPPED))?;
+        let reset = !enabled || !self.connections_enabled();
+        self.store
+            .sync_set_sharing(
+                "connections_enabled",
+                if enabled { "1" } else { "0" },
+                |_, _| reset,
+            )
+            .map_err(fail)?;
         self.publish_device()?;
         self.connections_changed();
         Ok(json!({"connectionsEnabled": enabled}))
@@ -2612,7 +2627,6 @@ impl DeviceSyncService {
         .await?;
         let (out, more, vv) = served.map_err(fail)?;
         let vv = wire_vv(vv, permissions);
-        self.note_progress(&id, ops_in, out.len());
         if began.elapsed() > Duration::from_secs(10) {
             eprintln!(
                 "device sync: served an exchange of {ops_in} ops in {:?} (waited {gate_wait:?} for the gate, applied by {applied:?})",
@@ -2632,6 +2646,8 @@ impl DeviceSyncService {
         if let Some(before_reply) = self.before_reply.get() {
             before_reply(self, &reply);
         }
+        self.release_envelopes(&mut reply)?;
+        self.note_progress(&id, ops_in, reply["ops"].as_array().map_or(0, Vec::len));
         check().map_err(fail)?;
         cleanup.done();
         Ok(reply)
@@ -3696,8 +3712,9 @@ impl DeviceSyncService {
                 (ops, more, wire_vv(vv, permissions), check)
             };
             finish_sync_fixture_phase(prepare_probe, round, "collect_select");
-            let ops_sent = ops.len();
-            let message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first,"more":more_out});
+            let mut message = json!({"op":"exchange_v4","protocol":PROTOCOL,"from": me,"vv": our_vv,"ops": ops,"continue":!first,"more":more_out});
+            self.release_envelopes(&mut message)?;
+            let ops_sent = message["ops"].as_array().map_or(0, Vec::len);
             check().map_err(fail)?;
             let called = Instant::now();
             let request_probe = sync_fixture_phase(sample, round, "request");
@@ -4095,6 +4112,70 @@ impl DeviceSyncService {
             .unwrap_or(false)
     }
 
+    // Pages can outlive selection. A stale slot must stay invalid even if
+    // consent was restored and a fresh copy now occupies the same key.
+    fn release_envelopes(&self, page: &mut Value) -> Result<(), CommandError> {
+        let Some(ops) = page["ops"].as_array_mut() else {
+            return Ok(());
+        };
+        if !ops
+            .iter()
+            .any(|op| op["kind"] == KIND_SEALED && op["deleted"] == false)
+        {
+            return Ok(());
+        }
+        let me = self.device_id()?;
+        let _guard = self.sharing_lock.lock().map_err(|_| fail(STOPPED))?;
+        let mut trusted = None;
+        let mut keep = Vec::with_capacity(ops.len());
+        for op in ops.drain(..) {
+            if op["kind"] == KIND_SEALED && op["deleted"] == false && op["origin"] == me {
+                let key = op["key"].as_str().unwrap_or_default();
+                let Some((_, to)) = key.rsplit_once('/') else {
+                    continue;
+                };
+                let provider = op["payload"]["provider"].as_str().unwrap_or_default();
+                if !self.connections_enabled()
+                    || !self.peer_connections_allowed(to)?
+                    || !self
+                        .store
+                        .sync_record(KIND_SEALED, key)
+                        .map_err(fail)?
+                        .is_some_and(|(hlc, _)| op["hlc"] == hlc)
+                {
+                    continue;
+                }
+                if trusted.is_none() {
+                    trusted = Some(self.trusted_devices()?);
+                }
+                let Some(member) = trusted.as_ref().and_then(|m| m.get(to)) else {
+                    continue;
+                };
+                if !member.receives || !self.provider_allowed(to, member, provider)? {
+                    continue;
+                }
+            }
+            keep.push(op);
+        }
+        *ops = keep;
+        Ok(())
+    }
+
+    fn provider_allowed(
+        &self,
+        device: &str,
+        member: &Trusted,
+        provider: &str,
+    ) -> Result<bool, CommandError> {
+        Ok(
+            (provider != connections::AI || (member.accepts_ai && self.ai_allowed(device)?))
+                && member
+                    .providers
+                    .as_ref()
+                    .is_none_or(|list| list.iter().any(|p| p == provider)),
+        )
+    }
+
     /// Seal this device's connection secrets for every known device that
     /// receives connections and has no sealed copy yet (or `force`).
     pub async fn reseal(&self, force: bool) -> Result<usize, CommandError> {
@@ -4123,6 +4204,12 @@ impl DeviceSyncService {
         if items.is_empty() {
             return Ok(0);
         }
+        // Export can await a keyring. Serialize only the final consent check
+        // and writes with withdrawal, never hold this lock over an await.
+        let _guard = self.sharing_lock.lock().map_err(|_| fail(STOPPED))?;
+        if !self.connections_enabled() {
+            return Ok(0);
+        }
         let mut sealed = 0;
         let keys = self.keys()?;
         // Only devices whose keys were confirmed or approved here can receive secrets.
@@ -4137,13 +4224,8 @@ impl DeviceSyncService {
             }
             let pubkey = member.pubkey.as_str();
             for item in &items {
-                if (item.provider == connections::AI
-                    && (!member.accepts_ai || !self.ai_allowed(&device)?))
+                if !self.provider_allowed(&device, &member, &item.provider)?
                     || scope.is_some_and(|(_, providers)| !providers.contains(&item.provider))
-                    || member
-                        .providers
-                        .as_ref()
-                        .is_some_and(|l| !l.contains(&item.provider))
                 {
                     continue;
                 }

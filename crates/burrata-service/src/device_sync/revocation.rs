@@ -175,6 +175,157 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn withdrawal_after_selection_survives_regrant_compaction_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop.db");
+        let peers = Arc::new(NoPeers::default());
+        let sync = service(&path, peers.clone());
+        let hub = service(&dir.path().join("hub.db"), peers.clone());
+        let id = hub.device_id().unwrap();
+        let me = sync.device_id().unwrap();
+        let categories = [CATEGORY_CONNECTIONS.to_owned()];
+        hub.set_ai_key_enabled(true).unwrap();
+        let relay = format!("{}/third", connections::AI);
+        hub.store
+            .sync_put_local(
+                KIND_SEALED,
+                &relay,
+                &json!({"from":id,"provider":connections::AI,"sealed":"relay"}),
+            )
+            .unwrap();
+        let keys = hub.keys().unwrap();
+        sync.pin_member(&id, &keys.public_hex(), &keys.sign_public_hex(), true, 0)
+            .unwrap();
+        let (records, _) = hub
+            .store
+            .sync_ops_for(&BTreeMap::new(), &categories, BATCH)
+            .unwrap();
+        sync.store.sync_apply(&records, &categories).unwrap();
+        sync.set_token_minter(Arc::new(Tokens::default()));
+        sync.store
+            .sync_peer_activate(&id, "Hub", &categories, "responder")
+            .unwrap();
+        sync.store
+            .sync_set_meta(&format!("link:{id}"), "token")
+            .unwrap();
+        sync.set_ai_key_enabled(true).unwrap();
+        let grant = vec![connections::AI.to_owned(), "lastfm".into()];
+        sync.allow_hub(&id, grant.clone()).unwrap();
+        let ai = format!("{}/{me}/{id}", connections::AI);
+        let sibling = format!("lastfm/{id}");
+        for (key, provider) in [(&ai, connections::AI), (&sibling, "lastfm")] {
+            sync.store
+                .sync_put_local(
+                    KIND_SEALED,
+                    key,
+                    &json!({"from":me,"provider":provider,"sealed":"fixture"}),
+                )
+                .unwrap();
+        }
+        let (ops, _) = sync
+            .store
+            .sync_ops_for_peer(&id, &BTreeMap::new(), &categories, BATCH)
+            .unwrap();
+        let mut request =
+            json!({"op":"exchange_v4","protocol":PROTOCOL,"from":me,"vv":{},"ops":ops});
+        let carries = |page: &Value, key: &str| {
+            page["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|op| op["key"] == key && op["deleted"] == false)
+        };
+        let mut allowed = request.clone();
+        sync.release_envelopes(&mut allowed).unwrap();
+        assert!(carries(&allowed, &ai) && carries(&allowed, &sibling));
+        // A grant withdrawn independently of this prepared page must be
+        // re-read even if the slot still exists (as on older installations).
+        sync.store
+            .sync_set_meta(&format!("hubgrant:{id}"), r#"["lastfm"]"#)
+            .unwrap();
+        let mut restricted = request.clone();
+        sync.release_envelopes(&mut restricted).unwrap();
+        assert!(
+            !carries(&restricted, &ai)
+                && carries(&restricted, &sibling)
+                && carries(&restricted, &relay)
+        );
+        sync.store
+            .sync_set_meta(
+                &format!("hubgrant:{id}"),
+                &serde_json::to_string(&grant).unwrap(),
+            )
+            .unwrap();
+        sync.before_reply
+            .set(|service, reply| {
+                assert!(reply["ops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op["payload"]["provider"] == connections::AI));
+                service.set_ai_key_enabled(false).unwrap();
+            })
+            .unwrap();
+        let caller = Caller {
+            device_id: "token".into(),
+            name: "Hub".into(),
+            owner: true,
+            connections_only: false,
+            local: false,
+        };
+        let page = json!({"protocol":PROTOCOL,"from":id,"continue":true,"vv":{"@connections-enabled":"~1"},"ops":[]});
+        let reply = sync.peer_exchange(&caller, &page).await.unwrap();
+        assert!(!carries(&reply, &ai) && carries(&reply, &sibling));
+        assert!(carries(&reply, &relay));
+        sync.allow_hub(&id, vec![]).unwrap();
+        sync.set_connections_enabled(false).unwrap();
+        let (withdrawn, _) = sync
+            .store
+            .sync_ops_for(&BTreeMap::new(), &categories, BATCH)
+            .unwrap();
+        assert_eq!(
+            withdrawn
+                .iter()
+                .filter(|op| op.kind == KIND_SEALED && op.deleted && op.payload.is_null())
+                .count(),
+            2
+        );
+        let mut vv = sync.store.sync_vv().unwrap();
+        vv.insert("@connections-enabled".into(), "~1".into());
+        sync.store
+            .sync_peer_progress(&id, Some(&vv), 0, None)
+            .unwrap();
+        assert_eq!(sync.store.sync_compact_at(i64::MAX).unwrap(), 2);
+        drop(sync);
+        let sync = service(&path, peers);
+        sync.set_token_minter(Arc::new(Tokens::default()));
+        assert!(sync.store.sync_record(KIND_SEALED, &ai).unwrap().is_none());
+        assert!(sync
+            .store
+            .sync_record(KIND_SEALED, &sibling)
+            .unwrap()
+            .is_none());
+        assert!(sync
+            .store
+            .sync_record(KIND_SEALED, &relay)
+            .unwrap()
+            .is_some());
+        sync.set_connections_enabled(true).unwrap();
+        sync.set_ai_key_enabled(true).unwrap();
+        sync.allow_hub(&id, grant).unwrap();
+        sync.store
+            .sync_put_local(
+                KIND_SEALED,
+                &ai,
+                &json!({"from":me,"provider":connections::AI,"sealed":"fresh"}),
+            )
+            .unwrap();
+        sync.release_envelopes(&mut request).unwrap();
+        assert!(!carries(&request, &ai) && !carries(&request, &sibling));
+        assert!(carries(&request, &relay));
+    }
+
+    #[tokio::test]
     async fn withdrawing_library_after_selection_blocks_the_responder_reply() {
         let dir = tempfile::tempdir().unwrap();
         let sync = service(&dir.path().join("library.db"), Arc::new(NoPeers::default()));

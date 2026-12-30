@@ -1084,6 +1084,26 @@ async fn connection_secrets_are_sealed_for_the_phone_and_unreadable_by_the_hub()
         .sync()
         .allow_hub("Home server", vec!["slskd".into()])
         .unwrap();
+    desktop.sync().reseal(false).await.unwrap();
+    let queued = format!("slskd/{hub_id}");
+    assert!(desktop
+        .store()
+        .sync_record("sealed_secret", &queued)
+        .unwrap()
+        .is_some());
+    desktop.sync().allow_hub("Home server", vec![]).unwrap();
+    sync_all(&[&hub, &desktop, &hub]).await;
+    assert!(hub
+        .store()
+        .sync_record("sealed_secret", &queued)
+        .unwrap()
+        .is_none());
+    assert!(hub.keyring.get("slskd").unwrap().is_none());
+    assert!(phone.keyring.get("slskd").unwrap().is_some());
+    desktop
+        .sync()
+        .allow_hub("Home server", vec!["slskd".into()])
+        .unwrap();
     sync_all(&[&hub, &desktop, &hub]).await;
     assert_eq!(hub.keyring.get("slskd").unwrap().as_deref(), Some(SECRET));
 
@@ -3204,6 +3224,33 @@ async fn ai_key_requires_both_devices_and_never_enables_paid_work() {
         burrata_service::events::NameFilter::parse(None),
     );
     desktop.sync().set_connections_enabled(true).unwrap();
+    // The phone has not yet received either offline save. Try both the
+    // phone's pull and the desktop's upload to the hub after withdrawal.
+    for ai_only in [true, false] {
+        desktop.sync().reseal(false).await.unwrap();
+        assert!(desktop
+            .store()
+            .sync_record(KIND_SEALED, &slot)
+            .unwrap()
+            .is_some());
+        if ai_only {
+            desktop.sync().set_ai_key_enabled(false).unwrap();
+        } else {
+            desktop.sync().set_connections_enabled(false).unwrap();
+        }
+        empty();
+        sync_all(&nodes).await;
+        for peer in [&phone, &hub] {
+            assert!(peer
+                .store()
+                .sync_record(KIND_SEALED, &slot)
+                .unwrap()
+                .is_none());
+            assert!(peer.keyring.get(AI).unwrap().is_none());
+        }
+        desktop.sync().set_ai_key_enabled(true).unwrap();
+        desktop.sync().set_connections_enabled(true).unwrap();
+    }
     sync_all(&nodes).await;
     assert_eq!(phone.keyring.get(AI).unwrap().as_deref(), Some(SECRET));
     let received = target.settings().unwrap().lyrics_translation;
@@ -3257,6 +3304,9 @@ async fn ai_key_requires_both_devices_and_never_enables_paid_work() {
     assert!(!format!("{exported:?}").contains(SECRET));
     let item = exported.iter().find(|item| item.provider == AI).unwrap();
     assert_eq!(item.settings.as_object().unwrap().len(), 4);
+    desktop.sync().set_ai_key_enabled(false).unwrap();
+    sync_all(&nodes).await;
+    assert!(phone.keyring.get(AI).unwrap().is_some());
     phone.sync().set_ai_key_enabled(false).unwrap();
     assert_eq!(phone.keyring.get(AI).unwrap().as_deref(), Some(SECRET));
 }

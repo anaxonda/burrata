@@ -177,6 +177,9 @@ pub fn change_pasted(
         return Err("Current playback changed".into());
     }
     let value = if let Some(text) = text {
+        if text.len() > Store::MAX_PASTED_LYRICS_BYTES {
+            return Err("Lyrics are too long. Shorten them to 200 KB or less.".into());
+        }
         if !Store::valid_pasted_lyrics(text) {
             return Err("Use plain text up to 200 KB.".into());
         }
@@ -866,6 +869,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("paste.sqlite");
         let store = crate::test_support::open_store(&path).unwrap();
+        let over = "é".repeat(102401);
+        assert_eq!(
+            change_pasted(&store, &snapshot, None, &scope, Some(&over)).unwrap_err(),
+            "Lyrics are too long. Shorten them to 200 KB or less."
+        );
         let text = "[offset:200]\n[00:01.50]Example";
         assert!(change_pasted(&store, &self::snapshot(), None, &scope, Some(text)).is_err());
         change_pasted(&store, &snapshot, None, &scope, Some(text)).unwrap();

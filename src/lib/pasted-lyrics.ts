@@ -1,9 +1,13 @@
 import type { CurrentTrackLyrics } from "../LyricsPanel.svelte";
 
+export function lyricsTooLong(text: string): boolean {
+  return new TextEncoder().encode(text).length > 200 * 1024;
+}
+
 // The editor preview and browser-only guest playback share the same LRC reader.
 export function pastedLyrics(text: string): CurrentTrackLyrics | null {
   const encoder = new TextEncoder();
-  if (!text.trim() || encoder.encode(text).length > 200 * 1024 ||
+  if (!text.trim() || lyricsTooLong(text) ||
       Array.from(text).some(c => /\p{Cc}/u.test(c) && !"\t\r\n".includes(c))) return null;
   const lines: NonNullable<CurrentTrackLyrics["lines"]> = [];
   let sourceOffsetSeconds = 0;
