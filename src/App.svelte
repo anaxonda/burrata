@@ -167,6 +167,7 @@
   }
   import LibraryCleanup from "./LibraryCleanup.svelte";
   import EnrichmentReview from "./EnrichmentReview.svelte";
+  import { importBackupSettings } from "./lib/backup-settings-import";
   import type { BackupInspection, BackupMediaEstimate, BackupMediaRootPreview, BackupProgress, BackupSchedule, SettingsImportPreview, SettingsImportSelection } from "./BackupRestore.svelte";
   import type { ImportChoice } from "./ImportHub.svelte";
   import type { DirectoryBrowserLocation, DirectoryBrowserSnapshot } from "./DirectoryBrowser.svelte";
@@ -3392,14 +3393,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     ? activeDetectedTrack(playingTrackDetectionView.observations, currentDetectionPositionSeconds())
     : null);
   const activeDetectedArtwork = $derived(activeDisplayDetection?.artworkUrl ?? null);
-  type LoudnessSettingsValue = {
-    mode: "off" | "track" | "album";
-    targetLufs: number;
-    ceilingDbtp: number;
-    maximumBoostDb: number;
-    albumTrackFallback: boolean;
-    analyzeWhenIdle: boolean;
-  };
+  type LoudnessSettingsValue = import("./lib/loudness-normalization").LoudnessSettings;
 
   let loudnessSettings = $state<LoudnessSettingsValue>({
     mode: "off", targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6, albumTrackFallback: true, analyzeWhenIdle: false,
@@ -10681,7 +10675,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       streamMediaAnalysisRestorePolicyReady = false;
       streamMediaAnalysisRestorePaused = true;
     }
-    const result = await call<{ frontendPreferences?: Record<string, unknown> }>("apply_backup_settings", { previewId, selection });
+    const result = await importBackupSettings(previewId, selection);
     let frontendPreferencesPending = false;
     if (result.frontendPreferences && Object.keys(result.frontendPreferences).length) {
       try {
@@ -13984,7 +13978,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else if view === "settings"}
       <section class="settings" class:tab-page={phone && phoneTabPage} aria-label="Settings">
         <div class="settings-layout" class:phone-home={phone && settingsHome}>
-        <div class="settings-side"><SettingsNavigation active={settingsCategory} desktop={desktop()} {phone} home={settingsHome} summaries={settingsSummaries} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} /></div>
+        <div class="settings-side"><SettingsNavigation albumMode={hostTools && loudnessSettings.mode === "album"} active={settingsCategory} desktop={desktop()} {phone} home={settingsHome} summaries={settingsSummaries} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} /></div>
         {#if !(phone && settingsHome)}<div class="settings-content">
         {#if phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
         {#if settingsCategory === "general"}

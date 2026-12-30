@@ -341,6 +341,7 @@ pub enum OutputCommand {
         ramp_ms: u16,
     },
     NormalizationGainPlan {
+        queued_only: bool,
         generation: u64,
         plan: crate::loudness_manager::NativeNormalizationGainPlan,
         ramp_ms: u16,
@@ -1134,6 +1135,15 @@ struct Playback {
     paused: bool,
 }
 
+impl Playback {
+    fn can_update_preload(&self, generation: u64) -> bool {
+        self.generation != generation
+            && self.active_generation.load(Ordering::Acquire) != generation
+            && !self.crossfade_in_progress.load(Ordering::Acquire)
+            && self.queued_successor_generation.load(Ordering::Acquire) == generation
+    }
+}
+
 #[derive(Clone)]
 struct QueuedNormalizationControl {
     generation: u64,
@@ -1877,7 +1887,17 @@ fn run_worker(
                 generation,
                 plan,
                 ramp_ms,
+                queued_only,
             }) => {
+                // An album can finish between planning and the audio handoff.
+                // Discard the update if that song has already started.
+                if queued_only
+                    && !player
+                        .as_ref()
+                        .is_some_and(|p| p.can_update_preload(generation))
+                {
+                    continue;
+                }
                 if let Some(current) = player.as_mut() {
                     if current.active_generation.load(Ordering::Acquire) != current.generation {
                         while let Ok(activation) = current.activation_rx.try_recv() {
@@ -1885,6 +1905,9 @@ fn run_worker(
                         }
                     }
                     if current.generation == generation {
+                        if queued_only {
+                            continue;
+                        }
                         let output_channels = current.channels.load(Ordering::Acquire) as u16;
                         let selected = update_normalization_gain_target(
                             output_channels,
@@ -7901,7 +7924,15 @@ esac
         successor.active_generation = current.active_generation.clone();
         successor.samples_played = current.samples.clone();
         successor.activation_tx = activation_tx;
+        current
+            .queued_successor_generation
+            .store(2, Ordering::Release);
+        assert!(!current.can_update_preload(1));
+        assert!(current.can_update_preload(2));
         assert!(successor.activate());
+        // A late album result cannot touch a successor already producing PCM,
+        // even before its activation message has reached the control thread.
+        assert!(!current.can_update_preload(2));
         current.samples.store(44_100 * 2, Ordering::Relaxed);
 
         let pending = reconnect_after_device_loss(&mut current, "device lost".into());

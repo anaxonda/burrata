@@ -21,8 +21,17 @@
 
   async function changeMode(value: string): Promise<void> {
     if (value !== "off" && value !== "track" && value !== "album") return;
+    await save({ ...settings, mode: value as NormalizationMode });
+  }
+
+  async function changeOnline(value: string) {
+    if (value === "played" || value === "wifi" || value === "always") {
+      await save({ ...settings, measureOnlineSongs: value });
+    }
+  }
+
+  async function save(next: Settings) {
     saveError = "";
-    const next: Settings = { ...settings, mode: value as NormalizationMode };
     try {
       await call("set_loudness_settings", { settings: next });
       await onSettingsSaved(next);
@@ -64,10 +73,15 @@
   </SettingRow>
   {#if saveError}<p class="loudness-error" role="alert">{saveError}</p>{/if}
 {:else}
-  <SettingRow id="loudness-title" label="Even out volume" infoLabel="About loudness normalization" info="Adjusts playback levels without changing your audio files or player volume.">
+  <SettingRow id="loudness-title" label="Even out volume" infoLabel="About loudness normalization" info="Each track: all songs sound about equally loud. Good for playlists and shuffle. Album: quiet and loud songs on an album stay that way. Good for whole albums.">
     <SettingChoice label="Loudness normalization mode" value={mode} options={[{value:"off",label:"Off"},{value:"track",label:"Each track"},{value:"album",label:"Album"}]} onchange={changeMode} />
   </SettingRow>
   {#if saveError}<p class="loudness-error" role="alert">{saveError}</p>{/if}
+  {#if mode === "album"}
+    <SettingRow id="loudness-online-setting" label="Measure online songs" info="Only while played uses no extra data. Measuring ahead loads the whole album (about 50 MB). Mobile data charges may apply.">
+      <SettingChoice label="Measure online songs" value={settings.measureOnlineSongs ?? "played"} options={[{value:"played",label:"Only while played"},{value:"wifi",label:"Ahead on Wi-Fi"},{value:"always",label:"Always ahead"}]} onchange={changeOnline} />
+    </SettingRow>
+  {/if}
   {#if mode !== "off"}<p class="loudness-status" role="status">{statusMessage()}</p>{/if}
   {#if analysisJob || pendingAnalysisCount || analysisMessage}<section class="analysis-status" aria-label="Selected loudness analysis">
     {#if analysisJob}<p>{analysisJob.status === "completed" ? "Analysis complete" : analysisJob.status === "failed" ? "Analysis failed: " + (analysisJob.error ?? "unknown error") : analysisJob.status === "cancelled" ? "Analysis paused" : "Analyzing " + analysisJob.completed + " of " + analysisJob.total + " selected tracks"}</p>{#if analysisJob.status === "queued" || analysisJob.status === "running"}<progress max={analysisJob.total || 1} value={analysisJob.completed}></progress>{/if}{/if}

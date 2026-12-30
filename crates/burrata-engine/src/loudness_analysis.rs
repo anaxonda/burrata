@@ -528,6 +528,7 @@ pub fn analyze_local_album(
 
     let mut command = Command::new(ffmpeg);
     tools::configure_no_console(&mut command);
+    crate::album_loudness::lower_priority(&mut command);
     command
         .arg("-nostdin")
         .arg("-nostats")
@@ -1002,6 +1003,7 @@ fn run_loudnorm_output_with_filter(
     }
     let mut command = Command::new(ffmpeg);
     tools::configure_no_console(&mut command);
+    crate::album_loudness::lower_priority(&mut command);
     command
         .arg("-nostdin")
         .arg("-nostats")

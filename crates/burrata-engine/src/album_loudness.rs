@@ -439,6 +439,7 @@ pub struct AlbumMeasureJob {
 }
 
 struct JobEntry {
+    automatic: bool,
     snapshot: AlbumMeasureJob,
     cancel: watch::Sender<bool>,
 }
@@ -446,6 +447,9 @@ struct JobEntry {
 #[derive(Default)]
 pub struct AlbumLoudnessJobs {
     jobs: Mutex<HashMap<String, JobEntry>>,
+    pub(crate) finished: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) record_resolutions: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl AlbumLoudnessJobs {
@@ -476,6 +480,19 @@ impl AlbumLoudnessJobs {
         local_tools: Option<(std::path::PathBuf, std::path::PathBuf)>,
     ) -> Result<AlbumMeasureJob, String> {
         validate_tracks(&tracks)?;
+        self.start_batch(store, acquisition, tracks, local_tools, false)
+    }
+
+    // Automatic batches can be just one missing track. Never publish a
+    // partial batch as a complete album.
+    pub(crate) fn start_batch(
+        self: &Arc<Self>,
+        store: Arc<Store>,
+        acquisition: Arc<AcquisitionManager>,
+        tracks: Vec<Track>,
+        local_tools: Option<(std::path::PathBuf, std::path::PathBuf)>,
+        automatic: bool,
+    ) -> Result<AlbumMeasureJob, String> {
         let job_id = uuid::Uuid::new_v4().to_string();
         let (cancel, cancel_rx) = watch::channel(false);
         let snapshot = AlbumMeasureJob {
@@ -504,23 +521,20 @@ impl AlbumLoudnessJobs {
             {
                 return Err("Finish or cancel the album measurement already running".into());
             }
-            if jobs.len() >= MAX_RETAINED_JOBS {
-                let finished = jobs
-                    .iter()
-                    .find(|(_, entry)| {
-                        matches!(
-                            entry.snapshot.state.as_str(),
-                            "completed" | "cancelled" | "failed"
-                        )
-                    })
-                    .map(|(id, _)| id.clone());
-                if let Some(id) = finished {
-                    jobs.remove(&id);
-                }
+            // All jobs are finished. Keep one listener result separately from
+            // the API history so a long album cannot evict unpolled results.
+            let limit = if automatic { 1 } else { MAX_RETAINED_JOBS };
+            let mut history = jobs
+                .iter()
+                .filter(|(_, entry)| entry.automatic == automatic);
+            if let Some((id, _)) = history.nth(limit - 1) {
+                let expired = id.clone();
+                jobs.remove(&expired);
             }
             jobs.insert(
                 job_id.clone(),
                 JobEntry {
+                    automatic,
                     snapshot: snapshot.clone(),
                     cancel,
                 },
@@ -543,6 +557,8 @@ impl AlbumLoudnessJobs {
                     Ok("already-measured")
                 } else {
                     measure_track(
+                        #[cfg(test)]
+                        manager.record_resolutions.get(),
                         &store,
                         &acquisition,
                         track,
@@ -560,6 +576,9 @@ impl AlbumLoudnessJobs {
                     }
                     Err(error) => manager.set_item(&job_id, index, "failed", Some(error)),
                 }
+                if automatic {
+                    continue;
+                }
                 let summary = summarize(&store, &members, 0);
                 remember(&store, &members, &summary);
                 manager.set_summary(&job_id, summary);
@@ -570,6 +589,7 @@ impl AlbumLoudnessJobs {
                 "completed"
             };
             manager.set_state(&job_id, state);
+            manager.finished.notify_one();
         });
         Ok(snapshot)
     }
@@ -628,7 +648,7 @@ impl AlbumLoudnessJobs {
     }
 }
 
-fn validate_tracks(tracks: &[Track]) -> Result<(), String> {
+pub(crate) fn validate_tracks(tracks: &[Track]) -> Result<(), String> {
     if !(2..=MAX_ALBUM_TRACKS).contains(&tracks.len()) {
         return Err(format!("Give 2 to {MAX_ALBUM_TRACKS} tracks of one album"));
     }
@@ -645,6 +665,7 @@ fn validate_tracks(tracks: &[Track]) -> Result<(), String> {
 }
 
 async fn measure_track(
+    #[cfg(test)] record: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
     store: &Arc<Store>,
     acquisition: &AcquisitionManager,
     track: &Track,
@@ -665,6 +686,11 @@ async fn measure_track(
         .await
         .map(|_| ())
     } else {
+        #[cfg(test)]
+        if let Some(record) = record {
+            record.send(track.id.clone()).unwrap();
+            return Err("Test resolver stopped before download".into());
+        }
         measure_stream_track(store, acquisition, track, cancel).await
     }
 }
@@ -680,7 +706,7 @@ pub async fn measure_stream_track(
     let mut resolver_track = track.clone();
     resolver_track.local_path = None;
     resolver_track.asset_id = None;
-    let resolved = playback_sources::resolve_with_trace_context(
+    let resolve = playback_sources::resolve_with_trace_context(
         store,
         acquisition,
         &resolver_track,
@@ -689,14 +715,20 @@ pub async fn measure_stream_track(
         None,
         None,
         None,
-    )
-    .await
-    .map_err(|_| "No playable source could be resolved".to_owned())?;
+    );
+    let resolved = tokio::select! {
+        biased;
+        _ = cancel.wait_for(|stop| *stop) => return Err("Measuring cancelled".into()),
+        result = resolve => result.map_err(|_| "No playable source could be resolved".to_owned())?,
+    };
     if resolved.station.is_some() || resolved.source.cenc.is_some() {
         return Err("Radio and encrypted sources cannot be measured".into());
     }
     let identity = stream_loudness::identity_for(&resolver_track, resolved.candidate.as_ref())
         .ok_or("This source has no stable identity to store a measurement for")?;
+    if stream_loudness::load_record(store, &identity).is_some() {
+        return Ok(());
+    }
     let duration = resolved
         .duration
         .filter(|value| value.is_finite() && *value > 0.0)
@@ -708,7 +740,13 @@ pub async fn measure_stream_track(
         return Err("Track length is outside the 8 second to 15 minute limit".into());
     }
     let input = url::Url::parse(&resolved.source.input).map_err(|_| "Stream address is invalid")?;
-    if input.scheme() != "https" || input.host_str().is_none() || !input.username().is_empty() {
+    // Only the host's configured media server resolver may supply plain HTTP.
+    let home_server =
+        matches!(identity.provider.as_str(), "jellyfin" | "subsonic") && input.scheme() == "http";
+    if (!home_server && input.scheme() != "https")
+        || input.host_str().is_none()
+        || !input.username().is_empty()
+    {
         return Err("Only resolver-authenticated HTTPS streams can be measured".into());
     }
     let headers = format_headers(&resolved.source.headers)?;
@@ -753,7 +791,7 @@ pub async fn measure_stream_track(
         "f32le",
         "pipe:1",
     ]);
-    lower_priority(&mut command);
+    lower_priority(command.as_std_mut());
     let max_frames = ((duration * 1.05 + 5.0) * MEASURE_RATE as f64) as u64;
     let measure = async {
         let mut child = command
@@ -835,7 +873,8 @@ pub async fn measure_stream_track(
 }
 
 #[cfg(unix)]
-fn lower_priority(command: &mut Command) {
+pub(crate) fn lower_priority(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
     // SAFETY: only async-signal-safe setpriority runs between fork and exec.
     unsafe {
         command.pre_exec(|| {
@@ -846,7 +885,13 @@ fn lower_priority(command: &mut Command) {
 }
 
 #[cfg(not(unix))]
-fn lower_priority(_command: &mut Command) {}
+pub(crate) fn lower_priority(_command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        _command.creation_flags(0x08000000 | 0x00004000); // No console, below normal.
+    }
+}
 
 fn format_headers(headers: &[(String, String)]) -> Result<Option<String>, String> {
     if headers.is_empty() {
@@ -905,7 +950,7 @@ pub fn queue_album_members(queue: &[Track], track: &Track) -> Option<(Vec<AlbumM
     Some((members, expected))
 }
 
-fn album_key(track: &Track) -> Option<(String, String)> {
+pub(crate) fn album_key(track: &Track) -> Option<(String, String)> {
     let album = normalize(track.album.as_deref()?);
     if album.is_empty() {
         return None;
@@ -1070,6 +1115,68 @@ mod tests {
             duration_seconds: 200.0,
             discontinuities: 0,
             measured_at: "2026-12-19T00:00:00Z".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_job_rechecks_passive_results_without_publishing_a_partial_album() {
+        let store = memory_store();
+        let connections = Arc::new(
+            burrata_providers::connections::ConnectionManager::with_keyring(
+                store.clone(),
+                burrata_providers::connections::MemoryCredentialStore::new(),
+            ),
+        );
+        let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        ));
+        let jobs = AlbumLoudnessJobs::new();
+        let track = Track {
+            id: "rec-a".into(),
+            ..Track::default()
+        };
+        stream_loudness::save_record(&store, &stream_record("rec-a", -12.0, -1.0)).unwrap();
+        assert!(jobs
+            .start(
+                store.clone(),
+                acquisition.clone(),
+                vec![track.clone()],
+                None
+            )
+            .is_err());
+        stream_loudness::save_record(&store, &stream_record("rec-b", -16.0, -1.0)).unwrap();
+        let other = Track {
+            id: "rec-b".into(),
+            ..Track::default()
+        };
+        let mut manual = Vec::new();
+        for _ in 0..MAX_RETAINED_JOBS {
+            let job = jobs
+                .start(
+                    store.clone(),
+                    acquisition.clone(),
+                    vec![track.clone(), other.clone()],
+                    None,
+                )
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), jobs.finished.notified())
+                .await
+                .unwrap();
+            manual.push(job.job_id);
+        }
+        let job = jobs
+            .start_batch(store, acquisition, vec![track], None, true)
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), jobs.finished.notified())
+            .await
+            .unwrap();
+        let done = jobs.get(&job.job_id).unwrap();
+        assert_eq!(done.state, "completed");
+        assert_eq!(done.results[0].status, "already-measured");
+        assert!(done.summary.is_none());
+        for id in manual {
+            assert_eq!(jobs.get(&id).unwrap().state, "completed");
         }
     }
 

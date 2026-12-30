@@ -24,14 +24,14 @@ fn active_network_metered(require_online: bool) -> Result<bool, String> {
             let _ = env.exception_clear();
             e.to_string()
         })?;
+    let network = env
+        .call_method(&manager, "getActiveNetwork", "()Landroid/net/Network;", &[])
+        .and_then(|v| v.l())
+        .unwrap_or_else(|_| {
+            let _ = env.exception_clear();
+            JObject::null()
+        });
     if require_online {
-        let network = env
-            .call_method(&manager, "getActiveNetwork", "()Landroid/net/Network;", &[])
-            .and_then(|v| v.l())
-            .map_err(|e| {
-                let _ = env.exception_clear();
-                e.to_string()
-            })?;
         if network.is_null() {
             return Err("Offline".into());
         }
@@ -60,12 +60,43 @@ fn active_network_metered(require_online: bool) -> Result<bool, String> {
             return Err("Offline".into());
         }
     }
-    env.call_method(&manager, "isActiveNetworkMetered", "()Z", &[])
+    let metered = env
+        .call_method(&manager, "isActiveNetworkMetered", "()Z", &[])
         .and_then(|v| v.z())
         .map_err(|e| {
             let _ = env.exception_clear();
             e.to_string()
-        })
+        })?;
+    if require_online {
+        return Ok(metered);
+    }
+    let power = env.new_string("power").map_err(|e| e.to_string())?;
+    let saver = env
+        .call_method(
+            &context,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[JValue::Object(&power)],
+        )
+        .and_then(|v| v.l())
+        .and_then(|power| env.call_method(power, "isPowerSaveMode", "()Z", &[]))
+        .and_then(|v| v.z())
+        .unwrap_or_else(|_| {
+            let _ = env.exception_clear();
+            true
+        });
+    let handle = if network.is_null() {
+        0
+    } else {
+        env.call_method(network, "getNetworkHandle", "()J", &[])
+            .and_then(|v| v.j())
+            .unwrap_or_else(|_| {
+                let _ = env.exception_clear();
+                0
+            })
+    };
+    burrata_core::audio_quality::set_background_conditions(metered || handle == 0, saver, handle);
+    Ok(metered)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -75,6 +106,10 @@ fn active_network_metered(_require_online: bool) -> Result<bool, String> {
 
 /// A failed read keeps the last known state rather than flipping quality unexpectedly.
 pub(crate) fn apply(reading: Result<bool, String>) {
+    #[cfg(target_os = "android")]
+    if reading.is_err() {
+        burrata_core::audio_quality::set_background_conditions(true, true, 0);
+    }
     if let Ok(metered) = reading {
         burrata_core::audio_quality::set_on_mobile_data(metered);
     }
@@ -86,7 +121,7 @@ pub(crate) fn spawn_monitor() {
     tokio::spawn(async {
         loop {
             apply(active_network_metered(false));
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
 }

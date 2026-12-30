@@ -33,7 +33,9 @@ describe("LoudnessSettings", () => {
     const settings = { mode: "off" as const, targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6, albumTrackFallback: true, analyzeWhenIdle: false };
     const instance = mount(LoudnessSettings, { target, props: { settings, onSettingsSaved } as never });
     destroy = () => unmount(instance); await settle();
-    expect(target.textContent).toContain("without changing your audio files or player volume");
+    expect(target.textContent).toContain("Good for playlists and shuffle.");
+    expect(target.textContent).toContain("Good for whole albums.");
+    expect(target.querySelector("#loudness-online-setting")).toBeNull();
     const control = target.querySelector<HTMLButtonElement>('[aria-label^="Loudness normalization mode"]')!;
     control.click(); await settle();
     expect(["Off", "Each track", "Album"].every(label => [...document.querySelectorAll("button")].some(button => button !== control && button.textContent?.trim().startsWith(label)))).toBe(true);
@@ -41,6 +43,18 @@ describe("LoudnessSettings", () => {
     await pickChoice(control, "Album", settle);
     expect(mocks.call).toHaveBeenCalledWith("set_loudness_settings", { settings: { ...settings, mode: "album" } });
     expect(onSettingsSaved).toHaveBeenCalledWith({ ...settings, mode: "album" });
+  });
+
+  it.each([["Ahead on Wi-Fi", "wifi"], ["Always ahead", "always"]])("saves %s only in Album mode", async (label, measureOnlineSongs) => {
+    const target = document.createElement("div"); document.body.append(target);
+    const settings = { mode: "album", targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6, albumTrackFallback: true, analyzeWhenIdle: true };
+    const instance = mount(LoudnessSettings, { target, props: { settings, onSettingsSaved: vi.fn() } as never });
+    destroy = () => unmount(instance); await settle();
+    const control = target.querySelector<HTMLButtonElement>('[aria-label^="Measure online songs"]')!;
+    expect(control.textContent).toContain("Only while played");
+    expect(target.textContent).toContain("whole album (about 50 MB)");
+    await pickChoice(control, label, settle);
+    expect(mocks.call).toHaveBeenCalledWith("set_loudness_settings", { settings: { ...settings, measureOnlineSongs } });
   });
 
   it("shows the explicit fallback, missing-measurement, route, and external-player states", async () => {
