@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { chapterOrigin } from "./chapter-origin";
 import { GuestStore } from "./guest-store";
 import { HttpTransport } from "./http-transport";
 import { onPlaybackTakeover } from "./playback-claim";
@@ -56,6 +57,67 @@ describe("browser device identity", () => {
 });
 
 describe("installWebPlayer", () => {
+  it("registers missing whole videos before browser signing and reuses listings after restart", async () => {
+    vi.stubGlobal("Audio", FakeAudio);
+    const parentTrackId = "spotify:shared";
+    const songs = ["abcdefghijk", "lmnopqrstuv"].map(id => ({
+      ...track, id: "chapter:" + id, sourceUrl: "https://youtu.be/" + id,
+      provenance: { chapter: { parentTrackId, parentTitle: "Session" } },
+    }));
+    const listings = new Set([parentTrackId, ...songs.map(song => song.id)]);
+    const searched: unknown[] = [], signed: string[] = [];
+    const http = new HttpTransport({ fetch: async (url, init) => {
+      const { name, arguments: args, trackId } = JSON.parse(String(init?.body));
+      if (String(url).endsWith("/stream/sign")) {
+        signed.push(trackId);
+        return Response.json({ url: "/stream/" + trackId, downloadUrl: "/d", expiresInSeconds: 3600,
+          ...(listings.has(trackId) ? { info: { transcoded: false, duration: 50, mimeType: "audio/mpeg" } }
+            : { probeError: { status: 404 } }) });
+      }
+      let result: unknown = null;
+      if (name === "get_tracks") result = args.ids.filter((id: string) => listings.has(id)).map((id: string) => ({ id }));
+      if (name === "search_source") {
+        searched.push(args);
+        const id = "youtube:" + new URL(args.query).searchParams.get("v");
+        listings.add(id);
+        result = { results: [{ track: { id } }] };
+      }
+      return Response.json({ structuredContent: { result } });
+    } });
+    for (const song of [...songs, songs[0]!]) {
+      const player = await installWebPlayer(http, { guest: false, storage: new MemoryStorage() });
+      try {
+        const video = chapterOrigin(song)!.video!;
+        await http.call("playback_command", { command: { action: "play", tracks: [video], index: 0 } });
+        expect(player.backend.snapshot()).toMatchObject({ trackId: video.id, paused: false });
+      } finally { player.disconnect(); }
+    }
+    expect(searched).toEqual(songs.map(song => ({
+      query: chapterOrigin(song)!.video!.sourceUrl, sourceIds: ["youtube"], kinds: ["video"], exactVideoUrl: true, limit: 1,
+    })));
+    expect(signed).toEqual(["youtube:abcdefghijk", "youtube:lmnopqrstuv", "youtube:abcdefghijk"]);
+  });
+
+  it.each([false, true])("rejects a different upload and leaves guest access to signing (guest %s)", async guest => {
+    vi.stubGlobal("Audio", FakeAudio);
+    const video = chapterOrigin({ ...track, id: "chapter:one", sourceUrl: "https://youtu.be/abcdefghijk",
+      provenance: { chapter: { parentTrackId: "spotify:shared" } } })!.video!;
+    const http = fakeHttp();
+    http.callTool.mockImplementation(async (name) => {
+      if (name === "get_tracks") return [];
+      if (name === "search_source") return { results: [{ track: { id: "youtube:lmnopqrstuv" } }] };
+      return null;
+    });
+    http.signStream.mockRejectedValue(new Error("Access denied"));
+    const player = await installWebPlayer(http as never, { guest, storage: new MemoryStorage() });
+    try {
+      await player.backend.command({ action: "play", tracks: [video], index: 0 });
+      expect(http.callTool.mock.calls.map(([name]) => name).filter(name => ["get_tracks", "search_source"].includes(name)))
+        .toEqual(guest ? [] : ["get_tracks", "search_source"]);
+      expect(http.signStream).toHaveBeenCalledTimes(guest ? 1 : 0);
+    } finally { player.disconnect(); }
+  });
+
   it.each(["rb:960e57c5-0601-11e8-ae97-52543be04c81", "shared:main", "main"])("publishes announced tags and requests the song ID only for the owner %s", async stationId => {
     const guest = stationId !== "main";
     const id = `radio_song:${"a".repeat(64)}`;

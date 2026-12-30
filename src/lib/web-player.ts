@@ -223,6 +223,17 @@ export async function installWebPlayer(
       return { nowPlaying, songId: song?.id };
     },
     streamBeats: request => http.call<import("./web-playback").BeatReply>("get_stream_beats", request),
+    // Saving a chapter registers its catalog parent, which can be a different recording.
+    // Exact URL search caches the upload, but can also fall back to unrelated results.
+    ensureVideoListing: options.guest ? undefined : async (video, signal) => {
+      const saved = await http.callTool<Track[]>("get_tracks", { ids: [video.id] }, false, signal);
+      if (saved.some(row => row.id === video.id)) return true;
+      signal.throwIfAborted();
+      const page = await http.callTool<{ results: { track?: Track | null }[] }>("search_source", {
+        query: video.sourceUrl, sourceIds: ["youtube"], kinds: ["video"], exactVideoUrl: true, limit: 1,
+      }, false, signal);
+      return page.results.some(row => row.track?.id === video.id);
+    },
     signStream: (trackId, probe, signal) => http.signStream(trackId, probe, signal),
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
     preferAac: safari,
