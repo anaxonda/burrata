@@ -1303,7 +1303,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const handle = idle ? idle(warm, { timeout: 4000 }) : window.setTimeout(warm, 2500);
     return () => { if (!idle) clearTimeout(handle); };
   });
-  onMount(() => capabilities().tauri && !serverClient() ? downloadLink.start() : undefined);
+  $effect(() => !startupPending && capabilities().tauri && !serverClient() ? downloadLink.start() : undefined);
   onMount(() => (serverClient() ? (void loadServerName(), serverDownloads.start()) : undefined));
   async function saveAutoPickDownloadSource(value: boolean) {
     settings.autoPickDownloadSource = value;
@@ -1429,8 +1429,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   onMount(() => {
     if (!desktop() || capabilities().guest) return;
-    loadMediaServerConnection("subsonic");
-    loadMediaServerConnection("jellyfin");
+    afterStartup(() => {
+      loadMediaServerConnection("subsonic");
+      loadMediaServerConnection("jellyfin");
+    });
   });
   async function refreshLibrarySourceChoice(provider: "subsonic" | "jellyfin") {
     const revision = () => provider === "jellyfin" ? jellyfinStatusRevision : subsonicStatusRevision;
@@ -1658,6 +1660,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => clearTimeout(timer);
   });
   $effect(() => {
+    if (startupPending) return;
     if (!playingTrack) return;
     // untrack: outside the native app refresh runs synchronously and reads/writes outputDelay, which would re-trigger this effect forever.
     untrack(() => { void refreshOutputDelay(); });
@@ -1730,6 +1733,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let liveBeatFix: { key: string; fix: LiveFix; bpm: number; model: boolean } | null = null;
   let npFixedLock = $state.raw<{ key: string; estimate: LiveBpmEstimate; atMs: number } | null>(null);
   $effect(() => {
+    if (startupPending) return;
     const key = beatSongKey;
     if (!key || !beatDetectionOn || liveRadioPlayback || playingRadioStation) return;
     const kept = sessionBeatFixes.get(key);
@@ -4961,6 +4965,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   async function loadAssetFilesForTracks(pageTracks: Track[], append: boolean, isCurrent: () => boolean) {
+    if (startupPending) {
+      await shellReady;
+      if (!isCurrent()) return;
+    }
     const recordingIds = [...new Set(pageTracks.map(track => track.id))].slice(0, 200);
     if (!recordingIds.length) { if (!append && isCurrent()) { assets = []; pageFilesByTrack = {}; analysisStatuses = []; } return; }
     let groups: { trackId: string; files: LocalAsset[] }[];
@@ -5210,6 +5218,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     else untrack(()=>{localPageRequest++;});
   });
   $effect(() => {
+    if (startupPending) return;
     const signature = detailAssetTrackSignature;
     if (signature === loadedDetailAssetSignature || signature === activeDetailAssetSignature) return;
     activeDetailAssetSignature = signature;
@@ -5255,7 +5264,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const playlistHeroVisible = $derived(view === "collections" || view === "favorites" || (view === "charts" && Boolean(activeBrowserImport || chart)));
   const trackFilterHeight = $derived(playlistHeroVisible || !phone ? playlistSearchHeight : 0);
   const trackRowsStart = $derived((playlistHeroVisible ? playlistIntroHeight : 0) + trackFilterHeight);
-  const virtualized = $derived(sorted.length > (phone ? 100 : 1000));
+  // Both the cached first page and its live replacement can exceed the viewport.
+  const rowThreshold = $derived(phone ? 100 : view === "library" ? 40 : 1000);
+  const virtualized = $derived(sorted.length > rowThreshold);
   const windowRows = $derived(
     rowWindow(
       sorted.length,
@@ -5263,8 +5274,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       Math.max(rowHeight, viewportHeight),
       rowHeight,
       overscan,
-      // The same threshold as `virtualized`: on the phone 101..1000 rows used to be rendered whole.
-      phone ? 100 : 1000,
+      rowThreshold,
     ),
   );
   const startRow = $derived(windowRows.start);
@@ -6703,6 +6713,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return JSON.stringify([track.id, track.provider, track.providerId, track.assetId ?? null, track.durationSeconds ?? null, provenance.audioCandidate ?? null, track.playbackRange?.chapterId ?? null]);
   }
   $effect(() => {
+    if (startupPending) return;
     const track = playingTrack;
     const key = track && !isStationPlaybackTrack(track) ? bookmarkTrackSignature(track) : "";
     if (key === bookmarkLoadKey) return;
@@ -6726,6 +6737,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
   });
   $effect(() => {
+    if (startupPending) return;
     void noteAnchorRevision;
     const track = playingTrack;
     if (!track || !desktop() || isStationPlaybackTrack(track)) { playingNoteAnchors = []; return; }
@@ -10651,6 +10663,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let backupHydrationFailureKind = $state<"preferences" | "playback" | null>(null);
   let backupHydrationReady = $state(false);
   const startupPending = $derived(desktop() && (!backupHydrationReady || !playbackControlsOwned));
+  // A failed restore releases maintenance, but page file reads still wait for a successful retry.
+  let releaseShell!: () => void;
+  const shellReady = new Promise<void>(resolve => { releaseShell = resolve; });
+  $effect(() => { if (!startupPending) releaseShell(); });
   const startupError = $derived(backupHydrationError ?? playbackStartupError);
   let startupLibraryPageSettled = $state(false);
   let startupLibraryPageMs: number | undefined;
@@ -11825,7 +11841,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     });
     deferred(() => { void ensureLoudnessSettings(); });
 
-    void refreshPlaylistOrganization().then(() => refreshFavorites()).catch(() => {});
+    void refreshPlaylistOrganization().then(() => deferred(() => { void refreshFavorites().catch(() => {}); }));
     deferred(() => {
       if (!guest && supports("get_radio_history_setting")) void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
       if (!capabilities().guest) void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
@@ -14669,7 +14685,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           ...(hostTools ? [{ id: "download" as const, title: "Download and share", entries: [{ id: "export-history", label: "Export history…", icon: "download" as const, destructive: false, primary: false, disabled: false, run: () => { showPortableHistory = true; } }] }] : []),
           { id: "remove", title: "Remove", entries: [{ id: "clear-history", label: "Clear history", icon: "remove", destructive: true, primary: false, disabled: !(historyStored ?? historyItems.length) || !supports("clear_playback_history"), run: clearListeningHistory }] },
         ]} />{/if}
-        {#if displayedHistoryItems.length}<TrackList {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContextRow={(track,rowIndex)=>{actionRow={track,index:rowIndex};}} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} removeContext={capabilities().tauri ? "history" : undefined} onRemoveRow={(_track,index)=>removeHistoryEntry(index)} initialScroll={historyScroll} scrollContainer={phone ? mainElement : historyPage} onScroll={(value)=>historyScroll=value}/>
+        {#if displayedHistoryItems.length}<TrackList showNotes={!startupPending} {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContextRow={(track,rowIndex)=>{actionRow={track,index:rowIndex};}} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} removeContext={capabilities().tauri ? "history" : undefined} onRemoveRow={(_track,index)=>removeHistoryEntry(index)} initialScroll={historyScroll} scrollContainer={phone ? mainElement : historyPage} onScroll={(value)=>historyScroll=value}/>
         {:else if historyBusy}<EmptyState icon="none" role="status"><span class="empty-title">Loading history…</span></EmptyState>
         {:else if historyError}<PageError message="Could not load your history." detail={historyError} onRetry={() => void loadHistory()} />
         {:else}<EmptyState title={historyQuery||historyProvider||historyFrom||historyTo?"No matching plays":"Nothing played yet"} hint="Songs appear here when audio starts." />{/if}
@@ -14932,7 +14948,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <!-- The phone Library home covers this list: leave it unrendered (it was ~4000 hidden nodes re-laid-out on every navigation). -->
             {#if !phoneHomeShown}
             {#if virtualized && startRow > 0}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${startRow * rowHeight}px`}></div>{/if}
-            <TrackList hideSelectStart={phone} onSelectionAction={handleSelectionAction} onCancelSelection={cancelListSelection} onSelectAllSelection={() => { if (view === "collections") selectedLocalOccurrences = localOccurrenceRows.map(row => row.key); else checked = sorted.map(track => track.id); }} selectionRemoveLabel={view === "collections" ? "Remove from playlist" : "Remove"} canMerge={hostTools && view !== "collections"} selectRequest={playlistSelectRequest} {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId && mayRemoveHere ? (track, index) => void removePlaylistEntryAt(track, (virtualized ? startRow : 0) + index) : undefined} removeContext={view === "collections" && collectionId && mayRemoveHere ? "playlist" : undefined} onRemoveRow={mayRemoveHere ? (track,index) => removePlaylistEntryAt(track,(virtualized ? startRow : 0) + index) : undefined} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={mayReorderHere && view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionPicked={selectionPickedTracks} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [listBpmLabel(track), track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event, index) => selectTrackRow(track, event, index)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContextRow={(track, rowIndex) => { actionRow = { track, index: (virtualized ? startRow : 0) + rowIndex }; }} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
+            <TrackList showNotes={!startupPending} hideSelectStart={phone} onSelectionAction={handleSelectionAction} onCancelSelection={cancelListSelection} onSelectAllSelection={() => { if (view === "collections") selectedLocalOccurrences = localOccurrenceRows.map(row => row.key); else checked = sorted.map(track => track.id); }} selectionRemoveLabel={view === "collections" ? "Remove from playlist" : "Remove"} canMerge={hostTools && view !== "collections"} selectRequest={playlistSelectRequest} {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId && mayRemoveHere ? (track, index) => void removePlaylistEntryAt(track, (virtualized ? startRow : 0) + index) : undefined} removeContext={view === "collections" && collectionId && mayRemoveHere ? "playlist" : undefined} onRemoveRow={mayRemoveHere ? (track,index) => removePlaylistEntryAt(track,(virtualized ? startRow : 0) + index) : undefined} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={mayReorderHere && view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionPicked={selectionPickedTracks} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [listBpmLabel(track), track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event, index) => selectTrackRow(track, event, index)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContextRow={(track, rowIndex) => { actionRow = { track, index: (virtualized ? startRow : 0) + rowIndex }; }} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
             {#if virtualized && endRow < sorted.length}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${(sorted.length - endRow) * rowHeight}px`}></div>{/if}
             {/if}
             {#if !sorted.length && !phoneHomeShown && ["library","favorites","collections"].includes(view) && (localPageLoading || (view === "library" && hostTools && !localPageAnswered)) && !localPageError}<EmptyState icon="none" role="status"><span class="empty-title">Loading…</span></EmptyState>

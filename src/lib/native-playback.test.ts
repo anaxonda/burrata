@@ -179,16 +179,21 @@ describe("NativePlaybackBridge", () => {
   });
 
   it("rejects a disposed initialization and releases a subscription that arrives late", async () => {
-    let finishListen!: (stop: () => void) => void;
-    const stop = vi.fn(), state = vi.fn(), invoke = vi.fn(async () => snapshot(1));
+    const pending: ((stop: () => void) => void)[] = [];
+    const stopState = vi.fn(), stopPosition = vi.fn(), state = vi.fn(), invoke = vi.fn(async () => snapshot(1));
     const bridge = new NativePlaybackBridge(invoke as never,
-      vi.fn(() => new Promise<() => void>(resolve => { finishListen = resolve; })) as never);
+      vi.fn(() => new Promise<() => void>(resolve => pending.push(resolve))) as never);
     const initializing = bridge.initialize(state, () => {});
+    expect(pending).toHaveLength(2);
     const rejected = expect(initializing).rejects.toThrow("cancelled");
+    pending[1](stopPosition);
+    await Promise.resolve();
+    expect(invoke).not.toHaveBeenCalled();
     bridge.dispose();
-    finishListen(stop);
+    pending[0](stopState);
     await rejected;
-    expect(stop).toHaveBeenCalledOnce();
+    expect(stopState).toHaveBeenCalledOnce();
+    expect(stopPosition).toHaveBeenCalledOnce();
     expect(invoke).not.toHaveBeenCalled();
     expect(state).not.toHaveBeenCalled();
   });

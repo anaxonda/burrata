@@ -101,7 +101,9 @@ export class NativePlaybackBridge {
     };
     let receivedStateEvent = false;
     try {
-      const stopState = await this.listen<NativeStateEvent>("native-playback-state", ({ payload }) => {
+      // Register both listeners in one round trip. Each owns its cleanup even
+      // when the other registration fails or a later initialization takes over.
+      const stateReady = this.listen<NativeStateEvent>("native-playback-state", ({ payload }) => {
         if (lifecycle !== this.lifecycle) return;
         if (this.acceptSnapshot(payload)) { receivedStateEvent = true; onState(this.snapshot!); }
         else if (this.snapshot && this.pendingState && !this.refreshingQueue) {
@@ -112,19 +114,23 @@ export class NativePlaybackBridge {
             if (lifecycle === this.lifecycle) this.refreshingQueue = false;
           });
         }
+      }).then(stop => {
+        if (lifecycle !== this.lifecycle) stop();
+        else this.stopState = stop;
       });
-      if (lifecycle !== this.lifecycle) { stopState(); ensureCurrent(); }
-      this.stopState = stopState;
-      const stopPosition = await this.listen<NativePositionEvent>("native-playback-position", ({ payload }) => {
+      const positionReady = this.listen<NativePositionEvent>("native-playback-position", ({ payload }) => {
         if (lifecycle !== this.lifecycle) return;
         if (!this.snapshot || payload.generation !== this.snapshot.generation ||
             payload.revision !== undefined && payload.revision < this.snapshot.revision) return;
         this.latestPosition = payload;
         this.snapshot = this.withPosition(this.snapshot, payload);
         onPosition(payload);
+      }).then(stop => {
+        if (lifecycle !== this.lifecycle) stop();
+        else this.stopPosition = stop;
       });
-      if (lifecycle !== this.lifecycle) { stopPosition(); ensureCurrent(); }
-      this.stopPosition = stopPosition;
+      await Promise.all([stateReady, positionReady]);
+      ensureCurrent();
       let initial = await this.invoke<NativePlaybackSnapshot>("get_playback_snapshot");
       ensureCurrent();
       if (!initial || typeof initial !== "object") throw new Error("Native playback snapshot is unavailable");

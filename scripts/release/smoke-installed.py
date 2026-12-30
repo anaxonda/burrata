@@ -1462,12 +1462,22 @@ def wait_for_interactive(app_process: subprocess.Popen, discovery: pathlib.Path,
             timings = private_automation(discovery, "get_app_status", {}, 0.5)["startupTimings"]
             interactive = timings["shell.interactive"]
             if type(interactive) in (float, int) and math.isfinite(interactive) and interactive >= 0:
-                return {"launchToInteractiveMs": round((time.monotonic() - started_at) * 1000),
-                        "pageToInteractiveMs": interactive}
+                sample = {"launchToInteractiveMs": round((time.monotonic() - started_at) * 1000),
+                          "pageToInteractiveMs": interactive}
+                break
         except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
             pass
         time.sleep(0.05)
-    raise SmokeFailure("startup", "empty-profile frontend did not report interactive readiness")
+    else:
+        raise SmokeFailure("startup", "empty-profile frontend did not report interactive readiness")
+
+    # Stay on the empty Library past the old eight-second BgUtils warmup.
+    # Status reads the child handle without requesting a token.
+    time.sleep(10)
+    status = private_automation(discovery, "get_youtube_support_status", {}, 15)
+    if status.get("provider", {}).get("helperRunning") is not False:
+        raise SmokeFailure("startup", "expected the YouTube token server to stay off on an empty launch")
+    return sample
 
 
 def check_local_queue_undo(discovery: pathlib.Path, original: str, incoming: str) -> dict:
