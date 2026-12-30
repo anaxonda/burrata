@@ -6964,11 +6964,12 @@ describe("saved recording navigation", () => {
     expect(document.querySelector("main h1")?.textContent).not.toBe("Search");
   });
 
-  it("keeps the imported online policy when changing idle analysis", async () => {
+  it.each([false, true])("keeps the imported online policy when changing idle analysis (failed first read: %s)", async (failFirstRead) => {
     const { importBackupSettings } = await import("./lib/backup-settings-import");
     const originalCall = mocks.call.getMockImplementation()!;
     const initial = { mode: "album", targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6,
       albumTrackFallback: true, analyzeWhenIdle: true, measureOnlineSongs: "always" };
+    let attempts = 0;
     let imported = false;
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -6977,6 +6978,7 @@ describe("saved recording navigation", () => {
       if (command === "get_loudness_settings") {
         if (!imported) return initial;
         await pending;
+        if (++attempts === 1 && failFirstRead) throw new Error("Read failed");
         return { ...initial, measureOnlineSongs: "played" };
       }
       if (command === "set_loudness_settings") return;
@@ -6996,6 +6998,15 @@ describe("saved recording navigation", () => {
     expect(idle()).toBeNull();
     release();
     await settle();
+    if (failFirstRead) {
+      expect(idle()).toBeNull();
+      expect(document.getElementById("loudness-title")).toBeNull();
+      expect(mocks.call.mock.calls.some(([command]) => command === "set_loudness_settings")).toBe(false);
+      document.querySelector<HTMLButtonElement>('.settings-nav [aria-current="page"]')!.click();
+      await settle();
+    }
+    expect(idle()?.checked).toBe(true);
+    expect(document.getElementById("loudness-title")).not.toBeNull();
     idle()!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("set_loudness_settings", {

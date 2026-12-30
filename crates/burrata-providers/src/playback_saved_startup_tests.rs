@@ -39,7 +39,7 @@ async fn stale_saved_mapping_allows_one_fresh_lookup_without_rewriting_the_recor
             "acodec":"aac","vcodec":"none","protocol":"https","ext":"m4a"
         })
     };
-    std::fs::write(
+    crate::test_script::write(
         &extractor,
         format!(
             r#"#!/bin/sh

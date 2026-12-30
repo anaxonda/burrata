@@ -453,7 +453,7 @@ impl Object {
 fn stock_ffmpeg(dir: &FsPath) -> (PathBuf, PathBuf) {
     let log = dir.join("ffmpeg-args.txt");
     let script = dir.join("stock-ffmpeg");
-    std::fs::write(
+    crate::test_script::write(
         &script,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{log}'\nfor a in \"$@\"; do\n  case \"$a\" in fd|fd:*|*,fd|fd,*) echo 'Protocol not found' >&2; exit 1;; esac\ndone\nexec ffmpeg \"$@\"\n",

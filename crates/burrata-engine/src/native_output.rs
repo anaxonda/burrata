@@ -6946,7 +6946,7 @@ pub(crate) mod tests {
             .status()
             .unwrap()
             .success());
-        std::fs::write(
+        crate::test_script::write(
             &executable,
             r#"#!/bin/sh
 case " $* " in
@@ -8799,7 +8799,7 @@ esac
                 "#!/bin/sh\nprintf '\\000\\000\\000\\000'\nprintf '%s' {} >&2\nexit 0\n",
                 quoted_stderr
             );
-            std::fs::write(&executable, script).unwrap();
+            crate::test_script::write(&executable, script).unwrap();
             let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
             permissions.set_mode(0o700);
             std::fs::set_permissions(&executable, permissions).unwrap();
@@ -8869,14 +8869,14 @@ esac
             "x".repeat(replacement.len() - prefix.len() - suffix.len())
         );
         assert_eq!(original.len(), replacement.len());
-        std::fs::write(&executable, original.as_bytes()).unwrap();
+        crate::test_script::write(&executable, original.as_bytes()).unwrap();
         let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
         permissions.set_mode(0o700);
         std::fs::set_permissions(&executable, permissions).unwrap();
         let original_metadata = std::fs::metadata(&executable).unwrap();
         let original_modified = original_metadata.modified().unwrap();
         let expected_fingerprint = format!("{:x}", sha2::Sha256::digest(original.as_bytes()));
-        std::fs::write(&executable, replacement.as_bytes()).unwrap();
+        crate::test_script::write(&executable, replacement.as_bytes()).unwrap();
         std::fs::File::open(&executable)
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(original_modified))

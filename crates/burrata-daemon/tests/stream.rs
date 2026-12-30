@@ -1,6 +1,10 @@
 //! `/v1/stream/local:{id}` and `/v1/stream/local:{id}/download`: range requests, ffmpeg
 //! transcodes (skipped without ffmpeg/libopus), chapter trimming, child
 //! cleanup on disconnect, the concurrency cap, token scopes and path privacy.
+#[cfg(all(test, unix))]
+#[path = "../../../tests/fixtures/test_script.rs"]
+mod test_script;
+
 use burrata_core::models::{LocalAsset, PlaybackRange, Track};
 use burrata_daemon::{start, tokens::Tier, DaemonConfig, RunningDaemon};
 use serde_json::{json, Value};
@@ -449,7 +453,7 @@ fn install_fake_ffmpeg(f: &Fixture) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let script = f.dir.path().join("fake-ffmpeg.sh");
     let pidfile = f.dir.path().join("pid");
-    std::fs::write(
+    crate::test_script::write(
         &script,
         FAKE_FFMPEG.replace("$PIDFILE", &pidfile.to_string_lossy()),
     )
@@ -1117,7 +1121,7 @@ fn install_counting_ffmpeg(f: &Fixture) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let script = f.dir.path().join("counting-ffmpeg.sh");
     let log = f.dir.path().join("runs");
-    std::fs::write(
+    crate::test_script::write(
         &script,
         format!(
             "#!/bin/sh\necho run >> \"{}\"\nsleep 1\nexec ffmpeg \"$@\"\n",

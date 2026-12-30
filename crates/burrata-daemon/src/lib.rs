@@ -6,6 +6,10 @@
 //! headless host can run, binds the listener, writes the discovery files
 //! (`automation.json` full token, `automation-read.json` read-only token) and
 //! serves until [`RunningDaemon::shutdown`].
+#[cfg(all(test, unix))]
+#[path = "../../../tests/fixtures/test_script.rs"]
+mod test_script;
+
 pub mod acme;
 pub mod admin;
 pub mod artwork;

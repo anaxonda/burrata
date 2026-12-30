@@ -1,6 +1,10 @@
 //! Guest listening end to end on the embedded server: per-guest permission switches enforced
 //! server-side on tools, results and streams.
 #![cfg(not(windows))]
+#[cfg(all(test, unix))]
+#[path = "../../../tests/fixtures/test_script.rs"]
+mod test_script;
+
 use burrata_core::models::{LocalAsset, Track};
 use burrata_daemon::{
     chain::ChainConfig,
@@ -2693,7 +2697,7 @@ async fn youtube_playlists_and_channels_open_with_no_youtube_sign_in() {
     let dir = tempfile::tempdir().unwrap();
     let source = host_services(&dir.path().join("src")).await;
     let tool = dir.path().join("yt-dlp");
-    std::fs::write(&tool, FAKE_YT_DLP).unwrap();
+    crate::test_script::write(&tool, FAKE_YT_DLP).unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     let store = &source.service.ctx.store;
     let mut settings = store.settings().unwrap();

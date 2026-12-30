@@ -1679,7 +1679,8 @@ mod tests {
                 pcm.extend_from_slice(&sample.to_le_bytes());
             }
             std::fs::write(&raw, pcm).unwrap();
-            std::fs::write(&script, format!("#!/bin/sh\ncat '{}'\n", raw.display())).unwrap();
+            crate::test_script::write(&script, format!("#!/bin/sh\ncat '{}'\n", raw.display()))
+                .unwrap();
             let mut permissions = std::fs::metadata(&script).unwrap().permissions();
             permissions.set_mode(0o700);
             std::fs::set_permissions(&script, permissions).unwrap();

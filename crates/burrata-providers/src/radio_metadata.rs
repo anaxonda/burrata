@@ -1773,7 +1773,7 @@ mod tests {
         let marker = dir.path().join("sample.wav.pid");
         std::fs::write(&wav, b"owned disposable WAV").unwrap();
         // exec preserves the handshake PID and avoids creating grandchildren.
-        std::fs::write(
+        crate::test_script::write(
             &script,
             "#!/bin/sh\necho $$ > \"$3.pid\"\nexec /bin/sleep 3\n",
         )
@@ -1856,7 +1856,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-songrec");
         let calls = dir.path().join("calls");
-        fs::write(&script, "#!/bin/sh\necho request >> \"$3\"\n").unwrap();
+        crate::test_script::write(&script, "#!/bin/sh\necho request >> \"$3\"\n").unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
         let service = Service::default();
         let _ = service.note(crate::recognition_pause::Answer::RateLimited(Some(
@@ -1899,7 +1899,7 @@ mod tests {
         let run = async |body: &str, automatic: bool| {
             // Written beside and moved in place: a file being written cannot be run.
             let next = dir.path().join("next");
-            std::fs::write(&next, format!("#!/bin/sh\n{body}\n")).unwrap();
+            crate::test_script::write(&next, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o700)).unwrap();
             std::fs::rename(&next, &script).unwrap();
             let (_keep, cancel) = watch::channel(false);
@@ -1940,7 +1940,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         let dir = tempfile::tempdir().unwrap();
         let (script, calls) = (dir.path().join("fake"), dir.path().join("calls"));
-        std::fs::write(
+        crate::test_script::write(
             &script,
             format!("#!/bin/sh\necho >> '{}'\n", calls.display()),
         )

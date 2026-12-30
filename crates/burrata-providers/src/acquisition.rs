@@ -21836,7 +21836,7 @@ Remixer: Bugz in the Attic"
         let counter = directory.path().join("inspection-count");
         let executable = directory.path().join("fake-yt-dlp");
         let output = r#"{"id":"x","url":"https://www.youtube.com/watch?v=x","title":"Artist - Night Drive","duration":180}"#;
-        std::fs::write(
+        crate::test_script::write(
             &executable,
             format!(
                 "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\necho inspected >> '{}'\necho '{}'\n",
@@ -24006,18 +24006,12 @@ Remixer: Bugz in the Attic"
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("fake-yt-dlp");
-        // Publish the executable only after its contents are fully written and
-        // its writable handle has closed. This avoids a transient ETXTBSY when
-        // parallel tests start the fake tool on filesystems that observe the
-        // create/write/execute sequence more strictly.
-        let staging = directory.path().join("fake-yt-dlp.staging");
-        std::fs::write(
-            &staging,
+        crate::test_script::write(
+            &executable,
             format!("#!/bin/sh\n[ \"$1\" = --help ] && exit 0\n{script}\n"),
         )
         .unwrap();
-        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::rename(staging, &executable).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let settings = Settings {
             yt_dlp_path: executable.to_string_lossy().into(),
             ..Default::default()
@@ -24745,7 +24739,7 @@ echo "$result"
             soundcloud_marker.display(),
             youtube_marker.display(),
         );
-        std::fs::write(
+        crate::test_script::write(
             &executable,
             format!("#!/bin/sh\n[ \"$1\" = --help ] && exit 0\n{script}\n"),
         )
@@ -27184,7 +27178,7 @@ mod ytdlp_js_option_gate_tests {
     fn fake_ytdlp(dir: &Path, name: &str, help: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{help}\nEOF\n")).unwrap();
+        crate::test_script::write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{help}\nEOF\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
@@ -27475,7 +27469,7 @@ mod guest_listing_tests {
         let directory = tempfile::tempdir().unwrap();
         let dir = directory.path().display();
         let executable = directory.path().join("fake-yt-dlp");
-        std::fs::write(
+        crate::test_script::write(
             &executable,
             format!(
                 "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\n: > '{dir}'/run.$$\nls '{dir}' | grep -c '^run' >> '{dir}'/seen\nsleep 0.5\nrm '{dir}'/run.$$\necho '{{\"entries\":[]}}'\n"

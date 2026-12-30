@@ -3422,11 +3422,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let refreshingLoudness = $state(false);
 
   onMount(() => {
-    const reload = async () => {
-      const revision = ++loudnessRevision;
+    const reload = () => {
+      loudnessRevision++;
       refreshingLoudness = true;
-      await refreshNormalizationSettings();
-      if (revision === loudnessRevision) refreshingLoudness = false;
+      void refreshNormalizationSettings();
     };
     settingsImports.addEventListener("loudness", reload);
     return () => settingsImports.removeEventListener("loudness", reload);
@@ -7037,18 +7036,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function ensureLoudnessSettings(): Promise<LoudnessSettingsValue> {
     if (!loudnessSettingsLoaded) {
       const revision = loudnessRevision;
-      try {
-        const loaded = await call<LoudnessSettingsValue | null>("get_loudness_settings");
-        if (revision !== loudnessRevision) return loudnessSettings;
-        if (loaded && ["off", "track", "album"].includes(loaded.mode) &&
-            Number.isFinite(loaded.targetLufs) && Number.isFinite(loaded.ceilingDbtp) &&
-            Number.isFinite(loaded.maximumBoostDb) && typeof loaded.albumTrackFallback === "boolean") {
-          loudnessSettings = { ...loaded, analyzeWhenIdle: loaded.analyzeWhenIdle === true };
-        } else {
-          loudnessSettings = { mode: "off", targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6, albumTrackFallback: true, analyzeWhenIdle: false };
-        }
-      } catch {
-        if (revision !== loudnessRevision) return loudnessSettings;
+      const loaded = await call<LoudnessSettingsValue | null>("get_loudness_settings").catch(() => null);
+      if (revision !== loudnessRevision || loudnessSettingsLoaded) return loudnessSettings;
+      if (loaded && ["off", "track", "album"].includes(loaded.mode) &&
+          Number.isFinite(loaded.targetLufs) && Number.isFinite(loaded.ceilingDbtp) &&
+          Number.isFinite(loaded.maximumBoostDb) && typeof loaded.albumTrackFallback === "boolean") {
+        loudnessSettings = { ...loaded, analyzeWhenIdle: loaded.analyzeWhenIdle === true };
+        refreshingLoudness = false;
+      } else if (refreshingLoudness) {
+        // Keep both editors hidden and retry when Playback is reopened.
+        return loudnessSettings;
+      } else {
         loudnessSettings = { mode: "off", targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6, albumTrackFallback: true, analyzeWhenIdle: false };
       }
       loudnessSettingsLoaded = true;
@@ -11587,6 +11585,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     settingsCategory = category;
     settingsHome = false;
     if (category === "connections") connectionsVisited = true;
+    if (category === "playback" && refreshingLoudness) await ensureLoudnessSettings();
     if (!targetId) return;
     await tick();
     const permissionTarget = ["guest-radio-stations","guest-remove-songs","guest-connected-services","guest-conversions","party-beats"].includes(targetId);

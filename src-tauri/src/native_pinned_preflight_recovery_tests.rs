@@ -79,7 +79,7 @@ print(json.dumps({{'id':i,'title':'Fixture Artist - Synthetic Stereo Fixture','t
             id = PINNED_FIXTURE_ID,
             host = fixture.host
         );
-        std::fs::write(root.join("fake-yt-dlp"), script).unwrap();
+        crate::test_script::write(root.join("fake-yt-dlp"), script).unwrap();
         let mut settings = fixture.store.settings().unwrap();
         settings.preferred_streaming_source = "youtube".into();
         settings.streaming_fallback_enabled = true;

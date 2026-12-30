@@ -274,7 +274,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let root = tempfile::tempdir().unwrap();
         let extractor = root.path().join("extractor.sh");
-        std::fs::write(
+        crate::test_script::write(
             &extractor,
             "#!/bin/sh\nfor output do :; done\nprintf synthetic > \"$output\"\n",
         )

@@ -605,12 +605,12 @@ mod tests {
     fn fake_tools(directory: &std::path::Path, pid: u32, mode: &str) -> CaptureTools {
         let pactl = directory.join("pactl-fake");
         let parec = directory.join("parec-fake");
-        std::fs::write(
+        crate::test_script::write(
             &pactl,
             "#!/usr/bin/env python3\nimport json,os,sys,time\nif os.environ.get('TEST_PACTL_MODE')=='hold':\n open(os.environ['TEST_PACTL_PID_PATH'],'w').write(str(os.getpid()))\n time.sleep(60)\nelif sys.argv[-1]=='sink-inputs': print(json.dumps([{'index':8,'sink':4,'properties':{'application.process.id':os.environ['TEST_WEBKIT_PID'],'media.role':'music'}}]))\nelse: print(json.dumps([{'index':4,'monitor_source':'burrata-test.monitor'}]))\n",
         )
         .unwrap();
-        std::fs::write(
+        crate::test_script::write(
             &parec,
             "#!/usr/bin/env python3\nimport json,os,sys,time\nopen(os.environ['TEST_ARGS_PATH'],'w').write(json.dumps(sys.argv[1:]))\nopen(os.environ['TEST_PAREC_PID_PATH'],'w').write(str(os.getpid()))\nmode=os.environ['TEST_PAREC_MODE']\nif mode=='pcm': sys.stdout.buffer.write(bytes([1,0])*384000); sys.stdout.buffer.flush()\nelif mode=='delayed':\n time.sleep(1.0)\n sys.stdout.buffer.write(bytes([1,0])*384000); sys.stdout.buffer.flush()\nelif mode=='eof': pass\nelif mode=='cancel':\n deadline=time.monotonic()+5\n while not os.path.exists(os.environ['TEST_RELEASE_PATH']) and time.monotonic()<deadline: time.sleep(0.005)\n sys.stdout.buffer.write(bytes([1])); sys.stdout.buffer.flush(); time.sleep(60)\nelse: time.sleep(60)\n",
         )
