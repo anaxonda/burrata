@@ -8566,6 +8566,7 @@ struct EarlyExtraction {
 }
 
 impl EarlyExtraction {
+    #[allow(clippy::too_many_arguments)]
     fn start(
         acquisition: &AcquisitionManager,
         settings: &Settings,
@@ -8574,6 +8575,7 @@ impl EarlyExtraction {
         trace: &SourceTrace,
         deadline: PlaybackDeadline,
         split: bool,
+        catalog_pending: bool,
     ) -> Option<Self> {
         // The regular extractor reserves its own slot on launch. A split
         // normally charges on consumption, but a discarded read counts too.
@@ -8581,6 +8583,11 @@ impl EarlyExtraction {
             && acquisition
                 .direct_youtube_skip_reason(&candidate, settings)
                 .is_none();
+        // Only split reads retain raw identity for reprojection. Linked album
+        // credits can change the ordinary cache key and cost a second launch.
+        if catalog_pending && !split {
+            return None;
+        }
         if split {
             if !trace.try_spend_extraction_for("youtube") {
                 return None;
@@ -9675,7 +9682,7 @@ async fn resolve_serial(
                 .app_service::<acquisition::SplitPlaybackFixture>()
                 .is_some();
         let mut early_extraction = None;
-        let start_leader = |rows: Vec<Candidate>| {
+        let start_leader = |rows: Vec<Candidate>, catalog_pending: bool| {
             if provider != "youtube"
                 || pinned
                 || attempt_limit < 2
@@ -9723,6 +9730,7 @@ async fn resolve_serial(
                 trace,
                 until,
                 split,
+                catalog_pending,
             )
         };
         let mut parallel_search: Option<(Instant, OrdinarySearchTask)> = None;
@@ -9785,7 +9793,8 @@ async fn resolve_serial(
                         ) => Ok(result.unwrap_or(Err("timeout"))),
                     }
                 };
-                let (release, early) = while_checking(lookup, page_rx, start_leader).await;
+                let (release, early) =
+                    while_checking(lookup, page_rx, |rows| start_leader(rows, false)).await;
                 early_extraction = early;
                 let release = release?;
                 trace.event(
@@ -9941,7 +9950,8 @@ async fn resolve_serial(
                         let _ = tx.send(rows);
                     }),
                 );
-                let (result, early) = while_checking(search, rx, start_leader).await;
+                let (result, early) =
+                    while_checking(search, rx, |rows| start_leader(rows, true)).await;
                 early_extraction = early;
                 result.map(|found| (found, None::<()>))
             } else {
@@ -10124,6 +10134,7 @@ async fn resolve_serial(
                             trace,
                             deadline,
                             true,
+                            false,
                         );
                     }
                 }

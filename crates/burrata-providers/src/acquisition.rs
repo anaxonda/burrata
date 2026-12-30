@@ -11197,9 +11197,15 @@ impl AcquisitionManager {
             assert_eq!(provider_ids[0], "youtube");
             if fixture.overlap {
                 observe_flat_batch.unwrap()(fixture.flat.clone());
-                tokio::time::timeout(Duration::from_secs(2), fixture.started.notified())
-                    .await
-                    .unwrap();
+                if uses_managed_ytdlp(&settings.yt_dlp_path) {
+                    tokio::time::timeout(Duration::from_secs(2), fixture.started.notified())
+                        .await
+                        .unwrap();
+                } else {
+                    // Give a premature ordinary launch a turn before merging.
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    assert!(fixture.ordinary.lock().unwrap().is_empty());
+                }
             }
             return Ok(merge_playback_candidate_rows(
                 fixture.flat.clone(),

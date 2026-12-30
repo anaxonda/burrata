@@ -702,6 +702,7 @@ async fn one_early_extraction_keeps_fresh_verification_and_ai_request_count() {
                         &trace,
                         deadline,
                         false,
+                        false,
                     )
                 })
                 .await;
@@ -771,8 +772,17 @@ fn split_fixture(overlap: bool, enrich: bool) -> acquisition::SplitPlaybackFixtu
     second.id = "youtube:TopicDef456".into();
     second.url = "https://www.youtube.com/watch?v=TopicDef456".into();
     let mut catalog = first.clone();
-    catalog.source_metadata = Some(json!({"playbackMusicCatalogCandidate":true,
-        "catalogArtist":request().artist,"catalogTitle":first.title}));
+    let track = request();
+    catalog.source_metadata = Some(json!({
+        "provider":"youtube", "playbackMusicCatalogCandidate":true,
+        "catalogArtist":track.artist, "catalogTitle":first.title,
+        "catalogAlbum":track.album, "catalogRequestedAlbum":track.album,
+        "catalogDurationSeconds":159, "catalogRequestedDurationSeconds":track.duration_seconds,
+        "albumBrowseId":"MPREb_fixture",
+        "catalogArtistCredits":[{"name":track.artist,"providerId":CHANNEL_ID}]
+    }));
+    assert!(crate::youtube_recording_metadata::catalog_context_key(&first).is_none());
+    assert!(crate::youtube_recording_metadata::catalog_context_key(&catalog).is_some());
     acquisition::SplitPlaybackFixture {
         flat: vec![first, second],
         catalog: if enrich { vec![catalog] } else { vec![] },
@@ -787,9 +797,9 @@ fn split_fixture(overlap: bool, enrich: bool) -> acquisition::SplitPlaybackFixtu
 }
 
 #[tokio::test]
-async fn unavailable_or_enriched_split_leaves_one_attempt_for_the_verified_upload() {
+async fn catalog_merge_leaves_one_attempt_for_the_verified_upload() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    for enrich in [false, true] {
+    for (enrich, external) in [(false, false), (true, false), (true, true)] {
         for overlap in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(
@@ -803,6 +813,9 @@ async fn unavailable_or_enriched_split_leaves_one_attempt_for_the_verified_uploa
             settings.streaming_fallback_enabled = false;
             settings.matching_level = MatchLevel::Balanced;
             let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+            if external {
+                settings.yt_dlp_path = "/fixture/external/yt-dlp".into();
+            }
             let fixture = Arc::new(split_fixture(overlap, enrich));
             let mut second_info = fixture.first_info.clone();
             second_info["id"] = json!("TopicDef456");
@@ -857,10 +870,21 @@ async fn unavailable_or_enriched_split_leaves_one_attempt_for_the_verified_uploa
             assert_eq!(asks, 0);
             assert_eq!(trace.extraction_attempts_used(), 2);
             assert!(!trace.can_spend_extraction_for("youtube"));
-            assert_eq!(*fixture.splits.lock().unwrap(), vec![a.clone(), b.clone()]);
+            assert_eq!(
+                *fixture.splits.lock().unwrap(),
+                if external {
+                    vec![]
+                } else {
+                    vec![a.clone(), b.clone()]
+                }
+            );
             assert_eq!(
                 *fixture.ordinary.lock().unwrap(),
-                if enrich { vec![b] } else { vec![a, b] }
+                if enrich && !external {
+                    vec![b]
+                } else {
+                    vec![a, b]
+                }
             );
             assert_eq!(io.validations.load(Ordering::SeqCst), 1);
             let checks = events.lock().unwrap();
@@ -900,6 +924,7 @@ async fn changed_leader_aborts_the_read_without_refunding_its_slot() {
         &trace,
         PlaybackDeadline::after(Duration::from_secs(20)),
         true,
+        false,
     );
     tokio::time::timeout(Duration::from_secs(2), fixture.started.notified())
         .await
