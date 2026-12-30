@@ -715,6 +715,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { confirmDialog } from "./lib/confirm.svelte";
   /** True only inside the Tauri app (the startup handshake, backup hydration and native playback adoption are desktop-only). */
   const tauriApp = () => capabilities().tauri;
+import { LocalPlayerController } from "./lib/player-controller";
 import { NativePlaybackBridge, nativeSnapshotFailure, type NativePositionEvent } from "./lib/native-playback";
 import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type LoudnessResourceIdentity } from "./lib/loudness-normalization";
 
@@ -2238,7 +2239,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     cancelPendingArtistPlayback();
     const expectedEntryId = nativeSnapshot?.entryId ?? undefined;
     seekTarget = { seconds: position, identity: seekIdentity, serial: seekSerial };
-    return nativeBridge.command({ action: "seek", position, expectedEntryId, ...playbackOperationTrace() });
+    return playerController.command({ action: "seek", position, expectedEntryId, ...playbackOperationTrace() });
   }
   async function seekPlayer(relative: number) {
     const request = ++latestSeekRequest;
@@ -3182,7 +3183,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const current=track.id===playingTrack?.id && Boolean(preview?.canSeek);
       await call("open_in_mpv",{source,startSeconds:current?(localSource?playerPosition:position):localSource?null:track.playbackRange?.startTime??null,endSeconds:localSource?null:track.playbackRange?.endTime??null,video:true});
       if(resolvingPlayback)await closePreview();
-      else { claimPlayback(); await nativeBridge.command({action:"pause"}); }
+      else { claimPlayback(); await playerController.command({action:"pause"}); }
 
       paused=true;bufferingAudio=false;
       setNotice("Opened in mpv");
@@ -3480,7 +3481,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     : null);
   let activeLiveMeasurementResourceToken: string | null = null;
   let lastNativeQueue: Track[] | null = null;
-  const nativeBridge = new NativePlaybackBridge(call, listen);
+  const playerController = new LocalPlayerController(new NativePlaybackBridge(call, listen), () => page);
 
   let playbackControlsOwned = $state(false);
   let playbackStartupError = $state<string | null>(null);
@@ -4249,6 +4250,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   onMount(() => onPlaybackTakeover(() => { cancelPendingArtistPlayback(); claimPlayback(); }));
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
+    if (!playerController.supports(command)) return false;
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
     const claims = ["play", "select", "pause", "resume", "stop", "next", "previous", "restore"].includes(command.action)
@@ -4279,7 +4281,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       command = { ...command, tracks: await withCatalogRadioSongs(command.tracks) };
     }
     try {
-      await nativeBridge.command(command, signal);
+      await playerController.command(command, signal);
       return true;
     } catch (failure) {
       if (signal?.aborted || command.action === "play" && intent !== playbackIntent) return false;
@@ -8601,7 +8603,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
     void nativeCommand({action:"sort_upcoming",field,direction});
   }
-  async function moveQueueItem(from:number,to:number,expectedQueueRevision?:number) {  try{return await nativeBridge.command({action:"reorder",from,to,...(expectedQueueRevision===undefined?{}:{expectedQueueRevision})});}catch(failure){error=String(failure);throw failure;} }
+  async function moveQueueItem(from:number,to:number,expectedQueueRevision?:number) {  try{return await playerController.command({action:"reorder",from,to,...(expectedQueueRevision===undefined?{}:{expectedQueueRevision})});}catch(failure){error=String(failure);throw failure;} }
   async function removeQueueGlobalItems(indices:number[]) {
     const unique=[...new Set(indices)].filter(index=>Number.isInteger(index)&&index>=0&&index<queueTotal&&index!==queueIndex).sort((a,b)=>b-a);
     if(unique.length)await nativeCommand({action:"remove_many",indices:unique,expectedQueueRevision:nativeSnapshot?.queueRevision});
@@ -10570,7 +10572,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
       claimPlayback();
-      await nativeBridge.command({ action: "pause" });
+      await playerController.command({ action: "pause" });
       let previous: { position: number; revision: number | undefined; entryIds: string[] } | null = null;
       while (Date.now() < deadline) {
         const snapshot = await call<NativePlaybackSnapshot & { queueTotal: number; queueEntryIds: string[] }>("get_playback_snapshot");
@@ -11274,7 +11276,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return;
     }
     claimPlayback();
-    await run(() => nativeBridge.command({action:"play",tracks:[track],index:0,candidate,candidateOnly:true,...playbackOperationTrace()}));
+    await run(() => playerController.command({action:"play",tracks:[track],index:0,candidate,candidateOnly:true,...playbackOperationTrace()}));
   }
   async function closePreview(preserveQueuedOwner=false) {
 
@@ -11624,10 +11626,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         // A browser player owns its own queue: there is no native store to migrate.
         if (tauriApp()) await timeStartupStep("playback.migrate", () => migrateNativePlayback(call, backupStartupReadStorage, {volume,shuffle:shuffleEnabled}, restored ? {queue:restored.snapshot(),position} : undefined));
         if (disposed) return;
-        await timeStartupStep("playback.nativeInit", () => nativeBridge.initialize(snapshot => {
+        await timeStartupStep("playback.nativeInit", () => playerController.initialize(snapshot => {
           if (!disposed) applyNativeSnapshot(snapshot);
         }, event => { if (!disposed) applyNativePosition(event); }));
-        if (disposed) { nativeBridge.dispose(); return; }
+        if (disposed) { playerController.dispose(); return; }
         playbackControlsOwned = true;
         startupMark("shell.interactive");
         publishFrontendReady();
@@ -12263,7 +12265,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const controller=new AbortController();queueUiController=controller;queueUiRequestId=request.requestId;
         const moves=queueUiMoves(request.context.queueRevision,async(from,to,expectedQueueRevision)=>{
           if(!current())throw new Error("stale");
-          const ack=await nativeBridge.command({action:"reorder",from:globalQueueIndex(from,queueOffset),to:globalQueueIndex(to,queueOffset),expectedQueueRevision});
+          const ack=await playerController.command({action:"reorder",from:globalQueueIndex(from,queueOffset),to:globalQueueIndex(to,queueOffset),expectedQueueRevision});
           if(!ack)throw new Error("missing acknowledgement");return ack;
         },controller.signal);
         queueUiMove=moves.move;
@@ -12472,7 +12474,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       queueUiController?.abort();
       artworkDisplayActive = false; artworkDisplayCache.clear(); artworkDisplayUrls = {};
       if (desktop()) void call("set_automation_frontend_ready", {ready:false}).catch(()=>{});
-      nativeBridge.dispose();
+      playerController.dispose();
       if (retryPlaybackStartup === retryPlayback) retryPlaybackStartup = null;
       stopBatchMatching();
       unlisten?.();

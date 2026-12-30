@@ -1,5 +1,4 @@
-import { createSilentTrack } from "./silent-track";
-import type { SignedStream } from "./web-playback";
+import { SingleStream, type SignAudio } from "./browser-audio";
 import type { PartyItem, PauseControl } from "./party";
 
 export interface PartyRoles {
@@ -16,7 +15,7 @@ type Command = (args: Record<string, unknown>) => Promise<PartyRoles>;
 
 /** One element per browser. A candidate must play muted before acknowledging readiness. */
 export class PartySpeaker {
-  private audio?: HTMLAudioElement;
+  private stream?: SingleStream;
   private entry?: string;
   private aiMatched = false;
   private stopped = false;
@@ -25,7 +24,7 @@ export class PartySpeaker {
   private deadline?: ReturnType<typeof setTimeout>;
   constructor(
     private send: Command,
-    private sign: (id: string, options: { probe: true; preload: boolean }) => Promise<Pick<SignedStream, "url" | "info" | "probeError">>,
+    private sign: SignAudio,
     private changed: (state: PartyRoles, aiMatched: boolean) => void,
     /** `gone`: not in the party any more (it ended, or this browser was removed). */
     private failed: (gone?: boolean) => void,
@@ -33,9 +32,8 @@ export class PartySpeaker {
   ) {}
 
   private stop() {
-    this.audio?.pause();
-    this.audio?.removeAttribute("src");
-    this.audio = undefined;
+    this.stream?.dispose();
+    this.stream = undefined;
     this.entry = undefined;
     clearTimeout(this.deadline);
   }
@@ -48,14 +46,10 @@ export class PartySpeaker {
   /** Start a silent element inside the click, before any request can use up Safari's gesture. */
   playHere() {
     if (this.busy || this.stopped) return;
-    if (!this.audio) {
-      const audio = createSilentTrack();
-      const url = audio.src;
-      this.audio = audio;
-      this.unlock = audio.play().then(() => {
-        audio.loop = false;
-        audio.pause();
-      }).finally(() => URL.revokeObjectURL(url));
+    if (!this.stream) {
+      const { stream, ready } = SingleStream.unlock();
+      this.stream = stream;
+      this.unlock = ready;
     }
     return this.poll(true);
   }
@@ -110,15 +104,18 @@ export class PartySpeaker {
       if (state.output.release) {
         // Keep the element and gesture grant until the server confirms.
         // After a lost acknowledgement, only a fresh state can resume us.
-        const outgoing = this.audio;
-        outgoing?.pause();
-        const result = await command("released", { position: outgoing?.currentTime ?? item.position });
+        const outgoing = this.stream;
+        outgoing?.audio.pause();
+        // While paused the server can select another occurrence before we load it.
+        const position = outgoing && this.entry === item.entryId ? outgoing.position : item.position;
+        const result = await command("released", { position });
         if (!result.isSpeaker) this.stop();
         return;
       }
-      if (!this.audio && !tap) return;
-      if (this.entry !== item.entryId) {
-        const audio = this.audio ??= this.create();
+      if (!this.stream && !tap) return;
+      const stream = this.stream ??= new SingleStream(this.create);
+      const audio = stream.audio;
+      if (this.entry !== item.entryId || stream.needsFallback(item.track.id)) {
         audio.muted = true;
         audio.pause();
         // A paused queue can change before anyone presses Play.
@@ -126,24 +123,18 @@ export class PartySpeaker {
         // The previous song's watchdog must not discard the muted element during a long probe.
         clearTimeout(this.deadline);
         this.entry = undefined;
-        const { url, info, probeError } = await this.sign(item.track.id, { probe: true, preload: state.output.prepare });
-        if (probeError) throw probeError;
-        if (this.stopped) return;
-        audio.src = url;
-        audio.currentTime = item.position ?? 0;
-        if (!item.paused || state.output.prepare) await audio.play();
-        if (this.stopped) return;
+        const matched = await stream.prepare(this.sign, item.track.id, state.output.prepare, item.position ?? 0, !item.paused || state.output.prepare);
+        if (this.stopped || this.stream !== stream) return;
         this.entry = item.entryId;
-        this.aiMatched = info?.unverified?.sourceMetadata.aiMatched === true;
+        this.aiMatched = matched;
         this.changed(state, this.aiMatched);
         if (state.output.prepare) {
           state = await command("ready");
           if (this.stopped) return;
         }
       }
-      const audio = this.audio;
-      if (!audio || !state.isSpeaker) return;
-      if (audio.ended) { await command("ended"); return; }
+      if (!state.isSpeaker) return;
+      if (stream.ended) { await command("ended"); return; }
       if (item.paused && !tap) { audio.pause(); return; }
       if (item.paused && tap) {
         if (!state.isHost && !state.output.prepare) return;
@@ -159,19 +150,20 @@ export class PartySpeaker {
           return;
         }
         const position = state.playback?.nowPlaying?.position;
-        if (position != null && Math.abs(position - audio.currentTime) > 0.6) audio.currentTime = position;
+        if (position != null && Math.abs(position - stream.position) > 0.6) stream.position = position;
         audio.muted = false;
       }
       clearTimeout(this.deadline);
       this.deadline = setTimeout(() => this.stop(), 10000);
-      if (!state.output.target) await command("report", { position: audio.currentTime });
+      if (!state.output.target) await command("report", { position: stream.position });
     } catch (failure) {
-      if (!this.entry) this.stop();
+      const gone = !state && (failure as { code?: string } | null)?.code === "NOT_FOUND";
+      if (!this.entry || gone) this.stop();
       if (state?.output.prepare && !state.isSpeaker) {
         this.stop();
         await command("cancel").catch(() => {});
       }
-      if (!this.stopped) this.failed(!state && (failure as { code?: string } | null)?.code === "NOT_FOUND");
+      if (!this.stopped) this.failed(gone);
     } finally {
       this.busy = false;
     }
