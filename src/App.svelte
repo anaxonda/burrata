@@ -10,7 +10,7 @@
   import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
   import { randomUuid } from "./lib/uuid";
   import { isGuestCollection } from "./lib/guest-collections";
-  import { forgetLibraryFirstPage, librarySignature, readLibraryFirstPage, writeLibraryFirstPage } from "./lib/library-first-page-cache";
+  import { forgetLibraryFirstPage, librarySignature, readLibraryFirstPage, reuseLibraryPrefix, writeLibraryFirstPage } from "./lib/library-first-page-cache";
   import ListRow from "./ListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
   import { radioSecondary } from "./lib/phone-list";
@@ -165,8 +165,8 @@
       }
     } else await browseArtistProvider(entry.kind === "artist" ? entry.name : entry.artist, "musicbrainz");
   }
-  import LibraryCleanup from "./LibraryCleanup.svelte";
-  import EnrichmentReview from "./EnrichmentReview.svelte";
+  const loadLibraryCleanup = () => import("./LibraryCleanup.svelte").then(module => module.default);
+  const loadEnrichmentReview = () => import("./EnrichmentReview.svelte").then(module => module.default);
   import { importBackupSettings, settingsImports } from "./lib/backup-settings-import";
   import type { BackupInspection, BackupMediaEstimate, BackupMediaRootPreview, BackupProgress, BackupSchedule, SettingsImportPreview, SettingsImportSelection } from "./BackupRestore.svelte";
   import type { ImportChoice } from "./ImportHub.svelte";
@@ -379,7 +379,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { DOWNLOAD_SOURCES, downloadLink, linkCall, preferredDestination, preferredSource as preferredLinkedSource, rememberDestination, rememberSource, type Destination, type DownloadSourceChoice } from "./lib/download-link.svelte";
   import DownloadWhereSource from "./DownloadWhereSource.svelte";
   import LinkedMatchPicker from "./LinkedMatchPicker.svelte";
-  import DevicesAndSharing from "./DevicesAndSharing.svelte";
+  const loadDevicesAndSharing = () => import("./DevicesAndSharing.svelte").then(module => module.default);
   import { inAndroidApp } from "./lib/android-app";
   import { handleSideButton } from "./lib/side-buttons";
   import { takeBootAddress } from "./lib/boot-address";
@@ -4791,7 +4791,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (localPrefixRefreshHandled < localPrefixRefreshRevision) void drainLocalPrefixRefreshes();
     }
   }
-  function localPageOptions() { return {view,collectionId:view==="collections"?collectionId:null,query:appliedFilter,sortField:sort==="rank"?"sourceOrder":sort==="durationSeconds"?"duration":sort,direction:descending?"desc":"asc",minDurationSeconds:durationRange(durationMinimum, durationMaximum).minDurationSeconds ?? null,maxDurationSeconds:durationRange(durationMinimum, durationMaximum).maxDurationSeconds ?? null,availability:localFilter,provider:view==="library"?normalizeLibraryTrackProviderFilter(librarySource):"all",...(view==="library"&&settings.showLibraryCatalogFilter===true&&libraryAddedFrom?{addedFrom:libraryAddedFrom}:{}),...((view==="library"||view==="collections")&&notedOnly?{hasNote:true}:{})}; }
+  // With no catalog filter selected, hydrating settings must not refetch the same page.
+  function localPageOptions() { return {view,collectionId:view==="collections"?collectionId:null,query:appliedFilter,sortField:sort==="rank"?"sourceOrder":sort==="durationSeconds"?"duration":sort,direction:descending?"desc":"asc",minDurationSeconds:durationRange(durationMinimum, durationMaximum).minDurationSeconds ?? null,maxDurationSeconds:durationRange(durationMinimum, durationMaximum).maxDurationSeconds ?? null,availability:localFilter,provider:view==="library"?normalizeLibraryTrackProviderFilter(librarySource):"all",...(view==="library"&&libraryAddedFrom&&settings.showLibraryCatalogFilter===true?{addedFrom:libraryAddedFrom}:{}),...((view==="library"||view==="collections")&&notedOnly?{hasNote:true}:{})}; }
   // Tests drive the filter synchronously; the pause only matters for real typing.
   const LIBRARY_FILTER_DEBOUNCE_MS = import.meta.env.MODE === "test" ? 0 : 220;
   let legacyArtistAssetsCache: LocalAsset[] | null = null;
@@ -5127,10 +5128,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!append) localPageError = "";
     if (!append) { localSortAvailability = null; localSortAvailabilityPending = false; }
     const firstPageSignature = !append && hostTools && options.view === "library" ? librarySignature(options, requestContext) : "";
-    // Show the last Library page at once while the real one loads; the live result replaces it.
+    // Keep the plain JSON for comparison without walking reactive proxies.
+    let preview: { raw: Track[]; displayed: Track[] } | undefined;
     if (firstPageSignature && tracks.length === 0) {
       const cached = readLibraryFirstPage<Track>(typeof localStorage === "undefined" ? undefined : localStorage, firstPageSignature);
-      if (cached) { tracks = cached.tracks; localPageTotal = cached.total; }
+      if (cached) {
+        tracks = cached.tracks;
+        preview = { raw: cached.tracks, displayed: tracks };
+        localPageTotal = cached.total;
+      }
     }
     try {
       const result = await requestLocalTrackPage<Track>(
@@ -5164,10 +5170,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         return;
       }
       localSortPending = false;
-      tracks = applied.tracks;
+      const reused = preview && tracks === preview.displayed
+        ? reuseLibraryPrefix(preview.raw, tracks, applied.tracks)
+        : undefined;
+      const cacheCurrent = reused && localPageTotal === applied.total;
+      tracks = reused ?? applied.tracks;
       localPageTotal = applied.total;
       if (options.view === "library" && !options.query.trim() && options.availability === "all" && options.provider === "all" && options.minDurationSeconds == null && options.maxDurationSeconds == null && !("addedFrom" in options) && !("hasNote" in options)) libraryTrackTotal = applied.total;
-      if (firstPageSignature) writeLibraryFirstPage(typeof localStorage === "undefined" ? undefined : localStorage, firstPageSignature, applied.tracks, applied.total);
+      if (firstPageSignature && !cacheCurrent) writeLibraryFirstPage(typeof localStorage === "undefined" ? undefined : localStorage, firstPageSignature, applied.tracks, applied.total);
       if (!append && acceptsStartupLibraryPage(options.view, requestContext) && !startupLibraryPageSettled) {
         startupLibraryPageMs = performance.now();
         startupMark("library.firstPage");
@@ -5197,7 +5207,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => {
     const shouldCount = hostTools && view === "library" && desktop();
     const request = ++assetCountRequest;
-    if (!shouldCount || startupLibraryPagePending) return;
+    if (!shouldCount || startupLibraryPagePending || (startupPending && !startupError)) return;
     untrack(() => {
       void (scopedAssetCommandsSupported ? call<number>("count_assets").catch(async failure => {
         if (!isUnknownAssetCommand(failure)) throw failure;
@@ -11727,6 +11737,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       sharingSettingsOpen = true;
       await tick();
     }
+    // Give the server its full response window even on a cold module load.
+    if (category === "connections" && hostTools && !document.getElementById(targetId)) {
+      await loadDevicesAndSharing().catch(() => undefined);
+      await tick();
+    }
     // The sharing controls are drawn once the server has answered.
     for (let wait = 0; category === "connections" && wait < 12 && !document.getElementById(targetId); wait++) {
       if (view !== "settings" || settingsCategory !== category || !hostTools) return;
@@ -11994,7 +12009,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           // Only the changed keys, so unsaved edits elsewhere in Settings survive.
           const next = { ...settings } as Record<string, unknown>;
           for (const key of keys) if (key in fresh) next[key] = (fresh as unknown as Record<string, unknown>)[key];
+          const regroup = next.hideLibraryDuplicates !== settings.hideLibraryDuplicates;
           settings = next as unknown as Settings;
+          // The server picks the rows; the page request itself doesn't depend on this setting.
+          if (regroup && desktop() && showsLocalTrackTable(view)) void loadLocalPage(false, localPageOptions());
         }).catch(() => {});
       });
       register<{reason?: string}>("monochrome-check-needed", () => {
@@ -12024,10 +12042,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if (!ready || disposed) return;
         // Saved radio songs are moved to their catalog recordings in the background (same step on every device).
         if (supports("migrate_radio_songs")) window.setTimeout(() => { if (!disposed) void call("migrate_radio_songs").catch(() => {}); }, 30_000);
-        if (supports("take_launch_spotify_link")) void call<string | null>("take_launch_spotify_link").then(url => {
-          const link = typeof url === "string" ? parseSpotifyLink(url) : null;
-          if (link && !disposed) void openSpotifyLink(link);
-        }).catch(() => {});
+        if (supports("take_launch_spotify_link")) deferred(() => {
+          void call<string | null>("take_launch_spotify_link").then(url => {
+            const link = typeof url === "string" ? parseSpotifyLink(url) : null;
+            if (link && !disposed) void openSpotifyLink(link);
+          }).catch(() => {});
+        });
       });
       // Pasting a Spotify link anywhere outside a text field opens it.
       const openPastedSpotifyLink = (event: ClipboardEvent) => {
@@ -14676,7 +14696,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if hostTools && connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
           {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}
             <SettingsDisclosure headingId="devices-sharing-title" title="Devices & Sharing" bind:open={sharingSettingsOpen}>
-              <DevicesAndSharing active={!kioskOpen && settingsCategory === "connections" && sharingSettingsOpen} />
+              <LazyView hidePending loader={loadDevicesAndSharing} componentProps={{ active: !kioskOpen && settingsCategory === "connections" && sharingSettingsOpen }} />
             </SettingsDisclosure>
           {/if}
           <BrowserConnections {call} onWriteSyncChange={(provider,enabled)=>remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:enabled}} onChanged={() => { void refreshSearchSources(); }} onBrowse={(source)=>void searchProviderPlaylists(source)}
@@ -15650,7 +15670,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" inert={npControlsInert} class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:player-idle={!playingTrack && !preview && !loadingPlaybackTrack && !queueTracks.length} class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
     {#snippet playbackShareIndicator()}
-      {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections" && sharingSettingsOpen && !showFullNowPlaying} onMode={mode => sharing = mode} onOpen={() => { if (sharing === "party") window.dispatchEvent(new CustomEvent("burrata:open-kiosk")); else openShareSettings(); }} />{/if}
+      {#if (!startupPending || startupError) && (capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest))}<ShareIndicator here={view === "settings" && settingsCategory === "connections" && sharingSettingsOpen && !showFullNowPlaying} onMode={mode => sharing = mode} onOpen={() => { if (sharing === "party") window.dispatchEvent(new CustomEvent("burrata:open-kiosk")); else openShareSettings(); }} />{/if}
     {/snippet}
     {#if !phone}{@render playbackShareIndicator()}{/if}
       {#snippet playingHeart()}
@@ -15829,8 +15849,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/if}
     </div>
   </footer>
-  <LibraryCleanup open={showLibraryCleanup} {call} onClose={() => showLibraryCleanup=false} onRemoved={() => requestLocalPrefixRefresh(undefined,true)} />
-  <EnrichmentReview open={showEnrichmentReview} {call} onClose={() => showEnrichmentReview=false} onChanged={() => requestLocalPrefixRefresh(undefined,true)} />
+  {#if showLibraryCleanup}
+    <LazyView hidePending loader={loadLibraryCleanup} componentProps={{ open: true, call, onClose: () => showLibraryCleanup = false, onRemoved: () => requestLocalPrefixRefresh(undefined, true) }} />
+  {/if}
+  {#if showEnrichmentReview}
+    <LazyView hidePending loader={loadEnrichmentReview} componentProps={{ open: true, call, onClose: () => showEnrichmentReview = false, onChanged: () => requestLocalPrefixRefresh(undefined, true) }} />
+  {/if}
   {/if}
 </div>
 

@@ -35,6 +35,16 @@ export function readLibraryFirstPage<T>(storage: CacheStorage | undefined, signa
   }
 }
 
+// Desktop pages can be longer than the cached prefix. Preserve row identity
+// through that extension, but never keep stale playback or menu metadata.
+export function reuseLibraryPrefix<T>(cached: T[], displayed: T[], live: T[]): T[] | undefined {
+  if (cached.length > live.length || cached.length !== displayed.length) return undefined;
+  for (let i = 0; i < cached.length; i++) {
+    if (JSON.stringify(cached[i]) !== JSON.stringify(live[i])) return undefined;
+  }
+  return cached.length === live.length ? displayed : [...displayed, ...live.slice(cached.length)];
+}
+
 export function writeLibraryFirstPage<T>(storage: CacheStorage | undefined, signature: string, tracks: T[], total: number): void {
   try {
     if (!storage) return;

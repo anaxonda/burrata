@@ -52,6 +52,14 @@ describe("LazyView", () => {
     expect(document.body.querySelector("p")).toBe(paragraph);
   });
 
+  it("keeps the loading message hidden for inline panels without hiding retry", async () => {
+    const loader = vi.fn().mockRejectedValue(new Error("chunk unavailable"));
+    component = mount(LazyView, { target: document.body, props: { loader, hidePending: true } });
+    expect(document.querySelector<HTMLElement>(".lazy-view-status")?.hidden).toBe(true);
+    await until(() => Boolean(document.querySelector(".page-error button")));
+    expect(document.querySelector(".page-error button")?.closest("[hidden]")).toBeNull();
+  });
+
   it("offers retry after a failed load", async () => {
     const loader = vi.fn()
       .mockRejectedValueOnce(new Error("chunk unavailable"))
