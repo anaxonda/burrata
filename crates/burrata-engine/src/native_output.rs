@@ -6915,13 +6915,20 @@ pub(crate) mod tests {
             provider: track.provider.clone(),
             ..Default::default()
         };
-        manager.begin(
+        // Beat reuse requires the same resolved encoding on both plays.
+        let quality = if aac {
+            serde_json::json!({"formatId": "140", "codec": "mp4a.40.2"})
+        } else {
+            serde_json::json!({"formatId": "251", "codec": "opus"})
+        };
+        manager.begin_resolved(
             tap.clone(),
             if seek { 70 } else { 71 },
             &track,
             Some(&candidate),
             duration,
             if seek { 0. } else { position },
+            &quality,
         );
         // Stand in for the external process only. No HTTP or audio device.
         let executable = dir.path().join("ffmpeg");
@@ -7126,7 +7133,15 @@ esac
         );
         // Replaying this recording must have full peaks and beats immediately,
         // without another request or waiting for observed playback EOF.
-        manager.begin(tap.clone(), 72, &track, Some(&candidate), duration, 0.);
+        manager.begin_resolved(
+            tap.clone(),
+            72,
+            &track,
+            Some(&candidate),
+            duration,
+            0.,
+            &quality,
+        );
         // Light results can still be upgraded, so pending() may return a
         // parked job. Check the complete cached result itself below.
         let replay = serde_json::to_value(tap.ahead.preview(72, duration).unwrap()).unwrap();
@@ -7137,6 +7152,11 @@ esac
             .unwrap()
             .iter()
             .all(|bin| !bin.is_null()));
+        // Without resolver metadata only the recording's peaks are reusable.
+        manager.begin(tap.clone(), 73, &track, Some(&candidate), duration, 0.);
+        let unresolved = serde_json::to_value(tap.ahead.preview(73, duration).unwrap()).unwrap();
+        assert_eq!(unresolved["bins"], replay["bins"]);
+        assert!(unresolved["beatGrid"].is_null());
         assert!(playback.samples.load(Ordering::Relaxed) < 96000 * 2);
         playback.cancel.store(true, Ordering::Relaxed);
         playback.player.stop();
