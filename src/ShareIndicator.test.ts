@@ -228,7 +228,9 @@ describe("ShareIndicator party mode", () => {
     expect(document.body.querySelector(".share-qr-code [data-testid=party-hat]")).toBeNull();
     target.querySelector<HTMLButtonElement>(".share-qr-close")!.click();
     await settle();
-    target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+    target.querySelector<HTMLButtonElement>("#guest-permissions")!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>("#party-permissions-tab")!.click();
     await settle();
     expect(target.querySelector("[data-testid=party-panel]")!.textContent).toContain("Ann");
     target.querySelector<HTMLButtonElement>("dialog header button")!.click();
@@ -555,7 +557,9 @@ describe("Share on network settings", () => {
     await settle();
     expect(target.querySelector(".party-summary")?.textContent).toContain("Online search only · Play next off · Vote to skip");
     expect(target.querySelector("[data-testid=party-panel]")).toBeNull();
-    target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+    target.querySelector<HTMLButtonElement>("#guest-permissions")!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>("#party-permissions-tab")!.click();
     await settle();
     const permissions = target.querySelector('[data-testid="party-panel"]');
     expect(permissions?.textContent).toContain("Saved music");

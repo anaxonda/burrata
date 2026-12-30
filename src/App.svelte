@@ -270,11 +270,11 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { CannotSaveFileError } from "./lib/save-text-file";
   import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore } from "./lib/guest-playlists";
   import { trackArtworkSources } from "./lib/catalog-artwork";
-  import GuestSettings from "./GuestSettings.svelte";
+  import AppearanceSettings from "./AppearanceSettings.svelte";
   import BurrataUpdate from "./BurrataUpdate.svelte";
   // A guest keeps its theme in this browser; the host never stores it.
   // Until the guest picks one it follows this device's system theme, not the host's setting.
-  $effect(() => { if (!webDevice.active?.guest) return; let saved: string | null = null; try { saved = localStorage.getItem("burrata.guest.theme"); } catch { /* storage unavailable */ } settings.theme = saved === "dark" || saved === "light" ? saved : "system"; });
+  $effect(() => { if (hostTools) return; let saved: string | null = null; try { saved = localStorage.getItem("burrata.guest.theme"); } catch { /* storage unavailable */ } settings.theme = saved === "dark" || saved === "light" ? saved : "system"; });
   import { cleanErrorText, isSilentRefusal } from "./lib/not-shared";
   import { NO_ARTIST_ALBUM } from "./lib/guest-gate";
   // Browser-kept playlists appear beside shared ones in every picker.
@@ -335,12 +335,10 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   // A background read the host refused is not a failure the guest can act on.
   $effect(() => { if (error && isSilentRefusal(error)) error = ""; });
   // What the library pages offer this reader: a guest gets the same pages, with only what it was granted.
-  const page = $derived(pageCapabilities(Boolean(webDevice.active?.guest), webDevice.me));
+  const page = $derived(pageCapabilities(Boolean(webDevice.active?.guest || capabilities().guest), webDevice.me));
   // The one check for tools only the host's own app or a paired device can use: they are hidden from web guests.
   const hostTools = $derived(page.hostTools);
   const pageViews = $derived(page.views ? LIBRARY_VIEW_SECTIONS.filter(section => page.views!.includes(section.id)) : LIBRARY_VIEW_SECTIONS);
-  // Who has Settings → Playback (a guest gets their own short settings page instead).
-  const playbackSettings = $derived(page.hostTools);
   // "Start a party": the host must allow this guest and be able to run one.
   const guestCanStartParty = $derived(page.profile === "listening" && page.startParty);
   const guestPartyBar = $derived((startedGuestParty || webDevice.me?.partyMember) && guestCanStartParty);
@@ -412,7 +410,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { isActivePhase } from "./lib/server-download-phase";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import SettingsAdvanced from "./SettingsAdvanced.svelte";
-  import AnimationSetting from "./AnimationSetting.svelte";
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import PlaylistEnrichmentSettings from "./PlaylistEnrichmentSettings.svelte";
   const loadBackupRestore = () => import("./BackupRestore.svelte").then(module => module.default);
@@ -604,7 +601,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ReleaseSetup from "./ReleaseSetup.svelte";
   import SettingsNavigation from "./SettingsNavigation.svelte";
   import SettingChoice from "./SettingChoice.svelte";
-  import { settingForTarget, settingsCategories, type SettingsCategory } from "./lib/settings-search";
+  import { allowsSetting, browserSettings, settingForTarget, settingsCategories, type SettingsCategory } from "./lib/settings-search";
   import { AUTOMATION_LIBRARY_TABS, classicalLibraryState, classicalPageReceipt, resolveClassicalTarget, type ResolvedClassicalTarget } from "./lib/library-ui-automation";
   import PlaylistSettings from "./PlaylistSettings.svelte";
   import HistoryMirrorSettings from "./HistoryMirrorSettings.svelte";
@@ -1321,11 +1318,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let monochromeRevision = $state(0);
   /** Phone Settings: true shows the category list; opening a category (tap, search, deep link) sets it false and Back returns to the list. */
   let settingsHome = $state(true);
+  $effect(() => {
+    if (!allowsSetting(browserRows, settingsCategory)) {
+      settingsCategory = "general";
+      settingsHome = true;
+    }
+  });
   $effect(() => { if (view !== "settings") settingsHome = true; });
   /** Paired device count for the Connections summary on the Settings home list. */
   let settingsDeviceCount = $state<number | null>(null);
   $effect(() => {
-    if (view !== "settings" || !(phone ? settingsHome : true)) return;
+    if (!hostTools || view !== "settings" || !(phone ? settingsHome : true)) return;
     let current = true;
     void call<{ peers?: unknown[] } | null>("get_device_sync_status").then(status => { if (current && Array.isArray(status?.peers)) settingsDeviceCount = status.peers.length; }).catch(() => {});
     return () => { current = false; };
@@ -1429,7 +1432,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       connectionsVisited = false;
       sharingSettingsOpen = false;
     }
-    else if (settingsCategory === "connections") connectionsVisited = true;
+    else if (hostTools && settingsCategory === "connections") connectionsVisited = true;
   });
   type PlaylistPreferences = { favoritesPlaylistId: string; shortcuts: (string|null)[]; shortcutBindings?: string[] };
   let playlistPreferences = $state<PlaylistPreferences>({ favoritesPlaylistId:"", shortcuts:Array(9).fill(null) });
@@ -2326,7 +2329,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   let autotagStateRequest = 0;
   async function loadAutotagState() {
-    if(!desktop())return;
+    if (!desktop() || !hostTools) return;
     const request = ++autotagStateRequest;
     if (showDownloads) untrack(requestDownloadPresence);
     const [settings, taggingJobs] = await Promise.all([
@@ -2341,7 +2344,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!backupHydrationReady || !desktop()) return;
     if (view === "downloads" || showDownloads) {
       void loadAutotagState().catch(() => {});
-    } else if (view === "settings" && settingsCategory === "downloads") {
+    } else if (hostTools && view === "settings" && settingsCategory === "downloads") {
       void call<typeof autotagSettings>("get_autotag_settings").then(value => { autotagSettings = value; }).catch(() => {});
     }
   });
@@ -3923,6 +3926,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let ytUpdateBusy = $state(false);
   let ytUpdateProgress = $state<YoutubeUpdateProgress | null>(null);
   const settingsSummaries = $derived.by((): Partial<Record<SettingsCategory, string>> => {
+    if (!hostTools) return {
+      general: `Theme ${settings.theme ?? "system"}`,
+      playback: [page.lyrics && "Lyrics", beatsAllowed && "Beats"].filter(Boolean).join(", "),
+    };
     const on = (value: boolean | undefined, name: string) => `${name} ${value ? "on" : "off"}`;
     return {
       general: `Theme ${settings.theme ?? "system"}`,
@@ -5478,7 +5485,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
       if (phone) { phoneListing = route.phoneListing ?? "tracks"; phoneHome = route.phoneHome ?? false; }
       if (route.radioStationId !== undefined) selectedRadioStationId = route.radioStationId;
-      if (route.settingsCategory) { settingsCategory = route.settingsCategory; settingsHome = route.settingsHome ?? false; }
+      if (route.settingsCategory && allowsSetting(browserRows, route.settingsCategory)) { settingsCategory = route.settingsCategory; settingsHome = route.settingsHome ?? false; }
       spotifyNavigationSnapshotKey = route.spotifyNavigationSnapshotKey ?? null;
       searchNavigationSnapshotKey = route.searchNavigationSnapshotKey ?? null;
       searchReleaseRequest++;
@@ -7034,6 +7041,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
 
   async function ensureLoudnessSettings(): Promise<LoudnessSettingsValue> {
+    if (!hostTools) return loudnessSettings;
     if (!loudnessSettingsLoaded) {
       const revision = loudnessRevision;
       try {
@@ -11550,6 +11558,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return message;
   }
   async function setHideLibraryDuplicates(hide: boolean) {
+    if (!hostTools) return;
     settings = { ...settings, hideLibraryDuplicates: hide };
     try {
       const fresh = await call<Settings>("get_settings");
@@ -11561,6 +11570,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   async function saveSettingsFields(keys: (keyof Settings)[], message: string) {
+    if (!hostTools) return;
     const changes = Object.fromEntries(keys.map(key=>[key,settings[key]]));
     // Capture each edit now, but read persisted settings only after earlier saves.
     // Rapid edits must not overwrite one another with a stale full-settings copy.
@@ -11581,6 +11591,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await run(async () => { autotagSettings = await call("save_autotag_settings", { enabled: autotagSettings.enabled, shazamFallback: autotagSettings.shazamFallback }); });
   }
   async function openSettingsCategory(category: SettingsCategory, targetId?: string) {
+    if (!allowsSetting(browserRows, category, targetId)) return;
     // On a phone, a settings category is a page of its own: Back returns to the Settings list.
     if (phone && view === "settings" && settingsHome && !restoringRoute && pageHistoryInstalled) rememberRoute();
     settingsCategory = category;
@@ -11590,13 +11601,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await tick();
     const partyTarget = ["party-beats","party-catalog-pages","party-lyrics"].includes(targetId);
     const permissionTarget = partyTarget || ["guest-radio-stations","guest-remove-songs","guest-connected-services","guest-conversions"].includes(targetId);
+    // A folded Devices & Sharing stops polling, including the party editor's data.
+    if (permissionTarget || targetId === "guest-resume") {
+      sharingSettingsOpen = true;
+      await tick();
+    }
     // The sharing controls are drawn once the server has answered.
     for (let wait = 0; category === "connections" && wait < 12 && !document.getElementById(targetId); wait++) {
+      if (view !== "settings" || settingsCategory !== category || !hostTools) return;
       if (permissionTarget && !document.getElementById("party-permissions-tab")) document.getElementById("guest-permissions")?.click();
       if (partyTarget) document.getElementById("party-permissions-tab")?.click();
       await new Promise(done => setTimeout(done, 50));
     }
-    if (view !== "settings" || settingsCategory !== category) return;
+    if (view !== "settings" || settingsCategory !== category || !allowsSetting(browserRows, category, targetId)) return;
     const target = document.getElementById(targetId);
     if (!target?.closest(".settings")) { setNotice("That setting is not available here right now. It may depend on another option or on this screen size."); return; }
     for (let group = target.closest("details"); group; group = group.parentElement?.closest("details") ?? null) {
@@ -11608,7 +11625,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const focus = target.closest("summary") ?? (ownDetails?.querySelector("summary") ?? target);
     if (focus.tabIndex < 0) focus.tabIndex = -1;
     focus.focus({ preventScroll: true });
-    target.scrollIntoView({ block: "center" });
+    target.scrollIntoView?.({ block: "center" });
   }
 
   function configureAcoustId() {
@@ -11627,7 +11644,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // Restore local playback state first, then start native playback restore
     // before any other startup reads: it is the only IPC the shell waits on.
     // Guest queues and positions come only from the host-scoped, visibility-checked web session.
-    const guest = capabilities().guest;
+    const guest = !hostTools || capabilities().guest;
     const restored = guest ? null : loadPlaybackQueue(backupStartupReadStorage);
     if (restored) { playbackQueue.restore(restored.snapshot()); repeatMode = playbackQueue.repeat; refreshQueue(); playingTrack = playbackQueue.current; }
     if (!guest) restorePlaybackPosition();
@@ -11689,7 +11706,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
     void refreshPlaylistOrganization().then(() => refreshFavorites()).catch(() => {});
     deferred(() => {
-      if (supports("get_radio_history_setting")) void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
+      if (!guest && supports("get_radio_history_setting")) void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
       if (!capabilities().guest) void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
       if (desktop()) {
         void refreshSearchSources();
@@ -11805,7 +11822,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         }
         settings = next;
       });
-      register<{ keys?: string[] }>("settings-changed", event => {
+      if (!guest) register<{ keys?: string[] }>("settings-changed", event => {
         const keys = Array.isArray(event?.keys) ? event.keys.filter(key => typeof key === "string") : [];
         if (keys.length === 0) return;
         void call<Settings>("get_settings").then(fresh => {
@@ -12071,14 +12088,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
         void (async () => {
           try {
-            if (hasSettingsControl && (target.kind !== "view" || target.view !== "settings" || target.settingsCategory !== "playback" || target.settingsControl !== "playbackStartupTimeout")) throw new Error("invalid settings control");
+            if (hasSettingsControl && (!hostTools || target.kind !== "view" || target.view !== "settings" || target.settingsCategory !== "playback" || target.settingsControl !== "playbackStartupTimeout")) throw new Error("invalid settings control");
             if (target.kind === "view") {
               if (target.settingsCategory !== undefined) {
-                if (target.view !== "settings" || !["general","playback","library","downloads","connections","advanced"].includes(target.settingsCategory)) throw new Error("invalid settings category");
+                if (target.view !== "settings" || !allowsSetting(browserRows, target.settingsCategory, target.settingsTarget) || !["general","playback","library","downloads","connections","advanced"].includes(target.settingsCategory)) throw new Error("invalid settings category");
                 settingsCategory = target.settingsCategory; settingsHome = false;
               }
               if (target.settingsTarget !== undefined) {
-                const setting = settingForTarget(target.settingsTarget, desktop());
+                const setting = browserRows ? browserRows.find(row => row.target === target.settingsTarget) : settingForTarget(target.settingsTarget, desktop());
                 if (target.view !== "settings" || !setting || setting.category !== target.settingsCategory) throw new Error("invalid settings target");
               }
               if (target.view === "radio" && playingRadioStation) selectedRadioStationId = playingRadioStation.id;
@@ -12430,10 +12447,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       register<{requestId: string; state: string; message: string}>("browser-import-status", (status) => {
         if (!browserRequest || browserRequest === status.requestId) browserMessage = status.message;
       });
-      deferred(() => void call<SoulseekConnectionStatus & LyricsTranslationStatus>("get_connections")
+      if (!guest) deferred(() => void call<SoulseekConnectionStatus & LyricsTranslationStatus>("get_connections")
         .then((status) => {updateSoulseekConfiguration(status);setLyricsTranslation(status);contextLookupRevision++;sourceCapabilities={soulseek:soulseekConfigured,discogs:Boolean((status.settings as {discogsEnabled?:boolean}).discogsEnabled)};})
         .catch(() => {}));
-      void call<Settings>("get_settings").then((value) => {
+      if (!guest) void call<Settings>("get_settings").then((value) => {
         persistedMusicDirectory = value.musicDirectory;
 
         // Keep a directory the user has typed while startup settings are still resolving.
@@ -13451,6 +13468,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const caps = capabilities();
     return fullscreenOffer(readFullscreenEnvironment(caps.web === true && !caps.tauri && !inAndroidApp(), isStandalone(), isIosDevice(navigator.userAgent, navigator.maxTouchPoints)));
   });
+  const browserRows = $derived(browserSettings(page, phone, webFullscreen.kind !== "none", navigator.maxTouchPoints > 0));
+  const playbackSettings = $derived(allowsSetting(browserRows, "playback"));
   function runWebFullscreen() {
     pinPage = null;
     if (webFullscreen.kind === "hint") setNotice(webFullscreen.text);
@@ -13605,7 +13624,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 {/snippet}
 
 {#snippet fullscreenAction()}
-  {#if webFullscreen.kind !== "none"}<button type="button" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
+  {#if webFullscreen.kind !== "none"}<button id="web-fullscreen" type="button" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
 {/snippet}
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
@@ -14040,34 +14059,32 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {:else}
         <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={{ ...artistPageProps, mobilePrelude: phone ? mobileListPrelude : undefined, mobileBack: phone ? mobileListBack : undefined }} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}{/if}
       </section>
-    {:else if view === "settings" && !playbackSettings}
-      <GuestSettings tempoSetting={beatsAllowed ? tempoSetting : undefined} display={fullscreenAction} theme={settings.theme ?? "system"} onTheme={value => { settings.theme = value; try { localStorage.setItem("burrata.guest.theme", value); } catch { /* storage unavailable */ } }} />
     {:else if view === "settings"}
       <section class="settings" class:tab-page={phone && phoneTabPage} aria-label="Settings">
         <div class="settings-layout" class:phone-home={phone && settingsHome}>
-        <div class="settings-side"><SettingsNavigation albumMode={hostTools && loudnessSettings.mode === "album"} active={settingsCategory} desktop={desktop()} {phone} home={settingsHome} summaries={settingsSummaries} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} /></div>
+        <div class="settings-side"><SettingsNavigation rows={browserRows} albumMode={hostTools && loudnessSettings.mode === "album"} active={settingsCategory} desktop={desktop()} {phone} home={settingsHome} summaries={settingsSummaries} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} /></div>
         {#if !(phone && settingsHome)}<div class="settings-content">
-        {#if phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
+        {#if !hostTools}<p class="settings-group-hint">These are kept in this browser only.</p>{/if}
+        {#if hostTools && phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
         {#if settingsCategory === "general"}
         {#if phone}
-          <PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} open={phoneTabPage} onOpen={()=>phoneTabPage=true} onClose={()=>phoneTabPage=false} />
+          {#if hostTools}<PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} open={phoneTabPage} onOpen={()=>phoneTabPage=true} onClose={()=>phoneTabPage=false} />{/if}
           <RowGestureSettings />
           <ArtworkGestureSettings {phone} />
-          {#if !phoneTabPage}<NarrowNavSettings />{/if}
+          {#if hostTools && !phoneTabPage}<NarrowNavSettings />{/if}
         {:else}
           <ArtworkGestureSettings />
         {/if}
-        <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
-          {@render fullscreenAction()}
-          <SettingRow label="Theme"><SettingChoice id="appearance-theme" label="Theme" value={settings.theme ?? "system"} options={[{value:"dark",label:"Dark"},{value:"light",label:"Light"},{value:"system",label:"System"}]} onchange={(value)=>{settings.theme=value as Settings["theme"];void saveSettingsFields(["theme"],"Appearance saved.");}} /></SettingRow>
-          <AnimationSetting />
+        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} display={fullscreenAction} onTheme={value => {
+          settings.theme = value as Settings["theme"];
+          if (hostTools) void saveSettingsFields(["theme"], "Appearance saved.");
+        }}>
           {#if !phone}<SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" role="switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>{/if}
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" role="switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
           <SettingRow label="Online artist suggestions" hint="Sends what you type to online music services before you press Search."><input type="checkbox" class="setting-switch" role="switch" id="search-suggestions-setting" aria-label="Online artist suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
-        </SettingsDisclosure>
+        </AppearanceSettings>
         {:else if settingsCategory === "playback"}
-        {@const mediaResource = currentStreamMediaResource()}
-        {@const mediaJob = streamMediaAnalysisJob?.resourceKey === mediaResource?.key ? streamMediaAnalysisJob : null}
+        {#if hostTools}
         <SettingsDisclosure headingId="streaming-settings-title" title="Play from">
           <p class="settings-group-hint">Local files always play first; other sources are tried in order.</p>
           <FallbackSettings id="preferred-streaming-source" label="Playback"
@@ -14108,7 +14125,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
           <AiMatchingSettings value={settings.aiMatching} startTimeoutSeconds={playbackStartupTimeoutSeconds()} connected={contextLookupConfigured} onchange={(value) => { settings.aiMatching = value; void saveSettingsFields(["aiMatching"], "AI matching saved."); }} onConnect={() => void openSettingsCategory("connections", "ai-connection")} />
         </SettingsDisclosure>
+        {/if}
         <SettingsDisclosure headingId="landscape-seek-title" title="Now Playing display">
+          {#if hostTools}
           <SettingRow label="Artwork background" hint="Ambient blurs the cover behind the whole screen; Black uses a plain background.">
             <SettingChoice id="np-background-setting" label="Artwork background" value={npBackground} options={[{value:"ambient",label:"Ambient (default)"}, {value:"black",label:"Black"}]} onchange={(value) => { npBackground = value as typeof npBackground; }} />
           </SettingRow>
@@ -14134,30 +14153,32 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingRow label="Hide controls in artwork view" hint="Playback controls fade out after a few seconds without input and return on any movement, tap or key. They stay while paused.">
             <input type="checkbox" id="np-hide-controls-setting" aria-label="Hide controls in artwork view" checked={npHideControls} onchange={(event) => { npHideControls = event.currentTarget.checked; }} />
           </SettingRow>
-          {#if !phone}
+          {/if}
+          {#if !phone && page.lyrics}
           <SettingRow label="Artwork and lyrics side by side" hint="Wide windows only: artwork on the left, synced lyrics on the right. Narrow windows keep the normal view.">
             <input type="checkbox" id="np-side-lyrics-setting" aria-label="Artwork and lyrics side by side" checked={npSideLyrics} onchange={(event) => { npSideLyrics = event.currentTarget.checked; }} />
           </SettingRow>
           {/if}
-          {#if desktop() && !capabilities().guest && !capabilities().browserAudio}
+          {#if hostTools && desktop() && !capabilities().browserAudio}
           <SettingRow label="Sync radio lyrics with Shazam" hint="While lyrics are open, sends a short radio sample to Shazam about every 40 seconds." infoLabel="About timed radio lyrics" info="Needs song recognition on radio (Playback). Songs without fitting synced lyrics keep plain text.">
             <input type="checkbox" class="setting-switch" role="switch" id="radio-lyrics-timing-setting" aria-label="Sync radio lyrics with Shazam" bind:checked={settings.radioLyricsTiming} onchange={()=>void saveSettingsFields(["radioLyricsTiming"],"Lyrics preference saved.")} />
           </SettingRow>
           {/if}
-          <LyricsLookupSettings manage={hostTools} ai={hostTools ? lyricsTranslationModel : null} />
-          {#if npArtworkStyle === "record"}
+          {#if page.wordLookup}<LyricsLookupSettings manage={hostTools} ai={hostTools ? lyricsTranslationModel : null} />{/if}
+          {#if hostTools && npArtworkStyle === "record"}
           <SettingRow label="Spin speed" hint="Follow tempo uses the track's BPM (or the live BPM when it is on); without one the record turns at 33⅓ rpm.">
             <SettingChoice label="Spin speed" value={npSpinSpeed} options={[{value:"still",label:"Still (no rotation)"}, {value:"record",label:"Record speed (33⅓ rpm)"}, {value:"bars2",label:"Follow tempo: one turn every two bars"}, {value:"bar",label:"Follow tempo: one turn per bar"}, {value:"beat",label:"Follow tempo: one turn per beat"}]} onchange={(value) => { npSpinSpeed = value as SpinSpeed; }} />
           </SettingRow>
           {/if}
+          {#if beatsAllowed}
           <SettingRow label="Beat pulse" hint="The cover breathes softly with the beat (a few percent, never a flash). Needs an analysed BPM or live BPM. Reduce motion turns it off.">
-            <SettingChoice label="Beat pulse" value={npBeatPulse} options={[{value:"off",label:"Off (default)"}, {value:"subtle",label:"Subtle"}, {value:"strong",label:"Strong"}]} onchange={(value) => { npBeatPulse = value as BeatStrength; }} />
+            <SettingChoice id="np-pulse" label="Beat pulse" value={npBeatPulse} options={[{value:"off",label:"Off (default)"}, {value:"subtle",label:"Subtle"}, {value:"strong",label:"Strong"}]} onchange={(value) => { npBeatPulse = value as BeatStrength; }} />
           </SettingRow>
           <SettingRow label="Beat ring" hint="A thin ring around the cover lights one segment per beat and counts bars, with a gentle swell every 8 or 16 bars.">
-            <SettingChoice label="Beat ring" value={npBeatRing} options={[{value:"off",label:"Off (default)"}, {value:"subtle",label:"Subtle"}, {value:"strong",label:"Strong"}]} onchange={(value) => { npBeatRing = value as BeatStrength; }} />
+            <SettingChoice id="np-ring" label="Beat ring" value={npBeatRing} options={[{value:"off",label:"Off (default)"}, {value:"subtle",label:"Subtle"}, {value:"strong",label:"Strong"}]} onchange={(value) => { npBeatRing = value as BeatStrength; }} />
           </SettingRow>
           <SettingRow label="Beat grid instead of the playback bar" hint="In the artwork view the beat grid takes the place of the seek bar: the waveform slides past a fixed now-line with beat and bar lines. Drag it to scrub. The normal bar returns when the pointer touches the bottom edge (phone: tap the time).">
-            <input type="checkbox" aria-label="Beat grid instead of the playback bar" checked={npGridBar} onchange={(event) => { npGridBar = event.currentTarget.checked; }} />
+            <input type="checkbox" id="np-grid" aria-label="Beat grid instead of the playback bar" checked={npGridBar} onchange={(event) => { npGridBar = event.currentTarget.checked; }} />
           </SettingRow>
           {#if npGridBar}
           <SettingRow label="Beat grid placement" hint="Replaces the playback bar puts the grid in a frosted bar where the seek bar was. Across the artwork draws the waveform and beat lines straight over the centred artwork, with no box. Full width spans the whole view with no box.">
@@ -14178,6 +14199,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <input type="checkbox" aria-label="Snap to beat when releasing" checked={npSnapBeat} onchange={(event) => { npSnapBeat = event.currentTarget.checked; }} />
           </SettingRow>
           {/if}
+          {/if}
+          {#if hostTools}
           <SettingRow label="Output delay" hint={`Lyrics, beat views, the waveform playhead and the party screen follow the sound, not the audio buffer, so AirPlay and Bluetooth speakers need a delay. It is kept per speaker and applied automatically. The fine adjustment (${npBeatLatency > 0 ? "+" : ""}${npBeatLatency} ms) is added on top; a lyric file's own timing is separate.`}>
             <div id="output-delay" tabindex="-1"><OutputDelayControl {...outputDelayControlProps} />
             <input type="range" aria-label="Output delay fine adjustment" min={-BEAT_LATENCY_LIMIT_MS} max={BEAT_LATENCY_LIMIT_MS} step="10" value={npBeatLatency} oninput={(event) => { npBeatLatency = parseBeatLatency(event.currentTarget.value); }} /></div>
@@ -14187,7 +14210,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <SettingChoice id="landscape-seek-layout" label="Seek bar in landscape" value={landscapeSeek} options={[{value:"compact",label:"Compact"},{value:"bottom",label:"Full width at the bottom"},{value:"top",label:"Full width at the top"}]} onchange={(value) => { landscapeSeek = value as LandscapeSeek; }} />
           </SettingRow>
           {/if}
+          {:else if beatsAllowed}
+            {@render tempoSetting()}
+          {/if}
         </SettingsDisclosure>
+        {#if hostTools}
+        {@const mediaResource = currentStreamMediaResource()}
+        {@const mediaJob = streamMediaAnalysisJob?.resourceKey === mediaResource?.key ? streamMediaAnalysisJob : null}
         <SettingsDisclosure headingId="transition-settings-title" title="Transitions">
           <CrossfadeSettings
             enabled={settings.crossfadeEnabled === true}
@@ -14269,7 +14298,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             />
           </SettingsDisclosure>
         </SettingsAdvanced>
-        {:else if settingsCategory === "library"}
+        {/if}
+        {:else if hostTools && settingsCategory === "library"}
         <SettingsDisclosure headingId="music-folders-settings-title" title="Music folders">
           <MusicFolders {call} onChange={() => { directoryRootsRevision++; }} />
         </SettingsDisclosure>
@@ -14367,7 +14397,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <LocalPlaylistFiles mode="settings" {settings} onChange={(value) => (settings = value)} onSave={() => void saveSettingsFields(["playlistDirectories"],"Playlist folders saved.")} />
         </SettingsAdvanced>
         {#if desktop()}<SettingsDisclosure id="backup-settings" headingId="backup-restore-title" title="Backup & restore"><LazyView loader={loadBackupRestore} label="backup settings" componentProps={{ ...backupActions, allowReplace: true, inSettings: true, resetSettings: supports("reset_application_settings") ? resetApplicationSettings : undefined, onSettingsReset: applyApplicationSettingsReset, factoryReset: supports("factory_reset") ? (confirmation: string) => call<void>("factory_reset", { confirmation }) : undefined, saveBackupCopy: saveBackupCopyForUi }} /></SettingsDisclosure>{/if}
-        {:else if settingsCategory === "downloads"}
+        {:else if hostTools && settingsCategory === "downloads"}
         <SettingsDisclosure headingId="download-save-settings-title" title="Save to">
           <SettingRow id="music-folder-setting" label="Music folder" hint={settings.musicDirectory === undefined ? `Finished downloads are saved in ${hostName()}'s music folder. Its path is not shown on this device.` : "Finished downloads are saved here."} wrap={false} wide>
             {#if settings.musicDirectory !== undefined || supports("update_settings")}<FolderField label="Music folder" value={settings.musicDirectory} disabled={busy>0}
@@ -14418,13 +14448,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <AutotagSetup part="advanced" {...autotagSettings} onConfigureAcoustId={()=>void configureAcoustId()} acoustIdConfigured={autotagSettings.acoustidConfigured} onChanged={(change)=>{autotagSettings={...autotagSettings,...change};void saveAutotagSettings();}} />
           </SettingsDisclosure>
         </SettingsAdvanced>
-        {:else if settingsCategory === "advanced"}
+        {:else if hostTools && settingsCategory === "advanced"}
         <BurrataUpdate />
         <ReleaseSetup category="advanced" onSettingsChanged={()=>void call<Settings>("get_settings").then(value=>settings={...value,matchingLevel:value.matchingLevel??"balanced",playbackStartupTimeoutSeconds:value.playbackStartupTimeoutSeconds??20})}/>
         <div id="playback-diagnostics-settings"><LazyView loader={loadPlaybackDiagnosticsSettings} label="playback diagnostics settings" componentProps={{ call, enabled: settings.playbackDiagnosticsEnabled === true, onEnabledChange: savePlaybackDiagnosticsEnabled }} /></div>
         <ToolSetup {settings} {dependencies} onChange={(value)=>(settings=value)} onCheck={()=>void refreshToolDependencies()} onSave={()=>void saveSettingsFields(["ytDlpPath","ffmpegPath","ffprobePath","jsRuntimePath"],"Tool paths saved.")} checking={busy>0} />
         {/if}
-        {#if connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
+        {#if hostTools && connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
           {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}
             <SettingsDisclosure headingId="devices-sharing-title" title="Devices & Sharing" bind:open={sharingSettingsOpen}>
               <DevicesAndSharing active={!kioskOpen && settingsCategory === "connections" && sharingSettingsOpen} />
@@ -15213,7 +15243,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <div class="queue-panel-resize" role="separator" tabindex="0" aria-label="Resize queue panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="420" aria-valuenow={infoPanelWidth} onpointerdown={resizeQueuePanel} onkeydown={(event)=>{if(event.key==="ArrowLeft"||event.key==="ArrowRight"){event.preventDefault();saveLayoutWidth("info",infoPanelWidth+(event.key==="ArrowLeft"?10:-10));}}}></div>{/if}<nav class="player-panel-tabs"><button class:active={showPlayingInfo} onclick={()=>openPlayerPanel("info")}>{showPlayingInfo && infoTrack && infoTrack.id !== playingTrack?.id ? "Track info" : "Now playing"}</button><button class:active={showQueue} onclick={()=>openPlayerPanel("queue")}>Queue</button><button aria-label="Close player panel" onclick={()=>openPlayerPanel(null)}>×</button></nav>
   {#if showPlayingInfo && (infoTrack || playingTrack)}{@const shownTrack = infoTrack || playingTrack!}{@const shownActionTrack = shownTrack.id===playingTrack?.id ? playbackActionTrack??shownTrack : shownTrack}<PlayingInfo {livePair} pair={shownTrack.id === playingTrack?.id ? playingPair : null} onUseTempo={hostTools && shownTrack.id === playingTrack?.id && playingPair && (!taggedBpm || !beatOnRadio) ? useOtherTempo : undefined} playlistOrigin={shownTrack.id === playingTrack?.id ? playingPlaylistOrigin : null} onOpenPlaylistOrigin={openPlayingPlaylist} correctedBpm={shownTrack.id===playingTrack?.id ? correctedBpm : null} musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => openPlayerPanel(null))} onArtistName={(name) => {openPlayerPanel(null);void discoverArtistByName(name, shownTrack);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused && settings.liveBpmEnabled === true ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused && settings.liveKeyEnabled === true ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveKeyStatus={shownTrack.id===playingTrack?.id ? settings.liveKeyEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkFailed={shownTrack.id === playingTrack?.id && playingArtworkFailed} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} fallbackArtworkUrl={shownTrack.id === playingTrack?.id ? playingFallbackCover : null} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={hostTools ? ()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack) : undefined} favorite={isFavorite(shownActionTrack)} docked={true} current={shownTrack.id === playingTrack?.id} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={hostTools&&canIdentifyPlaying&&shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
     loudnessNormalization?: LoudnessPlaybackStatus;
-}) | null)?.loudnessNormalization ?? null : null} loudnessMode={loudnessSettings.mode} loudnessAnalysisJob={loudnessAnalysisJob} pendingLoudnessAnalysisCount={pendingLoudnessAssetIds.length} loudnessAnalysisMessage={loudnessAnalysisMessage} onAnalyzeLoudness={trackAsset(shownActionTrack) || shownActionTrack.localPath ? () => void analyzeLoudnessTracks([shownActionTrack]) : undefined} onCancelLoudnessAnalysis={cancelLoudnessAnalysis} onRetryLoudnessAnalysis={retryQueuedLoudnessAnalysis} analysisEstimate={shownTrack.id===playingTrack?.id ? currentPlaybackAnalysisEstimate ?? guestTempo : null} {playbackSettings} analysisStatus={shownTrack.id===playingTrack?.id ? currentLocalAnalysisStatus || streamMediaAnalysisStatus : ""} trackDetectionView={shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null ? playingTrackDetectionView : savedDetectionViewsByTrack[shownTrack.id] ?? null} trackDetectionStatus={shownTrack.id===playingTrack?.id ? playingTrackDetectionStatus : ""} trackDetectionDisabledReason={shownTrack.id===playingTrack?.id ? playingTrackDetectionDisabledReason : ""} trackDetectionAvailable={hostTools && desktop() && shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null} onTrackDetectionToggle={togglePlayingTrackDetection} trackDetectionKeepEnabledForQueue={keepTrackDetectionForQueue} onTrackDetectionKeepEnabledForQueueToggle={(enabled)=>keepTrackDetectionForQueue=enabled} trackDetectionMarkersEnabled={detectionMarkersEnabled} onTrackDetectionMarkersToggle={(enabled)=>detectionMarkersEnabled=enabled} onTrackDetectionSeek={(seconds)=>{if(shownTrack.id===playingTrack?.id)seekChapter(seconds);else void (async()=>{await startPreview(shownTrack);if(playingTrack?.id===shownTrack.id)seekChapter(seconds);})();}} onTrackDetectionOpen={(track)=>void startPreview(track)} onTrackDetectionAddToPlaylist={(track)=>void addArtistTrack(track,false)} onTrackDetectionsAddToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} track={shownTrack} trackLibrarySummary={trackLibrarySummaryTrackId === shownTrack.id && trackLibrarySummary ? { ...trackLibrarySummary, playlists: projectPlaylistMembershipsForDisplay(trackLibrarySummary.playlists, remotePlaylistBindings) } : null} trackLibrarySummaryLoading={trackLibrarySummaryLoading && trackLibrarySummaryTrackId === shownTrack.id} trackLibrarySummaryRequested={trackLibrarySummaryTrackId === shownTrack.id} onSaveLibraryArtistCredits={saveLibraryArtistCredits} asset={trackAsset(shownTrack)} verifyFilePresence availableFiles={trackInfoFiles?.trackId === shownTrack.id && (trackInfoFiles.files.length > 0 || !shownTrack.playbackRange) ? trackInfoFiles.files : filesForTrack(shownTrack)} preferredAssetId={shownTrack.assetId??null} onPreferredFile={(assetId)=>void preferTrackFile(shownTrack,assetId)} onLocateFile={assetId => void locateTrackInfoFile(shownTrack, assetId)} onRedownloadFile={() => void openDownloadChooser(shownTrack)} onRemoveFileRecord={assetId => void removeTrackInfoFileRecord(shownTrack, assetId)} streamQuality={shownTrack.id === playingTrack?.id && ((preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath)) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, bitDepth: nativeSnapshot?.quality?.bitDepth, qualityNote: nativeSnapshot?.quality?.qualityNote, live: Boolean(playingRadioStation) } : undefined} onUpgrade={()=>void openDownloadChooser(shownActionTrack)} onRadio={() => { showPlayingInfo = false; void startSongRadio(shownActionTrack); }} radioBusy={radioBusy === shownTrack.id} candidate={shownTrack.id === playingTrack?.id ? playingCandidate : null} onRejectMatch={hostTools && shownTrack.id === playingTrack?.id ? rejectPlayingMatch : undefined} libraryCopy={shownTrack.id === playingTrack?.id ? nativeSnapshot?.quality?.libraryCopy ?? null : null} onPlayOriginal={() => void startPreview({ ...shownTrack, provenance: { ...(shownTrack.provenance ?? {}), libraryCopyDeclined: true } })} onClose={() => { showPlayingInfo = false; infoTrack = null; }} onArtist={() => { const track = shownTrack; openPlayerPanel(null); void discoverArtist(track); }} onDownload={() => { showPlayingInfo = false; void openDownloadChooser(shownActionTrack); }} onPlaylist={() => { showPlayingInfo = false; void addArtistTrack(shownActionTrack); }} onHistoryOccurrence={(sessionId)=>void openHistoryOccurrence(sessionId)} onPlaylistMembership={(playlistId,trackId)=>void openPlaylistMembership(playlistId,trackId)} onMoreInfo={() => searchMoreInfo(shownTrack,shownTrack.id===playingTrack?.id?playingCandidate:null,shownTrack.id===playingTrack?.id?activeChapter?.title:undefined)} />{/if}
+}) | null)?.loudnessNormalization ?? null : null} loudnessMode={loudnessSettings.mode} loudnessAnalysisJob={loudnessAnalysisJob} pendingLoudnessAnalysisCount={pendingLoudnessAssetIds.length} loudnessAnalysisMessage={loudnessAnalysisMessage} onAnalyzeLoudness={trackAsset(shownActionTrack) || shownActionTrack.localPath ? () => void analyzeLoudnessTracks([shownActionTrack]) : undefined} onCancelLoudnessAnalysis={cancelLoudnessAnalysis} onRetryLoudnessAnalysis={retryQueuedLoudnessAnalysis} analysisEstimate={shownTrack.id===playingTrack?.id ? currentPlaybackAnalysisEstimate ?? guestTempo : null} playbackSettings={hostTools} analysisStatus={shownTrack.id===playingTrack?.id ? currentLocalAnalysisStatus || streamMediaAnalysisStatus : ""} trackDetectionView={shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null ? playingTrackDetectionView : savedDetectionViewsByTrack[shownTrack.id] ?? null} trackDetectionStatus={shownTrack.id===playingTrack?.id ? playingTrackDetectionStatus : ""} trackDetectionDisabledReason={shownTrack.id===playingTrack?.id ? playingTrackDetectionDisabledReason : ""} trackDetectionAvailable={hostTools && desktop() && shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null} onTrackDetectionToggle={togglePlayingTrackDetection} trackDetectionKeepEnabledForQueue={keepTrackDetectionForQueue} onTrackDetectionKeepEnabledForQueueToggle={(enabled)=>keepTrackDetectionForQueue=enabled} trackDetectionMarkersEnabled={detectionMarkersEnabled} onTrackDetectionMarkersToggle={(enabled)=>detectionMarkersEnabled=enabled} onTrackDetectionSeek={(seconds)=>{if(shownTrack.id===playingTrack?.id)seekChapter(seconds);else void (async()=>{await startPreview(shownTrack);if(playingTrack?.id===shownTrack.id)seekChapter(seconds);})();}} onTrackDetectionOpen={(track)=>void startPreview(track)} onTrackDetectionAddToPlaylist={(track)=>void addArtistTrack(track,false)} onTrackDetectionsAddToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} track={shownTrack} trackLibrarySummary={trackLibrarySummaryTrackId === shownTrack.id && trackLibrarySummary ? { ...trackLibrarySummary, playlists: projectPlaylistMembershipsForDisplay(trackLibrarySummary.playlists, remotePlaylistBindings) } : null} trackLibrarySummaryLoading={trackLibrarySummaryLoading && trackLibrarySummaryTrackId === shownTrack.id} trackLibrarySummaryRequested={trackLibrarySummaryTrackId === shownTrack.id} onSaveLibraryArtistCredits={saveLibraryArtistCredits} asset={trackAsset(shownTrack)} verifyFilePresence availableFiles={trackInfoFiles?.trackId === shownTrack.id && (trackInfoFiles.files.length > 0 || !shownTrack.playbackRange) ? trackInfoFiles.files : filesForTrack(shownTrack)} preferredAssetId={shownTrack.assetId??null} onPreferredFile={(assetId)=>void preferTrackFile(shownTrack,assetId)} onLocateFile={assetId => void locateTrackInfoFile(shownTrack, assetId)} onRedownloadFile={() => void openDownloadChooser(shownTrack)} onRemoveFileRecord={assetId => void removeTrackInfoFileRecord(shownTrack, assetId)} streamQuality={shownTrack.id === playingTrack?.id && ((preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath)) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, bitDepth: nativeSnapshot?.quality?.bitDepth, qualityNote: nativeSnapshot?.quality?.qualityNote, live: Boolean(playingRadioStation) } : undefined} onUpgrade={()=>void openDownloadChooser(shownActionTrack)} onRadio={() => { showPlayingInfo = false; void startSongRadio(shownActionTrack); }} radioBusy={radioBusy === shownTrack.id} candidate={shownTrack.id === playingTrack?.id ? playingCandidate : null} onRejectMatch={hostTools && shownTrack.id === playingTrack?.id ? rejectPlayingMatch : undefined} libraryCopy={shownTrack.id === playingTrack?.id ? nativeSnapshot?.quality?.libraryCopy ?? null : null} onPlayOriginal={() => void startPreview({ ...shownTrack, provenance: { ...(shownTrack.provenance ?? {}), libraryCopyDeclined: true } })} onClose={() => { showPlayingInfo = false; infoTrack = null; }} onArtist={() => { const track = shownTrack; openPlayerPanel(null); void discoverArtist(track); }} onDownload={() => { showPlayingInfo = false; void openDownloadChooser(shownActionTrack); }} onPlaylist={() => { showPlayingInfo = false; void addArtistTrack(shownActionTrack); }} onHistoryOccurrence={(sessionId)=>void openHistoryOccurrence(sessionId)} onPlaylistMembership={(playlistId,trackId)=>void openPlaylistMembership(playlistId,trackId)} onMoreInfo={() => searchMoreInfo(shownTrack,shownTrack.id===playingTrack?.id?playingCandidate:null,shownTrack.id===playingTrack?.id?activeChapter?.title:undefined)} />{/if}
   {#if showQueue}<PlaybackQueuePanel compactTools={showFullNowPlaying && !phone} hostActions={!capabilities().guest} onSelectionAction={(action, picked) => action === "playlist" ? addTracksToPlaylist(picked) : action === "download" ? void queueSelected(picked) : likeTracks(picked)} {phone} inline={phoneNowPlaying} partyItems={partyQueueItems} onPartyBlock={(id, name) => void blockPartyGuest(id, name)} {favoriteTrackIds} onVisibleTrack={loadSavedTrackDetections} {detectionsByTrack} onSeekDetection={(parent,observation,index)=>{void (async()=>{if(parent.id!==playingTrack?.id)await startPreview(parent,true,false,queueTracks,index);if(playingTrack?.id===parent.id)seekChapter(observation.detectedAtSeconds);})();}} onInfoDetection={(track)=>void startPreview(track)} onAddDetectionToPlaylist={(track)=>void addArtistTrack(track,false)} onAddDetectionsToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} queueRevision={nativeSnapshot?.queueRevision} onInteractionMove={queueUiMove??undefined} interactionSignal={queueUiController?.signal} paused={paused} buffering={playbackLoading} activePlaybackTrack={playbackActionTrack} {chapterRangesByTrack} radioNowPlaying={currentRadioSong} radioStationName={playingRadioStation?.name??""} radioQueueHistory={previousRadioQueue} {radioRecognizing} radioIdentifyProgress={radioIdentifyProgress} onIdentifyRadio={hostTools&&playingRadioStation?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingRadio()):undefined} onCancelIdentifyRadio={undefined} onIdentifyCurrent={hostTools && canIdentifyPlaying && playingTrack && !playingRadioStation ? () => void (radioRecognizing ? cancelRadioIdentification() : identifyPlayingTrack()) : undefined} onCancelIdentifyCurrent={()=>cancelRadioIdentification()} identifyingCurrentAudio={radioRecognizing} onPlayRadioTrack={(track)=>void startPreview(track)} onDownloadRadioTrack={(track)=>void openDownloadChooser(track)} onFavoriteRadioTrack={(track)=>void favorite(track)} onArtistRadioTrack={(track)=>void discoverArtist(track)} onInfoRadioTrack={(track)=>openPlayerPanel("info",track)} onContextRadioTrack={(track)=>{actionTrack=track;actionAnchor=null;}} onInfoTrack={(track)=>openPlayerPanel("info",track)} onAddToPlaylist={(track)=>void addArtistTrack(track,false)} {chaptersByTrack} onPlayChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)playChapter(parent,candidate,chapter);}} onQueueChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)queueChapter(parent,candidate,chapter,"append");}} onAddChapterToPlaylist={(parent,chapter)=>void addChapterToPlaylist(parent,chapter)} onDownloadChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)void downloadChapter(parent,candidate,chapter);}} onInfoChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate){const virtual=virtualChapterTrack(parent,candidate,chapter);if(virtual)searchMoreInfo(virtual,candidate,chapter.title);}}} onQueueAllChapters={(parent,chapters)=>queueAllChapters(parent,chapters)} onInspectChapters={(parent)=>void inspectQueueChapters(parent)} tracks={queueTracks} queueOffset={queueOffset} queueTotal={queueTotal} queueLimit={queueLimit} onPageChange={loadQueuePage} onClearQueue={clearQueueExceptCurrent} onClearBelow={clearQueueBelow} entryIds={nativeSnapshot?.queueEntryIds} userQueuedEntryIds={nativeSnapshot?.queueUserQueuedEntryIds} contextName={nativeSnapshot?.queueContextName ?? null} undoNotice={queueUndoInPanel ? {message:notice,canUndo:Boolean(queueUndoToken)} : null} onUndoReplacement={() => void undoQueueReplacement()} onDismissUndoNotice={() => { noticeHeld = false; setNotice(""); }} onHoldUndoNotice={(held) => noticeHeld = held} currentIndex={queueIndex-queueOffset} chapters={currentSourceChapters} {position} chapterPosition={playingTrack?.playbackRange ? chapterAbsolutePosition(playingTrack, position) : position} {repeatMode} {shuffleEnabled} onClose={() => openPlayerPanel(null)} onPlay={playQueueIndex} onMove={moveQueueItem} onSortUpcoming={sortUpcoming} onRemove={removeQueueItem} onRemoveMany={removeQueueItems} onSeek={seekChapter} onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat} />{/if}
   </section>{/if}
   {/snippet}

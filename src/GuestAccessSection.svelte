@@ -1,6 +1,7 @@
 <script lang="ts">
   import { errorText } from "./lib/party";
   import { copyText } from "./lib/copy-text";
+  import InvitationQr from "./InvitationQr.svelte";
   import SharingSheet from "./SharingSheet.svelte";
   import GuestAiPermission from "./GuestAiPermission.svelte";
   import SettingChoice from "./SettingChoice.svelte";
@@ -13,8 +14,8 @@
   import { tick } from "svelte";
 
   /** Settings → Devices and Sharing → Guests: what a guest who opens your link may do. One row per permission. */
-  let { running = false, active = true, addressPending = false, firstUse = false, busy = false, showLink = $bindable(false), ensureSharing, party = $bindable(null), editingParty = $bindable(false) }: {
-    party?: import("./lib/party").PartyHostState | null; editingParty?: boolean;
+  let { running = false, active = true, addressPending = false, firstUse = false, busy = false, showLink = $bindable(false), ensureSharing, party = $bindable(null), children }: {
+    party?: import("./lib/party").PartyHostState | null; children?: import("svelte").Snippet;
     running?: boolean; active?: boolean; addressPending?: boolean; firstUse?: boolean; busy?: boolean; showLink?: boolean; ensureSharing?: (guestInvite?: boolean) => Promise<boolean>;
   } = $props();
 
@@ -79,6 +80,13 @@
   let storedPolicy: Perms | null = null;
   let copied = $state(false);
   let permissionsOpen = $state(false);
+  let editingParty = $state(false);
+  let runningId = $state<string | undefined>();
+  function selectParty(id?: string) {
+    if (partyDirty || defaultsChanged || saving) return;
+    runningId = id;
+    editingParty = true;
+  }
   let partyDirty = $state(false);
   const saved = $derived(policy ?? newGuestDefault());
   // Project old scopes for display only. Editing a source or playlist scope
@@ -104,6 +112,7 @@
 
   function closePermissions() {
     custom = false;
+    runningId = undefined;
     partyDirty = false;
     editingParty = false;
     permissionsOpen = false;
@@ -176,9 +185,9 @@
     return () => clearInterval(timer);
   });
   $effect(() => {
-    if (!active || !loaded || (!permissionsOpen && !selectedScope)) return;
+    if (!active || (!permissionsOpen && !(loaded && selectedScope))) return;
     let cancelled = false;
-    void call<{id:string;name:string}[]>("get_radio_stations").then(rows => { if (!cancelled) stations = rows; }).catch(() => {});
+    if (loaded) void call<{id:string;name:string}[]>("get_radio_stations").then(rows => { if (!cancelled) stations = rows; }).catch(() => {});
     void shareablePlaylists(call, (ids) => { if (!cancelled) favorites = ids; }).then((all) => {
       if (cancelled || !all) return;
       playlists = all;
@@ -411,9 +420,8 @@
   </fieldset>
 {/snippet}
 <div class="sharing-title">
-  <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"><path d="M3 16v-4a9 9 0 0 1 18 0v4M3 13h4v8H5a2 2 0 0 1-2-2zM21 13h-4v8h2a2 2 0 0 0 2-2z"/></svg>
-  <h3 id="devices-guests-title">Guests</h3>
-  <small class:online={running && !!admission}>{running && admission ? "On" : "Off"}</small>
+  <small class:online={running && !!admission}>Guest access {running && admission ? "on" : "off"}</small>
+  {#if party}<small class:online={party.active}>Party {party.active ? "on" : "off"}</small>{/if}
 </div>
 <p class="settings-group-hint" id="guest-invite-hint">
   {#if firstUse}
@@ -436,7 +444,6 @@
 {:else}
 <div class="sharing-actions">
   <button type="button" class="primary" data-testid="guest-start" aria-describedby="guest-invite-hint" disabled={busy || opening || saving} onclick={() => void invite()}>Guest QR &amp; link</button>
-  <button type="button" class="secondary" id="guest-permissions" data-testid="guest-permissions" aria-label="Guest permissions" disabled={opening} onclick={() => { error = ""; permissionsOpen = true; }}>Permissions</button>
 </div>
 {#if resumeAfterRestart !== undefined}
   <label class="guest-resume" id="guest-resume"><span>Keep guest access open after restart</span><input type="checkbox" data-testid="guest-resume" aria-describedby="guest-resume-hint" checked={resumeAfterRestart} disabled={saving || busy} onchange={(e) => {
@@ -447,7 +454,17 @@
   <p class="settings-group-hint" id="guest-resume-hint">The same address and code work again after a restart. The address can change if the router gives this computer another one.{resumeAfterRestart && saved.duration !== "untilStopped" ? ` “${duration(saved)}” still ends on time: once it is over, a restart leaves guest access closed.` : ""}</p>
 {/if}
 {/if}
-{#if editingParty || (permissionsOpen && notAllowed === null)}
+{@render children?.()}
+{#if notAllowed === null || party}
+  <div class="sharing-actions">
+    <button type="button" class="secondary" id="guest-permissions" data-testid="guest-permissions" disabled={opening} onclick={() => {
+      error = "";
+      permissionsOpen = true;
+      if (notAllowed !== null) selectParty();
+    }}>Permissions</button>
+  </div>
+{/if}
+{#if permissionsOpen}
   {#snippet guestFooter()}
     {#if admission && defaultsChanged}
       <small>Current guests keep their access. The link keeps its deadline.{defaultsDraft.requireCode !== saved.requireCode ? " The code setting changes immediately." : ""}</small>
@@ -458,20 +475,27 @@
     }}>Save</button>
   {/snippet}
   <!-- The Party tab has its own buttons. -->
-  <SharingSheet title={editingParty ? "Party permissions" : "Guest permissions"} dirty={partyDirty || defaultsChanged} footer={loaded && !editingParty ? guestFooter : undefined} onclose={closePermissions}>
-  {#if party && notAllowed === null}
+  <SharingSheet title="Guests & parties" dirty={partyDirty || defaultsChanged} footer={loaded && !editingParty && notAllowed === null ? guestFooter : undefined} onclose={closePermissions}>
+  {#if party}
     <div class="permission-tabs" role="group" aria-label="Permissions for">
-      <button type="button" aria-pressed={!editingParty} disabled={saving || partyDirty} onclick={() => { editingParty = false; permissionsOpen = true; }}>Guests</button>
-      <button type="button" id="party-permissions-tab" aria-pressed={editingParty} disabled={saving || defaultsChanged} onclick={() => editingParty = true}>Party</button>
+      {#if notAllowed === null}<button type="button" aria-pressed={!editingParty} disabled={saving || partyDirty} onclick={() => { editingParty = false; runningId = undefined; }}>Guests</button>{/if}
+      <button type="button" id="party-permissions-tab" aria-pressed={editingParty && !runningId} disabled={saving || defaultsChanged || partyDirty} onclick={() => selectParty()}>{party.defaults ? "Party defaults" : "Party"}</button>
+      {#if party.active && party.defaults && party.partyId}
+        <button type="button" aria-pressed={!!runningId} disabled={saving || defaultsChanged || partyDirty} onclick={() => selectParty(party?.partyId)}>Running party</button>
+      {/if}
     </div>
   {/if}
   {#if editingParty}
-    {#if party?.settings}
-      <PartyPanel {party} bind:dirty={partyDirty} onchange={(next) => party = next} onclose={closePermissions} />
+    {#if party?.settings && (!runningId || (party.active && party.partyId === runningId))}
+      {#key runningId}
+        <PartyPanel party={!runningId && party.defaults ? { active: false, settings: party.defaults } : party}
+          scope={runningId ? { partyId: runningId } : party.defaults ? { defaultsOnly: true } : undefined}
+          {playlists} {favorites} {playlistsLoaded} bind:dirty={partyDirty} onchange={(next) => party = next} onclose={closePermissions} />
+      {/key}
     {:else}
       <p role="status">Party permissions are unavailable.</p>
     {/if}
-  {:else}
+  {:else if notAllowed === null}
   {#if loaded}
   <div class="guest-access" data-testid="guest-access">
     <p class="settings-group-hint">Guest access {admission ? "on" : "off"} · Defaults apply to new guests.</p>
@@ -539,7 +563,7 @@
         <p role="status">Preparing guest link…</p>
       {:else if loaded && running && (link || lanLink)}
         {#if link}
-          {#if qrSvg}<div class="guest-qr">{@html qrSvg}</div>{/if}
+          {#if qrSvg}<InvitationQr compact svg={qrSvg} />{/if}
           <a href={link} target="_blank" rel="noreferrer">{link}</a>
           <button type="button" class="primary" onclick={() => void copyLink()}>{copied ? "Copied" : "Copy link"}</button>
         {/if}
@@ -547,7 +571,7 @@
           <details open={!link}>
             <summary>Same local network</summary>
             <p>No hostname or certificate needed. This link uses unencrypted HTTP.</p>
-            {#if lanQr}<div class="guest-qr">{@html lanQr}</div>{/if}
+            {#if lanQr}<InvitationQr compact svg={lanQr} />{/if}
             <a href={lanLink} target="_blank" rel="noreferrer">{lanLink}</a>
             <button type="button" class="secondary" onclick={() => void copyLink(true)}>{copiedLan ? "Copied" : "Copy local link"}</button>
           </details>
@@ -580,7 +604,7 @@
   .guest-presets button { justify-self: start; white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
   .guest-presets p, .guest-presets small { margin: 0 0 6px; color: var(--muted); }
   .guest-presets button[aria-pressed="true"] { border-color: var(--accent); }
-  .permission-tabs { display: flex; gap: .5rem; }
+  .permission-tabs { display: flex; flex-wrap: wrap; gap: .5rem; }
   .permission-tabs button { flex: 1; min-height: 44px; }
   .permission-tabs [aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
   .guest-resume { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; min-height: 44px; margin: 0; }
@@ -588,11 +612,9 @@
   fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
   .beats-row > label { margin-top: 0.6rem; }
   .guest-link { display: flex; flex-direction: column; align-items: center; gap: 0.7rem; text-align: center; }
-  .guest-qr { width: min(56vmin, 300px); background: white; border-radius: 12px; overflow: hidden; }
-  .guest-qr :global(svg) { width: 100%; height: auto; display: block; }
   .guest-link a { overflow-wrap: anywhere; }
 
-  .sharing-title small { margin-inline-start: auto; color: var(--muted); }
+  .sharing-title small { color: var(--muted); }
   .sharing-title small.online { color: var(--accent); }
   .guest-summary { color: var(--muted); overflow-wrap: anywhere; }
   .guest-access { display: flex; flex-direction: column; gap: 0.4rem; }

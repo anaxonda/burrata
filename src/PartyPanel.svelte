@@ -2,10 +2,14 @@
   import GuestAiPermission from "./GuestAiPermission.svelte";
   import LibraryPermissions from "./LibraryPermissions.svelte";
   import { confirmBlockGuest } from "./lib/party-confirm";
-  import { shareablePlaylists } from "./lib/shareable-playlists";
   import { errorText, partyTool, sharingText, skipText, type PartyHostState, type PartyLibraryAccess, type PartySettings, type PauseControl, type SkipMode } from "./lib/party";
 
-  let { party, onchange, onclose, saveRules, dirty = $bindable(false) }: { dirty?: boolean; saveRules?: (patch: Partial<PartySettings>) => Promise<void>; party: PartyHostState; onclose: () => void; onchange: (next: PartyHostState) => void } = $props();
+  let { party, scope, onchange, onclose, saveRules, dirty = $bindable(false), playlists = [], favorites = [], playlistsLoaded = false }: {
+    party: PartyHostState; scope?: { partyId: string } | { defaultsOnly: true };
+    onchange: (next: PartyHostState) => void; onclose: () => void;
+    saveRules?: (patch: Partial<PartySettings>) => Promise<void>; dirty?: boolean;
+    playlists?: { id: string; name: string }[]; favorites?: string[]; playlistsLoaded?: boolean;
+  } = $props();
   let error = $state("");
 
   async function run(tool: string, args: Record<string, unknown>): Promise<void> {
@@ -31,19 +35,6 @@
     (settings.voteThreshold != null && (!Number.isInteger(settings.voteThreshold) || settings.voteThreshold < 1 || settings.voteThreshold > 100)));
   const access = $derived<PartyLibraryAccess>(settings.libraryAccess ?? { savedLibrary: false, jellyfin: false, subsonic: false, playlists: { mode: "none", playlists: [] } });
   const updateAccess = (next: Partial<PartyLibraryAccess>) => (patch.libraryAccess = { ...access, ...next });
-  let playlists = $state<{ id: string; name: string }[]>([]);
-  let favorites = $state<string[]>([]);
-  let playlistsLoaded = $state(false);
-  $effect(() => {
-    if (saveRules) return;
-    let cancelled = false;
-    void shareablePlaylists(partyTool, (ids) => { if (!cancelled) favorites = ids; }).then((all) => {
-      if (cancelled || !all) return;
-      playlists = all;
-      playlistsLoaded = true;
-    }).catch(() => {});
-    return () => { cancelled = true; };
-  });
   /** Unsaved changes are summarised from the choice; saved ones by what the server counted. */
   const summary = $derived(patch.libraryAccess ? sharingText({
     savedMusic: access.savedLibrary,
@@ -55,7 +46,7 @@
     saving = true;
     try {
       if (saveRules) await saveRules(patch);
-      else onchange(await partyTool<PartyHostState>("set_party_settings", patch));
+      else onchange(await partyTool<PartyHostState>("set_party_settings", { ...patch, ...scope }));
       onclose();
     } catch (failure) { error = errorText(failure, "Could not save Party permissions."); }
     finally { saving = false; }

@@ -7018,6 +7018,28 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"navigate-playback-settings",destination:"settings",status:"complete"}));
   });
 
+  it("finds party defaults inside folded Devices & Sharing without changing the running party", async () => {
+    localStorage.setItem("burrata.settings.fold.devices-sharing-title", "closed");
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_network_share") return { running: true, clients: [] };
+      if (command === "get_guest_access") return { policy: null, guests: [] };
+      if (command === "get_party") return { active: true, partyId: "p", defaults: { queueLimit: 4, lyrics: false }, settings: { queueLimit: 8, lyrics: true } };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
+    const input = document.querySelector<HTMLInputElement>(".settings-search input")!;
+    input.value = "party lyrics";
+    input.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+    document.querySelector<HTMLButtonElement>(".settings-search-results button")!.click();
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe("party-lyrics"));
+    expect(document.querySelector<HTMLInputElement>("#party-lyrics")?.checked).toBe(false);
+    expect(mocks.call.mock.calls.some(([command]) => command === "set_party_settings" || command === "set_guest_access")).toBe(false);
+  });
+
   it("finds Jellyfin and focuses a collapsed Playback setting from Settings search", async () => {
     const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     const scrollIntoView = vi.fn();
@@ -9170,9 +9192,7 @@ describe("saved recording navigation", () => {
         expect(document.querySelector(".share-indicator-button")).toBeNull();
         document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
         await settle();
-        [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
-          .find(button => button.textContent?.trim() === "Connections")!.click();
-        await settle();
+        expect([...document.querySelectorAll(".settings-nav button")].map(b => b.textContent)).toEqual(["General"]);
         expect(document.querySelector("#devices-sharing-title")).toBeNull();
       } else {
         const indicator = document.querySelector<HTMLButtonElement>(".share-indicator-button")!;
@@ -9185,6 +9205,11 @@ describe("saved recording navigation", () => {
         expect(summary?.closest("details")?.open).toBe(true);
         expect(document.activeElement).toBe(summary);
         expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+        const input = document.querySelector<HTMLInputElement>(".settings-search input")!;
+        input.value = "Guests & parties";
+        input.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+        document.querySelector<HTMLButtonElement>(".settings-search-results button")!.click(); await settle();
+        expect(document.activeElement?.id).toBe("guests-parties-title");
       }
     } finally {
       mocks.http = undefined;
@@ -9231,6 +9256,66 @@ describe("saved recording navigation", () => {
         await settle();
         expect(cards()).not.toContain("Night Drive");
       }
+    } finally {
+      mocks.http = undefined;
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
+  it("filters listening guest settings, keyboard search and deep links without host settings calls", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    mocks.http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    webDevice.active = { player: {} as never, http: mocks.http, guest: true };
+    const permissions = { library: { mode: "none" }, searchOnline: true, beats: true, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } as const;
+    webDevice.me = { kind: "guest", permissions };
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
+      expect([...document.querySelectorAll(".settings-nav button")].map(b => b.textContent)).toEqual(["General", "Playback"]);
+      expect(document.querySelector("#compact-playback-setting")).toBeNull();
+      const theme = document.querySelector<HTMLButtonElement>("#appearance-theme")!;
+      theme.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item !== theme && item.textContent?.trim().startsWith("Light"))!.click(); await settle();
+      expect(localStorage.getItem("burrata.guest.theme")).toBe("light");
+      const name = document.querySelector<HTMLInputElement>("#guest-device-name")!;
+      name.value = " Kitchen iPad ";
+      name.dispatchEvent(new Event("change", { bubbles: true }));
+      expect(localStorage.getItem("burrata.guest.deviceName")).toBe("Kitchen iPad");
+      document.querySelector<HTMLInputElement>("#animations-setting")!.click();
+      expect(localStorage.getItem("burrata.animations.v1")).toBe("0");
+      document.querySelector<HTMLInputElement>("#animations-setting")!.click();
+      const search = document.querySelector<HTMLInputElement>(".settings-search input")!;
+      for (const value of ["Jellyfin", "lyrics"]) {
+        search.value = value;
+        search.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+        if (value === "Jellyfin") expect(document.querySelector(".settings-search-results")).toBeNull();
+      }
+      document.querySelector(".settings-search")!.dispatchEvent(new Event("submit", { cancelable: true })); await settle();
+      const lookup = document.querySelector<HTMLInputElement>("#lyrics-lookup-setting")!;
+      lookup.click(); await settle();
+      expect(localStorage.getItem("burrata.lyrics-lookup.v1")).toBe("1");
+      expect(document.querySelector('[aria-label="Click or tap in lyrics"]')).not.toBeNull();
+      expect(document.querySelector('[aria-label="Dictionary to download"]')).toBeNull();
+      expect(document.querySelector("button[aria-label^='Remove the']")).toBeNull();
+      lookup.click();
+      expect(document.querySelector("#np-ring")).not.toBeNull();
+      expect(document.querySelector("#radio-lyrics-timing-setting")).toBeNull();
+      document.querySelector<HTMLInputElement>("#dual-tempo-setting")!.click();
+      await settle();
+      expect(localStorage.getItem("burrata.dual-tempo.v1")).toBe("1");
+      webDevice.me = { kind: "guest", permissions: { ...permissions, beats: false, searchOnline: false } };
+      await settle();
+      expect(document.querySelector("#dual-tempo-setting, #lyrics-lookup-setting, #np-ring")).toBeNull();
+      eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
+        requestId: "forbidden-settings", target: { kind: "view", view: "settings", settingsCategory: "connections", settingsTarget: "devices-sharing-title" },
+      } });
+      await settle();
+      expect(document.querySelector("#devices-sharing-title")).toBeNull();
+      expect(document.querySelector(".settings-nav [aria-current=page]")?.textContent).toBe("General");
+      expect(mocks.call.mock.calls.filter(([name]) => ["get_settings", "save_settings", "update_settings", "get_loudness_settings", "get_device_sync_status", "get_guest_access"].includes(name))).toEqual([]);
     } finally {
       mocks.http = undefined;
       webDevice.active = null;
@@ -16821,7 +16906,11 @@ describe("narrow phone navigation", () => {
       } else {
         document.querySelector<HTMLButtonElement>('.phone-tab[aria-label="Settings"], [aria-label="Library settings"]')!.click();
         await settle();
-        [...document.querySelectorAll<HTMLButtonElement>(".guest-settings button")].find(b => b.textContent === "Full screen")!.click();
+        const categories = [...document.querySelectorAll<HTMLButtonElement>(".settings-home-row")];
+        expect(categories.map(b => b.querySelector(".settings-home-name")?.textContent)).toEqual(role === "online" ? ["General", "Playback"] : ["General"]);
+        categories[0]!.click(); await settle();
+        expect(document.querySelector("#row-gestures-title")).not.toBeNull();
+        document.querySelector<HTMLButtonElement>("#web-fullscreen")!.click();
         expect(request).toHaveBeenCalledOnce();
       }
     } finally {

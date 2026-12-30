@@ -2,6 +2,7 @@
   import { copyText } from "./lib/copy-text";
   import { untrack } from "svelte";
   import { call } from "./lib/api";
+  import InvitationQr from "./InvitationQr.svelte";
   import PartyHat from "./PartyHat.svelte";
   import { sharingText, errorText, partyTool, type PartyHostState } from "./lib/party";
   import { remaining, type ShareInvite, type ShareStatus } from "./lib/network-share";
@@ -132,10 +133,7 @@
     <p class="share-qr-hint">
       {role === "party" ? "Scan to join: search and add tracks to the queue, within the limits you set." : "Scan this with the other device, or type the number there."}
     </p>
-    <div class="share-qr-code" class:expired>
-      {#if invite.qrSvg}{@html invite.qrSvg}{:else if browserPending}<p>Preparing the browser certificate. The code below works for the Burrata app now.</p>{:else}<p>No network address was found for this device. Connect to a network and try again.</p>{/if}
-      {#if expired}<div class="share-qr-expired">Expired</div>{/if}
-    </div>
+    <InvitationQr svg={invite.qrSvg} {expired} {browserPending} />
     {#if role === "owner"}<p class="share-qr-code-text"><strong data-testid="share-code">{invite.display}</strong></p>{/if}
     {#if role === "party"}
       <p class="share-qr-url" data-testid="share-link">{invite.link}</p>
@@ -164,11 +162,6 @@
   .share-qr { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: safe center; overflow: auto; gap: 0.6rem; background: var(--base, #111); color: var(--text, #eee); padding: 1.5rem; text-align: center; }
   .share-qr-close { position: absolute; top: 1rem; right: 1rem; }
   .party-heading { display: flex; align-items: center; gap: 0.45rem; }
-  .share-qr-code { position: relative; flex: none; width: min(58vmin, 420px); aspect-ratio: 1; background: #fff; border-radius: 12px; overflow: hidden; }
-  .share-qr-code p { color: #222; padding: 1rem; }
-  .share-qr-code :global(svg) { width: 100%; height: 100%; display: block; }
-  .share-qr-code.expired :global(svg) { opacity: 0.08; }
-  .share-qr-expired { position: absolute; inset: 0; display: grid; place-items: center; color: #222; font-size: 2rem; font-weight: 700; }
   .share-qr-code-text strong { font-size: 1.8rem; letter-spacing: 0.15em; }
   .share-qr-url { max-width: 90vw; word-break: break-all; opacity: 0.8; font-family: monospace; }
   .share-qr-note { font-size: 0.85rem; opacity: 0.8; margin: 0; }

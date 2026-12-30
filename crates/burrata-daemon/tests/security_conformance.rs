@@ -161,6 +161,7 @@ const NETWORK_ROUTES: &[Row] = &[
     ("GET", "/v1/tools", "/v1/tools", [401, 200, 200]),
     // Release checks use burrata_update and get_app_status here. Neither is guest-visible.
     // device_sync_peer wait uses this authenticated call. It has no guest or events route.
+    // get_party defaults and scoped set_party_settings remain host-only on this route.
     // Party catalog, lyrics and removeOwn use the existing guest gate on this route.
     ("POST", "/v1/call", "/v1/call", [401, 200, 200]),
     ("GET", "/v1/commands", "/v1/commands", [401, 200, 200]),

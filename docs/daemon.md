@@ -201,5 +201,7 @@ this replaces it. To change one guest, include `guestId` and use that guest’s 
   slots. Raising the guest limit increases processor load.
 
 Run `burrata server party` for `get_party`. For example, `burrata server party '{"beats":false}'`
-updates the server’s party via `set_party_settings`. Beats initially follow guest defaults. Party guests
+updates the running party and future defaults via `set_party_settings`. Include `"defaultsOnly":true`
+to edit only future parties, or pass the current `partyId` to edit only that party. The host’s
+`get_party` response includes `defaults` separately from `settings`. Beats initially follow guest defaults. Party guests
 use the same signed beat key and bounded `get_stream_beats` lease as listening guests.

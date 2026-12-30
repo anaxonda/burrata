@@ -162,6 +162,7 @@ export interface RoleSummary {
 }
 
 export interface PartyHostState {
+  defaults?: PartySettings;
   roles?: RoleSummary;
   active: boolean;
   settings: PartySettings;

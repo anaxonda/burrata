@@ -12,13 +12,20 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true, hostPlaybackEngine: h.hostPlaybackEngine }),
-  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); return { active: h.active, partyName: "Lena's party", settings: { hostName: "Lena's party", queueLimit: 3, skipMode: "vote" }, link: null, guests: [{ id: "g1", name: "Ann", connected: true, pending: 2, adds: 2, joinedAt: 0 }] }; },
+  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); if (tool === "get_guest_access") return { guests: [] }; if (tool === "list_collections" || tool === "get_radio_stations") return []; return { active: h.active, partyName: "Lena's party", settings: { hostName: "Lena's party", queueLimit: 3, skipMode: "vote" }, link: null, guests: [{ id: "g1", name: "Ann", connected: true, pending: 2, adds: 2, joinedAt: 0 }] }; },
 }));
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 vi.mock("./ShareQrView.svelte", () => ({ default: () => {} }));
 import PartySection from "./PartySection.svelte";
 import ConfirmHost from "./ConfirmHost.svelte";
 import { answerConfirm, confirmState } from "./lib/confirm.svelte";
+
+async function openPartyPermissions(target: HTMLElement) {
+  target.querySelector<HTMLButtonElement>("#guest-permissions")!.click();
+  await tick();
+  target.querySelector<HTMLButtonElement>("#party-permissions-tab")!.click();
+  await tick();
+}
 
 let destroy: (() => void) | undefined;
 afterEach(() => {
@@ -37,7 +44,7 @@ describe("PartySection party name", () => {
     destroy = () => unmount(instance);
     for (let i = 0; i < 8; i++) await Promise.resolve();
     await new Promise((r) => setTimeout(r, 0)); await tick();
-    target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+    await openPartyPermissions(target);
     await tick();
     expect(target.querySelectorAll("dialog details[open]")).toHaveLength(0);
     expect(target.querySelectorAll("dialog summary small")).toHaveLength(7);
@@ -71,7 +78,7 @@ describe("PartySection start options", () => {
     target.querySelector<HTMLButtonElement>("[data-testid=party-start]")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(h.calls).toContainEqual(["party_start", { arguments: { startWith: "empty" } }]);
-    target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+    await openPartyPermissions(target);
     await tick();
     const ai = [...target.querySelectorAll("label")].find(l => l.textContent?.includes("Use AI to find songs"))!.querySelector("input")!;
     expect(ai.checked).toBe(true);
@@ -101,7 +108,7 @@ describe("PartySection shared playlists", () => {
     destroy = () => unmount(instance);
     const wait = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); };
     await wait();
-    target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+    await openPartyPermissions(target);
     await wait();
     const panel = target.querySelector("[data-testid=party-panel]")!;
     const mode = [...panel.querySelectorAll("label")].find((l) => l.textContent?.includes("Share playlists"))!.querySelector("select")!;
@@ -128,7 +135,7 @@ describe("PartySection confirmations", () => {
     destroy = () => unmount(instance);
     const wait = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); };
     await wait();
-    if (tool === "party_block_guest") { target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click(); await wait(); }
+    if (tool === "party_block_guest") { await openPartyPermissions(target); await wait(); }
     const press = () => (tool === "party_end" ? target.querySelector<HTMLButtonElement>("[data-testid=party-end]")! : target.querySelector<HTMLButtonElement>(".party-guests button")!).click();
     const sent = () => h.calls.filter(([name]) => name === tool);
     press(); await wait();
@@ -172,7 +179,7 @@ describe("PartySection playback capability", () => {
     destroy = () => unmount(instance);
     await tick();
     expect(target.querySelector('[data-testid="party-hat"]')).not.toBeNull();
-    expect(h.calls.map(([command]) => command)).toEqual(["get_party"]);
+    expect(h.calls.map(([command]) => command).sort()).toEqual(["get_guest_access", "get_party"]);
   });
 
   it.each([undefined, true, false])("offers Start when playback is not explicitly unavailable (%s)", async (engine) => {
@@ -207,7 +214,7 @@ it("defaults lone voting on, only shows it for votes and saves off", async () =>
   const instance = mount(PartySection, { target, props: { running: true } });
   destroy = () => unmount(instance);
   await tick();
-  target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+  await openPartyPermissions(target);
   await tick();
   const lone = () => target.querySelector<HTMLInputElement>("[data-testid=party-single-skip]");
   expect(lone()?.checked).toBe(true);

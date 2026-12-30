@@ -1220,8 +1220,13 @@ mod tests {
         let mut got = allowed.clone();
         got.sort_unstable();
         assert_eq!(got, expected);
-        // Album playback never grants permission to start a fetch or change its policy.
-        for name in ["set_loudness_settings", "measure_album_loudness"] {
+        // Neither album playback nor delegated party control grants host settings access.
+        for name in [
+            "set_loudness_settings",
+            "measure_album_loudness",
+            "set_party_settings",
+            "get_party",
+        ] {
             assert!(!guest_allows(registry.lookup(name).unwrap()));
         }
         // Guests are read-only, whatever the deny list says.

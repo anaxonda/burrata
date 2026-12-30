@@ -1,10 +1,11 @@
 <script lang="ts">
   import { capabilities } from "./lib/api";
-  import { findSettings, settingsCategories, type SettingsCategory } from "./lib/settings-search";
+  import { allowsSetting, type browserSettings, findSettings, settingsCategories, type SettingsCategory } from "./lib/settings-search";
   import SettingsCategoryIcon from "./SettingsCategoryIcon.svelte";
 
-  let { active, albumMode = false, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, phone = false, home = false, summaries = {}, onchange }: {
+  let { active, rows, albumMode = false, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, phone = false, home = false, summaries = {}, onchange }: {
     active: SettingsCategory;
+    rows?: ReturnType<typeof browserSettings>;
     albumMode?: boolean;
     /** Phone: the Settings home list (search, then one row per category with a live summary) instead of a rail. */
     phone?: boolean;
@@ -21,7 +22,8 @@
   let query = $state("");
   let searchInput: HTMLInputElement;
   const current = $derived(active);
-  const results = $derived(findSettings(query, desktop, phone, !capabilities().guest && !capabilities().webPlayback, !capabilities().web, !capabilities().guest && !capabilities().browserAudio)
+  const categories = $derived(settingsCategories.filter(category => allowsSetting(rows, category.id)));
+  const results = $derived(findSettings(query, desktop, phone, !capabilities().guest && !capabilities().webPlayback, !capabilities().web, !capabilities().guest && !capabilities().browserAudio, rows)
     .filter(setting => albumMode || setting.target !== "loudness-online-setting")
     .filter(setting => soulseekConfigured || setting.target !== "soulseek-policy-settings"));
 
@@ -63,7 +65,7 @@
       {#each results as setting (setting.target)}
         <li><button type="button" onclick={() => openSetting(setting)}>
           <span>{setting.label}</span>
-          <small>{settingsCategories.find(category => category.id === setting.category)?.label}</small>
+          <small>{categories.find(category => category.id === setting.category)?.label}</small>
         </button></li>
       {/each}
     </ul>
@@ -74,7 +76,7 @@
 
 {#if phone && home}
   {#if !query.trim()}<ul class="settings-home" aria-label="Settings categories">
-    {#each settingsCategories as category (category.id)}
+    {#each categories as category (category.id)}
       <li><button type="button" class="settings-home-row" onclick={() => changeCategory(category.id)}>
         <span class="settings-home-icon"><SettingsCategoryIcon name={category.icon} /></span>
         <span class="settings-home-text">
@@ -87,11 +89,11 @@
   </ul>{/if}
 {:else if phone}
   <header class="settings-page-header">
-    <h2>{settingsCategories.find(category => category.id === current)?.label}</h2>
+    <h2>{categories.find(category => category.id === current)?.label}</h2>
   </header>
 {:else}
   <nav class="settings-nav" aria-label="Settings categories">
-    {#each settingsCategories as category}
+    {#each categories as category}
       <button type="button" aria-current={current === category.id ? "page" : undefined}
         onclick={() => changeCategory(category.id)}><span class="settings-nav-icon"><SettingsCategoryIcon name={category.icon} size={18} /></span>{category.label}{#if category.id === "advanced" && troubleshootingBadge}<span class="nav-badge" role="img" aria-label="update available"></span>{/if}</button>
     {/each}

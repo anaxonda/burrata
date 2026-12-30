@@ -1168,9 +1168,22 @@ fn load_settings(ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
 }
 
 fn load_with_beats(ctx: &ServiceCtx, initial: bool) -> Result<PartySettings, CommandError> {
+    load_party_settings(ctx, initial, false)
+}
+
+// Keep the effective grants at the original key for stream checks and recovery.
+// An older record without separate defaults supplies both sets of values.
+fn load_party_settings(
+    ctx: &ServiceCtx,
+    initial: bool,
+    defaults: bool,
+) -> Result<PartySettings, CommandError> {
     crate::off_worker(|| ctx.store.get_json_preference(SETTINGS_KEY))
         .map_err(CommandError::failed)?
         .map(|mut value: Value| {
+            if defaults && value.get("defaults").is_some() {
+                value = value["defaults"].take();
+            }
             if value.get("beats").is_none() {
                 value["beats"] = json!(initial);
             }
@@ -1190,12 +1203,17 @@ fn load_with_beats(ctx: &ServiceCtx, initial: bool) -> Result<PartySettings, Com
         .map_err(|error| CommandError::failed(error.to_string()))
 }
 
-fn save_settings(ctx: &ServiceCtx, settings: &PartySettings) -> Result<(), CommandError> {
+fn save_settings(
+    ctx: &ServiceCtx,
+    settings: &PartySettings,
+    defaults: &PartySettings,
+) -> Result<(), CommandError> {
+    let mut value = json!(settings);
+    if settings != defaults {
+        value["defaults"] = json!(defaults);
+    }
     ctx.store
-        .set_json_preference(
-            SETTINGS_KEY,
-            &serde_json::to_value(settings).map_err(|e| CommandError::failed(e.to_string()))?,
-        )
+        .set_json_preference(SETTINGS_KEY, &value)
         .map_err(CommandError::failed)
 }
 
@@ -1277,14 +1295,14 @@ impl Party {
         })
     }
 
-    fn settings(&self, ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
+    fn defaults(&self, ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
         let initial = self
             .bound()
             .ok()
             .and_then(|b| b.devices.guest_policy())
             .unwrap_or_else(crate::guest_access::GuestPermissions::new_guest_default)
             .beats;
-        load_with_beats(ctx, initial)
+        load_party_settings(ctx, initial, true)
     }
     fn update_rules(&self, active: &mut Active, settings: &PartySettings) {
         if active.rules != *settings {
@@ -1918,23 +1936,29 @@ impl Party {
             .transpose()?
             .unwrap_or(StartWith::CurrentQueue);
         let bound = self.bound()?;
-        let mut settings = self.settings(ctx)?;
+        let mut defaults = self.defaults(ctx)?;
+        let mut settings = self
+            .lock()
+            .as_ref()
+            .map(|a| a.rules.clone())
+            .unwrap_or_else(|| defaults.clone());
         let before = settings.library_access.clone();
         if let Some(patch) = map.get("settings") {
-            settings.apply(
-                patch
-                    .as_object()
-                    .ok_or_else(|| CommandError::invalid_argument("settings must be an object"))?,
-            )?;
+            let patch = patch
+                .as_object()
+                .ok_or_else(|| CommandError::invalid_argument("settings must be an object"))?;
+            defaults.apply(patch)?;
+            settings.apply(patch)?;
         }
         let direct: Map<String, Value> = map
             .iter()
             .filter(|(key, _)| !matches!(key.as_str(), "settings" | "startWith" | "client"))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        defaults.apply(&direct)?;
         settings.apply(&direct)?;
         let playback = engine(ctx)?;
-        self.save_sharing(ctx, &before, &settings)?;
+        self.save_sharing(ctx, &before, &settings, &defaults)?;
         // Only a party that is not running yet may reset the queue.
         if start_with == StartWith::Empty && !self.is_active() {
             empty_queue(playback).await?;
@@ -1963,7 +1987,12 @@ impl Party {
                 "The host has not allowed this guest to start a Party",
             ));
         }
-        self.open(ctx, bound, self.settings(ctx)?, Some((&guest.id, client)))
+        let settings = self.defaults(ctx)?;
+        if !self.is_active() {
+            engine(ctx)?;
+            save_settings(ctx, &settings, &settings)?;
+        }
+        self.open(ctx, bound, settings, Some((&guest.id, client)))
     }
 
     fn open(
@@ -2141,19 +2170,47 @@ impl Party {
     }
 
     fn set_settings(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
-        let map = object(arguments, SETTING_KEYS)?;
-        let mut settings = self.settings(ctx)?;
-        let before = settings.library_access.clone();
-        settings.apply(&map)?;
-        self.save_sharing(ctx, &before, &settings)?;
-        if let Some(a) = self.lock().as_mut() {
-            self.update_rules(a, &settings);
-        }
-        if self.is_active() {
-            self.host_view(ctx)
+        let mut allowed = SETTING_KEYS.to_vec();
+        allowed.extend(["partyId", "defaultsOnly"]);
+        let mut patch = object(arguments, &allowed)?;
+        let id = patch.remove("partyId");
+        let defaults_only = patch
+            .remove("defaultsOnly")
+            .map(|value| boolean("defaultsOnly", &value))
+            .transpose()?
+            .unwrap_or(false);
+        let mut defaults = self.defaults(ctx)?;
+        let mut live = self
+            .lock()
+            .as_ref()
+            .map(|a| (a.id.clone(), a.rules.clone()));
+        if let Some(id) = id {
+            if defaults_only
+                || id.as_str().is_none()
+                || id.as_str() != live.as_ref().map(|(id, _)| id.as_str())
+            {
+                return Err(no_party());
+            }
         } else {
-            Ok(json!({"active": false, "settings": settings_view(ctx, &settings)}))
+            // Unscoped calls from older clients still patch both.
+            defaults.apply(&patch)?;
         }
+        if let Some((_, settings)) = live.as_mut() {
+            if defaults_only {
+                // Delegated edits live in the checkpoint, never in the defaults.
+                save_settings(ctx, &load_settings(ctx)?, &defaults)?;
+            } else {
+                let before = settings.library_access.clone();
+                settings.apply(&patch)?;
+                self.save_sharing(ctx, &before, settings, &defaults)?;
+                if let Some(a) = self.lock().as_mut() {
+                    self.update_rules(a, settings);
+                }
+            }
+        } else {
+            save_settings(ctx, &defaults, &defaults)?;
+        }
+        self.host_view(ctx)
     }
 
     /// Save the settings, then, when the shared library changed, end what guests have open:
@@ -2164,8 +2221,9 @@ impl Party {
         ctx: &ServiceCtx,
         before: &GuestLibraryAccess,
         settings: &PartySettings,
+        defaults: &PartySettings,
     ) -> Result<(), CommandError> {
-        save_settings(ctx, settings)?;
+        save_settings(ctx, settings, defaults)?;
         if *before != settings.library_access {
             if let Ok(bound) = self.bound() {
                 bound.devices.bump_party_guests();
@@ -2178,12 +2236,20 @@ impl Party {
     }
 
     fn host_view(&self, ctx: &ServiceCtx) -> Result<Value, CommandError> {
-        let settings = self.settings(ctx)?;
+        let defaults = self.defaults(ctx)?;
         let mut state = self.lock();
         let Some(active) = state.as_mut() else {
-            return Ok(json!({"active": false, "settings": settings_view(ctx, &settings)}));
+            let settings = settings_view(ctx, &defaults);
+            return Ok(json!({"active": false, "settings": settings, "defaults": settings}));
         };
-        self.active_host_view(ctx, active, active.rules.clone())
+        let mut view = self.active_host_view(ctx, active, active.rules.clone())?;
+        // Most polls have identical grants. Count the shared playlists only once.
+        view["defaults"] = if active.rules == defaults {
+            view["settings"].clone()
+        } else {
+            settings_view(ctx, &defaults)
+        };
+        Ok(view)
     }
 
     fn active_host_view(
@@ -2943,6 +3009,40 @@ mod tests {
             .await
             .unwrap();
         host
+    }
+
+    #[tokio::test]
+    async fn owner_can_edit_running_party_and_defaults_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let first = p.tool(ctx, "get_party", &json!({})).await.unwrap();
+        let id = &first["partyId"];
+        let change = json!({"partyId":id,"queueLimit":9,"lyrics":false,"shareLibrary":true});
+        let view = p.tool(ctx, "set_party_settings", &change).await.unwrap();
+        assert_eq!(view["defaults"], first["settings"]);
+        assert_eq!(view["settings"]["queueLimit"], 9);
+        let next = p
+            .tool(
+                ctx,
+                "set_party_settings",
+                &json!({"defaultsOnly":true,"queueLimit":7,"lyrics":true,"shareLibrary":false}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next["settings"], view["settings"]);
+        let repeated = p.tool(ctx, "party_start", &json!({})).await.unwrap();
+        assert_eq!(repeated["settings"], view["settings"]);
+        assert!(!current_settings(ctx).lyrics);
+        assert!(library_shared(&current_settings(ctx)));
+        p.tool(ctx, "party_end", &json!({})).await.unwrap();
+        let restarted = p.tool(ctx, "party_start", &json!({})).await.unwrap();
+        assert_eq!(restarted["settings"], next["defaults"]);
+        assert!(current_settings(ctx).lyrics);
+        assert!(!library_shared(&current_settings(ctx)));
+        assert!(p.tool(ctx, "set_party_settings", &change).await.is_err());
+        host.shutdown().await;
     }
 
     fn test_track() -> Track {
