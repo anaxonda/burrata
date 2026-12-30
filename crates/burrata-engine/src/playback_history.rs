@@ -712,6 +712,27 @@ impl PlaybackHistory {
         station: &RadioStation,
         metadata: &RadioTrackMetadata,
     ) -> Result<bool, String> {
+        self.write_radio_occurrence(
+            store,
+            listening_session_id,
+            occurrence_key,
+            listened_at,
+            station,
+            metadata,
+            false,
+        )
+    }
+
+    pub(crate) fn write_radio_occurrence(
+        &self,
+        store: &Store,
+        listening_session_id: &str,
+        occurrence_key: &str,
+        listened_at: &str,
+        station: &RadioStation,
+        metadata: &RadioTrackMetadata,
+        correcting_early_tag: bool,
+    ) -> Result<bool, String> {
         if listening_session_id.trim().is_empty()
             || occurrence_key.trim().is_empty()
             || station.id.trim().is_empty()
@@ -756,6 +777,14 @@ impl PlaybackHistory {
         let session_id = format!("radio:{occurrence_hash}");
         let track_json = serde_json::to_string(&track).map_err(|e| e.to_string())?;
         let connection = self.lock_connection()?;
+        if correcting_early_tag {
+            // Only correct this session's provisional row. Never recreate a
+            // deleted row or overwrite a different airing of the same song.
+            return connection.execute(
+                "UPDATE playback_history SET played_at=?2, track_json=?3 WHERE session_id=?1 AND provider='radio'",
+                params![session_id, listened_at, track_json],
+            ).map(|changed| changed == 1).map_err(|e| e.to_string());
+        }
         let already_recorded: Option<i64> = connection
             .query_row(
                 "SELECT 1 FROM playback_history WHERE session_id=?1",

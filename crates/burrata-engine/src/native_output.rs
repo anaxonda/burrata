@@ -1178,22 +1178,39 @@ fn take_queued_plan_for_activation(
     latest.or(fallback)
 }
 
+// Linear gains are positive. Mark activation in the same atomic word so
+// queued-only writes and the first sample have a single ordering point.
+const GAIN_ACTIVE: u32 = 1 << 31;
+
 fn update_queued_normalization(
     control: &QueuedNormalizationControl,
     generation: u64,
     plan: &crate::loudness_manager::NativeNormalizationGainPlan,
     ramp_ms: u16,
+    queued_only: bool,
 ) -> Option<(u16, crate::loudness_manager::LoudnessStatus)> {
     if control.generation != generation {
         return None;
     }
-    let selected = update_normalization_gain_target(
-        control.output_channels,
-        &control.normalization_gain_target,
-        &control.normalization_ramp_ms,
-        plan,
-        ramp_ms,
-    );
+    let selected = if queued_only {
+        let selected = plan.select(control.output_channels);
+        let gain = gain_db_to_linear(selected.applied_gain_db as f32).to_bits();
+        control
+            .normalization_gain_target
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+                (bits & GAIN_ACTIVE == 0).then_some(gain)
+            })
+            .ok()?;
+        selected
+    } else {
+        update_normalization_gain_target(
+            control.output_channels,
+            &control.normalization_gain_target,
+            &control.normalization_ramp_ms,
+            plan,
+            ramp_ms,
+        )
+    };
     *control
         .normalization_plan
         .lock()
@@ -1320,7 +1337,7 @@ fn reconnect_after_device_loss(current: &mut Playback, reason: String) -> Reconn
         let paused = current.paused;
         let position = playback_position(current);
         let normalization_gain_db = linear_gain_to_db(f32::from_bits(
-            current.normalization_gain_target.load(Ordering::Acquire),
+            current.normalization_gain_target.load(Ordering::Acquire) & !GAIN_ACTIVE,
         ));
         let normalization_plan = current.normalization_plan.clone();
         // An activation racing the snapshot invalidates it; retry with its full
@@ -1928,7 +1945,13 @@ fn run_worker(
                         .unwrap_or_else(|error| error.into_inner())
                         .as_ref()
                         .and_then(|control| {
-                            update_queued_normalization(control, generation, &plan, ramp_ms)
+                            update_queued_normalization(
+                                control,
+                                generation,
+                                &plan,
+                                ramp_ms,
+                                queued_only,
+                            )
                         })
                     {
                         let _ = events.send(OutputEvent::NormalizationSelected {
@@ -1982,7 +2005,7 @@ fn run_worker(
                         diagnostics: None,
                     });
                     let normalization_gain_db = linear_gain_to_db(f32::from_bits(
-                        current.normalization_gain_target.load(Ordering::Acquire),
+                        current.normalization_gain_target.load(Ordering::Acquire) & !GAIN_ACTIVE,
                     ));
                     let normalization_plan = current.normalization_plan.clone();
                     let mut restarted = start_playback_with_gain(
@@ -3288,7 +3311,7 @@ impl QueuedSamples {
         0.0
     }
     fn apply_normalization_gain(&mut self, sample: f32) -> f32 {
-        let target_bits = self.normalization_gain_target.load(Ordering::Acquire);
+        let target_bits = self.normalization_gain_target.load(Ordering::Acquire) & !GAIN_ACTIVE;
         if target_bits != self.normalization_seen_target {
             self.normalization_seen_target = target_bits;
             self.normalization_ramp_start = self.normalization_current_gain;
@@ -3363,6 +3386,8 @@ impl QueuedSamples {
             self.exhausted = true;
             return false;
         };
+        self.normalization_gain_target
+            .fetch_or(GAIN_ACTIVE, Ordering::AcqRel);
         self.clock.reset(
             self.initial_position,
             &self.samples_played,
@@ -3437,7 +3462,7 @@ impl QueuedSamples {
         // A queued source may have been repriced while it waited behind the
         // current track. Before its first audible sample, start at the latest
         // selected gain instead of ramping from the obsolete preload gain.
-        let target_bits = self.normalization_gain_target.load(Ordering::Acquire);
+        let target_bits = self.normalization_gain_target.load(Ordering::Acquire) & !GAIN_ACTIVE;
         if target_bits != self.normalization_seen_target {
             let target = f32::from_bits(target_bits).clamp(0.0, 2.0);
             self.normalization_current_gain = target;
@@ -6226,14 +6251,15 @@ pub(crate) mod tests {
             normalization_plan: plan_state,
         };
 
-        assert!(update_queued_normalization(&control, 32, &next_plan, 80).is_none());
+        assert!(update_queued_normalization(&control, 32, &next_plan, 80, true).is_none());
         assert!(
             (f32::from_bits(control.normalization_gain_target.load(Ordering::Acquire))
                 - gain_db_to_linear(-1.33))
             .abs()
                 < 1.0e-6
         );
-        let (_, selected) = update_queued_normalization(&control, 31, &next_plan, 80).unwrap();
+        let (_, selected) =
+            update_queued_normalization(&control, 31, &next_plan, 80, true).unwrap();
         assert_eq!(selected.applied_gain_db, -4.33);
         queued.pending.extend(std::iter::repeat(0.5).take(100));
         let first = queued.next().unwrap();
@@ -6241,6 +6267,12 @@ pub(crate) mod tests {
             (first - 0.5 * gain_db_to_linear(-4.33)).abs() < 1.0e-6,
             "the first audible sample uses the replacement plan"
         );
+        // The worker validated generation 31 while queued. Force activation
+        // before it publishes a second album result through that same control.
+        assert!(
+            update_queued_normalization(&control, 31, &after_activation_plan, 0, true).is_none()
+        );
+        assert_eq!(control.normalization_ramp_ms.load(Ordering::Relaxed), 80);
         let activation = activation_rx.recv().unwrap();
         let mut worker_control = Some(control.clone());
         let activated_plan = take_queued_plan_for_activation(

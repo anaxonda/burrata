@@ -1380,7 +1380,11 @@ impl BackupManager {
                 }
             }
         })?;
-        if preferences.contains_key(crate::loudness_manager::SETTINGS_KEY) {
+        if preferences.contains_key(crate::loudness_manager::SETTINGS_KEY)
+            || pause_categories.contains(
+                &crate::restore_work_policy::AutomaticWorkKind::BackgroundStreamMediaAnalysis,
+            )
+        {
             if let Some(playback) = &self.playback {
                 playback.loudness_settings_changed();
             }
