@@ -8617,7 +8617,7 @@ mod tests {
         a.set_favorite(&track("resolved"), true).unwrap();
         settle(&a, &b);
         let key = format!("radio_song:{}#album:studio", "a".repeat(64));
-        a.set_linked_favorite(&track("resolved"), true, Some(&key))
+        a.add_favorite(&pid, &track("resolved"), Some(&key))
             .unwrap();
         settle(&a, &b);
         assert_eq!(b.favorite_radio_observations().unwrap(), [key.clone()]);

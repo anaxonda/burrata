@@ -8237,9 +8237,9 @@ mod tests {
                     })
                     .unwrap();
                 let key = format!("radio_song:{}#isrc:USABC2400001", "a".repeat(64));
-                store
-                    .set_linked_favorite(&song[0], favorite, favorite.then_some(key.as_str()))
-                    .unwrap();
+                if favorite {
+                    store.add_favorite(&list, &song[0], Some(&key)).unwrap();
+                }
                 (directory, path, list, song[0].id.clone())
             };
             let (_source, source_path, source_list, id) = library(rows[there], "There", true);
