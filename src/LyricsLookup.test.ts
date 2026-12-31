@@ -10,6 +10,7 @@ import { createClassComponent } from "svelte/legacy";
 import { translationModel } from "./lib/ai-tasks";
 import LyricsLookupPopup from "./LyricsLookupPopup.svelte";
 import { handleHostBack, installBackStack, resetBackStackForTests } from "./lib/back-stack";
+import { timingContext } from "./test-lyrics-timing.svelte";
 import LyricsPanel from "./LyricsPanel.svelte";
 import LyricsLookupSettings from "./LyricsLookupSettings.svelte";
 import { lyricsLookup, phraseModelsKey, setLyricsHost, type PhraseModel } from "./lib/lyrics-lookup.svelte";
@@ -54,7 +55,7 @@ afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""
 async function show(props: Record<string, unknown> = {}, lyrics: Record<string, unknown> = { status: "synced", lines: LINES }) {
   const target = document.createElement("div"); document.body.append(target);
   const onSeek = vi.fn();
-  const instance = mount(LyricsPanel, { target, props: { track, absolutePosition: 0, pinned: true, onSeek, loadLyrics: async () => ({ provider: "lrclib", sourceHash: "h", ...lyrics }), wordLookup: { manage: true, translate: true, explain: true, words: true, ai: FALLBACK }, translateLyrics: vi.fn(), translationEnabled: true, translationCredentialPresent: true, ...props } as never });
+  const instance = mount(LyricsPanel, { target, context: timingContext(target), props: { track, absolutePosition: 0, pinned: true, onSeek, loadLyrics: async () => ({ provider: "lrclib", sourceHash: "h", ...lyrics }), wordLookup: { manage: true, translate: true, explain: true, words: true, ai: FALLBACK }, translateLyrics: vi.fn(), translationEnabled: true, translationCredentialPresent: true, ...props } as never });
   destroy = () => unmount(instance);
   await settle();
   return { target, onSeek };
@@ -73,6 +74,7 @@ describe("looking up words in lyrics", () => {
   it("keeps repeated timing taps out of lookup and seeking", async () => {
     lyricsLookup.set(true);
     const { target, onSeek } = await show({ absolutePosition: 10 });
+    await click(button(/^Timing…$/));
     await click(button(/^Tap along$/));
     const line = target.querySelector<HTMLElement>(".lyrics-set-line")!;
     await press(line, 10);

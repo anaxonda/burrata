@@ -592,6 +592,10 @@ impl ObservedAnalysis {
             .map_err(|_| "Stream analysis cache is unavailable")?;
         let resource = record.resource.clone();
         let duration = record.duration_seconds;
+        let clocked = self.store.beat_clock(&resource).is_some();
+        if clocked {
+            cache.forget_audio(&resource);
+        }
         cache.insert(record).map_err(|error| error.to_string())?;
         let saved = cache
             .get_for_duration(&resource, duration)
@@ -599,7 +603,13 @@ impl ObservedAnalysis {
             .ok_or("Analysis cache record is unavailable")?;
         drop(cache);
         drop(captures);
-        persist(&self.store, &saved)
+        persist(&self.store, &saved)?;
+        if clocked {
+            if let Some(grid) = &saved.beat_grid {
+                self.store.offer_beats(&resource, duration, grid)?;
+            }
+        }
+        Ok(())
     }
 
     // Once the file decoder has verified the whole resource, release the
@@ -1112,6 +1122,46 @@ mod tests {
             waveform: None,
             beat_grid: None,
         }
+    }
+
+    #[test]
+    fn a_reset_immediately_invalidates_the_in_memory_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let observed = ObservedAnalysis::new(Arc::new(
+            crate::open_test_store(&dir.path().join("beats.db")).unwrap(),
+        ));
+        let mut record = session_only_fixture_record();
+        if let AnalysisResource::Stream {
+            audio_variant_sha256,
+            ..
+        } = &mut record.resource
+        {
+            *audio_variant_sha256 = Some("a".repeat(64));
+        }
+        let mut grid = crate::stream_analysis::fixture_model_grid();
+        grid.version = 4;
+        grid.beat_count = 61;
+        grid.beat_deltas_ms = vec![500; 60];
+        record.beat_grid = Some(grid.clone());
+        observed.cache_record(record.clone()).unwrap();
+        observed
+            .store
+            .reset_beats(&record.resource, "tap", false)
+            .unwrap();
+        assert!(observed
+            .cached_resource(&record.resource)
+            .and_then(|r| r.beat_grid)
+            .is_none());
+        grid.version = 2;
+        record.beat_grid = Some(grid.clone());
+        observed.cache_record(record.clone()).unwrap();
+        assert_eq!(
+            observed
+                .cached_resource(&record.resource)
+                .unwrap()
+                .beat_grid,
+            Some(grid)
+        );
     }
 
     #[test]

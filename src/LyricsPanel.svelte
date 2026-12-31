@@ -5,7 +5,6 @@
   import { lyricsTooLong, pastedLyrics } from "./lib/pasted-lyrics";
   import { androidCall, androidPort } from "./lib/android-bridge";
   import { isTrackDownloaded } from "./lib/track-sort";
-  import InfoPopover from "./InfoPopover.svelte";
   import { lyricTapOffset } from "./lib/tap-delay";
   import MenuIcon from "./MenuIcon.svelte";
   import { topModal } from "./lib/modal-stack";
@@ -14,7 +13,8 @@
   import { cleanErrorText } from "./lib/not-shared";
   import { scrollByApp } from "./lib/scroll-away";
   import SortMenu from "./SortMenu.svelte";
-  import { tick, untrack, onDestroy, onMount } from "svelte";
+  import { TIMING_MENU, timedLine, timingMismatchFor, type TimingMenu } from "./lib/timing-menu";
+  import { getContext, tick, untrack, onDestroy, onMount } from "svelte";
   import { sortLyricCandidates, lyricRuntime, lyricDurationDifference, type LyricResultSort } from "./lib/lyric-candidates";
   import LanguagePicker from "./LanguagePicker.svelte";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
@@ -474,7 +474,7 @@
   const identifiedSong = $derived(!onRadio || track.provider === "radio_song" || visibleLyricsTrack(track)?.radio === true);
   const recordingScope = $derived([unidentifiedRadio, track.id, track.provider, track.providerId, track.sourceUrl, track.artist, track.assetId ?? "", track.localPath ?? "", track.title, track.version ?? "", track.album ?? ""].join("\0"));
   const scope = $derived(`${recordingScope}\0${track.durationSeconds ?? ""}\0${transcriptVideoId ?? ""}`);
-  const timingMismatch = $derived(lyrics?.status === "synced" && lyrics?.match?.durationDeltaSeconds != null && Number.isFinite(lyrics.match.durationDeltaSeconds) && Math.abs(lyrics.match.durationDeltaSeconds) > 2);
+  const timingMismatch = $derived(timingMismatchFor(lyrics));
   const canSeekLyricLines = $derived.by(() => {
     const provenance=track.provenance && typeof track.provenance==="object" ? track.provenance as Record<string,unknown> : {};
     return Boolean(onSeek && !onRadio && lyrics?.status==="synced" && !timingMismatch && !lyrics.selectionNotice
@@ -651,7 +651,7 @@
       if (!result || !["synced", "unsynced", "instrumental", "notFound", "unmatched", "unavailable", "noCurrentTrack", "invalidRequest", "providerUnavailable"].includes(result.status)) {
         songLyrics = { status: "unavailable", provider: "lrclib" };
       } else if (result.status === "synced") {
-        const lines = (Array.isArray(result.lines) ? result.lines : []).filter((line): line is { id?: string; timeSeconds: number; text: string } => line != null && typeof line.timeSeconds === "number" && Number.isFinite(line.timeSeconds) && line.timeSeconds >= 0 && typeof line.text === "string" && Boolean(line.text.trim())).slice().sort((a, b) => a.timeSeconds - b.timeSeconds);
+        const lines = (Array.isArray(result.lines) ? result.lines : []).filter(timedLine).slice().sort((a, b) => a.timeSeconds - b.timeSeconds);
         songLyrics = lines.length ? { ...result, lines } : { status: "unavailable", provider: "lrclib" };
       } else songLyrics = result;
       if (key && radio?.durationSeconds) {
@@ -918,6 +918,20 @@
     && !unidentifiedRadio && !loading && !timingFromLine && lyrics?.status !== "noCurrentTrack" && lyrics?.status !== "invalidRequest");
   const canTime = $derived(candidatesBusy !== "select" && readable && lyrics?.status === "synced" && !lyrics.selectionNotice
     && (!onRadio || Boolean(radio?.clock)) && Number.isFinite(lyricsClock));
+  const timingMenu = getContext<TimingMenu | undefined>(TIMING_MENU);
+  // The UI shows delay, while the lyric clock stores an advance.
+  const adjustment = {
+    get target() { return JSON.stringify([recordingScope, radioKey, timingKey]); },
+    get line() { return lyrics?.lines?.[activeLine]?.text ?? ""; },
+    tap: beginLineTiming,
+    get seconds() { return -correction; },
+    setSeconds: (delay: number) => setTimingOffset(-delay),
+  };
+  $effect(() => {
+    if (open) return timingMenu?.register({
+      get adjustment() { return canTime && !timingFromLine ? adjustment : null; },
+    });
+  });
   $effect(() => {
     if (timingFromLine && !canTime) finishTiming();
   });
@@ -1065,26 +1079,10 @@
         </div>
         {#if !transcriptOpen}
           {#if canTime && !timingFromLine}
-            <div class="lyrics-timing" role="group" aria-label="Lyrics timing">
-              <small>Lyrics timing</small>
-              <div class="lyrics-timing-stepper">
-                {#each [-1, -0.1, 0, 0.1, 1] as step}
-                  {#if step === 0}
-                    <button type="button" class="lyrics-reset" aria-label={`Reset lyrics timing (${delayText(correction)})`} disabled={timingOffset === 0 && (anchorOffset ?? 0) === 0} onclick={() => setTimingOffset(0)}><span aria-live="polite">{delayText(correction)}</span></button>
-                  {:else}
-                    {@const amount = Math.abs(step)}
-                    <button type="button" aria-label={`Shift lyrics ${step > 0 ? "later" : "earlier"} by ${amount} ${amount === 1 ? "second" : "seconds"}`}
-                      disabled={step > 0 ? correction <= -30 : correction >= 30}
-                      onclick={() => setTimingOffset(correction - step)}>{step > 0 ? "+" : "−"}{amount}</button>
-                  {/if}
-                {/each}
-              </div>
-              <div class="lyrics-tap">
-                <button type="button" class="lyrics-align-action" onclick={beginLineTiming}>Tap along</button>
-                <InfoPopover label="Lyrics timing">Words highlighted before they are sung? Tap +. After? Tap −.</InfoPopover>
-              </div>
-              {#if timingKey && timingOffset!==0}<small>Remembered for this song and lyric source.</small>{/if}
-            </div>
+            <button type="button" class="dropdown-option lyrics-timing-link" onclick={() => {
+              if (optionsMenu) optionsMenu.open = false;
+              timingMenu?.open();
+            }}>Timing…</button>
           {/if}
           {#if readable && changeTranslationLanguage}<LanguagePicker value={target ?? ""} first={firstLanguages} onChange={chooseTarget} />{/if}
           {#if syncLyrics && canTime && !timingFromLine && !onRadio && !track.playbackRange}
@@ -1276,13 +1274,7 @@
   .lyrics-unsynced{font-size:calc(1em * var(--lyrics-scale));max-height:min(42vh,420px);overflow:auto;white-space:pre-wrap;line-height:1.65;color:var(--text,#f0f4f1)}
   .lyrics-sync{display:grid;justify-items:start;gap:.35rem;padding:.7rem .15rem 0}.lyrics-sync small{max-width:42rem;color:var(--muted,#8f9c94);line-height:1.4}.lyrics-sync p{margin:0;color:var(--muted,#b5beb8);font-size:.85rem}
   .lyrics-timing-preview{display:block;font-variant-numeric:tabular-nums}
-  .lyrics-timing{display:grid;gap:.6rem;padding:.65rem .15rem 0;color:var(--muted,#b5beb8);font-size:.8rem}
-  .lyrics-timing-stepper{display:grid;grid-template-columns:repeat(2,minmax(40px,1fr)) minmax(64px,1.5fr) repeat(2,minmax(40px,1fr));gap:2px;font-variant-numeric:tabular-nums}
-  .lyrics-timing-stepper button{padding:0;white-space:nowrap;font-size:13px}
-  .lyrics-timing button,.lyrics-timing-notice button{min-height:40px;min-width:40px}
-  .lyrics-timing button:disabled{opacity:.5;cursor:default}
-  .lyrics-tap{display:flex;align-items:center;gap:.5rem}
-  .lyrics-align-action{flex:1}
+  .lyrics-timing-link,.lyrics-timing-notice button{min-height:44px;min-width:44px}
 
   /* Over the line's seek button, so that words can be pressed and selected. */
   .word-lookup .lyrics-line-row p{position:relative;z-index:2;cursor:pointer}.word-lookup .lyric-word{border-radius:4px}.word-press .lyric-word{cursor:help}.word-press .lyric-word:hover,.word-lookup .lyric-word:global(.word-cursor),.word-lookup :global(.held){background:color-mix(in srgb,var(--accent) 22%,transparent)}

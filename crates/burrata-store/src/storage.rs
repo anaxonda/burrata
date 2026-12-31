@@ -9859,6 +9859,18 @@ impl Store {
         status: &str,
         payload: &serde_json::Value,
     ) -> Result<()> {
+        let conn = self.lock_connection()?;
+        Self::save_analysis_record_in(&conn, asset_id, input_hash, version, status, payload)
+    }
+
+    fn save_analysis_record_in(
+        conn: &Connection,
+        asset_id: &str,
+        input_hash: &str,
+        version: &str,
+        status: &str,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
         if asset_id.trim().is_empty()
             || input_hash.trim().is_empty()
             || version.trim().is_empty()
@@ -9877,7 +9889,6 @@ impl Store {
         if encoded.len() > 64 * 1024 {
             return Err("Analysis record is limited to 64 KB".into());
         }
-        let conn = self.lock_connection()?;
         let stored_hash: String = conn
             .query_row(
                 "SELECT hash FROM local_assets WHERE id=?1",

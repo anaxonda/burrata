@@ -3,7 +3,7 @@
 
 use burrata_core::models::Track;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -60,6 +60,9 @@ pub async fn analyze_registered_asset(
     if before != asset.hash {
         return Err(AnalysisError::ResourceChanged);
     }
+    let clock = store
+        .file_beat_clock(&asset.hash)
+        .map_err(AnalysisError::DecodeFailed)?;
     let cached = read_asset_cache(&store, &asset.id, &asset.hash)?;
     let cached_has_requested = cached.as_ref().is_some_and(|record| {
         (!fields.contains(&AnalysisMetric::Bpm) || record.bpm.is_some())
@@ -160,21 +163,8 @@ pub async fn analyze_registered_asset(
         beat_grid: cached.and_then(|r| r.beat_grid),
     };
     record.validate()?;
-    let mut stored = record.clone();
-    keep_levels(&store, &asset.hash, &mut stored);
-    let payload = json!({
-        "bpm":record.bpm.as_ref().map(|value| value.bpm),
-        "key":record.key.as_ref().map(|value| value.key.clone()),
-        "analysis":stored,
-    });
     store
-        .save_analysis_record(
-            &asset.id,
-            &asset.hash,
-            ASSET_ANALYSIS_VERSION,
-            "completed",
-            &payload,
-        )
+        .publish_file_analysis(&record, clock, None)
         .map_err(|e| AnalysisError::DecodeFailed(e.to_string()))?;
     Ok(record)
 }
@@ -195,18 +185,6 @@ fn verified_asset_path(path: &str) -> Result<PathBuf, AnalysisError> {
         return Err(AnalysisError::NotRegisteredAsset);
     }
     Ok(canonical)
-}
-
-/// The levels of a file's beats go to their own table.
-fn keep_levels(
-    store: &burrata_store::storage::Store,
-    file_hash: &str,
-    record: &mut WholeTrackAnalysis,
-) {
-    if let Some(levels) = record.beat_grid.as_mut().and_then(|g| g.levels.take()) {
-        // Only the drawing depends on them.
-        let _ = store.save_beat_levels(file_hash, &levels);
-    }
 }
 
 pub(crate) fn read_asset_cache(
@@ -289,11 +267,26 @@ pub(crate) fn with_shared(
         }
         Some(record)
     });
-    store.merge_measurements(
+    let mut record = store.merge_measurements(
         resource,
         |d| duration.is_none_or(|expected| cache_duration_matches(resource, expected, d)),
         local,
-    )
+    )?;
+    if store.beat_clock(resource).is_some() && resource.names_exact_audio() {
+        let Some(mut grid) = store.synced_beats(resource, |d| {
+            cache_duration_matches(resource, record.duration_seconds, d)
+        }) else {
+            return None;
+        };
+        if let Some(mut previous) = record.beat_grid.take() {
+            let levels = previous.levels.take();
+            if previous == grid {
+                grid.levels = levels;
+            }
+        }
+        record.beat_grid = Some(grid);
+    }
+    Some(record)
 }
 
 async fn detect_with_cancel<T>(
@@ -1210,6 +1203,11 @@ impl SessionOnlyStreamAnalysisResults {
 }
 
 impl StreamAnalysisCache {
+    pub(crate) fn forget_audio(&mut self, audio: &AnalysisResource) {
+        self.records
+            .retain(|record| !same_audio(&record.resource, audio));
+    }
+
     pub fn insert(&mut self, mut record: WholeTrackAnalysis) -> Result<(), AnalysisError> {
         record.validate()?;
         let identity = record.resource.cache_identity()?;
@@ -1315,6 +1313,7 @@ pub(crate) fn fixture_model_grid() -> BeatGridMeasurement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn combined_capture_capacity() {
@@ -1723,6 +1722,39 @@ mod tests {
                 .unwrap();
             // Library lists carry this payload.
             assert!(rows[0]["payload"]["analysis"]["beatGrid"]["levels"].is_null());
+
+            let asset = store.get_asset_by_id(id).unwrap().unwrap();
+            let resource = AnalysisResource::RegisteredAsset {
+                asset_id: id.to_string(),
+                recording_id: asset.recording_id,
+                file_hash: asset.hash.clone(),
+            };
+            // Pause at the publication boundary with a copy of the old
+            // synced grid. A reset must invalidate every outgoing write.
+            let clock = store.file_beat_clock(&asset.hash).unwrap();
+            let mut pending = read_asset_cache(&store, id, &asset.hash).unwrap().unwrap();
+            let mut synced = store.synced_beats(&resource, |_| true).unwrap();
+            synced.levels = pending.beat_grid.take().unwrap().levels;
+            pending.beat_grid = Some(synced);
+            store.reset_beats(&resource, "fixture", true).unwrap();
+            assert!(store
+                .publish_file_analysis(&pending, clock, Some(&[1, 2, 3]))
+                .is_err());
+            assert!(store.synced_beats(&resource, |_| true).is_none());
+            assert!(store
+                .list_analysis_records_for_assets(&[id.to_owned()])
+                .unwrap()
+                .is_empty());
+            assert!(store.beat_levels(&asset.hash).unwrap().is_none());
+            let newer = burrata_store::storage::beat_corrections::BeatCorrection {
+                reference_ms: 215.,
+                period_ms: 500.,
+            };
+            store.set_beat_correction("fixture", Some(newer)).unwrap();
+            assert!(grid(id).is_some());
+            assert_eq!(store.beat_correction("fixture").unwrap(), Some(newer));
+            assert!(store.synced_beats(&resource, |_| true).is_some());
+            assert!(grid(id).unwrap().levels.is_some());
 
             // Half a file is not the whole song.
             let cut = root.join(format!("cut.{id}"));
@@ -2888,6 +2920,7 @@ pub fn saved_registered_grid(
     if asset.hash != file_hash || asset.track.playback_range.is_some() {
         return None;
     }
+    let clock = store.file_beat_clock(file_hash).ok()?;
     let own = read_asset_cache(store, asset_id, file_hash)
         .ok()?
         .and_then(|r| r.beat_grid);
@@ -2897,7 +2930,7 @@ pub fn saved_registered_grid(
         verified_asset_path(&asset.path).ok()?;
     }
     checked_file(path, file_hash, active)?;
-    Some(grid)
+    (store.file_beat_clock(file_hash).ok()? == clock).then_some(grid)
 }
 
 /// Analyze the registered content without changing library metadata. The
@@ -2929,12 +2962,14 @@ pub fn registered_grid(
     }
     let matches = || file_matches(path, &asset.hash, active);
     matches()?;
+    let clock = store.file_beat_clock(&asset.hash).ok()?;
+    let current = || store.file_beat_clock(&asset.hash).ok() == Some(clock);
     let read = || read_asset_cache(store, asset_id, &asset.hash).ok();
     let enough = |g: &BeatGridMeasurement| {
         model_context.is_none_or(|n| crate::beat_detection::sufficient(g, n))
     };
     if let Some(grid) = read()?.and_then(|r| r.beat_grid).filter(enough) {
-        return Some(grid);
+        return current().then_some(grid);
     }
     // Another device's beats come without levels: the file is read once for them.
     let synced = synced_file_grid(store, &asset).filter(enough);
@@ -2980,13 +3015,14 @@ pub fn registered_grid(
         recording_id: asset.recording_id.clone(),
         file_hash: asset.hash.clone(),
     };
+    let mut print = None;
     let mut grid = if let Some(grid) = synced {
         Some(grid)
     } else if let Some(limit) = model_context {
         let versions = crate::beat_reuse::Versions::new(store, &resource, mono.output());
         versions.beats(mono.output(), limit, active).or_else(|| {
             let grid = crate::beat_detection::whole_grid(mono.output(), limit, active)?;
-            versions.keep(duration, &grid);
+            print = versions.print_for(&grid);
             Some(grid)
         })
     } else {
@@ -3012,17 +3048,16 @@ pub fn registered_grid(
         .beat_grid
         .filter(|g| g.model_frames() > grid.model_frames())
     {
-        return Some(saved);
+        return current().then_some(saved);
     }
     record.beat_grid = Some(grid.clone());
     record.validate().ok()?;
     if !active() {
         return None;
     }
-    keep_levels(store, &asset.hash, &mut record);
-    store.save_analysis_record(asset_id,&asset.hash,ASSET_ANALYSIS_VERSION,"completed",&json!({
-        "bpm":record.bpm.as_ref().map(|v|v.bpm),"key":record.key.as_ref().map(|v|&v.key),"analysis":record
-    })).ok()?;
+    store
+        .publish_file_analysis(&record, clock, print.as_deref())
+        .ok()?;
     Some(grid)
 }
 

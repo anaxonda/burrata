@@ -757,7 +757,8 @@ mod tests {
                 "start_device_sync",
                 "remove_unsorted_library_entries",
                 "import_onetagger_discogs",
-                "index_folder"
+                "index_folder",
+                "detect_beat_again"
             ]
         );
         let mock = Mock::default();

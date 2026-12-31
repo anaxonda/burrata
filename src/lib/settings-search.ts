@@ -54,7 +54,7 @@ const settings: Setting[] = [
   { category: "playback", label: "Fade when picking a song", target: "soft-track-selection-setting", keywords: "transitions soft track selection crossfade" },
   { category: "playback", label: "Even out volume", target: "loudness-title", keywords: "loudness normalization normalize gain volume level ReplayGain album" },
   { category: "playback", label: "Measure online songs", target: "loudness-online-setting", keywords: "album loudness volume ahead Wi-Fi data" },
-  { category: "playback", label: "Output delay", target: "output-delay", keywords: "airplay bluetooth lyrics sync delay latency measure microphone visual beat waveform speaker offset timing" },
+  { category: "playback", label: "Output delay", target: "output-delay", keywords: "airplay bluetooth lyrics sync delay latency measure microphone visual beat waveform speaker offset timing fine adjustment test sound music tapping clicks tap to the beat this song's beat remove correction detect again measure exactly measure with the music fix a late speaker slider" },
   { category: "playback", label: "Output buffer", target: "output-buffer", keywords: "latency airplay network sink stutter choppy dropouts underrun buffer size audio device" },
   { category: "playback", label: "Play on arrow-key selection", target: "auto-preview-setting", keywords: "auto preview keyboard arrow keys selected songs" },
   { category: "playback", label: "Recognize songs on radio", target: "radio-recognition-setting", keywords: "Enable radio track recognition radio recognition identify track song shazam" },

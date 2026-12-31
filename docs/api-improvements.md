@@ -120,6 +120,7 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [notes] Note/bookmark text filters were accent-sensitive; no tool reports which fold revision a filter used → expose the search fold revision in `get_library_stats` (found by claude search-fixes, 2026-12-11)
 
 ## Done
+- [playback] `detect_beat_again` (manage, dryRun) clears the selected audio’s beat and taps immediately, then runs ordinary analysis when available. Browsers send the current beatKey to identify the exact encoding. Older devices can receive tap removals but need an update to receive reset grids.
 - [live tempo] `get_live_playback_estimates` lacked a timestamp for the sampled audio. Optional `bpm.windowEndSeconds` now identifies the consumed song position so IPC time does not shift beat phase.
 
 - [pairing] A headless server needed a shell `burrata-daemon pair` to pair, and answered UNSUPPORTED for get_network_share → `create_share_invite` and `get_network_share` work on every host (a headless server issues the owner or guest code, links, fingerprint, `qrText` and `qrSvg` through `Web::issue_invitation`, the one place the loopback route and the tool share) (done 2026-12-14, claude-pairing-tools)
@@ -454,6 +455,10 @@ Set the download daemon's music directory to the existing music library before e
 - Android: `streamingQualityMobile` follows `isActiveNetworkMetered()` polled every 10 s (no push callback).
 
 ## Output delay (2026-12-19)
+
+Now Playing → Timing & controls… and Settings → Playback → Output delay share the Speaker delay and Beat sections. Test sound and Music use the microphone. Tapping uses clicks. Confirm a measurement with Use it or choose Discard. Fine adjustment accepts seconds or milliseconds (±2 s). Reset clears the speaker measurement and adjustment while keeping song beats.
+
+Lyrics options → Timing… opens the same menu. For synced lyrics, choose Open lyrics if needed. Positive values show words later. Tap along sets the timing from line starts. Lyrics timing stays separate from the speaker and beat corrections.
 
 - New tools `get_output_delay` (read), `set_output_delay` and `measure_output_delay` (manage). Gaps:
   - `measure_output_delay` returns the result without saving; confirming means a second call (`set_output_delay` with `measuredDelayMs`). There is no single "measure and save" call on purpose (the UI asks first).

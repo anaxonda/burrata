@@ -1291,6 +1291,24 @@ impl<'a> Progress<'a> {
         if let Some(m) = &manager {
             self.capture.reuse(m.store(), audio.as_ref());
         }
+        // A request can arrive after this decoder took its initial snapshot.
+        let clocked = manager
+            .as_ref()
+            .zip(audio.as_ref())
+            .filter(|(m, a)| m.store().beat_clock(a).is_some());
+        let grid = if let Some((m, audio)) = clocked {
+            m.store()
+                .synced_beats(audio, |d| (d - end).abs() <= 0.05_f64.max(end * 0.001))
+                .filter(|g| {
+                    g.validate(end).is_ok()
+                        && self
+                            .capture
+                            .model_context
+                            .is_none_or(|n| crate::beat_detection::sufficient(g, n))
+                })
+        } else {
+            grid
+        };
         let mut versions = None;
         let grid = grid.or_else(|| {
             let (limit, pcm) = self.capture.model_input()?;
@@ -1344,6 +1362,10 @@ impl<'a> Progress<'a> {
             record.validate().ok()?;
         }
         if let (Some(m), Some(audio)) = (&manager, &audio) {
+            if clocked.is_some() {
+                // The resolver may have identified the encoding after registration.
+                record.resource = audio.clone();
+            }
             let _ = m.store().offer_measurements(audio, &record);
         }
         Some(record)
@@ -2058,6 +2080,13 @@ mod tests {
         // Moved beats are not a source for further versions.
         assert_eq!(store.beat_prints(&exact()).unwrap().len(), 1);
         assert!(store.beat_prints(&other).unwrap().is_empty());
+
+        // The same matching print must not undo an explicit reset.
+        let audio = exact();
+        store.reset_beats(&audio, "tap", false).unwrap();
+        assert!(Versions::new(&store, &audio, &pcm)
+            .beats(&pcm, 600, &|| true)
+            .is_none());
     }
 
     #[test]

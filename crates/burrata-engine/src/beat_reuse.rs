@@ -374,6 +374,9 @@ impl<'a> Versions<'a> {
         limit: usize,
         active: &dyn Fn() -> bool,
     ) -> Option<BeatGridMeasurement> {
+        if self.store.beat_clock(self.resource).is_some() {
+            return None;
+        }
         let known = self.store.beat_prints(self.resource).ok()?;
         known
             .iter()
@@ -384,14 +387,18 @@ impl<'a> Versions<'a> {
     /// Keep the result of a full analysis. Moved beats are not kept, so small
     /// errors cannot add up from version to version.
     pub fn keep(&self, duration: f64, grid: &BeatGridMeasurement) {
-        if !grid.accurate() || grid.beat_count == 0 {
-            return;
-        }
-        if let Some(print) = print(&self.onsets) {
+        if let Some(print) = self.print_for(grid) {
             let _ = self
                 .store
                 .save_beat_print(self.resource, duration, grid, &print);
         }
+    }
+
+    pub fn print_for(&self, grid: &BeatGridMeasurement) -> Option<Vec<u8>> {
+        if !grid.accurate() || grid.beat_count == 0 {
+            return None;
+        }
+        print(&self.onsets)
     }
 }
 
