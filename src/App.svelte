@@ -1998,14 +1998,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const pending = { id: audio.id, status: "Detecting…" };
       beatDetectionResult = pending;
       try {
+        // Only the daemon knows the encoding it served. A browser must not
+        // reset a different rendition by falling back to a catalog ID.
+        const browser = current && capabilities().browserAudio;
+        const ticket = browser ? webBeatKey(nativeSnapshot?.entryId) : null;
+        if (browser && !ticket) throw new Error("Missing beat ticket");
         const result = await call<{ status: string; deferred?: boolean; beatGrid?: import("./lib/stream-grid").StreamGridAnalysis["beatGrid"] }>("detect_beat_again", {
-          track: audio, ...(assetId ? { assetId } : source ? { provider: source.provider, sourceId: source.sourceId,
+          track: audio, ...(ticket ? { beatKey: ticket } : assetId ? { assetId } : source ? { provider: source.provider, sourceId: source.sourceId,
             audioVariantSha256: await streamAudioVariantSha256(source.audioVariant) ?? undefined } : {}),
         });
         if (beatDetectionResult !== pending) return;
         if (key && beatAudioKey === key) {
           shownBeatGrid = null;
-          clearedBeat = { key, generation: nativeSnapshot?.generation, model: selectedModel, cached: cachedStreamAnalysis, ahead: currentAhead, served: servedBeats };
+          localModel = null;
+          browserBeats = null;
+          clearedBeat = { key, entry: nativeSnapshot?.entryId };
           if (correctionRequest === beatFixRequest) {
             ++beatFixRequest;
             beatFix = liveBeatFix = npFixedLock = null;
@@ -2130,7 +2137,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const cached = cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis?.beatGrid : null;
     return [servedBeats?.beatGrid, local, cached, currentAhead?.beatGrid].find(g => g && "method" in g && g.method === "beat-this-small0" && [2, 3, 4].includes(g.version ?? 0));
   });
-  let clearedBeat = $state.raw<{ key: string; generation?: number; model: unknown; cached: unknown; ahead: unknown; served: unknown } | null>(null);
+  // A poll can deserialize the previous grid again and a seek changes the
+  // generation. Neither proves a new analysis. Only a fresh result wins.
+  let clearedBeat = $state.raw<{ key: string; entry?: string | null } | null>(null);
+  $effect(() => {
+    if (clearedBeat && (clearedBeat.key !== beatAudioKey || clearedBeat.entry !== nativeSnapshot?.entryId)) clearedBeat = null;
+  });
   let shownBeatGrid = $state.raw<{ key: string; chosen: ChosenGrid } | null>(null);
   const beatAudioKey = $derived.by(() => { const source = activeAnalysisSource(); return JSON.stringify([beatSongKey, beatDetectionMode, nativeSnapshot?.quality?.assetId ?? null, source?.provider ?? null, source?.id ?? null, currentStreamAudioVariant()]); });
   $effect(() => { if (npBeatGrid.origin && shownBeatGrid?.chosen.track !== npBeatGrid.raw) shownBeatGrid = { key: beatAudioKey, chosen: { track: npBeatGrid.raw!, origin: npBeatGrid.origin } }; });
@@ -2139,9 +2151,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!playingTrack || !beatDetectionOn) return null;
     const analysis = cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis : null;
     if (beatDetectionResult?.audio === beatAudioKey && beatDetectionResult.grid) return trackWithStreamGrid(expandedPlayingTrack ?? playingTrack, beatDetectionResult.grid, true);
-    if (clearedBeat?.key === beatAudioKey && clearedBeat.generation === nativeSnapshot?.generation &&
-        clearedBeat.model === selectedModel && clearedBeat.cached === cachedStreamAnalysis &&
-        clearedBeat.ahead === currentAhead && clearedBeat.served === servedBeats) {
+    if (clearedBeat?.key === beatAudioKey && clearedBeat.entry === nativeSnapshot?.entryId) {
       return trackWithStreamGrid({ ...playingTrack, provenance: {} }, null);
     }
     return servedBeats?.beatGrid

@@ -17,7 +17,7 @@ pub(super) fn call<'a>(
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         match name {
-            "detect_beat_again" => detect_again(ctx, &a).await,
+            "detect_beat_again" => detect_again(ctx, &a, None).await,
             "get_beat_correction" => {
                 let track = track_arg(&ctx.store, &a)?;
                 let (key, exact) = crate::shared::beat_correction_audio(&ctx.store, &track)
@@ -68,7 +68,12 @@ pub(super) fn call<'a>(
     })
 }
 
-async fn detect_again(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
+/// Only the daemon can supply the audio behind an authenticated browser ticket.
+pub async fn detect_again(
+    ctx: &ServiceCtx,
+    a: &Value,
+    served: Option<burrata_core::analysis_model::AnalysisResource>,
+) -> Result<Value, CommandError> {
     use crate::{
         args::optional_str_arg,
         support::{dry_run_requested, planned_change},
@@ -101,6 +106,15 @@ async fn detect_again(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     {
         return Err(invalid());
     }
+    if a.get("beatKey").is_some() != served.is_some() {
+        return Err(invalid());
+    }
+    if let Some(AnalysisResource::RegisteredAsset { asset_id: id, .. }) = &served {
+        if asset_id.as_ref().is_some_and(|v| v != id) {
+            return Err(invalid());
+        }
+        asset_id = Some(id.clone());
+    }
     let named = track
         .asset_id
         .as_deref()
@@ -110,7 +124,7 @@ async fn detect_again(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
             return Err(invalid());
         }
         asset_id = Some(id.to_owned());
-    } else if asset_id.is_none() && stream.is_none() && saved.is_null() {
+    } else if served.is_none() && asset_id.is_none() && stream.is_none() && saved.is_null() {
         let files = ctx
             .store
             .list_track_files(&track.id)
@@ -141,6 +155,36 @@ async fn detect_again(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
             recording_id: asset.recording_id,
             file_hash: asset.hash,
         }
+    } else if let Some(
+        ticket @ AnalysisResource::Stream {
+            recording_id,
+            provider: actual,
+            source_identity_sha256,
+            audio_variant_sha256,
+            ..
+        },
+    ) = &served
+    {
+        // A verified web stream need not expose its candidate to the browser.
+        // The signed plan names the recording and encoding. Reject conflicting
+        // source hints rather than inferring an encoding from the native cache.
+        if recording_id != &track.id
+            || !ticket.names_exact_audio()
+            || variant
+                .as_ref()
+                .is_some_and(|v| Some(v) != audio_variant_sha256.as_ref())
+            || ((stream.is_some() || !saved.is_null() || provider == actual.as_str())
+                && (provider != actual.as_str()
+                    || burrata_core::analysis_model::stream_source_identity_digest(
+                        provider, source,
+                    )
+                    .ok()
+                    .as_ref()
+                        != Some(source_identity_sha256)))
+        {
+            return Err(invalid());
+        }
+        ticket.clone()
     } else {
         let candidate = Candidate {
             provider: provider.to_owned(),
@@ -182,6 +226,9 @@ async fn detect_again(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
         }
         resource
     };
+    if served.as_ref().is_some_and(|ticket| ticket != &audio) {
+        return Err(invalid());
+    }
     audio
         .cache_identity()
         .map_err(|_| CommandError::invalid_argument("Invalid audio identity"))?;

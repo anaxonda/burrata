@@ -49,6 +49,7 @@ import { chooseSort, direction, moreAction, setDirection, sortRow } from "./test
 import { HttpTransport } from "./lib/http-transport";
 import { claimPlaybackTakeover } from "./lib/playback-claim";
 import * as downloads from "./lib/server-downloads";
+import * as webPlayback from "./lib/web-playback";
 // @ts-expect-error Match Svelte's browser runtime for the reactive breakpoint.
 import { writable, fromStore } from "../node_modules/svelte/src/store/index-client.js";
 import { artworkGesturePrefs } from "./lib/artwork-gesture-prefs.svelte";
@@ -15296,6 +15297,39 @@ describe("native playback frontend", () => {
       expect(document.querySelector(".dm")?.textContent).toContain("No steady beat found");
       expect(button("Remove beat correction")).toBeUndefined();
       expect(button("Detect again")!.disabled).toBe(false);
+    });
+
+    it("requires the current browser beat ticket and forwards it without guessing a source", async () => {
+      const http = new HttpTransport();
+      // Use the panel bridge to open Timing on a browser-owned player.
+      vi.spyOn(http, "capabilities").mockReturnValue({ ...http.capabilities(), webPlayback: true, browserAudio: true, uiBridge: true });
+      vi.spyOn(http, "supports").mockReturnValue(true);
+      const ticket = vi.spyOn(webPlayback, "webBeatKey").mockReturnValue(null);
+      mocks.http = http;
+      onTestFinished(() => { mocks.http = undefined; ticket.mockRestore(); });
+      const track = { ...gridTrack, id: "youtube:fixture", provider: "youtube", providerId: "fixture" };
+      const snapshot = await openTiming(track, 200, command => command === "detect_beat_again"
+        ? { status: "No steady beat found" } : undefined);
+      emitNative({ ...snapshot, revision: ++revision, entryId: "active", queueEntryIds: ["active"], quality: { sourceKind: "stream" } });
+      await settle();
+      button("Detect again")!.click(); await settle();
+      expect(sent("detect_beat_again")).toEqual([]);
+      expect(document.querySelector(".dm")?.textContent).toContain("Could not detect the beat.");
+      const key = "00000000-0000-4000-8000-000000000001";
+      ticket.mockImplementation(entry => entry === "active" ? key : null);
+      button("Detect again")!.click(); await settle();
+      expect(sent("detect_beat_again")).toEqual([{ track: expect.objectContaining({ id: track.id }), beatKey: key }]);
+    });
+
+    it("does not redisplay the forgotten grid after a seek and a fresh snapshot", async () => {
+      const snapshot = await openTiming(gridTrack, 200, command => command === "detect_beat_again"
+        ? { status: "No steady beat found" } : undefined);
+      expect(beatInfo()).toContain("Analysed beat grid");
+      button("Detect again")!.click(); await settle();
+      expect(beatInfo()).not.toContain("Analysed beat grid");
+      emitNative({ ...snapshot, revision: ++revision, generation: 37, seekSerial: 1, track: structuredClone(gridTrack) });
+      await settle();
+      expect(beatInfo()).not.toContain("Analysed beat grid");
     });
 
     it("keeps a tap saved while detection is running", async () => {

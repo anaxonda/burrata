@@ -11,6 +11,7 @@ mod analysis;
 mod artists;
 mod backups;
 mod beat_correction;
+pub use beat_correction::detect_again;
 mod bookmarks;
 pub mod catalog_enrichment;
 mod connections;

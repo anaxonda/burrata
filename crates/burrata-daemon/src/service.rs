@@ -283,6 +283,10 @@ impl Handler for DaemonService {
             if spec.name == "speakers_take" && self.party.is_active() {
                 return handlers::take_speakers_as_they_are(&self.ctx, &arguments);
             }
+            if spec.name == "detect_beat_again" && arguments.get("beatKey").is_some() {
+                let audio = self.stream.beats.reset_target(&arguments, call.principal)?;
+                return handlers::detect_again(&self.ctx, &arguments, Some(audio)).await;
+            }
             if handlers::handles(&spec.name) {
                 use burrata_service::Effect;
                 // The guest mark is task-local and the file worker below is another task.

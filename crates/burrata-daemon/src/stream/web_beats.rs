@@ -165,7 +165,11 @@ pub(crate) struct Song {
 }
 impl Song {
     fn cache_key(&self, store: &Store) -> String {
-        match store.beat_clock(&self.source) {
+        self.cache_key_at(store.beat_clock(&self.source))
+    }
+
+    fn cache_key_at(&self, clock: Option<i64>) -> String {
+        match clock {
             Some(clock) => format!("{:x}", Sha256::digest(format!("{}-{clock}", self.key))),
             None => self.key.clone(),
         }
@@ -650,6 +654,35 @@ impl Jobs {
         });
     }
 
+    pub(crate) fn reset_target(
+        &self,
+        arguments: &Value,
+        principal: burrata_service::Principal,
+    ) -> Result<Source, burrata_service::CommandError> {
+        use burrata_service::{CommandError, Principal};
+        let invalid = || CommandError::invalid_argument("Choose a file for this song");
+        let device = match crate::party::CALLER.try_with(Clone::clone) {
+            Ok(d) if allowed(&d) => d.id,
+            Err(_) if principal == Principal::Full => super::LOOPBACK_DEVICE.to_owned(),
+            _ => return Err(invalid()),
+        };
+        let key = arguments["beatKey"]
+            .as_str()
+            .and_then(|k| Uuid::parse_str(k).ok())
+            .ok_or_else(invalid)?;
+        let s = self.state.lock().map_err(|_| invalid())?;
+        s.offers
+            .get(&key)
+            .filter(|o| {
+                o.device == device
+                    && o.guest.is_none()
+                    && o.created.elapsed() < super::SIGNED_TTL
+                    && o.song.names_exact_audio()
+            })
+            .map(|o| o.song.source.clone())
+            .ok_or_else(invalid)
+    }
+
     pub(crate) fn command(
         self: &Arc<Self>,
         arguments: Value,
@@ -868,7 +901,7 @@ impl Jobs {
                 .flatten();
                 if let Ok(mut s) = jobs.state.lock() {
                     s.running = false;
-                    if s.active(&device, &req) {
+                    if s.active(&device, &req) && store.beat_clock(&song.source) == clock {
                         if let Some(o) = s.offers.get_mut(&req.key) {
                             o.checked = Some(req.mode);
                             if result.is_some()
@@ -1154,6 +1187,7 @@ fn analyze(
         return Some(grid);
     }
     let _slot = beat_detection::song_slot(active)?;
+    let clock = store.beat_clock(&song.source);
     let best = saved(store, song, active);
     if best
         .as_ref()
@@ -1190,7 +1224,7 @@ fn analyze(
     // A source that is not proven to be the song only shows its beat while it plays.
     if !song.source.is_playback_only() {
         let _ =
-            store.write_analysis_cache_record(CACHE, &song.cache_key(store), &json!(grid), None);
+            store.write_analysis_cache_record(CACHE, &song.cache_key_at(clock), &json!(grid), None);
         // For the owner's other devices, on the clock of the source.
         let mut own = grid.clone();
         own.levels = None;
@@ -1198,7 +1232,7 @@ fn analyze(
             shift(&mut own, -1024. * 1000. / 48000.);
         }
         if song.names_exact_audio() && own.first_beat_ms >= 0. {
-            let _ = store.offer_beats(&song.source, song.duration, &own);
+            let _ = store.offer_current_beats(&song.source, clock, song.duration, &own);
         }
     }
     Some(grid)
@@ -1405,6 +1439,112 @@ mod tests {
             *audio_variant_sha256 = Some("b".repeat(64));
         }
         assert!(analyze(&store, &changed, None, Mode::Light, &|| true).is_none());
+    }
+
+    #[tokio::test]
+    async fn browser_reset_uses_the_owners_exact_ticket_even_with_a_different_native_cache() {
+        use burrata_core::analysis_model::{
+            stream_source_identity_digest, ANALYZER_VERSION, SCHEMA_VERSION,
+        };
+        use burrata_service::{CallCtx, Handler, Principal};
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(root.path().join("data"));
+        config.use_memory_credentials();
+        config.start_playback = false;
+        let daemon = crate::start(config).await.unwrap();
+        let service = &daemon.service;
+        let store = &service.ctx.store;
+        let jobs = &service.stream.beats;
+        let call = CallCtx {
+            principal: Principal::Full,
+            dry_run: false,
+            idempotency_key: None,
+        };
+        let spec = burrata_service::catalog::registry()
+            .lookup("detect_beat_again")
+            .unwrap();
+        for native in [false, true] {
+            let track = burrata_core::models::Track {
+                id: format!("youtube:song{native}"),
+                provider: "youtube".into(),
+                provider_id: format!("song{native}"),
+                artist: "Test".into(),
+                title: "Fixture".into(),
+                duration_seconds: Some(12.),
+                ..Default::default()
+            };
+            let source = |variant: &str| Source::Stream {
+                recording_id: track.id.clone(),
+                provider: "youtube".into(),
+                source_identity_sha256: stream_source_identity_digest(
+                    "youtube",
+                    &track.provider_id,
+                )
+                .unwrap(),
+                audio_variant_sha256: Some(variant.repeat(64)),
+                playback_only: false,
+            };
+            let mut plan = fixture();
+            plan.beats = Some(source("b"));
+            let song = Song::from_plan(&plan, Format::Auto).unwrap();
+            let key = jobs
+                .offer(super::super::LOOPBACK_DEVICE.into(), song.clone(), None)
+                .unwrap();
+            let other = jobs.offer("other".into(), song.clone(), None).unwrap();
+            let grid = planted(4);
+            store
+                .write_analysis_cache_record(CACHE, &song.cache_key(store), &json!(grid), None)
+                .unwrap();
+            store.offer_beats(&song.source, 12., &grid).unwrap();
+            let id = source("a").cache_identity().unwrap();
+            if native {
+                let record = WholeTrackAnalysis {
+                    schema_version: SCHEMA_VERSION,
+                    analyzer_version: ANALYZER_VERSION.into(),
+                    resource: source("a"),
+                    duration_seconds: 12.,
+                    scope: "wholeTrack".into(),
+                    coverage: 1.,
+                    measured_at: "2026-01-01T00:00:00Z".into(),
+                    bpm: None,
+                    key: None,
+                    waveform: None,
+                    beat_grid: Some(grid.clone()),
+                };
+                store
+                    .write_analysis_cache_record("stream-analysis-v2", &id, &json!(record), None)
+                    .unwrap();
+            }
+            assert!(service
+                .call(spec, json!({"track":track,"beatKey":other}), &call)
+                .await
+                .is_err());
+            assert!(service
+                .call(
+                    spec,
+                    json!({"track":track,"beatKey":key,"audioVariantSha256":"a".repeat(64)}),
+                    &call
+                )
+                .await
+                .is_err());
+            assert_eq!(saved(store, &song, &|| true), Some(grid.clone()));
+            let args = json!({"track":track,"beatKey":key});
+            service.call(spec, args, &call).await.unwrap();
+            assert!(store.beat_clock(&song.source).is_some());
+            assert!(store.beat_clock(&source("a")).is_none());
+            assert_eq!(
+                store
+                    .read_analysis_cache_record("stream-analysis-v2", &id)
+                    .unwrap()
+                    .is_some(),
+                native
+            );
+            assert!(store
+                .offer_current_beats(&song.source, None, 12., &grid)
+                .is_err());
+            assert!(saved(store, &song, &|| true).is_none());
+        }
+        daemon.shutdown().await;
     }
 
     #[test]

@@ -46,6 +46,11 @@ impl Store {
     pub fn save_beat_levels(&self, file_hash: &str, levels: &BeatLevels) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        Self::put_levels(&tx, file_hash, levels)?;
+        tx.commit().map_err(err)
+    }
+
+    pub(super) fn put_levels(tx: &Connection, file_hash: &str, levels: &BeatLevels) -> Result<()> {
         tx.execute(
             "INSERT OR REPLACE INTO beat_levels(file_hash,start_ms,level) VALUES(?1,?2,?3)",
             params![file_hash, levels.start_ms, levels.values],
@@ -56,7 +61,7 @@ impl Store {
             [MAX_LEVELS],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        Ok(())
     }
 
     pub fn beat_levels(&self, file_hash: &str) -> Result<Option<BeatLevels>> {
@@ -82,12 +87,23 @@ impl Store {
         grid: &BeatGridMeasurement,
         print: &[u8],
     ) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        Self::put_print(&tx, resource, duration, grid, print)?;
+        tx.commit().map_err(err)
+    }
+
+    pub(super) fn put_print(
+        tx: &Connection,
+        resource: &AnalysisResource,
+        duration: f64,
+        grid: &BeatGridMeasurement,
+        print: &[u8],
+    ) -> Result<()> {
         let Some((key, recording)) = names(resource) else {
             return Ok(());
         };
         let beats = pack(duration, grid)?;
-        let mut conn = self.lock_connection()?;
-        let tx = conn.transaction().map_err(err)?;
         tx.execute(
             "INSERT OR REPLACE INTO beat_prints(key,recording_id,method,beats,print) VALUES(?1,?2,?3,?4,?5)",
             params![key, recording, BEAT_METHOD, beats, print],
@@ -98,7 +114,7 @@ impl Store {
             [MAX_PRINTS],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        Ok(())
     }
 
     /// Other analysed audio of the recording `resource` belongs to, latest first.

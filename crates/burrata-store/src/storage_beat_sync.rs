@@ -803,18 +803,101 @@ fn beat_key(audio: &AnalysisResource) -> Result<String> {
         .unwrap_or_else(|| audio.cache_identity().map_err(err))
 }
 
+fn clock_in(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT origin FROM beat_sync WHERE kind=0 AND key=?1",
+        [key],
+        |r| Ok(r.get::<_, String>(0)?.parse().ok()),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(err)
+}
+
 impl Store {
     pub fn beat_clock(&self, audio: &AnalysisResource) -> Option<i64> {
-        let key = beat_key(audio).ok()?;
-        let conn = self.lock_read_connection().ok()?;
-        conn.query_row(
-            "SELECT origin FROM beat_sync WHERE kind=0 AND key=?1",
-            [key],
-            |r| r.get::<_, String>(0),
-        )
-        .ok()?
-        .parse()
-        .ok()
+        clock_in(&*self.lock_read_connection().ok()?, &beat_key(audio).ok()?).ok()?
+    }
+
+    pub fn file_beat_clock(&self, hash: &str) -> Result<Option<i64>> {
+        let key = file_beat_key(hash).ok_or("Invalid file hash")?;
+        clock_in(&*self.lock_read_connection()?, &key)
+    }
+
+    pub fn asset_beat_version(&self, asset: &str) -> Result<(String, Option<i64>)> {
+        let conn = self.lock_read_connection()?;
+        let hash: String = conn
+            .query_row("SELECT hash FROM local_assets WHERE id=?1", [asset], |r| {
+                r.get(0)
+            })
+            .map_err(err)?;
+        let clock = clock_in(&conn, &file_beat_key(&hash).ok_or("Invalid file hash")?)?;
+        Ok((hash, clock))
+    }
+
+    /// A reset can commit while the decoder holds the song slot. Check the
+    /// generation read before opening the cache, under the same write lock
+    /// as every derived copy, including the grid offered to other devices.
+    pub fn publish_file_analysis(
+        &self,
+        record: &WholeTrackAnalysis,
+        expected: Option<i64>,
+        print: Option<&[u8]>,
+    ) -> Result<()> {
+        let AnalysisResource::RegisteredAsset {
+            asset_id,
+            file_hash,
+            ..
+        } = &record.resource
+        else {
+            return Err("Expected a registered file".into());
+        };
+        let key = beat_key(&record.resource)?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        if clock_in(&tx, &key)? != expected {
+            return Err("Beat analysis superseded".into());
+        }
+        let mut stored = record.clone();
+        if let Some(grid) = &mut stored.beat_grid {
+            if let Some(levels) = grid.levels.take() {
+                Self::put_levels(&tx, file_hash, &levels)?;
+            }
+            if let Some(bytes) = print {
+                Self::put_print(&tx, &record.resource, record.duration_seconds, grid, bytes)?;
+            }
+            put_own(&tx, &key, record.duration_seconds, grid, None)?;
+            trim(&tx, MAX_RESULTS)?;
+        }
+        Self::save_analysis_record_in(
+            &tx,
+            asset_id,
+            file_hash,
+            ASSET_ANALYSIS_VERSION,
+            "completed",
+            &json!({
+                "bpm":stored.bpm.as_ref().map(|v|v.bpm), "key":stored.key.as_ref().map(|v|&v.key), "analysis":stored
+            }),
+        )?;
+        tx.commit().map_err(err)
+    }
+
+    pub fn offer_current_beats(
+        &self,
+        audio: &AnalysisResource,
+        expected: Option<i64>,
+        duration: f64,
+        grid: &BeatGridMeasurement,
+    ) -> Result<()> {
+        let Some(key) = audio.shared_beat_key() else {
+            return Ok(());
+        };
+        let conn = self.lock_connection()?;
+        if clock_in(&conn, &key)? != expected {
+            return Err("Beat analysis superseded".into());
+        }
+        put_own(&conn, &key, duration, grid, None)?;
+        trim(&conn, MAX_RESULTS)
     }
 
     pub fn reset_beats(&self, audio: &AnalysisResource, tap: &str, shared: bool) -> Result<()> {

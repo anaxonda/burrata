@@ -2835,6 +2835,7 @@ fn persist_playback_state<E>(
 #[derive(Default)]
 struct LocalBeats {
     generation: u64,
+    version: (String, Option<i64>),
     asset: String,
     retry_after: Option<std::time::Instant>,
     running: bool,
@@ -2852,6 +2853,10 @@ struct LocalGrid {
 }
 
 impl LocalBeats {
+    fn matches_audio(&self, asset: &str, version: &(String, Option<i64>)) -> bool {
+        self.asset == asset && &self.version == version
+    }
+
     /// The grid needs no analysis with `limit` frames of context.
     fn serves(&self, limit: usize) -> bool {
         self.grid
@@ -5069,15 +5074,19 @@ impl PlaybackService {
         let Ok(mut slot) = self.inner.local_beats.lock() else {
             return LocalGrid::default();
         };
-        // A seek starts a new generation of the same file: keep its beats.
-        let known = (slot.asset == asset).then(|| slot.grid.clone()).flatten();
+        // A seek may reuse a grid only for unchanged bytes and reset clock.
+        let Ok(version) = self.inner.store.asset_beat_version(&asset) else {
+            return LocalGrid::default();
+        };
+        let same = slot.matches_audio(&asset, &version);
+        let known = same.then(|| slot.grid.clone()).flatten();
         if slot.running {
             return LocalGrid {
                 pending: known.is_some(),
                 grid: known,
             };
         }
-        if slot.asset == asset
+        if same
             && (slot.serves(limit)
                 || slot.generation == generation
                     && slot
@@ -5098,6 +5107,7 @@ impl PlaybackService {
         // The setting moved to a longer context: the grid stays until the new one is there.
         *slot = LocalBeats {
             generation,
+            version: version.clone(),
             asset: asset.clone(),
             retry_after: None,
             running: true,
@@ -5143,7 +5153,8 @@ impl PlaybackService {
                 .ok()
                 .flatten();
                 checked.set(None);
-                let current = active();
+                let current = active()
+                    && inner.store.asset_beat_version(&asset).ok().as_ref() == Some(&version);
                 let mut slot = inner.local_beats.lock().unwrap();
                 slot.running = false;
                 if current {
@@ -21516,6 +21527,11 @@ mod reliability_policy_tests {
         };
         let now = Instant::now();
         let mut slot = LocalBeats::default();
+        slot.asset = "asset".into();
+        slot.version = ("bytes".into(), None);
+        assert!(slot.matches_audio("asset", &("bytes".into(), None)));
+        assert!(!slot.matches_audio("asset", &("bytes".into(), Some(1))));
+        assert!(!slot.matches_audio("asset", &("replacement".into(), None)));
         assert!(!slot.serves(600));
         slot.finish(Some(grid(2)), 600, now);
         assert!(slot.serves(600));
