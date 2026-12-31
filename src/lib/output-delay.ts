@@ -7,7 +7,7 @@
  *   the Rust side (`crates/burrata-engine/src/output_delay.rs`) correlates microphone audio with the PCM the engine
  *   played, using the selected native mixer even when a remote server supplies the track.
  * - Browser (web player, phone browsers, LAN guests): the record lives in localStorage per browser output; the
- *   system part is `AudioContext.outputLatency + baseLatency`; "Measure exactly" records the microphone
+ *   system part is `AudioContext.outputLatency + baseLatency`; "Test sound" records the microphone
  *   (getUserMedia, HTTPS only, on a user click) against the sweeps or the media element and uses the
  *   same correlation as the Rust side (`estimateDelay`, mirrored from `estimate_delay`).
  */
@@ -17,7 +17,7 @@ export const MAX_DELAY_SECONDS = 4;
 export const MEASURE_SECONDS = 8;
 export const MIN_CONFIDENCE = 7;
 export const WEAK_MESSAGE = "Too quiet or too noisy — try again";
-export const INSECURE_MESSAGE = "Measuring needs a secure connection — use the slider";
+export const INSECURE_MESSAGE = "Microphone measurement needs a secure connection.";
 const CORRELATION_RATE = 8000;
 
 import { audioSessionType } from "./audio-session";
@@ -30,7 +30,7 @@ export function nativeDelayOutput(caps: Pick<TransportCapabilities, "tauri" | "r
   return Boolean(caps.tauri || caps.remoteServer || (caps.webPlayback && !caps.browserAudio));
 }
 
-export const REMOTE_CLICKS_MESSAGE = "The clicks would play on this device, not on the server's speakers — use the slider";
+export const REMOTE_CLICKS_MESSAGE = "The clicks would play on this device, not on the server's speakers.";
 /** Tap to clicks plays through this page. Does the music come out of the same device? */
 export function clicksReachOutput(caps: Pick<TransportCapabilities, "tauri" | "embedded" | "browserAudio">): boolean {
   return Boolean(caps.tauri || caps.embedded || caps.browserAudio);
@@ -67,12 +67,11 @@ export function effectiveMs(r: Pick<OutputDelayRecord, "systemDelayMs" | "measur
 export function formatSeconds(ms: number): string {
   return `${ms >= 0 ? "+" : "−"}${(Math.abs(ms) / 1000).toFixed(2)} s`;
 }
-/** "AirPlay Living room: +1.84 s (measured)" */
 export function describeDelay(r: OutputDelayRecord): string {
-  const source = delaySource(r);
   const name = r.kind === "airplay" && !/airplay/i.test(r.label) ? `AirPlay ${r.label}` : r.label;
-  const tag = source === "measured" ? (r.measuredMethod === "tap-beat" || r.measuredMethod === "tap-clicks" ? "measured by tapping" : "measured") : source === "system" ? "reported by system" : "not known yet";
-  return `${name}: ${source === "none" ? "0.00 s" : formatSeconds(deviceDelayMs(r))} (${tag})${r.manualAdjustMs ? `, ${formatSeconds(r.manualAdjustMs)} adjusted` : ""}`;
+  const ms = deviceDelayMs(r);
+  const source = delaySource(r) === "measured" ? "measured" : "reported by system";
+  return `Playing on: ${name} · ` + (ms ? `${(ms / 1000).toFixed(2)} s late (${source})` : "no delay");
 }
 const methodOf = (x: unknown): MeasureMethod | null => (x === "mic" || x === "tap-beat" || x === "tap-clicks" ? x : null);
 /** Parse a host `get_output_delay` / `set_output_delay` answer into a record. */
@@ -295,7 +294,7 @@ export async function measureInBrowser(audio: HTMLMediaElement, method: "signal"
   if (!canMeasureWithMic()) return { ok: false, reason: "weak", message: INSECURE_MESSAGE };
   if (method === "music" && audio.paused) return { ok: false, reason: "short", message: "Play some music, then measure" };
   const ctx = webAudioContext();
-  if (!ctx) return { ok: false, reason: "weak", message: "This browser cannot measure the delay — use the slider" };
+  if (!ctx) return { ok: false, reason: "weak", message: "This browser cannot measure the delay — use Fine adjustment" };
   await ctx.resume();
   const sink = audio.sinkId ?? "";
   const routed = ctx as AudioContext & { sinkId?: string; setSinkId?: (id: string) => Promise<void> };

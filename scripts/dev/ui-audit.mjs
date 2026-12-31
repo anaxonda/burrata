@@ -220,7 +220,7 @@ function chapterSongs() {
   };
 }
 const scenes = JSON.parse(fs.readFileSync(new URL("./ui-audit.scenes.json", import.meta.url), "utf8"));
-let failures = 0;
+let failures = 0, warmed = false;
 for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
   if (ONLY.length && !ONLY.includes(sc.name)) continue;
   if (w === 375 && !arg("vp", "") && !sc.name.startsWith("party-guest-")) continue;
@@ -230,7 +230,21 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
     if (sc.playing || (layout === "panel" && sc.scroll)) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing(sc.art, sc.scroll) });
     if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init.startsWith("auditParty(") ? `window.auditParty = ${auditParty.toString()}; ${sc.init}` : sc.init });
     if (sc.chapterSongs) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(${chapterSongs.toString()})()` });
+    // The first Vite transform can outlast the navigation delay.
+    const ready = async () => {
+      for (let i = 0; i < 800; i++) {
+        if (await p.eval("Boolean(document.querySelector('.app-shell:not([inert])')?.offsetHeight)")) return;
+        await sleep(150);
+      }
+      throw new Error(`App shell missing in ${sc.name}`);
+    };
+    if (!warmed) {
+      await p.goto(URL_BASE + "/");
+      await ready();
+      warmed = true;
+    }
     await p.goto(URL_BASE + (sc.url ?? "/") + (sc.url && theme === "light" ? "?light=1" : "") + (sc.hash ?? ""));
+    await ready();
     if (sc.heading) {
       await visible(p, ".app-shell[aria-busy=false]", "", false);
       if (sc.name.startsWith("party-host-")) {
@@ -251,7 +265,14 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
         console.error(sc.name, w, h, "failed assertion:", st.assert);
         failures++;
       }
-      if (st.eval) { const v = await p.eval(st.eval); if (st.print) console.log("EVAL", JSON.stringify(v)); }
+      if (st.eval) {
+        const v = await p.eval(st.eval);
+        if (st.print) console.log("EVAL", JSON.stringify(v));
+        if (st.expectAll && (!v || typeof v !== "object" || !Object.values(v).every(Boolean))) {
+          failures++;
+          console.error(sc.name, "layout check failed", v);
+        }
+      }
       if (st.click) await p.eval(click(st.click));
       if (st.clickText) await p.eval(`(() => { const t = ${JSON.stringify(st.clickText[1])}; const el = [...document.querySelectorAll(${JSON.stringify(st.clickText[0])})].filter(e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden"; }).filter(e => (e.textContent || "").includes(t)).sort((a, b) => (a.textContent || "").length - (b.textContent || "").length)[0]; if (!el) return false; el.click(); return true; })()`);
       await sleep(st.wait ?? 600);
@@ -273,6 +294,7 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
       }
     }
     const file = path.join(OUT, `${sc.name}${layout ? "-" + layout : ""}-${w}x${h}-${theme}.png`);
+    await ready();
     await p.shot(file);
     const ov = await p.eval(`(() => { const o = []; for (const e of document.querySelectorAll("body *")) { const b = e.getBoundingClientRect(); if (b.width && (b.right > innerWidth + 1 || b.left < -1) && getComputedStyle(e).position !== "fixed" && !e.closest("[aria-hidden=true],.sr-only")) { o.push((e.className?.baseVal ?? e.className ?? "").toString().slice(0, 40) + "@" + Math.round(b.left) + "-" + Math.round(b.right)); if (o.length > 4) break; } } return o.join(" | "); })()`);
     console.log(path.basename(file), ov ? "OVERFLOW " + ov : "", p.errors().slice(0, 2), process.env.UNK ? await p.eval("JSON.stringify([...new Set(window.__unknown)])") : "");
@@ -293,6 +315,7 @@ for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
           failures++;
           console.error(path.basename(file), phase, errors ?? "measurement failed");
         }
+        await ready();
         await p.shot(file.replace(/\.png$/, `-${phase}.png`));
       }
     }

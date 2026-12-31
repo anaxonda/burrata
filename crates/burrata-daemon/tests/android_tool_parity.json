@@ -296,6 +296,10 @@
       "reason": "",
       "status": "supported"
     },
+    "detect_beat_again": {
+      "reason": "",
+      "status": "supported"
+    },
     "detect_playing_track_segment": {
       "reason": "",
       "status": "supported"

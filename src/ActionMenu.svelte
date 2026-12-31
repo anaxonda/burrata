@@ -7,10 +7,11 @@
   import { onMount, type Snippet } from "svelte";
   import { positionContextMenu, type MenuAnchorRect } from "./lib/menu-geometry";
 
-  let { label, title, subtitle, closeLabel = "Close actions", anchor = null, anchorRect = null, anchorAlign = "end", playerHeight = 90, role = "dialog", class: className = "", children, badge, page = false, onClose }: {
+  let { label, title, subtitle, closeLabel = "Close actions", anchor = null, anchorRect = null, anchorAlign = "end", playerHeight = 90, role = "dialog", class: className = "", children, badge, page = false, dismissOnScroll = true, onClose }: {
     label: string; title?: string; subtitle?: string; closeLabel?: string;
     anchor?: { x: number; y: number } | null; anchorRect?: MenuAnchorRect | null; playerHeight?: number;
     anchorAlign?: "start" | "end";
+    dismissOnScroll?: boolean;
     role?: "dialog" | "menu"; class?: string; children: Snippet; badge?: Snippet; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; onClose: () => void;
   } = $props();
   let dialog: HTMLDialogElement;
@@ -66,7 +67,7 @@
     const trigger = document.activeElement as HTMLElement | null;
     let restoreFocus = true;
     const dismissForLayout = () => { restoreFocus = false; onClose(); };
-    const dismissForScroll = (event: Event) => { if (!(event.target instanceof Node) || !dialog.contains(event.target)) dismissForLayout(); };
+    const dismissForScroll = (event: Event) => { if (dismissOnScroll && (!(event.target instanceof Node) || !dialog.contains(event.target))) dismissForLayout(); };
     window.addEventListener("resize", dismissForLayout);
     window.addEventListener("scroll", dismissForScroll, true);
     if (page) openOverPage(dialog); else openModal(dialog);

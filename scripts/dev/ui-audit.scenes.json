@@ -603,6 +603,187 @@
   ]
  },
  {
+  "name": "np-timing-menu",
+  "playing": true,
+  "art": true,
+  "init": "(() => {\n const invoke = window.__TAURI__.core.invoke;\n window.__TAURI__.core.invoke = async (c, a) => {\n  const name = c === 'call_shared_tool' ? a.name : c;\n  if (name === 'get_output_delay') return { deviceKey:'audit', label:'Snapcast_Stream', measuredDelayMs:null, manualAdjustMs:0 };\n  if (name === 'get_current_track_lyrics') return { status:'synced', provider:'localLrc', lines:[{timeSeconds:1,text:'Under the streetlights'},{timeSeconds:80,text:'The morning train rolls by'},{timeSeconds:140,text:'A quiet sky'}] };\n  return invoke(c,a);\n };\n})();",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "click": ".player-overflow-trigger",
+    "wait": 500
+   },
+   {
+    "click": "[data-action=\"timing\"]",
+    "wait": 600
+   },
+   {
+    "click": ".open-timing-lyrics",
+    "wait": 700
+   },
+   {
+    "eval": "document.querySelector('.lyrics-timing .timing-stepper')?.scrollIntoView({block:'center'})",
+    "wait": 350
+   },
+   {
+    "click": ".lyrics-timing .timing-stepper button:last-child",
+    "wait": 350
+   },
+   {
+    "eval": "(() => {\n const line = document.querySelector('.current-lyric');\n const menu = line?.closest('dialog');\n if (!menu || !line.textContent) return 'Missing current lyric';\n if (menu.matches('.action-menu')) { const cue = document.querySelector('.lyrics-scroll p.active')?.getBoundingClientRect(); return { bannerHidden: !line.offsetHeight, besideLyrics: !!cue && cue.right <= menu.getBoundingClientRect().left }; }\n const title = menu.querySelector('.phone-sheet-title')?.getBoundingClientRect();\n const rect = line.getBoundingClientRect();\n const targets = [...menu.querySelectorAll('.lyrics-timing .timing-stepper button')].map(b => b.getBoundingClientRect());\n return { viewport:[innerWidth,innerHeight], titleVisible: !!title && title.top >= menu.getBoundingClientRect().top && title.right <= innerWidth, cueAbove:rect.top >= 0 && rect.bottom <= menu.getBoundingClientRect().top && rect.height > 0, visible:document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2) === line, fits:targets.length === 5 && targets.every(b => b.width >= 44 && b.height >= 44 && b.left >= 0 && b.right <= innerWidth && b.bottom <= innerHeight) };\n})()",
+    "expectAll": true,
+    "print": true
+   }
+  ]
+ },
+ {
+  "name": "np-timing-lyrics-closed",
+  "playing": true,
+  "art": true,
+  "init": "(() => {\n const invoke = window.__TAURI__.core.invoke;\n window.__TAURI__.core.invoke = async (c, a) => {\n  const name = c === 'call_shared_tool' ? a.name : c;\n  if (name === 'get_output_delay') return { deviceKey:'audit', label:'Snapcast_Stream', measuredDelayMs:null, manualAdjustMs:0 };\n  if (name === 'get_current_track_lyrics') return { status:'synced', provider:'localLrc', lines:[{timeSeconds:1,text:'Under the streetlights'},{timeSeconds:80,text:'The morning train rolls by'},{timeSeconds:140,text:'A quiet sky'}] };\n  return invoke(c,a);\n };\n})();",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "click": ".player-overflow-trigger",
+    "wait": 500
+   },
+   {
+    "click": "[data-action=\"timing\"]",
+    "wait": 600
+   },
+   {
+    "eval": "document.querySelector('.open-timing-lyrics')?.scrollIntoView({block:'center'})",
+    "wait": 350
+   }
+  ]
+ },
+ {
+  "name": "np-timing-no-lyrics",
+  "playing": true,
+  "art": true,
+  "init": "(() => {\n const invoke = window.__TAURI__.core.invoke;\n window.__TAURI__.core.invoke = async (c, a) => {\n  const name = c === 'call_shared_tool' ? a.name : c;\n  if (name === 'get_output_delay') return { deviceKey:'audit', label:'Snapcast_Stream', measuredDelayMs:null, manualAdjustMs:0 };\n  if (name === 'get_current_track_lyrics') return { status:'notFound', provider:'lrclib' };\n  return invoke(c,a);\n };\n})();",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "click": ".player-overflow-trigger",
+    "wait": 500
+   },
+   {
+    "click": "[data-action=\"timing\"]",
+    "wait": 600
+   }
+  ]
+ },
+ {
+  "name": "np-timing-measured",
+  "playing": true,
+  "art": true,
+  "init": "(() => {\n const invoke = window.__TAURI__.core.invoke;\n window.__TAURI__.core.invoke = async (c, a) => {\n  const name = c === 'call_shared_tool' ? a.name : c;\n  if (name === 'get_output_delay' || name === 'set_output_delay') return { deviceKey:'audit', label:'Snapcast_Stream', measuredDelayMs:1200, manualAdjustMs:120 };\n  if (name === 'get_current_track_lyrics') return { status:'synced', provider:'localLrc', lines:[{timeSeconds:1,text:'Under the streetlights'},{timeSeconds:80,text:'The morning train rolls by'},{timeSeconds:140,text:'A quiet sky'}] };\n  return invoke(c,a);\n };\n})();",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "click": ".player-overflow-trigger",
+    "wait": 500
+   },
+   {
+    "click": "[data-action=\"timing\"]",
+    "wait": 600
+   },
+   {
+    "eval": "document.querySelector('.dm .od > section:first-child')?.scrollIntoView({block:'center'})",
+    "wait": 350
+   }
+  ]
+ },
+ {
+  "name": "lyrics-menu",
+  "playing": true,
+  "art": true,
+  "init": "(() => {\n const invoke = window.__TAURI__.core.invoke;\n window.__TAURI__.core.invoke = async (c, a) => {\n  const name = c === 'call_shared_tool' ? a.name : c;\n  if (name === 'get_output_delay') return { deviceKey:'audit', label:'Snapcast_Stream', measuredDelayMs:1200, manualAdjustMs:0 };\n  if (name === 'get_current_track_lyrics') return { status:'synced', provider:'localLrc', lines:[{timeSeconds:1,text:'Under the streetlights'},{timeSeconds:80,text:'The morning train rolls by'},{timeSeconds:140,text:'A quiet sky'}] };\n  return invoke(c,a);\n };\n})();",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1500
+   },
+   {
+    "click": ".player-overflow-trigger",
+    "wait": 500
+   },
+   {
+    "click": "[data-action=\"timing\"]",
+    "wait": 600
+   },
+   {
+    "click": ".open-timing-lyrics",
+    "wait": 700
+   },
+   {
+    "click": "[aria-label=\"Timing and controls\"] :is(.action-menu-close,.phone-sheet-title button)",
+    "wait": 450
+   },
+   {
+    "click": ".lyrics-menu summary",
+    "wait": 450
+   },
+   {
+    "eval": "document.querySelector('.lyrics-menu .lyrics-timing-link')?.scrollIntoView({block:'center'})",
+    "wait": 350
+   }
+  ]
+ },
+ {
+  "name": "settings-output-delay",
+  "playing": true,
+  "art": true,
+  "init": "(() => {\n const invoke = window.__TAURI__.core.invoke;\n window.__TAURI__.core.invoke = async (c, a) => {\n  const name = c === 'call_shared_tool' ? a.name : c;\n  if (name === 'get_output_delay') return { deviceKey:'audit', label:'Snapcast_Stream', measuredDelayMs:1200, manualAdjustMs:0 };\n  if (name === 'get_current_track_lyrics') return { status:'synced', provider:'localLrc', lines:[{timeSeconds:1,text:'Under the streetlights'},{timeSeconds:80,text:'The morning train rolls by'},{timeSeconds:140,text:'A quiet sky'}] };\n  return invoke(c,a);\n };\n})();",
+  "steps": [
+   {
+    "click": ".header-settings, .phone-tab[aria-label='Settings']",
+    "wait": 1200
+   },
+   {
+    "clickText": [
+     "button,a,li,[role=button],[role=tab],span,div",
+     "Playback"
+    ]
+   },
+   {
+    "wait": 1200
+   },
+   {
+    "eval": "document.querySelector('#output-delay .od > section:first-child')?.scrollIntoView({block:'center'})",
+    "wait": 350
+   }
+  ]
+ },
+ {
   "name": "np-display-menu",
   "playing": true,
   "art": true,

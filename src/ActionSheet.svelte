@@ -13,7 +13,7 @@
   import type { ActionEntry, ActionGroup } from "./lib/track-actions";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
 
-  let { label, title, subtitle, groups, anchor = null, anchorRect = null, anchorAlign = "end", playerHeight = 90, class: className = "", closeLabel = "Close actions", onClose, badge, extra, closeAfterRun = true, forcePhone }: {
+  let { label, title, subtitle, groups, anchor = null, anchorRect = null, anchorAlign = "end", playerHeight = 90, class: className = "", closeLabel = "Close actions", onClose, badge, extra, closeAfterRun = true, dismissOnScroll = true, forcePhone }: {
     label: string; title?: string; subtitle?: string; groups: readonly ActionGroup[];
     anchor?: { x: number; y: number } | null; anchorRect?: MenuAnchorRect | null; anchorAlign?: "start" | "end"; playerHeight?: number;
     class?: string; closeLabel?: string; onClose: () => void;
@@ -22,6 +22,7 @@
     /** Extra rows (sub-lists, custom controls) rendered after the groups in either layout. */
     extra?: Snippet;
     closeAfterRun?: boolean;
+    dismissOnScroll?: boolean;
     /** Explicit layout: true = bottom sheet, false = popover; default follows the phone breakpoint. */
     forcePhone?: boolean;
   } = $props();
@@ -63,7 +64,7 @@
     {/if}
   </PhoneSheet>
 {:else}
-  <ActionMenu class={className} {label} {title} {subtitle} {closeLabel} {anchor} {anchorRect} {anchorAlign} {playerHeight} {onClose} {badge}>
+  <ActionMenu {dismissOnScroll} class={className} {label} {title} {subtitle} {closeLabel} {anchor} {anchorRect} {anchorAlign} {playerHeight} {onClose} {badge}>
     {#if confirming}
       <p class="confirm-note">{confirming.confirm}</p>
       <button type="button" class="destructive confirm-action" onclick={() => run(confirming!)}><MenuIcon name="trash" /><span>{confirming.label}</span></button>

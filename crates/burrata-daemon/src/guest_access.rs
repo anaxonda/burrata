@@ -2245,6 +2245,7 @@ mod tests {
         for tool in [
             "get_beat_correction",
             "set_beat_correction",
+            "detect_beat_again",
             "get_live_playback_estimates",
             "set_waveform_demand",
         ] {

@@ -1040,3 +1040,15 @@ it("keeps an AI Soulseek download unverified without a playback upload to reject
   expect(target.querySelector('[data-testid="match-note"]')?.textContent).toBe("Matched by AI, not verified");
   expect(target.querySelector('[data-testid="reject-match"]')).toBeNull();
 });
+
+it("offers beat detection beside the tempo for a song outside playback", async () => {
+  const run = vi.fn();
+  const target = render({ ...radioTrack, id: "file", provider: "local", providerId: "file", provenance: {}, bpm: 123 },
+    { detect: { run, status: "No steady beat found" } });
+  await settle();
+  const action = [...target.querySelectorAll("button")].find(b => b.textContent === "Detect again")!;
+  action.click();
+  expect(run).toHaveBeenCalledOnce();
+  expect(action.closest("dl")?.textContent).toContain("123 BPM");
+  expect(action.closest("dd")?.textContent).toContain("No steady beat found");
+});
