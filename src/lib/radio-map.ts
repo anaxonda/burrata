@@ -66,6 +66,60 @@ export function globeTextureProjector(center: MapPoint) {
   };
 }
 
+/** Move the point under the gesture's starting position to its new position. */
+export function zoomMapAt(
+  view: MapView, nextZoom: number, from: MapPoint, to: MapPoint, projection: MapProjection, aspect: number,
+): MapView {
+  const zoom = Math.min(maxMapZoom, Math.max(1, nextZoom));
+  if (zoom === view.zoom && from.x === to.x && from.y === to.y) return view;
+  if (projection === "map") {
+    return limitMapView({
+      x: view.x + (from.x - 0.5) / view.zoom - (to.x - 0.5) / zoom,
+      y: view.y + (from.y - 0.5) / view.zoom - (to.y - 0.5) / zoom,
+      zoom,
+    });
+  }
+
+  // A tap outside the sphere anchors to the nearest point on its limb.
+  function globeOffset(point: MapPoint, scale: number) {
+    const x = (point.x - 0.5) * 2 * aspect / scale;
+    const y = (0.5 - point.y) * 2 / scale;
+    const radius = Math.hypot(x, y);
+    const factor = radius > 1 - 1e-12 ? (1 - 1e-12) / radius : 1;
+    return { x: x * factor, y: y * factor };
+  }
+  const start = globeOffset(from, view.zoom);
+  const point = { x: view.x, y: view.y };
+  globeTextureProjector(view)(start.x, start.y, point);
+  const target = globeOffset(to, zoom);
+  const phi = latitude(point.y);
+  const cosPhi = Math.cos(phi);
+  const clampUnit = (value: number) => Math.min(1, Math.max(-1, value));
+  // East = cos(phi) sin(delta), so there can be two camera longitudes.
+  // For each, solve the north offset with the point on the visible hemisphere.
+  const east = Math.asin(clampUnit(target.x / cosPhi));
+  let nearest: MapView = { ...view, zoom };
+  let bestError = Infinity, bestTurn = Infinity;
+  for (const delta of [east, Math.PI - east]) {
+    const north = Math.sin(phi), depth = cosPhi * Math.cos(delta);
+    const radius = Math.hypot(north, depth);
+    const center = Math.atan2(north, depth) - Math.asin(radius ? clampUnit(target.y / radius) : 0);
+    const centerLatitude = ((center + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+    const candidate = limitMapView({ x: point.x - delta / (2 * Math.PI), y: 0.5 - centerLatitude / Math.PI, zoom }, projection);
+    const projected = globePosition(point, candidate, aspect);
+    if (!projected) continue;
+    const error = Math.hypot(projected.x - (0.5 + target.x * zoom / (2 * aspect)),
+      projected.y - (0.5 - target.y * zoom / 2));
+    const turn = Math.hypot(((candidate.x - view.x + 1.5) % 1) - 0.5, candidate.y - view.y);
+    if (error < bestError - 1e-9 || (Math.abs(error - bestError) <= 1e-9 && turn < bestTurn)) {
+      nearest = candidate;
+      bestError = error;
+      bestTurn = turn;
+    }
+  }
+  return nearest;
+}
+
 export function fitRadioMap(positions: readonly MapPoint[], projection: MapProjection): MapView {
   if (!positions.length) return worldView;
   const first = positions[0]!.x;

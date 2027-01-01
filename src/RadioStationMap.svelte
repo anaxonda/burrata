@@ -1,16 +1,18 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { tick } from "svelte";
   import type { RadioStation } from "./RadioView.svelte";
   import { clusterStations, limitMapView, mapPinSize, maxMapZoom, stationPoint, worldView, type MapProjection, type MapView } from "./lib/radio-map";
   import { drawRadioGlobe, drawRadioMap } from "./lib/radio-map-render";
+  import { installMapGestures } from "./lib/radio-map-gestures";
 
-  let { stations, sortedResults, view, projection, expanded = false, selectedId, onSelect, onView, onOpen, onPlay }: {
+  let { stations, sortedResults, view, projection, expanded = false, hideEmptyHint = false, selectedId, onSelect, onView, onOpen, onPlay }: {
     stations: RadioStation[];
     /** Sorting rows must not change the map's cluster positions or identities. */
     sortedResults: RadioStation[];
     view: MapView;
     projection: MapProjection;
     expanded?: boolean;
+    hideEmptyHint?: boolean;
     selectedId: string;
     onSelect: (id: string) => void;
     onView: (view: MapView) => void;
@@ -19,6 +21,7 @@
   } = $props();
 
   let canvas = $state<HTMLCanvasElement>();
+  let viewport = $state<HTMLDivElement>();
   let width = $state(0);
   const globe = $derived(projection === "globe");
   let selectedStations = $state<HTMLUListElement>();
@@ -37,8 +40,6 @@
     const ids = new Set(group.stations.map(station => station.id));
     return sortedResults.filter(station => ids.has(station.id));
   });
-  const touchDragSlop = 10; // CSS pixels
-  let drag: { id: number; x: number; y: number; view: MapView; touch: boolean } | null = null;
   let dragging = $state(false);
 
   $effect(() => {
@@ -53,6 +54,21 @@
     return () => cancelAnimationFrame(frame);
   });
 
+  $effect(() => {
+    const surface = canvas, element = viewport, mode = projection, modal = expanded;
+    if (!surface || !element) return;
+    return installMapGestures(element, surface, {
+      projection: mode,
+      expanded: modal,
+      getView: () => view,
+      onView: next => onView(next),
+      onMoving: moving => { dragging = moving; },
+      onTapPin: id => {
+        if (clusters.some(cluster => cluster.id === id)) void selectLocation(id, false);
+      },
+    });
+  });
+
   function changeView(next: MapView) {
     onView(limitMapView(next, projection));
   }
@@ -63,27 +79,6 @@
   function pan(x: number, y: number) {
     changeView({ ...view, x: view.x + x / view.zoom, y: view.y + y / view.zoom });
   }
-  function startDrag(event: PointerEvent & { currentTarget: HTMLCanvasElement }) {
-    const touch = event.pointerType === "touch";
-    if (drag || event.button !== 0 || !canPan || (touch && !event.isPrimary)) return;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, view, touch };
-    if (touch) window.addEventListener("pointerdown", cancelOnSecondTouch, true);
-  }
-  function clearDrag() {
-    if (drag?.touch) window.removeEventListener("pointerdown", cancelOnSecondTouch, true);
-    drag = null;
-    dragging = false;
-  }
-  function cancelOnSecondTouch(event: PointerEvent) {
-    // A second contact can land on a pin or outside the map.
-    if (event.pointerType === "touch" && !event.isPrimary) clearDrag();
-  }
-  function endDrag(event: PointerEvent) {
-    if (drag?.id === event.pointerId) clearDrag();
-  }
-  onDestroy(clearDrag);
-
   async function selectLocation(id: string, fromKeyboard: boolean) {
     const next = selected?.id === id ? "" : id;
     onSelect(next);
@@ -97,43 +92,18 @@
     await tick();
     selectedStations?.focus({ preventScroll: true });
   }
-
-  function moveDrag(event: PointerEvent & { currentTarget: HTMLCanvasElement }) {
-    if (!drag || drag.id !== event.pointerId) return;
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    if (drag.touch && !dragging) {
-      const sideways = Math.abs(dx);
-      const vertical = Math.abs(dy);
-      if (Math.max(sideways, vertical) < touchDragSlop) return;
-      // Leave vertical gestures to native scrolling before it dispatches pointercancel.
-      if (vertical >= sideways) {
-        clearDrag();
-        return;
-      }
-    }
-    const { clientWidth, clientHeight } = event.currentTarget;
-    if (!clientWidth || !clientHeight) return;
-    dragging = true;
-    changeView({
-      ...drag.view,
-      x: drag.view.x - dx / (clientWidth * drag.view.zoom),
-      y: drag.view.y - dy / (clientHeight * drag.view.zoom),
-    });
-  }
 </script>
 
 <div class="radio-station-map" class:globe class:expanded>
-  <div class="map-viewport" bind:clientWidth={width} style:--pin-size={`${mapPinSize}px`}>
-    <canvas bind:this={canvas} width={globe ? 600 : 1200} height="600" class:can-drag={canPan} aria-hidden="true"
-      onpointerdown={startDrag} onpointermove={moveDrag} onpointerup={endDrag}
-      onpointercancel={endDrag} onlostpointercapture={endDrag}></canvas>
+  <div class="map-viewport" bind:this={viewport} bind:clientWidth={width} style:--pin-size={`${mapPinSize}px`}>
+    <canvas bind:this={canvas} width={globe ? 600 : 1200} height="600" class:can-drag={canPan} aria-hidden="true"></canvas>
     {#if globe}
       <span class="globe-shade" aria-hidden="true" style:--radius={`${view.zoom * 50}%`}></span>
     {/if}
     {#each clusters as cluster (cluster.id)}
       {@const single = cluster.stations.length === 1 ? cluster.stations[0] : undefined}
       <button type="button" class="map-pin" class:pin-single={Boolean(single)} class:pin-active={selected?.id === cluster.id}
+        data-location-id={cluster.id}
         aria-label={single ? `Select ${single.name} on map` : `${cluster.stations.length} stations near this location`}
         aria-pressed={selected?.id === cluster.id} aria-controls={selected?.id === cluster.id ? selectedStationsId : undefined} title={single?.name}
         style:left={`clamp(${mapPinSize / 2}px, ${cluster.x * 100}%, calc(100% - ${mapPinSize / 2}px))`}
@@ -144,11 +114,13 @@
     {/each}
   </div>
   <div class="map-tools">
-  <p class="map-status" role="status">
-    {#if withLocation.length}{withLocation.length} of {stations.length} stations have a reported location.
-    {:else if stations.length}These stations have not reported map locations.
-    {:else}Search by station name, country or genre to see reported locations.{/if}
-  </p>
+  {#if withLocation.length || stations.length || !hideEmptyHint}
+    <p class="map-status" role="status">
+      {#if withLocation.length}{withLocation.length} of {stations.length} stations have a reported location.
+      {:else if stations.length}These stations have not reported map locations.
+      {:else}Search by station name, country or genre to see reported locations.{/if}
+    </p>
+  {/if}
   <div class="map-controls" role="group" aria-label="Station map controls">
     <div class="map-control-group" role="group" aria-label="Zoom">
       <button type="button" aria-label="Zoom in" disabled={view.zoom >= maxMapZoom} onclick={() => zoom(2)}>+</button>
@@ -200,7 +172,9 @@
   :global(.app-shell.light) .map-viewport { --radio-map-water: #d5e5e7; }
   :global(.app-shell[data-print-palette]) .map-viewport { --radio-map-water: var(--raised); }
   canvas { display: block; width: 100%; height: 100%; }
-  canvas.can-drag { cursor: grab; touch-action: pan-y pinch-zoom; }
+  .map-viewport { touch-action: pan-y; }
+  .expanded .map-viewport { touch-action: none; }
+  canvas.can-drag { cursor: grab; }
   canvas.can-drag:active { cursor: grabbing; }
   .globe-shade {
     position: absolute;

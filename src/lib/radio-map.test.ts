@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clusterStations, fitRadioMap, globePosition, globeTextureProjector, limitMapView, stationPoint, worldView } from "./radio-map";
+import { clusterStations, fitRadioMap, globePosition, globeTextureProjector, limitMapView, mapPosition, stationPoint, worldView, zoomMapAt } from "./radio-map";
 
 describe("radio station map", () => {
   it("maps a reported coordinate pair and ignores absent or invalid coordinates", () => {
@@ -107,6 +107,41 @@ describe("radio station map", () => {
       expect(projected.y).toBeGreaterThanOrEqual(0);
       expect(projected.y).toBeLessThanOrEqual(1);
     }
+  });
+
+  it("keeps the flat-map coordinate under a moving pinch center", () => {
+    const view = { x: 0.55, y: 0.4, zoom: 2 };
+    const location = { x: 0.65, y: 0.28 };
+    const center = { x: 0.55, y: 0.45 };
+    const next = zoomMapAt(view, 3, mapPosition(location, view), center, "map", 2);
+    expect(mapPosition(location, next)).toEqual({ x: expect.closeTo(center.x), y: expect.closeTo(center.y) });
+    expect(zoomMapAt(view, 0, center, center, "map", 2)).toEqual(worldView);
+    expect(zoomMapAt(view, 16, center, center, "map", 2).zoom).toBe(8);
+  });
+
+  it("anchors globe zoom off center at the date line and in both hemispheres", () => {
+    for (const y of [0.22, 0.5, 0.78]) {
+      const view = { x: 0.98, y, zoom: 2 };
+      const location = { x: 0.02, y: y + 0.025 };
+      const start = globePosition(location, view, 1)!;
+      const end = { x: start.x - 0.03, y: start.y + 0.04 };
+      for (const zoom of [1.5, 4]) {
+        const next = zoomMapAt(view, zoom, start, end, "globe", 1);
+        expect(next.zoom).toBe(zoom);
+        expect(globePosition(location, next, 1)).toEqual({ x: expect.closeTo(end.x, 8), y: expect.closeTo(end.y, 8) });
+      }
+    }
+  });
+
+  it("keeps a globe zoom from an empty corner near the touched limb", () => {
+    const corner = { x: 0, y: 0 };
+    const next = zoomMapAt(worldView, 2, corner, corner, "globe", 1);
+    expect(next.zoom).toBe(2);
+    expect(next.x).toBeLessThan(0.5);
+    expect(next.y).toBeLessThan(0.5);
+    const location = { x: 0, y: 0 };
+    globeTextureProjector(worldView)(-Math.SQRT1_2 + 1e-10, Math.SQRT1_2 - 1e-10, location);
+    expect(globePosition(location, next, 1)).toEqual({ x: expect.closeTo(0, 3), y: expect.closeTo(0, 3) });
   });
 
 });

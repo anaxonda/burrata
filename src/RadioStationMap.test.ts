@@ -5,32 +5,38 @@ import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import RadioStationMap from "./RadioStationMap.svelte";
-import { worldView, type MapProjection, type MapView } from "./lib/radio-map";
+import type { RadioStation } from "./RadioView.svelte";
+import { mapPosition, worldView, type MapProjection, type MapView } from "./lib/radio-map";
 
 let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
-async function show(projection: MapProjection = "globe") {
+const station: RadioStation = {
+  id: "sample-1", name: "Sample Station", sourceUrl: "", streamUrl: "", location: { longitude: 0, latitude: 0 },
+};
+
+async function show(projection: MapProjection = "globe", expanded = false, stations: RadioStation[] = [], zoom?: number) {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-  const view = { ...worldView, zoom: projection === "map" ? 2 : 1 };
+  const view = { ...worldView, zoom: zoom ?? (projection === "map" ? 2 : 1) };
   const onView = vi.fn<(next: MapView) => void>();
+  const onSelect = vi.fn<(id: string) => void>();
+  const onPlay = vi.fn<(value: RadioStation) => void>();
+  const onOpen = vi.fn<(value: RadioStation) => void>();
   const instance = mount(RadioStationMap, {
     target: document.body,
-    props: { stations: [], sortedResults: [], view, projection, selectedId: "", onSelect: vi.fn(), onView, onOpen: vi.fn() },
+    props: { stations, sortedResults: stations, view, projection, expanded, selectedId: "", onSelect, onView, onOpen, onPlay },
   });
   cleanup = () => unmount(instance);
   const canvas = document.body.querySelector("canvas")!;
-  Object.defineProperties(canvas, {
-    clientWidth: { value: 200 },
-    clientHeight: { value: projection === "map" ? 100 : 200 },
-  });
-  // Svelte attaches the canvas pointercancel listener after mounting.
+  const height = projection === "map" ? 100 : 200;
+  vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, height));
   await tick();
-  return { canvas, onView, view };
+  return { canvas, onView, onSelect, onPlay, onOpen, view };
 }
 
 function pointer(target: EventTarget, type: string, init: PointerEventInit = {}) {
@@ -107,4 +113,143 @@ it("ignores a nonprimary touch on the map", async () => {
   pointer(canvas, "pointerdown", { isPrimary: false });
   pointer(canvas, "pointermove", { isPrimary: false, clientX: 30 });
   expect(onView).not.toHaveBeenCalled();
+});
+
+
+it.each(["globe", "map"] as const)("drags vertically in the expanded %s", async projection => {
+  const { canvas, onView, view } = await show(projection, true);
+  pointer(canvas, "pointerdown", { clientX: 80, clientY: 50 });
+  pointer(canvas, "pointermove", { clientX: 80, clientY: 70 });
+  expect(onView).toHaveBeenCalledExactlyOnceWith({ x: 0.5, y: 0.4, zoom: view.zoom });
+});
+
+it.each([
+  { projection: "map", expanded: false, y: 50 },
+  { projection: "map", expanded: true, y: 50 },
+  { projection: "globe", expanded: false, y: 100 },
+  { projection: "globe", expanded: true, y: 100 },
+] as const)("pinches from unit zoom on $projection (expanded: $expanded)", async ({ projection, expanded, y }) => {
+  const { canvas, onView } = await show(projection, expanded, [], 1);
+  pointer(canvas, "pointerdown", { clientX: 80, clientY: y });
+  pointer(canvas, "pointerdown", { clientX: 120, clientY: y, pointerId: 2, isPrimary: false });
+  pointer(canvas, "pointermove", { clientX: 60, clientY: y });
+  pointer(canvas, "pointermove", { clientX: 140, clientY: y, pointerId: 2, isPrimary: false });
+  expect(onView).toHaveBeenLastCalledWith({ x: 0.5, y: 0.5, zoom: 2 });
+
+  pointer(canvas, "pointerup", { clientX: 140, clientY: y, pointerId: 2, isPrimary: false });
+  pointer(canvas, "pointermove", { clientX: 20, clientY: y });
+  expect(onView).toHaveBeenCalledTimes(2);
+  pointer(canvas, "pointerup", { clientX: 20, clientY: y });
+  pointer(canvas, "pointerdown", { clientX: 80, clientY: y, pointerId: 3 });
+  pointer(canvas, "pointerdown", { clientX: 120, clientY: y, pointerId: 4, isPrimary: false });
+  pointer(canvas, "pointermove", { clientX: 140, clientY: y, pointerId: 4, isPrimary: false });
+  expect(onView).toHaveBeenCalledTimes(3);
+});
+
+it("cancels a pinch when a third finger reaches the viewport", async () => {
+  const { canvas, onView } = await show();
+  pointer(canvas, "pointerdown", { clientX: 80 });
+  pointer(canvas, "pointerdown", { clientX: 120, pointerId: 2, isPrimary: false });
+  pointer(canvas, "pointerdown", { clientX: 140, pointerId: 3, isPrimary: false });
+  pointer(canvas, "pointermove", { clientX: 60 });
+  expect(onView).not.toHaveBeenCalled();
+});
+
+it("selects a single touching pin once and honors a keyboard click immediately", async () => {
+  vi.useFakeTimers();
+  const { onSelect, onPlay, onOpen } = await show("map", false, [station]);
+  const pin = document.body.querySelector<HTMLButtonElement>(".map-pin")!;
+  const at = { clientX: 100, clientY: 50 };
+  pointer(pin, "pointerdown", at);
+  pointer(pin, "pointerup", at);
+  expect(pointer(pin, "click", { ...at, detail: 1 })).toBe(false);
+  vi.runOnlyPendingTimers();
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(station.id);
+  pin.click();
+  expect(onSelect).toHaveBeenCalledTimes(2);
+  expect(onPlay).not.toHaveBeenCalled();
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
+it("uses the double tap location as the zoom anchor even when the first tap hits a pin", async () => {
+  vi.useFakeTimers();
+  const { canvas, onView, onSelect } = await show("map", false, [station], 1);
+  const pin = document.body.querySelector<HTMLButtonElement>(".map-pin")!;
+  const at = { clientX: 120, clientY: 60 };
+  pointer(pin, "pointerdown", at);
+  pointer(pin, "pointerup", at);
+  pointer(canvas, "pointerdown", { ...at, pointerId: 2 });
+  pointer(canvas, "pointerup", { ...at, pointerId: 2 });
+  vi.runOnlyPendingTimers();
+  expect(onView).toHaveBeenCalledOnce();
+  const next = onView.mock.calls[0]![0];
+  expect(next.zoom).toBe(2);
+  expect(mapPosition({ x: 0.6, y: 0.6 }, next)).toEqual({ x: expect.closeTo(0.6), y: expect.closeTo(0.6) });
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it("ignores a two-finger tap on the pin and a Play button outside the map viewport", async () => {
+  vi.useFakeTimers();
+  const { onView, onSelect, onPlay } = await show("map", true, [station]);
+  const pin = document.body.querySelector<HTMLButtonElement>(".map-pin")!;
+  const play = document.body.querySelector<HTMLButtonElement>('[aria-label="Play Sample Station from map"]')!;
+  const second = { clientX: 140, clientY: 320, pointerId: 2, isPrimary: false };
+  pointer(pin, "pointerdown", { clientX: 100, clientY: 50 });
+  pointer(play, "pointerdown", second);
+  pointer(play, "pointerup", second);
+  expect(pointer(play, "click", { ...second, detail: 1 })).toBe(false);
+  pointer(pin, "pointerup", { clientX: 100, clientY: 50 });
+  expect(pointer(pin, "click", { clientX: 100, clientY: 50, detail: 1 })).toBe(false);
+  vi.runOnlyPendingTimers();
+  expect(onView).not.toHaveBeenCalled();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onPlay).not.toHaveBeenCalled();
+  play.click();
+  expect(onPlay).toHaveBeenCalledExactlyOnceWith(station);
+});
+
+it.each(["pointercancel", "lostpointercapture"] as const)("ends a pinch on %s without turning the remaining touch into a tap", async event => {
+  vi.useFakeTimers();
+  const { canvas, onView, onSelect } = await show("globe", false, [station]);
+  const pin = document.body.querySelector<HTMLButtonElement>(".map-pin")!;
+  const second = { clientX: 150, clientY: 100, pointerId: 2, isPrimary: false };
+  pointer(pin, "pointerdown", { clientX: 100, clientY: 100 });
+  pointer(canvas, "pointerdown", second);
+  pointer(canvas, "pointermove", { ...second, clientX: 175 });
+  expect(onView).toHaveBeenCalledOnce();
+  pointer(canvas, event, second);
+  pointer(pin, "pointermove", { clientX: 125, clientY: 100 });
+  pointer(pin, "pointerup", { clientX: 100, clientY: 100 });
+  vi.runOnlyPendingTimers();
+  expect(onView).toHaveBeenCalledOnce();
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it("does not zoom or select from two stationary touches on a map pin", async () => {
+  vi.useFakeTimers();
+  const { onView, onSelect } = await show("map", false, [station], 1);
+  const pin = document.body.querySelector<HTMLButtonElement>(".map-pin")!;
+  const first = { clientX: 90, clientY: 50 };
+  const second = { clientX: 110, clientY: 50, pointerId: 2, isPrimary: false };
+  pointer(pin, "pointerdown", first);
+  pointer(pin, "pointerdown", second);
+  pointer(pin, "pointerup", second);
+  pointer(pin, "pointerup", first);
+  expect(pointer(pin, "click", { ...first, detail: 1 })).toBe(false);
+  vi.runOnlyPendingTimers();
+  expect(onView).not.toHaveBeenCalled();
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it("drops a pending pin tap when the map unmounts", async () => {
+  vi.useFakeTimers();
+  const { onSelect } = await show("globe", false, [station]);
+  const pin = document.body.querySelector<HTMLButtonElement>(".map-pin")!;
+  const at = { clientX: 100, clientY: 100 };
+  pointer(pin, "pointerdown", at);
+  pointer(pin, "pointerup", at);
+  await cleanup?.();
+  cleanup = undefined;
+  vi.runOnlyPendingTimers();
+  expect(onSelect).not.toHaveBeenCalled();
 });
