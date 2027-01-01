@@ -14957,13 +14957,6 @@ describe("native playback frontend", () => {
     directory.value = "Station draft";
     directory.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>(".radio-directory-options button")]
-      .find(button => button.textContent?.trim() === "Saved stations")!.click();
-    await settle();
-    const radioFilter = document.querySelector<HTMLInputElement>('.radio-page [aria-label="Filter stations"]')!;
-    radioFilter.value = "Mix";
-    radioFilter.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
     type("tracks").click();
     await waitFor(() => expect(document.querySelector(".source-results")?.textContent).toContain(track.title));
     await settle();
@@ -14975,11 +14968,7 @@ describe("native playback frontend", () => {
     expect(mocks.call).not.toHaveBeenCalledWith("search_radio_stations", expect.anything());
 
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
-    await waitFor(() => expect(document.querySelector<HTMLInputElement>('.radio-page [aria-label="Filter stations"]')?.value).toBe("Mix"));
-    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
     await waitFor(() => expect(document.querySelector<HTMLInputElement>('.radio-page [aria-label="Search internet radio"]')?.value).toBe("Station draft"));
-    document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();
-    await waitFor(() => expect(document.querySelector<HTMLInputElement>('.radio-page [aria-label="Filter stations"]')?.value).toBe("Mix"));
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();
     await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Route fixture"));
     expect(reads()).toBe(before);

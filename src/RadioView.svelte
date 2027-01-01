@@ -735,6 +735,7 @@
   });
 </script>
 
+{#snippet discoverButton()}<button type="button" class="discover-stations" aria-label="Discover stations" title="Discover stations" onclick={() => ownerDiscovery?.onShow(true)}>{mobileBack ? "Discover" : "Discover stations"}</button>{/snippet}
 <section bind:this={pageElement} class="radio-page" class:directory={browsingDirectory} aria-label="Radio">
   <header class="page-heading" class:station-hero={Boolean(mobileBack && selectedStation)}>
     {#if mobileBack && selectedStation}<div class="hero-back">{@render mobileBack()}</div>{/if}
@@ -748,25 +749,20 @@
     {/if}
     <div class="station-copy">
       {#if !browsingDirectory}<p class="eyebrow">LIVE RADIO</p>{/if}
-      <h1>{selectedStation?.name ?? "Radio"}</h1>
+      <h1>{selectedStation?.name ?? (ownerDiscovery?.show ? "Discover stations" : "Radio")}</h1>
       {#if !browsingDirectory}
         <p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p>
       {/if}
-    </div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div>
-    {#if selectedStationWebsite || stationPlace}
+    </div>{#if mobileBack && ownerDiscovery && !ownerDiscovery.show && !selectedStation}{@render discoverButton()}{/if}{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div>
+    {#if selectedStationWebsite || stationPlace || (!mobileBack && ownerDiscovery && !ownerDiscovery.show)}
       <div class="heading-actions">
+        {#if !mobileBack && ownerDiscovery && !ownerDiscovery.show}{@render discoverButton()}{/if}
         {#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a>{/if}
         {#if stationPlace}<button type="button" class="station-place-link" aria-label={`Explore artists here · ${stationPlace.name}`} onclick={() => onExploreStationPlace?.(stationPlace.entry)}>Explore artists here</button>{/if}
       </div>
     {/if}
   </header>
   {@render discoveryTabs?.()}
-  {#if ownerDiscovery && (!ownerDiscovery.show || !selectedStation)}
-    <div class="radio-directory-options" role="group" aria-label="Your stations and directory">
-      <button type="button" aria-pressed={!ownerDiscovery.show} onclick={() => ownerDiscovery?.onShow(false)}>Saved stations</button>
-      <button type="button" aria-pressed={ownerDiscovery.show} onclick={() => ownerDiscovery?.onShow(true)}>Discover stations</button>
-    </div>
-  {/if}
   {#if !directory && loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
   {#snippet stationCards(shown: RadioStation[])}<nav class="stations" aria-label="Radio stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
     {#each shown as station (station.id)}

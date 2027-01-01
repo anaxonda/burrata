@@ -11865,6 +11865,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (selectedRadioStationId !== station.id) {
       rememberRoute();
       selectedRadioStationId = station.id;
+      if (radioStations.some(row => row.id === station.id)) ownerRadioDiscoveryOpen = false;
     }
   }
   function tuneOwnerDirectoryStation(station: RadioStation) {
@@ -11884,9 +11885,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!hostTools || !candidate || !isPublicRadioStation(candidate.id)) return;
     radioStations = await call<RadioStation[]>("add_radio_station", { station: candidate });
   }
-  /** Open the same Radio page from its shortcut or from Search. */
-  async function openRadioDirectory(fromDiscovery = false) {
-    const discover = hostTools && fromDiscovery;
+  /** Open the same Radio page from its shortcut or from Search. Search and "Discover" show the directory. */
+  async function openRadioDirectory(fromDiscovery = false, directory = fromDiscovery) {
+    const discover = hostTools && directory;
     if (view !== "radio") {
       selectedRadioStationId = "";
       showRadioFavorites = false;
@@ -15468,10 +15469,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <h1 class="mobile-list-title">{sections.radio}</h1>
           {@render mobileListBack()}
           <ListHeader bind:value={phoneRadioFilter} ariaLabel="Filter stations" listName="stations" />
+          {#if hostTools}<button type="button" class="mobile-list-navigation discover-stations" aria-label="Discover stations" title="Discover stations" onclick={() => void openRadioDirectory(false, true)}>Discover</button>{/if}
           <button type="button" class="icon-button mobile-list-navigation" aria-label="Add radio station" title="Add radio station" onclick={() => showAddRadio = true}>＋</button>
           {@render partyButton()}
         </header>
-        {@render radioDiscoveryTabs()}
         {#each radioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
           <ListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
             {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} name={station.name} />{/snippet}
@@ -15924,7 +15925,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if searchRelease}<ReleaseView mobileBack={phone ? mobilePartyBack : undefined} {getReleaseEditions} loadDiscogsHistory={discogsHistoryAllowed ? loadDiscogsHistory : undefined} {discogsHistoryScope} onOpenEdition={edition => void openSearchAlbum(edition)} onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={webDevice.canAddToPlaylist ? addAlbumToPlaylist : undefined} onPlayAlbum={playReleaseAlbum} onChooseSources={canManageAlbumSources && searchReleaseTracks.length ? () => openAlbumSources({ trackId: searchReleaseTracks[0]!.id }) : undefined} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
 <LazyView loader={loadSearchPanel} label="search" componentProps={{ ...searchPanelProps, partyButton: phone ? partyButton : undefined }} onInstance={captureSearchPanelInstance} />{/if}
     {:else if view === "radio"}
-      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioDiscoveryTabs, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioFromSearch && (!hostTools || ownerRadioDiscoveryOpen) ? radioDiscoveryTabs : undefined, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
     {:else if view === "places" && artistPlaces && currentArtistPlaces(artistPlaces)}
       {@const active = artistPlaces}
       {#if active.entry.source !== "library"}{@render discoveryTabs("places")}{/if}
