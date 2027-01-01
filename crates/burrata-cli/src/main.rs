@@ -16,7 +16,9 @@ use std::time::Duration;
 #[path = "../../burrata-core/src/api_version.rs"]
 mod api_version;
 mod concerts;
+mod owned_daemon;
 mod playback;
+mod terminal;
 
 fn client_info() -> api_version::ClientInfo {
     api_version::ClientInfo {
@@ -946,6 +948,7 @@ struct ReleaseReq {
 enum Action {
     Help,
     Tools,
+    Terminal(terminal::Options),
     Now,
     Events(Option<String>),
     Call(Call),
@@ -956,7 +959,7 @@ enum Action {
     Release(ReleaseReq),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Globals {
     raw: bool,
     read_only: bool,
@@ -1039,6 +1042,9 @@ data commands (read-only):
                               for every note that applies to a track, most specific first
   search <q> [--source a,b] [--kind artist,album,...] [--cursor C] [--page N]
   queue | track <id> | status | now
+  tui [--control] [--line]      browse in the terminal (read-only unless --control)
+  tui --start-local PROFILE [--daemon PATH] [--audio] [--control] [--line]
+                               run an owned loopback daemon in a new profile
 mutating or library-caching commands (refused with --read-only; release, artist overview/tracks, search --source write tracks to the library cache):
   play | resume | pause | next | prev | volume <0-100> | radio play <id>
   pause-after [QUEUE_ENTRY_ID | --clear]   pause once after this track or a queue occurrence
@@ -2585,6 +2591,7 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
         limit: None,
         offset: None,
     };
+    let mut specified_data_dir = false;
     let mut rest: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -2592,7 +2599,8 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
             "--raw" => g.raw = true,
             "--read-only" => g.read_only = true,
             "--data-dir" => {
-                g.data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a value")?))
+                specified_data_dir = true;
+                g.data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a value")?));
             }
             "--url" => g.url = Some(it.next().ok_or("--url needs a value")?.clone()),
             "--token-file" => {
@@ -2640,6 +2648,33 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
     };
     let rest: Vec<String> = r.collect();
     let action = parse_command(&cmd, &rest, &g)?;
+    if let Action::Terminal(options) = &action {
+        if options.control && g.read_only {
+            return Err("tui --control conflicts with --read-only".into());
+        }
+        if g.raw
+            || g.format != Format::Compact
+            || g.fields.is_some()
+            || g.limit.is_some()
+            || g.offset.is_some()
+        {
+            return Err("tui has its own display and pagination; omit --raw, --format, --fields, --limit and --offset".into());
+        }
+        if options.start.is_some()
+            && (specified_data_dir
+                || g.url.is_some()
+                || g.token_file.is_some()
+                || g.fingerprint.is_some())
+        {
+            return Err(
+                "use --start-local PROFILE by itself instead of an attachment target".into(),
+            );
+        }
+        if options.start.is_some() {
+            g.data_dir = None;
+        }
+        g.read_only = !options.control;
+    }
     // `settings get <key>` shows just that setting.
     if cmd == "settings" && rest.first().map(String::as_str) == Some("get") {
         if let Some(key) = rest.get(1) {
@@ -2655,6 +2690,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
     Ok(match cmd {
         "help" | "--help" | "-h" => Action::Help,
         "tools" => Action::Tools,
+        "tui" => Action::Terminal(terminal::parse(rest)?),
         "concerts" => Action::Concerts(concerts::parse(rest, g)?),
         "now" => Action::Now,
         "events" => {
@@ -4664,6 +4700,7 @@ fn run() -> Result<(), CliError> {
             println!("{USAGE}");
             return Ok(());
         }
+        Action::Terminal(options) => return terminal::run(options, &g),
         a if g.read_only && is_mutating(a) => {
             return Err(CliError::Usage(
                 "refused: this command changes app state and --read-only was given".into(),
@@ -4673,7 +4710,7 @@ fn run() -> Result<(), CliError> {
     }
     let (ep, token) = automation_endpoint(&g)?;
     match p.action {
-        Action::Help => {}
+        Action::Help | Action::Terminal(_) => {}
         Action::Tools => {
             let (status, resp) =
                 http(&ep, &token, "GET", "/tools", None).map_err(CliError::Unreachable)?;

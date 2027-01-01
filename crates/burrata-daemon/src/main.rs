@@ -33,6 +33,8 @@ OPTIONS:
     --no-speakers       never open an audio output on this machine: no playback
                         engine is built, and play/queue/seek tools answer
                         UNSUPPORTED (use a browser or app as the player)
+    --shutdown-on-stdin-eof
+                        stop gracefully when the launching process closes stdin
     --secrets-file PATH keep connector credentials (Lidarr, Jellyfin, slskd, ...)
                         in this encrypted owner-only file (key in PATH.key)
                         instead of the OS keyring. Without it the daemon uses
@@ -63,7 +65,10 @@ Commands that need the desktop window answer UNSUPPORTED.
 ";
 
 enum Parsed {
-    Run(DaemonConfig),
+    Run {
+        config: DaemonConfig,
+        shutdown_on_stdin_eof: bool,
+    },
     Token(PathBuf, Vec<String>),
     Fingerprint(PathBuf),
     Web(PathBuf, String, Vec<String>),
@@ -82,6 +87,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut remote_manage = false;
     let mut web_ui: Option<PathBuf> = None;
     let mut secrets_file: Option<PathBuf> = None;
+    let mut shutdown_on_stdin_eof = false;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -111,6 +117,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--tls-san" => tls_sans.push(args.next().ok_or("--tls-san needs a value")?),
             "--no-playback" => start_playback = false,
             "--no-speakers" => speakers = false,
+            "--shutdown-on-stdin-eof" => shutdown_on_stdin_eof = true,
             "--remote-manage" => remote_manage = true,
             "--secrets-file" => {
                 secrets_file = Some(PathBuf::from(
@@ -237,7 +244,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     config.chain = chain;
     config.secrets_file = secrets_file.or_else(|| file.secrets_file.map(PathBuf::from));
     config.web_ui = web_ui.or_else(|| file.web_ui.map(PathBuf::from));
-    Ok(Parsed::Run(config))
+    Ok(Parsed::Run {
+        config,
+        shutdown_on_stdin_eof,
+    })
 }
 
 async fn termination() {
@@ -254,6 +264,25 @@ async fn termination() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Only an owned launch opts into watching stdin. The detached thread avoids
+/// keeping the Tokio runtime alive if the daemon receives SIGTERM first.
+async fn stdin_eof(enabled: bool) {
+    if !enabled {
+        return std::future::pending().await;
+    }
+    let (notify, closed) = tokio::sync::oneshot::channel();
+    if std::thread::Builder::new()
+        .name("daemon-stdin-eof".into())
+        .spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            let _ = notify.send(());
+        })
+        .is_ok()
+    {
+        let _ = closed.await;
+    }
+}
+
 fn main() -> ExitCode {
     // glibc keeps one malloc arena (64-128 MB resident each) per busy thread; with dozens of tokio/blocking/decoder threads that fragments into
     // 1-2 GB of resident-but-free memory. Capping the arenas keeps the heap compact (measured: arenas dominate a 1.5 GB resident set).
@@ -266,8 +295,11 @@ fn main() -> ExitCode {
 
 #[tokio::main]
 async fn run_with_runtime() -> ExitCode {
-    let config = match parse(std::env::args().skip(1)) {
-        Ok(Parsed::Run(config)) => config,
+    let (config, shutdown_on_stdin_eof) = match parse(std::env::args().skip(1)) {
+        Ok(Parsed::Run {
+            config,
+            shutdown_on_stdin_eof,
+        }) => (config, shutdown_on_stdin_eof),
         Ok(Parsed::Exit(code)) => return code,
         Ok(Parsed::Fingerprint(data_dir)) => {
             return match burrata_daemon::tls::read_fingerprint(&data_dir) {
@@ -383,6 +415,7 @@ async fn run_with_runtime() -> ExitCode {
     let restart = daemon.restart.clone();
     let restarting = tokio::select! {
         _ = termination() => false,
+        _ = stdin_eof(shutdown_on_stdin_eof) => false,
         _ = restart.wait() => true,
     };
     if restarting {
