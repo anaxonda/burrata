@@ -253,3 +253,17 @@ it("drops a pending pin tap when the map unmounts", async () => {
   vi.runOnlyPendingTimers();
   expect(onSelect).not.toHaveBeenCalled();
 });
+
+it.each(["globe", "map"] as const)("zooms the %s with the mouse wheel and lets the page scroll when it cannot", async projection => {
+  const { canvas, onView, view } = await show(projection, false, [station], 1);
+  const roll = (deltaY: number) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY, clientX: 100, clientY: 50 });
+    canvas.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(roll(120)).toBe(false);
+  expect(onView).not.toHaveBeenCalled();
+  expect(roll(-120)).toBe(true);
+  expect(onView).toHaveBeenCalledOnce();
+  expect(onView.mock.lastCall![0].zoom).toBeGreaterThan(view.zoom);
+});

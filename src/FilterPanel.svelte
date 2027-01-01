@@ -89,8 +89,8 @@
 
 {#snippet extras(section: ExtraFilter["section"])}
   {#each extrasIn(section) as extra (extra.id)}
-    <div class="fp-extra" role="group" aria-label={extra.ariaLabel ?? extra.label}>
-      <span class="fp-sub">{extra.label}</span>
+    <div class="fp-extra" class:fp-inline={extra.inline} role="group" aria-label={extra.ariaLabel ?? extra.label}>
+      <span class="fp-sub" class:sr-only={extra.unlabelled}>{extra.label}</span>
       {#if extra.multi}
         {@const chosen = chosenValues(filter, extra.id)}
         {@const short = extra.chips || extra.choices.length <= 24}
@@ -119,8 +119,8 @@
         {/if}
       {:else if extra.input}
         <input type="text" class="fp-input" class:fp-short={extra.maxLength} inputmode={extra.input === "number" ? "numeric" : undefined} autocomplete="off" maxlength={extra.maxLength} placeholder={extra.placeholder} aria-label={extra.ariaLabel ?? extra.label} value={filter.extras[extra.id] ?? extra.none ?? ""} oninput={event => typeExtra(extra, event.currentTarget)} />
-      {:else if extra.choices.length > 8 && !extra.chips}
-        <select aria-label={extra.label} value={filter.extras[extra.id] ?? extra.none ?? ""} onchange={event => set({ ...filter, extras: { ...filter.extras, [extra.id]: event.currentTarget.value } })}>
+      {:else if extra.select || extra.choices.length > 8 && !extra.chips}
+        <select aria-label={extra.select ? extra.ariaLabel ?? extra.label : extra.label} value={filter.extras[extra.id] ?? extra.none ?? ""} onchange={event => set({ ...filter, extras: { ...filter.extras, [extra.id]: event.currentTarget.value } })}>
           {#each extra.choices as choice (choice.id)}<option value={choice.id}>{choice.label}</option>{/each}
         </select>
       {:else}
@@ -154,7 +154,7 @@
 
   {#if spec.show?.length || extrasIn("show").length}
     <section aria-labelledby={`${uid}-show`}>
-      <h3 id={`${uid}-show`}>Show</h3>
+      <h3 id={`${uid}-show`} class:sr-only={!spec.show?.length}>Show</h3>
       <div class="fp-chips">
         {#each spec.show ?? [] as flag (flag)}
           <button type="button" class="fp-chip" aria-pressed={filter.show.includes(flag)} onclick={() => set(toggleShow(filter, flag))}>{SHOW_LABELS[flag]}</button>
@@ -166,7 +166,7 @@
 
   {#if sources.length || extrasIn("source").length || sourceControls}
     <section aria-labelledby={`${uid}-source`}>
-      <h3 id={`${uid}-source`}>Source</h3>
+      <h3 id={`${uid}-source`} class:sr-only={!sources.length && !sourceControls}>Source</h3>
       <div class="fp-chips">
         {#each sources as source (source.id)}
           <button type="button" class="fp-chip" aria-pressed={filter.sources.includes(source.id)} onclick={() => set({ ...filter, sources: toggleIn(filter.sources, source.id) })}>{source.label}</button>
@@ -179,7 +179,7 @@
 
   {#if spec.types?.length || extrasIn("type").length}
     <section aria-labelledby={`${uid}-type`}>
-      <h3 id={`${uid}-type`}>Type</h3>
+      <h3 id={`${uid}-type`} class:sr-only={!spec.types?.length}>Type</h3>
       <div class="fp-chips">
         {#each spec.types ?? [] as type (type)}
           <button type="button" class="fp-chip" aria-pressed={filter.types.includes(type)} onclick={() => set({ ...filter, types: toggleIn(filter.types, type) })}>{TYPE_LABELS[type]}</button>
@@ -191,7 +191,7 @@
 
   {#if spec.length || extrasIn("length").length}
     <section aria-labelledby={`${uid}-length`}>
-      <h3 id={`${uid}-length`}>Length</h3>
+      <h3 id={`${uid}-length`} class:sr-only={!spec.length}>Length</h3>
       {#if spec.length}
         <div class="fp-chips">
           {#each LENGTH_PRESETS as preset (preset.id)}
@@ -287,6 +287,7 @@
   .fp-chip[aria-pressed="true"], .fp-chip[aria-checked="true"] { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
   .fp-extra { display: grid; gap: 6px; }
   .fp-detailed { justify-self: start; }
+  .fp-inline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   .fp-extra select { max-width: 100%; }
   .fp-short { width: 7rem; }
   .fp-add { display: flex; gap: 6px; }
@@ -300,7 +301,7 @@
   .fp-input[aria-invalid="true"] { border-color: var(--danger, #e79a93); }
   .fp-release-help { margin: 0; color: var(--muted); font-size: 12px; }
   /* "Show results" stays in reach while the choices scroll. */
-  .fp-pinned { position: sticky; bottom: 0; z-index: 1; padding-block-end: 4px; background: var(--panel, var(--surface)); }
+  .fp-pinned { position: sticky; bottom: 0; z-index: 1; flex-wrap: wrap; padding-block: 6px 0; background: var(--panel, var(--surface)); }
   .fp-pinned .fp-apply { flex: 1 1 0; min-width: 0; }
   .fp-pinned .fp-problem { flex: 1 1 100%; }
   .fp-release-apply { justify-self: start; min-height: 44px; }
@@ -312,6 +313,9 @@
   @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .fp-chip, .fp-dir, .fp-reset, .fp-link { min-height: 44px; }
     .fp-sort-row { min-height: 48px; }
+    .filter-panel { gap: 8px; }
+    section { gap: 4px; }
+    .fp-extra { gap: 4px; }
     .fp-extra select, .fp-input { min-height: 44px; font-size: 1rem; }
   }
 </style>

@@ -127,12 +127,16 @@
   const filterSpec: ListFilterSpec = $derived({
     id: "radio-directory",
     extras: [
-      { id: "country", label: "Countries", ariaLabel: "Station country filter", section: "source" as const, multi: {}, placeholder: "Add a country…", transient: true,
+      { id: "country", label: "Country", ariaLabel: "Station country filter", section: "source" as const, multi: {}, placeholder: "Add a country…", transient: true,
         choices: map ? stationCountries().map(country => ({ id: country.code, label: country.name })) : [] },
-      { id: "genre", label: "Genres", ariaLabel: "Station genre filter", section: "type" as const, multi: { custom: true }, chips: true, placeholder: "Another genre", maxLength: 40, transient: true,
+      // Any or all sits beside the name, above the long list of genres, so it is seen without scrolling.
+      { id: "match", label: "Genre", ariaLabel: "Genres a station must have", section: "type" as const, none: "any", inline: true, transient: true,
+        choices: [{ id: "any", label: "Match any" }, { id: "all", label: "Match all" }] },
+      { id: "genre", label: "Genre", ariaLabel: "Station genre filter", section: "type" as const, unlabelled: true, multi: { custom: true }, chips: true, placeholder: "Another genre", maxLength: 40, transient: true,
         choices: stationGenreSuggestions("", []).map(name => ({ id: name, label: name })) },
-      { id: "match", label: "Stations must have", section: "type" as const, none: "any", transient: true,
-        choices: [{ id: "any", label: "Any of these" }, { id: "all", label: "All of these" }] },
+      // Narrows the loaded results by the region each station reports.
+      ...(canFilterRegion || regionFilter ? [{ id: "region", label: "Region", ariaLabel: "Region in station results", section: "length" as const, none: "", select: true, transient: true,
+        choices: [{ id: "", label: "All regions" }, ...(regionFilter && !regions.includes(regionFilter) ? [regionFilter] : []).concat(regions).map(name => ({ id: name, label: name }))] }] : []),
     ],
     apply: { label: "Show results", problem: state =>
       values(state.extras.country ?? "").length > 5 || values(state.extras.genre ?? "").length > 5 ||
@@ -140,7 +144,7 @@
         ? "Choose fewer countries or genres." : "" },
   });
   const filterState: ListFilterState = $derived({ ...defaultState(filterSpec),
-    extras: { country: countryFilter, genre: tagFilter, match: allGenres ? "all" : "any" } });
+    extras: { country: countryFilter, genre: tagFilter, match: allGenres ? "all" : "any", region: regionFilter } });
   const mapName = $derived(mapProjection === "globe" ? "station globe" : "station map");
   const worldStatus = $derived(browseWorldwide && worldDraft && (loadingWorldwide || failedWorldwide || (searched && resultFromWorldwide && !currentResults.length)));
 
@@ -180,9 +184,14 @@
     inFlightFilters = undefined;
   }
   function applyFilters(next: ListFilterState) {
-    countryFilter = next.extras.country ?? "";
-    tagFilter = next.extras.genre ?? "";
-    allGenres = next.extras.match === "all";
+    const country = next.extras.country ?? "", tag = next.extras.genre ?? "", all = next.extras.match === "all";
+    const region = next.extras.region ?? "";
+    // The region only narrows what is loaded: it alone sends nothing.
+    const sameSearch = country === countryFilter && tag === tagFilter && all === allGenres;
+    if (region !== regionFilter) { changeRegion(region); if (sameSearch) return; }
+    countryFilter = country;
+    tagFilter = tag;
+    allGenres = all;
     changeFilters();
     if (canSearch) void searchStations();
     else void showWorldwide();
@@ -444,15 +453,6 @@
               resultSort = order;
               announceDraft();
             }} />
-          {#if canFilterRegion || regionFilter}
-            <label><span class="region-name">Region in results</span>
-              <select aria-label="Region in station results" value={regionFilter} onchange={event => changeRegion(event.currentTarget.value)}>
-                <option value="">All reported regions</option>
-                {#if regionFilter && !regions.includes(regionFilter)}<option value={regionFilter}>{regionFilter}</option>{/if}
-                {#each regions as region}<option value={region}>{region}</option>{/each}
-              </select>
-            </label>
-          {/if}
           </div>
         </div>
       {/if}
@@ -483,7 +483,7 @@
 
 <style>
   .has-map { container: station-directory / inline-size; }
-  .station-results-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+  .station-results-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; }
   .station-toolbar { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .station-toolbar .station-search { display: flex; flex: 1; gap: 6px; min-width: 0; }
   .station-toolbar input { flex: 1; width: 0; }
@@ -499,11 +499,9 @@
     .station-toolbar { gap: 4px; }
     .station-submit { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .directory-views button { width: 34px; }
-    .region-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
   .search-fields { display: grid; gap: 10px; }
-  .station-results-heading label { margin: 0; line-height: 1.3; }
-  .radio-keyword, .radio-filters label, .station-results-heading label { display: grid; gap: 5px; min-width: 0; color: var(--muted); font-size: 12px; }
+  .radio-keyword, .radio-filters label { display: grid; gap: 5px; min-width: 0; color: var(--muted); font-size: 12px; }
   .radio-keyword > div { display: flex; gap: 5px; min-width: 0; }
   .radio-keyword input { flex: 1; width: 0; }
   .radio-keyword button { flex-shrink: 0; }
@@ -513,8 +511,7 @@
   .station-directory-content { display: grid; gap: 12px; margin-block-start: 9px; align-items: start; }
   .station-map-panel, .station-search-results { min-width: 0; }
   .station-results-heading { margin-block-end: 7px; }
-  .station-result-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 12px; min-width: 0; }
-  .station-result-filters label { flex: 1 1 auto; }
+  .station-result-filters { display: flex; align-items: center; gap: 12px; min-width: 0; }
   h2 { margin: 0; font-size: 15px; color: var(--text); }
   .map-placeholder { display: grid; place-items: center; min-height: 11rem; border-radius: var(--button-radius, 8px); background: var(--raised); color: var(--muted); }
   .radio-empty { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }

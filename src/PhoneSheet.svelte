@@ -7,19 +7,15 @@
   import { modalDialog, overPage } from "./lib/modal-dialog";
   import { keepFromLabel } from "./lib/keep-from-label";
   import { EASING, MOTION_MS, prefersReducedMotion } from "./lib/phone-motion";
-  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, expandable = false, page = false, badge, children }: {
-    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; /** Beside the title. */ badge?: Snippet; children: Snippet;
+  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, fit = false, page = false, badge, children }: {
+    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** A filter window: as tall as its content (up to 90% of the screen), with a handle to pull it down by. */ fit?: boolean; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; /** Beside the title. */ badge?: Snippet; children: Snippet;
   } = $props();
   const open = (node: HTMLDialogElement) => page ? overPage(node, onClose) : modalDialog(node, { onCancel: onClose, noAutofocus: true });
-  let tall = $state(false);
-  /** On a short screen the sheet has one height only: the handle is just for pulling it down there. */
-  let screenHeight = $state(0);
-  const growable = $derived(expandable && screenHeight > 480);
   /** How far a finger has pulled the sheet down; it follows and closes past a point, like any phone sheet. */
   let pull = $state(0);
   let pulling = $state(false);
   let dragFrom = 0, dragPointer = -1;
-  const CLOSE_AFTER = 64, TAP_SLOP = 8;
+  const CLOSE_AFTER = 64;
   let sheet: HTMLDialogElement;
   let leaving = false;
   /** Slide down from where the sheet is, then close. */
@@ -43,23 +39,19 @@
   function dragCancel(event: PointerEvent) { if (event.pointerId === dragPointer) { dragPointer = -1; pull = 0; pulling = false; } }
   function dragEnd(event: PointerEvent) {
     if (event.pointerId !== dragPointer) return;
-    const delta = event.clientY - dragFrom, area = event.currentTarget as HTMLElement;
-    const height = area.closest("dialog")?.clientHeight ?? 0;
+    const delta = event.clientY - dragFrom;
     dragCancel(event);
-    if (Math.abs(delta) < TAP_SLOP) { if (growable && area.classList.contains("sheet-handle")) tall = !tall; }
-    else if (delta < 0) { if (growable) tall = true; }
-    else if (growable && tall && delta < height / 2) tall = false; // first back to half, a long pull closes at once
-    else if (delta >= CLOSE_AFTER) leave(delta);
+    if (delta >= CLOSE_AFTER) leave(delta);
   }
   // A sheet with the x and the default "Cancel" label needs no second close button; a custom label (e.g. "Done") stays.
   const showClose = $derived(!closeX || closeLabel !== "Cancel");
   // The Back gesture closes the sheet first (one history entry per open sheet).
 </script>
 
-<svelte:window bind:innerHeight={screenHeight} />
-<dialog bind:this={sheet} class="phone-actions phone-sheet" aria-label={label} class:expandable class:tall class:pulling style:translate={pull ? `0 ${pull}px` : undefined} use:open
+<dialog bind:this={sheet} class="phone-actions phone-sheet" aria-label={label} class:fit class:pulling style:translate={pull ? `0 ${pull}px` : undefined} use:open
   onclick={event => { keepFromLabel(event.currentTarget, event); if (event.target === event.currentTarget) leave(); }}>
-  {#if expandable}<button type="button" class="sheet-handle" aria-label={tall ? "Show less" : "Show more"} aria-expanded={tall} aria-hidden={!growable} tabindex={growable ? undefined : -1} onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragCancel} onkeydown={event => { if (growable && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); tall = !tall; } }}></button>{/if}
+  <!-- svelte-ignore a11y_no_static_element_interactions -- pulling is an extra; the x, Escape and Back close the sheet too -->
+  {#if fit}<div class="sheet-handle" aria-hidden="true" onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragCancel}></div>{/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -- pulling is an extra; the buttons, Escape and Back close the sheet too -->
   <header class="phone-sheet-title" onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragCancel}>
     {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>←</button>{/if}
@@ -75,14 +67,8 @@
 </dialog>
 
 <style>
-  /* Half height only where half is usable; a short (landscape) screen gives the sheet all of it, like any menu. */
-  @media (min-height: 481px) {
-    .phone-sheet.expandable[open] { height: 50dvh; max-height: 50dvh; }
-    .phone-sheet.expandable[open]:not(.pulling) { transition: height 160ms ease, translate 160ms ease; }
-    .phone-sheet.expandable.tall[open] { height: 90dvh; max-height: 90dvh; }
-  }
-  .sheet-handle { flex: none; align-self: center; width: 100%; height: 24px; margin: 0; padding: 0; background: transparent; border: 0; touch-action: none; position: relative; }
-  .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--muted); opacity: .6; }
+  .sheet-handle { flex: none; align-self: center; width: 100%; height: 14px; margin: 0; touch-action: none; position: relative; }
+  .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 5px; width: 40px; height: 4px; margin-left: -20px; border-radius: 3px; background: var(--muted); opacity: .6; }
   .phone-sheet:not(.pulling) { transition: translate 160ms ease; }
   @media (prefers-reduced-motion: reduce) { .phone-sheet:not(.pulling) { transition: none !important; } }
   /* Over a page that stays in reach nothing is dimmed. */
@@ -113,8 +99,6 @@
       radial-gradient(farthest-side at 50% 0, var(--sheet-edge, rgba(0,0,0,.45)), transparent) 0 0 / 100% 9px no-repeat scroll,
       radial-gradient(farthest-side at 50% 100%, var(--sheet-edge, rgba(0,0,0,.45)), transparent) 0 100% / 100% 9px no-repeat scroll; }
     .phone-sheet[open] { padding-top: 8px; }
-    .sheet-handle { height: 16px; }
-    .sheet-handle::after { top: 3px; }
   }
   .phone-sheet-list :global(.sheet-group) { display: grid; padding: 4px 0; border-top: 1px solid var(--line); }
   .phone-sheet-list :global(.sheet-group:first-child) { border-top: 0; }

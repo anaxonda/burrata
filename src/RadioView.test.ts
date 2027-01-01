@@ -42,6 +42,16 @@ describe("RadioView for a guest", () => {
   };
   const chip = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".filter-panel button")].find(button => button.textContent?.trim() === name)!;
   const showResults = () => chip("Show results").click();
+  // The region is one of the window's choices; it narrows what is loaded.
+  const chooseRegion = async (name: string) => {
+    filterButton().click();
+    await settle();
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="Region in station results"]')!;
+    select.value = name;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    showResults();
+  };
   const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); await tick(); };
   const show = async (props: Record<string, unknown>) => {
     const instance = mount(RadioView, { target: document.body, props: { onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: [], ...props } as never });
@@ -286,7 +296,7 @@ describe("RadioView for a guest", () => {
     addCountry("FR");
     chip("Jazz").click();
     chip("Blues").click();
-    chip("All of these").click();
+    chip("Match all").click();
     await settle();
     expect(mocks.call).not.toHaveBeenCalled();
     showResults();
@@ -297,7 +307,7 @@ describe("RadioView for a guest", () => {
     // A guest's search combines no more than three lookups.
     filterButton().click();
     await settle();
-    chip("Any of these").click();
+    chip("Match any").click();
     await settle();
     expect(document.body.textContent).toContain("Choose fewer countries or genres.");
     expect(chip("Show results").disabled).toBe(true);
@@ -398,9 +408,7 @@ describe("RadioView for a guest", () => {
       expect(onOpen).toHaveBeenCalledWith(quebec);
       expect(onPlayStation).toHaveBeenCalledWith(quebec);
     } finally { canvas.mockRestore(); }
-    const region = document.querySelector<HTMLSelectElement>('[aria-label="Region in station results"]')!;
-    region.value = "Ontario";
-    region.dispatchEvent(new Event("change", { bubbles: true }));
+    await chooseRegion("Ontario");
     await settle();
     expect(cards()).toContain("Lake City");
     expect(cards()).not.toContain("Jazz Harbour");
@@ -424,9 +432,7 @@ describe("RadioView for a guest", () => {
       expect(document.querySelector('[aria-label="Select West Coast on map"]')).not.toBeNull();
       button("List").click();
       await settle();
-      const region = document.querySelector<HTMLSelectElement>('[aria-label="Region in station results"]')!;
-      region.value = "East";
-      region.dispatchEvent(new Event("change", { bubbles: true }));
+      await chooseRegion("East");
       await settle();
       button("Map").click();
       await settle();
