@@ -12005,7 +12005,8 @@ describe("native playback frontend", () => {
     const before = { active: webDevice.active, me: webDevice.me };
     const requested: Array<{ name: string; arguments: { visibleTrack?: Record<string, unknown> } }> = [];
     const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
-      const body = JSON.parse(String(init?.body)) as typeof requested[number];
+      const body = JSON.parse(String(init?.body ?? "{}")) as typeof requested[number];
+      if (body.name !== "get_lyrics") return Response.json({ structuredContent: { result: {} } });
       requested.push(body);
       const song = body.arguments.visibleTrack;
       const result = song?.radio === true && song.durationSeconds === 0
@@ -12035,7 +12036,8 @@ describe("native playback frontend", () => {
       title, artist: "Fixture Artist", stationName: station.title,
       metadata: { stationId: "station-fixture", title, artist: "Fixture Artist" },
     });
-    const state = makeNativeSnapshot({ engine: "webview", revision: 11, status: "playing", paused: false,
+    // WebPlaybackBackend uses the native bridge protocol even when the browser decodes the stream.
+    const state = makeNativeSnapshot({ engine: "native", revision: 11, status: "playing", paused: false,
       track: station, trackId: station.id, queue: [station], currentIndex: 0,
       duration: 9_000, radioNowPlaying: song("First radio song") });
     mountNative(state);
