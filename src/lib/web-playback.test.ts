@@ -154,6 +154,65 @@ describe("WebPlaybackBackend", () => {
       backend.dispose();
     });
 
+    it.each(["next", "previous"] as const)("clears the marker when manual %s restarts the same entry", async action => {
+      const { backend, audios } = setup();
+      try {
+        await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+        await backend.command({ action: "repeat", mode: "all" });
+        const [entryId] = backend.snapshot().queueEntryIds!;
+        await backend.command({ action: "pause_after", entryId });
+        await backend.command({ action: "seek", position: 20 });
+        expect(backend.snapshot().pauseAfterEntryId).toBe(entryId);
+
+        await backend.command({ action });
+        expect(backend.snapshot()).toMatchObject({ entryId, pauseAfterEntryId: null, position: 0, paused: false });
+        audios[0].fire("ended");
+        await settle();
+        expect(backend.snapshot()).toMatchObject({ entryId, pauseAfterEntryId: null, paused: false });
+      } finally {
+        backend.dispose();
+      }
+    });
+
+    it("publishes actual upcoming shuffle IDs independently of row position", async () => {
+      const { backend } = setup();
+      const random = vi.spyOn(Math, "random").mockReturnValue(0.99);
+      try {
+        await backend.command({ action: "play", tracks: [track("a"), track("b"), track("c")], index: 0 });
+        const [a, b, c] = backend.snapshot().queueEntryIds!;
+        await backend.command({ action: "shuffle", enabled: true });
+        await backend.command({ action: "next" });
+        expect(backend.snapshot()).toMatchObject({ entryId: c, pauseAfterUpcomingEntryIds: [b] });
+        await backend.command({ action: "pause_after", entryId: b });
+        await expect(backend.command({ action: "pause_after", entryId: a })).rejects.toThrow();
+        expect(backend.snapshot().pauseAfterEntryId).toBe(b);
+
+        await backend.command({ action: "repeat", mode: "all" });
+        expect(backend.snapshot().pauseAfterUpcomingEntryIds).toEqual([a, b]);
+        await backend.command({ action: "shuffle", enabled: false });
+        expect(backend.snapshot().pauseAfterUpcomingEntryIds).toBeUndefined();
+      } finally {
+        random.mockRestore();
+        backend.dispose();
+      }
+    });
+
+    it("clears an unreachable marker on non-looping queue exhaustion", async () => {
+      const { backend, audios } = setup();
+      try {
+        await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+        const [a, b] = backend.snapshot().queueEntryIds!;
+        await backend.command({ action: "pause_after", entryId: b });
+        await backend.command({ action: "reorder", from: 1, to: 0 });
+        expect(backend.snapshot()).toMatchObject({ entryId: a, queueEntryIds: [b, a], pauseAfterEntryId: b });
+
+        audios[0].fire("ended");
+        expect(backend.snapshot()).toMatchObject({ entryId: a, status: "ended", naturalQueueEnd: true, pauseAfterEntryId: null });
+      } finally {
+        backend.dispose();
+      }
+    });
+
     it("does not arm an indefinite station or confuse failed lookup with EOF", async () => {
       const { backend, signStream } = setup();
       const station = track("radio:rb:x", { provider: "radio", provenance: { sourceKind: "radio" } });

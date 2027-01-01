@@ -10231,11 +10231,7 @@ impl PlaybackService {
             self.publish();
             self.start(None, 0., false);
         } else {
-            self.change(|s| {
-                s.status = "ended".into();
-                s.natural_queue_end = natural_queue_end;
-                s.message = "Queue finished".into();
-            });
+            self.change(|s| finish_queue(s, natural_queue_end));
         }
     }
     fn radio_event(&self, event: RadioEvent) {
@@ -12119,12 +12115,19 @@ fn settle_restored_track_end(state: &mut State) -> bool {
             false
         }
         None => {
-            state.status = "ended".into();
-            state.natural_queue_end = natural_end;
-            state.message = "Queue finished".into();
+            finish_queue(state, natural_end);
             true
         }
     }
+}
+
+fn finish_queue(state: &mut State, natural_end: bool) {
+    state.status = "ended".into();
+    state.natural_queue_end = natural_end;
+    if natural_end {
+        state.pause_after_entry_id = None;
+    }
+    state.message = "Queue finished".into();
 }
 
 fn is_natural_queue_end(len: usize, index: usize, repeat: &str, ended: bool) -> bool {
@@ -16506,6 +16509,28 @@ mod tests {
             assert_eq!(state.repeat, repeat);
             assert!(take_pause_successor(&mut state).is_none());
         }
+    }
+
+    #[test]
+    fn pause_after_clears_an_unreachable_marker_at_natural_queue_exhaustion() {
+        let (mut state, owner, _) = preparation_fixture();
+        state
+            .set_pause_after(&json!({"entryId":owner.entry}))
+            .unwrap();
+        reorder_queue_state(&mut state, 1, 0, None).unwrap();
+        assert_eq!(state.pause_after_entry_id.as_ref(), Some(&owner.entry));
+        assert!(take_pause_successor(&mut state).is_none());
+        assert!(is_natural_queue_end(
+            state.queue.len(),
+            state.index,
+            &state.repeat,
+            true
+        ));
+
+        finish_queue(&mut state, true);
+        assert!(state.pause_after_entry_id.is_none());
+        assert!(state.natural_queue_end);
+        assert_eq!(state.status, "ended");
     }
 
     #[test]

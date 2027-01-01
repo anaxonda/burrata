@@ -793,6 +793,18 @@ describe("queue pause marker", () => {
     expect(row(2).querySelector(marker)).toBeNull();
   });
 
+  it("offers marking for an unplayed shuffled occurrence above the current row", async () => {
+    const onPauseAfterEntry = vi.fn();
+    const target = render({ tracks: [track, track, track], entryIds: ["played", "next", "current"],
+      currentIndex: 2, shuffleEnabled: true, pauseAfterUpcomingEntryIds: ["next"], onPauseAfterEntry });
+    await tick();
+    const upcoming = target.querySelector<HTMLButtonElement>('article[data-queue-index="1"] button.track-select')!;
+    upcoming.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    await tick();
+    document.querySelector<HTMLButtonElement>('button[data-action="pauseAfter"]')!.click();
+    expect(onPauseAfterEntry).toHaveBeenCalledWith("next");
+  });
+
   it("offers cancellation outside the current queue page and hides marking an indefinite station", async () => {
     const onPauseAfterEntry = vi.fn();
     const station = { ...radioTrack, provenance: { sourceKind: "radio" } };

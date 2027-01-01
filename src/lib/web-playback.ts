@@ -364,6 +364,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
       revision: this.revision,
       naturalQueueEnd: this.naturalQueueEnd,
       pauseAfterEntryId: this.pauseAfterEntryId,
+      ...(this.shuffle ? {
+        pauseAfterUpcomingEntryIds: this.entryIds.filter((_, index) => this.pauseAfterUpcoming(index)),
+      } : {}),
       diagnostics: {},
       generation: this.generation,
       seekSerial: this.seekSerial,
@@ -693,10 +696,23 @@ export class WebPlaybackBackend implements PlaybackBackend {
     return this.pauseAfterEntryId !== null && this.pauseAfterEntryId === this.entryIds[this.index];
   }
 
+  private clearCurrentPauseAfter(): boolean {
+    if (!this.pauseAfterCurrent()) return false;
+    this.pauseAfterEntryId = null;
+    return true;
+  }
+
+  private pauseAfterUpcoming(index: number): boolean {
+    if (this.shuffle) {
+      return index !== this.index && (this.repeat === "all" || !this.played.has(this.entryIds[index]));
+    }
+    return index > this.index;
+  }
+
   private setPauseAfter(entryId: string | null): void {
     if (entryId !== null) {
       const index = this.entryIds.indexOf(entryId);
-      if (!entryId || index < 0 || (!this.shuffle && index < this.index) || isStationPlaybackTrack(this.queue[index]) ||
+      if (!entryId || index < 0 || (index !== this.index && !this.pauseAfterUpcoming(index)) || isStationPlaybackTrack(this.queue[index]) ||
           (index === this.index && ["ended", "failed"].includes(this.status))) {
         throw new Error("Choose a playable queue entry");
       }
@@ -1064,7 +1080,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private async load(index: number, options: { position: number; autoplay: boolean; remember?: boolean; renew?: boolean }): Promise<void> {
     if (index < 0 || index >= this.queue.length) return;
-    if (index !== this.index && this.pauseAfterCurrent()) this.pauseAfterEntryId = null;
+    if (index !== this.index) this.clearCurrentPauseAfter();
     if (options.remember && this.index >= 0 && this.index !== index) this.history.push(this.entryIds[this.index]);
     this.index = index;
     const entryId = this.entryIds[index];
@@ -1307,7 +1323,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.release(slot);
     this.message = worthTryingAgain(message) || message.endsWith(aiUnavailable) ? message : HOST_BUSY_TEXT;
     this.paused = true;
-    if (this.pauseAfterCurrent()) this.pauseAfterEntryId = null;
+    this.clearCurrentPauseAfter();
     this.status = "failed";
     this.publish();
   }
@@ -1336,7 +1352,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const playing = !this.paused;
     this.message = message;
     this.paused = true;
-    if (this.pauseAfterCurrent()) this.pauseAfterEntryId = null;
+    this.clearCurrentPauseAfter();
     this.status = "failed";
     this.consecutiveFailures++;
     // Like the native engine, skip a bad track unless everything is failing.
@@ -1400,6 +1416,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private async advance(userInitiated: boolean): Promise<void> {
     if (!this.queue.length) return;
+    const clearedMarker = userInitiated && this.clearCurrentPauseAfter();
     let next = this.chooseNext();
     // A user pressing Next on repeat-one still moves on.
     if (userInitiated && this.repeat === "one") {
@@ -1411,9 +1428,10 @@ export class WebPlaybackBackend implements PlaybackBackend {
     }
     if (next === null) {
       if (userInitiated) {
-        if (this.pauseAfterCurrent()) this.setPauseAfter(null);
+        if (clearedMarker) this.publish(false);
         return;
       }
+      this.pauseAfterEntryId = null;
       this.paused = true;
       this.naturalQueueEnd = true;
       this.status = "ended";
@@ -1436,18 +1454,19 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private async previous(): Promise<void> {
     if (this.index < 0) return;
-    if (this.position() > 3 || (!this.history.length && this.index === 0 && this.repeat !== "all")) {
-      await this.seek(0);
-      return;
+    const atFirst = !this.history.length && this.index === 0 && this.repeat !== "all";
+    if (this.position() <= 3 && !atFirst) {
+      const entryId = this.history.pop();
+      let target = entryId ? this.entryIds.indexOf(entryId) : -1;
+      if (target < 0 && !this.shuffle) target = this.index > 0 ? this.index - 1 : this.repeat === "all" ? this.queue.length - 1 : -1;
+      if (target >= 0) {
+        if (target === this.index) this.clearCurrentPauseAfter();
+        await this.load(target, { position: 0, autoplay: true });
+        return;
+      }
     }
-    const entryId = this.history.pop();
-    let target = entryId ? this.entryIds.indexOf(entryId) : -1;
-    if (target < 0 && !this.shuffle) target = this.index > 0 ? this.index - 1 : this.repeat === "all" ? this.queue.length - 1 : -1;
-    if (target < 0) {
-      await this.seek(0);
-      return;
-    }
-    await this.load(target, { position: 0, autoplay: true });
+    if (this.pauseAfterCurrent()) this.setPauseAfter(null);
+    await this.seek(0);
   }
 
   private playSilence(): void {
