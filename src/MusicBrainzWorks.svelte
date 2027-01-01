@@ -180,7 +180,7 @@
   }
 
   async function backToWorks() {
-    const previous = history.at(-1);
+    const previous = history[history.length - 1];
     history = history.slice(0, -1);
     if (previous) return openWork(previous, false);
     if (initialId) return close();

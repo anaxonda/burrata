@@ -1393,7 +1393,7 @@ describe("SearchPanel", () => {
     target.querySelector<HTMLButtonElement>('[aria-label="Remove filter: Uploaded: This week"]')!.click();
     await settle();
     expect(searchSource).toHaveBeenCalledTimes(before + 1);
-    expect(searchSource.mock.calls.at(-1)?.[0].uploaded).toBeUndefined();
+    expect(searchSource.mock.calls[before]?.[0].uploaded).toBeUndefined();
   });
 
   it.each(["Artists","Albums"])("shows Bandcamp %s results with the supported actions", async label => {

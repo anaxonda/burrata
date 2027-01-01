@@ -73,7 +73,8 @@ it("opens works only on activation, pages past a filtered page and navigates par
   await settle();
   expect(target.textContent).toContain("Recorded Prélude");
   expect(target.textContent).toContain("live");
-  const credit = [...target.querySelectorAll<HTMLButtonElement>("button")].filter(node => node.textContent === composer.name).at(-1);
+  const credits = [...target.querySelectorAll<HTMLButtonElement>("button")].filter(node => node.textContent === composer.name);
+  const credit = credits[credits.length - 1];
   credit?.click();
   expect(onOpenArtist).toHaveBeenCalledWith(composer);
   button("Back to previous work")!.click();
