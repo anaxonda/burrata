@@ -120,7 +120,7 @@
   .phone-sheet-list :global(.sheet-group:first-child) { border-top: 0; }
   .phone-sheet-list :global(.sheet-row) {
     display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; margin: 0; padding: 0 4px; box-sizing: border-box;
-    background: transparent; border: 0; border-radius: 10px; box-shadow: none; color: var(--text); font: inherit; text-align: left; text-decoration: none;
+    background: transparent; border: 0; border-radius: var(--preset-corner, 10px); box-shadow: none; color: var(--text); font: inherit; text-align: left; text-decoration: none;
   }
   /* A label takes the lines it needs (pages may keep their own buttons on one line). */
   .phone-sheet-list :global(.sheet-row > span:not(.sheet-chevron)) { min-width: 0; white-space: normal; overflow-wrap: anywhere; }

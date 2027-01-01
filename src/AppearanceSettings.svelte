@@ -53,7 +53,7 @@
 <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
   {@render display?.()}
   <SettingRow label="Theme" hint={selectedTheme === "okabe-ito" ? "Follows your Dark, Light, or System setting." : ""} wrap={false}>
-    <SettingChoice id="appearance-theme" label="Theme" value={selectedTheme} options={themeOptions} onchange={choose} />
+    <SettingChoice id="appearance-theme" label="Theme" wrapValue value={selectedTheme} options={themeOptions} onchange={choose} />
   </SettingRow>
   {#if printTheme.enabled}
     <SettingRow label="Print palette" indent>
@@ -78,7 +78,7 @@
   {/if}
   {#if onInterfaceFont}
     <SettingRow label="Interface font" wrap={false}>
-      <SettingChoice id="appearance-font" label="Interface font" value={interfaceFont} options={INTERFACE_FONTS}
+      <SettingChoice id="appearance-font" label="Interface font" wrapValue value={interfaceFont} options={INTERFACE_FONTS}
         onchange={value => {
           const choice = INTERFACE_FONTS.find(option => option.value === value);
           if (choice) onInterfaceFont?.(choice.value);

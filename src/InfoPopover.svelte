@@ -43,5 +43,5 @@
   @media (pointer: coarse) { summary::after { content:""; position:absolute; inset:-4px; } }
   summary::-webkit-details-marker { display:none; }
   summary:hover, summary:focus-visible, details[open] summary { color:var(--accent); border-color:var(--accent); }
-  .info-content { position:absolute; z-index:100; right:0; top:calc(100% + 6px); width:min(300px,75vw); box-sizing:border-box; overflow:auto; padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface,#18201b); color:var(--text); box-shadow:0 8px 24px #0005; font-size:12px; line-height:1.5; font-weight:400; text-align:left; }
+  .info-content { position:absolute; z-index:100; right:0; top:calc(100% + 6px); width:min(300px,75vw); box-sizing:border-box; overflow:auto; padding:12px 14px; border:1px solid var(--line); border-radius:var(--preset-corner, 10px); background:var(--surface,#18201b); color:var(--text); box-shadow:0 8px 24px #0005; font-size:12px; line-height:1.5; font-weight:400; text-align:left; }
 </style>

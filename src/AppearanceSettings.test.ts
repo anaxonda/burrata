@@ -77,6 +77,7 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
       await vi.waitFor(() => expect(document.activeElement).toBe(theme));
     };
     expect(theme.getAttribute("aria-label")).toBe("Theme: Dark");
+    expect(theme.classList.contains("wrap-value")).toBe(true);
     expect(select("Print palette")).toBeNull();
 
     await choose("print");
@@ -114,6 +115,7 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
     expect(localStorage.getItem("burrata.guest.theme")).toBeNull();
 
     const fontButton = target.querySelector<HTMLButtonElement>("#appearance-font")!;
+    expect(fontButton.classList.contains("wrap-value")).toBe(true);
     const chooseFont = async (value: InterfaceFont) => {
       fontButton.focus();
       fontButton.click();
