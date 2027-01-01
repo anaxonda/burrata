@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { confirmDialog } from "./lib/confirm.svelte";
+  import { approveDeletion } from "./lib/undo-removal.svelte";
   import SettingChoice from "./SettingChoice.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onMount } from "svelte";
@@ -27,7 +29,6 @@
   }
 
   let incoming = $state<ShareClient[]>([]);
-  let confirming = $state<string | null>(null);
   let revoking = $state(false);
   let error = $state("");
 
@@ -40,13 +41,13 @@
     }
   });
 
-  async function revoke(id: string): Promise<void> {
+  async function revoke(id: string, name: string): Promise<void> {
+    if (!await confirmDialog("It can no longer send downloads to this server. To allow it again, pair it again.", { title: `Remove access for ${name}?`, confirmLabel: "Remove", danger: true })) return;
     revoking = true;
     error = "";
     try {
-      await call("revoke_paired_device", { deviceId: id });
+      await approveDeletion({ tools: ["revoke_paired_device"], target: id }, () => call("revoke_paired_device", { deviceId: id }));
       incoming = incoming.filter((client) => client.id !== id);
-      confirming = null;
     } catch {
       error = "Could not remove the download connection.";
     } finally {
@@ -65,13 +66,7 @@
 </SettingRow>
 {#each incoming as connection (connection.id)}
   <SettingRow label={connection.name} hint="Can send downloads to this server." wrap={false}>
-    {#if confirming === connection.id}
-      <span>Remove access?</span>
-      <button type="button" class="danger" disabled={revoking} onclick={() => void revoke(connection.id)}>Remove access</button>
-      <button type="button" disabled={revoking} onclick={() => (confirming = null)}>Cancel</button>
-    {:else}
-      <button type="button" disabled={revoking} aria-label={`Remove download access for ${connection.name}`} onclick={() => (confirming = connection.id)}>Remove</button>
-    {/if}
+    <button type="button" disabled={revoking} aria-label={`Remove download access for ${connection.name}`} onclick={() => void revoke(connection.id, connection.name)}>Remove</button>
   </SettingRow>
 {/each}
 {#if error}<p class="settings-error" role="alert">{error}</p>{/if}

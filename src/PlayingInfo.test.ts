@@ -1015,7 +1015,7 @@ describe("PlayingInfo for a browser guest", () => {
     // Docked desktop and phone Now Playing both hide the panel header.
     expect(target.querySelector('.track-hero [aria-label="More track actions"]')).not.toBeNull();
     expect(buttons(target)).toEqual(["Play", "", "Add to playlist"]);
-    target.querySelector<HTMLButtonElement>('[aria-label="Add to favorites"]')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Add to Liked Songs"]')!.click();
     expect(onFavorite).toHaveBeenCalledOnce();
     expect(target.querySelector("dialog.track-info-menu")).toBeNull();
     const menu = await moreTrackActions(target);

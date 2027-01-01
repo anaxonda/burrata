@@ -75,7 +75,7 @@ describe("SpotifyArtist album page (shared AlbumDetailView)", () => {
     });
     const target = render(call, undefined, "whole-album", { initialAlbumId: "whole-album", onSaveCompleteAlbum: save, onSaveToLibrary: partial, onAddAlbumToPlaylist: playlist });
     await settle();
-    const saveButton = target.querySelector<HTMLButtonElement>('[aria-label="Save album to library"]')!;
+    const saveButton = target.querySelector<HTMLButtonElement>('[aria-label="Save to Library"]')!;
     expect(saveButton).toBeTruthy();
     await openAlbumMenu(target);
     expect(menuItem("Add to playlist…")).toBeTruthy();
@@ -94,7 +94,7 @@ describe("SpotifyArtist album page (shared AlbumDetailView)", () => {
     const call = vi.fn(async () => ({ album: release, tracks: [first], total: 3, nextCursor: "same-cursor" }));
     const target = render(call, undefined, release.id, { initialAlbumId: release.id, onSaveCompleteAlbum: save });
     await settle();
-    target.querySelector<HTMLButtonElement>('[aria-label="Save album to library"]')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Save to Library"]')!.click(); await settle();
     await settle(); await settle();
     expect(save).not.toHaveBeenCalled();
     expect(target.querySelector('[role="alert"]')?.textContent).toContain('repeated or invalid tracks page');
@@ -265,7 +265,7 @@ describe("SpotifyArtist playback row actions", () => {
 
     const row = target.querySelector<HTMLLIElement>(".shared-track-list li")!;
     row.querySelector<HTMLButtonElement>('.track-title[aria-label="Play Playback action song"]')!.click();
-    row.querySelector<HTMLButtonElement>('.icon-action.favorite[aria-label="Add Playback action song to favorites"]')!.click();
+    row.querySelector<HTMLButtonElement>('.icon-action.favorite[aria-label="Add Playback action song to Liked Songs"]')!.click();
     row.querySelector<HTMLButtonElement>('.icon-action[aria-label="Download Playback action song"]')!.click();
     row.querySelector<HTMLButtonElement>('.more-trigger')!.click(); await settle();
     const actions = [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")];

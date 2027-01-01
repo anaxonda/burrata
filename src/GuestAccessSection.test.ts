@@ -49,6 +49,7 @@ vi.mock("./lib/api", () => ({
   },
 }));
 import GuestAccessSection from "./GuestAccessSection.svelte";
+import { pickChoice } from "./test-choice";
 
 let instance: unknown;
 afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; denial = null; refusedTool = ""; stationEligibilityAvailable = true; legacyStationSchema = false; slowFirstRead = false; collections = [{ id: "p1", name: "Road" }]; });
@@ -109,6 +110,7 @@ describe("GuestAccessSection", () => {
     await render({ running: true });
     byId("guest-permissions")!.click();
     await settle();
+    confirmMock.mockResolvedValueOnce(true);
     byId("guest-remove")!.click();
     await settle();
     expect(document.querySelector("dialog [role=alert]")?.textContent).toBe("Restore in progress.");
@@ -522,10 +524,7 @@ describe("GuestAccessSection", () => {
     await settle();
     byId("guest-defaults")!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
     await settle();
-    const duration = byId("guest-defaults")!.querySelector("select")!;
-    duration.value = "untilStopped";
-    duration.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
+    await pickChoice(byId("guest-defaults")!.querySelector<HTMLButtonElement>('[aria-label^="Link duration"]')!, "Until I stop it", settle);
     expect(byId("guest-defaults-save")?.textContent).toBe("Save");
     expect(document.querySelector("dialog footer")?.textContent).toContain("The link keeps its deadline");
     expect(calls.filter(c => c.command === "set_guest_access")).toHaveLength(0);
@@ -629,9 +628,7 @@ describe("GuestAccessSection", () => {
     const defaults = byId("guest-defaults")!;
     expect(defaults.querySelector("summary")?.textContent).toContain("1 hour");
     expect(defaults.querySelector("summary")?.textContent).toContain("Code required");
-    const duration = [...defaults.querySelectorAll("label")].find((label) => label.textContent?.includes("Link duration"))!.querySelector("select")!;
-    duration.value = "untilStopped";
-    duration.dispatchEvent(new Event("change", { bubbles: true }));
+    await pickChoice(defaults.querySelector<HTMLButtonElement>('[aria-label^="Link duration"]')!, "Until I stop it", settle);
     const code = [...defaults.querySelectorAll("label")].find((label) => label.textContent?.includes("Require a code"))!.querySelector("input")!;
     code.click();
     const search = [...defaults.querySelectorAll("label")].find((label) => label.textContent?.includes("Search online"))!.querySelector("input")!;
@@ -669,6 +666,7 @@ describe("GuestAccessSection", () => {
     } finally { confirm.mockReset(); }
     await settle();
     expect(calls.some((c) => c.command === "give_guest_lasting_access")).toBe(true);
+    confirmMock.mockResolvedValueOnce(true);
     byId("guest-remove")!.click();
     await settle();
     expect(calls.some((c) => c.command === "revoke_paired_device" && c.args?.deviceId === "g1")).toBe(true);

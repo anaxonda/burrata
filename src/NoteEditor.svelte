@@ -1,4 +1,6 @@
 <script lang="ts">
+  import UndoNotice from "./UndoNotice.svelte";
+  import { isRemoved, removeWithUndo, undoRemoval, undoState } from "./lib/undo-removal.svelte";
   import ConflictTexts from "./ConflictTexts.svelte";
   import { modalDialog } from "./lib/modal-dialog";
   import { formatSeekTime } from "./lib/seek-preview";
@@ -30,6 +32,8 @@
     loadedFor = key;
     let current = true;
     archive = undefined; existing = false; body = ""; anchored = false; error = "";
+    // A note just deleted is gone as far as the editor knows, until the delete is undone.
+    if (isRemoved(noteKey(args))) return;
     void noteFor(args).then(result => {
       if (!current || !result.note) return;
       archive = { id: result.note.id, count: result.note.conflictCount ?? 0 };
@@ -39,6 +43,7 @@
     return () => { current = false; };
   });
 
+  const noteKey = (args: object) => `note:${JSON.stringify(args)}`;
   const canAnchor = $derived(kind === "track" && request.currentPosition !== undefined);
   async function save(event: SubmitEvent) {
     event.preventDefault();
@@ -46,16 +51,17 @@
     saving = true; error = "";
     try {
       const args = noteTargetArgs(request, kind);
+      // Writing this note again takes its pending delete back.
+      if (undoState.current?.key === noteKey(args)) undoRemoval();
       await saveNote({ ...args, body, ...(canAnchor && anchored ? { positionSeconds: request.currentPosition } : {}) });
       onClose();
     } catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     finally { saving = false; }
   }
-  async function remove() {
-    saving = true; error = "";
-    try { await removeNote(noteTargetArgs(request, kind)); onClose(); }
-    catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
-    finally { saving = false; }
+  function remove() {
+    const args = noteTargetArgs(request, kind);
+    removeWithUndo({ key: noteKey(args), message: "Deleted note.", name: "the note", approval: { tools: ["delete_note"], target: args }, commit: () => removeNote(args) });
+    onClose();
   }
   const focusField = (node: HTMLElement) => queueMicrotask(() => node.focus());
 </script>

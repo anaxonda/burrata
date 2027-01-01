@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   import Notice from "./Notice.svelte";
   import { onMount, untrack } from "svelte";
   import { modalDialog } from "./lib/modal-dialog";
@@ -701,7 +702,7 @@
       {#if chooseScheduleDestination}<small>Choose another drive or a synced folder to protect against losing this disk.</small>{/if}
       <label class="option"><input type="checkbox" bind:checked={schedule.enabled} disabled={scheduleBusy || busy} /><span>Enable automatic backups</span></label>
       <div class="schedule-row"><span>{schedule.destination || schedule.destinationName || "Choose a backup folder"}</span>{#if chooseScheduleDestination}<button type="button" disabled={scheduleBusy || busy} onclick={() => void pickScheduleDestination()}>Choose folder…</button>{/if}</div>
-      <label>Frequency<select bind:value={schedule.interval} disabled={scheduleBusy || busy}><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Custom</option></select></label>
+      <label>Frequency<SettingChoice label="Frequency" value={schedule.interval} disabled={scheduleBusy || busy} options={[{ value: "daily", label: "Daily" }, { value: "weekly", label: "Weekly" }, { value: "custom", label: "Custom" }]} onchange={value => { schedule.interval = value as typeof schedule.interval; }} /></label>
       {#if schedule.interval === "custom"}<label>Repeat every (days)<input type="number" min="1" max="365" bind:value={schedule.intervalDays} disabled={scheduleBusy || busy} /></label>{/if}
       <label class="option"><input type="checkbox" checked={schedule.includeMedia} onchange={event => void updateScheduleMedia(event.currentTarget.checked)} disabled={scheduleBusy || busy || estimating} /><span><strong>Include verified audio files and adjacent lyrics sidecars</strong><small>Scheduled archives can require substantial disk space.</small></span></label>
       {#if estimating}<small>Estimating automatic backup size…</small>{/if}

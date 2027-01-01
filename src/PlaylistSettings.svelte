@@ -75,8 +75,8 @@
 </script>
 
 {#if part === "all" || part === "favorites"}
-  <SettingRow id="playlist-settings-title" label="Favorites playlist" hint="Playlist the heart button saves to." info="Existing playlists keep their tracks when you switch.">
-    <SettingChoice label="Favorites playlist" value={preferences.favoritesPlaylistId} disabled={saving} options={[...(collections.some(collection => collection.id === preferences.favoritesPlaylistId) ? [] : [{ value: preferences.favoritesPlaylistId, label: "Missing playlist · choose a new target" }]), ...collections.map(collection => ({ value: collection.id, label: collection.name }))]} onchange={value => void setFavoritesPlaylist(value)} />
+  <SettingRow id="playlist-settings-title" label="Liked Songs playlist" hint="Where the heart saves songs." info="Existing playlists keep their tracks when you switch.">
+    <SettingChoice label="Liked Songs playlist" value={preferences.favoritesPlaylistId} disabled={saving} options={[...(collections.some(collection => collection.id === preferences.favoritesPlaylistId) ? [] : [{ value: preferences.favoritesPlaylistId, label: "Missing playlist · choose a new target" }]), ...collections.map(collection => ({ value: collection.id, label: collection.name }))]} onchange={value => void setFavoritesPlaylist(value)} />
   </SettingRow>
 {/if}
 {#if part === "all" || part === "shortcuts"}

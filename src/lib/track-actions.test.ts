@@ -59,7 +59,7 @@ describe("buildActionGroups", () => {
     const entries = buildActionGroups("station", { remove: run, play: { run, label: "Open station" }, queue: { disabled: true, reason: "Nothing to queue" } }).flatMap(group => group.entries);
     expect(entries.find(entry => entry.id === "play")?.label).toBe("Open station");
     expect(entries.find(entry => entry.id === "queue")).toMatchObject({ disabled: true, reason: "Nothing to queue" });
-    expect(entries.find(entry => entry.id === "remove")?.confirm).toBeTruthy();
+    expect(entries.find(entry => entry.id === "remove")?.confirm).toBeUndefined(); // Undo instead of a question
     expect(entries[entries.length - 1]?.id).toBe("remove");
   });
   it.each(["track", "album", "artist", "playlist", "station", "file", "download"] as ItemType[])("snapshot of the full %s menu", type => {
@@ -76,4 +76,13 @@ describe("selectionActionGroups", () => {
     expect(entries.map(entry => entry.label)).toEqual(["Select all", "Invert selection", "Stop sharing", "Remove from playlist"]);
     expect(entries[entries.length - 1]?.destructive).toBe(true);
   });
+});
+
+it("lists what deletes or removes last in every menu", () => {
+  for (const [type, defs] of Object.entries(ACTION_TABLE)) {
+    const handlers = Object.fromEntries(defs.map(def => [def.id, () => {}]));
+    const contexts = defs.flatMap(def => def.contexts ?? []);
+    const flags = buildActionGroups(type as ItemType, handlers, { contexts }).flatMap(group => group.entries.map(entry => entry.destructive));
+    expect(flags, type).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
+  }
 });

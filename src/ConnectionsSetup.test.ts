@@ -15,6 +15,8 @@ const status = {
 };
 const managedDownloadSettings = { slots: 32, speedLimitKib: null, retryAttempts: 3, retryDelayMs: 5000, retryMaxDelayMs: 60000, partialPolicy: "resume" as const };
 let destroy: (() => void) | undefined;
+import { answerConfirm } from "./lib/confirm.svelte";
+import { pickChoice } from "./test-choice";
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; callMock.mockReset(); });
 async function openSoulseek(target: HTMLElement) {
   const details = [...target.querySelectorAll('details')].find(item => item.querySelector('summary')?.textContent?.startsWith('Soulseek'))!;
@@ -288,6 +290,7 @@ describe("ConnectionsSetup Soulseek shares", () => {
     expect(callMock).toHaveBeenCalledWith("add_managed_slskd_share", { directoryPath: "/music/new" });
     expect(target.textContent).toContain("new");
     target.querySelector<HTMLButtonElement>(".remove-share")!.click(); await settle();
+    answerConfirm(true); await settle();
     expect(callMock).toHaveBeenCalledWith("remove_managed_slskd_share", { shareId: "0123456789abcdef" });
   });
 
@@ -324,10 +327,8 @@ describe("ConnectionsSetup Soulseek shares", () => {
     slots.value = "24"; slots.dispatchEvent(new Event("input", { bubbles: true }));
     const attempts = target.querySelector<HTMLInputElement>('[aria-label="Automatic retry attempts"]')!;
     attempts.value = "5"; attempts.dispatchEvent(new Event("input", { bubbles: true }));
-    const policy = target.querySelector<HTMLSelectElement>('[aria-label="Partial download handling"]')!;
-    policy.value = "overwrite"; policy.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-    target.querySelector<HTMLButtonElement>(".slskd-download-settings button")!.click(); await settle();
+    await pickChoice(target.querySelector<HTMLButtonElement>('[aria-label^="Partial download handling"]')!, "Always overwrite", settle);
+    [...target.querySelectorAll<HTMLButtonElement>(".slskd-download-settings button")].find(button => button.textContent === "Apply download settings")!.click(); await settle();
 
     expect(callMock).toHaveBeenCalledWith("save_managed_slskd_download_settings", { settings: {
       slots: 24, speedLimitKib: null, retryAttempts: 5, retryDelayMs: 5000, retryMaxDelayMs: 60000, partialPolicy: "overwrite",
@@ -365,7 +366,7 @@ it("loads nondefault managed values and refreshes from the raw apply response wi
   expect(target.querySelector<HTMLInputElement>('[aria-label="Download speed limit (KiB/s)"]')?.value).toBe("2048");
   expect(target.querySelector<HTMLInputElement>('[aria-label="Automatic retry attempts"]')?.value).toBe("7");
   expect(target.textContent).not.toMatch(/Could not read download settings|DataCloneError|cannot be cloned/);
-  target.querySelector<HTMLButtonElement>(".slskd-download-settings button")!.click();await settle();
+  [...target.querySelectorAll<HTMLButtonElement>(".slskd-download-settings button")].find(button => button.textContent === "Apply download settings")!.click();await settle();
   expect(callMock).toHaveBeenCalledWith("save_managed_slskd_download_settings",{settings:initial});
   expect(target.querySelector<HTMLInputElement>('[aria-label="Concurrent download slots"]')?.value).toBe("18");
   expect(target.querySelector<HTMLInputElement>('[aria-label="Download speed limit (KiB/s)"]')?.value).toBe("1024");

@@ -19,7 +19,7 @@ exports[`buildActionGroups > snapshot of the full album menu 1`] = `
   {
     "entries": [
       "Add to playlist… [playlist-add]",
-      "Save to Library [heart]",
+      "Save to Library [plus]",
     ],
     "group": "library",
   },
@@ -78,7 +78,7 @@ exports[`buildActionGroups > snapshot of the full artist menu 1`] = `
   {
     "entries": [
       "Add to playlist… [playlist-add]",
-      "Save artist [heart]",
+      "Save to Library [plus]",
     ],
     "group": "library",
   },
@@ -105,7 +105,7 @@ exports[`buildActionGroups > snapshot of the full artist menu 1`] = `
   },
   {
     "entries": [
-      "Remove artist save [trash] (red)",
+      "Remove from Library [trash] (red)",
     ],
     "group": "remove",
   },
@@ -239,7 +239,7 @@ exports[`buildActionGroups > snapshot of the full playlist menu 1`] = `
   {
     "entries": [
       "Refresh playlist [refresh]",
-      "Delete playlist [trash] (red) (confirm)",
+      "Delete playlist [trash] (red)",
     ],
     "group": "remove",
   },
@@ -263,10 +263,16 @@ exports[`buildActionGroups > snapshot of the full station menu 1`] = `
   },
   {
     "entries": [
-      "Add to favorites [heart]",
+      "Save station [plus]",
       "Add to playlist… [playlist-add]",
     ],
     "group": "library",
+  },
+  {
+    "entries": [
+      "Open radio station [folder-open]",
+    ],
+    "group": "goto",
   },
   {
     "entries": [
@@ -279,7 +285,7 @@ exports[`buildActionGroups > snapshot of the full station menu 1`] = `
   },
   {
     "entries": [
-      "Remove station [trash] (red) (confirm)",
+      "Remove station [trash] (red)",
     ],
     "group": "remove",
   },
@@ -313,7 +319,7 @@ exports[`buildActionGroups > snapshot of the full track menu 1`] = `
     "entries": [
       "Go to artist [user]",
       "Go to album [album]",
-      "Search YouTube [video]",
+      "Search on YouTube [video]",
     ],
     "group": "goto",
   },

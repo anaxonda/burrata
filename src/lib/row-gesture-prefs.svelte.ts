@@ -1,7 +1,7 @@
 /** Device-local list-row touch preferences (Settings -> Rows): swipe actions and the optional split long-press. */
 export type SwipeAction = "next" | "queue" | "like" | "none";
 export const SWIPE_ACTIONS: readonly { id: SwipeAction; label: string }[] = [
-  { id: "next", label: "Play next" }, { id: "queue", label: "Add to queue" }, { id: "like", label: "Like" }, { id: "none", label: "Nothing" },
+  { id: "next", label: "Play next" }, { id: "queue", label: "Add to queue" }, { id: "like", label: "Add to Liked Songs" }, { id: "none", label: "Nothing" },
 ];
 const KEY = "burrata.row-gestures.v1";
 type Stored = { swipeRight: SwipeAction; swipeLeft: SwipeAction; splitLongPress: boolean; splitHintSeen: boolean };

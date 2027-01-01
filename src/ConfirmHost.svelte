@@ -17,6 +17,9 @@
 {/if}
 
 <style>
+  /* A phone's two answers sit side by side, clear of the lower edge. A third one keeps the stacked footer. */
+  :global(.app-dialog.phone-dialog.confirm-dialog .app-dialog-footer:not(:has(button:nth-child(3)))) { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  :global(.app-dialog.phone-dialog.confirm-dialog) { padding-bottom: calc(16px + var(--sai-bottom, 0px)); }
   .confirm-check { display: flex; align-items: center; gap: 10px; min-height: 44px; color: var(--text); font-size: 13px; cursor: pointer; }
   .confirm-check input { flex: none; width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; }
 </style>

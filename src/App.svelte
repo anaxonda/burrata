@@ -578,6 +578,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let remoteOwner=$state("");let remotePlaylistUrl=$state("");
   /** The name a search row showed for the playlist it opens. */
   let remotePlaylistKnown=$state<{ url: string; title: string }>();
+  let playlistSync=$state<{collectionId:string;bindingId:string;provider:"spotify"|"youtube"}|null>(null);
   let renamePlaylistName=$state(""),renamingPlaylist=$state(false),importTargetCollectionId=$state<string|null>(null);
   let selectionAnchorId=$state<string|null>(null);
 
@@ -601,6 +602,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import TrackMenu from "./TrackMenu.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import PlaylistMenu from "./PlaylistMenu.svelte";
+  import UndoNotice from "./UndoNotice.svelte";
+  import { approveDeletion, isRemoved, removeWithUndo, undoState } from "./lib/undo-removal.svelte";
+  import type { StationActions } from "./lib/station-menu";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
   import { matchesListFilter } from "./lib/list-filter";
   import { defaultState, downloadAvailabilityOf, loadState, type ListFilterSpec, type ListFilterState, lengthState, lengthValues, durationRange } from "./lib/list-filters";
@@ -2586,7 +2590,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       // Now Playing is already full screen on a phone: this action enters the immersive artwork view instead of closing it.
       ? { id: "fullscreen", icon: "⤢", label: immersedNowPlaying ? "Exit full-screen artwork" : "Full-screen artwork", pressed: immersedNowPlaying, disabled: !playingTrack, onSelect: () => { openPlayerPanel(null); void toggleImmersiveNowPlaying(); } }
       : { id: "fullscreen", icon: "⤢", label: "Full-screen Now Playing", pressed: showFullNowPlaying, disabled: !playingTrack, onSelect: () => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; } });
-    add("heart", { id: "heart", icon: "♡", label: playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites", pressed: playbackActionTrack?.favorite ?? false, disabled: !playbackActionTrack || Boolean(liveRadioPlayback && !currentRadioSong), keepOpen: true, onSelect: () => { const track = playbackActionTrack; if (track) void favorite(track); } });
+    add("heart", { id: "heart", icon: "♡", label: playbackActionTrack?.favorite ? "Remove playing track from Liked Songs" : "Add playing track to Liked Songs", pressed: playbackActionTrack?.favorite ?? false, disabled: !playbackActionTrack || Boolean(liveRadioPlayback && !currentRadioSong), keepOpen: true, onSelect: () => { const track = playbackActionTrack; if (track) void favorite(track); } });
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track info", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
@@ -7306,7 +7310,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let seekBookmarkRequest = $state<SeekBookmarkRequest | null>(null);
   let bookmarkLoadKey = "";
   let bookmarkLoadToken = 0;
-  const playingBookmarkMarkers = $derived<SeekBookmarkMarker[]>(playingBookmarks);
+  const playingBookmarkMarkers = $derived<SeekBookmarkMarker[]>(playingBookmarks.filter(item => !isRemoved(`bookmark:${item.id}`)));
   function bookmarkTrackSignature(track: Track): string {
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
     return JSON.stringify([track.id, track.provider, track.providerId, track.assetId ?? null, track.durationSeconds ?? null, provenance.audioCandidate ?? null, track.playbackRange?.chapterId ?? null]);
@@ -7354,7 +7358,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const bookmark = lastAddedBookmark;
     lastAddedBookmark = null;
     setNotice("");
-    if (bookmark) await deletePlayingBookmark(bookmark);
+    // This is already an Undo: no second one.
+    if (bookmark) await approveDeletion({ tools: ["delete_track_bookmark"], target: bookmark.id }, () => commitBookmarkDelete(bookmark))
+      .catch(failure => { error = `Could not delete the bookmark. ${failure instanceof Error ? failure.message : String(failure)}`; });
   }
   function addNoteToAddedBookmark() {
     bookmarkNoteEditor = lastAddedBookmark;
@@ -7380,14 +7386,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     playingBookmarks = playingBookmarks.map(item => item.id === updated.id ? updated : item);
     announceBookmarksChanged();
   }
-  async function deletePlayingBookmark(bookmark: SeekBookmarkMarker) {
-    try {
-      await call<boolean>("delete_track_bookmark", { id: bookmark.id });
-      playingBookmarks = playingBookmarks.filter(item => item.id !== bookmark.id);
-      announceBookmarksChanged();
-    } catch (failure) {
-      error = `Could not delete the bookmark. ${failure instanceof Error ? failure.message : String(failure)}`;
-    }
+  function deletePlayingBookmark(bookmark: SeekBookmarkMarker) {
+    removeWithUndo({ key: `bookmark:${bookmark.id}`, message: `Deleted bookmark “${bookmark.name}”.`, name: `bookmark “${bookmark.name}”`, approval: { tools: ["delete_track_bookmark"], target: bookmark.id }, commit: () => commitBookmarkDelete(bookmark) });
+  }
+  async function commitBookmarkDelete(bookmark: SeekBookmarkMarker) {
+    await call<boolean>("delete_track_bookmark", { id: bookmark.id });
+    playingBookmarks = playingBookmarks.filter(item => item.id !== bookmark.id);
+    announceBookmarksChanged();
   }
   // Key by the failed source, not by native snapshots or the lookup result.
   const playingArtworkId = $derived(playingTrack?.id);
@@ -9616,8 +9621,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       })(),
     ]);
   }
-  let playlistMenuOpen = $state(false);
-  let playlistMenuAnchor = $state<{ left: number; top: number; right: number; bottom: number } | null>(null);
   let playlistHasNote = $state(false);
   let playlistNoteRevision = $state(0);
   $effect(() => {
@@ -11329,12 +11332,29 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await tick();const nameField=document.querySelector<HTMLInputElement>('input[aria-label="Playlist name"]');nameField?.focus();nameField?.select();
   }
   async function renameCurrentPlaylist(){if(!currentCollection||!renamePlaylistName.trim())return;await run(async()=>{await call("rename_collection",{collectionId:currentCollection!.id,name:renamePlaylistName.trim()});if(sidebarLayout.names?.[currentCollection!.id])sidebarLayout=await call<typeof sidebarLayout>("save_sidebar_layout",{layout:{...sidebarLayout,names:{...sidebarLayout.names,[currentCollection!.id]:renamePlaylistName.trim()}}});collections=await call<Collection[]>("list_collections");renamingPlaylist=false;});}
-  async function removeSidebarStation(station:RadioStation){
-    await run(async()=>{
+  function removeSidebarStation(station:RadioStation){
+    removeWithUndo({key:`station:${station.id}`,message:`Removed station “${station.name}”.`,name:`station “${station.name}”`,approval:{tools:["remove_radio_station"],target:station.id},commit:async()=>{
       radioStations=await call<RadioStation[]>("remove_radio_station",{stationId:station.id});
       if(selectedRadioStationId===station.id)selectedRadioStationId=radioStations[0]?.id??"";
-      setNotice(`Removed station “${station.name}”.`);
-    });
+    }});
+  }
+  let editStationUrlId=$state("");
+  /** One set of station actions for the station page, cards, lists and the sidebar. */
+  function stationMenuActions(station:RadioStation):StationActions{
+    const guest=!hostTools;
+    const website=station.homepageUrl??station.sourceUrl;
+    return {
+      play:()=>playRadioStation(station),
+      open:()=>openRadioStation(station),
+      identify:hostTools&&playingRadioStationId===station.id?()=>void identifyPlayingRadio():undefined,identifying:radioRecognizing,
+      queue:()=>void queueArtistTracks([radioStationTrack(station)],"append"),
+      saved:guest&&guestRadioFavorites.some(item=>item.id===station.id),
+      toggleSaved:guest&&guestRadioHttp?()=>toggleGuestRadioFavorite(station):undefined,
+      source:website?()=>void openSourceToRefresh(website):undefined,
+      editUrl:guest?undefined:()=>{openRadioStation(station);editStationUrlId=station.id;},
+      rename:guest?undefined:()=>startSidebarRename("radio",station.id,station.name),
+      remove:guest?undefined:()=>removeSidebarStation(station),
+    };
   }
   function startSidebarRename(kind:"playlist"|"radio",id:string,name:string){renameTarget={kind,id,name};sidebarRenameValue=name;}
   async function saveSidebarRename(){
@@ -11762,7 +11782,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!guestMayTune(station.id)) return;
     const saved = guestRadioFavorites.some(favorite => favorite.id === station.id);
     if (!guestRadioHttp?.setGuestRadioFavorite?.(station, !saved)) {
-      setNotice("This browser’s storage is unavailable. Radio favorites could not be updated.");
+      setNotice("This browser’s storage is unavailable. Saved stations could not be updated.");
       return;
     }
     radioFavoritesRevision++;
@@ -11774,7 +11794,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return { id, name: track.title, streamUrl: "", sourceUrl: "" } satisfies RadioStation;
   });
   const visibleRadioStations = $derived.by(() => {
-    if (hostTools) return radioStations;
+    if (hostTools) return radioStations.filter(station => !isRemoved(`station:${station.id}`));
     const rows = new Map<string, RadioStation>();
     for (const station of [...sharedGuestRadioStations, ...radioStations, ...guestRadioFavorites]) {
       if (guestMayTune(station.id) && !rows.has(station.id)) rows.set(station.id, station);
@@ -12241,8 +12261,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function removeHistoryEntry(index: number) {
     const item = displayedHistoryItems[index];
     if (!item) return;
+    if (!await confirmDialog("This play is deleted from your listening history. It cannot be brought back.", { title: `Delete this play of “${item.track.title}”?`, confirmLabel: "Delete", danger: true })) return;
     await run(async () => {
-      await call("remove_playback_history_entry", { sessionId: item.sessionId });
+      await approveDeletion({ tools: ["remove_playback_history_entry"], target: item.sessionId! }, () => call("remove_playback_history_entry", { sessionId: item.sessionId }));
       historyRequest++;
       const reload = historyBusy;
       historyBusy = false;
@@ -12388,7 +12409,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function deletePlaylist(target = currentCollection) {
     if (!target) return;
     await run(async () => {
-      await call("delete_collection", { collectionId: target.id });
+      await approveDeletion({ tools: ["delete_collection", "delete_playlist"], target: target.id }, () => call("delete_collection", { collectionId: target.id }));
       deletedPlaylist = target;
       collections = await call<Collection[]>("list_collections");
       browserImports = await call<typeof browserImports>("list_browser_imports");
@@ -14062,6 +14083,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           (station.id === playingRadioStationId || station.id === selectedRadioStationId) && !found.some(item => item.id === station.id))];
       },
     },
+    stationActions: stationMenuActions, editStationUrlId, onStationUrlEditOpened: () => { editStationUrlId = ""; },
     onAddSelectedToPlaylist: addTracksToPlaylist, onTrackAlbum: (track: Track) => void openTrackAlbum(track),
     currentStationMetadata: (playingTrack?.provenance as { radioMetadata?: RadioTrackMetadata } | undefined)?.radioMetadata ?? null,
     onIdentifyPlayingStation: () => identifyPlayingRadio(), identifyingPlayingStation: radioRecognizing,
@@ -14999,7 +15021,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
   {@const deviceDownloadShown = fullscreen && (Boolean(webDevice.downloadHint || webDevice.downloadFailure) || webDevice.zip.shown)}
-  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner || deviceDownloadShown}
+  {#if error || playbackQueueSaveError || floatingNotice || undoState.current || undoState.failure || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner || deviceDownloadShown}
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
       {#if deviceDownloadShown}{@render deviceDownload()}{/if}
       {#if error || playbackQueueSaveError}
@@ -15038,6 +15060,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/key}
       {/if}
       <AlbumDownloadOwnership ownership={albumDownloadOwnership} />
+      <UndoNotice />
       {#if floatingNotice}
         <div class="banner notice" role="status" onmouseenter={() => noticeHeld = true} onmouseleave={() => noticeHeld = false} onfocusin={() => noticeHeld = true} onfocusout={() => noticeHeld = false}>
           <span>{notice}</span>
@@ -15111,7 +15134,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/snippet}
   {#if !desktopSidebarHidden}
   <LibrarySidebar onSearchIntent={() => warmSearch(loadSearchPanel)}
-    partyButton={!phone && !sidebarCompact ? partyTrigger : undefined} bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} personalEntries={!hostTools && page.personal} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} showRadio={!hostTools && page.views!.includes("radio")} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
+    partyButton={!phone && !sidebarCompact ? partyTrigger : undefined} bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} personalEntries={!hostTools && page.personal} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} showRadio={!hostTools && page.views!.includes("radio")} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} radioStations={visibleRadioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "radio") void openRadioDirectory(); else if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
@@ -15414,10 +15437,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             { id: "favorites", name: sidebarLayout.names?.favorites ?? "Liked Songs", glyph: "♥︎", meta: String(favoriteTrackIds.length) },
           ].filter(entry => shows(entry.name)) : []}
           {#if page.browserPlaylists && !phone}<div class="guest-playlist-tools"><button type="button" class="guest-new-playlist" onclick={() => void createNewPlaylist()}>＋ New playlist</button><button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}><MenuIcon name="more" /></button></div>{/if}
-          {@const showRadioEntry = Boolean(guestRadioHttp && page.views?.includes("radio") && shows("Radio favorites"))}
+          {@const showRadioEntry = Boolean(guestRadioHttp && page.views?.includes("radio") && shows("Saved stations"))}
           <div class="playlist-page-rows">
             {#if showRadioEntry}
-              <ListRow class="phone-playlist-row" title="Radio favorites" meta={String(guestRadioFavorites.length)} onclick={() => openGuestRadioFavorites(true)}>
+              <ListRow class="phone-playlist-row" title="Saved stations" meta={String(guestRadioFavorites.length)} onclick={() => openGuestRadioFavorites(true)}>
                 {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback="◉" /></span>{/snippet}
               </ListRow>
             {/if}
@@ -15491,7 +15514,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {@render partyButton()}
         </header>
         {@render radioDiscoveryTabs()}
-        {#each radioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
+        {#each visibleRadioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
           <ListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
             {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} name={station.name} />{/snippet}
             {#snippet trailing()}<button type="button" class="phone-row-menu" aria-label={`More actions for ${station.name}`} aria-haspopup="menu" onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); radioActions = { station, anchor: { x: rect.right, y: rect.bottom } }; }}><MenuIcon name="more" /></button>{/snippet}
@@ -15549,7 +15572,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             onchange={(primary, enabled, sources) => void saveSourceOrder("streaming", primary, enabled, sources)} />
           <!-- Only the desktop app has the Monochrome player. -->
           {#if supports("open_monochrome_verification")}
-          <SettingRow label="Monochrome (lossless)" hint="Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, Burrata shows a notice; meanwhile the song plays from your next source."><input type="checkbox" class="setting-switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; resetMonochromeNotice(); void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
+          <SettingRow label="Monochrome (lossless)" hint="Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, Burrata shows a notice; meanwhile the song plays from your next source."><input type="checkbox" class="setting-switch" role="switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; resetMonochromeNotice(); void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
           {#if settings.monochromeLosslessEnabled}<MonochromeSession {call} revision={monochromeRevision} />{/if}
           {/if}
         </SettingsDisclosure>
@@ -15602,15 +15625,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
           {/if}
           <SettingRow label="Keep a slim seek bar when controls hide" hint="When the playback bar fades out in the artwork view, a thin seek line with your place and bookmarks stays at the bottom. Hover or tap brings the full bar back.">
-            <input type="checkbox" id="np-slim-keep-setting" aria-label="Keep a slim seek bar when controls hide" checked={npSlimKeep} onchange={(event) => { npSlimKeep = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" id="np-slim-keep-setting" aria-label="Keep a slim seek bar when controls hide" checked={npSlimKeep} onchange={(event) => { npSlimKeep = event.currentTarget.checked; }} />
           </SettingRow>
           <SettingRow label="Hide controls in artwork view" hint="Playback controls fade out after a few seconds without input and return on any movement, tap or key. They stay while paused.">
-            <input type="checkbox" id="np-hide-controls-setting" aria-label="Hide controls in artwork view" checked={npHideControls} onchange={(event) => { npHideControls = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" id="np-hide-controls-setting" aria-label="Hide controls in artwork view" checked={npHideControls} onchange={(event) => { npHideControls = event.currentTarget.checked; }} />
           </SettingRow>
           {/if}
           {#if !phone && page.lyrics}
           <SettingRow label="Artwork and lyrics side by side" hint="Wide windows only: artwork on the left, synced lyrics on the right. Narrow windows keep the normal view.">
-            <input type="checkbox" id="np-side-lyrics-setting" aria-label="Artwork and lyrics side by side" checked={npSideLyrics} onchange={(event) => { npSideLyrics = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" id="np-side-lyrics-setting" aria-label="Artwork and lyrics side by side" checked={npSideLyrics} onchange={(event) => { npSideLyrics = event.currentTarget.checked; }} />
           </SettingRow>
           {/if}
           {#if hostTools && desktop() && !capabilities().browserAudio}
@@ -15632,7 +15655,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <SettingChoice id="np-ring" label="Beat ring" value={npBeatRing} options={[{value:"off",label:"Off (default)"}, {value:"subtle",label:"Subtle"}, {value:"strong",label:"Strong"}]} onchange={(value) => { npBeatRing = value as BeatStrength; }} />
           </SettingRow>
           <SettingRow label="Beat grid instead of the playback bar" hint="In the artwork view the beat grid takes the place of the seek bar: the waveform slides past a fixed now-line with beat and bar lines. Drag it to scrub. The normal bar returns when the pointer touches the bottom edge (phone: tap the time).">
-            <input type="checkbox" id="np-grid" aria-label="Beat grid instead of the playback bar" checked={npGridBar} onchange={(event) => { npGridBar = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" id="np-grid" aria-label="Beat grid instead of the playback bar" checked={npGridBar} onchange={(event) => { npGridBar = event.currentTarget.checked; }} />
           </SettingRow>
           {#if npGridBar}
           <SettingRow label="Beat grid placement" hint="Replaces the playback bar puts the grid in a frosted bar where the seek bar was. Across the artwork draws the waveform and beat lines straight over the centred artwork, with no box. Full width spans the whole view with no box.">
@@ -15647,10 +15670,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <SettingChoice label="Beat grid zoom" value={String(npGridZoom)} options={[{value:"8",label:"8 seconds"}, {value:"12",label:"12 seconds (default)"}, {value:"16",label:"16 seconds"}, {value:"whole",label:"Whole track"}]} onchange={(value) => { npGridZoom = parseGridZoom(value); }} />
           </SettingRow>
           <SettingRow label="Show slim seek line" hint="A thin line under the grid that shows how far into the track you are; click it to jump. Hidden for the whole-track zoom and for live radio.">
-            <input type="checkbox" aria-label="Show slim seek line" checked={npSlimSeek} onchange={(event) => { npSlimSeek = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" aria-label="Show slim seek line" checked={npSlimSeek} onchange={(event) => { npSlimSeek = event.currentTarget.checked; }} />
           </SettingRow>
           <SettingRow label="Snap to beat when releasing" hint="After you drag the grid, playback starts on the nearest beat.">
-            <input type="checkbox" aria-label="Snap to beat when releasing" checked={npSnapBeat} onchange={(event) => { npSnapBeat = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" aria-label="Snap to beat when releasing" checked={npSnapBeat} onchange={(event) => { npSnapBeat = event.currentTarget.checked; }} />
           </SettingRow>
           {/if}
           {/if}
@@ -16050,7 +16073,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ onBrowseByPlace: artistPlacesLibraryAllowed ? () => void openArtistPlaces({ source: "library" }) : undefined, mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobilePartyBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), listeningSorts: hostTools, page, onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, ...(hostTools ? {} : { onSearchAlbumYouTube: undefined, onSearchAlbumSoulseek: undefined, soulseekSearchAvailable: false, onOpenComposerArtist: undefined }), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
     {:else}
       {#snippet mainTrackActions()}
-      {#if view !== "library"}
+      {#if (view === "charts" && !activeBrowserImport) || (view === "collections" && (renamingPlaylist || (collectionId === DOWNLOADS_PLAYLIST_ID && downloadsRedownloadConfirmation)))}
       <div class="toolbar" class:playlist-toolbar={view === "collections"} class:chart-toolbar={view === "charts"}>
         {#if view === "charts" && !activeBrowserImport}<select
             aria-label="Chart provider"
@@ -16079,30 +16102,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             >↻</button
           >
         {:else if view === "collections"}
-          {#if collectionId === DOWNLOADS_PLAYLIST_ID}
-            <button aria-label="Open download activity" onclick={()=>{openPlayerPanel("downloads");void refreshJobs();}}>Download activity</button>
-            {#if desktop()}
-              <button class="danger" disabled={Boolean(busy)} onclick={() => void removeMissingDownloads()}>Remove missing</button>
-              {#if downloadsRedownloadConfirmation}
-                <button class="primary" disabled={Boolean(busy) || batchRunning} onclick={() => void confirmAbsentDownloads()}>Confirm re-download ({downloadsRedownloadConfirmation.items.length})</button>
-                <button onclick={() => downloadsRedownloadConfirmation = null}>Cancel re-download</button>
-              {:else}
-                <button disabled={Boolean(busy) || batchRunning} onclick={() => void previewAbsentDownloads()}>Re-download all not on disk</button>
-              {/if}
-            {/if}
+          {#if collectionId === DOWNLOADS_PLAYLIST_ID && downloadsRedownloadConfirmation}
+            <button class="primary" disabled={Boolean(busy) || batchRunning} onclick={() => void confirmAbsentDownloads()}>Confirm re-download ({downloadsRedownloadConfirmation.items.length})</button>
+            <button onclick={() => downloadsRedownloadConfirmation = null}>Cancel re-download</button>
           {/if}
-          {#if legacyChapterPlaylist && desktop()}
-            <button disabled={Boolean(busy)} onclick={() => void redownloadLegacyChapters()}>Re-download missing chapters</button>
-            <button class="danger" disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
-          {/if}
-          {@const savedCount = currentCollection?.trackCount ?? 0}
-          {#if mayRemoveHere && currentCollection?.canUndoGuestRemoval}
-            <button type="button" onclick={() => collectionId && void undoPlaylistRemoval(collectionId)}>Undo song removal</button>
-          {/if}
-          <span class="playlist-action-scope">All {savedCount} saved tracks · filters ignored</span>
-          <button onclick={openPlaylistImport}>Import tracks</button>
           {#if renamingPlaylist}<input aria-label="Playlist name" bind:value={renamePlaylistName} onkeydown={(event)=>{if(event.key==="Enter")void renameCurrentPlaylist();if(event.key==="Escape")renamingPlaylist=false;}} /><button onclick={()=>void renameCurrentPlaylist()}>Save name</button>{/if}
-          {#if currentPlaylistCreator}<button disabled={Boolean(busy)} onclick={()=>void refreshLinkedPlaylist(collectionId)}>Refresh</button>{#if (currentPlaylistCreator.provider === "spotify" || currentPlaylistCreator.provider === "youtube") && currentPlaylistCreator.canEdit}<LazyView loader={loadPlaylistSync} label="playlist sync" componentProps={{call,bindingId:currentPlaylistCreator.bindingId,enabled:remotePlaylistWriteSyncEnabled[currentPlaylistCreator.provider as "spotify" | "youtube"],onApplied:()=>refreshLinkedPlaylist(collectionId)}} />{/if}{/if}{#if phone}<button class="playlist-context-trigger" aria-label={`More actions for ${pageHeading}`} title="More actions" aria-haspopup="dialog" onclick={openCurrentPlaylistMenu}><MenuIcon name="more" /></button>{/if}{/if}
+        {/if}
       </div>
       {/if}
       {/snippet}
@@ -16194,7 +16199,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <CollectionActions name={pageHeading} disabled={savedCount === 0 || playlistPlaybackAction !== null} busy={playlistPlaybackAction === "play"}
             playTitle={`Play all ${savedCount} saved tracks in playlist order, ignoring filters`}
             onPlay={() => void playCurrentPlaylist("play")} onShuffle={playlistOneRow ? undefined : () => void playCurrentPlaylist("shuffle")}>
-            <button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" aria-expanded={playlistMenuOpen} onclick={event => { if (!hostTools || !phone) { openCurrentPlaylistMenu(event); return; } const box = event.currentTarget.getBoundingClientRect(); playlistMenuAnchor = { left: box.left, top: box.top, right: box.right, bottom: box.bottom }; playlistMenuOpen = true; }}><MenuIcon name="more" /></button>
+            <button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" aria-expanded={Boolean(playlistActions)} onclick={openCurrentPlaylistMenu}><MenuIcon name="more" /></button>
           </CollectionActions>
         {:else if !hostTools && view === "favorites"}
           <CollectionActions name={pageHeading} disabled={!favoriteTrackIds.length || (hasReleaseRange && localPageTotal === 0)} playTitle={hasReleaseRange ? "Play matching Liked Songs" : "Play Liked Songs"}
@@ -16227,7 +16232,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             class:selection-only={!phoneToolsOpen && (!phone || (!localPlaylistSelectionMode && !batchSelectionMode && !checked.length)) && !localSortPending && !batchRunning}>
             <div class="phone-sheet-head"><strong>Sort & filter</strong><button type="button" onclick={() => phoneToolsOpen = false}>Done</button></div>
             {#if phone && playlistHeroVisible}
-              {@render mainTrackActions()}
+              {#if view === "charts"}{@render mainTrackActions()}{/if}
               {@render mainChartActions()}
               {@render playlistCreator()}
               {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" showWhenEmpty={false} showEdit={false} />{/if}
@@ -16258,6 +16263,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {#if playlistHeroVisible && phone}
               <div class="playlist-scroll-intro phone-playlist-intro" bind:offsetHeight={playlistIntroHeight}>
                 {@render playlistHeroHeader()}
+                {#if view === "collections"}{@render mainTrackActions()}{/if}
               </div>
             {:else if playlistHeroVisible}
               <div class="playlist-scroll-intro" bind:offsetHeight={playlistIntroHeight}>
@@ -16303,7 +16309,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                         : view === "library"
                           ? hostTools ? "No saved recordings yet" : "The host has not shared any music here"
                           : view === "favorites"
-                            ? "No favorites yet"
+                            ? "No liked songs yet"
                             : "Nothing here yet"}
                 </span>
                 <span class="empty-hint">
@@ -16321,7 +16327,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                         : view === "library"
                           ? (hostTools ? "Import a playlist, album, or chart to start your library. Completed downloads appear with their local audio files." : "")
                           : view === "favorites"
-                            ? "Use the heart on a recording to save it to your Favorites playlist."
+                            ? "Use the heart on a song to add it to Liked Songs."
                       : "Save recordings or import local files to build your library."}
                 </span>
                 {#if listFiltered && (view !== "collections" || collectionId)}<button type="button" class="link-button" onclick={clearListFilter}>Clear filter</button>{/if}
@@ -16819,10 +16825,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if mergeDialogOpen}<dialog class="download-dialog merge-dialog" use:modalDialog={() => mergeDialogOpen = false} aria-label="Merge recordings" tabindex="-1"><form onsubmit={(event) => { event.preventDefault(); mergeDialogOpen = false; void mergeSelected(); }}><h2>Merge {checked.length} recordings</h2><p>Only merge copies of the same recording and version. The first selected recording is kept and the others are folded into it.</p><label class="merge-check"><input type="checkbox" bind:checked={mergeConfirmed} /> Same recording &amp; version</label><footer><button type="button" onclick={() => mergeDialogOpen = false}>Cancel</button><button class="primary" disabled={!mergeConfirmed || checked.length < 2}>Merge {checked.length}</button></footer></form></dialog>{/if}
   {#if renameTarget}<Dialog class="playlist-picker-dialog" size="sm" label={`Rename ${renameTarget.kind}`} title={`Rename ${renameTarget.kind==="radio"?"station":"playlist"}`} onClose={()=>renameTarget=null}><form id="sidebar-rename-form" onsubmit={(event)=>{event.preventDefault();void saveSidebarRename();}}><label>Name<input aria-label="New name" use:focusInput maxlength="160" bind:value={sidebarRenameValue}/></label></form>{#snippet footer()}<button type="button" onclick={()=>renameTarget=null}>Cancel</button><button class="primary" form="sidebar-rename-form" disabled={!sidebarRenameValue.trim()}>Save</button>{/snippet}</Dialog>{/if}
   <ConfirmHost />
-  {#if radioActions}{@const menu=radioActions}<PlaylistMenu onDelete={()=>void removeSidebarStation(menu.station)} kind="radio station" name={menu.station.name} anchor={menu.anchor} {playerHeight} onRename={()=>startSidebarRename("radio",menu.station.id,menu.station.name)} onOpen={()=>openRadioStation(menu.station)} onQueue={()=>queueArtistTracks([radioStationTrack(menu.station)],"append")} onOpenSource={()=>void openSourceToRefresh(menu.station.homepageUrl??menu.station.sourceUrl)} onClose={()=>radioActions=null}/>{/if}
+  {#if radioActions}{@const menu=radioActions}<PlaylistMenu kind="radio station" name={menu.station.name} anchor={menu.anchor} {playerHeight} stationActions={stationMenuActions(menu.station)} onClose={()=>radioActions=null}/>{/if}
   <!-- A small phone's one-row header has no creator line: the profile it linked to is opened from the menu. -->
   {#snippet playlistCreatorRow()}
-    {#if currentPlaylistCreator?.ownerUrl}{@const name = currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId}<button type="button" class="sheet-row" data-testid="playlist-creator-action" onclick={() => { playlistMenuOpen = false; playlistActions = null; void openCurrentPlaylistCreator(); }}><MenuIcon name="user" /><span>{currentPlaylistCreator.provider === "spotify" ? `Browse ${name || "creator"} playlists` : `Open ${name || "creator"} profile in browser`}</span></button>{/if}
+    {#if currentPlaylistCreator?.ownerUrl}{@const name = currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId}<button type="button" class="sheet-row" data-testid="playlist-creator-action" onclick={() => { playlistActions = null; void openCurrentPlaylistCreator(); }}><MenuIcon name="user" /><span>{currentPlaylistCreator.provider === "spotify" ? `Browse ${name || "creator"} playlists` : `Open ${name || "creator"} profile in browser`}</span></button>{/if}
   {/snippet}
   {#if playlistActions && !hostTools}{@const menu = playlistActions}{@const own = ownsPlaylist(menu.collection.id)}<PlaylistMenu name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)}
     subtitle={playlistOneRow && playlistMenuId === menu.collection.id ? playlistMenuFacts : undefined}
@@ -16835,15 +16841,36 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onRename={own ? () => startSidebarRename("playlist", menu.collection.id, menu.collection.name) : undefined}
     onExport={own || (!isGuestCollection(menu.collection.id) && page.exportPlaylists) ? () => void exportForGuest(menu.collection) : undefined}
     onDelete={own ? () => void deleteForGuest(menu.collection) : undefined} deleteConfirm="It is kept only in this browser, so it cannot be restored." />{/if}
-  {#snippet playlistNoteRow()}
-    <button type="button" class="sheet-row" data-testid="playlist-note-action" onclick={() => { playlistMenuOpen = false; playlistActions = null; if (collectionId) openNoteEditor({ target: { kind: "playlist", label: pageHeading, args: { playlistId: collectionId } } }); }}><MenuIcon name="note" /><span>{playlistHasNote ? "Edit playlist note" : "Add playlist note"}</span></button>
+  <!-- The open playlist's own rows at the end of its menu; the page keeps no action row. -->
+  {#snippet playlistPageRows()}
+    {#if playlistOneRow}{@render playlistCreatorRow()}{/if}
+    {@render playlistNoteRow()}
+    <button type="button" class="sheet-row" onclick={() => { playlistActions = null; openPlaylistImport(); }}><MenuIcon name="download" /><span>Import tracks</span></button>
+    {#if currentPlaylistCreator && (currentPlaylistCreator.provider === "spotify" || currentPlaylistCreator.provider === "youtube") && currentPlaylistCreator.canEdit && remotePlaylistWriteSyncEnabled[currentPlaylistCreator.provider]}
+      <button type="button" class="sheet-row" onclick={() => { const creator = currentPlaylistCreator; playlistActions = null; if (creator && collectionId) playlistSync = { collectionId, bindingId: creator.bindingId, provider: creator.provider as "spotify" | "youtube" }; }}><MenuIcon name="swap" /><span>Sync playlist…</span></button>
+    {/if}
+    {#if collectionId === DOWNLOADS_PLAYLIST_ID}
+      <button type="button" class="sheet-row" onclick={() => { playlistActions = null; openPlayerPanel("downloads"); void refreshJobs(); }}><MenuIcon name="download" /><span>Download activity</span></button>
+      {#if desktop()}
+        <button type="button" class="sheet-row" disabled={Boolean(busy) || batchRunning} onclick={() => { playlistActions = null; void previewAbsentDownloads(); }}><MenuIcon name="refresh" /><span>Re-download all not on disk</span></button>
+      {/if}
+    {/if}
+    {#if legacyChapterPlaylist && desktop()}
+      <button type="button" class="sheet-row" disabled={Boolean(busy)} onclick={() => { playlistActions = null; void redownloadLegacyChapters(); }}><MenuIcon name="refresh" /><span>Re-download missing chapters</span></button>
+    {/if}
+    {#if collectionId === DOWNLOADS_PLAYLIST_ID && desktop()}
+      <button type="button" class="sheet-row danger destructive" disabled={Boolean(busy)} onclick={() => { playlistActions = null; void removeMissingDownloads(); }}><MenuIcon name="trash" /><span>Remove missing</span></button>
+    {/if}
   {/snippet}
-  {#if playlistActions && hostTools}{@const menu = playlistActions}<PlaylistMenu subtitle={playlistOneRow && playlistMenuId === menu.collection.id ? playlistMenuFacts : undefined} extra={playlistOneRow && playlistMenuId === menu.collection.id ? playlistCreatorRow : !phone && view === "collections" && menu.collection.id === collectionId ? playlistNoteRow : undefined} onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRestoreSongs={savedOnlinePlaylist(menu.collection.id) ? () => void restoreRemovedSongs(menu.collection.id) : undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={!capabilities().web && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onZip={webDevice.canZip && menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void zipPlaylist(menu.collection):undefined} onDownloadServer={destinationAvailability().server && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylistToServer(menu.collection.id, menu.collection.name):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
-  {#if playlistMenuOpen && view === "collections" && collectionId}
-    <ActionSheet class="playlist-menu" label={`Actions for ${pageHeading}`} title={pageHeading} subtitle={playlistOneRow ? playlistMenuFacts : undefined} closeLabel="Close playlist actions" anchorRect={playlistMenuAnchor} groups={[]} onClose={() => playlistMenuOpen = false}>
-      {#snippet extra()}{#if !remoteParty && playlistOneRow}<button type="button" class="sheet-row" data-testid="playlist-shuffle-action" disabled={(currentCollection?.trackCount ?? 0) === 0 || playlistPlaybackAction !== null} onclick={() => { playlistMenuOpen = false; void playCurrentPlaylist("shuffle"); }}><MenuIcon name="shuffle" /><span>Shuffle</span></button>{@render playlistCreatorRow()}{/if}{@render playlistNoteRow()}{/snippet}
-    </ActionSheet>
+  {#if playlistSync && playlistSync.collectionId === collectionId && view === "collections"}{@const sync = playlistSync}
+    <Dialog title="Sync playlist" onClose={() => playlistSync = null}>
+      <LazyView loader={loadPlaylistSync} label="playlist sync" componentProps={{call,bindingId:sync.bindingId,enabled:remotePlaylistWriteSyncEnabled[sync.provider],onApplied:()=>refreshLinkedPlaylist(sync.collectionId)}} />
+    </Dialog>
   {/if}
+  {#snippet playlistNoteRow()}
+    <button type="button" class="sheet-row" data-testid="playlist-note-action" onclick={() => { playlistActions = null; if (collectionId) openNoteEditor({ target: { kind: "playlist", label: pageHeading, args: { playlistId: collectionId } } }); }}><MenuIcon name="note" /><span>{playlistHasNote ? "Edit playlist note" : "Add playlist note"}</span></button>
+  {/snippet}
+  {#if playlistActions && hostTools}{@const menu = playlistActions}<PlaylistMenu subtitle={playlistOneRow && playlistMenuId === menu.collection.id ? playlistMenuFacts : undefined} extra={view === "collections" && menu.collection.id === collectionId ? playlistPageRows : playlistOneRow && playlistMenuId === menu.collection.id ? playlistCreatorRow : undefined} onShuffle={playlistOneRow && !remoteParty && view === "collections" && collectionId === menu.collection.id && menu.collection.trackCount > 0 ? () => void playCurrentPlaylist("shuffle") : undefined} onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRestoreSongs={savedOnlinePlaylist(menu.collection.id) ? () => void restoreRemovedSongs(menu.collection.id) : undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={!capabilities().web && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onZip={webDevice.canZip && menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void zipPlaylist(menu.collection):undefined} onDownloadServer={destinationAvailability().server && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylistToServer(menu.collection.id, menu.collection.name):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "collections" && menu.collection.id === collectionId || view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
   {#if videoOrigin && hostTools && !remoteParty}
     <SetTracks track={videoOrigin.parent} origin={videoOrigin} onClose={() => videoOrigin = null}
       observations={videoOrigin.video && detectionsByTrack[videoOrigin.video.id]}
@@ -16989,7 +17016,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/snippet}
     {#if !phone}{@render playbackShareIndicator()}{/if}
       {#snippet playingHeart()}
-        <button class="icon-button player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from favorites":"Add playing track to favorites"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>
+        <button class="icon-button player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from Liked Songs":"Add playing track to Liked Songs"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from Liked Songs" : "Add playing track to Liked Songs"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>
       {/snippet}
     {#snippet miniArt()}
       <div class="mini-art">
