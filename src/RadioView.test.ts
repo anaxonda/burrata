@@ -36,6 +36,7 @@ describe("RadioView for a guest", () => {
     const instance = mount(RadioView, { target: document.body, props: { onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: [], ...props } as never });
     cleanup = () => { void unmount(instance); };
     await settle();
+    return instance;
   };
 
   it("searches the directory and recovers a missing station logo", async () => {
@@ -102,6 +103,68 @@ describe("RadioView for a guest", () => {
     expect(cards()).toContain("Lake City");
     expect(cards()).not.toContain("Jazz Harbour");
     expect(mocks.call).toHaveBeenCalledTimes(1);
+  });
+
+  it("reveals the map surface on narrow screens and returns focus to its toggle on close", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+    try {
+      const onDraft = vi.fn();
+      await show({ directory: { search: nothing, onOpen: vi.fn(), onSearch: vi.fn(), onDraft } });
+      const button = (name: string) => [...document.querySelectorAll("button")].find(row => row.textContent === name)!;
+      const mapPanel = document.querySelector<HTMLElement>(".station-map-panel")!;
+      expect(mapPanel.hidden).toBe(true);
+      button("Show station map").click();
+      await import("./RadioStationMap.svelte");
+      await settle();
+
+      expect(document.activeElement).toBe(mapPanel);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start", inline: "nearest" });
+      const surface = mapPanel.querySelector("canvas")!;
+      const controls = mapPanel.querySelector('[aria-label="Station map controls"]')!;
+      expect(surface.compareDocumentPosition(controls) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(mapPanel.querySelector('[aria-label="Pan west"]')).toBeNull();
+      expect(mapPanel.textContent).toContain("Search a country or station to see reported locations.");
+      expect(onDraft).toHaveBeenLastCalledWith({ query: "", country: "", tag: "", mapOpen: true });
+      expect(mocks.call).not.toHaveBeenCalled();
+
+      button("Hide station map").click();
+      await settle();
+      expect(mapPanel.hidden).toBe(true);
+      expect(document.activeElement).toBe(button("Show station map"));
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest", inline: "nearest" });
+    } finally {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      canvas.mockRestore();
+    }
+  });
+
+  it("restores an open globe without focusing or scrolling it and retains results without coordinates", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    try {
+      const onDraft = vi.fn();
+      const instance = await show({ directory: {
+        search: { ...nothing, query: "jazz", found: [found], mapOpen: true, mapProjection: "globe" },
+        onOpen: vi.fn(), onSearch: vi.fn(), onDraft, resolveLogo: vi.fn().mockResolvedValue(null),
+      } });
+      await import("./RadioStationMap.svelte");
+      await settle();
+
+      const page = document.querySelector<HTMLElement>(".radio-page")!;
+      const state = instance.captureDiscoveryNavigation();
+      instance.restoreDiscoveryNavigation({ ...state, scrollTop: 84 });
+      await settle();
+      expect(page.scrollTop).toBe(84);
+      expect(document.activeElement).toBe(document.body);
+      expect(document.querySelector('[aria-label="Turn globe"]')).not.toBeNull();
+      expect(document.querySelector(".map-pin, [aria-label='Region in station results']")).toBeNull();
+      expect(document.querySelector(".radio-station-map")?.textContent).toContain("These stations have not reported map locations.");
+      expect(document.querySelector(".station-search-results")?.textContent).toContain("Jazz Harbour");
+      expect(onDraft).not.toHaveBeenCalled();
+    } finally { canvas.mockRestore(); }
   });
 
   it("shows the song announced by the playing station without guest recognition", async () => {
@@ -185,7 +248,7 @@ describe("RadioView for a guest", () => {
     const station = {...found,id:"shared:main",streamUrl:"",sourceUrl:""};
     const onPlayStation=vi.fn();
     await show({savedStations:[station],onPlayStation,directory:{canSearch:false,search:nothing,onSearch:vi.fn(),onOpen:vi.fn()}});
-    expect(document.querySelector(".station-search")).toBeNull();
+    expect(document.querySelector(".station-search, .station-map-panel")).toBeNull();
     expect(document.querySelector('[aria-label^="Remove"]')).toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Play Jazz Harbour"]')!.click();
     expect(onPlayStation).toHaveBeenCalledWith(station);
@@ -221,11 +284,13 @@ describe("RadioView", () => {
       onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: stations,
       get selectedStationId() { return current.current; },
       ownerDiscovery: { show: true, search: { query: "", country: "CA", tag: "", found: [found] },
-        onDraft: vi.fn(), onSearch: vi.fn(), onShow: vi.fn(), onRestore: vi.fn(), onOpen, onPlay, onSave },
+        onDraft: vi.fn(), onSearch: vi.fn(), onShow: () => route.set(""), onRestore: vi.fn(), onOpen, onPlay, onSave },
     } });
     cleanup = () => { void unmount(instance); };
     for (let i = 0; i < 10; i++) await Promise.resolve();
     await tick();
+    const page = document.querySelector<HTMLElement>(".radio-page")!;
+    page.scrollTop = 128;
     document.querySelector<HTMLButtonElement>('[aria-label="Directory stations"] .ec-title')!.click();
     expect(onOpen).toHaveBeenCalledWith(found);
     expect(onPlay).not.toHaveBeenCalled();
@@ -238,6 +303,13 @@ describe("RadioView", () => {
     await tick();
     expect(onSave).toHaveBeenCalledWith(found);
     expect(onPlay).not.toHaveBeenCalled();
+
+    page.scrollTop = 0;
+    [...document.querySelectorAll("button")].find(button => button.textContent === "Back to station results")!.click();
+    await tick();
+    await tick();
+    expect(page.scrollTop).toBe(128);
+    expect(document.querySelector('[aria-label="Directory stations"]')?.textContent).toContain(found.name);
   });
 
   it("docks station history at the scroll edge and returns it on narrow panes and scroll back", async () => {
