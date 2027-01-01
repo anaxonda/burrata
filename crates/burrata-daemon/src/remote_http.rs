@@ -851,6 +851,20 @@ async fn gated_call(
                 other => other?,
             },
         };
+        // A new party can clear the native queue. Keeping the current queue
+        // does not require playback control beyond the ordinary Party policy.
+        if name == "party_start"
+            && call.arguments["startWith"] == "empty"
+            && !device.is_guest()
+            && !device.is_party_guest()
+            && !device.is_embedded()
+            && !crate::device_access::of(device).control_here()
+        {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                "Starting a party with an empty queue needs the Playback switch, which is off for this device",
+            ));
+        }
         if device.is_guest() && spec.name == "search_tracks" {
             crate::party::check_guest_track_search(&call.arguments)?;
         }
