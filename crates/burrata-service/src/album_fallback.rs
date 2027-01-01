@@ -15,6 +15,12 @@ impl Lookup {
 }
 
 impl AlbumLookup for Lookup {
+    fn spotify(
+        &self,
+    ) -> Option<std::sync::Arc<burrata_providers::remote_playlists::RemotePlaylistService>> {
+        (self.0)()?.remote_playlists
+    }
+
     fn album_of(
         &self,
         track: Track,

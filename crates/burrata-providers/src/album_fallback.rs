@@ -72,6 +72,11 @@ pub struct AlbumFacts {
 
 /// Knows the album of a song. Set by the host, which has the catalogs.
 pub trait AlbumLookup: Send + Sync {
+    /// Edition-scoped reads must never use the general cross-catalog resolver.
+    fn spotify(&self) -> Option<Arc<crate::remote_playlists::RemotePlaylistService>> {
+        None
+    }
+
     fn album_of(&self, track: Track) -> BoxFuture<'static, Result<Option<AlbumFacts>, String>>;
 }
 

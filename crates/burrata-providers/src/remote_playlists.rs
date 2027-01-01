@@ -2939,6 +2939,122 @@ impl RemotePlaylistService {
             .provider_operation("spotify", "getAlbumTracks", args)
             .await?;
         self.ensure_response_account("spotify", &track_page, &account.id)?;
+        Self::album_tracks_page(album_id, account.id, album, &track_page, cursor)
+    }
+
+    // A link needs the adapter's explicit ordinals and edition, before the
+    // general browse parser supplies legacy defaults. Use the album included
+    // with each track page so there is no separate lookup per page.
+    pub(crate) async fn spotify_link_album(
+        &self,
+        album_id: &str,
+        limit: usize,
+    ) -> Result<RemoteAlbumTracksPage> {
+        if !valid_spotify_id(album_id) {
+            return Err("Spotify album ID is invalid".into());
+        }
+        let account = self.require_account("spotify").await?;
+        let mut result: Option<RemoteAlbumTracksPage> = None;
+        for _ in 0..limit.div_ceil(REMOTE_BROWSE_PAGE_SIZE) {
+            let cursor = result.as_ref().and_then(|p| p.next_cursor.as_deref());
+            let mut args = json!({"albumId":album_id,"limit":REMOTE_BROWSE_PAGE_SIZE});
+            if let Some(cursor) = cursor {
+                args["cursor"] = json!(cursor);
+            }
+            let page = self
+                .bridge
+                .provider_operation("spotify", "getAlbumTracks", args)
+                .await?;
+            self.ensure_response_account("spotify", &page, &account.id)?;
+            let next = Self::link_album_page(album_id, account.id.clone(), &page, cursor, limit)?;
+            if let Some(all) = &mut result {
+                if next.total != all.total
+                    || next.album.title != all.album.title
+                    || next.album.artists != all.album.artists
+                    || next.album.release_date != all.album.release_date
+                    || next.album.album_type != all.album.album_type
+                {
+                    return Err("Spotify album changed during review".into());
+                }
+                all.tracks.extend(next.tracks);
+                all.next_cursor = next.next_cursor;
+            } else {
+                result = Some(next);
+            }
+            if result.as_ref().is_some_and(|p| p.next_cursor.is_none()) {
+                break;
+            }
+        }
+        result
+            .filter(|p| p.next_cursor.is_none() && Some(p.tracks.len()) == p.total)
+            .ok_or_else(|| "Incomplete Spotify album".into())
+    }
+
+    pub(crate) fn link_album_page(
+        album_id: &str,
+        account_id: String,
+        page: &Value,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<RemoteAlbumTracksPage> {
+        const INVALID: &str = "Invalid Spotify album listing";
+        let album = parse_spotify_album(&page["album"])?;
+        let offset = cursor
+            .unwrap_or("0")
+            .parse::<usize>()
+            .map_err(|_| INVALID)?;
+        let total = album
+            .total_tracks
+            .filter(|n| (1..=limit).contains(n))
+            .ok_or(INVALID)?;
+        let items = page["items"].as_array().ok_or(INVALID)?;
+        let end = offset.checked_add(items.len()).ok_or(INVALID)?;
+        if album.id != album_id
+            || page["albumId"] != album_id
+            || page["total"] != total
+            || page["album"]["data"]["albumId"] != album_id
+            || page["album"]["data"]["uri"] != format!("spotify:album:{album_id}")
+            || items.is_empty()
+            || items.len() > REMOTE_BROWSE_PAGE_SIZE
+            || page["rawCount"] != items.len()
+            || page["unrecognizedCount"] != 0
+            || end > total
+            || page["nextCursor"] != json!((end < total).then(|| end.to_string()))
+        {
+            return Err(INVALID.into());
+        }
+        for (i, item) in items.iter().enumerate() {
+            let id = item["trackId"]
+                .as_str()
+                .filter(|id| valid_spotify_id(id))
+                .ok_or(INVALID)?;
+            if item["provider"] != "spotify"
+                || item["albumId"] != album_id
+                || item["albumUri"] != format!("spotify:album:{album_id}")
+                || item["id"] != id
+                || item["recordingContext"]
+                    .get("albumId")
+                    .is_some_and(|s| s != album_id)
+                || item["recordingContext"]
+                    .get("albumUri")
+                    .is_some_and(|s| s != &format!("spotify:album:{album_id}"))
+                || item["position"] != offset + i + 1
+                || !item["linkedUri"].is_null()
+                || !item["version"].is_null()
+            {
+                return Err(INVALID.into());
+            }
+        }
+        Self::album_tracks_page(album_id, account_id, album, page, cursor)
+    }
+
+    fn album_tracks_page(
+        album_id: &str,
+        account_id: String,
+        album: RemoteSpotifyAlbum,
+        track_page: &Value,
+        cursor: Option<&str>,
+    ) -> Result<RemoteAlbumTracksPage> {
         let track_items = track_page
             .get("items")
             .and_then(Value::as_array)
@@ -3015,7 +3131,7 @@ impl RemotePlaylistService {
             .collect::<Result<Vec<_>>>()?;
         Ok(RemoteAlbumTracksPage {
             provider: "spotify".into(),
-            account_id: account.id,
+            account_id,
             album,
             tracks,
             next_cursor: track_page
