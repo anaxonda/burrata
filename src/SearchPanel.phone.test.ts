@@ -43,6 +43,29 @@ describe("SearchPanel on a phone", () => {
     expect(input.getAttribute("enterkeyhint")).toBe("search");
   });
 
+  it("offers discovery types before a search and routes a Radio draft without submitting it", async () => {
+    const onOpenRadio = vi.fn();
+    const { target, searchSource } = render({ onOpenRadio });
+    await settle();
+    const types = target.querySelector<HTMLElement>('.initial-type-tabs [aria-label="Result type"]')!;
+    expect(types.querySelector('[data-tab-id="tracks"]')).not.toBeNull();
+    const radio = types.querySelector<HTMLButtonElement>('[data-tab-id="radio"]')!;
+    expect(radio.textContent?.trim()).toBe("Radio");
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "Evening jazz";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    radio.click();
+    expect(onOpenRadio).toHaveBeenCalledWith("Evening jazz");
+    expect(searchSource).not.toHaveBeenCalled();
+  });
+
+  it("leaves the Radio result type unavailable in restricted party Search", async () => {
+    const { target } = render({ guest: true, onOpenRadio: vi.fn() });
+    await settle();
+    expect(target.querySelector('[data-tab-id="radio"]')).toBeNull();
+  });
+
   it("empties the box with its ✕ and keeps it ready for typing", async () => {
     const { target } = render();
     await settle();
