@@ -794,7 +794,7 @@
     {#each shown.filter(station => !isRemoved(`station:${station.id}`)) as station (station.id)}
       <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name} subtitle={station.country || ""} icon="♫"
         meta={[station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || (playingStationId === station.id ? "Playing" : "Live stream")}
-        active={(directory ? playingStationId : selectedStationId) === station.id} menuLabel={directory ? "" : `More actions for ${station.name}`} onmenu={directory ? undefined : point => stationMoreMenu = { ...point, station }} onOpen={() => void chooseStation(station)} onPlay={isPhone() ? undefined : () => playFromCard(station)} playLabel={`Play ${station.name}`}>
+        active={(directory ? playingStationId : selectedStationId) === station.id} menuLabel={`More actions for ${station.name}`} onmenu={point => stationMoreMenu = { ...point, station }} onOpen={() => void chooseStation(station)} onPlay={isPhone() ? undefined : () => playFromCard(station)} playLabel={`Play ${station.name}`}>
         {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} lookup={logoLookup} />{/snippet}
       </EntityCard>
     {/each}
@@ -826,7 +826,7 @@
             {#if owner && !saved}
               <button type="button" disabled={Boolean(savingDirectoryStation)} aria-label={`Save ${station.name}`} title="Save station"
                 onclick={() => void saveDirectoryStation(station)}><span aria-hidden="true">{savingDirectoryStation === station.id ? "…" : "+"}</span></button>
-            {:else if saved}<span class="saved-station-label">Saved</span><button type="button" aria-haspopup="dialog" aria-label={`More actions for ${station.name}`} title="More actions" onclick={event => { const rect = event.currentTarget.getBoundingClientRect(); stationMoreMenu = { x: rect.right, y: rect.bottom, rect, station: stations.find(row => row.id === station.id) ?? station }; }}><MenuIcon name="more" /></button>{/if}
+            {:else if saved}<span class="saved-station-label">Saved</span><button type="button" aria-haspopup="dialog" aria-label={`More actions for ${station.name}`} title="More actions" onclick={event => { const rect = event.currentTarget.getBoundingClientRect(); stationMoreMenu = { x: rect.right, y: rect.bottom, rect, station: stations.find(row => row.id === station.id) ?? station }; }}><MenuIcon name="more" /></button>{:else if !owner}<button type="button" aria-haspopup="dialog" aria-label={`More actions for ${station.name}`} title="More actions" onclick={event => { const rect = event.currentTarget.getBoundingClientRect(); stationMoreMenu = { x: rect.right, y: rect.bottom, rect, station }; }}><MenuIcon name="more" /></button>{/if}
           </div>
         </li>
       {/each}
@@ -912,7 +912,7 @@
       {#if selectedStation.country || selectedStation.tags?.length || selectedStation.codec || selectedStation.bitrateKbps || selectedStation.bitrate || selectedStation.language}
         <p class="station-details">{[selectedStation.country, selectedStation.language, stationTags(selectedStation).join(" · "), selectedStation.codec, (selectedStation.bitrateKbps ?? selectedStation.bitrate) ? `${selectedStation.bitrateKbps ?? selectedStation.bitrate} kbps` : ""].filter(Boolean).join(" · ")}</p>
       {/if}
-      <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} onPause={playingStationId === selectedStation.id ? onPausePlayback : undefined} moreLabel={`More actions for ${selectedStation.name}`} onMore={directory ? undefined : (button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4, station: selectedStation }; }} />
+      <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} onPause={playingStationId === selectedStation.id ? onPausePlayback : undefined} moreLabel={`More actions for ${selectedStation.name}`} onMore={(button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4, station: selectedStation }; }} />
       {#if directory?.favorites}
         {@const station = selectedStation}
         {@const saved = directory.favorites.stations.some(favorite => favorite.id === station.id)}
