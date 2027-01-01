@@ -716,7 +716,10 @@ export class WebPlaybackBackend implements PlaybackBackend {
       const candidates = this.entryIds.map((id, i) => ({ id, i })).filter(({ id }) => !this.played.has(id));
       // Keep the entry that was already preloaded so the handover plays what was prepared.
       const planned = this.plannedNext ? this.entryIds.indexOf(this.plannedNext) : -1;
-      if (planned >= 0 && planned !== this.index && (!this.played.has(this.entryIds[planned]) || !candidates.length)) return planned;
+      // A repeat-one plan may still name the old entry after a marked
+      // boundary. Only repeat-all can reuse a played entry on a new lap.
+      if (planned >= 0 && planned !== this.index &&
+          (!this.played.has(this.entryIds[planned]) || (!candidates.length && this.repeat === "all"))) return planned;
       if (candidates.length) return candidates[Math.floor(Math.random() * candidates.length)].i;
       if (this.repeat === "all") {
         const others = this.entryIds.map((_, i) => i).filter((i) => i !== this.index);
