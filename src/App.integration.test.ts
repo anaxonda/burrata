@@ -49,6 +49,7 @@ const waitFor: typeof vi.waitFor = (callback, options) =>
 vi.setConfig({ testTimeout: 20_000 });
 
 import { answerConfirm, confirmState } from "./lib/confirm.svelte";
+import { commitRemoval } from "./lib/undo-removal.svelte";
 import App from "./App.svelte";
 import { chooseSort, direction, moreAction, setDirection, sortRow } from "./test-list-controls";
 import { HttpTransport } from "./lib/http-transport";
@@ -4058,7 +4059,10 @@ describe("saved recording navigation", () => {
     station.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:320,clientY:190}));
     await settle();
     const menu=document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for radio station Main Mix"]')!;
-    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button=>menuActionText(button)==="Remove station")!.click();await settle();document.querySelector<HTMLButtonElement>(".confirm-action")!.click();
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button=>menuActionText(button)==="Remove station")!.click();
+    await settle();
+    expect(mocks.call).not.toHaveBeenCalledWith("remove_radio_station",expect.anything());
+    await commitRemoval();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("remove_radio_station",{stationId:"main"});
     expect(radioStationState).toHaveLength(0);

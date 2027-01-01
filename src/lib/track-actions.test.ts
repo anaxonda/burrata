@@ -59,7 +59,7 @@ describe("buildActionGroups", () => {
     const entries = buildActionGroups("station", { remove: run, play: { run, label: "Open station" }, queue: { disabled: true, reason: "Nothing to queue" } }).flatMap(group => group.entries);
     expect(entries.find(entry => entry.id === "play")?.label).toBe("Open station");
     expect(entries.find(entry => entry.id === "queue")).toMatchObject({ disabled: true, reason: "Nothing to queue" });
-    expect(entries.find(entry => entry.id === "remove")?.confirm).toBeTruthy();
+    expect(entries.find(entry => entry.id === "remove")?.confirm).toBeUndefined(); // Undo instead of a question
     expect(entries[entries.length - 1]?.id).toBe("remove");
   });
   it.each(["track", "album", "artist", "playlist", "station", "file", "download"] as ItemType[])("snapshot of the full %s menu", type => {

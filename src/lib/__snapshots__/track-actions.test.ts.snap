@@ -263,10 +263,16 @@ exports[`buildActionGroups > snapshot of the full station menu 1`] = `
   },
   {
     "entries": [
-      "Add to favorites [heart]",
+      "Save station [plus]",
       "Add to playlist… [playlist-add]",
     ],
     "group": "library",
+  },
+  {
+    "entries": [
+      "Open radio station [folder-open]",
+    ],
+    "group": "goto",
   },
   {
     "entries": [
@@ -279,7 +285,7 @@ exports[`buildActionGroups > snapshot of the full station menu 1`] = `
   },
   {
     "entries": [
-      "Remove station [trash] (red) (confirm)",
+      "Remove station [trash] (red)",
     ],
     "group": "remove",
   },

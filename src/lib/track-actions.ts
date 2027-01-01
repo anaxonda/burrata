@@ -170,13 +170,14 @@ const STATION: readonly ActionDef[] = [
   d("play", "Play", "play", "play", { primary: true }),
   d("identify", "Identify current song", "radio", "play"),
   d("queue", "Add to queue", "queue", "queue"),
-  d("favorite", "Add to favorites", "heart", "library"),
+  d("favorite", "Save station", "plus", "library"),
   d("playlist", "Add to playlist…", "playlist-add", "library"),
+  d("open", "Open radio station", "folder-open", "goto"),
   d("details", "Station information", "info", "info"),
   d("source", "Open station website", "external", "info"),
   d("editUrl", "Edit stream URL", "edit", "info"),
   d("rename", "Rename", "edit", "info"),
-  d("remove", "Remove station", "trash", "remove", { destructive: true, confirm: "Remove this station? This cannot be undone." }),
+  d("remove", "Remove station", "trash", "remove", { destructive: true }),
 ];
 
 const FILE: readonly ActionDef[] = [

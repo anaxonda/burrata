@@ -16,6 +16,7 @@ vi.mock("./lib/api", () => ({ call: mocks.call }));
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import { headerDock } from "./lib/header-dock.svelte";
+import { commitRemoval, undoRemoval } from "./lib/undo-removal.svelte";
 import RadioView from "./RadioView.svelte";
 import { resetStationLogoCache } from "./lib/radio-station-art";
 import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
@@ -871,9 +872,9 @@ describe("RadioView", () => {
     expect([...document.querySelectorAll(".station-actions button")].map(button => button.className.split(" ").find(name => name.startsWith("collection-")))).toEqual(["collection-play", "collection-more"]);
     document.querySelector<HTMLButtonElement>('.station-actions [aria-label="More actions for Main Mix"]')!.click();
     await tick();
-    [...document.querySelectorAll<HTMLButtonElement>('.station-more-menu button')].find(button => button.textContent === "Edit stream URL")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('.station-menu button')].find(button => button.textContent === "Edit stream URL")!.click();
     await tick();
-    expect(document.querySelector(".station-more-menu")).toBeNull();
+    expect(document.querySelector(".station-menu")).toBeNull();
     const input = document.querySelector<HTMLInputElement>('[aria-label="Edit stream URL"]')!;
     expect(input.value).toBe(stations[0]!.streamUrl);
     document.querySelector<HTMLButtonElement>(".edit-station-url button[type=button]")!.click();
@@ -910,7 +911,7 @@ describe("RadioView", () => {
     await tick();
     document.querySelector<HTMLButtonElement>('.station-actions [aria-label="More actions for Main Mix"]')!.click();
     await tick();
-    [...document.querySelectorAll<HTMLButtonElement>('.station-more-menu button')].find(button => button.textContent === "Edit stream URL")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('.station-menu button')].find(button => button.textContent === "Edit stream URL")!.click();
     await tick();
     document.querySelector<HTMLButtonElement>(".edit-station-url button[type=button]")!.click();
     for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -1359,10 +1360,9 @@ it("removes a saved station independently of the add dialog", async () => {
     await tick();
     document.querySelector<HTMLButtonElement>('[aria-label="More actions for Main Mix"]')!.click();
     await tick();
-    document.querySelector<HTMLButtonElement>('.station-more-menu [aria-label="Remove Main Mix"]')!.click(); await tick();
-    document.querySelector<HTMLButtonElement>(".station-more-menu .confirm-action")!.click();
-    for(let i=0;i<8;i++)await Promise.resolve();
-    await tick();
+    document.querySelector<HTMLButtonElement>('.station-menu [aria-label="Remove Main Mix"]')!.click(); await tick();
+    expect(mocks.call).not.toHaveBeenCalledWith("remove_radio_station",expect.anything());
+    await commitRemoval(); await tick();
     expect(mocks.call).toHaveBeenCalledWith("remove_radio_station",{stationId:"main"});
     expect(onStationsChanged).toHaveBeenCalledWith(stations.slice(1));
     expect(document.querySelector("dialog")).toBeNull();
@@ -1380,4 +1380,26 @@ it("keeps the station history card inside a 390 px phone page (CSS contract: wra
   // One compact row for the option; the hint is a single short line.
   expect(source).toContain("<span>Add identified songs to a playlist</span>");
   expect(source).not.toContain("Automatically add identified songs I hear");
+});
+
+it("gives saved station cards the station menu, with an Undo that keeps the station", async () => {
+  mocks.call.mockImplementation(async (command: string, args?: Record<string,unknown>) => {
+    if(command === "get_radio_stations") return stations;
+    if(command === "get_station_details") return {stationId:args?.stationId};
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const instance=mount(RadioView,{target:document.body,props:{onPlayStation:vi.fn(),onArtist:vi.fn()}});
+  cleanup=()=>{void unmount(instance);};
+  for(let i=0;i<8;i++)await Promise.resolve();
+  await tick();
+  expect(document.querySelector(".stations button.danger")).toBeNull();
+  const card=document.querySelector<HTMLElement>(".station-card")!;
+  (card.querySelector("article")??card).dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}));
+  const trigger=card.querySelector<HTMLButtonElement>('[aria-label="More actions for Main Mix"]')??document.querySelector<HTMLButtonElement>('.stations [aria-label="More actions for Main Mix"]')!;
+  trigger.click(); await tick();
+  document.querySelector<HTMLButtonElement>('.station-menu [aria-label="Remove Main Mix"]')!.click(); await tick();
+  expect(document.querySelector(".stations")!.textContent).not.toContain("Main Mix");
+  undoRemoval(); await tick();
+  expect(document.querySelector(".stations")!.textContent).toContain("Main Mix");
+  expect(mocks.call).not.toHaveBeenCalledWith("remove_radio_station",expect.anything());
 });
