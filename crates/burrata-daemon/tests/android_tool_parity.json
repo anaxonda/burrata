@@ -468,6 +468,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_artist_popularity": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_artist_profile": {
       "reason": "",
       "status": "supported"
@@ -932,6 +936,10 @@
       "reason": "interact_queue_ui (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
+    "library_artists_by_area": {
+      "reason": "",
+      "status": "supported"
+    },
     "library_stats": {
       "reason": "",
       "status": "supported"
@@ -945,6 +953,10 @@
       "status": "unsupported"
     },
     "list_artist_local_assets_page": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_artists_by_area": {
       "reason": "",
       "status": "supported"
     },
@@ -1685,6 +1697,10 @@
       "status": "supported"
     },
     "search_albums": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_artist_areas": {
       "reason": "",
       "status": "supported"
     },

@@ -414,6 +414,14 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
     );
 
     // The host flips switches for this one guest; enforcement follows at once.
+    let invalid_place = json!({"areaMbid":"invalid-fixture-area"});
+    let (_, blocked) = net
+        .cookie_call(&cookie, "list_artists_by_area", invalid_place.clone())
+        .await;
+    assert_eq!(
+        blocked["structuredContent"]["error"]["code"],
+        "TOKEN_SCOPE_DENIED"
+    );
     let access = net.owner(&owner, "get_guest_access", json!({})).await;
     let guest = result(&access)["guests"]
         .as_array()
@@ -435,6 +443,27 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
         )
         .await;
     assert_eq!(set["isError"], false, "{set}");
+    let (_, allowed) = net
+        .cookie_call(&cookie, "list_artists_by_area", invalid_place)
+        .await;
+    assert_eq!(
+        allowed["structuredContent"]["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+    let (_, private) = net
+        .cookie_call(
+            &cookie,
+            "library_artists_by_area",
+            json!({
+                "areaMbid":"00000000-0000-4000-8000-000000000081",
+                "artistMbids":["00000000-0000-4000-8000-000000000084"]
+            }),
+        )
+        .await;
+    assert_eq!(
+        private["structuredContent"]["error"]["code"],
+        "TOKEN_SCOPE_DENIED"
+    );
     assert_ne!(stream(&shared_track, true).await, 403);
     assert_eq!(
         stream(&hidden_track, true).await,

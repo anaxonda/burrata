@@ -445,8 +445,16 @@ const COMPOSED_WORK_TOOLS: &[&str] = &[
     "list_work_recordings",
 ];
 
+const ARTIST_PLACE_TOOLS: &[&str] = &[
+    "search_artist_areas",
+    "list_artists_by_area",
+    "get_artist_popularity",
+];
+
 pub(crate) fn public_music_metadata(name: &str) -> bool {
-    LIVE_CONCERT_TOOLS.contains(&name) || COMPOSED_WORK_TOOLS.contains(&name)
+    LIVE_CONCERT_TOOLS.contains(&name)
+        || COMPOSED_WORK_TOOLS.contains(&name)
+        || ARTIST_PLACE_TOOLS.contains(&name)
 }
 
 /// Tools that would otherwise read the host's playback or library to know the track: a guest must
@@ -469,6 +477,7 @@ pub(crate) fn lists_public_rows(name: &str) -> bool {
         CATALOG_MORE_TOOLS,
         LIVE_CONCERT_TOOLS,
         COMPOSED_WORK_TOOLS,
+        ARTIST_PLACE_TOOLS,
         ACCOUNT_PLAYLIST_TOOLS,
         SERVER_DOWNLOAD_TOOLS,
     ]
@@ -2178,7 +2187,10 @@ mod tests {
     #[test]
     fn guest_public_music_metadata_requires_the_online_search_grant() {
         let mut perms = GuestPermissions::default();
-        let tools = LIVE_CONCERT_TOOLS.iter().chain(COMPOSED_WORK_TOOLS);
+        let tools = LIVE_CONCERT_TOOLS
+            .iter()
+            .chain(COMPOSED_WORK_TOOLS)
+            .chain(ARTIST_PLACE_TOOLS);
         for name in tools.clone() {
             assert!(!ok(&perms, name, json!({"query":"Spotify show"})));
         }
@@ -2189,6 +2201,29 @@ mod tests {
             assert!(ok(&perms, name, json!({"query":"Spotify show"})), "{name}");
             assert!(lists_public_rows(name));
         }
+    }
+
+    #[test]
+    fn artist_place_membership_stays_private_even_with_library_and_catalog_grants() {
+        let perms = GuestPermissions {
+            library_access: Some(GuestLibraryAccess {
+                saved_library: true,
+                jellyfin: true,
+                subsonic: true,
+                ..Default::default()
+            }),
+            search_online: true,
+            connected_services: true,
+            ..Default::default()
+        };
+        let tool = "library_artists_by_area";
+        let args = json!({"areaMbid":"00000000-0000-4000-8000-000000000081",
+            "artistMbids":["00000000-0000-4000-8000-000000000084"]});
+        assert!(!ok(&perms, tool, args));
+        assert!(!public_music_metadata(tool));
+        assert!(!lists_public_rows(tool));
+        let spec = burrata_service::catalog::registry().lookup(tool).unwrap();
+        assert!(!crate::party::party_guest_allows(spec));
     }
 
     #[test]

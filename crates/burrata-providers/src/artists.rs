@@ -23,9 +23,14 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 mod biography_links;
 mod catalog_search;
+mod places;
 mod works;
 pub use biography_links::BiographyArtistLink;
 use catalog_search::{Kind, Mode};
+pub use places::{
+    parse_artist_place, ArtistArea, ArtistPlace, PlaceError, PlaceRelationship, MAX_PLACE_OFFSET,
+    MAX_PLACE_PAGE, MAX_POPULARITY_ARTISTS,
+};
 pub use works::{WorksError, MAX_WORK_OFFSET, MAX_WORK_PAGE};
 
 const MUSICBRAINZ: &str = "https://musicbrainz.org/ws/2";
@@ -458,7 +463,9 @@ impl ArtistService {
         ttl: u64,
         discogs_token: Option<&str>,
     ) -> Result<Value, String> {
-        let rate_target = if matches!(
+        let rate_target = if namespace.starts_with("artists.places.musicbrainz.") {
+            Some("musicbrainz-places")
+        } else if matches!(
             namespace,
             "artists.search.musicbrainz" | MUSICBRAINZ_RELEASE_GROUP_SEARCH_CACHE
         ) {
@@ -499,7 +506,15 @@ impl ArtistService {
         #[cfg(test)]
         crate::test_support::assert_loopback(&url);
         let mut last_status = None;
-        let retry = rate_target != Some("musicbrainz-search");
+        let retry = !matches!(
+            rate_target,
+            Some("musicbrainz-search" | "musicbrainz-places")
+        );
+        let client = if rate_target == Some("musicbrainz-places") {
+            places::public_client().map_err(|_| (None, "Catalog temporarily unavailable".into()))?
+        } else {
+            &self.client
+        };
         for attempt in 0..3 {
             let catalog = match url.host_str() {
                 Some("ws.audioscrobbler.com") => Some("lastfm"),
@@ -515,7 +530,9 @@ impl ArtistService {
             // behind unrelated tests sharing the production provider limits.
             #[cfg(not(test))]
             match rate_target {
-                Some("musicbrainz" | "musicbrainz-search") => musicbrainz_rate_limit().await,
+                Some("musicbrainz" | "musicbrainz-search" | "musicbrainz-places") => {
+                    musicbrainz_rate_limit().await
+                }
                 Some("discogs") => discogs_rate_limit().await.map_err(|e| (None, e))?,
                 _ => {}
             }
@@ -524,7 +541,7 @@ impl ArtistService {
             {
                 return Err((None, "Catalog temporarily unavailable".into()));
             }
-            let mut request = self.client.get(url.clone());
+            let mut request = client.get(url.clone());
             if monochrome_error_label
                 || rate_target == Some("lastfm")
                 || url.host_str() == Some("ws.audioscrobbler.com")
