@@ -445,7 +445,7 @@
               announceDraft();
             }} />
           {#if canFilterRegion || regionFilter}
-            <label>Region in results
+            <label><span class="region-name">Region in results</span>
               <select aria-label="Region in station results" value={regionFilter} onchange={event => changeRegion(event.currentTarget.value)}>
                 <option value="">All reported regions</option>
                 {#if regionFilter && !regions.includes(regionFilter)}<option value={regionFilter}>{regionFilter}</option>{/if}
@@ -499,6 +499,7 @@
     .station-toolbar { gap: 4px; }
     .station-submit { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .directory-views button { width: 34px; }
+    .region-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
   .search-fields { display: grid; gap: 10px; }
   .station-results-heading label { margin: 0; line-height: 1.3; }

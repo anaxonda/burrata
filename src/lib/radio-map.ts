@@ -210,6 +210,8 @@ type LabelData = { countries: (string | number)[][]; cities: (string | number)[]
 export function mapLabels(
   data: LabelData, view: MapView, projection: MapProjection, width: number, height: number,
   pins: readonly MapPoint[] = [],
+  /** Pixel boxes under the buttons drawn on the map: centre, half width and height. */
+  covered: readonly { x: number; y: number; half: number; tall: number }[] = [],
 ): MapLabel[] {
   if (view.zoom < 2 || width <= 0 || height <= 0) return [];
   const rank = view.zoom >= 8 ? 9 : view.zoom >= 4 ? 5 : 3;
@@ -217,7 +219,7 @@ export function mapLabels(
     ...data.countries.filter(row => (row[3] as number) <= rank).map(row => ({ row, city: false })),
     ...(view.zoom >= 4 ? data.cities.map(row => ({ row, city: true })) : []),
   ];
-  const taken = pins.map(pin => ({ x: pin.x * width, y: pin.y * height, half: 12, tall: 24 }));
+  const taken = [...covered, ...pins.map(pin => ({ x: pin.x * width, y: pin.y * height, half: 12, tall: 24 }))];
   const labels: MapLabel[] = [];
   for (const { row, city } of candidates) {
     const point = { x: (row[1] as number) / 3600, y: (row[2] as number) / 1800 };

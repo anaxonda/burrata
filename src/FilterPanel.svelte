@@ -260,7 +260,7 @@
     </section>
   {/if}
 
-  <footer class="fp-footer">
+  <footer class="fp-footer" class:fp-pinned={Boolean(spec.apply && onApply)}>
     {#if spec.apply && onApply}
       {#if applyProblem}<p class="fp-problem" role="status">{applyProblem}</p>{/if}
       <button type="button" class="primary fp-apply" disabled={Boolean(applyProblem)} onclick={onApply}>{spec.apply.label}</button>
@@ -291,7 +291,7 @@
   .fp-short { width: 7rem; }
   .fp-add { display: flex; gap: 6px; }
   .fp-add .fp-input { flex: 1; }
-  .fp-apply { flex: 1 1 auto; min-height: 44px; margin: 0; }
+  .fp-apply { min-height: 44px; margin: 0; }
   .fp-range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
   .fp-range label { display: grid !important; gap: 4px; justify-items: stretch !important; margin: 0; color: var(--muted); font-size: 12px; }
   .fp-input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; margin: 0; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--base, transparent); color: var(--text); font: inherit; }
@@ -299,6 +299,10 @@
   .fp-input:focus-visible { outline-offset: -2px; }
   .fp-input[aria-invalid="true"] { border-color: var(--danger, #e79a93); }
   .fp-release-help { margin: 0; color: var(--muted); font-size: 12px; }
+  /* "Show results" stays in reach while the choices scroll. */
+  .fp-pinned { position: sticky; bottom: 0; z-index: 1; padding-block-end: 4px; background: var(--panel, var(--surface)); }
+  .fp-pinned .fp-apply { flex: 1 1 0; min-width: 0; }
+  .fp-pinned .fp-problem { flex: 1 1 100%; }
   .fp-release-apply { justify-self: start; min-height: 44px; }
   .fp-problem { margin: 0; color: var(--danger, #e79a93); font-size: 12px; }
   .fp-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }

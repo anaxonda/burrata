@@ -43,7 +43,9 @@
   const canReset = $derived(view.zoom !== worldView.zoom || view.x !== worldView.x || view.y !== worldView.y);
   const clusters = $derived(clusterStations(places.filter(place => stationPoint(place.location)), view, size, projection, height));
   const selected = $derived(clusters.find(cluster => cluster.stations.some(place => place.id === selectedId)));
-  const labels = $derived(dragging ? [] : mapLabels(labelData, view, projection, size, height, clusters));
+  // Names stay clear of the corner buttons: the page's own on the left, zoom and reset on the right.
+  const covered = $derived([{ x: 22, y: 22, half: 22, tall: 44 }, { x: size - 64, y: 22, half: 64, tall: 44 }]);
+  const labels = $derived(dragging ? [] : mapLabels(labelData, view, projection, size, height, clusters, covered));
 
   $effect(() => {
     const surface = canvas, current = view, mode = projection, moving = dragging;
