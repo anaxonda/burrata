@@ -16,6 +16,7 @@
   import type { TrackActionId } from "./lib/track-actions";
   import { webDevice } from "./lib/web-device.svelte";
   import { searchFold } from "./lib/search-fold";
+  import { canMarkQueueRow, visiblePauseAfterEntry } from "./lib/pause-after-ui";
   const QUEUE_FILTERS: ListFilterSpec = { id: "queue", show: ["downloaded", "not-downloaded"] };
   let queueFilterState = $state(loadState(QUEUE_FILTERS));
   const downloadAvailability = $derived(downloadAvailabilityOf(queueFilterState));
@@ -56,6 +57,9 @@
     queueLimit = 50,
     onPageChange,
     entryIds = undefined,
+    pauseAfterEntryId = null,
+    canMarkCurrentPause = false,
+    onPauseAfterEntry,
     partyItems = {},
     onPartyBlock,
     userQueuedEntryIds = [],
@@ -128,6 +132,9 @@
     onPageChange?: (offset: number) => void;
     /** Occurrence IDs aligned with `tracks`. */
     entryIds?: string[];
+    pauseAfterEntryId?: string | null;
+    canMarkCurrentPause?: boolean;
+    onPauseAfterEntry?: (entryId: string | null) => void;
     /** During a party: who added each queued entry (by entry id), shown on the row. */
     partyItems?: Record<string, { addedBy: string | null; addedById?: string | null }>;
     /** Block the guest who added a row (and drop what they queued). */
@@ -465,10 +472,20 @@
     menuCurrentIndex = index;
   });
   function queueRowMoreActions(track: Track, index: number, trackChapters: Chapter[], partyAdd: { addedBy?: string | null; addedById?: string | null } | undefined) {
-    const actions: { id: string; label: string; icon: "arrow-up" | "arrow-down" | "queue" | "trash"; run: () => void; disabled?: boolean; reason?: string; destructive?: boolean; className?: string }[] = [
+    const actions: { id: string; label: string; icon: "arrow-up" | "arrow-down" | "queue" | "trash" | "none"; run: () => void; disabled?: boolean; reason?: string; destructive?: boolean; className?: string }[] = [
       { id: "moveUp", label: "Move up", icon: "arrow-up", run: () => void moveSelection([index], index - 1), disabled: index === 0 },
       { id: "moveDown", label: "Move down", icon: "arrow-down", run: () => void moveSelection([index], index + 1), disabled: index === tracks.length - 1 },
     ];
+    const entry = visiblePauseAfterEntry(entryIds, tracks.length, index);
+    if (!party && onPauseAfterEntry && entry) {
+      const marked = entry === pauseAfterEntryId;
+      if (marked || canMarkQueueRow(track, index, currentIndex, canMarkCurrentPause)) {
+        actions.unshift({
+          id: "pauseAfter", label: marked ? "Cancel pause marker" : "Pause after this track", icon: "none",
+          run: () => onPauseAfterEntry?.(marked ? null : entry),
+        });
+      }
+    }
     if (trackChapters.length && onAppendChapters) actions.push({ id: "appendChapters", label: "Append chapters", icon: "queue", run: () => onAppendChapters?.(track, trackChapters) });
     if (trackChapters.length && onQueueAllChapters) actions.push({ id: "queueAllChapters", label: "Queue all chapters", icon: "queue", run: () => onQueueAllChapters?.(track, trackChapters) });
     if (partyAdd?.addedById && onPartyBlock) actions.push({ id: "blockGuest", label: `Block guest ${partyAdd.addedBy ?? ""}`.trim(), icon: "trash", destructive: true, className: "party-block", run: () => onPartyBlock?.(partyAdd.addedById!, partyAdd.addedBy ?? "guest") });
@@ -542,6 +559,13 @@
       <button onclick={() => queueToolsOpen = false}>Done</button>
     </dialog>
   {/if}
+  {#if !party && onPauseAfterEntry && pauseAfterEntryId}
+    {@const markedIndex = entryIds?.length === tracks.length ? entryIds.indexOf(pauseAfterEntryId) : -1}
+    <div class="queue-pause-marker">
+      <span role="status">{markedIndex >= 0 ? `Pause after ${tracks[markedIndex]?.title}` : "Pause after a queued track"}</span>
+      <button type="button" aria-label="Cancel pause marker" onclick={() => onPauseAfterEntry?.(null)}>Cancel</button>
+    </div>
+  {/if}
   {#if undoNotice}
     <div class="queue-undo-notice" role="status" onmouseenter={() => onHoldUndoNotice?.(true)} onmouseleave={() => onHoldUndoNotice?.(false)} onfocusin={() => onHoldUndoNotice?.(true)} onfocusout={() => onHoldUndoNotice?.(false)}>
       <span>{undoNotice.message}</span>
@@ -573,6 +597,7 @@
           {@const trackChapters = chaptersByTrack[track.id] ?? []}
           {@const duration=playableDuration(track)}
           {@const partyAdd = entryIds && entryIds.length === tracks.length ? partyItems[entryIds[index]!] : undefined}
+          {@const markedPause = !party && Boolean(onPauseAfterEntry && pauseAfterEntryId && visiblePauseAfterEntry(entryIds, tracks.length, index) === pauseAfterEntryId)}
           {#if heading}<h3 class="queue-section-heading" class:next-up={heading.kind === "next-up"} data-queue-section={heading.kind}>{heading.label}</h3>{/if}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
           <article data-queue-index={index} use:touchGestures={rowGestures(index)} oncontextmenu={event => openRowMenu(event, `queue:${index}`)} onkeydown={event => openRowMenu(event, `queue:${index}`)} use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} class:party-added={Boolean(partyAdd?.addedBy)} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
@@ -583,6 +608,7 @@
                 onClick: event => (phone && selecting) || event.ctrlKey || event.metaKey || event.shiftKey ? selectQueueRow(index, event) : onPlay(index) }}>
               {#snippet actions()}
                 {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
+                {#if markedPause}<span class="queue-pause-symbol" role="img" aria-label="Pause after this track" title="Pause after this track">Ⅱ</span>{/if}
                 {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
               {/snippet}
             </QueueRow>
@@ -706,6 +732,10 @@
   /* The queue-replacement Undo notice sits in the panel's flow, above the
      list, so it never covers queue rows. */
   .queue-undo-notice { display: flex; flex: none; align-items: center; gap: 8px; margin: 6px 10px; padding: 6px 6px 6px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--accent) 9%, var(--surface)); color: var(--accent); font-size: 12px; }
+  .queue-pause-marker { display: flex; align-items: center; gap: 8px; margin: 6px 10px; padding: 4px 6px 4px 10px; border-inline-start: 2px solid var(--accent); font-size: 12px; }
+  .queue-pause-marker span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .queue-pause-marker button { flex: none; min-height: 30px; }
+  .queue-pause-symbol { flex: none; color: var(--accent); font-size: 12px; font-weight: 700; }
   .queue-undo-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .queue-undo-notice button { flex: none; min-height: 28px; padding: 0 10px; }
   .queue-undo-notice .queue-undo-dismiss { width: 28px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 16px; }
