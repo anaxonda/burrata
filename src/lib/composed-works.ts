@@ -57,6 +57,23 @@ export interface WorkPage<T> {
   nextOffset: number | null;
 }
 
+export type WorkBrowserSnapshot = {
+  opened: boolean;
+  works: WorkSummary[];
+  worksOffset: number | null;
+  worksError: boolean;
+  openedWork: Pick<WorkRef, "mbid" | "title"> | null;
+  history: Pick<WorkRef, "mbid" | "title">[];
+  detail: WorkDetails | null;
+  detailError: boolean;
+  recordings: WorkRecording[];
+  recordingOffset: number | null;
+  recordingsOpened: boolean;
+  recordingsError: boolean;
+  performerQuery: string;
+  performerRole: WorkPerformerRole | "any";
+};
+
 export function canonicalMusicBrainzId(value: string | null | undefined): string | null {
   return value && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : null;
 }

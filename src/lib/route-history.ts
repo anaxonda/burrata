@@ -32,6 +32,7 @@ export function describeRoute(route: RouteLike, collectionName: (id: string) => 
     case "radio": return { kind: "radio", title: sectionLabel("radio")! };
     case "concerts": return { kind: "search", title: "Concerts" };
     case "venues": return { kind: "search", title: "Venues" };
+    case "works": return { kind: "search", title: "Works" };
     case "history": return { kind: "history", title: sectionLabel("history")! };
     case "downloads": return { kind: "downloads", title: sectionLabel("downloaded")! };
     case "directory-browser": return { kind: "folders", title: sectionLabel("folders")! };

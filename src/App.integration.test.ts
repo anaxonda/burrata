@@ -14573,6 +14573,81 @@ describe("native playback frontend", () => {
     providerNavigationSnapshots.clear();
   });
 
+  it("opens Works from Search and restores a selected MusicBrainz work on Back and Forward", async () => {
+    const artist = { provider: "musicbrainz", id: "11111111-1111-4111-8111-111111111111" };
+    const work = { mbid: "22222222-2222-4222-8222-222222222222", title: "Fixture Suite", composers: [],
+      parents: [], parts: [], catalogueNumbers: [{ number: "BWV 123" }] };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "catalog_artist_suggestions") return [{ artist, name: "Composer Fixture" }];
+      if (command === "list_composer_works") return { items: [work], hasMore: false };
+      if (command === "get_catalog_work") return { work };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+    await waitFor(() => expect(document.querySelector('.search-panel [data-tab-id="works"]')).not.toBeNull());
+    const query = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    query.value = "Composer Fixture";
+    query.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>('.search-panel [data-tab-id="works"]')!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>(".works-discovery input")?.value).toBe(query.value));
+    const workReads = () => mocks.call.mock.calls.filter(([command, args]) =>
+      (command === "catalog_artist_suggestions" && args?.query === "Composer Fixture") ||
+      command === "list_composer_works" || command === "get_catalog_work" || command === "list_work_recordings");
+    expect(workReads()).toHaveLength(0);
+    const source = document.querySelector<HTMLSelectElement>(".works-discovery select")!;
+    source.value = "musicbrainz";
+    source.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    document.querySelector<HTMLFormElement>(".works-discovery form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => expect(document.querySelector(".works-discovery .result")?.textContent).toContain("Composer Fixture"));
+    document.querySelector<HTMLButtonElement>(".works-discovery .result")!.click();
+    await waitFor(() => expect(document.querySelector(".works-discovery .work-panel .text-action")?.textContent).toBe(work.title));
+    document.querySelector<HTMLButtonElement>(".works-discovery .work-panel .text-action")!.click();
+    await waitFor(() => expect(document.querySelector(".works-discovery .work-panel h2")?.textContent).toBe(work.title));
+    expect(workReads().map(([command]) => command)).toEqual(["catalog_artist_suggestions", "list_composer_works", "get_catalog_work"]);
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await waitFor(() => expect(document.querySelector(".works-discovery .work-panel h2")?.textContent).toBe("Works"));
+    document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();
+    await waitFor(() => expect(document.querySelector(".works-discovery .work-panel h2")?.textContent).toBe(work.title));
+    expect(workReads()).toHaveLength(3);
+    document.querySelector<HTMLButtonElement>('.live-discovery-types [data-tab-id="all"]')!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Composer Fixture"));
+  });
+
+  it("exposes only public Works discovery to a listening guest with Search online", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    const permissions = { library: { mode: "all" }, searchOnline: false, playback: "none", browserPlaylists: false,
+      savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } as const;
+    webDevice.me = { kind: "guest", permissions };
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+      await waitFor(() => expect(document.querySelector(".search-panel")).not.toBeNull());
+      expect(document.querySelector('.search-panel [data-tab-id="works"]')).toBeNull();
+      webDevice.me = { kind: "guest", permissions: { ...permissions, searchOnline: true } };
+      await waitFor(() => expect(document.querySelector('.search-panel [data-tab-id="works"]')).not.toBeNull());
+      document.querySelector<HTMLButtonElement>('.search-panel [data-tab-id="works"]')!.click();
+      await waitFor(() => expect(document.querySelector(".works-discovery input")).not.toBeNull());
+      expect(document.querySelector(".works-discovery select")).toBeNull();
+      expect(document.querySelector(".works-discovery")?.textContent).toContain("Composer name on MusicBrainz");
+      expect(mocks.call.mock.calls.some(([name, args]) => name === "list_tracks_page" && args?.view === "works")).toBe(false);
+      webDevice.me = { kind: "guest", permissions };
+      await waitFor(() => expect(document.querySelector(".search-panel")).not.toBeNull());
+      expect(document.querySelector(".works-discovery")).toBeNull();
+      expect(document.querySelector('.search-panel [data-tab-id="works"]')).toBeNull();
+    } finally {
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
   it("shows station artwork ahead of the track cover in the mini player", async () => {
     const station = { id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false };
     radioStationState = [station];
