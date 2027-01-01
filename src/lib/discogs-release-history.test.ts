@@ -48,6 +48,14 @@ describe("Discogs history identities and summary", () => {
     expect(page.items).toHaveLength(9);
   });
 
+  it("uses the provider contract for valid numeric years and retains unknown years", () => {
+    const page = readDiscogsHistoryPage({
+      items: [item("1", { year: 1 }), item("2", { year: 9999 }), item("3", { year: 0 }), item("4", { year: 10000 })],
+      nextCursor: null, total: 4, partial: false,
+    });
+    expect(page.items.map(row => row.year)).toEqual([1, 9999, null, null]);
+  });
+
   it("rejects malformed pages and removes unsafe or mismatched version links", () => {
     const page = readDiscogsHistoryPage({
       items: [item("1"), item("2", { sourceUrl: "https://www.discogs.com/release/3" }), item("3", { sourceUrl: "https://evil.invalid/release/3" })],

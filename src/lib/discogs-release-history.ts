@@ -49,7 +49,6 @@ export function readDiscogsHistoryPage(page: DiscogsHistoryPage): DiscogsHistory
     || page.total !== null && (!Number.isSafeInteger(page.total) || page.total < 0)) {
     throw new Error("Invalid Discogs history response");
   }
-  const maxYear = new Date().getUTCFullYear() + 1;
   const items = page.items.flatMap((row) => {
     if (!row || !validDiscogsId(row.id) || typeof row.title !== "string" || !row.title.trim()) return [];
     const sourceUrl = `https://www.discogs.com/release/${row.id}`;
@@ -58,7 +57,7 @@ export function readDiscogsHistoryPage(page: DiscogsHistoryPage): DiscogsHistory
     return [{
       id: row.id,
       title: row.title.trim(),
-      year: row.year != null && Number.isInteger(row.year) && row.year >= 1000 && row.year <= maxYear ? row.year : null,
+      year: row.year != null && Number.isInteger(row.year) && row.year >= 1 && row.year <= 9999 ? row.year : null,
       market: market ? territoryLabel(market) : null,
       label: knownText(row.label),
       catalogNumber: knownText(row.catalogNumber),
