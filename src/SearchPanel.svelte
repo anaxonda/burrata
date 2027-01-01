@@ -32,7 +32,7 @@
   import { isPhone } from "./lib/phone.svelte";
   import ListRow from "./ListRow.svelte";
   import { UPLOADED_FILTERS, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
-  import { RESULT_TYPES, currentKind, keepPlaces, orderResults, resultSections, resultType, searchDates, sourceKindsOf, type ResultType } from "./lib/search-results";
+  import { MUSIC_DISCOVERY_TYPES, currentKind, discoveryTypeItems, keepPlaces, orderResults, resultSections, resultType, searchDates, sourceKindsOf, type MusicDiscoveryType, type ResultType } from "./lib/search-results";
   import { filterTracks, normalizeTrackText, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { searchFold } from "./lib/search-fold";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
@@ -63,7 +63,7 @@
   import { searchResultsToPrepare } from "./lib/search-result-preparation";
   import type { AutomationSearchErrorCode, AutomationSearchKind, AutomationSearchReport, AutomationSearchRequest, AutomationSearchSourceId } from "./lib/search-ui-automation";
 
-  export type SearchKind = "all" | ResultType;
+  export type SearchKind = MusicDiscoveryType;
   export type SearchRow = { id: string; kind: string; sourceId: string; title: string; subtitle?: string | null; url?: string | null; artworkUrl?: string | null; track?: Track | null; data?: unknown; identityLinks?: string[] };
   export type SearchPage = { sourceId?: string; results?: SearchRow[]; nextCursor?: string | null; complete?: boolean; progress?: string | null; warnings?: string[] };
   export type Source = { id: string; name: string; kinds?: string[]; enabled?: boolean; detail?: string };
@@ -85,12 +85,12 @@
   const OLD_PREF_KEY = "burrata.discovery.sources.v1";
   const CONTINUE_PREF_KEY = "burrata.discovery.continue-search.v1";
   const AUTO_QUEUE_PREF_KEY = "burrata.discovery.auto-queue-search-results.v1";
-  const kinds: readonly { id: SearchKind; label: string }[] = [{ id: "all", label: "All" }, ...RESULT_TYPES];
+  const kinds = MUSIC_DISCOVERY_TYPES;
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
     onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
-    partyButton, guest = false,
+    partyButton, onOpenRadio, guest = false,
     hideLibrary = false,
     playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true,
     automationSearch = null, automationSearchCancelled = null, onAutomationSearchComplete = () => {},
@@ -112,6 +112,7 @@
     onDownloadTracks?: (tracks: Track[]) => Promise<void> | void;
     onQueueTracks?: (tracks: Track[], mode: "append" | "next") => void;
     onQueryChange?: (query: string) => void;
+    onOpenRadio?: (draft: string) => void;
     onPlay?: (track: Track, displayedTracks?: Track[], index?: number) => void; onDownload?: (track: Track) => void; onFavorite?: (track: Track) => void; onNext?: (track: Track) => void; onQueue?: (track: Track) => void; onContext?: (track: Track, event: MouseEvent, actions?: SearchTrackActions) => void;
     onPlayChapter?: (parent: Track, candidate: Candidate, chapter: Chapter) => void;
     onQueueChapter?: (parent: Track, candidate: Candidate, chapter: Chapter, mode: "next" | "append") => void;
@@ -547,7 +548,7 @@
 
   // Capture only on explicit route navigation, never on playback/scroll ticks.
   function searchNavigationSnapshot() {
-    return { controls:{text,submitted,kind,uploadedFilter,searchMode,sourceChoice,mergeCatalogs,customSourceIds:[...customSourceIds],collectedSort,collectedDirection,minimumDuration,maximumDuration,downloadAvailability,continueSearch,autoQueueSearchResults},
+    return { controls:{text,submitted,kind,uploadedFilter,searchMode,sourceChoice,mergeCatalogs,customSourceIds:[...customSourceIds],collectedSort,collectedDirection,minimumDuration,maximumDuration,downloadAvailability,resultFilter,groupBySource,continueSearch,autoQueueSearchResults},
       rowsBySource:{...rowsBySource},overflowRows:{...overflowRows},cursors:{...cursors},
       seenSearchRows:[...seenSearchRows],
       consumed:Object.fromEntries(Object.entries(consumedPageCursors).map(([id,values])=>[id,[...values]])),
@@ -611,6 +612,8 @@
       if (sourceChoice === "merged") sourceChoice = "custom";
       autoQueueSearchResults = saved.controls.autoQueueSearchResults ?? false;
       downloadAvailability = saved.controls.downloadAvailability ?? "all";
+      resultFilter = saved.controls.resultFilter ?? "";
+      groupBySource = saved.controls.groupBySource ?? false;
       customSourceIds = validConfiguredSources(saved.controls.customSourceIds);
       lastQueryProp=initialQuery;continuePreferenceLoaded=true;
       //Only a really changed account invalidates rows. A stopped session or unknown scope keeps the public catalog rows.
@@ -661,8 +664,16 @@
   const visibleKinds = $derived(webDevice.partyPage ?
     kinds.filter(item => item.id === "tracks" || webDevice.partyPage?.catalogPages &&
       (item.id === "all" || searchMode !== "library" && (item.id === "artists" || item.id === "albums"))) : guest ? kinds.filter(item => item.id === "tracks") : searchMode === "library" ? kinds.filter(item => item.id === "all" || item.id === "tracks") : selectedSource ? kinds.filter(item => item.id === kind || sourceSupportsKind(selectedSource.id, item.id)) : kinds);
-  // On a phone the result types stand in the results bar, where the text filter is on other pages. A party guest has one type.
-  const phoneTypes = $derived(Boolean(phone && submitted && visibleKinds.length > 1));
+  const discoveryTypes = $derived(discoveryTypeItems(visibleKinds.map(item => {
+    const unsupported = Boolean(selectedSource && !sourceSupportsKind(selectedSource.id, item.id));
+    return {
+      id: item.id, label: item.label, disabled: unsupported,
+      describedby: unsupported ? "unsupported-result-kinds" : undefined,
+      title: unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined,
+    };
+  }), !!onOpenRadio && !guest && !webDevice.partyPage));
+  // On a phone the result types move into the results bar after submission.
+  const phoneTypes = $derived(Boolean(phone && submitted && discoveryTypes.length > 1));
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
     ? visibleKinds.filter(item => item.id === kind && !sourceSupportsKind(selectedSource.id, item.id))
     : []);
@@ -1729,6 +1740,20 @@
     if (searchElement) setScrollTop(searchElement, 0);
     void tick().then(() => searchElement?.querySelector<HTMLElement>(`.filters [data-tab-id="${type}"]`)?.focus({ preventScroll: true }));
   }
+  export function discoveryKinds(): SearchKind[] {
+    return visibleKinds.filter(item => !selectedSource || sourceSupportsKind(selectedSource.id, item.id)).map(item => item.id);
+  }
+  export async function selectDiscoveryKind(next: SearchKind) {
+    const item = discoveryTypes.find(type => type.id === next);
+    if (!item || ("disabled" in item && item.disabled)) return;
+    if (next !== kind) chooseKind(next);
+    await tick();
+    searchElement?.querySelector<HTMLElement>(`.filters [data-tab-id="${next}"]`)?.focus({ preventScroll: true });
+  }
+  function selectType(id: string) {
+    if (id === "radio") onOpenRadio?.(text);
+    else chooseKind(id as SearchKind);
+  }
   function chooseKind(next: SearchKind, expand = false) {
     if (kind !== next) cancelSearchTrackSelection();
     kind = next;
@@ -2461,6 +2486,9 @@
     <button type="button" class="phone-filters-open" class:filters-active={hasActiveSearchFilters} aria-haspopup="dialog" aria-expanded={filtersOpen} aria-label={hasActiveSearchFilters ? "Search options, changed" : "Search options"} onclick={() => filtersOpen = true}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg></button>
     {@render partyButton?.()}
   </form>
+  {#if phone && !submitted && !filtersOpen && discoveryTypes.length > 1}
+    <div class="initial-type-tabs">{@render typeTabs()}</div>
+  {/if}
   {#if phone && !text.trim() && !submitted && !searchHistory.length}<p class="phone-recent-empty">Search tracks, artists, albums, videos and sets.</p>{/if}
   {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close search options" onclick={() => filtersOpen = false}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
@@ -2470,11 +2498,7 @@
     {/if}
   {/snippet}
   {#snippet typeTabs()}
-    <Tabs class="filters" label="Result type" value={kind} onchange={id => chooseKind(id as SearchKind)}
-      items={visibleKinds.map(item => {
-        const unsupported = Boolean(selectedSource && searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && !sourceSupportsKind(selectedSource.id, item.id));
-        return { id: item.id, label: item.label, disabled: unsupported, describedby: unsupported ? "unsupported-result-kinds" : undefined, title: unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined };
-      })} />
+    <Tabs class="filters" label="Result type" value={kind} onchange={selectType} items={discoveryTypes} />
   {/snippet}
   {#snippet searchMore()}
     <SearchMoreMenu groups={searchMoreGroups} disabled={!trackControlsApplicable} queueRest={guest || webDevice.party ? undefined : continueSearch} onQueueRest={enabled => continueSearch = enabled}
@@ -2550,7 +2574,7 @@
     {/if}
   </div>
   <!-- A lone type pill chooses nothing: a party guest has tracks only. -->
-  {#if !phoneTypes && visibleKinds.length > 1}{@render typeTabs()}{/if}
+  {#if !phoneTypes && (!phone || filtersOpen) && discoveryTypes.length > 1}{@render typeTabs()}{/if}
   </div>
   {#if searchMode === "online" && !selectedSourceIds.length && enabledOnlineSources.length}
     <p class="scope-hint" role="status">Choose at least one source to search.</p>
@@ -2759,6 +2783,7 @@
   .recording-credits dd{margin:0;overflow-wrap:anywhere}
   .recording-credits button{border:0;padding:0;background:none;color:var(--accent);text-decoration:underline;text-align:left}
   .search-toolbar { display:contents; }
+  .initial-type-tabs { min-width: 0; }
   .search-toolbar:not(.phone-sheet-open) > * { flex:none; }
   .search-tail { flex:0 0 1px }
   .search-content { display:flex; flex:1; flex-direction:column; gap:inherit; min-height:0; overflow-y:auto; overflow-x:hidden; padding-inline:var(--search-inline-inset); }

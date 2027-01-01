@@ -14367,6 +14367,60 @@ describe("native playback frontend", () => {
     providerNavigationSnapshots.clear();
   });
 
+  it("shares the Search and Radio result types and restores each view without repeating the search", async () => {
+    const { providerNavigationSnapshots } = await import("./lib/provider-navigation-snapshots");
+    providerNavigationSnapshots.clear();
+    radioStationState = [
+      { id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false },
+    ];
+    const track = { ...savedTrack, id: "discovery-route-song", title: "Recorded Jazz" };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => command === "search_source"
+      ? { sourceId: "musicbrainz", complete: true, results: [{ id: track.id, kind: "track", sourceId: "musicbrainz", title: track.title, track }] }
+      : original(command, args));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+    await settle();
+    const type = (id: string) => document.querySelector<HTMLButtonElement>(`[aria-label="Result type"] [data-tab-id="${id}"]`)!;
+    type("tracks").click();
+    await searchDiscovery("Route fixture", ["musicbrainz"]);
+    const reads = () => mocks.call.mock.calls.filter(([command]) => command === "search_source").length;
+    const before = reads();
+    const resultFilter = document.querySelector<HTMLInputElement>('[aria-label="Filter results"]')!;
+    resultFilter.value = "Jazz";
+    resultFilter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    const search = document.querySelector<HTMLElement>(".search-content")!;
+    search.scrollTop = 234;
+    search.dispatchEvent(new Event("scroll"));
+    type("radio").click();
+    await waitFor(() => expect(document.querySelector(".radio-page")).not.toBeNull());
+    expect(document.querySelector(".search-panel")).toBeNull();
+    expect(type("radio").getAttribute("aria-selected")).toBe("true");
+    const radioFilter = document.querySelector<HTMLInputElement>('.radio-page [aria-label="Filter stations"]')!;
+    radioFilter.value = "Mix";
+    radioFilter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    type("tracks").click();
+    await waitFor(() => expect(document.querySelector(".source-results")?.textContent).toContain(track.title));
+    await settle();
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Route fixture");
+    expect(type("tracks").getAttribute("aria-selected")).toBe("true");
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Filter results"]')?.value).toBe("Jazz");
+    expect(document.querySelector<HTMLElement>(".search-content")?.scrollTop).toBe(234);
+    expect(reads()).toBe(before);
+    expect(mocks.call).not.toHaveBeenCalledWith("search_radio_stations", expect.anything());
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('.radio-page [aria-label="Filter stations"]')?.value).toBe("Mix"));
+    document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Route fixture"));
+    expect(reads()).toBe(before);
+    providerNavigationSnapshots.clear();
+  });
+
   it("shows station artwork ahead of the track cover in the mini player", async () => {
     const station = { id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false };
     radioStationState = [station];
@@ -17821,6 +17875,22 @@ describe("narrow phone navigation", () => {
     const filters = document.querySelector<HTMLButtonElement>(".phone-filters-open")!;
     expect(filters.getAttribute("aria-label")).toBe("Search options");
     expect(filters.querySelector(".phone-filters-badge")).toBeNull();
+  });
+  it("keeps Radio under Search on a phone and restores an unsubmitted draft with Back", async () => {
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!.click();
+    await waitFor(() => expect(document.querySelector(".initial-type-tabs [data-tab-id=radio]")).not.toBeNull());
+    const input = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "Unsubmitted station name";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    document.querySelector<HTMLButtonElement>(".initial-type-tabs [data-tab-id=radio]")!.click();
+    await waitFor(() => expect(document.querySelector(".radio-page")).not.toBeNull());
+    expect(document.querySelector('.phone-tabs [aria-label="Search"]')?.getAttribute("aria-current")).toBe("page");
+    document.querySelector<HTMLButtonElement>('.radio-page [aria-label="Go back"]')!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Unsubmitted station name"));
+    expect(mocks.call).not.toHaveBeenCalledWith("search_source", expect.objectContaining({ query: "Unsubmitted station name" }));
+    expect(mocks.call).not.toHaveBeenCalledWith("search_radio_stations", expect.anything());
   });
   it("opens Composers from the Library list (the works view) and remembers it", async () => {
     await mountPhone();

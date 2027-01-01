@@ -54,6 +54,14 @@ export const RESULT_TYPES = [
 ] as const;
 export type ResultType = (typeof RESULT_TYPES)[number]["id"];
 
+export const MUSIC_DISCOVERY_TYPES = [{ id: "all", label: "All" }, ...RESULT_TYPES] as const;
+export const RADIO_DISCOVERY_TYPE = { id: "radio", label: "Radio" } as const;
+export type MusicDiscoveryType = (typeof MUSIC_DISCOVERY_TYPES)[number]["id"];
+
+export function discoveryTypeItems<T>(musicTypes: readonly T[], radioAvailable: boolean): readonly (T | typeof RADIO_DISCOVERY_TYPE)[] {
+  return radioAvailable ? [...musicTypes.slice(0, 1), RADIO_DISCOVERY_TYPE, ...musicTypes.slice(1)] : musicTypes;
+}
+
 /** What the sources are asked for: concerts and DJ sets are videos, a profile is a channel. */
 const SOURCE_KINDS: Record<ResultType, readonly string[]> = {
   tracks: ["track"], albums: ["album"], artists: ["artist"], playlists: ["playlist"],
