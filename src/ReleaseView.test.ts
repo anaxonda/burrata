@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import ReleaseView from "./ReleaseView.svelte";
 import ReleaseViewHarness from "./ReleaseViewHarness.svelte";
+import type { DiscogsHistoryPage, DiscogsHistoryVersion, LoadDiscogsHistory } from "./lib/discogs-release-history";
 import type { ArtistReleaseRef } from "./lib/artist-types";
 import type { Track } from "./lib/types";
 import { call } from "./lib/api";
@@ -43,6 +44,150 @@ const heart = (root: ParentNode) => root.querySelector<HTMLButtonElement>(".coll
 const moreButton = (target: HTMLElement) => target.querySelector<HTMLButtonElement>(".more-trigger")!;
 const albumMenu = () => document.querySelector<HTMLDialogElement>("dialog.album-menu");
 const menuAction = (id: string) => albumMenu()?.querySelector<HTMLButtonElement>(`[data-action="${id}"]`) ?? null;
+
+const master = (id: string): ArtistReleaseRef => ({
+  release: { provider: "discogs", id }, title: `Master ${id}`, sourceUrl: `https://www.discogs.com/master/${id}`, tracks: [], credits: [],
+});
+const version = (id: string, year: number | null, market: string | null = "UK"): DiscogsHistoryVersion => ({
+  id, title: `Pressing ${id}`, year, market, label: "Example Records", catalogNumber: "EX-1", format: "Vinyl",
+  sourceUrl: `https://www.discogs.com/release/${id}`,
+});
+const historyToggle = (target: HTMLElement) => target.querySelector<HTMLButtonElement>(".history-toggle")!;
+const historyPanel = (target: HTMLElement) => target.querySelector<HTMLElement>('[aria-label="Discogs release history"]');
+const historyButton = (target: HTMLElement, text: string) =>
+  [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === text)!;
+
+describe("Discogs release history", () => {
+  it("loads only on request, shows partial coverage and uses one explicit request per page", async () => {
+    const next = "opaque-page-2";
+    const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>()
+      .mockResolvedValueOnce({ items: [version("11", 1974), version("12", 1974)], nextCursor: next, total: 4, partial: true })
+      .mockResolvedValueOnce({ items: [version("12", 1974), version("15", 2004, "US"), version("16", null, null)], nextCursor: null, total: 4, partial: false });
+    const target = render({ release: master("7"), tracks: [], loadDiscogsHistory });
+    await settle();
+    expect(loadDiscogsHistory).not.toHaveBeenCalled();
+    historyToggle(target).click(); await settle();
+    expect(loadDiscogsHistory).toHaveBeenCalledExactlyOnceWith({ masterId: "7", sourceUrl: "https://www.discogs.com/master/7" }, null, expect.any(AbortSignal));
+    expect(historyPanel(target)?.textContent).toContain("2 unique versions loaded");
+    expect(historyPanel(target)?.textContent).toContain("1974 · United Kingdom");
+    expect(historyPanel(target)?.textContent).toContain("1 edition group");
+    expect(historyPanel(target)?.textContent).not.toContain("2000s");
+    expect(historyPanel(target)?.querySelector("a")?.getAttribute("href")).toBe("https://www.discogs.com/master/7");
+
+    historyButton(target, "Load more versions").click(); await settle();
+    expect(loadDiscogsHistory).toHaveBeenCalledTimes(2);
+    expect(loadDiscogsHistory.mock.calls[1]?.[1]).toBe(next);
+    expect(historyPanel(target)?.textContent).toContain("4 unique versions loaded");
+    expect(historyPanel(target)?.textContent).toContain("2000s");
+    expect(historyPanel(target)?.textContent).toContain("Versions without a year: 1");
+    expect(historyPanel(target)?.textContent).toContain("Versions without a market: 1");
+    expect(historyPanel(target)?.textContent).toContain("Some versions may be missing");
+    const versions = historyPanel(target)!.querySelector<HTMLDetailsElement>("details")!;
+    versions.open = true;
+    // A native details toggle is queued separately from the DOM mutation in jsdom.
+    versions.dispatchEvent(new Event("toggle"));
+    await settle();
+    expect(versions.querySelectorAll("li")).toHaveLength(4);
+    expect(versions.querySelector("a")?.getAttribute("href")).toBe("https://www.discogs.com/release/11");
+
+    historyToggle(target).click(); await settle();
+    historyToggle(target).click(); await settle();
+    expect(loadDiscogsHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a confirmed zero in the live status after an explicit request", async () => {
+    const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>().mockResolvedValue({ items: [], total: 0, nextCursor: null, partial: false });
+    const target = render({ release: master("7"), tracks: [], loadDiscogsHistory });
+    await settle();
+    historyToggle(target).click(); await settle();
+    expect(historyPanel(target)?.querySelector('.coverage[role="status"]')?.textContent).toContain("No versions available in Discogs for this master");
+    expect(historyPanel(target)?.textContent).not.toContain("Earliest listed year");
+    expect(historyButton(target, "Load more versions")).toBeUndefined();
+  });
+
+  it.each([
+    { partial: true, total: 0, items: [], reason: "Coverage is incomplete." },
+    { partial: false, total: 1, items: [{ ...version("11", 1974), sourceUrl: "https://www.discogs.com/release/12" }], reason: "Coverage is incomplete." },
+    { partial: false, total: null, items: [], reason: "The total number of versions is unknown." },
+  ])("qualifies an empty terminal result (partial $partial, reported total $total)", async ({ partial, total, items, reason }) => {
+    const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>().mockResolvedValue({ items, total, nextCursor: null, partial });
+    const target = render({ release: master("7"), tracks: [], loadDiscogsHistory });
+    await settle();
+    historyToggle(target).click(); await settle();
+    const panel = historyPanel(target);
+    const status = panel?.querySelector('.coverage[role="status"]')?.textContent;
+    expect(status).toContain("No usable versions were loaded.");
+    expect(status).toContain(reason);
+    if (total === 1) expect(status).toContain("Discogs reports 1 version.");
+    expect(panel?.textContent).not.toContain("No versions available in Discogs");
+    expect(panel?.querySelector("a")?.getAttribute("href")).toBe("https://www.discogs.com/master/7");
+    expect(historyButton(target, "Load more versions")).toBeUndefined();
+  });
+
+  it("keeps the control off concrete Discogs releases and MusicBrainz albums", async () => {
+    const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>();
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(ReleaseViewHarness, { target, props: { release, tracks: [], loadDiscogsHistory } }) as unknown as { setRelease: (next: ArtistReleaseRef) => void };
+    destroy = () => unmount(instance);
+    await settle();
+    expect(historyToggle(target)).toBeNull();
+    instance.setRelease({ ...master("7"), sourceUrl: "https://www.discogs.com/release/7" });
+    await settle();
+    expect(historyToggle(target)).toBeNull();
+    expect(loadDiscogsHistory).not.toHaveBeenCalled();
+  });
+
+  it("discards an earlier master's late result after navigation", async () => {
+    let finishFirst!: (page: DiscogsHistoryPage) => void;
+    const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>()
+      .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+      .mockResolvedValueOnce({ items: [version("22", 1999)], nextCursor: null, total: 1, partial: false });
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(ReleaseViewHarness, { target, props: { release: master("7"), tracks: [], loadDiscogsHistory } }) as unknown as { setRelease: (next: ArtistReleaseRef) => void };
+    destroy = () => unmount(instance);
+    await settle();
+    historyToggle(target).click(); await settle();
+    expect(historyPanel(target)?.textContent).toContain("Loading Discogs versions");
+    instance.setRelease(master("8")); await settle();
+    expect(loadDiscogsHistory.mock.calls[0]![2].aborted).toBe(true);
+    expect(historyPanel(target)).toBeNull();
+    historyToggle(target).click(); await settle();
+    finishFirst({ items: [version("21", 1965)], nextCursor: null, total: 1, partial: false });
+    await settle();
+    expect(loadDiscogsHistory.mock.calls[1]?.[0].masterId).toBe("8");
+    expect(historyPanel(target)?.textContent).toContain("1999");
+    expect(historyPanel(target)?.textContent).not.toContain("1965");
+  });
+
+  it.each(["NOT_ALLOWED_FOR_THIS_DEVICE", "TOKEN_SCOPE_DENIED"])("keeps the Discogs source available after a device refusal (%s)", async code => {
+    const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>().mockRejectedValue({ code, message: "Private provider detail" });
+    const target = render({ release: master("7"), tracks: [], loadDiscogsHistory });
+    await settle();
+    historyToggle(target).click(); await settle();
+    expect(historyPanel(target)?.querySelector('[role="status"]')?.textContent).toContain("Release history is unavailable to this device");
+    expect(historyPanel(target)?.querySelector("a")?.getAttribute("href")).toBe("https://www.discogs.com/master/7");
+    expect(historyButton(target, "Retry")).toBeUndefined();
+    expect(historyPanel(target)?.textContent).not.toContain("Private provider detail");
+    historyToggle(target).click(); await settle();
+    historyToggle(target).click(); await settle();
+    expect(loadDiscogsHistory).toHaveBeenCalledOnce();
+  });
+
+  it("offers retry after a failure and leaves a Discogs link when the server is older", async () => {
+    const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>()
+      .mockRejectedValueOnce(new Error("Private provider detail"))
+      .mockRejectedValueOnce({ code: "UNKNOWN_TOOL" });
+    const target = render({ release: master("7"), tracks: [], loadDiscogsHistory });
+    await settle();
+    historyToggle(target).click(); await settle();
+    expect(historyPanel(target)?.textContent).toContain("Could not load Discogs versions");
+    expect(historyPanel(target)?.textContent).not.toContain("Private provider detail");
+    historyButton(target, "Retry").click(); await settle();
+    expect(historyPanel(target)?.textContent).toContain("Release history is unavailable on this server");
+    expect(historyPanel(target)?.querySelector("a")?.getAttribute("href")).toBe("https://www.discogs.com/master/7");
+    expect(historyButton(target, "Retry")).toBeUndefined();
+  });
+});
 
 describe("ReleaseView", () => {
   it("opens the selected release credit even before the tracks load", async () => {
