@@ -64,6 +64,27 @@ describe("SearchPanel on a phone", () => {
     const { target } = render({ guest: true, discoveryDestinations: ["radio", "concerts"], onOpenDiscovery: vi.fn() });
     await settle();
     expect(target.querySelector('[data-tab-id="radio"]')).toBeNull();
+    expect(target.querySelector('[aria-label="Browse music"]')).toBeNull();
+  });
+
+  it("keeps all allowed shortcuts reachable without horizontal tab scrolling or extra searches", async () => {
+    const onOpenDiscovery = vi.fn();
+    const { target, searchSource } = render({ discoveryDestinations: ["radio", "works"], onOpenDiscovery });
+    await settle();
+    const actions = target.querySelectorAll<HTMLButtonElement>('[aria-label="Browse music"] button');
+    expect(Array.from(actions, action => action.querySelector("strong")?.textContent)).toEqual(["Radio", "Works"]);
+    actions[1]!.click();
+    expect(onOpenDiscovery).toHaveBeenCalledWith("works", "");
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "Radio stations in Canada";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(target.querySelector('[aria-label="Browse music"]')).toBeNull();
+    const shortcut = [...target.querySelectorAll("button")].find(node => node.textContent?.includes("Browse radio stations in Canada"));
+    shortcut!.click();
+    expect(onOpenDiscovery).toHaveBeenCalledWith("radio", "", { country: "CA" });
+    expect(input.value).toBe("Radio stations in Canada");
+    expect(searchSource).not.toHaveBeenCalled();
   });
 
   it("empties the box with its ✕ and keeps it ready for typing", async () => {

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import EmptyState from "./EmptyState.svelte";
+  import DiscoveryShortcuts from "./DiscoveryShortcuts.svelte";
+  import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
   import { pushLayer } from "./lib/back-stack";
   import Notice from "./Notice.svelte";
   import Tabs from "./Tabs.svelte";
@@ -113,7 +115,7 @@
     onQueueTracks?: (tracks: Track[], mode: "append" | "next") => void;
     onQueryChange?: (query: string) => void;
     discoveryDestinations?: readonly DiscoveryDestination[];
-    onOpenDiscovery?: (destination: DiscoveryDestination, draft: string) => void;
+    onOpenDiscovery?: (destination: DiscoveryDestination, draft: string, target?: DiscoveryTarget) => void;
     onPlay?: (track: Track, displayedTracks?: Track[], index?: number) => void; onDownload?: (track: Track) => void; onFavorite?: (track: Track) => void; onNext?: (track: Track) => void; onQueue?: (track: Track) => void; onContext?: (track: Track, event: MouseEvent, actions?: SearchTrackActions) => void;
     onPlayChapter?: (parent: Track, candidate: Candidate, chapter: Chapter) => void;
     onQueueChapter?: (parent: Track, candidate: Candidate, chapter: Chapter, mode: "next" | "append") => void;
@@ -679,6 +681,7 @@
   const visibleKinds = $derived(webDevice.partyPage ?
     kinds.filter(item => item.id === "tracks" || webDevice.partyPage?.catalogPages &&
       (item.id === "all" || searchMode !== "library" && (item.id === "artists" || item.id === "albums"))) : guest ? kinds.filter(item => item.id === "tracks") : searchMode === "library" ? kinds.filter(item => item.id === "all" || item.id === "tracks") : selectedSource ? kinds.filter(item => item.id === kind || sourceSupportsKind(selectedSource.id, item.id)) : kinds);
+  const availableDestinations = $derived(onOpenDiscovery && !guest && !webDevice.partyPage ? discoveryDestinations : []);
   const discoveryTypes = $derived(discoveryTypeItems(visibleKinds.map(item => {
     const unsupported = Boolean(selectedSource && !sourceSupportsKind(selectedSource.id, item.id));
     return {
@@ -686,7 +689,7 @@
       describedby: unsupported ? "unsupported-result-kinds" : undefined,
       title: unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined,
     };
-  }), onOpenDiscovery && !guest && !webDevice.partyPage ? discoveryDestinations : []));
+  }), availableDestinations));
   // On a phone the result types move into the results bar after submission.
   const phoneTypes = $derived(Boolean(phone && submitted && discoveryTypes.length > 1));
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
@@ -2572,7 +2575,7 @@
   {#if phone && !submitted && !filtersOpen && discoveryTypes.length > 1}
     <div class="initial-type-tabs">{@render typeTabs()}</div>
   {/if}
-  {#if phone && !text.trim() && !submitted && !searchHistory.length}<p class="phone-recent-empty">Search tracks, artists, albums, videos and sets.</p>{/if}
+  {#if phone && !availableDestinations.length && !text.trim() && !submitted && !searchHistory.length}<p class="phone-recent-empty">Search tracks, artists, albums, videos and sets.</p>{/if}
   {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close search options" tabindex="-1" onclick={closeSearchOptions}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
   {#snippet queueAction()}
@@ -2686,6 +2689,9 @@
       {/each}
       <button class="search-filters-reset" type="button" onclick={resetSearchFilters}>Reset filters</button>
     </div>
+  {/if}
+  {#if onOpenDiscovery && availableDestinations.length && kind === "all" && searchMode === "online" && !filtersOpen}
+    <DiscoveryShortcuts destinations={availableDestinations} draft={text} idle={!submitted && !text.trim()} onOpen={onOpenDiscovery} />
   {/if}
   {#if submitted}
     <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone} role="group" aria-label="Refine results" inert={phone && filtersOpen}>

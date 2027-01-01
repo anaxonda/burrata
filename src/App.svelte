@@ -10,6 +10,7 @@
   import Notice from "./Notice.svelte";
   import Tabs from "./Tabs.svelte";
   import { discoveryTypeItems, isDiscoveryDestination, MUSIC_DISCOVERY_TYPES, type DiscoveryDestination } from "./lib/search-results";
+  import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
   import { initialLiveConcertsState, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
   import { stripWorksResults, workDiscoverySnapshotRows, worksDraft, type WorksDiscoveryState } from "./lib/works-discovery";
   import ArtworkImage from "./ArtworkImage.svelte";
@@ -11689,10 +11690,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     ownerRadioDiscoveryOpen = discover;
     radioFromSearch = fromDiscovery;
   }
-  function openRadioFromSearch(draft: string) {
+  function openRadioFromSearch(draft: string, country?: string) {
     if (!discoveryRadioAllowed || restoringRoute) return;
     const query = draft.trim().slice(0, 100);
-    if (hostTools) {
+    if (country) {
+      const location = { ...emptyStationSearch(), country };
+      if (hostTools) ownerStationSearch = location;
+      else stationSearch = location;
+    } else if (hostTools) {
       if (!ownerStationSearch.query && !ownerStationSearch.country && !ownerStationSearch.tag && !ownerStationSearch.found) {
         ownerStationSearch = { ...ownerStationSearch, query };
       }
@@ -11706,14 +11711,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const adjacentDiscoveryTypes = $derived(discoveryTypeItems(
     MUSIC_DISCOVERY_TYPES.filter(item => previousDiscoverySearch?.searchKinds?.includes(item.id) ?? true), discoveryDestinations,
   ));
-  function chooseDiscoveryDestination(destination: DiscoveryDestination, draft: string) {
-    if (destination === "radio") {
+  function chooseDiscoveryDestination(destination: DiscoveryDestination, draft: string, target?: DiscoveryTarget) {
+    if (destination === "concerts" && target?.song) {
+      void openLiveDiscovery({ artist: { name: draft }, song: target.song });
+    } else if (destination === "radio") {
       const prior = (isLiveDiscovery(view) || view === "works") && [...backRoutes].reverse().find(route => route.view === "radio");
       if (prior && discoveryRadioAllowed && !restoringRoute) {
         leaveNowPlaying();
         rememberRoute();
         void restoreRoute(prior);
-      } else openRadioFromSearch(draft);
+      } else openRadioFromSearch(draft, target?.country);
     } else if (destination === "works") {
       void openWorksDiscovery(view === "search" ? draft : previousDiscoverySearch?.query ?? draft);
     } else {
