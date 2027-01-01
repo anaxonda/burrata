@@ -37,6 +37,26 @@ it("exposes only public artist place tools to a guest with Search online", () =>
 });
 
 
+it("only sends regional song charts to a supporting host with Search online", async () => {
+  const tool = "get_regional_song_chart";
+  const args = { countryCode: "CL" };
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify({ structuredContent: { result: { countryCode: "CL" } } })));
+  const http = new HttpTransport({ fetch: fetchMock, guest: true });
+  http.setGuestPermissions(jellyfinOnly);
+  http.setVisibleTools(["get_capabilities"]);
+  expect(http.advertises(tool)).toBe(false);
+  await expect(http.callTool(tool, args)).rejects.toThrow();
+  http.setVisibleTools([tool]);
+  http.setGuestPermissions({ ...jellyfinOnly, searchOnline: false });
+  await expect(http.callTool(tool, args)).rejects.toThrow();
+  const page = pageCapabilities("party", null);
+  expect(partyTools({ ...page, catalogPages: true, library: true, sources: ["deezer"] })).not.toContain(tool);
+  expect(fetchMock).not.toHaveBeenCalled();
+  http.setGuestPermissions(jellyfinOnly);
+  await expect(http.callTool(tool, args)).resolves.toEqual({ countryCode: "CL" });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
 it("only asks for permitted guest suggestions, including matching without Spotify search", async () => {
   let perms = jellyfinOnly;
   const seen: unknown[] = [];

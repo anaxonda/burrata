@@ -451,10 +451,13 @@ const ARTIST_PLACE_TOOLS: &[&str] = &[
     "get_artist_popularity",
 ];
 
+const REGIONAL_CHART_TOOLS: &[&str] = &["get_regional_song_chart"];
+
 pub(crate) fn public_music_metadata(name: &str) -> bool {
     LIVE_CONCERT_TOOLS.contains(&name)
         || COMPOSED_WORK_TOOLS.contains(&name)
         || ARTIST_PLACE_TOOLS.contains(&name)
+        || REGIONAL_CHART_TOOLS.contains(&name)
 }
 
 /// Tools that would otherwise read the host's playback or library to know the track: a guest must
@@ -478,6 +481,7 @@ pub(crate) fn lists_public_rows(name: &str) -> bool {
         LIVE_CONCERT_TOOLS,
         COMPOSED_WORK_TOOLS,
         ARTIST_PLACE_TOOLS,
+        REGIONAL_CHART_TOOLS,
         ACCOUNT_PLAYLIST_TOOLS,
         SERVER_DOWNLOAD_TOOLS,
     ]
@@ -2190,7 +2194,8 @@ mod tests {
         let tools = LIVE_CONCERT_TOOLS
             .iter()
             .chain(COMPOSED_WORK_TOOLS)
-            .chain(ARTIST_PLACE_TOOLS);
+            .chain(ARTIST_PLACE_TOOLS)
+            .chain(REGIONAL_CHART_TOOLS);
         for name in tools.clone() {
             assert!(!ok(&perms, name, json!({"query":"Spotify show"})));
         }
