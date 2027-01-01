@@ -20,6 +20,9 @@ pub(super) struct Binding {
     digest: String,
     eligible_count: usize,
     total: usize,
+    // Persist only opaque song fingerprints and approved public video IDs.
+    // A missing provider cache must never erase the scope of a refusal.
+    approved: Vec<(String, String)>,
 }
 
 impl Binding {
@@ -30,6 +33,17 @@ impl Binding {
             && valid_id(&self.id)
             && (1..=MAX_TRACKS).contains(&self.total)
             && (1..=self.total).contains(&self.eligible_count)
+            && self.approved.len() == self.eligible_count
+            && self
+                .approved
+                .iter()
+                .all(|(slot, id)| hex(slot) && crate::playback_sources::valid_youtube_video_id(id))
+    }
+
+    fn includes(&self, wanted: &str, candidate: &str) -> bool {
+        self.approved.iter().any(|(slot, id)| {
+            slot == wanted && candidate.strip_prefix("youtube:") == Some(id.as_str())
+        })
     }
 
     fn summary(&self) -> Value {
@@ -167,6 +181,12 @@ impl Mapping {
             digest: hash(&(key, self)),
             eligible_count: self.source.songs.len(),
             total: self.slots.len(),
+            approved: self
+                .source
+                .songs
+                .iter()
+                .filter_map(|s| Some((s.aligned_occurrence.clone()?, s.video_id.clone())))
+                .collect(),
         }
     }
     fn save(&self, store: &Store, binding: &Binding) -> Result<(), String> {
@@ -550,11 +570,15 @@ pub(super) fn selected(
 
 // A cache cleanup or restored backup may lose provider metadata. Re-read
 // once per edition in the background, accepting only the reviewed bytes.
-pub(super) fn refresh_missing(store: &Arc<Store>, lookup: &Arc<dyn AlbumLookup>, track: &Track) {
+pub(crate) fn refresh_missing(store: &Arc<Store>, lookup: &Arc<dyn AlbumLookup>, track: &Track) {
     let Some(binding) = current(store, track) else {
         return;
     };
     let Some(key) = edition(track) else { return };
+    let Some(wanted) = slot(track) else { return };
+    if !binding.approved.iter().any(|(s, _)| s == &wanted) {
+        return;
+    }
     let cache = cache_key(&binding);
     if cached(store, &key, &binding).is_some() || paused(store, &cache) {
         return;
@@ -566,15 +590,131 @@ pub(super) fn refresh_missing(store: &Arc<Store>, lookup: &Arc<dyn AlbumLookup>,
     burrata_core::rt::spawn(async move {
         let _turn = turn;
         if let Ok(proposal) = load(&store, lookup.as_ref(), &track, &binding.id).await {
-            if proposal.mapping.binding(&key) == binding
-                && current(&store, &track).as_ref() == Some(&binding)
-                && proposal.mapping.save(&store, &binding).is_ok()
-            {
+            if restore(&store, &track, &binding, &proposal.mapping) {
                 return;
             }
         }
         let _ = store.set_provider_cache(CACHE, &format!("pause:{cache}"), &json!(true), PAUSE_TTL);
     });
+}
+
+fn restore(store: &Store, track: &Track, binding: &Binding, mapping: &Mapping) -> bool {
+    let Some(key) = edition(track) else {
+        return false;
+    };
+    mapping.binding(&key) == *binding
+        && current(store, track).as_ref() == Some(binding)
+        && mapping.save(store, binding).is_ok()
+}
+
+// Remember the exact host-approved mapping used for successful extraction.
+// Neither a client-supplied album mark nor the playlist's current contents
+// can tell us which edition and uploads the listener heard before unlink.
+struct Played {
+    host: Weak<Store>,
+    created: Instant,
+    occurrence: String,
+    candidate: String,
+    binding: Binding,
+}
+static PLAYED: Mutex<Vec<Played>> = Mutex::new(Vec::new());
+
+fn recent() -> std::sync::MutexGuard<'static, Vec<Played>> {
+    let mut entries = PLAYED.lock().unwrap_or_else(|e| e.into_inner());
+    entries.retain(|r| {
+        r.host.strong_count() > 0 && r.created.elapsed() < Duration::from_secs(12 * 60 * 60)
+    });
+    entries
+}
+
+pub(crate) fn note_played(store: &Arc<Store>, track: &Track, chosen: &Candidate) {
+    let Some(source) = album_source(chosen).filter(|m| m["linked"] == true) else {
+        return;
+    };
+    let (Some(binding), Some(occurrence)) = (current(store, track), slot(track)) else {
+        return;
+    };
+    if source["id"] != binding.id || !binding.includes(&occurrence, &chosen.id) {
+        return;
+    }
+    let host = Arc::downgrade(store);
+    let mut entries = recent();
+    entries.retain(|r| {
+        !r.host.ptr_eq(&host) || r.occurrence != occurrence || r.candidate != chosen.id
+    });
+    if entries.len() >= 64 {
+        entries.remove(0);
+    }
+    entries.push(Played {
+        host,
+        occurrence,
+        created: Instant::now(),
+        candidate: chosen.id.clone(),
+        binding,
+    });
+}
+
+pub(crate) fn refuse_played(
+    store: &Store,
+    track: &Track,
+    candidate: &str,
+) -> Result<Option<String>, String> {
+    let (Some(key), Some(wanted)) = (edition(track), slot(track)) else {
+        return Ok(None);
+    };
+    let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let choice = decision_for_key(store, &key);
+    let mut entries = recent();
+    let pos = entries.iter().position(|r| {
+        std::ptr::eq(r.host.as_ptr(), store) && r.occurrence == wanted && r.candidate == candidate
+    });
+    // Restart drops extraction receipts. The durable approved row still
+    // identifies a linked video even when its metadata has expired.
+    let Some(binding) = pos.map(|i| entries[i].binding.clone()).or_else(|| {
+        choice
+            .link
+            .clone()
+            .filter(|b| b.valid(&key) && b.includes(&wanted, candidate))
+    }) else {
+        return Ok(None);
+    };
+    let id = binding.id.clone();
+    if let Some(index) = pos {
+        entries.remove(index);
+    }
+    drop(entries);
+    veto(store, key, choice, binding)?;
+    Ok(Some(id))
+}
+
+// Caller holds WRITING. Leave a different replacement link intact. When
+// re-reviewing the same list, remember both sets of approved video IDs.
+fn veto(store: &Store, key: String, mut choice: Decided, binding: Binding) -> Result<(), String> {
+    let id = binding.id;
+    let replacement = choice.link.take_if(|b| b.id == id);
+    let rows = choice.recordings.entry(id.clone()).or_default();
+    for (slot, video) in binding
+        .approved
+        .into_iter()
+        .chain(replacement.into_iter().flat_map(|b| b.approved))
+    {
+        if !rows.iter().any(|r| r.song.0 == slot && r.video == video) {
+            rows.push(RefusedRecording {
+                song: (slot, String::new(), None),
+                video,
+            });
+        }
+    }
+    if !choice.refused.contains(&id) {
+        choice.refused.push(id);
+    }
+    save_decision(store, key.clone(), choice)?;
+    invalidate(store, &key);
+    Ok(())
+}
+
+pub(super) fn reserved(store: &Store, track: &Track) -> Option<String> {
+    current(store, track).map(|b| b.id)
 }
 
 pub(super) fn change_refusal(
@@ -598,23 +738,8 @@ pub(super) fn change_refusal(
     if decision != "refuse" || choice.link.as_ref().is_none_or(|b| b.id != id) {
         return Ok(false);
     }
-    if let Some(mapping) = choice.link.take().and_then(|b| cached(store, &key, &b)) {
-        let rows = mapping
-            .source
-            .songs
-            .into_iter()
-            .filter_map(|s| {
-                Some(RefusedRecording {
-                    song: (s.aligned_occurrence?, String::new(), None),
-                    video: s.video_id,
-                })
-            })
-            .collect();
-        choice.recordings.insert(id.to_owned(), rows);
-    }
-    choice.refused.push(id.to_owned());
-    save_decision(store, key.clone(), choice)?;
-    invalidate(store, &key);
+    let binding = choice.link.take().ok_or(STALE)?;
+    veto(store, key, choice, binding)?;
     Ok(true)
 }
 

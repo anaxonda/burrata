@@ -203,6 +203,15 @@ pub(super) fn is_remembered(store: &Store, track: &Track, candidate: &Candidate)
 /// The user says the unverified upload that plays is not this song. The AI never chooses it for the
 /// song again; a playlist or video of the album is not used for the album again.
 pub fn reject(store: &Store, track_id: &str, candidate_id: &str) -> Result<(), String> {
+    reject_source(store, track_id, candidate_id).map(|_| ())
+}
+
+/// The album id for Undo, only when the server saved an album veto.
+pub fn reject_source(
+    store: &Store,
+    track_id: &str,
+    candidate_id: &str,
+) -> Result<Option<String>, String> {
     let known = candidate_id
         .split_once(':')
         .is_some_and(|(provider, id)| valid_source_id(provider, id));
@@ -212,12 +221,19 @@ pub fn reject(store: &Store, track_id: &str, candidate_id: &str) -> Result<(), S
     if store.ai_match_record(track_id)?["match"]["id"] != candidate_id {
         use crate::album_fallback::{decide, source_of};
         if let Some(track) = store.get_track(track_id)? {
+            if let Some(id) =
+                crate::album_fallback::playlist_link::refuse_played(store, &track, candidate_id)?
+            {
+                return Ok(Some(id));
+            }
             if let Some(source) = source_of(store, &track, candidate_id) {
-                return decide(store, &track, &source, "refuse");
+                decide(store, &track, &source, "refuse")?;
+                return Ok(Some(source));
             }
         }
     }
-    store.reject_ai_match(track_id, candidate_id, true)
+    store.reject_ai_match(track_id, candidate_id, true)?;
+    Ok(None)
 }
 
 /// `failed` and the uploads the listener called "not the right song" for this song, whoever found
