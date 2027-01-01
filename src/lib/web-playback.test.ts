@@ -125,6 +125,8 @@ describe("WebPlaybackBackend", () => {
       expect(backend.snapshot()).toMatchObject({ entryId: second, paused: true, repeat: "one" });
       await backend.command({ action: "repeat", mode: "off" });
       await backend.command({ action: "resume" });
+      await settle();
+      expect(backend.diagnostics().standbySrc).toBe("");
       await backend.command({ action: "pause_after", entryId: second });
       audios.find(audio => !audio.paused)!.fire("ended");
       expect(backend.snapshot()).toMatchObject({ entryId: second, paused: true, naturalQueueEnd: false, position: 0 });
