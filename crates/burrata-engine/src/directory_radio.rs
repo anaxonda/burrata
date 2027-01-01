@@ -12,7 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_RESULTS: usize = 512;
+const MAX_RESULTS: usize = 1024;
+/// One owner device's share, so that its searches cannot push another's results out.
+const MAX_OWNER_RESULTS: usize = 256;
 const TTL: Duration = Duration::from_secs(1800);
 const EXPIRED: &str = "This station result expired. Refresh Discover stations or search again.";
 
@@ -61,14 +63,31 @@ impl Results {
                 language: None,
                 is_custom: false,
             };
-            if self.0.len() == MAX_RESULTS {
-                self.0.pop_front();
-            }
             self.0.push_back((now, owner.into(), station));
+            let held = |user: &str| self.0.iter().filter(|row| row.1 == user).count();
+            let over = if held(owner) > MAX_OWNER_RESULTS {
+                Some(owner.to_owned())
+            } else if self.0.len() > MAX_RESULTS {
+                // Take from whoever holds the most.
+                self.0
+                    .iter()
+                    .map(|row| row.1.clone())
+                    .max_by_key(|user| held(user))
+            } else {
+                None
+            };
+            if let Some(at) = over.and_then(|over| self.0.iter().position(|row| row.1 == over)) {
+                self.0.remove(at);
+            }
         }
     }
 
-    fn station(&self, owner: &str, command: &Value, now: Instant) -> Result<RadioStation, String> {
+    pub(super) fn station(
+        &self,
+        owner: &str,
+        command: &Value,
+        now: Instant,
+    ) -> Result<RadioStation, String> {
         let id = command["stationId"].as_str().unwrap_or_default();
         if command["action"] != "play_directory_radio"
             || !is_directory_station_id(id)
@@ -113,7 +132,7 @@ impl PlaybackService {
 }
 
 pub(super) fn temporary(track: &Track) -> bool {
-    track.provenance["temporaryRadioDirectory"] == true
+    burrata_store::storage::is_temporary_station(&track.provenance)
 }
 
 pub(super) fn display_track(station: &RadioStation) -> Track {
@@ -123,7 +142,7 @@ pub(super) fn display_track(station: &RadioStation) -> Track {
         provider_id: station.id.clone(),
         title: station.name.clone(),
         artist: "Internet radio".into(),
-        provenance: json!({"stationId":station.id,"sourceKind":"radio","temporaryRadioDirectory":true}),
+        provenance: json!({"stationId":station.id,"sourceKind":"radio","temporaryRadio":true}),
         ..Default::default()
     }
 }
@@ -163,6 +182,44 @@ impl State {
         })
     }
 
+    /// Whether a playback action would start, or go on with, the owner's temporary tune.
+    pub(super) fn starts_temporary(&self, action: &str, command: &Value) -> bool {
+        let at = |i: Option<usize>| i.and_then(|i| self.queue.get(i)).is_some_and(temporary);
+        let number = |value: &Value| value.as_u64().map(|i| i as usize);
+        let step = |direction| {
+            super::queue_next(self.queue.len(), self.index, &self.repeat, direction, false)
+        };
+        match action {
+            "resume" | "seek" => at(Some(self.index)),
+            "select" => at(number(&command["index"])),
+            "next" => at(step(1)),
+            "previous" => at(step(-1)),
+            // Removing the current row starts whatever takes its place.
+            "remove" => number(&command["index"]) == Some(self.index) && at(Some(self.index + 1)),
+            "remove_many" => command["indices"].as_array().is_some_and(|rows| {
+                let gone = |i: usize| rows.iter().any(|row| number(row) == Some(i));
+                gone(self.index) && (0..self.queue.len()).any(|i| !gone(i) && at(Some(i)))
+            }),
+            _ => false,
+        }
+    }
+
+    /// For a party: whether the action would start, pause, skip or remove a temporary tune.
+    /// A party leaves the owner's station alone.
+    pub(super) fn touches_temporary(&self, action: &str, command: &Value) -> bool {
+        let at = |i: usize| self.queue.get(i).is_some_and(temporary);
+        let number = |value: &Value| value.as_u64().map(|i| i as usize);
+        self.starts_temporary(action, command)
+            || match action {
+                "pause" | "next" | "previous" | "stop" => at(self.index),
+                "remove" => number(&command["index"]).is_some_and(at),
+                "remove_many" => command["indices"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().filter_map(number).any(at)),
+                _ => false,
+            }
+    }
+
     pub(super) fn checkpoint_session(&self) -> Value {
         // Occurrence IDs, not indexes, control restore. If a temporary tune is
         // selected, restore any remaining queue at the beginning, paused.
@@ -180,3 +237,7 @@ impl State {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "directory_radio_tests.rs"]
+mod tests;

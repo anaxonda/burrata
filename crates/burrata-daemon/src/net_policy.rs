@@ -72,6 +72,7 @@ pub struct NetPolicy {
     /// Also refuse this machine's own networks, whose devices can have public addresses.
     public_only: bool,
     shared_station: bool,
+    directory_station: bool,
     networks: fn() -> Option<Vec<own_networks::Network>>,
 }
 
@@ -102,6 +103,7 @@ impl NetPolicy {
             catalog: None,
             public_only: false,
             shared_station: false,
+            directory_station: false,
             networks: own_networks::read,
         }
     }
@@ -131,6 +133,13 @@ impl NetPolicy {
         self.public_only()
     }
 
+    /// A station of the public directory: public only, and refused when this machine's
+    /// networks are unknown.
+    pub(crate) fn directory_station(mut self) -> Self {
+        self.directory_station = true;
+        self.public_only()
+    }
+
     pub(crate) fn public_only(mut self) -> Self {
         self.trusted_hosts.clear();
         self.station = None;
@@ -145,7 +154,12 @@ impl NetPolicy {
             return Err(Refusal::Credentials);
         }
         let addresses = self.vet_destination(url).await?;
-        if self.public_only && own_networks::near((self.networks)(), &addresses) {
+        let near = if self.directory_station {
+            own_networks::near_station
+        } else {
+            own_networks::near
+        };
+        if self.public_only && near((self.networks)(), &addresses) {
             return Err(Refusal::Destination);
         }
         Ok(addresses)
@@ -483,6 +497,10 @@ mod tests {
         assert!(vet(home, true, far).await);
         assert!(!vet(|| None, true, far).await, "the networks are unknown");
         assert!(vet(|| None, true, "http://8.8.8.8/").await);
+        let mut station = policy(near, &[]);
+        station.networks = || None;
+        let url = url::Url::parse("http://8.8.8.8/").unwrap();
+        assert!(station.directory_station().vet(&url).await.is_err());
     }
 
     #[tokio::test]

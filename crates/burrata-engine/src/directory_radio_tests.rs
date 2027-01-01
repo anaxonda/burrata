@@ -1,0 +1,361 @@
+use super::*;
+use crate::playback_history::PlaybackHistory;
+use burrata_store::storage::{GuestSearchScope, Store, GUEST_CALLER};
+use std::sync::Arc;
+
+const ID: &str = "rb:960e57c5-0601-11e8-ae97-52543be04c81";
+
+fn station(id: &str, url: &str) -> RadioStation {
+    RadioStation {
+        id: id.into(),
+        name: "Harbour Jazz".into(),
+        stream_url: url.into(),
+        source_url: url.into(),
+        provider: Some("radio_browser".into()),
+        country: Some("PT".into()),
+        tags: None,
+        homepage_url: None,
+        favicon_url: None,
+        bitrate_kbps: Some(128),
+        codec: Some("MP3".into()),
+        language: None,
+        is_custom: false,
+    }
+}
+
+fn public() -> RadioStation {
+    station(ID, "https://stream.example.com/live")
+}
+
+fn play(id: &str) -> Value {
+    json!({"action":"play_directory_radio","stationId":id})
+}
+
+#[test]
+fn only_a_recent_public_result_of_the_same_owner_can_be_tuned() {
+    let now = Instant::now();
+    let mut results = Results::default();
+    results.remember("desktop", [public()].iter(), now);
+    let found = results.station("desktop", &play(ID), now).unwrap();
+    assert_eq!(found.stream_url, "https://stream.example.com/live");
+    assert!(found.source_url.is_empty() && found.country.is_none());
+    assert!(results.station("device:other", &play(ID), now).is_err());
+    assert!(results.station("desktop", &play(ID), now + TTL).is_err());
+    // A client names the station and nothing else.
+    let mut command = play(ID);
+    command["streamUrl"] = "https://elsewhere.example.com/".into();
+    assert!(results.station("desktop", &command, now).is_err());
+    assert!(results
+        .station("desktop", &json!({"action":"play","stationId":ID}), now)
+        .is_err());
+}
+
+#[test]
+fn private_custom_and_unidentified_rows_are_never_remembered() {
+    let now = Instant::now();
+    for url in [
+        "http://127.0.0.1/live",
+        "http://192.168.1.4/live",
+        "http://router.lan/live",
+        "file:///etc/passwd",
+        "https://user:secret@stream.example.com/live",
+    ] {
+        let mut results = Results::default();
+        results.remember("desktop", [station(ID, url)].iter(), now);
+        assert!(results.station("desktop", &play(ID), now).is_err(), "{url}");
+    }
+    let mut custom = public();
+    custom.is_custom = true;
+    let mut results = Results::default();
+    results.remember("desktop", [custom].iter(), now);
+    assert!(results.station("desktop", &play(ID), now).is_err());
+    // A later unsafe answer for the same station drops the earlier address.
+    results.remember("desktop", [public()].iter(), now);
+    results.remember("desktop", [station(ID, "http://127.0.0.1/")].iter(), now);
+    assert!(results.station("desktop", &play(ID), now).is_err());
+}
+
+#[test]
+fn each_owner_has_a_share_of_the_remembered_results() {
+    let now = Instant::now();
+    let rows: Vec<_> = (0..MAX_OWNER_RESULTS + 8)
+        .map(|i| {
+            station(
+                &format!("rb:960e57c5-0601-11e8-ae97-{i:012x}"),
+                "https://stream.example.com/live",
+            )
+        })
+        .collect();
+    let mut results = Results::default();
+    results.remember("desktop", [public()].iter(), now);
+    results.remember("device:phone", rows.iter(), now);
+    assert_eq!(results.0.len(), MAX_OWNER_RESULTS + 1);
+    assert!(results.station("desktop", &play(ID), now).is_ok());
+    assert!(results
+        .station("device:phone", &play(&rows[0].id), now)
+        .is_err());
+    assert!(results
+        .station("device:phone", &play(&rows[MAX_OWNER_RESULTS].id), now)
+        .is_ok());
+    for i in 0..8 {
+        results.remember(&format!("device:{i}"), rows.iter(), now);
+    }
+    assert!(results.0.len() <= MAX_RESULTS);
+    assert!(results.station("desktop", &play(ID), now).is_ok());
+}
+
+/// A paused temporary station between two ordinary rows.
+fn tuned_state() -> State {
+    let song = |id: &str| Track {
+        id: format!("local:{id}"),
+        provider: "local".into(),
+        provider_id: id.into(),
+        title: id.into(),
+        ..Default::default()
+    };
+    let mut state = State::default();
+    state.queue = vec![song("a"), display_track(&public()), song("b")];
+    state.entries = vec!["one".into(), "station".into(), "three".into()];
+    state.index = 1;
+    state.status = "paused".into();
+    state.directory_tune = Some(("station".into(), public()));
+    state
+}
+
+#[test]
+fn the_address_belongs_to_the_tuned_occurrence_and_is_never_saved() {
+    let mut state = tuned_state();
+    let track = state.queue[1].clone();
+    assert!(!serde_json::to_string(&track)
+        .unwrap()
+        .contains("example.com"));
+    assert_eq!(
+        state.directory_source(&track).unwrap().source.input,
+        "https://stream.example.com/live"
+    );
+    assert_eq!(state.checkpoint_session()["index"], 0);
+    state.entries[1] = "another-occurrence".into();
+    assert!(state.directory_source(&track).is_err());
+}
+
+#[test]
+fn actions_that_would_start_the_station_are_recognised() {
+    let mut state = tuned_state();
+    for action in ["resume", "seek"] {
+        assert!(state.starts_temporary(action, &json!({})), "{action}");
+    }
+    assert!(state.starts_temporary("select", &json!({"index":1})));
+    assert!(!state.starts_temporary("select", &json!({"index":2})));
+    assert!(!state.starts_temporary("next", &json!({})));
+    state.index = 0;
+    assert!(state.starts_temporary("next", &json!({})));
+    assert!(state.starts_temporary("remove", &json!({"index":0})));
+    assert!(state.starts_temporary("remove_many", &json!({"indices":[0]})));
+    assert!(!state.starts_temporary("remove_many", &json!({"indices":[0,1]})));
+    assert!(!state.starts_temporary("resume", &json!({})));
+    state.index = 2;
+    assert!(state.starts_temporary("previous", &json!({})));
+    for action in ["pause", "stop", "volume"] {
+        state.index = 1;
+        assert!(!state.starts_temporary(action, &json!({})), "{action}");
+    }
+}
+
+struct TestHost;
+impl crate::host::EngineHost for TestHost {
+    fn native_audio_transport(&self) -> Option<Arc<dyn crate::host::NativeAudioTransport>> {
+        None
+    }
+    fn cache_artwork(
+        &self,
+        _: String,
+    ) -> futures_util::future::BoxFuture<'static, Result<String, String>> {
+        Box::pin(async { Err("No test artwork".into()) })
+    }
+}
+
+fn service(data: &std::path::Path) -> (Arc<Store>, Arc<PlaybackService>) {
+    let store = Arc::new(crate::storage_open::open_store(&data.join("library.sqlite")).unwrap());
+    let history = Arc::new(
+        PlaybackHistory::open_with_barrier(
+            &data.join("history.sqlite"),
+            store.library_write_barrier(),
+        )
+        .unwrap(),
+    );
+    let connections = Arc::new(
+        burrata_providers::connections::ConnectionManager::with_keyring(
+            store.clone(),
+            burrata_providers::connections::MemoryCredentialStore::new(),
+        ),
+    );
+    let acquisition = Arc::new(
+        burrata_providers::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        ),
+    );
+    let player = PlaybackService::new(
+        Arc::new(TestHost),
+        crate::RecordingEventSink::new(),
+        store.clone(),
+        acquisition,
+        history,
+    )
+    .unwrap();
+    // A new profile waits for the browser's old session before it takes commands.
+    player
+        .inner
+        .migration_pending
+        .store(false, std::sync::atomic::Ordering::Release);
+    (store, player)
+}
+
+#[tokio::test]
+async fn a_guest_cannot_start_resume_skip_to_or_queue_the_station() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    *player.inner.state.lock().unwrap() = tuned_state();
+    let track = display_track(&public());
+    GUEST_CALLER
+        .scope(GuestSearchScope::default(), async {
+            // A guest's own search never grants an address either.
+            player.remember_directory_radio("desktop", [public()].iter());
+            assert!(player
+                .execute_directory_radio("desktop".into(), play(ID))
+                .await
+                .is_err());
+            for (index, command) in [
+                (1, json!({"action":"resume"})),
+                (1, json!({"action":"seek","position":0})),
+                (0, json!({"action":"next"})),
+                (2, json!({"action":"previous"})),
+                (0, json!({"action":"select","index":1})),
+                (0, json!({"action":"remove","index":0})),
+            ] {
+                player.inner.state.lock().unwrap().index = index;
+                let error = player.execute(command.clone()).await.unwrap_err();
+                assert_eq!(error, "Only the owner can play this station.", "{command}");
+            }
+            for command in [
+                json!({"action":"play","tracks":[track.clone()],"index":0}),
+                json!({"action":"queue","mode":"next","tracks":[track.clone()]}),
+            ] {
+                assert!(player.execute(command).await.is_err());
+            }
+        })
+        .await;
+    let state = player.inner.state.lock().unwrap();
+    assert_eq!(state.status, "paused");
+    assert_eq!(state.queue.len(), 3);
+}
+
+#[tokio::test]
+async fn the_server_refuses_to_keep_a_temporary_station() {
+    let data = tempfile::tempdir().unwrap();
+    let (store, _) = service(data.path());
+    let track = display_track(&public());
+    assert!(store.set_favorite(&track, true).is_err());
+    assert!(store.save_track(&track).is_err());
+    assert!(store.cache_track(&track).is_err());
+    let list = store.create_collection("Evening").unwrap();
+    assert!(store
+        .add_to_collection(&list.id, std::slice::from_ref(&track))
+        .is_err());
+    assert!(store.get_track(&track.id).unwrap().is_none());
+}
+
+// A saved or restored copy may have lost the mark: the listing itself is checked.
+#[tokio::test]
+async fn an_unsaved_directory_listing_is_refused_without_the_mark_too() {
+    let data = tempfile::tempdir().unwrap();
+    let (store, _) = service(data.path());
+    let mut track = display_track(&public());
+    track.provenance = json!({"sourceKind":"radio"});
+    let list = store.create_collection("Evening").unwrap();
+    let keep = || {
+        [
+            store.set_favorite(&track, true),
+            store.set_disposition(&track, Some("shortlist")),
+            store.replace_favorites(std::slice::from_ref(&track), &[]),
+            store.add_to_collection(&list.id, std::slice::from_ref(&track)),
+        ]
+    };
+    // Looking at it may cache the listing; that does not make it one of the owner's.
+    store.cache_track(&track).unwrap();
+    for result in keep() {
+        assert_eq!(result.unwrap_err(), "Save the station first.");
+    }
+    burrata_providers::radio::add_radio_station(public(), &store).unwrap();
+    for result in keep() {
+        result.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_device_without_owner_rights_cannot_resume_it() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    *player.inner.state.lock().unwrap() = tuned_state();
+    let error = burrata_store::storage::NOT_OWNER
+        .scope((), player.execute(json!({"action":"resume"})))
+        .await
+        .unwrap_err();
+    assert_eq!(error, "Only the owner can play this station.");
+    assert_eq!(player.inner.state.lock().unwrap().status, "paused");
+}
+
+#[tokio::test]
+async fn a_party_neither_sees_nor_touches_it() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    *player.inner.state.lock().unwrap() = tuned_state();
+    let id = display_track(&public()).id;
+    assert!(!player.queue_contains_track(&id));
+    assert!(player.queue_entries_of(&id).is_empty());
+    assert!(player.paused_party_queue("station").is_none());
+    let entries: Vec<_> = player.party_queue_identity();
+    assert_eq!(
+        entries.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+        ["one", "three"]
+    );
+    {
+        let mut state = player.inner.state.lock().unwrap();
+        state.status = "playing".into();
+        state.output_ready = true;
+    }
+    assert!(player.party_playing(None).is_none(), "no party history row");
+    for command in [
+        json!({"action":"pause"}),
+        json!({"action":"next"}),
+        json!({"action":"stop"}),
+        json!({"action":"remove_many","indices":[1]}),
+    ] {
+        let mut command = command;
+        command["skipTemporary"] = true.into();
+        assert!(player.execute(command.clone()).await.is_err(), "{command}");
+    }
+    let state = player.inner.state.lock().unwrap();
+    assert_eq!((state.status.as_str(), state.queue.len()), ("playing", 3));
+}
+
+#[tokio::test]
+async fn undo_and_snapshots_leave_it_out() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    *player.inner.state.lock().unwrap() = tuned_state();
+    let snapshot = player.snapshot_queue().unwrap();
+    assert_eq!(snapshot["queueTotal"], 2);
+    assert_eq!(snapshot["position"], 0.);
+    assert_eq!(snapshot["currentIndex"], 1);
+    {
+        let mut state = player.inner.state.lock().unwrap();
+        state.queue.retain(super::temporary);
+        state.entries = vec!["station".into()];
+        state.index = 0;
+    }
+    assert_eq!(
+        player.snapshot_queue().unwrap_err(),
+        "A temporary station is not saved in snapshots."
+    );
+}

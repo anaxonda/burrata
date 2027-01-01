@@ -129,7 +129,7 @@ export function isStationPlaybackTrack(track: Track | null | undefined): boolean
 
 /** A directory station tuned without saving it. Nothing may write it to the library, Liked Songs, playlists or history. */
 export function isTemporaryStation(track: Track | null | undefined): boolean {
-  return (track?.provenance as { temporaryRadioDirectory?: boolean } | null | undefined)?.temporaryRadioDirectory === true;
+  return (track?.provenance as { temporaryRadio?: boolean } | null | undefined)?.temporaryRadio === true;
 }
 
 /** Preserve the playing station identity for controls and Info. Only song

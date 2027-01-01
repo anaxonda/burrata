@@ -11892,7 +11892,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     openOwnerDirectoryStation(station);
     const track = {
       ...radioStationTrack({ id: station.id, name: station.name, streamUrl: "", sourceUrl: "" }),
-      provenance: { stationId: station.id, sourceKind: "radio", temporaryRadioDirectory: true },
+      provenance: { stationId: station.id, sourceKind: "radio", temporaryRadio: true },
     };
     void startPreview(track, false, false, [track], 0);
   }

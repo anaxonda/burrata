@@ -1295,6 +1295,7 @@ async fn gated_call(
         local: local && !device.is_guest(),
         connections_only: device.connections_only_sync(),
     };
+    let owner = caller.owner;
     let dispatch = burrata_service::device_sync::CALLER.scope(
         caller,
         crate::party::CALLER.scope(
@@ -1302,6 +1303,13 @@ async fn gated_call(
             catalog::registry().dispatch(handler, &state.service.idempotency, request(dry_run)),
         ),
     );
+    let dispatch = async {
+        if owner {
+            dispatch.await
+        } else {
+            burrata_store::storage::NOT_OWNER.scope((), dispatch).await
+        }
+    };
     let guest_view = match &guest_perms {
         Some(perms) => Some(guest_playlist_view(state, perms, call).await?),
         None => None,

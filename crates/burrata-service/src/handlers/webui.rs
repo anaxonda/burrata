@@ -150,6 +150,32 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     Ok(saved)
 }
 
+/// A temporary station is never stored, whatever the client sent. The index and position follow
+/// the rows that stay.
+fn drop_temporary_stations(session: &mut Value) {
+    let index = session["index"].as_u64().unwrap_or(0) as usize;
+    let Some(queue) = session["queue"].as_array_mut() else {
+        return;
+    };
+    let temporary =
+        |track: &Value| burrata_store::storage::is_temporary_station(&track["provenance"]);
+    if !queue.iter().any(temporary) {
+        return;
+    }
+    let current = queue.get(index).is_some_and(temporary);
+    let before = queue
+        .iter()
+        .take(index)
+        .filter(|track| !temporary(track))
+        .count();
+    queue.retain(|track| !temporary(track));
+    let index = before.min(queue.len().saturating_sub(1));
+    session["index"] = index.into();
+    if current {
+        session["position"] = 0.into();
+    }
+}
+
 /// Apply a save without a queue to the stored session holding the queue it
 /// names. `needQueue` asks the client to send the whole session instead.
 async fn update_session(
@@ -211,6 +237,7 @@ pub(super) async fn put_session(
     device_name: &str,
     mut session: Value,
 ) -> Result<Value, CommandError> {
+    drop_temporary_stations(&mut session);
     let _guard = ctx.mutations.lock().await;
     let mut sessions = load_index(ctx)?;
     if let Some(stored) = newer_revision(&sessions, device_id, &mut session) {
@@ -1636,5 +1663,62 @@ mod session_storage_tests {
         );
         assert_eq!(entries[0]["session"], json!({"queueRef":"r","position":4}));
         assert_eq!(entries[1]["session"], json!({"position":9}));
+    }
+}
+
+#[cfg(test)]
+mod temporary_station_tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_browser_session_leaves_temporary_stations_out() {
+        let song = |id: &str| json!({"id": id});
+        let station = json!({"id":"radio:rb:x","provenance":{"temporaryRadio":true}});
+        for (queue, index, kept, at, position) in [
+            (
+                vec![station.clone(), song("a"), song("b")],
+                2,
+                vec!["a", "b"],
+                1,
+                30,
+            ),
+            (
+                vec![song("a"), station.clone(), song("b")],
+                1,
+                vec!["a", "b"],
+                1,
+                0,
+            ),
+            (vec![song("a"), station.clone()], 1, vec!["a"], 0, 0),
+            (vec![station.clone()], 0, vec![], 0, 0),
+        ] {
+            let mut session = json!({"queue": queue, "index": index, "position": 30});
+            drop_temporary_stations(&mut session);
+            let ids: Vec<&str> = session["queue"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|track| track["id"].as_str())
+                .collect();
+            assert_eq!(ids, kept);
+            assert_eq!(session["index"], at);
+            assert_eq!(session["position"], position);
+        }
+    }
+
+    // The mark has to reach the checks: both sanitizers drop keys by their ending.
+    #[test]
+    fn the_sanitizers_keep_the_temporary_mark() {
+        let row = json!({"provenance":{"temporaryRadio":true, "localPath":"/x"}});
+        for strip in [
+            strip_file_fields,
+            crate::tracks::strip_native_playback_fields,
+        ] {
+            let mut value = row.clone();
+            strip(&mut value);
+            assert!(burrata_store::storage::is_temporary_station(
+                &value["provenance"]
+            ));
+        }
     }
 }

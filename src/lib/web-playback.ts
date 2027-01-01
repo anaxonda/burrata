@@ -627,7 +627,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const station = this.queue[this.index];
     const details = this.deps.stationDetails;
     const active = details && station && isStationPlaybackTrack(station) &&
-      !(station.provenance as { temporaryRadioDirectory?: boolean } | null)?.temporaryRadioDirectory &&
+      !(station.provenance as { temporaryRadio?: boolean } | null)?.temporaryRadio &&
       !this.disposed && !this.paused && this.status === "playing";
     if (active && this.radioGeneration === this.generation) return;
     this.stopRadioPoll?.();

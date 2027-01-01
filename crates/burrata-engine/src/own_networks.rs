@@ -62,6 +62,12 @@ pub fn near(own: Option<Vec<Network>>, addresses: &[SocketAddr]) -> bool {
     })
 }
 
+/// Whether a station of the public directory must not be fetched from `addresses`. Without the
+/// list of networks it is refused for IPv4 as for IPv6.
+pub fn near_station(own: Option<Vec<Network>>, addresses: &[SocketAddr]) -> bool {
+    own.is_none() || near(own, addresses)
+}
+
 /// An address of this machine with the length of its on-link prefix.
 pub type Network = (IpAddr, u8);
 
@@ -218,6 +224,16 @@ mod tests {
         let found = read().expect("interfaces");
         assert!(contains(&found, "127.0.0.1".parse().unwrap()));
         assert!(!contains(&found, "8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_directory_station_needs_the_list_of_networks() {
+        let public: [SocketAddr; 1] = ["8.8.8.8:80".parse().unwrap()];
+        assert!(near_station(None, &public));
+        assert!(!near_station(
+            Some(vec![("93.184.216.34".parse().unwrap(), 32)]),
+            &public
+        ));
     }
 
     #[test]

@@ -5834,6 +5834,7 @@ impl PlaybackService {
         if state.status != "playing"
             || !state.output_ready
             || previous == Some(state.session.as_str())
+            || state.track().is_some_and(directory_radio::temporary)
         {
             return None;
         }
@@ -5851,6 +5852,7 @@ impl PlaybackService {
             .entries
             .iter()
             .zip(&state.queue)
+            .filter(|(_, t)| !directory_radio::temporary(t))
             .map(|(entry, t)| (entry.clone(), t.id.clone()))
             .collect()
     }
@@ -5863,7 +5865,7 @@ impl PlaybackService {
             .unwrap_or_else(|e| e.into_inner())
             .queue
             .iter()
-            .any(|track| track.id == track_id)
+            .any(|track| track.id == track_id && !directory_radio::temporary(track))
     }
 
     /// The queue entry ids that hold a track with this id.
@@ -5873,7 +5875,7 @@ impl PlaybackService {
             .queue
             .iter()
             .zip(state.entries.iter())
-            .filter(|(track, _)| track.id == track_id)
+            .filter(|(track, _)| track.id == track_id && !directory_radio::temporary(track))
             .map(|(_, entry)| entry.clone())
             .collect()
     }
@@ -5882,7 +5884,10 @@ impl PlaybackService {
     /// rows. Public playback pages are capped and cannot serve as a handoff.
     pub fn paused_party_queue(&self, entry: &str) -> Option<(f64, Vec<(String, Track)>)> {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.status != "paused" || state.entries.get(state.index)?.as_str() != entry {
+        if state.status != "paused"
+            || state.entries.get(state.index)?.as_str() != entry
+            || state.track().is_some_and(directory_radio::temporary)
+        {
             return None;
         }
         Some((
@@ -5892,6 +5897,7 @@ impl PlaybackService {
                 .iter()
                 .zip(&state.queue)
                 .skip(state.index)
+                .filter(|(_, row)| !directory_radio::temporary(row))
                 .map(|(id, row)| (id.clone(), state.display_track(row).into_owned()))
                 .collect(),
         ))
@@ -6230,6 +6236,18 @@ impl PlaybackService {
             };
             if !entry_is_current {
                 return Ok(self.snapshot_without_queue());
+            }
+        }
+        // Playback control lets others move through the queue, never into the owner's temporary
+        // station; a party (`skipTemporary`) does not touch it at all.
+        let party = command["skipTemporary"] == true;
+        let non_owner = burrata_store::storage::is_non_owner_call();
+        if party || non_owner {
+            let state = self.inner.state.lock().unwrap();
+            if non_owner && state.starts_temporary(action, &command)
+                || party && state.touches_temporary(action, &command)
+            {
+                return Err("Only the owner can play this station.".into());
             }
         }
         if action == "pause_after" {
@@ -13581,7 +13599,9 @@ fn replaced_queue_undo(
     kept: &[(Track, String)],
 ) -> Option<QueueUndo> {
     let dropped = replaced_queue_dropped(state, tracks, kept);
-    (dropped >= QUEUE_UNDO_MIN_DROPPED).then(|| capture_queue_record(state, dropped))
+    (dropped >= QUEUE_UNDO_MIN_DROPPED)
+        .then(|| capture_queue_record(state, dropped))
+        .filter(|record| !record.queue.is_empty())
 }
 
 fn replaced_queue_dropped(state: &State, tracks: &[Track], kept: &[(Track, String)]) -> usize {
@@ -13609,8 +13629,9 @@ fn replaced_queue_dropped(state: &State, tracks: &[Track], kept: &[(Track, Strin
 
 /// Copy the whole queue, its occurrence IDs, provenance-bearing track objects,
 /// Next up membership, current index and position.
+/// Temporary stations are left out: neither undo nor a snapshot can bring one back.
 fn capture_queue_record(state: &State, dropped: usize) -> QueueUndo {
-    QueueUndo {
+    let mut record = QueueUndo {
         token: uuid::Uuid::new_v4().to_string(),
         created_at: Instant::now(),
         dropped,
@@ -13636,7 +13657,28 @@ fn capture_queue_record(state: &State, dropped: usize) -> QueueUndo {
         queue_context_name: state.queue_context_name.clone(),
         index: state.index,
         position: state.position,
+    };
+    let kept: Vec<bool> = state
+        .queue
+        .iter()
+        .map(|track| !directory_radio::temporary(track))
+        .collect();
+    if kept.iter().all(|kept| *kept) {
+        return record;
     }
+    let mut keep = kept.iter();
+    record.queue.retain(|_| *keep.next().unwrap_or(&false));
+    let mut keep = kept.iter();
+    record.entries.retain(|_| *keep.next().unwrap_or(&false));
+    if let Some(order) = &mut record.unshuffled_entries {
+        order.retain(|entry| record.entries.contains(entry));
+    }
+    let before = kept.iter().take(state.index).filter(|kept| **kept).count();
+    record.index = before.min(record.queue.len().saturating_sub(1));
+    if !kept.get(state.index).copied().unwrap_or(false) {
+        record.position = 0.;
+    }
+    record
 }
 
 fn hydrate_queue_record_track<'a>(
@@ -13651,6 +13693,9 @@ fn hydrate_queue_record_track<'a>(
 fn take_queue_snapshot(state: &mut State) -> Result<Value, String> {
     if state.queue.is_empty() {
         return Err("The queue is empty; there is nothing to snapshot".into());
+    }
+    if state.queue.iter().all(directory_radio::temporary) {
+        return Err("A temporary station is not saved in snapshots.".into());
     }
     check_view_record_budget(state)?;
     if retained_view_snapshot_bytes(state).saturating_add(active_view_record_bytes(state))
@@ -13723,7 +13768,7 @@ fn restore_queue_snapshot_state(
         let dropped = state.queue.len().saturating_sub(state.index + 1);
         capture_queue_record(state, dropped)
     });
-    state.queue_undo = undo;
+    state.queue_undo = undo.filter(|record| !record.queue.is_empty());
     state.queue_addition_undo = None;
     state.shuffle = snapshot.shuffle;
     state.repeat = snapshot.repeat.clone();

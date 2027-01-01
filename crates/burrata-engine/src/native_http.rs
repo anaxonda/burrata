@@ -187,7 +187,7 @@ async fn get_public_stream(
             || addresses
                 .iter()
                 .any(|a| !own_networks::is_public_address(a.ip()))
-            || own_networks::near(own_networks::read(), &addresses)
+            || own_networks::near_station(own_networks::read(), &addresses)
         {
             return Err(refused_public_stream());
         }

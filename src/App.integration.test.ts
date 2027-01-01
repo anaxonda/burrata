@@ -14931,7 +14931,7 @@ describe("native playback frontend", () => {
       await settle();
       const sent = mocks.call.mock.calls.filter(([command]) => command === "playback_command").map(([, args]) => (args as { command: Record<string, unknown> }).command);
       if (browserAudio) {
-        expect(sent).toContainEqual(expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: `radio:${id}`, sourceUrl: "", provenance: { stationId: id, sourceKind: "radio", temporaryRadioDirectory: true } })] }));
+        expect(sent).toContainEqual(expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: `radio:${id}`, sourceUrl: "", provenance: { stationId: id, sourceKind: "radio", temporaryRadio: true } })] }));
       } else {
         expect(sent).toEqual([{ action: "play_directory_radio", stationId: id }]);
       }

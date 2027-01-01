@@ -1199,28 +1199,44 @@ fn removed() -> CommandError {
     )
 }
 
-/// Stop the server's own playback and take every song out of its queue.
+/// Stop the server's own playback and take every song out of its queue. The owner's temporary
+/// station does not belong to the party: it stays, and plays on if it is playing.
 async fn empty_queue(
     playback: &burrata_engine::playback::PlaybackService,
 ) -> Result<(), CommandError> {
-    let entries = playback.queue_position().0;
-    if entries.is_empty() {
+    let songs = playback.party_queue_identity();
+    if songs.is_empty() {
         return Ok(());
     }
-    playback
-        .execute(json!({"action": "stop"}))
-        .await
-        .map_err(CommandError::failed)?;
-    // An idle queue drops its head one occurrence at a time.
-    for _ in 0..entries.len() {
-        let (left, index, _) = playback.queue_position();
-        let Some(entry) = left.get(index) else { break };
+    let (entries, index, _) = playback.queue_position();
+    if songs
+        .iter()
+        .any(|(entry, _)| entries.get(index) == Some(entry))
+    {
         playback
-            .execute(json!({
-                "action": "remove_many",
-                "indices": [index],
-                "expectedEntryId": entry,
-            }))
+            .execute(json!({"action": "stop", "skipTemporary": true}))
+            .await
+            .map_err(CommandError::failed)?;
+    }
+    // One occurrence at a time: an idle queue only drops its current row.
+    for _ in 0..songs.len() {
+        let songs = playback.party_queue_identity();
+        let (entries, index, _) = playback.queue_position();
+        let song = |entry: &String| songs.iter().any(|(id, _)| id == entry);
+        let Some((at, entry)) = entries
+            .get(index)
+            .filter(|entry| song(entry))
+            .map(|entry| (index, entry))
+            .or_else(|| entries.iter().enumerate().find(|(_, entry)| song(entry)))
+        else {
+            break;
+        };
+        let mut command = json!({"action": "remove_many", "indices": [at], "skipTemporary": true});
+        if at == index {
+            command["expectedEntryId"] = json!(entry);
+        }
+        playback
+            .execute(command)
             .await
             .map_err(CommandError::failed)?;
     }
@@ -1875,9 +1891,15 @@ impl Party {
         let status = snapshot["status"].as_str().unwrap_or("idle").to_owned();
         let settings = load_settings(ctx)?;
         let hide = !host && !settings.library_access.saved_library;
+        // The owner's temporary station is not part of the party.
+        let temporary =
+            |track: &Value| burrata_store::storage::is_temporary_station(&track["provenance"]);
+        let current_is_temporary = tracks.first().is_some_and(temporary);
+        let left_out = tracks.iter().filter(|track| temporary(track)).count();
         let items: Vec<Value> = tracks
             .iter()
             .zip(ids.iter())
+            .filter(|(track, _)| !temporary(track))
             .map(|(track, id)| {
                 let entry = id.as_str().unwrap_or_default();
                 let item = active.items.get(entry);
@@ -1902,8 +1924,10 @@ impl Party {
                 view
             })
             .collect();
-        let playing = !entries.is_empty() && !matches!(status.as_str(), "idle");
-        let total = snapshot["queueTotal"].as_u64().unwrap_or(0) as usize;
+        let playing =
+            !entries.is_empty() && !matches!(status.as_str(), "idle") && !current_is_temporary;
+        let total =
+            (snapshot["queueTotal"].as_u64().unwrap_or(0) as usize).saturating_sub(left_out);
         let upcoming = upcoming_total(total, offset, playing);
         let mut items = items.into_iter();
         let now_playing = if playing { items.next() } else { None };
@@ -2831,7 +2855,7 @@ impl Party {
         let is_paused = status == "paused";
         if is_paused != paused {
             playback
-                .execute(json!({"action": if paused { "pause" } else { "resume" }}))
+                .execute(json!({"action": if paused { "pause" } else { "resume" }, "skipTemporary": true}))
                 .await
                 .map_err(CommandError::failed)?;
         }
@@ -2896,7 +2920,9 @@ impl Party {
             #[cfg(test)]
             tokio::task::yield_now().await;
             playback
-                .execute(json!({"action": "next", "expectedEntryId": current}))
+                .execute(
+                    json!({"action": "next", "expectedEntryId": current, "skipTemporary": true}),
+                )
                 .await
                 .map_err(CommandError::failed)?;
             if let Some(active) = self.lock().as_mut() {
@@ -2975,11 +3001,12 @@ impl Party {
             .iter()
             .position(|e| e == entry)
             .ok_or_else(|| err(ErrorCode::NotFound, "That item is no longer in the queue"))?;
-        let command = if position == index && status != "idle" {
+        let mut command = if position == index && status != "idle" {
             json!({"action": "next", "expectedEntryId": entry})
         } else {
             json!({"action": "remove_many", "indices": [position], "expectedEntryId": entry})
         };
+        command["skipTemporary"] = true.into();
         playback
             .execute(command)
             .await
@@ -3092,7 +3119,9 @@ fn start_after_add(before: &[String], index: usize, status: &str, added: &str) -
     } else {
         return None;
     };
-    Some(json!({"action": action, "expectedEntryId": current, "expectedStatus": status}))
+    Some(
+        json!({"action": action, "expectedEntryId": current, "expectedStatus": status, "skipTemporary": true}),
+    )
 }
 
 #[cfg(test)]
@@ -3426,11 +3455,15 @@ mod tests {
         let queue = ["a".to_owned(), "b".to_owned()];
         assert_eq!(
             start_after_add(&[], 0, "idle", "new"),
-            Some(json!({"action": "resume", "expectedEntryId": "new", "expectedStatus": "idle"}))
+            Some(
+                json!({"action": "resume", "expectedEntryId": "new", "expectedStatus": "idle", "skipTemporary": true})
+            )
         );
         assert_eq!(
             start_after_add(&queue, 1, "ended", "new"),
-            Some(json!({"action": "next", "expectedEntryId": "b", "expectedStatus": "ended"}))
+            Some(
+                json!({"action": "next", "expectedEntryId": "b", "expectedStatus": "ended", "skipTemporary": true})
+            )
         );
         for status in [
             "idle",
