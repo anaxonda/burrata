@@ -18,15 +18,15 @@ const fixtureChannelPlaylistBody=(items,extraSelected=[],unselected=[])=>({
  {tabRenderer:{selected:true,endpoint:{browseEndpoint:{browseId:fixtureYoutubeChannel,params:fixtureYoutubePlaylistParams},commandMetadata:{webCommandMetadata:{url:`/channel/${fixtureYoutubeChannel}/playlists`}}},content:{sectionListRenderer:{contents:[{itemSectionRenderer:{contents:[{gridRenderer:{targetId:'channel-playlists-grid',items,continuations:extraSelected}}]}}]}}}},
 ]}}});
 test('Spotify playlist rows resolve wrapper URIs, preserve duplicate UIDs, and retain unavailable rows',async()=>{
- const trackUri='spotify:track:0123456789abcdefghij';
+ const trackUri='spotify:track:0123456789abcdefghijkl';
  const item=(uid,data,uri)=>({uid,itemV2:{...(uri?{_uri:uri}:{}),data}});
  const playlist={
-  id:'playlist1234567890',name:'Fixture playlist',revisionId:'revision-1',
+  id:'playlist12345678901234',name:'Fixture playlist',revisionId:'revision-1',
   content:{totalCount:4,items:[
    item('entry-a',{name:'Same track',artists:{items:[{profile:{name:'Artist'}}]},albumOfTrack:{name:'Album'},trackDuration:{totalMilliseconds:215501},playcount:0},trackUri),
    item('entry-b',{name:'Same track',artists:{items:[{profile:{name:'Artist'}}]},albumOfTrack:{name:'Album'},trackDuration:{totalMilliseconds:215000},playCount:'1,234'},trackUri),
    item('entry-unavailable',{name:'Removed song'},null),
-   item('entry-seconds',{name:'Duration in seconds',duration:180.25},'spotify:track:abcdefghij1234567890'),
+   item('entry-seconds',{name:'Duration in seconds',duration:180.25},'spotify:track:abcdefghijkl1234567890'),
   ]},
  };
  const fetch=async(url,options={})=>{
@@ -46,13 +46,13 @@ test('Spotify playlist rows resolve wrapper URIs, preserve duplicate UIDs, and r
  vm.runInContext(source,context);vm.runInContext(sharedSpotifySource,context);
  const hashes=Object.fromEntries(['profileAttributes','fetchPlaylist'].map(name=>[name,{hash:'a'.repeat(64)}]));
  hashes.totp={code:'123456',version:8};
- const result=await context.BurrataSpotifyProvider.run('spotify','getPlaylist',{playlistId:'playlist1234567890'},hashes);
+ const result=await context.BurrataSpotifyProvider.run('spotify','getPlaylist',{playlistId:'playlist12345678901234'},hashes);
  const normalized=JSON.parse(JSON.stringify(result));
 
  assert.equal(normalized.accountId,'account-123');
  assert.equal(normalized.publicPlaylistVerified,false);
  assert.equal(normalized.entries.length,4);
- assert.deepEqual(normalized.entries.slice(0,2).map(entry=>entry.trackId),['0123456789abcdefghij','0123456789abcdefghij']);
+ assert.deepEqual(normalized.entries.slice(0,2).map(entry=>entry.trackId),['0123456789abcdefghijkl','0123456789abcdefghijkl']);
  assert.deepEqual(normalized.entries.slice(0,2).map(entry=>entry.entryId),['entry-a','entry-b']);
  assert.equal(normalized.entries[0].artist,'Artist');
  assert.equal(normalized.entries[0].durationSeconds,215.501);
@@ -72,6 +72,13 @@ test('Spotify playlist rows resolve wrapper URIs, preserve duplicate UIDs, and r
   [{public:true,isPublic:false},false],
   [{visibility:'unlisted',public:true},false],
   [{public:true,collaborative:true},false],
+  [{public:true,private:true},false],
+  [{public:true,isPrivate:null},false],
+  [{public:true,private:false},true],
+  [{public:true,attributes:[{name:'isPrivate',value:true}]},false],
+  [{public:true,playlistAttributes:{visibility:'private'}},false],
+  [{public:true,playlistAttributes:{items:[{label:'private',value:true}]}},false],
+  [{public:true,playlistAttributes:[{key:'other',name:'isUnlisted',value:true}]},false],
   [{public:true,attributes:{items:[{key:'visibility',value:'private'}]}},false],
   [{public:true,uri:'spotify:playlist:Different'},false],
  ]){
@@ -80,7 +87,82 @@ test('Spotify playlist rows resolve wrapper URIs, preserve duplicate UIDs, and r
   assert.equal(evidence.publicPlaylistVerified,verified,JSON.stringify(fields));
   for(const key of Object.keys(fields))delete playlist[key];
  }
+ playlist.public=true;
+ const content={...playlist.content,totalCount:14};
+ for(const [page,verified] of [
+  [{offset:10,pagingInfo:{offset:'10'}},true],
+  [{offset:0},false],
+  [{offset:10,pagingInfo:{offset:0}},false],
+  [{pagingInfo:{offset:null}},false],
+  [{offset:'10.0'},false],
+  [{offset:true},false],
+  [{offset:10,totalCount:14.5},false],
+ ]){
+  playlist.content={...content,...page};
+  const result=await context.BurrataSpotifyProvider.run('spotify','getPlaylist',{playlistId:playlist.id,cursor:'10'},hashes);
+  assert.equal(result.publicPlaylistVerified,verified,JSON.stringify(page));
+ }
+ playlist.content=content;
+ playlist.private=true;
+ const serialized=await context.runProviderPageOperation('spotify','getPlaylist',{playlistId:playlist.id,cursor:'10'},hashes);
+ assert.equal(serialized.publicPlaylistVerified,false);
+ delete context.BurrataSpotifyProvider;
+ const missing=await context.runProviderPageOperation('spotify','getPlaylist',{playlistId:playlist.id},hashes);
+ assert.equal(missing.__burrataProviderError.code,'PROVIDER_CHANGED');
  assert.equal(normalized.complete,true);
+});
+
+test('Spotify companion rejects conflicting or unsupported song identities before search and page projection',async()=>{
+ const trackId='T'.repeat(22),otherId='U'.repeat(22),playlistId='P'.repeat(22),albumId='A'.repeat(22);
+ const uri='spotify:track:'+trackId,otherUri='spotify:track:'+otherId;
+ const valid={id:trackId,uri,__typename:'Track',name:'Fixture',artists:[{name:'Artist'}],duration_ms:182000};
+ const invalid=[
+  {id:otherId}, {_uri:otherUri}, {uri:'spotify:episode:'+trackId},
+  {id:'short'}, {id:123}, {uri:42}, {isLocal:true}, {is_local:true},
+  {__typename:'Episode'}, {__typename:'NotFound'}, {type:'episode'}, {available:false},
+ ];
+ const songs=[valid,...invalid.map(fields=>({...valid,...fields})),valid];
+ const wrapped=songs.map(data=>({_uri:uri,data}));
+ wrapped.splice(1,0,{_uri:uri,uri:otherUri,data:valid},{_uri:otherUri,data:valid},{_uri:uri,data:null});
+ const playlistV2={id:playlistId,visibility:'public',content:{totalCount:wrapped.length,
+  items:wrapped.map((itemV2,index)=>({uid:'occurrence-'+index,itemV2}))}};
+ const searchV2={tracksV2:{totalCount:wrapped.length,items:wrapped.map(item=>({item}))}};
+ const albumUnion={__typename:'Album',name:'Fixture',uri:'spotify:album:'+albumId,
+  tracksV2:{totalCount:songs.length,items:songs.map(track=>({track}))}};
+ const replies={
+  profileAttributes:{me:{profile:{uri:'spotify:user:fixture'}}},
+  fetchPlaylist:{playlistV2},searchDesktop:{searchV2},getAlbum:{albumUnion},
+ };
+ const fetch=async(url,options={})=>{
+  const response=body=>({ok:true,status:200,text:async()=>JSON.stringify(body)});
+  if(String(url).endsWith('/tracks/'+trackId))return response({...valid,uri:otherUri});
+  const request=JSON.parse(options.body);
+  assert.ok(Object.hasOwn(replies,request.operationName));
+  return response({data:replies[request.operationName]});
+ };
+ const context=vm.createContext({fetch,URL,URLSearchParams,Response,TextEncoder,AbortController,
+  location:{hostname:'open.spotify.com',origin:'https://open.spotify.com'},setTimeout,clearTimeout});
+ vm.runInContext(sharedSpotifySource,context);
+ const hashes={cachedAccessToken:'fixture',...Object.fromEntries(Object.keys(replies).map(name=>[name,{hash:'a'.repeat(64)}]))};
+ const read=async(operation,args)=>JSON.parse(JSON.stringify(await context.BurrataSpotifyProvider.run('spotify',operation,args,hashes)));
+ const page=await read('getPlaylist',{playlistId});
+ assert.equal(page.publicPlaylistVerified,true);
+ assert.equal(page.entries.length,wrapped.length);
+ assert.deepEqual(page.entries.filter(row=>row.available).map(row=>row.trackId),[trackId,trackId]);
+ for(const [index,row] of page.entries.entries()){
+  assert.equal(row.entryId,'occurrence-'+index);
+  if(index!==0&&index!==wrapped.length-1){
+   assert.equal(row.available,false);assert.equal(row.trackId,null);assert.equal(row.url,null);
+  }
+ }
+ const search=await read('search',{query:'Fixture',kind:'track'});
+ assert.deepEqual(search.items.map(row=>row.id),[trackId,trackId]);
+ assert.equal(search.unrecognizedCount,wrapped.length-2);
+ const album=await read('getAlbumTracks',{albumId});
+ assert.deepEqual(album.items.map(row=>row.position),[1,songs.length]);
+ assert.equal(album.unrecognizedCount,invalid.length);
+ const exact=await read('getTrack',{trackId});
+ assert.equal(exact.__burrataProviderError.code,'PROVIDER_CHANGED');
 });
 
 test('Spotify artist ListPlatform duration preserves fractional nanoseconds and defaults missing nanos to whole seconds',async()=>{
@@ -105,6 +187,9 @@ test('Spotify artist ListPlatform duration preserves fractional nanoseconds and 
  assert.equal(result.items[0].plays,1234);
  assert.equal(Object.hasOwn(result.items[1],'plays'),false);
  assert.equal(result.items[0].position,1);assert.equal(result.items[1].position,2);
+ rows[0].entity.uri='spotify:track:'+trackB;
+ const conflict=await context.BurrataSpotifyProvider.run('spotify','getArtistTracks',{artistId},hashes);
+ assert.equal(conflict.__burrataProviderError.code,'PROVIDER_CHANGED');
  const request=calls.find(item=>item.operationName==='getListsContents');assert.deepEqual(request.variables,{uris:[`spotify:list:popular-release-segments-main-roles:artist_${artistId}`],offset:0,limit:30});
 });
 
