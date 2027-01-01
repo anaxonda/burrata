@@ -6,7 +6,7 @@ const made: Context[] = [];
 class Context {
   state = "running"; baseLatency = 0.01; reads = 0;
   constructor() { made.push(this); }
-  get outputLatency() { return ++this.reads > 2 ? 0.05 : 0; }
+  get outputLatency(): number { return ++this.reads > 2 ? 0.05 : 0; }
   resume = vi.fn(async () => { this.state = "running"; });
   suspend = vi.fn(async () => { this.state = "suspended"; });
   close = vi.fn(async () => { this.state = "closed"; });
