@@ -29,6 +29,7 @@ fn client_info() -> api_version::ClientInfo {
 }
 
 const NOT_RUNNING: &str = "Burrata is not running or automation is disabled";
+const READ_ONLY_REFUSAL: &str = "refused: this action is unavailable with --read-only";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
 /// Discovery waits up to 60 s for a stalled source before answering with the
@@ -55,7 +56,7 @@ struct Discovery {
     token: String,
 }
 
-/// Validated endpoint: loopback socket address plus the base path.
+/// Validated endpoint and the client-side access limit for its active credential.
 #[derive(Debug, PartialEq)]
 struct Endpoint {
     host: String,
@@ -64,6 +65,7 @@ struct Endpoint {
     /// SHA-256 of the daemon's certificate; `Some` means HTTPS to a remote
     /// daemon, pinned instead of CA-verified.
     pin: Option<[u8; 32]>,
+    read_only: bool,
 }
 
 fn validate_address(url: &str) -> Result<(), String> {
@@ -120,6 +122,7 @@ fn parse_endpoint(url: &str) -> Result<Endpoint, String> {
         port,
         base_path: path.trim_end_matches('/').to_string(),
         pin: None,
+        read_only: false,
     })
 }
 
@@ -190,6 +193,7 @@ fn parse_remote_endpoint(url: &str, pin: Option<[u8; 32]>) -> Result<Endpoint, S
         port,
         base_path,
         pin: Some(pin),
+        read_only: false,
     })
 }
 
@@ -448,7 +452,8 @@ fn remote_endpoint(url: &str, g: &Globals) -> Result<(Endpoint, String), CliErro
         .map(parse_fingerprint)
         .transpose()
         .map_err(CliError::Usage)?;
-    let ep = parse_remote_endpoint(url, pin).map_err(CliError::Usage)?;
+    let mut ep = parse_remote_endpoint(url, pin).map_err(CliError::Usage)?;
+    ep.read_only = g.read_only;
     let file = g
         .token_file
         .as_ref()
@@ -480,7 +485,9 @@ fn resolve_endpoint(data_dir: &Path, read_only: bool) -> Result<(Endpoint, Strin
         std::io::ErrorKind::PermissionDenied => format!("Permission denied reading {name}"),
         kind => format!("Cannot read {name} ({kind})"),
     })?;
-    parse_discovery(&bytes)
+    let (mut endpoint, token) = parse_discovery(&bytes)?;
+    endpoint.read_only = read_only;
+    Ok((endpoint, token))
 }
 
 // ---------- HTTP ----------
@@ -1093,7 +1100,7 @@ global options:
   --url https://HOST:PORT       talk to a remote burrata-daemon instead of the local one;
   --token-file F                needs a device token file (burrata-daemon token create --out)
   --fingerprint SHA256:AB:..    and the pinned certificate fingerprint (burrata-daemon fingerprint)
-data commands (read-only):
+data and browsing commands:
   library [QUERY] [--view library|favorites|shortlist|collections] [--collection ID]
           [--sort FIELD[:asc|desc]] [--availability all|local|not-local|missing]
           [--provider P] [--min-duration S] [--max-duration S] [--kind artist|album]
@@ -1111,14 +1118,11 @@ data commands (read-only):
   concerts show ARTIST_ID YYYY-MM-DD SHOW_ID
   concerts songs ARTIST_ID QUERY [--viewed-shows DATE=SHOW_ID,...]
   servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
-  sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] [--replace-identity] | sync confirm <device> [code] [--replace-identity] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server] [--status queued|downloading|completed|failed|cancelled|interrupted|missing] [--source P] [--artist A] [--album A] [--format EXT] [--since RFC3339] [--query TEXT] | downloads clean [--dry-run]   download jobs or linked operations; clean removes the records of failed, cancelled and missing downloads (files are kept)
   soulseek-share [off|library|chosen [TRACK_ID...]|add TRACK_ID...|remove TRACK_ID...] [--dry-run]   what is shared on Soulseek (hard links; default off)
   download-server             the linked download server: name, address, reachable
   download-sources --source S ID   matches the linked server can fetch for a track (S: monochrome, slskd, youtube, soundcloud, bandcamp)
-  server guests [JSON]        read guest access or pass set_guest_access arguments
-  server party [JSON]         read party status or pass set_party_settings arguments
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
   bookmarks list [TEXT] [--track ID]   seek-bar bookmarks
@@ -1129,7 +1133,7 @@ data commands (read-only):
   files check                 are the registered library files where they should be
   youtube [status]            yt-dlp / YouTube support state; youtube check [--channel recommended|stable|nightly]
   youtube diagnose [url]      why YouTube might not work
-  lyrics [show|search]        lyrics of the playing track / its candidates; lyrics export [--mode text|lrc]
+  lyrics search               search lyric candidates
   transcript <videoId>        caption transcript of the YouTube video that is playing
   analysis loudness-status <jobId> | waveform <jobId>|<assetId> <bins> | selected-status asset|stream <jobId>
   detections [trackId]        songs detected inside a long recording
@@ -1149,7 +1153,13 @@ data commands (read-only):
   tui [--control] [--line]      browse in the terminal (read-only unless --control)
   tui --start-local PROFILE [--daemon PATH] [--audio] [--control] [--line]
                                run an owned loopback daemon in a new profile
-mutating or library-caching commands (refused with --read-only; release, artist overview/tracks, search --source write tracks to the library cache):
+commands requiring control, management or cache writes (refused with --read-only):
+  release by ID, artist overview/tracks and search --source write to the library cache
+  sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] [--replace-identity] | sync confirm <device> [code] [--replace-identity] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
+  server guests [JSON]        read guest access or pass set_guest_access arguments
+  server party [JSON]         read party status or pass set_party_settings arguments
+  lyrics [show]               load and cache the playing track’s lyrics
+  lyrics export [--mode text|lrc]     export lyrics with Manage permission
   play | resume | pause | next | prev | volume <0-100> | radio play <id>
   pause-after [QUEUE_ENTRY_ID | --clear]   pause once after this track or a queue occurrence
   play TRACK_ID...                            play exact IDs in order
@@ -3725,6 +3735,7 @@ const CACHING_TOOLS: &[&str] = &[
     "get_artist_profile",
     "get_artist_top_tracks",
     "get_artist_tracks",
+    "get_catalog_work",
     "get_chart",
     "get_lastfm_top_track_artwork",
     "get_lyrics",
@@ -3732,6 +3743,8 @@ const CACHING_TOOLS: &[&str] = &[
     "get_song_radio",
     "get_track_details",
     "inspect_source_chapters",
+    "list_composer_works",
+    "list_work_recordings",
     "lookup_recording_artwork",
     "prepare_bandcamp_playback_source",
     "prepare_download_match_identity",
@@ -3968,8 +3981,6 @@ const PURE_READ_TOOLS: &[&str] = &[
     "ui_list_library_entities",
     "ui_list_tracks_page",
     "wait_for",
-    "poll_radio_station",
-    "identify_radio_station",
     "lookup_dictionary_word",
     "lookup_word_online",
 ];
@@ -3982,18 +3993,20 @@ const READ_ONLY_CACHE_OK: &[&str] = &[
     "get_artist_profile",
 ];
 
-/// Tools that change app state; refused client-side under `--read-only`.
+fn read_only_tool_allowed(tool: &str) -> bool {
+    if CACHING_TOOLS.contains(&tool) {
+        READ_ONLY_CACHE_OK.contains(&tool)
+    } else {
+        PURE_READ_TOOLS.contains(&tool)
+    }
+}
+
+/// Whether CLI preflight must refuse the action under `--read-only`.
 fn is_mutating(action: &Action) -> bool {
     match action {
-        Action::Query(q) => {
-            q.mutating
-                || (CACHING_TOOLS.contains(&q.call.tool.as_str())
-                    && !READ_ONLY_CACHE_OK.contains(&q.call.tool.as_str()))
-        }
-        Action::Call(c) => {
-            !PURE_READ_TOOLS.contains(&c.tool.as_str())
-                && !READ_ONLY_CACHE_OK.contains(&c.tool.as_str())
-        }
+        Action::Query(q) => q.mutating || !read_only_tool_allowed(&q.call.tool),
+        Action::Call(c) => !read_only_tool_allowed(&c.tool),
+        Action::Concerts(req) => !read_only_tool_allowed(&req.call.tool),
         Action::ResolvePlayback(_) => true,
         // release tracks and artist profile/recordings write tracks into the library cache
         Action::Release(_) => true,
@@ -4524,6 +4537,11 @@ fn print_value(v: &Value, raw: bool) {
 // ---------- Execution ----------
 
 fn call_tool(ep: &Endpoint, token: &str, call: &Call) -> Result<Value, CliError> {
+    // Enforce the same policy on downstream calls, including terminal browsing
+    // and fallback calls issued after a named command passes CLI preflight.
+    if ep.read_only && !read_only_tool_allowed(&call.tool) {
+        return Err(CliError::Usage(READ_ONLY_REFUSAL.into()));
+    }
     let mut body = json!({"name": call.tool, "arguments": call.args});
     for (key, value) in &call.envelope {
         body[key] = value.clone();
@@ -5190,9 +5208,10 @@ mod tests {
             tr.args,
             json!({"sourceHash":"h1","lineStart":0,"lineEnd":8,"useFallback":true})
         );
-        assert!(!is_mutating(&action_of(&[
-            "lyrics", "export", "--mode", "lrc"
-        ])));
+        assert!(matches!(
+            action_of(&["lyrics", "export", "--mode", "lrc"]),
+            Action::Query(_)
+        ));
         let embed = call_of(&[
             "lyrics",
             "export",
@@ -5766,7 +5785,8 @@ mod tests {
                 host: "127.0.0.1".into(),
                 port: 43123,
                 base_path: "/automation".into(),
-                pin: None
+                pin: None,
+                read_only: false,
             }
         );
         assert_eq!(tok, "fixture-token");
@@ -6263,21 +6283,21 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|effect| effect == "CacheWrite");
-            let allowed =
-                tool["scope"] == "read" && (!caches || READ_ONLY_CACHE_OK.contains(&name));
-            assert_eq!(
-                CACHING_TOOLS.contains(&name),
-                tool["scope"] == "read" && caches,
-                "{name}"
-            );
+            let read = tool["scope"] == "read";
+            let allowed = read && (!caches || READ_ONLY_CACHE_OK.contains(&name));
+            assert_eq!(PURE_READ_TOOLS.contains(&name), read && !caches, "{name}");
+            assert_eq!(CACHING_TOOLS.contains(&name), read && caches, "{name}");
             assert_eq!(
                 !is_mutating(&action_of(&["--read-only", "call", name])),
                 allowed,
                 "{name}"
             );
         }
-        for name in PURE_READ_TOOLS {
+        for name in PURE_READ_TOOLS.iter().chain(CACHING_TOOLS) {
             assert!(tools.iter().any(|tool| tool["name"] == *name));
+        }
+        for name in READ_ONLY_CACHE_OK {
+            assert!(CACHING_TOOLS.contains(name));
         }
         assert!(is_mutating(&action_of(&["call", "unknown_tool"])));
         for name in [
@@ -6289,6 +6309,54 @@ mod tests {
                 !is_mutating(&action_of(&["--read-only", "call", name])),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn read_only_terminal_attachments_guard_late_tool_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("automation-read.json"),
+            br#"{"url":"http://127.0.0.1:43123/automation","token":"fixture-token"}"#,
+        )
+        .unwrap();
+        let token_file = dir.path().join("device.token");
+        std::fs::write(&token_file, "fixture-token").unwrap();
+        let dir_text = dir.path().to_str().unwrap();
+        for options in [
+            vec!["--data-dir", dir_text],
+            vec![
+                "--url",
+                "http://127.0.0.1:43123/automation",
+                "--token-file",
+                token_file.to_str().unwrap(),
+            ],
+        ] {
+            let args = [options, vec!["tui", "--line"]].concat();
+            let parsed = parse_args(&s(&args), None).unwrap();
+            let (ep, token) = automation_endpoint(&parsed.g).unwrap();
+            assert!(ep.read_only);
+            for tool in [
+                "queue_tracks",
+                "get_catalog_work",
+                "get_device_sync_status",
+                "future_tool",
+            ] {
+                assert!(matches!(
+                    call_tool(&ep, &token, &tool_call(tool, json!({}))),
+                    Err(CliError::Usage(message)) if message == READ_ONLY_REFUSAL
+                ));
+            }
+        }
+        for tool in [
+            "playback_state",
+            "query_tracks",
+            "search_library",
+            "list_playlists",
+            "get_playlist",
+            "get_artist_profile",
+        ] {
+            assert!(read_only_tool_allowed(tool), "{tool}");
         }
     }
 

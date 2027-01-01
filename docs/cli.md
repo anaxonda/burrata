@@ -83,10 +83,12 @@ existing **Next up** entries. `queue next` adds them at the front of **Next up**
 
 For scripts, use `--format json` and check the exit status. Successful playback
 and queue mutations print the host’s JSON result. `--raw` prints it on a single
-line. `--read-only` uses the read-scoped credential and refuses playback
-mutations. To use a network daemon, pass its HTTPS `--url`, `--token-file` and
-`--fingerprint`. Playback requires a credential with permission to control the
-selected host.
+line. `--read-only` uses the read-scoped credential for a local session and
+refuses mutations and cache-writing tools except for supported metadata caches.
+`server guests`, `server party`, `sync status` and `lyrics export` require their
+tool's Control or Manage permission. To use a network daemon, pass its HTTPS
+`--url`, `--token-file` and `--fingerprint`. Playback requires a credential
+with permission to control the selected host.
 
 ## Concerts and recordings
 
