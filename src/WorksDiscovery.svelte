@@ -23,17 +23,17 @@
   } = $props();
 
   const restored = untrack(() => initialState && sourceAllowed(initialState.source) ? initialState : initialWorksDiscovery(initialDraft, allowLibrary));
-  let state = $state.raw(restored);
+  let navigation = $state.raw(restored);
   let busy = $state(false);
   let controller: AbortController | null = null;
   let element: HTMLElement | undefined = $state();
   let heading: HTMLElement | undefined = $state();
   let composerHeading: HTMLElement | undefined = $state();
   let browser: ReturnType<typeof MusicBrainzWorks> | undefined = $state();
-  const localQuery = $derived(state.source === "library");
-  const validDraft = $derived(/[\p{L}\p{N}]/u.test(state.draft));
-  let localWorks = $derived(allowLibrary && state.composer
-    ? (cachedClassicalLibrary(call)?.index.composers.filter(composer => composer.musicbrainzId === state.composer?.mbid).flatMap(composer => composer.works) ?? [])
+  const localQuery = $derived(navigation.source === "library");
+  const validDraft = $derived(/[\p{L}\p{N}]/u.test(navigation.draft));
+  let localWorks = $derived(allowLibrary && navigation.composer
+    ? (cachedClassicalLibrary(call)?.index.composers.filter(composer => composer.musicbrainzId === navigation.composer?.mbid).flatMap(composer => composer.works) ?? [])
     : []);
 
   function sourceAllowed(source: WorksSource) {
@@ -42,42 +42,42 @@
 
   onMount(() => {
     if (element) setScrollTop(element, restored.scroll);
-    if (state.composer) composerHeading?.focus({ preventScroll: true });
+    if (navigation.composer) composerHeading?.focus({ preventScroll: true });
     else heading?.focus({ preventScroll: true });
   });
 
   onDestroy(() => controller?.abort());
 
   export function captureNavigation(): WorksDiscoveryState {
-    return { ...state, browser: browser?.captureNavigation() ?? state.browser, scroll: element ? getScrollTop(element) : state.scroll,
-      error: state.error || busy };
+    return { ...navigation, browser: browser?.captureNavigation() ?? navigation.browser, scroll: element ? getScrollTop(element) : navigation.scroll,
+      error: navigation.error || busy };
   }
 
-  export function draft(): string { return state.draft; }
+  export function draft(): string { return navigation.draft; }
 
   function chooseSource(source: WorksSource) {
-    if (!sourceAllowed(source) || state.source === source) return;
+    if (!sourceAllowed(source) || navigation.source === source) return;
     controller?.abort();
     busy = false;
-    state = { ...initialWorksDiscovery(state.draft, allowLibrary), source };
+    navigation = { ...initialWorksDiscovery(navigation.draft, allowLibrary), source };
   }
 
   async function search(value: string) {
-    const query = value.trim(), source = state.source;
+    const query = value.trim(), source = navigation.source;
     if (!sourceAllowed(source) || !/[\p{L}\p{N}]/u.test(query)) return;
     controller?.abort();
     const request = new AbortController();
     controller = request;
     const current = () => !request.signal.aborted && sourceAllowed(source);
-    state = { ...state, submitted: query, results: null, error: false, evicted: false, visible: WORKS_DISPLAY_PAGE };
+    navigation = { ...navigation, submitted: query, results: null, error: false, evicted: false, visible: WORKS_DISPLAY_PAGE };
     busy = true;
     try {
       const results = source === "library"
         ? savedWorkChoices(await loadClassicalLibrary(call), query)
         : { source, items: publicComposerChoices(await searchComposers(query, request.signal)) } as const;
-      if (current()) state = { ...state, results };
+      if (current()) navigation = { ...navigation, results };
     } catch {
-      if (current()) state = { ...state, error: true };
+      if (current()) navigation = { ...navigation, error: true };
     } finally {
       if (!request.signal.aborted) busy = false;
     }
@@ -86,7 +86,7 @@
   async function openComposer(composer: ComposerChoice) {
     if (!allowPublic) return;
     onNavigate?.();
-    state = { ...state, composer, browser: null, evicted: false };
+    navigation = { ...navigation, composer, browser: null, evicted: false };
     await tick();
     composerHeading?.focus({ preventScroll: true });
     if (element) setScrollTop(element, 0);
@@ -101,64 +101,64 @@
 <section class="works-discovery" bind:this={element} aria-label="Works discovery">
   <div class="works-content">
     {#if onBack}<button type="button" onclick={onBack}>Back</button>{/if}
-    {#if allowPublic && state.composer}
-      <h1 tabindex="-1" bind:this={composerHeading}>{state.composer.name}</h1>
-      {#if state.composer.description}<p>{state.composer.description}</p>{/if}
-      {#if state.evicted}<p>Previous work results were cleared from memory. Browse the composer to load them again.</p>{/if}
-      <MusicBrainzWorks bind:this={browser} {call} composerName={state.composer.name} artistMbid={state.composer.mbid}
-        {localWorks} initialState={state.browser} beforeWorkNavigation={onNavigate} onWorkBack={onBack}
+    {#if allowPublic && navigation.composer}
+      <h1 tabindex="-1" bind:this={composerHeading}>{navigation.composer.name}</h1>
+      {#if navigation.composer.description}<p>{navigation.composer.description}</p>{/if}
+      {#if navigation.evicted}<p>Previous work results were cleared from memory. Browse the composer to load them again.</p>{/if}
+      <MusicBrainzWorks bind:this={browser} {call} composerName={navigation.composer.name} artistMbid={navigation.composer.mbid}
+        {localWorks} initialState={navigation.browser} beforeWorkNavigation={onNavigate} onWorkBack={onBack}
         onOpenLocalWork={allowLibrary ? work => onOpenSaved?.(work.composerKey, work.key) : undefined} />
     {:else}
       <h1 bind:this={heading} tabindex="-1">Works</h1>
-      <form onsubmit={event => { event.preventDefault(); void search(state.draft); }}>
+      <form onsubmit={event => { event.preventDefault(); void search(navigation.draft); }}>
         {#if allowLibrary && allowPublic}
           <label>Search in
-            <select value={state.source} onchange={event => chooseSource(event.currentTarget.value as WorksSource)}>
+            <select value={navigation.source} onchange={event => chooseSource(event.currentTarget.value as WorksSource)}>
               <option value="library">Saved works</option>
               <option value="musicbrainz">MusicBrainz composers</option>
             </select>
           </label>
         {/if}
         <label class="works-query">{localQuery ? "Work, composer, or catalogue number" : "Composer name on MusicBrainz"}
-          <input type="search" maxlength={MAX_WORKS_QUERY} value={state.draft}
-            oninput={event => state = { ...state, draft: worksDraft(event.currentTarget.value) }} />
+          <input type="search" maxlength={MAX_WORKS_QUERY} value={navigation.draft}
+            oninput={event => navigation = { ...navigation, draft: worksDraft(event.currentTarget.value) }} />
         </label>
-        <button type="submit" disabled={busy || !validDraft || !sourceAllowed(state.source)}>Search</button>
+        <button type="submit" disabled={busy || !validDraft || !sourceAllowed(navigation.source)}>Search</button>
       </form>
       {#if busy}<p role="status">{localQuery ? "Searching saved works…" : "Searching MusicBrainz…"}</p>{/if}
-      {#if state.error}
-        <PageError message={localQuery ? "Could not search saved works." : "Could not search MusicBrainz composers."} onRetry={() => void search(state.submitted)} />
-      {:else if state.evicted}
+      {#if navigation.error}
+        <PageError message={localQuery ? "Could not search saved works." : "Could not search MusicBrainz composers."} onRetry={() => void search(navigation.submitted)} />
+      {:else if navigation.evicted}
         <p>Previous results were cleared from memory. Search again to reload them.</p>
-      {:else if state.results?.source === "musicbrainz" && allowPublic}
-        <p role="status">{state.results.items.length
+      {:else if navigation.results?.source === "musicbrainz" && allowPublic}
+        <p role="status">{navigation.results.items.length
           ? "Choose a MusicBrainz artist to view their credited compositions."
-          : `No MusicBrainz artists found for “${state.submitted}”.`}</p>
-        {#if state.results.items.length}
+          : `No MusicBrainz artists found for “${navigation.submitted}”.`}</p>
+        {#if navigation.results.items.length}
           <ul>
-            {#each state.results.items as composer (composer.mbid)}
+            {#each navigation.results.items as composer (composer.mbid)}
               <li><button type="button" class="result" onclick={() => void openComposer(composer)}>
                 <strong>{composer.name}</strong>{#if composer.description}<small>{composer.description}</small>{/if}
               </button></li>
             {/each}
           </ul>
         {/if}
-      {:else if state.results?.source === "library" && allowLibrary}
-        {@const results = state.results}
+      {:else if navigation.results?.source === "library" && allowLibrary}
+        {@const results = navigation.results}
         <p role="status">{results.items.length
-          ? `Showing ${Math.min(state.visible, results.items.length)} of ${results.items.length}${results.more ? "+" : ""} saved works for “${state.submitted}”.`
-          : `No saved works matched “${state.submitted}”.`}</p>
+          ? `Showing ${Math.min(navigation.visible, results.items.length)} of ${results.items.length}${results.more ? "+" : ""} saved works for “${navigation.submitted}”.`
+          : `No saved works matched “${navigation.submitted}”.`}</p>
         {#if results.partialLibrary}<p>Search covered part of the library. Some saved works may be missing.</p>{/if}
         <ul>
-          {#each results.items.slice(0, state.visible) as work (work.workKey)}
+          {#each results.items.slice(0, navigation.visible) as work (work.workKey)}
             <li><button type="button" class="result" onclick={() => openSaved(work)}>
               <strong>{work.title}</strong>
               <small>{work.composer}{work.catalogue ? ` · ${work.catalogue}` : ""} · {work.recordings} {work.recordings === 1 ? "recording" : "recordings"}</small>
             </button></li>
           {/each}
         </ul>
-        {#if state.visible < results.items.length}
-          <button type="button" onclick={() => state = { ...state, visible: state.visible + WORKS_DISPLAY_PAGE }}>Show more saved works</button>
+        {#if navigation.visible < results.items.length}
+          <button type="button" onclick={() => navigation = { ...navigation, visible: navigation.visible + WORKS_DISPLAY_PAGE }}>Show more saved works</button>
         {:else if results.more}
           <p>Narrow the search to find more matches.</p>
         {/if}
