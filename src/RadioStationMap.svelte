@@ -142,11 +142,10 @@
   .radio-station-map { min-width: 0; container: radio-map / inline-size; }
   .map-tools { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; margin-block-start: 8px; }
   .map-controls, .map-control-group { display: flex; flex-wrap: wrap; gap: 4px; }
-  .map-controls button, .map-stations button { min-width: 30px; min-height: 30px; padding: 4px 8px; font-size: 13px; }
+  .map-controls button, .map-stations button { min-width: 44px; min-height: 44px; padding: 4px 8px; font-size: 13px; }
   .map-viewport { position: relative; aspect-ratio: 2; width: 100%; border: 1px solid var(--line); box-sizing: border-box; border-radius: var(--button-radius, 9px); overflow: hidden; background: var(--radio-map-water, #172c39); }
   .globe .map-viewport { aspect-ratio: 1; width: min(100%, 66dvh); margin-inline: auto; }
-  .expanded:not(.globe) .map-viewport { width: min(100%, calc((100dvh - 9rem) * 2)); margin-inline: auto; }
-  .expanded.globe .map-viewport { width: min(100%, max(12rem, calc(100dvh - 9rem))); }
+  .expanded.globe .map-viewport { width: min(100%, max(80dvh, calc(100dvh - 7rem))); }
   :global(.app-shell.light) .map-viewport { --radio-map-water: #d5e5e7; }
   :global(.app-shell[data-print-palette]) .map-viewport { --radio-map-water: var(--raised); }
   canvas { display: block; width: 100%; height: 100%; }
@@ -162,11 +161,10 @@
   .map-stations li { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
   .map-stations .open-station { display: grid; text-align: start; overflow-wrap: anywhere; background: transparent; min-width: 0; }
   .open-station small { color: var(--muted); }
-  @media (pointer: coarse) {
-    .map-controls button, .map-stations button { min-width: 44px; min-height: 44px; }
-  }
-  @container radio-map (max-width: 520px) {
-    .map-controls button, .map-stations button { min-width: 44px; min-height: 44px; }
+  @media not (any-pointer: coarse) {
+    @container radio-map (min-width: 521px) {
+      .map-controls button, .map-stations button { min-width: 30px; min-height: 30px; }
+    }
   }
   @media (forced-colors: active) {
     .map-pin span { background: ButtonFace; color: ButtonText; border: 2px solid ButtonText; }
