@@ -287,7 +287,17 @@
       {/if}
     {/snippet}
 
-    {#if !browser.places.length}{@render artistSource()}{/if}
+    {#if !browser.places.length}
+      <div class="controls">
+        {@render artistSource()}
+        {#if browser.genre}
+          <button type="button" class="draft-genre" aria-label={`Remove genre ${browser.genre}`}
+            onclick={() => browser = { ...browser, genre: "", genreDraft: "" }}>
+            Genre · {browser.genre} <span aria-hidden="true">×</span>
+          </button>
+        {/if}
+      </div>
+    {/if}
     {#if browser.places.length}
       <div class="selection">
         <h2 tabindex="-1" bind:this={selectedHeading}>{countries ? "Countries" : browser.places[0]!.area.name}
@@ -473,6 +483,7 @@
   form { margin-block: .65rem; }
   .place-query { flex: 1 1 14rem; }
   .genre { flex: 1 1 18rem; margin: 0; }
+  .draft-genre { white-space: normal; overflow-wrap: anywhere; }
   .genre .place-query { flex-basis: 8rem; }
   input, select, button { min-width: 0; max-width: 100%; min-height: 34px; }
   input { width: 100%; }

@@ -56,6 +56,7 @@ export interface LoadedPlaces<T> {
 }
 export interface ArtistPlacesEntry {
   draft?: string;
+  genre?: string;
   area?: ArtistArea;
   source?: PlaceSource;
 }
@@ -102,10 +103,11 @@ export function isCountry(area: ArtistArea): boolean {
 }
 
 export function initialArtistPlaces(entry: ArtistPlacesEntry = {}, allowLibrary = false): ArtistPlacesState {
+  const genre = Array.from(entry.genre?.trim() ?? "").slice(0, PLACE_GENRE_LIMIT).join("");
   return {
     draft: Array.from(entry.draft ?? "").slice(0, PLACE_QUERY_LIMIT).join(""),
     query: "", choices: emptyPlacePage(), places: entry.area ? [emptyPlaceBrowse(entry.area)] : [], choosing: false, source: allowLibrary ? entry.source ?? "all" : "all",
-    relationship: "any", sort: "name", genre: "", genreDraft: "",
+    relationship: "any", sort: "name", genre, genreDraft: genre,
     popularity: {}, popularityFailed: false, scroll: 0,
   };
 }
