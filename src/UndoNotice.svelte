@@ -25,8 +25,10 @@
 
 <style>
   /* One row: the text gives way (ellipsis), Undo and close stay beside it. */
-  .undo-removal { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
+  .undo-removal { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0; max-width: 100%; }
   .undo-removal > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* A failure has no buttons to make room for, and its last words must be read. */
+  .undo-removal[role="alert"] > span { white-space: normal; }
   .undo-removal > button { flex: none; margin: 0; }
   :global(.app-shell.phone .notification-stack) .banner.undo-removal.undo-removal, :global(.app-shell.phone) .banner.undo-removal { padding-block: 0; }
 </style>
