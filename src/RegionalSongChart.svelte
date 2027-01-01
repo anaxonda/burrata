@@ -21,6 +21,7 @@
     }
   });
 
+  const chartId = $props.id();
   let busy = $state(false);
   let sequence = 0;
   const result = $derived(chart.result);
@@ -33,6 +34,13 @@
     return counts;
   }, { matched: 0, unmatched: 0, ambiguous: 0 }));
   onDestroy(() => { sequence++; });
+
+  function rankLabel(row: RegionalChartEntry) {
+    const gap = regionalRankGap(row);
+    if (gap === null) return row.comparison === "ambiguous" ? "Ambiguous global match" : "No exact global text match";
+    const signed = gap > 0 ? `+${gap}` : gap < 0 ? `−${Math.abs(gap)}` : "0";
+    return `World #${row.worldRank} · ${signed} ${Math.abs(gap) === 1 ? "place" : "places"}`;
+  }
 
   function selectCountry(countryCode: string) {
     if (countryCode === chart.countryCode || countryCode && !hasRegionalChart(countryCode)) return;
@@ -105,20 +113,12 @@
     {#if rows.length}
       <ul aria-label="Chart songs">
         {#each rows.slice(0, chart.visible) as row (row.rank)}
-          {@const gap = regionalRankGap(row)}
+          {@const rankId = `${chartId}-rank-${row.rank}`}
           <li>
-            <button type="button" class="song" aria-label={`Search for ${row.title} by ${row.artist}`} onclick={() => onOpenSong(row)}>
+            <button type="button" class="song" aria-label={`Search for ${row.title} by ${row.artist}`} aria-describedby={rankId} onclick={() => onOpenSong(row)}>
               <strong>{row.title}</strong>
               <span>{row.artist}</span>
-              <small>{country} #{row.rank}{" · "}
-                {#if gap !== null}
-                  World #{row.worldRank} · {gap > 0 ? `+${gap}` : gap < 0 ? `−${Math.abs(gap)}` : "0"} {Math.abs(gap) === 1 ? "place" : "places"}
-                {:else if row.comparison === "ambiguous"}
-                  Ambiguous global match
-                {:else}
-                  No exact global text match
-                {/if}
-              </small>
+              <small id={rankId}>{country} #{row.rank} · {rankLabel(row)}</small>
             </button>
           </li>
         {/each}
