@@ -29,7 +29,10 @@ export function darkBackdropVeil(luma: number): { opacity: number; top: number; 
   return { opacity: mix(0.8, 0.5), top: mix(0.3, 0.45), bottom: mix(0.58, 0.85) };
 }
 
-const over = (under: RGB, top: RGB, alpha: number) => under.map((v, i) => v + (top[i]! - v) * alpha) as RGB;
+function over(under: RGB, top: RGB, alpha: number): RGB {
+  const blend = (i: 0 | 1 | 2) => under[i] + (top[i] - under[i]) * alpha;
+  return [blend(0), blend(1), blend(2)];
+}
 const hex = (rgb: RGB) => "#" + rgb.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
 
 /** The same layers, in the same order, that NowPlayingView.svelte paints along its bottom edge. */
