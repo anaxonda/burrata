@@ -4354,6 +4354,19 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("has no single-letter shortcuts that shortlist or reject the selected song", async () => {
+    savedChartTracks = [savedTrack];
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLElement>(".shared-track-list > li")!.click();
+    await settle();
+    for (const key of ["s", "r"]) document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    await settle();
+    expect(mocks.call.mock.calls.some(([command]) => command === "set_disposition")).toBe(false);
+    expect(document.body.textContent).not.toContain("S shortlist");
+  });
+
   it("renames a playlist and removes checked tracks from that playlist only", async () => {
     delayedBrowserImports = Promise.resolve([]);
     const instance = mount(App, { target: document.body });

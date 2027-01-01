@@ -8978,10 +8978,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } else if (e.code === "Space") {
       e.preventDefault();
       togglePlayback();
-    } else if (selected && e.key.toLowerCase() === "s")
-      void disposition(selected, "shortlist");
-    else if (selected && e.key.toLowerCase() === "r")
-      void disposition(selected, "reject");
+    }
   }
   function dismissHistoryFiltersOutside(event: PointerEvent) {
     const target = event.target instanceof Element ? event.target : null;
@@ -16228,7 +16225,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               ><button onclick={stopBatchMatching}
                 >Stop batch matching</button
               >{/if}<small
-              >↑ ↓ select · Space play · S shortlist · R reject</small
+              >↑ ↓ select · Space play</small
             >
           </div>
           {/snippet}
