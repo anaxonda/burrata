@@ -209,6 +209,37 @@ describe("RadioView for a guest", () => {
 });
 
 describe("RadioView", () => {
+  it("opens the owner's directory results without playing or saving a station", async () => {
+    const found: RadioStation = {
+      id: "rb:960e57c5-0601-11e8-ae97-52543be04c81", name: "Unstored fixture",
+      streamUrl: "https://radio.example.test/live", sourceUrl: "https://www.radio-browser.info/",
+    };
+    const onOpen = vi.fn(), onPlay = vi.fn(), onSave = vi.fn().mockResolvedValue(undefined);
+    const route = writable(""), current = fromStore(route);
+    mocks.call.mockResolvedValue(stations);
+    const instance = mount(RadioView, { target: document.body, props: {
+      onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: stations,
+      get selectedStationId() { return current.current; },
+      ownerDiscovery: { show: true, search: { query: "", country: "CA", tag: "", found: [found] },
+        onDraft: vi.fn(), onSearch: vi.fn(), onShow: vi.fn(), onRestore: vi.fn(), onOpen, onPlay, onSave },
+    } });
+    cleanup = () => { void unmount(instance); };
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await tick();
+    document.querySelector<HTMLButtonElement>('[aria-label="Directory stations"] .ec-title')!.click();
+    expect(onOpen).toHaveBeenCalledWith(found);
+    expect(onPlay).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+    route.set(found.id);
+    await tick();
+    expect(document.querySelector(".radio-page h1")?.textContent).toBe(found.name);
+    expect(mocks.call.mock.calls.map(([tool]) => tool)).toEqual(["get_radio_stations"]);
+    [...document.querySelectorAll("button")].find(button => button.textContent === "Save station")!.click();
+    await tick();
+    expect(onSave).toHaveBeenCalledWith(found);
+    expect(onPlay).not.toHaveBeenCalled();
+  });
+
   it("docks station history at the scroll edge and returns it on narrow panes and scroll back", async () => {
     mocks.call.mockImplementation(async (command: string) => command === "get_radio_stations" ? stations : { items: [], total: 0 });
     const main = document.createElement("main");

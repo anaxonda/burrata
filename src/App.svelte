@@ -282,7 +282,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import {playlistTitle} from "./lib/playlist-title";
   import { runPeriodicPlaylistSyncFallback } from "./lib/playlist-sync-fallback";
   import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
-  import type { StationSearchState } from "./StationSearch.svelte";
+  import type { StationSearchDraft, StationSearchState } from "./StationSearch.svelte";
   import PlaybackQuality from "./PlaybackQuality.svelte";
   import { topModal } from "./lib/modal-stack";
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
@@ -497,6 +497,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let selectedRadioStationId=$state(capabilities().guest ? "" : "main");
   /** A guest's directory search, kept for Back. */
   let stationSearch=$state.raw<StationSearchState>({query:"",country:"",tag:"",found:null});
+  let ownerRadioDiscoveryOpen = $state(false);
+  let ownerStationSearch = $state.raw<StationSearchState>({ query: "", country: "", tag: "", found: null });
   let showRadioFavorites = $state(false);
   let showAddRadio=$state(false);
   let remoteOwner=$state("");let remotePlaylistUrl=$state("");
@@ -740,7 +742,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import type { CurrentTrackLyrics } from "./LyricsPanel.svelte";
   import { guestLyricsChoice, rememberGuestLyrics, guestPaste, setGuestPaste, writeGuestLyrics } from "./lib/guest-lyrics";
-  import { allowedGuestRadioStation, isSharedRadioStation, sameRecording, visibleGuestRadioFavorites, youtubeSeed } from "./lib/guest-radio";
+  import { allowedGuestRadioStation, isPublicRadioStation, isSharedRadioStation, sameRecording, visibleGuestRadioFavorites, youtubeSeed } from "./lib/guest-radio";
   import type { HttpTransport } from "./lib/http-transport";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
@@ -11295,7 +11297,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (restored && !rows.has(restored.id)) rows.set(restored.id, restored);
     return [...rows.values()];
   });
-  const playingRadioStation = $derived(visibleRadioStations.find(station => station.id === playingRadioStationId) ?? null);
+  const playingSavedRadioStation = $derived(visibleRadioStations.find(station => station.id === playingRadioStationId) ?? null);
+  const ownerDirectoryPlaying = $derived(hostTools && !playingSavedRadioStation && isPublicRadioStation(playingRadioStationId)
+    ? ownerStationSearch.found?.find(station => station.id === playingRadioStationId) ?? null : null);
+  const playingRadioStation = $derived(playingSavedRadioStation ?? ownerDirectoryPlaying);
   const unavailableStationLogo: StationLogoLookup = async () => null;
   let guestStationLogo = $state.raw<StationLogoLookup>(unavailableStationLogo);
   $effect(() => {
@@ -11320,7 +11325,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const direct = guestDirectStationCover;
     const needsLogo = !guest || !direct || failedArtwork[direct];
     radioLargeArtwork = null;
-    if (!stationId || !needsLogo) return;
+    if (!stationId || !needsLogo || ownerDirectoryPlaying) return;
     let current = true;
     const fallback = () => current ? lookup(stationId) : Promise.resolve(null);
     void (guest ? fallback() : call<string | null>("resolve_radio_station_artwork_large", { stationId })
@@ -11363,15 +11368,53 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       provenance: { stationId: station.id, sourceKind: "radio", ...(guest ? {} : { radioStreamUrl: station.streamUrl }) },
     };
   }
+  const canPlayUnsavedRadio = $derived(Boolean(hostTools && webDevice.active?.http &&
+    capabilities().browserAudio && !capabilities().tauri));
+  function showOwnerRadioDiscovery(show: boolean) {
+    if (!hostTools || (ownerRadioDiscoveryOpen === show && !selectedRadioStationId)) return;
+    rememberRoute();
+    ownerRadioDiscoveryOpen = show;
+    selectedRadioStationId = "";
+  }
+  function acceptOwnerStationSearch(search: StationSearchState) {
+    if (!hostTools) return;
+    ownerStationSearch = { ...search, found: search.found?.filter(station => isPublicRadioStation(station.id)) ?? null };
+  }
+  function openOwnerDirectoryStation(station: RadioStation) {
+    if (!hostTools || !ownerStationSearch.found?.some(row => row.id === station.id)) return;
+    if (selectedRadioStationId !== station.id) {
+      rememberRoute();
+      selectedRadioStationId = station.id;
+    }
+  }
+  function tuneOwnerDirectoryStation(station: RadioStation) {
+    const saved = radioStations.find(row => row.id === station.id);
+    if (saved) { playRadioStation(saved); return; }
+    if (!canPlayUnsavedRadio || !isPublicRadioStation(station.id) ||
+        !ownerStationSearch.found?.some(row => row.id === station.id)) return;
+    openOwnerDirectoryStation(station);
+    const track = {
+      ...radioStationTrack({ id: station.id, name: station.name, streamUrl: "", sourceUrl: "" }),
+      provenance: { stationId: station.id, sourceKind: "radio", temporaryRadioDirectory: true },
+    };
+    void startPreview(track, false, false, [track], 0);
+  }
+  async function saveOwnerDirectoryStation(station: RadioStation) {
+    const candidate = ownerStationSearch.found?.find(row => row.id === station.id);
+    if (!hostTools || !candidate || !isPublicRadioStation(candidate.id)) return;
+    radioStations = await call<RadioStation[]>("add_radio_station", { station: candidate });
+  }
   async function openRadioDirectory() {
     if (view !== "radio") {
+      ownerRadioDiscoveryOpen = false;
       selectedRadioStationId = "";
       showRadioFavorites = false;
       await navigate("radio");
       return;
     }
-    if (!selectedRadioStationId && !showRadioFavorites) return;
+    if (!selectedRadioStationId && !showRadioFavorites && !ownerRadioDiscoveryOpen) return;
     rememberRoute();
+    ownerRadioDiscoveryOpen = false;
     selectedRadioStationId = "";
     showRadioFavorites = false;
   }
@@ -11396,6 +11439,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return;
     }
     showAddRadio = false;
+    ownerRadioDiscoveryOpen = false;
     selectedRadioStationId = station.id;
     void navigate("radio");
   }
@@ -12878,7 +12922,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       register<{stations:RadioStation[]}>("radio-stations-changed",({stations})=>{
         if (!hostTools) return;
         radioStations=stations;
-        if(!stations.some(station=>station.id===selectedRadioStationId))selectedRadioStationId=stations[0]?.id??"";
+        if(!ownerRadioDiscoveryOpen && !stations.some(station=>station.id===selectedRadioStationId))selectedRadioStationId=stations[0]?.id??"";
       });
       register<unknown>("automation-ui-control", () => setNotice("An agent is controlling the app"));
       // Changes come in bursts, and on a phone one sync takes seconds during which other changes wait.
@@ -13261,6 +13305,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     radioStations = [];
   });
   const radioViewProps = $derived({
+    ownerDiscovery: hostTools ? {
+      show: ownerRadioDiscoveryOpen,
+      search: ownerStationSearch,
+      onShow: showOwnerRadioDiscovery,
+      onDraft: (draft: StationSearchDraft) => { ownerStationSearch = { ...draft, found: ownerStationSearch.found }; },
+      onSearch: acceptOwnerStationSearch,
+      onRestore: (state: { show: boolean; search: StationSearchState }) => {
+        ownerRadioDiscoveryOpen = state.show;
+        acceptOwnerStationSearch(state.search);
+      },
+      onOpen: openOwnerDirectoryStation,
+      onPlay: canPlayUnsavedRadio ? tuneOwnerDirectoryStation : undefined,
+      onSave: saveOwnerDirectoryStation,
+    } : undefined,
     directory: hostTools ? undefined : {
       canSearch: guestRadioCanSearch, search: stationSearch, onOpen: openRadioStation, resolveLogo: guestStationLogo,
       favorites: guestRadioHttp ? {
@@ -13285,7 +13343,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onQueueTracks: queueArtistTracks, onAddTrackToPlaylist: addArtistTrack,
     savedStations: visibleRadioStations, stationNames: Object.fromEntries(visibleRadioStations.map(station => [station.id, station.name])),
     selectedStationId: selectedRadioStationId,
-    onStationsChanged: (stations: RadioStation[]) => { const added = stations.find(station => !radioStations.some(existing => existing.id === station.id)); radioStations = stations; if (added) selectedRadioStationId = added.id; else if (!stations.some(station => station.id === selectedRadioStationId)) selectedRadioStationId = stations[0]?.id ?? ""; },
+    onStationsChanged: (stations: RadioStation[]) => { const added = stations.find(station => !radioStations.some(existing => existing.id === station.id)); radioStations = stations; if (ownerRadioDiscoveryOpen) return; if (added) selectedRadioStationId = added.id; else if (!stations.some(station => station.id === selectedRadioStationId)) selectedRadioStationId = stations[0]?.id ?? ""; },
     onPlayStation: playRadioStation, onPausePlayback: () => void toggleCurrentPlayback(), playOnStationClick: settings.playRadioOnClick === true,
     onArtist: (track: Track) => void discoverArtist(track),
     onTrackContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; },
@@ -16081,7 +16139,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           src={artworkSource}
           onerror={(event) => { if (event.currentTarget.isConnected && playingTrack && (!hostTools || !artworkSource.startsWith("data:"))) void recoverDisplayArtwork(playingTrack, artworkSource); }}
           alt=""
-        />{/key}{:else if playingRadioStation}<StationLogo stationId={playingRadioStation.id} favicon={playingRadioStation.faviconUrl ?? ""} name={playingRadioStation.name} lookup={hostTools ? resolveStationLogo : guestStationLogo} />{:else if playingTrack && fetchedPlayingCover?.url}<ArtworkImage generated={playingTrack} generatedText={false} />{:else}♫{/if}
+        />{/key}{:else if playingRadioStation}<StationLogo stationId={playingRadioStation.id} favicon={ownerDirectoryPlaying ? "" : playingRadioStation.faviconUrl ?? ""} name={playingRadioStation.name} recover={!ownerDirectoryPlaying} lookup={hostTools ? resolveStationLogo : guestStationLogo} />{:else if playingTrack && fetchedPlayingCover?.url}<ArtworkImage generated={playingTrack} generatedText={false} />{:else}♫{/if}
       </div>
     {/snippet}
     {#snippet playButton()}
