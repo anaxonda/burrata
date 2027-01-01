@@ -6,6 +6,7 @@ use burrata_providers::artists::{
     ArtistCredentials, ArtistReleaseRef, ArtistService, PlaceError, PlaceRelationship,
 };
 use burrata_providers::test_support::open_store;
+use burrata_store::storage::{GuestSearchScope, GUEST_CALLER, GUEST_CATALOG};
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -13,7 +14,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const BUSY: &str = "MusicBrainz is busy. Try again in a moment.";
@@ -315,4 +316,104 @@ async fn country_search_retries_then_falls_back_to_a_saved_answer() {
         .list_artists_by_area(CHILE, PlaceRelationship::Any, None, 25, 25)
         .await;
     assert!(matches!(refused, Err(PlaceError::Busy)));
+}
+
+fn official_albums() -> Value {
+    json!({"release-group-count":1,"release-groups":[
+        {"id":id(GROUP),"title":"Album","first-release-date":"2020-03-04"}]})
+}
+
+#[tokio::test]
+async fn a_slow_or_refusing_official_server_does_not_hold_back_the_album_list() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let credentials = ArtistCredentials::default();
+
+    let f = fixture(|_| Ok(copy_artist()), busy).await;
+    // Let the process-wide rate limit pass.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let started = Instant::now();
+    let page = f
+        .service
+        .browse_artist_discography(&artist(), None, &credentials)
+        .await
+        .unwrap();
+    let taken = started.elapsed();
+    assert!(taken < Duration::from_secs(1), "{taken:?}");
+    assert_eq!(page.source_coverage[0].status, "partial");
+
+    let f = fixture(|_| Ok(copy_artist()), |_, _| (3000, Ok(official_albums()))).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let subject = artist();
+    let read = || {
+        f.service
+            .browse_artist_discography(&subject, None, &credentials)
+    };
+    let started = Instant::now();
+    let page = read().await.unwrap();
+    let taken = started.elapsed();
+    assert!(taken >= Duration::from_millis(1400), "{taken:?}");
+    assert!(taken < Duration::from_millis(2500), "{taken:?}");
+    assert_eq!(page.items[0].release_date, None);
+    // The official request carries on and the next visit has the dates.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let page = read().await.unwrap();
+    assert_eq!(page.items[0].release_date.as_deref(), Some("2020-03-04"));
+    assert_eq!(f.official.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_listening_guest_gets_the_copy_without_background_requests() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let f = fixture(
+        |path| {
+            Ok(if path.starts_with("album/") {
+                copy_album()
+            } else {
+                copy_artist()
+            })
+        },
+        busy,
+    )
+    .await;
+    let guest = GuestSearchScope {
+        listening_guest: true,
+        ..Default::default()
+    };
+    let visit = async {
+        let credentials = ArtistCredentials::default();
+        let tracks = f
+            .service
+            .browse_release_tracks(&release(), Some(&artist()), &credentials)
+            .await
+            .unwrap();
+        assert_eq!(tracks.len(), 2);
+        // The copy answered before the official server was asked.
+        assert_eq!(f.official.load(Ordering::SeqCst), 0);
+        let profile = f
+            .service
+            .browse_artist_profile(&artist(), &credentials)
+            .await
+            .unwrap();
+        assert_eq!(profile.artist.name, "Band");
+        assert_eq!(profile.releases.items[0].title, "Album");
+        let page = f
+            .service
+            .browse_artist_discography(&artist(), None, &credentials)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+    };
+    GUEST_CALLER
+        .scope(guest, GUEST_CATALOG.scope((), visit))
+        .await;
+    // Nothing keeps asking once the guest has an answer.
+    let asked = f.official.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(f.official.load(Ordering::SeqCst), asked);
+    let mapping = f
+        .service
+        .store()
+        .get_artist_mapping("musicbrainz", &id(ARTIST))
+        .unwrap();
+    assert_eq!(mapping, None);
 }

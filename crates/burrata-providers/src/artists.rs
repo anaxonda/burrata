@@ -383,6 +383,8 @@ pub struct ArtistService {
     endpoints: Endpoints,
     search_backoff: Arc<std::sync::Mutex<catalog_search::Backoff>>,
     official_refusing: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// Woken at every official refusal, before any retry.
+    official_refusal: Arc<tokio::sync::Notify>,
     requests: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<[u8; 32], std::sync::Weak<tokio::sync::Mutex<()>>>,
@@ -406,6 +408,7 @@ impl ArtistService {
             requests: Arc::default(),
             search_backoff: Arc::default(),
             official_refusing: Arc::default(),
+            official_refusal: Arc::default(),
             endpoints: Endpoints {
                 musicbrainz: MUSICBRAINZ.into(),
                 #[cfg(test)]
@@ -621,6 +624,9 @@ impl ArtistService {
                 }
             };
             let status = response.status();
+            if musicbrainz && (status.as_u16() == 429 || status.is_server_error()) {
+                self.official_refusal.notify_waiters();
+            }
             if catalog.is_some_and(|provider| catalog_cooldown(provider, &response))
                 && burrata_store::storage::is_guest_call()
             {

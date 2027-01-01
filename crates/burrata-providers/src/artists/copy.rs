@@ -2,7 +2,7 @@
 //! official server fills in what the copy lacks. Matching and identity reads do
 //! not come here.
 use super::*;
-use std::{future::Future, time::Instant};
+use std::{future::Future, pin::Pin, time::Instant};
 
 const TRACKS: &str = "artists.release-tracks.lidarr.v1";
 const ARTIST: &str = "artists.profile.lidarr.v1";
@@ -11,9 +11,21 @@ const OFFICIAL_TRACKS: &str = "artists.release-tracks.musicbrainz";
 const OFFICIAL_ALBUMS: &str = "artists.discography.musicbrainz.v2";
 const COPY_TTL: u64 = 10 * 60;
 const HEDGE: Duration = Duration::from_millis(700);
+const ALBUMS_HEDGE: Duration = Duration::from_millis(1500);
 const REFUSAL_MEMORY: Duration = Duration::from_secs(30);
 const MAX_ALBUMS: usize = 500;
+/// Rows, whether more follow, raw row count, and whether rows were dropped.
+type AlbumIndex = (Vec<ArtistReleaseRef>, bool, u32, bool);
 pub(super) const BUSY: &str = "MusicBrainz is busy. Try again in a moment.";
+
+/// Guests and previews make no requests beyond the one they are waiting for.
+fn owner_call() -> bool {
+    !crate::storage::catalog_request_is_read_only()
+        && !crate::storage::is_guest_call()
+        && burrata_store::storage::GUEST_CATALOG
+            .try_with(|_| ())
+            .is_err()
+}
 
 /// A refusal, timeout or lost connection, as opposed to an answer.
 pub(super) fn temporary(error: &str) -> bool {
@@ -72,13 +84,9 @@ impl ArtistService {
     }
 
     /// Fetch the official answer in the background so the next visit has what
-    /// the copy lacks. Guests and previews make no requests of their own here.
+    /// the copy lacks.
     fn enrich(&self, path: String, inc: &'static str, cache: &'static str, key: String, ttl: u64) {
-        if crate::storage::is_guest_call()
-            || burrata_store::storage::GUEST_CATALOG
-                .try_with(|_| ())
-                .is_ok()
-        {
+        if !owner_call() {
             return;
         }
         let service = self.clone();
@@ -265,18 +273,13 @@ impl ArtistService {
     }
 
     /// The copy's album list has no dates or credits, so it only stands in
-    /// while the official server cannot answer. The flag says it did.
+    /// when the official server is slow or refusing. The flag says it did. An
+    /// owner's official request carries on and fills the cache for next time.
     pub(super) async fn browse_album_index(
         &self,
         mbid: &str,
         offset: u32,
-    ) -> Result<((Vec<ArtistReleaseRef>, bool, u32, bool), bool), String> {
-        let official = async {
-            Ok::<_, String>((
-                self.fetch_musicbrainz_album_index(mbid, offset).await?,
-                false,
-            ))
-        };
+    ) -> Result<(AlbumIndex, bool), String> {
         if offset != 0
             || crate::storage::catalog_request_is_read_only()
             || self
@@ -284,27 +287,47 @@ impl ArtistService {
                 .get_provider_cache(OFFICIAL_ALBUMS, &format!("{mbid}:0"))?
                 .is_some()
         {
-            return official.await;
+            return Ok((
+                self.fetch_musicbrainz_album_index(mbid, offset).await?,
+                false,
+            ));
         }
-        if self.official_refused_lately() {
-            if let Some(index) = self.copy_album_index(mbid).await {
-                return Ok((index, true));
+        // Listen before asking, or an immediate refusal is missed.
+        let refusal = self.official_refusal.notified();
+        tokio::pin!(refusal);
+        refusal.as_mut().enable();
+        let service = self.clone();
+        let id = mbid.to_owned();
+        let request = async move { service.fetch_musicbrainz_album_index(&id, 0).await };
+        let mut official: Pin<Box<dyn Future<Output = Result<AlbumIndex, String>> + Send>> =
+            if owner_call() {
+                let task = tokio::spawn(request);
+                Box::pin(async move { task.await.unwrap_or_else(|_| Err(BUSY.into())) })
+            } else {
+                Box::pin(request)
+            };
+        if !self.official_refused_lately() {
+            tokio::select! {
+                biased;
+                result = &mut official => match result {
+                    Err(error) if temporary(&error) => return self
+                        .copy_album_index(mbid)
+                        .await
+                        .map(|index| (index, true))
+                        .ok_or(error),
+                    result => return result.map(|index| (index, false)),
+                },
+                _ = &mut refusal => {}
+                _ = tokio::time::sleep(ALBUMS_HEDGE) => {}
             }
         }
-        match official.await {
-            Err(error) if temporary(&error) => self
-                .copy_album_index(mbid)
-                .await
-                .map(|index| (index, true))
-                .ok_or(error),
-            result => result,
+        match self.copy_album_index(mbid).await {
+            Some(index) => Ok((index, true)),
+            None => official.await.map(|index| (index, false)),
         }
     }
 
-    async fn copy_album_index(
-        &self,
-        mbid: &str,
-    ) -> Option<(Vec<ArtistReleaseRef>, bool, u32, bool)> {
+    async fn copy_album_index(&self, mbid: &str) -> Option<AlbumIndex> {
         let data = match self.store.get_provider_cache(ALBUMS, mbid).ok()? {
             Some(data) => data,
             None => {
