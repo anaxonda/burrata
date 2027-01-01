@@ -3235,6 +3235,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let lyricsButton = $state<HTMLButtonElement | null>(null);
   const trackArtistInformation = createTrackArtistInformationLoader({
     searchArtists: name => searchArtists(name, 1),
+    quickSearchArtists: name => call<ArtistSearchPage>("search_artists", {query: name, page: 1, pageSize: 20, quick: true}),
     getArtistProfile: artist => call<ArtistProfile>("get_artist_profile", {artist}),
     lookupSpotifyArtist: artistId => call<ArtistRef | null>("cached_spotify_artist_ref", {artistId}),
     corroborateArtist: async (track, candidates) => {

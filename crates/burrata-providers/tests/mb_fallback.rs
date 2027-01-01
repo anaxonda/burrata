@@ -417,3 +417,35 @@ async fn a_listening_guest_gets_the_copy_without_background_requests() {
         .unwrap();
     assert_eq!(mapping, None);
 }
+
+#[tokio::test]
+async fn the_artist_card_finds_the_artist_and_the_copys_biography_while_official_is_busy() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let f = fixture(
+        |path| {
+            let mut artist = copy_artist();
+            artist["overview"] = "A synthetic biography.".into();
+            Ok(if path.starts_with("search/") {
+                json!([artist])
+            } else {
+                artist
+            })
+        },
+        busy,
+    )
+    .await;
+    let credentials = ArtistCredentials::default();
+    let page = f
+        .service
+        .search_artists_quick("Band", 1, 20, &credentials)
+        .await
+        .unwrap();
+    assert_eq!(page.results[0].artist.id, id(ARTIST));
+    let profile = f
+        .service
+        .browse_artist_profile(&artist(), &credentials)
+        .await
+        .unwrap();
+    assert_eq!(profile.biography.as_deref(), Some("A synthetic biography."));
+    assert_eq!(profile.biography_source.as_deref(), Some("Lidarr metadata"));
+}

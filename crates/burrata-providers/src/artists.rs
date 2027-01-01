@@ -1170,6 +1170,31 @@ impl ArtistService {
         page_size: u32,
         credentials: &ArtistCredentials,
     ) -> Result<ArtistSearchPage, String> {
+        self.search_artists_in(query, page, page_size, credentials, Mode::Complete)
+            .await
+    }
+
+    /// The same search for the playing song's artist card: Lidarr's copy may
+    /// answer first. Its rows carry no aliases.
+    pub async fn search_artists_quick(
+        &self,
+        query: &str,
+        page: u32,
+        page_size: u32,
+        credentials: &ArtistCredentials,
+    ) -> Result<ArtistSearchPage, String> {
+        self.search_artists_in(query, page, page_size, credentials, Mode::Browse)
+            .await
+    }
+
+    async fn search_artists_in(
+        &self,
+        query: &str,
+        page: u32,
+        page_size: u32,
+        credentials: &ArtistCredentials,
+        mode: Mode,
+    ) -> Result<ArtistSearchPage, String> {
         let query = query.trim();
         if query.is_empty() || query.chars().count() > 120 {
             return Err("Artist search must contain 1–120 characters".into());
@@ -1185,7 +1210,7 @@ impl ArtistService {
         let mut provider_succeeded = false;
         let (musicbrainz, discogs) = tokio::join!(
             // Artist Pages also use this aggregate for exact-name and alias decisions.
-            self.search_artists_for_match("musicbrainz", query, page, page_size, credentials),
+            self.artist_search("musicbrainz", query, page, page_size, credentials, mode),
             self.aggregate_discogs_search(
                 query,
                 "artist",
@@ -2608,6 +2633,13 @@ impl ArtistService {
                         log::warn!("Last.fm artist details unavailable: {error}");
                     }
                 }
+            }
+        }
+        if browse && biography.is_none() && artist.provider == "musicbrainz" {
+            if let Some(text) = self.copy_overview(&artist.id).await {
+                push_biography_option(&mut biography_options, "lidarr", Some(text.clone()), None);
+                biography = Some(text);
+                biography_source = Some("Lidarr metadata".into());
             }
         }
         if store_mapping && image_url.is_none() && artist.provider == "musicbrainz" {

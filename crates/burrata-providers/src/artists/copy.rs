@@ -239,22 +239,14 @@ impl ArtistService {
         {
             return Ok((self.musicbrainz_artist_relations(id).await?, false));
         }
-        let copy = |forced: bool| async move {
-            if let Ok(Some(data)) = self.store.get_provider_cache(ARTIST, id) {
-                return Some(data);
-            }
-            if !forced && self.copy_paused() {
-                return None;
-            }
-            let raw = self.copy_get(&format!("artist/{id}")).await?;
-            let data = crate::lidarr_metadata::artist_page(&raw, id)?;
-            let _ = self.store.set_provider_cache(ARTIST, id, &data, COPY_TTL);
-            Some(data)
-        };
-        let mut result = copy_first(copy(false), self.musicbrainz_artist_relations(id)).await;
+        let mut result = copy_first(
+            self.copy_artist(id, false),
+            self.musicbrainz_artist_relations(id),
+        )
+        .await;
         if let Err(error) = &result {
             if temporary(error) && self.copy_paused() {
-                if let Some(data) = copy(true).await {
+                if let Some(data) = self.copy_artist(id, true).await {
                     result = Ok((data, true));
                 }
             }
@@ -270,6 +262,28 @@ impl ArtistService {
             );
         }
         Ok((data, copied))
+    }
+
+    async fn copy_artist(&self, id: &str, forced: bool) -> Option<Value> {
+        if let Ok(Some(data)) = self.store.get_provider_cache(ARTIST, id) {
+            return Some(data);
+        }
+        if !forced && self.copy_paused() {
+            return None;
+        }
+        let raw = self.copy_get(&format!("artist/{id}")).await?;
+        let data = crate::lidarr_metadata::artist_page(&raw, id)?;
+        let _ = self.store.set_provider_cache(ARTIST, id, &data, COPY_TTL);
+        Some(data)
+    }
+
+    /// The copy's biography, for an artist no other source has a text about.
+    pub(super) async fn copy_overview(&self, id: &str) -> Option<String> {
+        if !valid_mbid(id) || crate::storage::catalog_request_is_read_only() {
+            return None;
+        }
+        let data = self.copy_artist(id, false).await?;
+        data["overview"].as_str().map(str::to_owned)
     }
 
     /// The copy's album list has no dates or credits, so it only stands in

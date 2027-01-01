@@ -326,6 +326,11 @@ pub fn artist_page(value: &Value, expected_id: &str) -> Option<Value> {
     let mut row = artist(value).filter(|row| row["id"].as_str() == Some(expected_id))?;
     row["aliases"] = names(&value["artistaliases"]).into();
     row["genres"] = names(&value["genres"]).into();
+    row["overview"] = value["overview"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && text.len() <= 20_000)
+        .into();
     Some(row)
 }
 

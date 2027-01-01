@@ -2404,11 +2404,12 @@ async fn search_artists(
     page: Option<u32>,
     page_size: Option<u32>,
     musicbrainz_only: Option<bool>,
+    quick: Option<bool>,
 ) -> Result<serde_json::Value> {
     service_tool(
         &state,
         "search_artists",
-        serde_json::json!({"query": query, "page": page, "pageSize": page_size, "musicbrainzOnly": musicbrainz_only}),
+        serde_json::json!({"query": query, "page": page, "pageSize": page_size, "musicbrainzOnly": musicbrainz_only, "quick": quick}),
     )
     .await
 }
