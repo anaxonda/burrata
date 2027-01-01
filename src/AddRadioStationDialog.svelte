@@ -4,8 +4,8 @@
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
   import type { RadioStation } from "./RadioView.svelte";
-  import StationSearch from "./StationSearch.svelte";
-  let {onStationsChanged, onClose}: {onStationsChanged: (stations: RadioStation[]) => void; onClose: () => void} = $props();
+  import StationSearch, { type StationSearchState } from "./StationSearch.svelte";
+  let {onStationsChanged, onClose, initialSearch}: {onStationsChanged: (stations: RadioStation[]) => void; onClose: () => void; initialSearch?: StationSearchState} = $props();
   let addMode = $state<"search" | "url">("search");
   let addingStationId = $state(""), stationName = $state(""), stationUrl = $state(""), saving = $state(false), error = $state("");
   let disposed = false;
@@ -35,7 +35,7 @@
 <dialog class="add-radio-dialog" aria-labelledby="add-radio-title" aria-modal="true" use:activate>
   <header><h2 id="add-radio-title">Add radio station</h2><button type="button" aria-label="Close add radio station" onclick={onClose}>×</button></header>
   <Tabs class="add-tabs" label="Add station method" value={addMode} items={[{ id: "search", label: "Search" }, { id: "url", label: "Stream URL" }]} onchange={id => (addMode = id as typeof addMode)} />
-      <div hidden={addMode !== "search"}><StationSearch>{#snippet results(found)}<ul class="search-results" aria-label="Station search results">{#each found as station (station.id)}<li><div><strong>{station.name}</strong><small>{[station.country, stationTags(station, 3).join(" · "), station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || "Internet radio"}</small></div><button disabled={Boolean(addingStationId)} onclick={() => void addSearchStation(station)}>{addingStationId === station.id ? "Adding…" : "Add"}</button></li>{/each}</ul>{/snippet}</StationSearch></div>
+      <div hidden={addMode !== "search"}><StationSearch initial={initialSearch}>{#snippet results(found)}<ul class="search-results" aria-label="Station search results">{#each found as station (station.id)}<li><div><strong>{station.name}</strong><small>{[station.country, stationTags(station, 3).join(" · "), station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || "Internet radio"}</small></div><button disabled={Boolean(addingStationId)} onclick={() => void addSearchStation(station)}>{addingStationId === station.id ? "Adding…" : "Add"}</button></li>{/each}</ul>{/snippet}</StationSearch></div>
       {#if addMode === "url"}
         <form class="station-search custom-station" onsubmit={(event) => { event.preventDefault(); void addCustomStation(); }}><label>Station name<input aria-label="Station name" bind:value={stationName} /></label><label>Stream URL<input aria-label="Stream URL" type="url" bind:value={stationUrl} placeholder="https://…" /></label><button class="primary" disabled={saving || !stationName.trim() || !stationUrl.trim()}>Add stream</button><small>Use a direct audio stream URL. HLS playlists are supported when the app can play them.</small></form>
       {/if}

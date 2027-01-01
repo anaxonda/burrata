@@ -76,6 +76,10 @@ struct RadioBrowserStation {
     favicon: Option<String>,
     tags: Option<String>,
     country: Option<String>,
+    countrycode: Option<String>,
+    state: Option<String>,
+    geo_lat: Option<Value>,
+    geo_long: Option<Value>,
     bitrate: Option<u32>,
     codec: Option<String>,
     language: Option<String>,
@@ -101,6 +105,66 @@ impl From<RadioBrowserStation> for RadioStation {
             codec: bounded_text(value.codec.as_deref().unwrap_or_default(), 40),
             language: bounded_text(value.language.as_deref().unwrap_or_default(), 200),
             is_custom: false,
+        }
+    }
+}
+
+/// Directory location data is a search result, not part of a saved station.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioDirectoryResult {
+    #[serde(flatten)]
+    pub station: RadioStation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<RadioDirectoryLocation>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioDirectoryLocation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    country_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latitude: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    longitude: Option<f64>,
+}
+
+fn is_country_code(value: &str) -> bool {
+    value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+impl From<RadioBrowserStation> for RadioDirectoryResult {
+    fn from(value: RadioBrowserStation) -> Self {
+        let country_code = value
+            .countrycode
+            .as_deref()
+            .map(str::trim)
+            .filter(|code| is_country_code(code))
+            .map(str::to_owned);
+        let region = bounded_text(value.state.as_deref().unwrap_or_default(), 100);
+        let coordinates = value
+            .geo_lat
+            .as_ref()
+            .and_then(Value::as_f64)
+            .zip(value.geo_long.as_ref().and_then(Value::as_f64))
+            .filter(|(latitude, longitude)| {
+                (-90.0..=90.0).contains(latitude) && (-180.0..=180.0).contains(longitude)
+            });
+        let location =
+            (country_code.is_some() || region.is_some() || coordinates.is_some()).then(|| {
+                RadioDirectoryLocation {
+                    country_code,
+                    region,
+                    latitude: coordinates.map(|(latitude, _)| latitude),
+                    longitude: coordinates.map(|(_, longitude)| longitude),
+                }
+            });
+        Self {
+            station: value.into(),
+            location,
         }
     }
 }
@@ -220,7 +284,7 @@ fn station_fingerprint(row: &RadioStation) -> String {
     )
 }
 
-fn remember_directory_results(rows: &[RadioStation]) {
+fn remember_directory_results<'a>(rows: impl IntoIterator<Item = &'a RadioStation>) {
     if let Ok(mut recent) = DIRECTORY_RESULTS.lock() {
         for row in rows {
             if recent.len() == MAX_STATIONS {
@@ -596,7 +660,7 @@ pub async fn search_radio_stations(
     country: Option<String>,
     tag: Option<String>,
     limit: Option<usize>,
-) -> Result<Vec<RadioStation>, String> {
+) -> Result<Vec<RadioDirectoryResult>, String> {
     let query = query.trim();
     if query.chars().count() > 100 || query.chars().any(char::is_control) {
         return Err("Search query must contain at most 100 characters".into());
@@ -618,7 +682,7 @@ pub async fn search_radio_stations(
     let client = radio_http_client(Duration::from_secs(9))?;
     let mut last_error = None;
     let mut succeeded = false;
-    let mut stations = Vec::<(i32, usize, RadioStation)>::new();
+    let mut stations = Vec::<(i32, usize, RadioDirectoryResult)>::new();
     let mut station_indexes = std::collections::HashMap::<String, usize>::new();
     let mut order = 0usize;
     let mut working_mirror = None;
@@ -640,7 +704,12 @@ pub async fn search_radio_stations(
             request = request.query(&[("name", query_variants[attempt].as_str())]);
         }
         if let Some(value) = country.as_deref() {
-            request = request.query(&[("country", value)]);
+            let field = if is_country_code(value) {
+                "countrycode"
+            } else {
+                "country"
+            };
+            request = request.query(&[(field, value)]);
         }
         if let Some(value) = tag.as_deref() {
             request = request.query(&[("tag", value)]);
@@ -656,14 +725,14 @@ pub async fn search_radio_stations(
                     succeeded = true;
                     working_mirror = Some(mirror_index);
                     for entry in entries.into_iter().take(RADIO_NAME_CANDIDATES) {
-                        let station: RadioStation = entry.into();
-                        if !station.id.starts_with("rb:")
-                            || !is_uuid(&station.id[3..])
+                        let row = RadioDirectoryResult::from(entry);
+                        let station = &row.station;
+                        if !is_directory_station_id(&station.id)
                             || validate_stream_url(&station.stream_url).is_err()
                         {
                             continue;
                         }
-                        let score = radio_station_match_score(query.unwrap_or_default(), &station);
+                        let score = radio_station_match_score(query.unwrap_or_default(), station);
                         if score < 0 {
                             continue;
                         }
@@ -673,9 +742,12 @@ pub async fn search_radio_stations(
                             }
                         } else {
                             station_indexes.insert(station.id.clone(), stations.len());
-                            stations.push((score, order, station));
+                            stations.push((score, order, row));
                             order += 1;
                         }
+                    }
+                    if query.is_none() {
+                        break;
                     }
                 }
                 Err(error) => last_error = Some(error),
@@ -693,7 +765,7 @@ pub async fn search_radio_stations(
         .map(|(_, _, station)| station)
         .collect();
     if !burrata_store::storage::is_guest_call() {
-        remember_directory_results(&rows);
+        remember_directory_results(rows.iter().map(|row| &row.station));
     }
     Ok(rows)
 }
@@ -1959,6 +2031,38 @@ mod tests {
     }
 
     #[test]
+    fn directory_result_projects_only_reported_location_and_complete_coordinates() {
+        let result = |location| {
+            let mut entry = json!({
+                "stationuuid": "960e57c5-0601-11e8-ae97-52543be04c81", "name": "Fixture",
+                "url": "https://radio.example/live", "country": "Canada",
+            });
+            entry.as_object_mut().unwrap().extend(location);
+            let row = RadioDirectoryResult::from(
+                serde_json::from_value::<RadioBrowserStation>(entry).unwrap(),
+            );
+            serde_json::to_value(row).unwrap()
+        };
+        let with = |value: Value| value.as_object().unwrap().clone();
+        let located = result(with(
+            json!({"countrycode":"CA", "state":" Québec ", "geo_lat":46.8, "geo_long":-71.2}),
+        ));
+        assert_eq!(located["id"], "rb:960e57c5-0601-11e8-ae97-52543be04c81");
+        assert_eq!(
+            located["location"],
+            json!({"countryCode":"CA", "region":"Québec", "latitude":46.8, "longitude":-71.2})
+        );
+        for fields in [
+            json!({"geo_lat":91.0, "geo_long":23.0}),
+            json!({"geo_lat":20.0, "geo_long":181.0}),
+            json!({"geo_lat":46.8}),
+            json!({"geo_long":"-71.2", "geo_lat":46.8, "state":"bad\nregion", "countrycode":"CA&"}),
+        ] {
+            assert!(result(with(fields)).get("location").is_none());
+        }
+    }
+
+    #[test]
     fn radio_search_matches_tokens_in_any_order_and_ignores_diacritics() {
         let exact = station_for_search("France Inter");
         let unrelated = station_for_search("France Culture");
@@ -2193,8 +2297,9 @@ mod tests {
             .await
             .unwrap();
         assert!(mpr.iter().any(|station| {
-            station.name.to_lowercase().contains("the current")
+            station.station.name.to_lowercase().contains("the current")
                 || station
+                    .station
                     .name
                     .to_lowercase()
                     .contains("minnesota public radio")
@@ -2202,17 +2307,18 @@ mod tests {
         let north = search_radio_stations("The North 103.3".into(), None, None, Some(10))
             .await
             .unwrap();
-        assert!(north.iter().any(
-            |station| station.name.eq_ignore_ascii_case("The North 103.3")
-                && station.stream_url == "https://thenorth1033.streamguys1.com/live"
-        ));
+        assert!(north.iter().any(|station| station
+            .station
+            .name
+            .eq_ignore_ascii_case("The North 103.3")
+            && station.station.stream_url == "https://thenorth1033.streamguys1.com/live"));
         let france_inter = search_radio_stations("inter France".into(), None, None, Some(20))
             .await
             .unwrap();
         assert_eq!(
             france_inter
                 .first()
-                .map(|station| fold_radio_text(&station.name)),
+                .map(|station| fold_radio_text(&station.station.name)),
             Some("france inter".into())
         );
     }
@@ -2296,9 +2402,9 @@ mod tests {
             .await
             .unwrap();
         assert!(stations.iter().all(|station| {
-            station.id.starts_with("rb:")
-                && is_uuid(&station.id[3..])
-                && !station.stream_url.is_empty()
+            station.station.id.starts_with("rb:")
+                && is_uuid(&station.station.id[3..])
+                && !station.station.stream_url.is_empty()
         }));
     }
     #[tokio::test]
