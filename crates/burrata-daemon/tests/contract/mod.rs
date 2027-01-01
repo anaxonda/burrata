@@ -89,6 +89,7 @@ fn tool_names(listing: &Value) -> Vec<String> {
 
 pub async fn run(target: &Target) {
     tools_listing_hides_ui_tools(target).await;
+    artist_places_listings_match_credential(target).await;
     conditional_listing_rechecks_bearer_scope(target).await;
     reads_seeded_data(target).await;
     control_call_with_dry_run(target).await;
@@ -145,6 +146,79 @@ async fn tools_listing_hides_ui_tools(target: &Target) {
     let read_names = tool_names(&read);
     assert!(read_names.iter().any(|name| name == "library_stats"));
     assert!(!read_names.iter().any(|name| name == "create_playlist"));
+}
+
+async fn artist_places_listings_match_credential(target: &Target) {
+    const PRIVATE: &str = "library_artists_by_area";
+    const PUBLIC: &[&str] = &[
+        "search_artist_areas",
+        "list_artists_by_area",
+        "get_artist_popularity",
+    ];
+    let client = Target::client();
+    for (token, full) in [(&target.full_token, true), (&target.read_token, false)] {
+        let mut listings = Vec::new();
+        for path in ["/v1/tools", "/automation/tools", "/v1/commands"] {
+            let (status, listing) = target.get(path, Some(token)).await;
+            assert_eq!(status, 200, "{path}");
+            listings.push((path, listing));
+        }
+        let available = client
+            .get(format!("{}/v1/commands", target.base))
+            .bearer_auth(token)
+            .header(burrata_service::catalog_http::AVAILABLE_TOOLS_HEADER, "1")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        listings.push(("available commands", available));
+        let capabilities = target
+            .call(token, "get_capabilities", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(
+            capabilities["credentialScope"],
+            if full { "full" } else { "read" }
+        );
+        listings.push(("get_capabilities", capabilities));
+
+        for (surface, listing) in listings {
+            let tools = listing["tools"].as_array().expect("tools array");
+            let private = tools.iter().find(|tool| tool["name"] == PRIVATE);
+            assert_eq!(
+                private.is_some(),
+                full,
+                "{surface}: the private tool requires full credentials"
+            );
+            if let Some(tool) = private {
+                assert_eq!(tool["scope"], "read", "{surface}");
+            }
+            for name in PUBLIC {
+                assert!(
+                    tools.iter().any(|tool| tool["name"] == *name),
+                    "{surface}: missing public tool {name}"
+                );
+            }
+        }
+    }
+
+    let arguments = json!({"areaMbid":"10000000-0000-4000-8000-000000000001"});
+    assert_eq!(
+        target
+            .call(&target.read_token, PRIVATE, arguments.clone())
+            .await
+            .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    let owner = target
+        .call(&target.full_token, PRIVATE, arguments)
+        .await
+        .unwrap();
+    assert!(owner["items"].as_array().unwrap().is_empty());
 }
 
 async fn conditional_listing_rechecks_bearer_scope(target: &Target) {

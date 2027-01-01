@@ -41,6 +41,11 @@ impl Principal {
         self == Principal::Full || scope == Some(Scope::Read)
     }
 
+    /// Loopback discovery must also account for reads reserved for the owner.
+    pub fn lists_tool(self, name: &str, scope: Option<Scope>) -> bool {
+        self.allows(scope) && (self == Self::Full || name != "library_artists_by_area")
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Principal::Full => "full",

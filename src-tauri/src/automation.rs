@@ -7358,11 +7358,6 @@ pub(crate) enum AutomationCredentialScope {
 }
 
 impl AutomationCredentialScope {
-    fn allows(self, scope: Option<&str>) -> bool {
-        self.principal()
-            .allows(scope.and_then(burrata_service::Scope::parse))
-    }
-
     fn principal(self) -> burrata_service::Principal {
         match self {
             Self::Full => burrata_service::Principal::Full,
@@ -7408,16 +7403,20 @@ async fn list_tools(
             Json(burrata_service::envelope::unauthorized_list_body()),
         );
     };
-    let mut tools = tool_definitions();
-    tools.retain(|tool| scope.allows(tool["scope"].as_str()));
-    if !s.ui_control_enabled() {
-        tools.retain(|tool| !tool["name"].as_str().is_some_and(drives_ui));
-    }
+    let ui_control = s.ui_control_enabled();
+    let tools: Vec<Value> = burrata_service::catalog::registry()
+        .list()
+        .iter()
+        .filter(|spec| {
+            scope.principal().lists_tool(&spec.name, Some(spec.scope))
+                && (ui_control || !spec.drives_ui())
+        })
+        .map(burrata_service::CommandSpec::tool_definition)
+        .collect();
     (StatusCode::OK, Json(json!({"tools":tools})))
 }
 /// Opt-in detailed listing: every tool definition plus effects, surfaces,
-/// timeout, dry-run/idempotency flags and MCP annotations. The byte-exact
-/// `/automation/tools` listing stays untouched.
+/// timeout, dry-run/idempotency flags and MCP annotations.
 async fn list_commands(
     State(s): State<Arc<AutomationService>>,
     headers: HeaderMap,
@@ -7436,7 +7435,7 @@ async fn list_commands(
         };
     let ui_control = s.ui_control_enabled();
     burrata_service::catalog_http::detailed_listing(&headers, |spec| {
-        scope.principal().allows(Some(spec.scope))
+        scope.principal().lists_tool(&spec.name, Some(spec.scope))
             && permissions.is_none_or(|permissions| permissions.allows(spec.scope))
             && (ui_control || !spec.drives_ui())
     })
@@ -7910,14 +7909,18 @@ mod tests {
         headers.insert("authorization", "Bearer read-token".parse().unwrap());
         let scope = automation_credential_scope(&headers, "full-token", "read-token").unwrap();
         assert_eq!(scope, AutomationCredentialScope::ReadOnly);
-        assert!(scope.allows(tool_scope("wait_for")));
-        for tool in tool_definitions()
-            .iter()
-            .filter(|tool| tool["scope"] != "read")
-        {
-            assert!(!scope.allows(tool_scope(tool["name"].as_str().unwrap())));
+        let principal = scope.principal();
+        assert!(principal.lists_tool("wait_for", Some(burrata_service::Scope::Read)));
+        for spec in burrata_service::catalog::registry().list() {
+            assert_eq!(
+                principal.lists_tool(&spec.name, Some(spec.scope)),
+                spec.scope == burrata_service::Scope::Read
+                    && spec.name != "library_artists_by_area",
+                "{}",
+                spec.name
+            );
         }
-        assert!(!scope.allows(tool_scope("unknown-tool")));
+        assert!(!principal.lists_tool("unknown-tool", None));
         headers.insert("origin", "https://example.invalid".parse().unwrap());
         assert_eq!(
             automation_credential_scope(&headers, "full-token", "read-token"),
