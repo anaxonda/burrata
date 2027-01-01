@@ -2673,12 +2673,26 @@ fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
     // a parent process too so a stuck lock cannot consume the entire CI job.
     const CHILD: &str = "BURRATA_LARGE_SYNC_FIXTURE_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        tokio::runtime::Builder::new_multi_thread()
+        // Only this one-test child owns the process panic hook. Tokio can
+        // catch a worker panic even during runtime drop, after block_on returns.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static PANICKED: AtomicBool = AtomicBool::new(false);
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            PANICKED.store(true, Ordering::SeqCst);
+            previous(info);
+        }));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
             .build()
-            .unwrap()
-            .block_on(run_large_library_sync_fixture());
+            .unwrap();
+        runtime.block_on(run_large_library_sync_fixture());
+        drop(runtime);
+        assert!(
+            !PANICKED.load(Ordering::SeqCst),
+            "large-sync worker panicked"
+        );
         return;
     }
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -5908,6 +5922,52 @@ async fn wait_link(server: &Node, id: &str, name: &str) -> (burrata_remote::Remo
     (client, args)
 }
 
+// Exercise the same handler under the fixture's authenticated caller even
+// after the listener has shut down, or when dropping its future directly.
+async fn dispatch_wait(server: &Node, args: Value) -> Result<Value, burrata_service::CommandError> {
+    use burrata_service::device_sync::{Caller, CALLER};
+    let store = server.store();
+    let caller = Caller {
+        device_id: tokio::task::spawn_blocking(move || store.sync_meta("link:fixture-reader"))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        name: "Reader".into(),
+        owner: true,
+        connections_only: false,
+        local: false,
+    };
+    CALLER
+        .scope(
+            caller,
+            burrata_service::handlers::call(&server.daemon.service.ctx, "device_sync_peer", args),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn dropping_a_dispatched_wait_immediately_releases_its_link() {
+    within(20, async {
+        let (server, client, mut args) = wait_fixture().await;
+        // A busy reply proves the other future owns the link. Leaving select!
+        // drops that future without relying on network disconnect timing.
+        let busy = tokio::select! {
+            result = dispatch_wait(&server, args.clone()) => result,
+            result = dispatch_wait(&server, args.clone()) => result,
+        }
+        .unwrap_err();
+        assert!(busy.message.contains("busy"), "{busy:?}");
+        args["seen"] = json!("previous-process");
+        let reply = within(2, client.call_tool("device_sync_peer", args))
+            .await
+            .unwrap();
+        assert_eq!(reply["changed"], true);
+        server.daemon.shutdown().await;
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn held_wait_refuses_a_second_waiter_and_rechecks_rights_stop_unlink_and_shutdown() {
     use std::time::Duration;
@@ -5985,6 +6045,13 @@ async fn held_wait_refuses_a_second_waiter_and_rechecks_rights_stop_unlink_and_s
                 assert_eq!(again, reply);
             } else {
                 assert!(result.is_err(), "{action}: {result:?}");
+                if action == "shutdown" {
+                    // The HTTP error alone cannot prove the handler was dropped.
+                    let mut probe = args;
+                    probe["seen"] = json!("previous-process");
+                    let reply = within(2, dispatch_wait(&server, probe)).await.unwrap();
+                    assert_eq!(reply["changed"], true);
+                }
             }
         })
         .await;
