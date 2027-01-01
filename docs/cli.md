@@ -1,8 +1,34 @@
 # Burrata CLI
 
-Run `burrata-cli help` for the full command list. For local use, run Burrata with
-its automation endpoint enabled. The CLI reads the discovery file from the app’s
-data directory. Use `--data-dir DIR` or `BURRATA_DATA_DIR` for another profile.
+## Get the CLI
+
+Desktop installers ship the app and its bundled helpers. Obtain the CLI separately.
+On Linux x64, get and verify the [daemon workflow artifact](daemon.md#install),
+which contains both executables. Run `./burrata-cli help` from the extracted
+directory, or add that directory to your shell's `PATH`. An attached CLI needs
+only its own executable.
+
+On macOS and Windows, build the CLI from a checkout with
+`cargo build --release --locked -p burrata-cli`. Run
+`src-tauri/target/release/burrata-cli help` on macOS or
+`.\src-tauri\target\release\burrata-cli.exe help` in Windows PowerShell.
+The Windows TUI uses the line interface. Build `burrata-daemon` as well if you
+want to start a standalone daemon from the CLI.
+
+## Connect to a running app
+
+Start Burrata before attaching. The default profile is `org.burrata.discovery`
+under `$XDG_DATA_HOME` or `~/.local/share` on Linux,
+`~/Library/Application Support` on macOS, or `%APPDATA%` on Windows.
+Use `--data-dir DIR` or `BURRATA_DATA_DIR` for another profile, including the
+standalone daemon's separate `org.burrata.daemon` directory. Check the
+connection with `burrata-cli --read-only status`. The host's automation
+permissions still apply.
+
+Keep the discovery files and any device token file private to your OS account.
+For a remote attachment, use the host's HTTPS address, a device token with
+the access you need, and the verified fingerprint for that address. See
+[daemon network access](daemon.md#network-access).
 
 ```sh
 burrata-cli search 'Song title'
@@ -113,8 +139,11 @@ refer to row 2 on the visible page. `pause-after 2` uses the exact occurrence on
 the queue page. Use `quit` or close standard input to leave the session.
 
 To start and own a loopback daemon, choose a profile directory that does not yet
-exist. Its parent directory must exist. The CLI uses the `burrata-daemon`
-executable next to itself unless you supply `--daemon PATH`.
+exist. Choose an existing parent directory that only your OS account can
+write to. The CLI uses the matching `burrata-daemon` executable next to itself
+unless you supply `--daemon /absolute/path/to/burrata-daemon`. Use the explicit
+path if you installed the CLI on its own. Keep the packaged daemon beside its
+resources.
 
 ```sh
 burrata-cli tui --start-local /path/to/new-private-profile

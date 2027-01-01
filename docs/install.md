@@ -17,6 +17,9 @@ Download only one app installer. Node.js, FFmpeg, yt-dlp and the browser connect
 helper are bundled; you do not need to install them separately. **Source code**
 archives are for developers. Supporting helper packages are optional.
 
+For terminal access or a headless server, see [Get the Burrata CLI](cli.md#get-the-cli)
+and [Install the standalone daemon](daemon.md#install).
+
 ### macOS
 
 1. Open the downloaded DMG and drag **Burrata** into **Applications**.

@@ -4,7 +4,16 @@
 
 ## Install
 
-Linux x64 release builds attach `burrata-daemon-linux-x64-<version>.tar.gz` (workflow artifact `daemon-linux-x64-<commit>`). It is a self-contained directory; keep it together, because the daemon looks for these next to its own executable:
+The Linux x64 job in [Tagged prerelease on GitHub Actions](https://github.com/anaxonda/burrata/actions/workflows/release.yml) publishes a workflow artifact named `daemon-linux-x64-<commit>` for 30 days. Choose the successful run for your release tag or source commit and download that artifact. The archive is separate from the desktop installers and release-page downloads. Sign in to GitHub if required. If the artifact has expired, build from source.
+
+Unzip the downloaded Actions artifact. In the directory with the tarball and its checksum file, run:
+
+```sh
+sha256sum -c burrata-daemon-linux-x64-*.tar.gz.sha256 &&
+  tar -xzf burrata-daemon-linux-x64-*.tar.gz
+```
+
+Keep the extracted files together so the daemon can find its resources:
 
 | Path | What for |
 | --- | --- |
@@ -13,26 +22,29 @@ Linux x64 release builds attach `burrata-daemon-linux-x64-<version>.tar.gz` (wor
 | `tools/` | the same yt-dlp, Node, ffmpeg, ffprobe and fpcalc the desktop app bundles, with their licenses |
 | `youtube-support/bgutil/` | the BgUtils token provider (server build and yt-dlp plugin) YouTube needs, run with the bundled Node |
 
-With `tools/` and `youtube-support/` present the daemon uses the bundled yt-dlp (not the distribution's, which is often too old) and keeps it current with the same verified auto-update the desktop app uses; JavaScript runtime flags are only passed to a yt-dlp that supports them (2025.11.12 or newer). Without them it falls back to `yt-dlp`, `node` and `ffmpeg` on `PATH` and YouTube may not work. Other platforms build from source: `cargo build --release -p burrata-daemon -p burrata-cli` (and `npm run build` for the web UI).
+From the extracted directory, verify the two commands without starting a server:
 
 ```sh
-tar -xzf burrata-daemon-linux-x64-<version>.tar.gz
-mkdir -p ~/.local/opt && mv burrata-daemon-linux-x64-<version> ~/.local/opt/burrata-daemon
-ln -sf ~/.local/opt/burrata-daemon/burrata-cli ~/.local/bin/burrata-cli     # a symlink is fine for the CLI
-install -Dm644 ~/.local/opt/burrata-daemon/burrata-daemon.service ~/.config/systemd/user/burrata-daemon.service
-# edit ExecStart in the unit to ~/.local/opt/burrata-daemon/burrata-daemon, and ReadWritePaths to include your music folder
-systemctl --user daemon-reload
-systemctl --user enable --now burrata-daemon
-loginctl enable-linger "$USER"   # optional: run while logged out
+./burrata-daemon --version
+./burrata-cli help
 ```
 
-Do not copy `burrata-daemon` alone to another directory: it would lose `web/`, `tools/` and `youtube-support/`.
+You can run both by absolute path. If you install the extracted directory at `~/.local/opt/burrata-daemon`, add that directory to your shell's `PATH` to use the bare commands. Start in the foreground with `burrata-daemon --no-speakers`, or use the included Linux user service. For systemd, create the profile and music directories listed in the unit's `ReadWritePaths`. Adjust those paths for custom locations and set `ExecStart` to the installed daemon executable. Then run:
+
+```sh
+install -Dm644 ~/.local/opt/burrata-daemon/burrata-daemon.service ~/.config/systemd/user/burrata-daemon.service
+systemctl --user daemon-reload
+systemctl --user enable --now burrata-daemon
+```
+
+The managed YouTube tools look for `tools/` and `youtube-support/` next to the daemon. A bare executable falls back to tools such as `yt-dlp`, `node` and `ffmpeg` on `PATH` and may have limited YouTube support.
+
+The project supplies no standalone macOS or Windows daemon package. From a checkout, build both executables with `cargo build --release --locked -p burrata-daemon -p burrata-cli`. The default target directory is `src-tauri/target/release/`, with `.exe` filenames on Windows. For the web UI, run `npm ci` and `npm run build` from the checkout, then start the daemon with `--web-ui /absolute/path/to/dist`.
 
 ## First setup on a headless server
 
 ```sh
-burrata-daemon token create --access full --name me           # a device token (see Network access)
-burrata-cli --data-dir ~/.local/share/org.burrata.daemon settings set musicDirectory=/srv/music/burrata
+burrata-cli --data-dir "${XDG_DATA_HOME:-$HOME/.local/share}/org.burrata.daemon" settings set musicDirectory=/srv/music/burrata
 ```
 
 - **Music and download folder.** There is no folder picker on a server. `settings set musicDirectory=/absolute/folder` (tool `update_settings`) sets the folder downloads land in; it must be an absolute path to an existing folder the daemon can write (checked with a throwaway file) and is stored resolved. `playlistDirectories=["/srv/playlists"]` works the same way (existing folders, at most 32). Tool locations (`ytDlpPath` and friends) stay unchangeable through automation. The desktop app keeps its own picker and still refuses these keys over automation.
@@ -43,12 +55,13 @@ burrata-cli --data-dir ~/.local/share/org.burrata.daemon settings set musicDirec
 ## CLI on the same machine
 
 ```sh
-burrata-cli --data-dir ~/.local/share/org.burrata.daemon status
-burrata-cli --data-dir ~/.local/share/org.burrata.daemon library "query"
-burrata-cli --data-dir ~/.local/share/org.burrata.daemon --read-only tools
+profile="${XDG_DATA_HOME:-$HOME/.local/share}/org.burrata.daemon"
+burrata-cli --data-dir "$profile" --read-only status
+burrata-cli --data-dir "$profile" --read-only library "query"
+burrata-cli --data-dir "$profile" tui
 ```
 
-`BURRATA_DATA_DIR` works in place of `--data-dir`.
+These paths use Linux defaults. `BURRATA_DATA_DIR` works in place of `--data-dir`. See the [CLI guide](cli.md#interactive-terminal) to start a private, temporary daemon process from the terminal.
 
 ## Network access
 
