@@ -10290,37 +10290,52 @@ describe("saved recording navigation", () => {
       const guest = scenario.includes("guest");
       const tool = "get_discogs_master_versions";
       const sourceUrl = "https://www.discogs.com/master/42";
+      const previousHttp = mocks.http;
+      const previousConnection = discogsConnectionEnabled;
+      const previousSession = { active: webDevice.active, me: webDevice.me };
+      const requestedTools: string[] = [];
       let finishOffer!: (tools: { tools: { name: string }[] }) => void;
       const pendingOffer = new Promise<{ tools: { name: string }[] }>(resolve => { finishOffer = resolve; });
-      const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        const command = typeof init?.body === "string" ? JSON.parse(init.body).name : null;
-        return Response.json({ structuredContent: { result: command === "get_capabilities" ? await pendingOffer : {} } });
+      const http = new HttpTransport({
+        guest,
+        fetch: async (_input, init) => {
+          const command = typeof init?.body === "string" ? JSON.parse(init.body).name : null;
+          if (typeof command === "string") requestedTools.push(command);
+          return Response.json({ structuredContent: { result: command === "get_capabilities" ? await pendingOffer : {} } });
+        },
       });
-      const http = new HttpTransport({ guest, fetch });
+      if (!guest) {
+        const advertised = ["get_capabilities", "list_search_sources", "search_source", "get_release_tracks"];
+        if (scenario === "advertised paired host") advertised.push(tool);
+        http.setVisibleTools(advertised);
+      }
       mocks.http = http;
-      const originalSupports = http.supports.bind(http);
-      vi.spyOn(http, "supports").mockImplementation(name => name === tool || originalSupports(name));
-      const capabilityReads = vi.spyOn(http, "call");
-      vi.spyOn(http, "advertises").mockImplementation(name => name === tool && scenario === "advertised paired host");
+      discogsConnectionEnabled = true;
       const permissions = { library: { mode: "none" }, searchOnline: true, connectedServices: true, playback: "none",
         browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" },
         saveToDevice: false, downloadOnServer: false } as const;
       webDevice.active = { player: {} as never, http, guest };
-      if (guest) webDevice.me = { kind: "guest", permissions };
+      webDevice.me = guest ? { kind: "guest", permissions } : null;
       discoveryAlbum = { release: { provider: "discogs", id: "42" }, sourceUrl, title: "Discogs Master Fixture", tracks: [], credits: [] };
       discoveryAlbumTracks = [];
       const history = vi.fn().mockResolvedValue({ items: [], nextCursor: null, total: 0, partial: false });
       const baseline = mocks.call.getMockImplementation()!;
       mocks.call.mockImplementation((name, args) => name === tool ? history(args) : baseline(name, args));
-      const offers = () => capabilityReads.mock.calls.filter(([name]) => name === "get_capabilities");
+      const offers = () => requestedTools.filter(name => name === "get_capabilities");
       const disclosure = () => document.querySelector<HTMLButtonElement>(".release-history .history-toggle");
+      let instance: ReturnType<typeof mount> | undefined;
       try {
-        const instance = mount(App, { target: document.body });
-        unmountApp = () => { void unmount(instance); };
+        instance = mount(App, { target: document.body });
+        unmountApp = () => { if (instance) void unmount(instance); };
         await settle();
         expect(offers()).toHaveLength(0);
         document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Search"]')!.click();
-        await settle(); await selectSearchSources(["Discogs"]);
+        if (!guest) {
+          // The owner source picker also checks the deferred Connections read.
+          await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_connections"));
+        }
+        await settle();
+        await selectSearchSources(["Discogs"]);
         [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Albums")!.click();
         const query = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
         query.value = "Discogs Master Fixture";
@@ -10356,9 +10371,16 @@ describe("saved recording navigation", () => {
           await waitFor(() => expect(history).toHaveBeenCalledExactlyOnceWith({ masterId: "42", sourceUrl, cursor: null }));
         }
       } finally {
-        webDevice.active = null;
-        webDevice.me = null;
         finishOffer({ tools: [] });
+        try {
+          if (instance) await unmount(instance);
+        } finally {
+          unmountApp = undefined;
+          mocks.http = previousHttp;
+          mocks.call.mockImplementation(baseline);
+          discogsConnectionEnabled = previousConnection;
+          Object.assign(webDevice, previousSession);
+        }
       }
     },
   );
