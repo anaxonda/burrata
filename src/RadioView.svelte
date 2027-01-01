@@ -72,13 +72,14 @@
       favoriteTrackIds?: string[];
       /** A guest can use the public directory and stations explicitly shared with them. */
       directory?: {
-        canSearch?: boolean; search: StationSearchState; onSearch: (search: StationSearchState) => void; onDraft?: (draft: StationSearchDraft) => void;
+        canSearch?: boolean; browseAllowed?: boolean; session?: object; search: StationSearchState;
+        onSearch: (search: StationSearchState) => void; onDraft?: (draft: StationSearchDraft) => void;
         onOpen: (station: RadioStation) => void; resolveLogo?: StationLogoLookup;
         shared?: { status: "loading" | "ready" | "failed"; retry: () => void };
         favorites?: { stations: RadioStation[]; show: boolean; onShow: (show: boolean) => void; onToggle: (station: RadioStation) => void };
       };
       ownerDiscovery?: {
-        show: boolean; search: StationSearchState; onShow: (show: boolean) => void;
+        show: boolean; browseAllowed?: boolean; search: StationSearchState; onShow: (show: boolean) => void;
         onDraft: (draft: StationSearchDraft) => void; onSearch: (search: StationSearchState) => void;
         onRestore: (state: { show: boolean; search: StationSearchState }) => void;
         onOpen: (station: RadioStation) => void; onPlay?: (station: RadioStation) => void;
@@ -158,10 +159,15 @@
   let searchRestoreRevision = $state(0);
   let ownerResultsScroll: number | undefined;
 
-  function openOwnerResult(station: RadioStation, action: "open" | "play") {
+  function openOwnerResult(station: RadioStation) {
     if (pageElement) ownerResultsScroll = getScrollTop(pageElement);
-    if (action === "play") ownerDiscovery?.onPlay?.(station);
-    else ownerDiscovery?.onOpen(station);
+    ownerDiscovery?.onOpen(station);
+  }
+  function playOwnerResult(station: RadioStation) {
+    if (pageElement && !selectedStation) ownerResultsScroll = getScrollTop(pageElement);
+    const saved = stations.find(row => row.id === station.id);
+    if (saved) onPlayStation(saved);
+    else ownerDiscovery?.onPlay?.(station);
   }
 
   async function returnToOwnerResults() {
@@ -345,19 +351,21 @@
   });
   const selectedStationWebsite = $derived(selectedStation?.homepageUrl || (["main", "mellow", "rock", "global"].includes(selectedStation?.id ?? "") ? selectedStation?.sourceUrl : "") || "");
   const originalStationFavicon = $derived(directStationLogo(selectedStation?.faviconUrl || selectedStation?.favicon));
+  const worldwideGuestStation = $derived(!directory?.favorites?.show && directory?.search.resultFromWorldwide === true &&
+    directory.search.found?.some(station => station.id === selectedStationId));
   const artworkIdentity = $derived(selectedStation ? JSON.stringify([selectedStation.id, selectedStation.streamUrl, originalStationFavicon, selectedStation.homepageUrl]) : "");
   const logoLookup = $derived(directory?.resolveLogo ?? resolveStationLogo);
   let guestArtwork = $state.raw<{ identity: string; lookup: StationLogoLookup; url: string } | null>(null);
   let failedGuestLogo = $state("");
   let recoveredArtwork = $state<Record<string, string>>({});
   const artworkRequests = new Set<string>();
-  const selectedStationFavicon = $derived(directory
+  const selectedStationFavicon = $derived(worldwideGuestStation ? "" : directory
     ? (guestArtwork?.identity === artworkIdentity && guestArtwork.lookup === logoLookup ? guestArtwork.url : null) ||
       (failedGuestLogo !== artworkIdentity ? originalStationFavicon : "")
     : recoveredArtwork[artworkIdentity] || originalStationFavicon);
   $effect(() => {
     const station = selectedStation, identity = artworkIdentity, lookup = logoLookup;
-    if (!directory || !station || (originalStationFavicon && failedGuestLogo !== identity)) return;
+    if (!directory || !station || worldwideGuestStation || (originalStationFavicon && failedGuestLogo !== identity)) return;
     let current = true;
     void lookup(station.id).then(url => {
       if (current && artworkIdentity === identity && logoLookup === lookup && url) guestArtwork = { identity, lookup, url };
@@ -788,18 +796,17 @@
           (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : "", votes === undefined ? "" : `${votes.toLocaleString()} ${votes === 1 ? "vote" : "votes"}`].filter(Boolean).join(" · ")}
         <li class="station-card directory-result" class:active>
           <button type="button" class="station-result-info ec-title" aria-label={station.name} aria-current={active ? "true" : undefined}
-            onclick={() => { selection.select(station.id); if (owner) openOwnerResult(station, "open"); else chooseStation(station); }}>
-            <span class="station-result-logo"><StationLogo stationId={station.id} favicon={owner ? undefined : station.faviconUrl || station.favicon}
-              name={station.name} recover={!owner} lookup={logoLookup} /></span>
+            onclick={() => { selection.select(station.id); if (owner) openOwnerResult(station); else chooseStation(station); }}>
+            <span class="station-result-logo"><StationLogo stationId={station.id} favicon={owner || selection.worldwide ? undefined : station.faviconUrl || station.favicon}
+              name={station.name} recover={!owner && !selection.worldwide} lookup={logoLookup} /></span>
             <span class="station-result-copy"><strong dir="auto">{station.name}</strong><small>{summary || "Internet radio"}</small></span>
           </button>
           <div class="station-result-actions">
             {#if !owner || saved || ownerDiscovery?.onPlay}
               <button type="button" aria-label={`Play ${station.name}`} title="Play station" onclick={() => {
                 selection.select(station.id);
-                if (!owner) playFromCard(station);
-                else if (saved) onPlayStation(station);
-                else openOwnerResult(station, "play");
+                if (owner) playOwnerResult(station);
+                else playFromCard(station);
               }}><span aria-hidden="true">▶</span></button>
             {/if}
             {#if owner && !saved}
@@ -838,11 +845,14 @@
         {@render sharedStationStatus()}
       {:else}
         {#if directory.canSearch !== false}
-          {#key searchRestoreRevision}
-            <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft}
-              emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }}>
-              {#snippet results(found, selection)}{@render directoryRows(found, selection, false)}{/snippet}
-            </StationSearch>
+          {#key directory.session}
+            {#key searchRestoreRevision}
+              <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft}
+                browseWorldwide={directory.browseAllowed === true} browseSession={directory.session}
+                emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }}>
+                {#snippet results(found, selection)}{@render directoryRows(found, selection, false)}{/snippet}
+              </StationSearch>
+            {/key}
           {/key}
         {/if}
         {#if shared.length}
@@ -861,8 +871,8 @@
     {#if !selectedStation}
       {#key searchRestoreRevision}
       <StationSearch initial={ownerDiscovery.search} onFound={ownerDiscovery.onSearch} onDraft={ownerDiscovery.onDraft}
-        map={{ onOpen: station => openOwnerResult(station, "open"),
-          onPlay: ownerDiscovery.onPlay ? station => openOwnerResult(station, "play") : undefined }}>
+        browseWorldwide={ownerDiscovery.browseAllowed === true}
+        map={{ onOpen: openOwnerResult, onPlay: ownerDiscovery.onPlay ? playOwnerResult : undefined }}>
         {#snippet results(found, selection)}{@render directoryRows(found, selection, true)}{/snippet}
       </StationSearch>
       {/key}
@@ -874,7 +884,7 @@
       <div class="radio-directory-options">
         <button type="button" onclick={returnToOwnerResults}>Back to station results</button>
         {#if ownerDiscovery.onPlay || selectedSavedStation}
-          <button type="button" class="primary" onclick={() => selectedSavedStation ? onPlayStation(station) : ownerDiscovery?.onPlay?.(station)}>Play station</button>
+          <button type="button" class="primary" onclick={() => playOwnerResult(station)}>Play station</button>
         {/if}
         {#if !selectedSavedStation}
           <button type="button" disabled={Boolean(savingDirectoryStation)} onclick={() => void saveDirectoryStation(station)}>{savingDirectoryStation ? "Saving…" : "Save station"}</button>

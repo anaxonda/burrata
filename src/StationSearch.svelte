@@ -2,17 +2,23 @@
   import type { RadioStationSearchResult as RadioStation } from "./RadioView.svelte";
   import type { StationBrowseSort } from "./lib/radio-browser-view";
   import type { MapProjection, MapView } from "./lib/radio-map";
-  export type StationDirectorySelection = { selectedId: string; sort: StationBrowseSort; select: (id: string) => void };
+  export type StationDirectorySelection = { selectedId: string; sort: StationBrowseSort; worldwide: boolean; select: (id: string) => void };
   type StationSearchFilters = { query: string; country: string; tag: string };
+  type WorldwideStations = { loadedAt: number; found: RadioStation[] };
   export type StationSearchDraft = StationSearchFilters & {
     region?: string; sort?: StationBrowseSort; mapOpen?: boolean; mapView?: MapView; mapProjection?: MapProjection; manualMapView?: boolean; selectedResultId?: string;
     /** The completed result's filters, when the editable draft has changed. */
     resultFilters?: StationSearchFilters;
+    worldwide?: WorldwideStations;
+    resultFromWorldwide?: true;
+    visibleStations?: number;
   };
 
   function sameFilters(a: StationSearchFilters | undefined, b: StationSearchFilters): boolean {
     return a !== undefined && a.query === b.query && a.country === b.country && a.tag === b.tag;
   }
+  const worldFilters: StationSearchFilters = { query: "", country: "", tag: "" };
+  const stationPageSize = 24;
   export type StationSearchState = StationSearchDraft & { /** Null until a search has answered. */ found: RadioStation[] | null };
 
   type RadioMapComponent = typeof import("./RadioStationMap.svelte").default;
@@ -33,19 +39,24 @@
   import { stationCountries } from "./lib/radio-countries";
   import SortMenu from "./SortMenu.svelte";
   import { modalDialog } from "./lib/modal-dialog";
-  import { preferredStationBrowseView, rememberStationBrowseView, sortStationResults, stationGenreSuggestions, type StationBrowseView } from "./lib/radio-browser-view";
+  import { freshWorldwideStations, locatedWorldwideStations, preferredStationBrowseView, rememberStationBrowseView, sortStationResults,
+    stationGenreSuggestions, worldwideGlobeView, worldwideStationLimit, type StationBrowseView } from "./lib/radio-browser-view";
   import { fitRadioMap, limitMapView, stationPoint, worldView } from "./lib/radio-map";
 
-  let { initial, onFound, onDraft, results, map, emptyHint = "Search for a station to start listening." }: {
+  let { initial, onFound, onDraft, results, map, browseWorldwide = false, browseSession, emptyHint = "Search for a station to start listening." }: {
     initial?: StationSearchState;
     onFound?: (state: StationSearchState) => void;
     onDraft?: (draft: StationSearchDraft) => void;
     results: Snippet<[RadioStation[], StationDirectorySelection]>;
     emptyHint?: string;
+    browseWorldwide?: boolean;
+    browseSession?: object;
     map?: { onOpen: (station: RadioStation) => void; onPlay?: (station: RadioStation) => void };
   } = $props();
 
   const kept = untrack(() => initial);
+  const keptWorldwide = kept?.worldwide && freshWorldwideStations(kept.worldwide.loadedAt) ? kept.worldwide : undefined;
+  const keptResults = kept?.resultFromWorldwide ? keptWorldwide?.found : kept?.found;
   const countries = $derived(map ? stationCountries() : []);
   let searchQuery = $state(kept?.query ?? "");
   let countryFilter = $state(kept?.country ?? "");
@@ -59,7 +70,7 @@
   let mapView = $state.raw<MapView>(kept?.mapView ?? worldView);
   let manualMapView = $state(kept?.manualMapView ?? false);
   let mapProjection = $state<MapProjection>(initialView === "globe" ? "globe" : kept?.mapProjection ?? "map");
-  let selectedResultId = $state(kept?.found?.some(row => row.id === kept.selectedResultId) ? kept.selectedResultId ?? "" : "");
+  let selectedResultId = $state(keptResults?.some(row => row.id === kept?.selectedResultId) ? kept?.selectedResultId ?? "" : "");
   let expanded = $state(false);
   let expandedHeight = $state(0);
   let inlineMapPanel = $state<HTMLElement>();
@@ -67,15 +78,20 @@
   let genreNeedle = $state("");
   let genreOpen = $state(false);
   let genreButton = $state<HTMLButtonElement>();
-  let searchResults = $state<RadioStation[]>(kept?.found ?? []);
+  let searchResults = $state.raw<RadioStation[]>(keptResults ?? []);
+  let worldwide = $state.raw<WorldwideStations | undefined>(keptWorldwide);
+  let resultFromWorldwide = $state(Boolean(kept?.resultFromWorldwide));
   let searching = $state(false);
-  let resultFilters = $state.raw<StationSearchFilters | undefined>(kept?.found
+  let loadingWorldwide = $state(false);
+  let failedWorldwide = $state(false);
+  let resultFilters = $state.raw<StationSearchFilters | undefined>(kept && keptResults
     ? kept.resultFilters ?? { query: kept.query, country: kept.country, tag: kept.tag }
     : undefined);
   let failedFilters = $state.raw<StationSearchFilters>();
   let disposed = false;
   let searchRequest = 0;
   let inFlightFilters: StationSearchFilters | undefined;
+  let visibleLimit = $state(Math.min(worldwideStationLimit, Math.max(stationPageSize, kept?.visibleStations ?? 0)));
   const views = ["list", "map", "globe"] as const;
   const queryId = $props.id();
   const mapId = `${queryId}-map`;
@@ -83,26 +99,44 @@
   const genreId = `${queryId}-genres`;
 
   const filters = $derived({ query: searchQuery.trim(), country: countryFilter.trim(), tag: tagFilter.trim() });
-  const searched = $derived(sameFilters(resultFilters, filters));
+  const worldDraft = $derived(sameFilters(filters, worldFilters));
+  const searched = $derived(sameFilters(resultFilters, filters) && (!resultFromWorldwide || browseWorldwide));
   const unavailable = $derived(sameFilters(failedFilters, filters));
   const currentResults = $derived(searched ? searchResults : []);
   const regions = $derived([...new Set(currentResults.flatMap(row => row.location?.region ? [row.location.region] : []))]
     .sort((a, b) => a.localeCompare(b)));
   const shown = $derived(regionFilter ? currentResults.filter(station => station.location?.region === regionFilter) : currentResults);
   const sortedResults = $derived(sortStationResults(shown, resultSort));
+  const visibleResults = $derived(sortedResults.length > visibleLimit ? sortedResults.slice(0, visibleLimit) : sortedResults);
   const canFilterRegion = $derived(regions.length > 1 ||
     (regions.length === 1 && currentResults.some(station => !station.location?.region)));
   const canSearch = $derived(Boolean([...filters.query].length >= 2 || filters.country || filters.tag));
   const activeResultId = $derived(shown.some(row => row.id === selectedResultId) ? selectedResultId : "");
   const genreOptions = $derived(stationGenreSuggestions(genreNeedle, currentResults.map(station => station.tags)));
   const mapName = $derived(mapProjection === "globe" ? "station globe" : "station map");
+  const worldStatus = $derived(browseWorldwide && worldDraft && (loadingWorldwide || failedWorldwide || (searched && resultFromWorldwide && !currentResults.length)));
 
   onMount(() => { if (map && kept?.mapOpen === undefined) announceDraft(); });
   onDestroy(() => { disposed = true; searchRequest++; });
+  $effect(() => {
+    if (!browseWorldwide) {
+      if (untrack(() => loadingWorldwide)) cancelSearch();
+      return;
+    }
+    const session = browseSession;
+    // Route restoration can replace this instance during the first render.
+    void tick().then(() => {
+      if (!disposed && browseWorldwide && session === browseSession && worldDraft && !searched) void showWorldwide();
+    });
+  });
+
   function draft(): StationSearchDraft {
     return {
       ...filters,
       ...(resultFilters && !searched ? { resultFilters } : {}),
+      ...(worldwide ? { worldwide } : {}),
+      ...(resultFromWorldwide ? { resultFromWorldwide: true } : {}),
+      ...(visibleLimit > stationPageSize ? { visibleStations: visibleLimit } : {}),
       ...(regionFilter ? { region: regionFilter } : {}), ...(map ? { mapOpen } : {}), ...(resultSort !== "match" ? { sort: resultSort } : {}),
       ...(selectedResultId ? { selectedResultId } : {}),
       ...(mapView !== worldView ? { mapView } : {}),
@@ -111,12 +145,15 @@
     };
   }
   function announceDraft() { onDraft?.(draft()); }
+  function cancelSearch() {
+    searchRequest++;
+    searching = false;
+    loadingWorldwide = false;
+    inFlightFilters = undefined;
+  }
   function changeFilters() {
-    if (inFlightFilters && !sameFilters(inFlightFilters, filters)) {
-      searchRequest++;
-      searching = false;
-      inFlightFilters = undefined;
-    }
+    if (inFlightFilters && !sameFilters(inFlightFilters, filters)) cancelSearch();
+    visibleLimit = stationPageSize;
     announceDraft();
   }
   function selectResult(id: string) {
@@ -138,29 +175,71 @@
     const submitted = filters;
     const { query, country, tag } = submitted;
     const request = ++searchRequest;
-    const current = () => !disposed && request === searchRequest && sameFilters(submitted, filters);
+    const session = browseSession;
+    const current = () => !disposed && request === searchRequest && session === browseSession && sameFilters(submitted, filters);
     searching = true;
     inFlightFilters = submitted;
     genreOpen = false;
     failedFilters = undefined;
     try {
       const found = await call<RadioStation[]>("search_radio_stations", { query, country: country || null, tag: tag || null, limit: 20 });
-      if (current()) {
-        searchResults = found;
-        resultFilters = submitted;
-        regionFilter = "";
-        selectedResultId = "";
-        manualMapView = false;
-        mapView = mapOpen && (country || mapProjection === "globe") ? defaultLocationView(found) : worldView;
-        onFound?.({ ...draft(), found });
-      }
+      if (current()) acceptResults(found, submitted, false);
     } catch {
       if (current()) failedFilters = submitted;
     } finally {
       if (!disposed && request === searchRequest) { searching = false; inFlightFilters = undefined; }
     }
   }
+  function acceptResults(found: RadioStation[], submitted: StationSearchFilters, fromWorldwide: boolean) {
+    searchResults = found;
+    resultFilters = submitted;
+    resultFromWorldwide = fromWorldwide;
+    regionFilter = "";
+    selectedResultId = "";
+    visibleLimit = stationPageSize;
+    manualMapView = false;
+    mapView = fromWorldwide || (mapOpen && (submitted.country || mapProjection === "globe")) ? defaultLocationView(found) : worldView;
+    onFound?.({ ...draft(), found });
+  }
+  async function showWorldwide(retry = false) {
+    if (!browseWorldwide || !worldDraft || searching) return;
+    if (!retry && worldwide && freshWorldwideStations(worldwide.loadedAt)) {
+      acceptResults(worldwide.found, worldFilters, true);
+      return;
+    }
+    const request = ++searchRequest;
+    const session = browseSession;
+    const current = () => !disposed && request === searchRequest && browseWorldwide && session === browseSession && worldDraft;
+    searching = true;
+    loadingWorldwide = true;
+    failedWorldwide = false;
+    inFlightFilters = worldFilters;
+    try {
+      const rows = await call<RadioStation[]>("search_radio_stations", { query: "", browse: true });
+      if (current()) {
+        const found = locatedWorldwideStations(rows);
+        worldwide = { loadedAt: Date.now(), found };
+        acceptResults(found, worldFilters, true);
+      }
+    } catch {
+      if (current()) failedWorldwide = true;
+    } finally {
+      if (!disposed && request === searchRequest) {
+        searching = false;
+        loadingWorldwide = false;
+        inFlightFilters = undefined;
+      }
+    }
+  }
+  function clearFilters() {
+    searchQuery = countryFilter = tagFilter = regionFilter = "";
+    genreOpen = false;
+    changeFilters();
+    void showWorldwide();
+  }
+
   function defaultLocationView(rows: RadioStation[]): MapView {
+    if (resultFromWorldwide && !regionFilter) return mapProjection === "globe" ? worldwideGlobeView(rows) : worldView;
     const fitted = fitRadioMap(rows.flatMap(station => {
       const point = stationPoint(station.location);
       return point ? [point] : [];
@@ -182,10 +261,27 @@
   }
   function changeRegion(region: string) {
     regionFilter = region;
+    visibleLimit = stationPageSize;
     if (!shown.some(station => station.id === selectedResultId)) selectedResultId = "";
     manualMapView = false;
     mapView = mapOpen && (region || countryFilter || mapProjection === "globe") ? defaultLocationView(shown) : worldView;
     announceDraft();
+  }
+  function showMoreRows() {
+    visibleLimit = Math.min(visibleLimit + stationPageSize, sortedResults.length);
+    announceDraft();
+  }
+  function observeMoreRows(node: HTMLButtonElement) {
+    if (typeof IntersectionObserver !== "function") return;
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      if (active && entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        showMoreRows();
+      }
+    }, { rootMargin: "0px 0px 160px" });
+    observer.observe(node);
+    return { destroy() { active = false; observer.disconnect(); } };
   }
   async function closeExpanded() {
     expanded = false;
@@ -284,11 +380,31 @@
     </div>
   </form>
 
+  {#if browseWorldwide && (!worldDraft || regionFilter)}
+    <button type="button" class="worldwide-button" onclick={clearFilters}>Clear filters</button>
+  {:else if browseWorldwide && !searched && !searching && !failedWorldwide}
+    <button type="button" class="worldwide-button" onclick={() => void showWorldwide()}>Browse worldwide</button>
+  {/if}
+
+  {#snippet worldwideStatus()}
+    {#if loadingWorldwide}
+      <p class="radio-empty" role="status">Loading stations around the world…</p>
+    {:else if failedWorldwide}
+      <div class="worldwide-status error">
+        <p role="alert">Could not load worldwide stations. Try again, or search by name, country or genre.</p>
+        <button type="button" onclick={() => void showWorldwide(true)}>Retry worldwide stations</button>
+      </div>
+    {:else}
+      <p class="radio-empty" role="status">No stations with map locations are available for worldwide browsing. Try a station search.</p>
+    {/if}
+  {/snippet}
+
   {#snippet mapContents()}
+    {#if worldStatus}{@render worldwideStatus()}{/if}
     {#await loadMap()}
       <div class="map-placeholder" role="status">Loading {mapName}…</div>
     {:then RadioStationMap}
-      <RadioStationMap stations={shown} {sortedResults} view={mapView} projection={mapProjection} {expanded}
+      <RadioStationMap stations={shown} {sortedResults} view={mapView} projection={mapProjection} {expanded} hideEmptyHint={worldStatus}
         selectedId={activeResultId} onSelect={selectResult}
         onView={view => { manualMapView = true; mapView = view; announceDraft(); }}
         onOpen={station => chooseFromMap(station, "open")}
@@ -313,7 +429,8 @@
         {/if}
       </section>
     {/if}
-    <div class="station-search-results" aria-busy={searching}>
+    <div class="station-search-results" aria-busy={searching && !loadingWorldwide}>
+      {#if !mapOpen && worldStatus}{@render worldwideStatus()}{/if}
       {#if map && searched && (currentResults.length || regionFilter)}
         <div class="station-results-heading">
           <h2>{shown.length} {shown.length === 1 ? "station" : "stations"}</h2>
@@ -343,10 +460,15 @@
       {/if}
       {#if unavailable}<p role="alert" class="error">The station directory is unavailable. Try again.</p>{/if}
       {#if shown.length}
-        {@render results(sortedResults, { selectedId: activeResultId, sort: resultSort, select: selectResult })}
-      {:else if searching}
+        {@render results(visibleResults, { selectedId: activeResultId, sort: resultSort, worldwide: resultFromWorldwide, select: selectResult })}
+        {#if visibleLimit < sortedResults.length}
+          {#key visibleLimit}
+            <button type="button" class="show-station-rows" use:observeMoreRows onclick={showMoreRows}>Show more stations</button>
+          {/key}
+        {/if}
+      {:else if searching && !loadingWorldwide}
         <p class="radio-empty" role="status">Searching for stations…</p>
-      {:else if !unavailable}
+      {:else if !unavailable && !worldStatus}
         {#if searched}
           <p class="radio-empty" role="status">No matching stations. Try another country, genre, or name.</p>
         {:else if !canSearch && filters.query}
@@ -397,6 +519,10 @@
   .map-placeholder { display: grid; place-items: center; min-height: 11rem; border-radius: var(--button-radius, 8px); background: var(--raised); color: var(--muted); }
   .radio-empty { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
   .error { padding: 12px; border: 1px solid var(--danger); border-radius: var(--preset-corner, 8px); color: var(--danger); }
+  .worldwide-button, .show-station-rows { margin-block-start: 8px; }
+  .worldwide-status { margin-block-end: 8px; }
+  .worldwide-status p { margin: 0 0 8px; }
+  .station-map-panel .radio-empty, .expanded-station-map .radio-empty { margin-block-end: 8px; }
   .expanded-station-map {
     --map-safe-top: env(safe-area-inset-top, 0px);
     position: fixed;

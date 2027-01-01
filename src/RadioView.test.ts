@@ -18,6 +18,8 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 import { headerDock } from "./lib/header-dock.svelte";
 import RadioView from "./RadioView.svelte";
 import { resetStationLogoCache } from "./lib/radio-station-art";
+import { worldwideStationMaxAge } from "./lib/radio-browser-view";
+import type { StationSearchState } from "./StationSearch.svelte";
 import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
 
 const stations: RadioStation[] = [
@@ -39,6 +41,166 @@ describe("RadioView for a guest", () => {
     await settle();
     return instance;
   };
+
+  it("loads one worldwide collection with optional filters and reuses it on return", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const north = { ...found, faviconUrl: null, location: { latitude: 45, longitude: -74 } };
+    const south = { ...found, id: "rb:560e57c5-0601-11e8-ae97-52543be04c81", name: "Cape Radio",
+      faviconUrl: "https://radio.example/cover", location: { latitude: -34, longitude: 18 } };
+    const fallback = { ...found, id: "filtered", name: "Filter match" };
+    const onSearch = vi.fn(), onOpen = vi.fn(), resolveLogo = vi.fn().mockResolvedValue(null);
+    let finishBrowse!: (stations: RadioStation[]) => void;
+    mocks.call.mockImplementationOnce(() => new Promise<RadioStation[]>(resolve => { finishBrowse = resolve; })).mockResolvedValueOnce([fallback]);
+    const directory = { search: nothing, onSearch, onOpen, resolveLogo, canSearch: true, browseAllowed: true };
+    const switchView = async (name: string) => {
+      [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Station directory view"] button')]
+        .find(button => button.textContent === name)!.click();
+      await settle();
+    };
+    try {
+      await show({ directory });
+      expect(mocks.call.mock.calls).toEqual([["search_radio_stations", { query: "", browse: true }]]);
+      expect(document.querySelector('[aria-label="Station map"]')?.textContent).toContain("Loading stations around the world");
+      finishBrowse([north, { ...found, id: "missing-coordinates" }, south, north]);
+      await import("./RadioStationMap.svelte");
+      await settle();
+      expect(onSearch.mock.lastCall?.[0]).toMatchObject({ found: [north, south], resultFromWorldwide: true });
+      expect(document.querySelectorAll(".map-pin")).toHaveLength(2);
+      expect(document.querySelector('[aria-label="Radio stations"]')?.textContent).toContain("Cape Radio");
+      expect(document.querySelector(".station-result-logo img")).toBeNull();
+      expect(resolveLogo).not.toHaveBeenCalled();
+      await switchView("Globe");
+      await switchView("List");
+      expect(mocks.call).toHaveBeenCalledTimes(1);
+
+      const query = document.querySelector<HTMLInputElement>('[aria-label="Search internet radio"]')!;
+      query.value = "alt";
+      query.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+      expect(mocks.call).toHaveBeenLastCalledWith("search_radio_stations", { query: "alt", country: null, tag: null, limit: 20 });
+      expect(document.querySelector('[aria-label="Radio stations"]')?.textContent).toContain("Filter match");
+      expect(resolveLogo).toHaveBeenCalledWith("filtered");
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Clear filters")!.click();
+      await settle();
+      const restored = onSearch.mock.lastCall?.[0] as StationSearchState;
+      expect(restored).toMatchObject({ query: "", country: "", tag: "", found: [north, south], resultFromWorldwide: true });
+      await cleanup?.();
+      await show({ directory: { ...directory, search: restored } });
+      expect(document.querySelector('[aria-label="Radio stations"]')?.textContent).toContain("Cape Radio");
+      expect(mocks.call).toHaveBeenCalledTimes(2);
+    } finally { canvas.mockRestore(); }
+  });
+
+  it("shows an outage at the map and distinguishes an empty retry", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const onSearch = vi.fn();
+    mocks.call.mockRejectedValueOnce(new Error("Synthetic directory outage")).mockResolvedValueOnce([]);
+    try {
+      await show({ directory: { search: nothing, onSearch, onOpen: vi.fn(), browseAllowed: true } });
+      const map = document.querySelector('[aria-label="Station map"]')!;
+      expect(map.querySelector('[role="alert"]')?.textContent).toContain("Could not load worldwide stations");
+      expect(onSearch).not.toHaveBeenCalled();
+      [...map.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Retry worldwide stations")!.click();
+      await settle();
+      expect(map.querySelector('[role="alert"]')).toBeNull();
+      expect(map.textContent).toContain("No stations with map locations");
+      expect(onSearch).toHaveBeenCalledWith(expect.objectContaining({ resultFromWorldwide: true, found: [] }));
+      expect(mocks.call.mock.calls).toEqual([
+        ["search_radio_stations", { query: "", browse: true }],
+        ["search_radio_stations", { query: "", browse: true }],
+      ]);
+    } finally { canvas.mockRestore(); }
+  });
+
+  it("requests no worldwide stations in favorites or with discovery disabled and ignores an old guest session", async () => {
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
+    const state = writable({ allowed: false, favorites: true, session: {} }), current = fromStore(state);
+    const onSearch = vi.fn();
+    const rows = [{ ...found, location: { latitude: 1, longitude: 1 } }];
+    let finishOld!: (stations: RadioStation[]) => void;
+    mocks.call.mockImplementationOnce(() => new Promise<RadioStation[]>(resolve => { finishOld = resolve; })).mockResolvedValueOnce([]);
+    await show({ directory: { search: nothing, onSearch, onOpen: vi.fn(),
+      get canSearch() { return current.current.allowed; },
+      get browseAllowed() { return current.current.allowed; },
+      get session() { return current.current.session; },
+      favorites: { stations: [], get show() { return current.current.favorites; }, onShow: vi.fn(), onToggle: vi.fn() },
+    } });
+    state.update(value => ({ ...value, allowed: true }));
+    await settle();
+    expect(mocks.call).not.toHaveBeenCalled();
+    state.update(value => ({ ...value, favorites: false, allowed: false }));
+    await settle();
+    expect(mocks.call).not.toHaveBeenCalled();
+    state.update(value => ({ ...value, allowed: true }));
+    await settle();
+    expect(mocks.call).toHaveBeenCalledTimes(1);
+    state.update(value => ({ ...value, session: {} }));
+    await settle();
+    finishOld(rows);
+    await settle();
+    expect(mocks.call).toHaveBeenCalledTimes(2);
+    expect(onSearch).toHaveBeenCalledOnce();
+    expect(onSearch).toHaveBeenLastCalledWith(expect.objectContaining({ found: [] }));
+    expect(document.body.textContent).not.toContain(found.name);
+  });
+
+  it("ignores a late worldwide response after the filters change and refreshes expired results on a later visit", async () => {
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
+    const rows = [{ ...found, location: { latitude: 1, longitude: 1 } }];
+    let finishOld!: (stations: RadioStation[]) => void;
+    mocks.call.mockImplementationOnce(() => new Promise<RadioStation[]>(resolve => { finishOld = resolve; })).mockResolvedValueOnce([]);
+    const onSearch = vi.fn();
+    const directory = { search: nothing, onSearch, onOpen: vi.fn(), browseAllowed: true };
+    await show({ directory });
+    const query = document.querySelector<HTMLInputElement>('[aria-label="Search internet radio"]')!;
+    query.value = "blues";
+    query.dispatchEvent(new Event("input", { bubbles: true }));
+    finishOld(rows);
+    await settle();
+    expect(onSearch).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain(found.name);
+    await cleanup?.();
+    await show({ directory: { ...directory, search: { ...nothing, found: rows, resultFromWorldwide: true,
+      worldwide: { found: rows, loadedAt: Date.now() - worldwideStationMaxAge } } } });
+    expect(mocks.call).toHaveBeenCalledTimes(2);
+    expect(onSearch).toHaveBeenCalledWith(expect.objectContaining({ found: [] }));
+  });
+
+  it("appends worldwide rows on scroll and through the accessible fallback without fetching again", async () => {
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
+    let intersect!: () => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: IntersectionObserverCallback) {
+        intersect = () => callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    const rows = Array.from({ length: 155 }, (_, index) => ({ ...found,
+      id: `rb:960e57c5-0601-11e8-ae97-${String(index).padStart(12, "0")}`,
+      name: `Fixture station ${index + 1}`, location: { latitude: index - 75, longitude: 0 },
+    }));
+    const onSearch = vi.fn(), onDraft = vi.fn(), resolveLogo = vi.fn().mockResolvedValue(null);
+    mocks.call.mockResolvedValueOnce(rows);
+    try {
+      await show({ directory: { search: nothing, onSearch, onDraft, onOpen: vi.fn(), resolveLogo, browseAllowed: true } });
+      const stations = () => document.querySelectorAll('[aria-label="Radio stations"] li').length;
+      expect(document.querySelector(".station-results-heading h2")?.textContent).toBe("150 stations");
+      expect(stations()).toBe(24);
+      intersect();
+      await settle();
+      expect(stations()).toBe(48);
+      const next = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Show more stations");
+      next()!.click();
+      await settle();
+      expect(stations()).toBe(72);
+      expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibleStations: 72 }));
+      expect(mocks.call).toHaveBeenCalledOnce();
+      expect(resolveLogo).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
 
   it("searches the directory and recovers a missing station logo", async () => {
     mocks.call.mockImplementation(async (command: string) => {
@@ -545,13 +707,37 @@ describe("RadioView for a guest", () => {
 });
 
 describe("RadioView", () => {
+  it("loads worldwide stations only when the owner opens Discover stations", async () => {
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
+    const view = writable(false), current = fromStore(view);
+    const found = [{ ...stations[0]!, id: "rb:960e57c5-0601-11e8-ae97-52543be04c81", location: { latitude: 0, longitude: 0 } }];
+    mocks.call.mockImplementation(async (command: string) => command === "search_radio_stations" ? found : stations);
+    const onSearch = vi.fn();
+    const instance = mount(RadioView, { target: document.body, props: {
+      onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: stations,
+      ownerDiscovery: { get show() { return current.current; }, browseAllowed: true,
+        search: { query: "", country: "", tag: "", found: null }, onShow: view.set,
+        onSearch, onDraft: vi.fn(), onRestore: vi.fn(), onOpen: vi.fn(), onSave: vi.fn() },
+    } });
+    cleanup = () => { void unmount(instance); };
+    await tick();
+    expect(mocks.call.mock.calls.some(([command]) => command === "search_radio_stations")).toBe(false);
+    expect(document.querySelector(".station-search")).toBeNull();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Discover stations")!.click();
+    await vi.waitFor(() => expect(onSearch).toHaveBeenCalledWith(expect.objectContaining({ found })));
+    expect(mocks.call.mock.calls.filter(([command]) => command === "search_radio_stations")).toEqual([
+      ["search_radio_stations", { query: "", browse: true }],
+    ]);
+  });
+
   it("opens the owner's directory results without playing or saving a station", async () => {
     const found: RadioStation = {
       id: "rb:960e57c5-0601-11e8-ae97-52543be04c81", name: "Unstored fixture",
-      streamUrl: "https://radio.example.test/live", sourceUrl: "https://www.radio-browser.info/",
+      streamUrl: "https://radio.example.test/live", sourceUrl: "https://www.radio-browser.info/", location: { latitude: 47, longitude: -73 },
     };
     const onOpen = vi.fn(), onPlay = vi.fn(), onSave = vi.fn().mockResolvedValue(undefined);
     const route = writable(""), current = fromStore(route);
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     mocks.call.mockResolvedValue(stations);
     const instance = mount(RadioView, { target: document.body, props: {
       onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: stations,
@@ -559,7 +745,8 @@ describe("RadioView", () => {
       ownerDiscovery: { show: true, search: { query: "", country: "CA", tag: "", found: [found] },
         onDraft: vi.fn(), onSearch: vi.fn(), onShow: () => route.set(""), onRestore: vi.fn(), onOpen, onPlay, onSave },
     } });
-    cleanup = () => { void unmount(instance); };
+    cleanup = () => { void unmount(instance); canvas.mockRestore(); };
+    await import("./RadioStationMap.svelte");
     for (let i = 0; i < 10; i++) await Promise.resolve();
     await tick();
     const page = document.querySelector<HTMLElement>(".radio-page")!;
@@ -568,14 +755,25 @@ describe("RadioView", () => {
     expect(onOpen).toHaveBeenCalledWith(found);
     expect(onPlay).not.toHaveBeenCalled();
     expect(onSave).not.toHaveBeenCalled();
+    document.querySelector<HTMLButtonElement>(`[aria-label="Play ${found.name}"]`)!.click();
+    expect(onPlay).toHaveBeenCalledWith(found);
+    expect(onSave).not.toHaveBeenCalled();
+    await tick();
+    // The row's selection already opened the map cluster. Its Play action is independent too.
+    document.querySelector<HTMLButtonElement>(`[aria-label="Play ${found.name} from map"]`)!.click();
+    expect(onPlay).toHaveBeenCalledTimes(2);
+    expect(onSave).not.toHaveBeenCalled();
     route.set(found.id);
     await tick();
     expect(document.querySelector(".radio-page h1")?.textContent).toBe(found.name);
     expect(mocks.call.mock.calls.map(([tool]) => tool)).toEqual(["get_radio_stations"]);
+    [...document.querySelectorAll("button")].find(button => button.textContent === "Play station")!.click();
+    expect(onPlay).toHaveBeenCalledTimes(3);
+    expect(onSave).not.toHaveBeenCalled();
     [...document.querySelectorAll("button")].find(button => button.textContent === "Save station")!.click();
     await tick();
     expect(onSave).toHaveBeenCalledWith(found);
-    expect(onPlay).not.toHaveBeenCalled();
+    expect(onPlay).toHaveBeenCalledTimes(3);
 
     page.scrollTop = 0;
     [...document.querySelectorAll("button")].find(button => button.textContent === "Back to station results")!.click();
