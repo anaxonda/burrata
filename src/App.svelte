@@ -12,6 +12,7 @@
   import { discoveryTypeItems, isDiscoveryDestination, MUSIC_DISCOVERY_TYPES, type DiscoveryDestination } from "./lib/search-results";
   import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
   import { liveArtistDraft, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
+  import { artistPlacesSnapshotRows, stripArtistPlaces, type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState } from "./lib/artist-places";
   import { stripWorksResults, workDiscoverySnapshotRows, worksDraft, type WorksDiscoveryState } from "./lib/works-discovery";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { createStationLogoResolver, directStationLogo, radioCover, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
@@ -425,10 +426,20 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     && supports("catalog_artist_suggestions") && supports("list_composer_works")
     && supports("get_catalog_work") && supports("list_work_recordings"));
   const worksDiscoveryAllowed = $derived(worksLibraryAllowed || worksPublicAllowed);
+  const artistPlacesAllowed = $derived(discoveryOnlineAllowed && canOpenGuestCatalogProvider("musicbrainz")
+    && availableSources.find(source => source.id === "musicbrainz")?.enabled !== false
+    && supports("search_artist_areas") && supports("list_artists_by_area")
+    && (!hostTools || webDevice.hostTool("search_artist_areas") && webDevice.hostTool("list_artists_by_area")));
+  const artistPlacesLibraryAllowed = $derived(artistPlacesAllowed && hostTools && !webDevice.active?.guest && !capabilities().guest
+    && supports("library_artists_by_area") && webDevice.hostTool("library_artists_by_area")
+    && (!capabilities().web || capabilities().embedded || transport().advertises?.("library_artists_by_area") === true));
+  const artistPlacesPopularityAllowed = $derived(artistPlacesAllowed && supports("get_artist_popularity")
+    && (!hostTools || webDevice.hostTool("get_artist_popularity")));
   const discoveryDestinations = $derived<DiscoveryDestination[]>([
     ...(discoveryRadioAllowed ? ["radio" as const] : []),
     ...(liveDiscoveryAllowed ? ["concerts" as const, "venues" as const] : []),
     ...(worksDiscoveryAllowed ? ["works" as const] : []),
+    ...(artistPlacesAllowed ? ["places" as const] : []),
   ]);
   let liveDiscoveryScope = $state(0);
   $effect(() => {
@@ -436,6 +447,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     void guestGrant;
     untrack(() => { liveDiscoveryScope++; });
   });
+  const artistPlacesScope = $derived(`${liveDiscoveryScope}:${artistPlacesAllowed}:${artistPlacesLibraryAllowed}:${artistPlacesPopularityAllowed}`);
   const worksDiscoveryScope = $derived(`${liveDiscoveryScope}:${worksLibraryAllowed}:${worksPublicAllowed}`);
   const pageViews = $derived(page.views ? LIBRARY_VIEW_SECTIONS.filter(section => page.views!.includes(section.id)) : LIBRARY_VIEW_SECTIONS);
   // "Start a party": the host must allow this guest and be able to run one.
@@ -519,6 +531,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const loadArtistPage = () => import("./ArtistPage.svelte").then(module => module.default);
   const loadRadioView = () => import("./RadioView.svelte").then(module => module.default);
   const loadLiveConcerts = () => import("./LiveConcerts.svelte").then(module => module.default);
+  const loadArtistPlaces = () => import("./ArtistPlaces.svelte").then(module => module.default);
   const loadWorksDiscovery = () => import("./WorksDiscovery.svelte").then(module => module.default);
   const loadRemotePlaylists = () => import("./RemotePlaylists.svelte").then(module => module.default);
   const loadRemotePlaylistDetail = () => import("./RemotePlaylistDetail.svelte").then(module => module.default);
@@ -840,7 +853,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     setItem: (key: string, value: string) => localStorage.setItem(key, value),
     removeItem: (key: string) => localStorage.removeItem(key),
   };
-  import { call, desktop, playable, listen, capabilities, supports } from "./lib/api";
+  import { call, desktop, playable, listen, capabilities, supports, transport } from "./lib/api";
   import { confirmDialog } from "./lib/confirm.svelte";
   /** True only inside the Tauri app (the startup handshake, backup hydration and native playback adoption are desktop-only). */
   const tauriApp = () => capabilities().tauri;
@@ -873,6 +886,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     | "concerts"
     | "venues"
     | "works"
+    | "places"
     | "search"
     | "favorites"
     | "collections"
@@ -973,6 +987,26 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let worksViewInstance: { draft: () => string; captureNavigation: () => WorksDiscoveryState } | undefined;
   $effect(() => {
     if (view !== "works" || worksDiscoveryAllowed && worksDiscovery?.scope === worksDiscoveryScope) return;
+    untrack(() => { query = ""; void navigate("search", false); });
+  });
+  type ArtistPlacesRoute = { scope: string; entry: ArtistPlacesEntry; snapshotKey?: string };
+  type ArtistPlacesView = ArtistPlacesRoute & {
+    key: number; state?: ArtistPlacesState; connection: ReturnType<typeof transport>; grant: string;
+  };
+  let artistPlaces = $state.raw<ArtistPlacesView>();
+  let artistPlacesInstance: { captureNavigation: () => ArtistPlacesState } | undefined;
+  let previousArtistPlacesScope: string | undefined;
+  function currentArtistPlaces(active?: ArtistPlacesView) {
+    return Boolean(active && artistPlacesAllowed && active.scope === artistPlacesScope
+      && active.grant === guestGrant && active.connection === transport());
+  }
+  $effect(() => {
+    const scope = artistPlacesScope;
+    if (previousArtistPlacesScope !== undefined && previousArtistPlacesScope !== scope) {
+      providerNavigationSnapshots.invalidateAccount("artist-places", previousArtistPlacesScope);
+    }
+    previousArtistPlacesScope = scope;
+    if (view !== "places" || currentArtistPlaces(artistPlaces)) return;
     untrack(() => { query = ""; void navigate("search", false); });
   });
   let searchNavigationSnapshotKey = $state<string|null>(null);
@@ -3756,7 +3790,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     artistScrollRestore = { top };
   }
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history">("overview");
-  type Route = { settingsHome?: boolean; phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; radioFavorites?: boolean; radioDiscovery?: RadioDiscoveryRoute; liveDiscovery?: LiveDiscoveryRoute; worksDiscovery?: WorksDiscoveryRoute; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; searchKinds?: SearchKind[]; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
+  type Route = { settingsHome?: boolean; phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; radioFavorites?: boolean; radioDiscovery?: RadioDiscoveryRoute; liveDiscovery?: LiveDiscoveryRoute; worksDiscovery?: WorksDiscoveryRoute; artistPlaces?: ArtistPlacesRoute; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; searchKinds?: SearchKind[]; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
     route: Route;
     back: Route[];
@@ -5814,12 +5848,22 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       snapshot: state, rows: workDiscoverySnapshotRows(state), stripRows: stripWorksResults });
     return { scope, draft, snapshotKey };
   }
+  function captureArtistPlaces(): ArtistPlacesRoute | undefined {
+    if (view !== "places" || !artistPlaces || !currentArtistPlaces(artistPlaces)) return undefined;
+    const { entry, scope } = artistPlaces;
+    const state = artistPlacesInstance?.captureNavigation() ?? artistPlaces.state;
+    if (!state) return { scope, entry };
+    const snapshotKey = `route-places:${++navigationSnapshotSequence}`;
+    providerNavigationSnapshots.put({ kind: "artist-places", key: snapshotKey, accountScope: scope,
+      snapshot: state, rows: artistPlacesSnapshotRows(state), stripRows: stripArtistPlaces });
+    return { scope, entry, snapshotKey };
+  }
   function captureRoute(): Route {
     const radioDiscovery = view === "radio" ? {
       fromSearch: radioFromSearch, stationSearch,
       controls: radioViewInstance?.captureDiscoveryNavigation() ?? pendingRadioNavigation,
     } : undefined;
-    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, radioDiscovery, radioFavorites: view === "radio" && showRadioFavorites, liveDiscovery: captureLiveDiscovery(), worksDiscovery: captureWorksDiscovery(), settingsCategory: view === "settings" ? settingsCategory : undefined, settingsHome: view === "settings" ? settingsHome : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchKinds: view === "search" && !searchRelease ? searchComponent?.discoveryKinds() : undefined, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table ? getScrollTop(table) : 0 };
+    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, radioDiscovery, radioFavorites: view === "radio" && showRadioFavorites, liveDiscovery: captureLiveDiscovery(), worksDiscovery: captureWorksDiscovery(), artistPlaces: captureArtistPlaces(), settingsCategory: view === "settings" ? settingsCategory : undefined, settingsHome: view === "settings" ? settingsHome : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchKinds: view === "search" && !searchRelease ? searchComponent?.discoveryKinds() : undefined, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table ? getScrollTop(table) : 0 };
   }
   function rememberRoute(overrides: Partial<Route> = {}) {
     routeRestorationEpoch++; restoringRoute = false; restoringNativeArtistSnapshot = false;
@@ -5946,6 +5990,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     if (isLiveDiscovery(route.view) && !liveDiscoveryAllowed) route = { ...route, view: "search", query: "", searchNavigationSnapshotKey: null };
     if (route.view === "works" && !worksDiscoveryAllowed) route = { ...route, view: "search", query: "", searchNavigationSnapshotKey: null };
+    if (route.view === "places" && !artistPlacesAllowed) route = { ...route, view: "search", query: "", searchNavigationSnapshotKey: null };
     const restorationEpoch = ++routeRestorationEpoch;
     let expectedNavigationRequest = navigationRequest + 1;
     restoringRoute = true;
@@ -5987,6 +6032,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         worksDiscovery = { key: ++navigationSnapshotSequence, scope, draft: saved?.draft ?? "",
           state: saved?.snapshotKey
             ? providerNavigationSnapshots.get<WorksDiscoveryState>("works-discovery", saved.snapshotKey, scope) ?? undefined
+            : undefined };
+      }
+      if (route.view === "places") {
+        const scope = artistPlacesScope;
+        const saved = route.artistPlaces?.scope === scope ? route.artistPlaces : undefined;
+        artistPlacesInstance = undefined;
+        artistPlaces = { key: ++navigationSnapshotSequence, scope, entry: saved?.entry ?? {}, connection: transport(), grant: guestGrant,
+          state: saved?.snapshotKey
+            ? providerNavigationSnapshots.get<ArtistPlacesState>("artist-places", saved.snapshotKey, scope) ?? undefined
             : undefined };
       }
       if (route.settingsCategory && allowsSetting(browserRows, route.settingsCategory)) { settingsCategory = route.settingsCategory; settingsHome = route.settingsHome ?? false; }
@@ -7342,6 +7396,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     if (!isLiveDiscovery(next)) liveDiscovery = undefined;
     if (next !== "works") { worksDiscovery = undefined; worksViewInstance = undefined; }
+    if (next !== "places") { artistPlaces = undefined; artistPlacesInstance = undefined; }
     if (next !== "search") clearSearchPanelInstance();
     if (next !== "artist") clearNativeArtistInstance();
     if (next === "search" && !restoringRoute) {
@@ -10990,6 +11045,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   );
   const pageHeading = $derived(
     view === "directory-browser" ? "Folders"
+      : view === "places" ? "Artists by place"
       : view === "search" && searchRelease ? "Album"
       : view === "library" && libraryBrowser.entity?.kind === "album" ? "Album"
       : view === "artist" && (spotifyAlbumId || openSpotifyAlbumTitle !== null) ? "Album"
@@ -11739,17 +11795,43 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (destination === "concerts" && target?.song) {
       void openLiveDiscovery({ artist: { name: draft }, song: target.song });
     } else if (destination === "radio") {
-      const prior = (isLiveDiscovery(view) || view === "works") && [...backRoutes].reverse().find(route => route.view === "radio");
+      const prior = (isLiveDiscovery(view) || view === "works" || view === "places") && [...backRoutes].reverse().find(route => route.view === "radio");
       if (prior && discoveryRadioAllowed && !restoringRoute) {
         leaveNowPlaying();
         rememberRoute();
         void restoreRoute(prior);
       } else openRadioFromSearch(draft, target?.country);
+    } else if (destination === "places") {
+      void openArtistPlaces({ draft });
     } else if (destination === "works") {
       void openWorksDiscovery(draft);
     } else {
       void openLiveDiscovery({ mode: destination, query: liveDiscoveryText(draft) });
     }
+  }
+  async function openArtistPlaces(entry: ArtistPlacesEntry = {}, fromAddress = false) {
+    if (!artistPlacesAllowed || restoringRoute || (entry.source === "library" && !artistPlacesLibraryAllowed)) return;
+    const scope = artistPlacesScope;
+    const fromDiscovery = isLiveDiscovery(view) || view === "works" || view === "radio" && radioFromSearch;
+    const prior = !fromAddress && fromDiscovery && [...backRoutes].reverse().find(route =>
+      route.view === "places" && route.artistPlaces?.scope === scope && route.artistPlaces.entry.source !== "library");
+    if (!fromAddress) {
+      leaveNowPlaying();
+      rememberRoute();
+    }
+    if (prior) { await restoreRoute(prior); return; }
+    artistPlacesInstance = undefined;
+    artistPlaces = { key: ++navigationSnapshotSequence, scope, entry, connection: transport(), grant: guestGrant };
+    if (phone) phoneHome = false;
+    await navigate("places", false);
+  }
+  function callArtistPlaces<T>(active: ArtistPlacesView, command: string, args: Record<string, unknown>) {
+    if (view !== "places" || !currentArtistPlaces(active) || active.key !== artistPlaces?.key
+      || (command === "library_artists_by_area" && !artistPlacesLibraryAllowed)
+      || (command === "get_artist_popularity" && !artistPlacesPopularityAllowed)) {
+      return Promise.reject(new Error("Artists by place access changed"));
+    }
+    return active.connection.call<T>(command, args);
   }
   async function openWorksDiscovery(value: string, fromAddress = false) {
     if (!worksDiscoveryAllowed || restoringRoute) return;
@@ -13957,7 +14039,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const timer = setTimeout(() => markFailuresSeen(ids), FAILED_NOTICE_MS);
     return () => clearTimeout(timer);
   });
-  const phoneViewTab = $derived<PhoneTabId | null>(view === "search" || view === "works" || isLiveDiscovery(view) || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
+  const phoneViewTab = $derived<PhoneTabId | null>(view === "places" ? (artistPlaces?.entry.source === "library" ? "library" : "search") : view === "search" || view === "works" || isLiveDiscovery(view) || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
     if (view === "history") return "history";
@@ -14034,10 +14116,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const phoneListOwnsNavigation = $derived(phone && !phoneHomeShown && !autotagReviewId && (
     phoneRoot === "playlists" || phoneRoot === "radio" ||
     (view === "library" && (!mediaServerScope || mediaServerStatus(mediaServerScope)?.visible)) || playlistHeroVisible ||
-    view === "artist" || view === "radio" || view === "works" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
+    view === "artist" || view === "radio" || view === "works" || view === "places" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   const hideDesktopListTitle = $derived(!phone && (
-    view === "library" || view === "artist" || view === "radio" || view === "works" || isLiveDiscovery(view) ||
+    view === "library" || view === "artist" || view === "radio" || view === "works" || view === "places" || isLiveDiscovery(view) ||
     (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   /** Deletes the WHOLE listening history (not just the filtered view), after an explicit confirmation with the real total and an Export-first option. */
@@ -14477,7 +14559,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => { bar.stop(); npBarAway = false; document.removeEventListener("keydown", show, true); panel.removeEventListener("focusin", focused); };
   });
   /** A sub-page with no history behind it (pasted link, restored session): Back goes to its tab's first page, never nowhere. */
-  const orphanSubPage = $derived(phone && backRoutes.length === 0 && (Boolean(searchRelease) || view === "artist" || view === "works"));
+  const orphanSubPage = $derived(phone && backRoutes.length === 0 && (Boolean(searchRelease) || view === "artist" || view === "works" || view === "places"));
   const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen || orphanSubPage ||
     (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
   async function pageBack(): Promise<void> {
@@ -14606,6 +14688,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         case "radio": if (target.stationId) selectedRadioStationId = target.stationId; await navigate("radio", false); break;
         case "concerts": case "venues":
           if (liveDiscoveryAllowed) await openLiveDiscovery({ mode: target.kind }, true);
+          else { query = ""; await navigate("search", false); }
+          break;
+        case "places":
+          if (artistPlacesAllowed) await openArtistPlaces({}, true);
           else { query = ""; await navigate("search", false); }
           break;
         case "works":
@@ -15674,6 +15760,22 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 <LazyView loader={loadSearchPanel} label="search" componentProps={{ ...searchPanelProps, partyButton: phone ? partyButton : undefined }} onInstance={captureSearchPanelInstance} />{/if}
     {:else if view === "radio"}
       <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioDiscoveryTabs, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
+    {:else if view === "places" && artistPlaces && currentArtistPlaces(artistPlaces)}
+      {@const active = artistPlaces}
+      {#if active.entry.source !== "library"}{@render discoveryTabs("places")}{/if}
+      {#key active.key}
+        <LazyView loader={loadArtistPlaces} label="Artists by place" pendingActions={phone ? mobileListPrelude : undefined}
+          onInstance={instance => {
+            if (artistPlaces?.key === active.key) artistPlacesInstance = (instance ?? undefined) as typeof artistPlacesInstance;
+          }}
+          componentProps={{
+            call: (command: string, args: Record<string, unknown>) => callArtistPlaces(active, command, args),
+            entry: active.entry, initialState: active.state, allowLibrary: artistPlacesLibraryAllowed,
+            allowPopularity: artistPlacesPopularityAllowed, onNavigate: rememberRoute,
+            onBack: () => { if (backRoutes.length) void pageBack(); else void openSearchFromDiscovery("all"); },
+            onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name, true),
+          }} />
+      {/key}
     {:else if view === "works" && worksDiscovery && worksDiscoveryAllowed && worksDiscovery.scope === worksDiscoveryScope}
       {@const active = worksDiscovery}
       {@render discoveryTabs("works")}
@@ -15760,7 +15862,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p>Enable the server in Connections to browse its library.</p>
       {/if}
     {:else if view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)}
-      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobilePartyBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), listeningSorts: hostTools, page, onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, ...(hostTools ? {} : { onSearchAlbumYouTube: undefined, onSearchAlbumSoulseek: undefined, soulseekSearchAvailable: false, onOpenComposerArtist: undefined }), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ onBrowseByPlace: artistPlacesLibraryAllowed ? () => void openArtistPlaces({ source: "library" }) : undefined, mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobilePartyBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), listeningSorts: hostTools, page, onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, ...(hostTools ? {} : { onSearchAlbumYouTube: undefined, onSearchAlbumSoulseek: undefined, soulseekSearchAvailable: false, onOpenComposerArtist: undefined }), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
     {:else}
       {#snippet mainTrackActions()}
       {#if view !== "library"}

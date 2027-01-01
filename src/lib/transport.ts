@@ -60,6 +60,8 @@ export interface Transport {
   supports?(command: string): boolean;
   /** Whether this session may use the named server tool, when known. */
   allows?(tool: string): boolean;
+  /** A positive tool advertisement is required for some owner-only controls. */
+  advertises?(tool: string): boolean;
 }
 
 /** Adapter over window.__TAURI__; reads the global lazily on every use. */

@@ -2706,6 +2706,19 @@
   {#if onOpenDiscovery && availableDestinations.length && kind === "all" && searchMode === "online" && !filtersOpen}
     <DiscoveryShortcuts destinations={availableDestinations} draft={text} idle={!submitted && !text.trim()} onOpen={onOpenDiscovery} />
   {/if}
+  {#if !guest && !webDevice.partyPage && !text.trim() && !submitted && !filtersOpen && !searchHistoryOpen && searchHistory.length}
+    <section class="landing-recent-searches" aria-label="Recent searches">
+      <h2>Recent searches</h2>
+      <ul>
+        {#each searchHistory.slice(0, 5) as entry (entry.query.toLocaleLowerCase())}
+          <li><button type="button" onclick={() => restoreSearchHistory(entry)}>{entry.query}</button></li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+  {#if kind === "artists" && availableDestinations.includes("places") && !filtersOpen}
+    <div class="search-active-filters"><button type="button" class="search-filter-chip" onclick={() => onOpenDiscovery?.("places", "")}>By place</button></div>
+  {/if}
   {#if submitted}
     <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone} role="group" aria-label="Refine results" inert={phone && filtersOpen}>
       <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result"
@@ -2910,6 +2923,13 @@
   .recording-credits button{border:0;padding:0;background:none;color:var(--accent);text-decoration:underline;text-align:left}
   .search-toolbar { display:contents; }
   .initial-type-tabs { min-width: 0; }
+  .landing-recent-searches { min-width: 0; padding: 4px var(--search-inline-inset, 12px); }
+  .landing-recent-searches h2 { font-size: .84rem; margin: 0 0 4px; color: var(--muted); }
+  .landing-recent-searches ul { display: flex; flex-wrap: wrap; gap: 3px 5px; list-style: none; margin: 0; padding: 0; }
+  .landing-recent-searches li { min-width: 0; max-width: 100%; }
+  .landing-recent-searches button { min-height: 44px; max-width: 100%; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+  :global(.app-shell.phone) .landing-recent-searches { padding-inline: 12px; }
+
   .search-control-label { color: var(--muted); font-size: .78rem; white-space: nowrap; }
   .search-type-group { display: flex; align-items: center; gap: .4rem; min-width: 0; }
   .search-active-filters { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto; padding: 2px; }

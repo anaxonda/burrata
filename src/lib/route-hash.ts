@@ -16,7 +16,7 @@ export type HashTarget =
   | { kind: "playlist"; id: string }
   | { kind: "favorites" } | { kind: "history" } | { kind: "downloads" } | { kind: "folders" }
   | { kind: "radio"; stationId?: string }
-  | { kind: "concerts" } | { kind: "venues" } | { kind: "works" }
+  | { kind: "concerts" } | { kind: "venues" } | { kind: "works" } | { kind: "places" }
   | { kind: "search"; query: string }
   | { kind: "settings"; category?: string };
 
@@ -60,7 +60,7 @@ export function encodeRouteHash(source: HashSource): string {
     case "favorites": return "#/favorites";
     case "history": return "#/history";
     case "downloads": return "#/downloads";
-    case "concerts": case "venues": case "works": return `#/${source.view}`;
+    case "concerts": case "venues": case "works": case "places": return `#/${source.view}`;
     case "directory-browser": return "#/folders";
     case "radio": { const value = id(source.radioStationId); return value ? `#/radio/${value}` : "#/radio"; }
     case "search": { const query = source.query?.trim(); return query ? `#/search/${enc(query)}` : "#/search"; }
@@ -85,7 +85,7 @@ export function parseRouteHash(hash: string): HashTarget {
     case "album": return a === "spotify" && b ? { kind: "spotifyAlbum", id: b } : home;
     case "playlist": return a ? { kind: "playlist", id: a } : home;
     case "favorites": case "history": case "downloads": case "folders": return { kind: head };
-    case "concerts": case "venues": case "works": return a ? home : { kind: head };
+    case "concerts": case "venues": case "works": case "places": return a ? home : { kind: head };
     case "radio": return a ? { kind: "radio", stationId: a } : { kind: "radio" };
     case "search": return { kind: "search", query: a ?? "" };
     case "settings":

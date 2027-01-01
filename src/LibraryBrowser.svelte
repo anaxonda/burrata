@@ -50,7 +50,7 @@
   import type { Track } from './lib/types';
   import type { PageCapabilities } from './lib/page-capabilities';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
-  let { browserState, mobileListActions, mobileBack, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist, listeningSorts = false, page }: {
+  let { browserState, mobileListActions, mobileBack, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist, onBrowseByPlace, listeningSorts = false, page }: {
     /** What a guest is offered; absent means everything. */
     page?: PageCapabilities;
     /** Offer "Last played" and "My plays": the host's own views only, never a guest. */
@@ -58,6 +58,7 @@
     mobileListActions?: Snippet;
     /** Phone: Back alone, for pages that open with a hero. */
     mobileBack?: Snippet;
+    onBrowseByPlace?: () => void;
     onPlayBookmark?: (bookmark: TrackBookmark) => void | Promise<void>;
     onSaveBookmark?: (bookmark: SeekBookmarkMarker, name: string, note: string) => Promise<unknown>;
     onOpenAlbumArtist?: (name: string, tracks: readonly Track[]) => void | Promise<void>;
@@ -644,7 +645,7 @@
   {#snippet entitySourceControls()}
     <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
   {/snippet}
-  {#snippet rowTrailing()}{@render mobileListActions?.()}{#if !phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}{/snippet}
+  {#snippet rowTrailing()}{@render mobileListActions?.()}{#if artistListView && onBrowseByPlace}<button type="button" onclick={onBrowseByPlace}>By place</button>{/if}{#if !phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}{/snippet}
   {#if !albumDetailView}
     <div class="library-filter-bar sticky-bar" use:heroRow={Boolean(mobileBack) && browserState.entity?.kind === 'artist'}>
       <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'}

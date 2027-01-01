@@ -103,6 +103,8 @@ export function tauriEventSource(bridge: NativeAudioBridge, base: string): typeo
 
 /** The web client's transport, with the Settings page's `remote_*` commands answered by the app. */
 export class RemoteDesktopTransport extends HttpTransport {
+  private advertisedTools = new Set<string>();
+
   constructor(
     private readonly bridge: NativeAudioBridge,
     proxyBase: string,
@@ -114,6 +116,14 @@ export class RemoteDesktopTransport extends HttpTransport {
 
   override capabilities(): TransportCapabilities {
     return { ...super.capabilities(), remoteServer: true };
+  }
+
+  setAdvertisedTools(tools: readonly { name: string }[]) {
+    this.advertisedTools = new Set(tools.map(tool => tool.name));
+  }
+
+  override advertises(tool: string): boolean {
+    return this.advertisedTools.has(tool) || super.advertises(tool);
   }
 
   override async call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -174,7 +184,8 @@ export async function startRemoteDesktop(bridge: NativeAudioBridge, onRevoked: (
   const hub = new NativeAudioHub(bridge, base);
   const http = new RemoteDesktopTransport(bridge, base, options, () => hub.active);
   // Fails fast (and readably) when the server is offline or the pin no longer matches.
-  await http.callTool("get_capabilities");
+  const capabilities = await http.callTool<{ tools?: { name: string }[] }>("get_capabilities");
+  if (Array.isArray(capabilities?.tools)) http.setAdvertisedTools(capabilities.tools);
   await hub.start();
   setTransport(http);
   const player = await installWebPlayer(http, { guest: false, createAudio: hub.createAudio, preferAac: false, deviceName: "Burrata desktop", fetch: fetchImpl, onSaveError: (message) => { webDevice.error = message; } });

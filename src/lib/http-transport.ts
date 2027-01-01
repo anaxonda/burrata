@@ -250,6 +250,10 @@ export class HttpTransport implements Transport {
     return !this.visibleTools || this.visibleTools.has(tool);
   }
 
+  advertises(tool: string): boolean {
+    return this.visibleTools?.has(tool) === true;
+  }
+
   private guestCalls = { active: 0, waiting: [] as (() => void)[] };
   private suggestionCalls = { active: 0, waiting: [] as (() => void)[] };
 
