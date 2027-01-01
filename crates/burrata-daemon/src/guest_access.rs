@@ -544,7 +544,7 @@ pub fn sanitize_guest_args(perms: &GuestPermissions, name: &str, args: &Value) -
     if public_playlist_read(&perms.clone().mapped(), name, &args) {
         args["publicOnly"] = Value::Bool(true);
     }
-    if name == "get_remote_playlist" && args["provider"] == "spotify" {
+    if public_spotify_playlist_read(perms, name, &args) {
         if let Some(object) = args.as_object_mut() {
             object.remove("publicOnly");
         }
@@ -2106,6 +2106,11 @@ mod tests {
                     "get_remote_playlist",
                     json!({"provider":"spotify","playlistId":"a"})
                 )
+        );
+        let stray_flag = json!({"provider":"spotify","playlistId":"a","publicOnly":true});
+        assert_eq!(
+            sanitize_guest_args(&p, "get_remote_playlist", &stray_flag),
+            stray_flag
         );
         assert!(
             !ok(&p, "list_remote_playlists", json!({"provider":"youtube"})),
