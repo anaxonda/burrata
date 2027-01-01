@@ -10,9 +10,10 @@ export function smoothPlaybackPosition(read: () => { position: number; duration:
     value = anchor;
     if (!playing || duration <= 0 || pageVisibility.hidden) return;
     const started = performance.now();
-    // A seek bar moves a few pixels a second: redrawing it every frame only costs CPU. Ten updates a second is the
-    // range input's own 0.1 s step; a short recording gets more, so the marker never jumps over a pixel.
-    const interval = Math.max(16, Math.min(100, duration / 2));
+    // A song's seek bar moves a few pixels a second, and each change redraws the window. Reports arrive 4 times a
+    // second, so from a minute up this only fills in when they are late; a short recording gets more updates, so the
+    // marker never jumps over many pixels.
+    const interval = duration >= 60 ? 300 : Math.max(16, Math.min(100, duration / 2));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const advance = () => {
       const elapsed = performance.now() - started;
