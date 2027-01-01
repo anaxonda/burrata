@@ -556,6 +556,42 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Raw, bounded catalog rows for a playlist preview. Title is a query
+    /// hint only. The caller checks edition identity and a complete set of
+    /// ordinals before using anything. No hydration, writes or queue state.
+    pub fn cached_album_listings(&self, track: &Track) -> Result<Vec<Track>> {
+        let Some(album) = track
+            .album
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+        else {
+            return Ok(vec![]);
+        };
+        let quoted = serde_json::to_string(album).map_err(err)?;
+        let conn = self.lock_read_connection()?;
+        let mut statement = conn
+            .prepare(
+                "SELECT metadata FROM catalog_listings
+             WHERE provider=?1 AND instr(metadata,?2)>0
+               AND json_valid(metadata) AND json_extract(metadata,'$.album')=?3
+             LIMIT 201",
+            )
+            .map_err(err)?;
+        let rows = statement
+            .query_map(params![track.provider, quoted, album], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(err)?;
+        let mut found = Vec::new();
+        for row in rows {
+            if found.len() == 200 {
+                return Ok(vec![]);
+            }
+            found.push(super::decode(row.map_err(err)?)?);
+        }
+        Ok(found)
+    }
+
     /// Up to `limit` other tracks of this track's album that are already known here, nearest
     /// track number first. Nothing is looked up.
     pub fn album_neighbours(&self, track: &Track, limit: usize) -> Result<Vec<AlbumNeighbour>> {

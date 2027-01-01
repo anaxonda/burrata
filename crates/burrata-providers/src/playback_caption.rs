@@ -231,6 +231,88 @@ pub(crate) fn album_extraction_matches(
     chosen: &Candidate,
     fresh: Option<&Candidate>,
 ) -> bool {
+    if crate::album_fallback::album_source(chosen).is_some_and(|m| m["linked"] == true) {
+        let Some(row) = fresh else { return false };
+        let Some(meta) = row.source_metadata.as_ref() else {
+            return false;
+        };
+        let music = &meta[crate::youtube_autoplay_metadata::FIELDS_KEY];
+        let Some(id) = chosen.id.strip_prefix("youtube:") else {
+            return false;
+        };
+        if row.id != chosen.id
+            || row.provider != "youtube"
+            || row.title != chosen.title
+            || meta["resolvedProviderId"] != id
+            || meta["sourceMetadataOrigin"] != "ytDlpFullInfo"
+            || (!music.is_null() && music["videoId"] != id)
+            || !track
+                .duration_seconds
+                .zip(row.duration_seconds)
+                .is_some_and(|(a, b)| (a - b).abs() <= 2.)
+            || row.chapters.as_ref().is_some_and(|c| !c.is_empty())
+            || exercise(track, row)
+            || [
+                "identityMetadataUncertain",
+                "youtubeDescriptionNamesOtherPerformance",
+                "isPreview",
+                "isFullAlbum",
+            ]
+            .iter()
+            .any(|k| meta[*k] == true)
+            || music["invalidTrack"] == true
+            || music["live"] == true
+            || !crate::youtube_recording_metadata::catalog_context_matches_request(track, meta)
+            || !crate::album_fallback::playlist_link::still_selected(store, track, chosen)
+        {
+            return false;
+        }
+        if dated_album_caption(track, &chosen.title).is_none() {
+            use recording_match::MatchReason::*;
+            let check =
+                recording_match::assess(track, row, MatchLevel::Balanced, MatchStage::Resolved);
+            let d = &check.dimensions;
+            let credit = |value: &Value| {
+                value
+                    .as_str()
+                    .is_some_and(|artist| folded(artist) == folded(&track.artist))
+            };
+            return ![
+                d.artists, d.title, d.guests, d.version, d.runtime, d.isrc, d.work,
+            ]
+            .contains(&Comparison::Conflict)
+                && !check.reasons.iter().any(|reason| {
+                    matches!(
+                        reason,
+                        SourceIdentityConflict
+                            | ConflictingRequestIdentifiers
+                            | ConflictingRequestVersions
+                            | ConflictingCandidateVersions
+                            | PermissionRestricted
+                            | FullAlbumContent
+                    )
+                })
+                && [
+                    &music["artist"],
+                    &music["topicArtist"],
+                    &meta["artist"],
+                    &meta["catalogArtist"],
+                ]
+                .into_iter()
+                .all(|v| v.is_null() || credit(v))
+                && ["artists", "artistNames", "youtubeGeneratedArtistCredits"]
+                    .into_iter()
+                    .all(|k| {
+                        meta[k].is_null()
+                            || meta[k]
+                                .as_array()
+                                .is_some_and(|a| a.len() == 1 && credit(&a[0]))
+                    })
+                && music["track"]
+                    .as_str()
+                    .is_none_or(|v| v == row.title || folded(v) == folded(&track.title));
+        }
+    }
     // A validated chapter inherits a whole-album heading and runtime.
     // This gate compares individual song uploads only.
     if crate::album_fallback::album_source(chosen).is_some_and(|source| source["kind"] == "video")

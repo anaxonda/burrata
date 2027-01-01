@@ -15314,6 +15314,9 @@ async fn recover_inner(
         return Err("The refreshed audio source identity does not match this recording".into());
     }
     if let Some(source) = &album_source {
+        if !album_extraction_matches(store, track, source, Some(&candidate)) {
+            return Err(SOURCE_IDENTITY_REJECTED.to_owned());
+        }
         crate::album_fallback::mark(Some(&mut candidate), source);
     }
     if ai_choice {
