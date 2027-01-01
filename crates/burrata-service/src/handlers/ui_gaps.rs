@@ -156,6 +156,7 @@ pub(crate) fn artist_library_tracks(
             crate::args::optional_u32_arg(a, "maxDurationSeconds")?,
             optional_str_arg(a, "availability", 20)?.as_deref(),
             optional_str_arg(a, "provider", 80)?.as_deref(),
+            crate::args::release_window(a)?,
         )
         .map_err(failed)
 }
@@ -182,6 +183,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                     let sort_field = optional_str_arg(&a, "sortField", 40)?;
                     let direction = optional_str_arg(&a, "direction", 10)?;
                     let availability = optional_str_arg(&a, "availability", 20)?;
+                    let release = crate::args::release_window(&a)?;
                     let min = crate::args::optional_u32_arg(&a, "minDurationSeconds")?;
                     let max = crate::args::optional_u32_arg(&a, "maxDurationSeconds")?;
                     let (items, total, sort_availability) = blocking(move || {
@@ -195,6 +197,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                             min,
                             max,
                             availability.as_deref(),
+                            release,
                         )
                     })
                     .await?;

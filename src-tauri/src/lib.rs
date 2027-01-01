@@ -9507,13 +9507,15 @@ async fn list_artist_local_assets_page(
     query: Option<String>,
     sort_field: Option<String>,
     direction: Option<String>,
+    release_from: Option<String>,
+    release_to: Option<String>,
     min_duration_seconds: Option<u32>,
     max_duration_seconds: Option<u32>,
     availability: Option<String>,
     provider: Option<String>,
     scope: Option<String>,
 ) -> Result<serde_json::Value> {
-    service_tool(&state, "list_artist_local_assets_page", serde_json::json!({"names": names, "limit": limit, "offset": offset, "query": query, "sortField": sort_field, "direction": direction, "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds, "availability": availability, "provider": provider, "scope": scope})).await
+    service_tool(&state, "list_artist_local_assets_page", serde_json::json!({"names": names, "limit": limit, "offset": offset, "query": query, "sortField": sort_field, "direction": direction, "releaseFrom": release_from, "releaseTo": release_to, "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds, "availability": availability, "provider": provider, "scope": scope})).await
 }
 #[tauri::command]
 async fn match_artist_playback_sources(

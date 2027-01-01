@@ -763,6 +763,15 @@ mod tests {
         assert_eq!(tracks[0]["id"], "catalog:t00224");
         assert_eq!(command["index"], 221);
         assert_eq!(tracks[221]["id"], "catalog:t00003");
+        let mut changed = store.get_track("catalog:t00003").unwrap().unwrap();
+        changed.release_date = Some("1956-06".into());
+        store.cache_track(&changed).unwrap();
+        let mut filtered = json!({"action":"play","fromView":{
+            "view":"artistLibrary","names":["Artist"],"releaseFrom":"1956-06-30","releaseTo":"1956",
+            "startTrackId":"catalog:t00003"}});
+        expand_artist_library(&store, &mut filtered).unwrap();
+        assert_eq!(filtered["tracks"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["tracks"][0]["id"], "catalog:t00003");
         let _ = std::fs::remove_dir_all(dir);
     }
 

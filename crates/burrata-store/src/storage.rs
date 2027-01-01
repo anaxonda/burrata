@@ -10705,6 +10705,7 @@ impl Store {
             None,
             None,
             Some("all"),
+            None,
         )?;
         Ok((
             assets
@@ -10730,6 +10731,7 @@ impl Store {
         min_duration_seconds: Option<u32>,
         max_duration_seconds: Option<u32>,
         availability: Option<&str>,
+        release: Option<ReleaseWindow>,
     ) -> Result<(
         Vec<LocalAsset>,
         usize,
@@ -10774,6 +10776,9 @@ impl Store {
             "CAST(({}) AS INTEGER)",
             crate::track_sort_sql::duration_expression(track_json)
         );
+        if let Some(window) = release {
+            conditions.push(crate::track_sort_sql::release_filter(track_json, window));
+        }
         if let Some(minimum) = min_duration_seconds {
             conditions.push(format!("{duration_filter}>=?"));
             values.push((minimum as i64).into());
@@ -10886,6 +10891,7 @@ impl Store {
         max_duration_seconds: Option<u32>,
         availability: Option<&str>,
         provider: Option<&str>,
+        release: Option<ReleaseWindow>,
     ) -> Result<(Vec<Track>, usize, std::collections::BTreeMap<String, bool>)> {
         const PAGE: usize = 200;
         const MAX_PAGES_PER_NAME: usize = 25;
@@ -10931,7 +10937,7 @@ impl Store {
                     provider,
                     None,
                     false,
-                    None,
+                    release,
                 )?;
                 let fetched = rows.len();
                 for track in rows {
@@ -20449,6 +20455,7 @@ mod tests {
             let mut track = track(id, "");
             track.artist = "Page Artist".into();
             track.title = title.into();
+            track.release_date = (title == "Zulu").then(|| "1985".into());
             store.save_track(&track).unwrap();
             store
                 .save_asset(&asset(
@@ -20471,6 +20478,7 @@ mod tests {
                 None,
                 None,
                 Some("all"),
+                None,
             )
             .unwrap();
         assert_eq!(total, 3);
@@ -20489,10 +20497,29 @@ mod tests {
                 None,
                 None,
                 Some("all"),
+                None,
             )
             .unwrap();
         assert_eq!(filtered_total, 1);
         assert_eq!(filtered[0].track.title, "Needle Beta");
+        let window = ReleaseWindow::parse(Some("1985-02"), Some("1985-02")).unwrap();
+        let (dated, total, available) = store
+            .list_artist_local_assets_page(
+                &names,
+                1,
+                0,
+                None,
+                Some("title"),
+                Some("asc"),
+                None,
+                None,
+                Some("all"),
+                window,
+            )
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(dated[0].track.title, "Zulu");
+        assert!(available["releaseDate"]);
     }
 
     #[test]
