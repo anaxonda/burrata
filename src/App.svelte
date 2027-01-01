@@ -17235,7 +17235,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   :global(.app-shell.np-idle:not(.phone)) footer.player:not(:focus-within), :global(.app-shell.np-idle.phone) footer.player, :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
   footer.player, :global(.phone-np-handle), :global(.phone-player-tabs) { transition: opacity .3s ease, transform .3s ease; }
   /* Phone lyrics: the panel's buttons share the song row. */
-  .np-lyrics-actions { display: flex; flex: none; align-items: center; padding-inline-end: 4px; }
+  .np-lyrics-actions { display: flex; flex: none; align-items: center; padding-inline-end: 4px; --button-min-height: 40px; }
   .guest-nothing { padding: 16px; }
   .playlist-page-rows > .guest-playlist-group, .playlist-page-rows > .guest-playlist-note, .playlist-page-rows > .playlists-page-empty { grid-column: 1 / -1; }
   .guest-playlist-tools { display: flex; gap: 8px; align-items: center; justify-content: flex-start; padding: 8px 12px; }
