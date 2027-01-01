@@ -425,17 +425,9 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .search-panel { padding: 0; gap: 0; }
 /* "Your local copies" has no card around it: its heading takes the rows' side padding. */
 .app-shell.phone .local-copies > h3 { padding-inline: 12px; }
-.app-shell.phone .search-content > .search-form {
-  display: flex; flex-wrap: wrap; align-items: center; box-sizing: border-box;
-  gap: 4px; padding: 4px 12px;
-}
-/* One row: the field, a search icon and a Filters icon with its count badge. */
-.app-shell.phone .search-content > .search-form { flex-wrap: nowrap; }
-.app-shell.phone .search-content > .search-form .search-input-wrap { order: 1; flex: 1 1 0; min-width: 0; }
-.app-shell.phone .search-content > .search-form > button.icon-submit { order: 2; flex: none; width: 44px; padding: 0; display: grid; place-items: center; }
-.app-shell.phone .search-content > .search-form > .phone-cancel { order: 2; flex: none; }
-.app-shell.phone .search-content > .search-form > .phone-filters-open { order: 3; flex: none; position: relative; width: 44px; padding: 0; justify-content: center; background: transparent; border: 0; }
-.app-shell.phone .phone-filters-open .phone-filters-badge { position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; font-size: 11px; }
+.app-shell.phone .search-content > .search-form { display: block; box-sizing: border-box; padding: 4px 12px; }
+/* One row (PhoneSearchHeader): the field, the type button and a Filters icon with its count badge. */
+.app-shell.phone .search-content > .search-form .search-input-wrap { flex: 1 1 0; min-width: 0; }
 .app-shell.phone .search-panel .source-count { color: var(--muted); }
 .app-shell.phone .catalog-coverage { margin: 0 12px; }
 /* One quiet line; it takes touches a little above and below itself. */
@@ -444,12 +436,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .catalog-coverage > summary::after { content: "›"; font-size: 16px; line-height: 1; }
 .app-shell.phone .catalog-coverage[open] > summary::after { rotate: 90deg; }
 .app-shell.phone .search-content > .search-form input { width: 100%; min-height: 44px; padding-inline: 6px; box-sizing: border-box; font-size: 16px; }
-.app-shell.phone .search-content > .search-form > button { min-height: 44px; min-width: 44px; padding: 0 6px; }
-.app-shell.phone .phone-filters-open { display: inline-flex; align-items: center; gap: 6px; }
-.app-shell.phone .phone-filters-badge {
-  display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
-  border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700;
-}
+.app-shell.phone .search-content > .search-form button:not(.sr-only, .search-input-clear) { min-height: 44px; }
 .app-shell.phone .phone-recent-searches { display: block; padding: 4px 12px 12px; }
 .app-shell.phone .phone-recent-searches-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
 .app-shell.phone .phone-recent-searches h3 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); }
@@ -492,7 +479,6 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 
 /* ---- Comfort: follow the system text size and colour scheme ---------------------------- */
 html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-.app-shell.phone .search-content > .search-form:has(.phone-cancel) > button.primary { display: none; }
 /* No back arrow on a tab's first page. */
 .app-shell.phone .navigation-controls button[aria-label="Go back"]:disabled { display: none; }
 .app-shell.phone .track-list-viewport li .track-subtitle .downloaded { font-size: 11px; padding: 0 5px; line-height: 1.5; }
@@ -1742,4 +1728,3 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 /* Hidden navigation cancels exactly one gap per button until the row pins. */
 .app-shell.phone [data-hero-row]:not([data-pinned]) .list-header:has(> .party-button) { column-gap: 6px; }
 .app-shell.phone .list-header:has(> .party-button) > .party-button { display: grid; }
-.app-shell.phone .search-form:has(> .party-button) > button.primary:not(.icon-submit) { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }

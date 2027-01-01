@@ -10,7 +10,7 @@ const layout = vi.hoisted(() => ({ phone: true }));
 vi.mock("./lib/phone.svelte", () => ({ isPhone: () => layout.phone, isSmallPhone: () => false, PHONE_MAX_WIDTH: 699, PHONE_QUERY: "(max-width: 699px)" }));
 import SearchPanel from "./SearchPanel.svelte";
 import { SEARCH_HISTORY_KEY } from "./lib/search-history";
-import { chooseSort, setDirection, sortRow } from "./test-list-controls";
+import { chooseSort, sortRow } from "./test-list-controls";
 
 let destroy: (() => void) | undefined;
 const storage = new Map<string, string>();
@@ -24,6 +24,23 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); destroy?.(); destroy = undefined; document.body.innerHTML = ""; storage.clear(); apiCall.mockReset(); window.matchMedia = realMatchMedia; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); }
+const typeButton = (target: ParentNode) => target.querySelector<HTMLButtonElement>(".phone-search-type")!;
+const typeChoices = () => [...document.querySelectorAll<HTMLButtonElement>(".type-sheet button")];
+const typeChoice = (label: string) => typeChoices().find(button => button.querySelector("span")?.textContent === label)!;
+async function chooseType(target: ParentNode, label: string) {
+  typeButton(target).click();
+  await settle();
+  typeChoice(label).click();
+  await settle();
+}
+async function search(target: ParentNode, text: string) {
+  const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+  input.value = text;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  return input;
+}
 function render(props: Record<string, unknown> = {}) {
   const target = document.createElement("div"); document.body.append(target);
   const searchSource = vi.fn(async () => ({ complete: true, results: [] }));
@@ -44,31 +61,63 @@ describe("SearchPanel on a phone", () => {
     expect(input.getAttribute("enterkeyhint")).toBe("search");
   });
 
-  it("offers discovery types before a search and routes a Radio draft without submitting it", async () => {
+  it("names the type in one button and routes a Radio draft without submitting it", async () => {
     const onOpenDiscovery = vi.fn();
     const { target, searchSource } = render({ discoveryDestinations: ["radio"], onOpenDiscovery });
     await settle();
-    const types = target.querySelector<HTMLElement>('.initial-type-tabs [aria-label="Result type"]')!;
-    expect(types.querySelector('[data-tab-id="tracks"]')).not.toBeNull();
-    const radio = types.querySelector<HTMLButtonElement>('[data-tab-id="radio"]')!;
-    expect(radio.textContent?.trim()).toBe("Radio");
-    expect(radio.classList.contains("divider-before")).toBe(true);
-    expect([...types.querySelectorAll("[data-tab-id]")].slice(0, 2).map(el => el.getAttribute("data-tab-id")))
-      .toEqual(["all", "tracks"]);
+    // The start page needs neither button: the field, the types and the other places are all on it.
+    expect(typeButton(target)).toBeNull();
+    expect(target.querySelector(".phone-filters-open")).toBeNull();
+    expect(target.querySelector('[role="tablist"]')).toBeNull();
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "Evening jazz";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    radio.click();
+    expect(typeButton(target).getAttribute("aria-label")).toBe("Show: All");
+    await chooseType(target, "Radio");
     expect(onOpenDiscovery).toHaveBeenCalledWith("radio", "Evening jazz");
     expect(searchSource).not.toHaveBeenCalled();
+    expect(input.value).toBe("Evening jazz");
+  });
+
+  it("offers each place once on the start page and makes a type choice a step Back returns from", async () => {
+    const onNavigate = vi.fn();
+    const { target, searchSource } = render({ discoveryDestinations: ["radio", "works"], onOpenDiscovery: vi.fn(), onNavigate,
+      availableSources: [{ id: "bandcamp", name: "Bandcamp" }] });
+    await settle();
+    const tiles = () => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Search only in"] button')];
+    expect(tiles().map(tile => tile.textContent)).toEqual(["Tracks", "Albums", "Artists", "Playlists", "Videos", "Channels"]);
+    expect([...target.querySelectorAll("button")].filter(button => button.textContent?.trim() === "Works")).toHaveLength(1);
+    tiles()[1]!.click();
+    await settle();
+    expect(onNavigate).toHaveBeenCalledOnce();
+    expect(typeButton(target).getAttribute("aria-label")).toBe("Show: Albums");
+    expect(searchSource).not.toHaveBeenCalled();
+    await search(target, "night");
+    await chooseType(target, "Tracks");
+    expect(onNavigate).toHaveBeenCalledTimes(2);
+    expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ query: "night", kinds: ["track"] }));
+    expect(target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!.value).toBe("night");
+  });
+
+  it("counts only the types a search really loaded", async () => {
+    const results = ["a", "b"].map(id => ({ id, sourceId: "bandcamp", kind: "album", title: id }));
+    const { target } = render({ availableSources: [{ id: "bandcamp", name: "Bandcamp" }], searchSource: vi.fn(async () => ({ complete: true, results })) });
+    await settle();
+    await search(target, "night");
+    const counts = () => Object.fromEntries(typeChoices().map(button => [button.querySelector("span")!.textContent, button.querySelector("small")?.textContent ?? ""]));
+    typeButton(target).click();
+    await settle();
+    expect(counts()).toMatchObject({ All: "", Albums: "2", Tracks: "" });
   });
 
   it("leaves the Radio result type unavailable in restricted party Search", async () => {
     const { target } = render({ guest: true, discoveryDestinations: ["radio", "concerts"], onOpenDiscovery: vi.fn() });
     await settle();
-    expect(target.querySelector('[data-tab-id="radio"]')).toBeNull();
+    await search(target, "night");
     expect(target.querySelector('[aria-label="Browse music"]')).toBeNull();
+    // A party guest has tracks only, so there is nothing to choose.
+    expect(typeButton(target)).toBeNull();
   });
 
   it("keeps all allowed shortcuts reachable without horizontal tab scrolling or extra searches", async () => {
@@ -135,6 +184,7 @@ describe("SearchPanel on a phone", () => {
     await settle();
     const toolbarIn = () => target.querySelector<HTMLElement>(".search-toolbar");
     expect(toolbarIn()).toBeNull();
+    await search(target, "night");
     const filters = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
     expect(filters.classList.contains("filters-active")).toBe(false);
     expect(filters.hasAttribute("aria-controls")).toBe(false);
@@ -145,9 +195,14 @@ describe("SearchPanel on a phone", () => {
     expect(toolbar.id).toBe(filters.getAttribute("aria-controls"));
     expect(document.activeElement).toBe(toolbar.querySelector(".phone-sheet-head strong"));
     expect(target.querySelector(".phone-sheet-scrim")).not.toBeNull();
-    for (const label of ["Search scope", "Result type"]) {
-      expect(toolbar.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
-    }
+    // Sources, source status, sort, filters and the queue choices share this window; types have their own button.
+    expect(toolbar.querySelector('[aria-label="Search scope"]')).not.toBeNull();
+    expect(toolbar.querySelector('[aria-label="Result type"]')).toBeNull();
+    expect(toolbar.querySelector('[aria-label="Filter results"]')).not.toBeNull();
+    expect(toolbar.querySelector('[data-sort="title"]')).not.toBeNull();
+    expect(toolbar.querySelector(".catalog-coverage")).not.toBeNull();
+    expect(toolbar.textContent).toContain("Queue the rest of the results");
+    expect(target.querySelector(".results-text-filter")).toBeNull();
     expect(toolbar.querySelector(".sources-toggle")).not.toBeNull();
     toolbar.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')!.click();
     await settle();
@@ -164,19 +219,8 @@ describe("SearchPanel on a phone", () => {
     expect(toolbarIn()?.querySelector('[aria-label="Merged catalogs"]')?.getAttribute("aria-pressed")).toBe("false");
     toolbarIn()!.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
     await settle();
-    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
-    input.value = "night";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await settle();
-    const resultsFilter = target.querySelector(".phone-results-filter .list-header");
-    resultsFilter!.querySelector<HTMLButtonElement>(".list-header-options")!.click();
-    await settle();
-    expect(document.querySelector("[aria-label=\"Filter results\"]")).not.toBeNull();
     expect(target.querySelector(".source-results .more-results")?.textContent).toBe("Load more results");
     expect(toolbarIn()).toBeNull();
-    expect(resultsFilter?.querySelector('.sort-menu')).not.toBeNull();
-    expect(resultsFilter?.querySelector('[aria-label="Filter"]')).not.toBeNull();
   });
 
   it("returns keyboard focus from Escape and resets filters without searching an unsubmitted draft", async () => {
@@ -233,7 +277,8 @@ describe("SearchPanel on a phone", () => {
       ],
     });
     await settle();
-    target.querySelector<HTMLButtonElement>('.initial-type-tabs [data-tab-id="tracks"]')!.click();
+    [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Search only in"] button')].find(tile => tile.textContent === "Tracks")!.click();
+    await settle();
     const options = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
     options.click();
     await settle();
@@ -250,12 +295,14 @@ describe("SearchPanel on a phone", () => {
     expect(document.activeElement).toBe(sourceButton);
     escape();
     await settle();
-    const tracks = target.querySelector<HTMLButtonElement>('.initial-type-tabs [data-tab-id="tracks"]')!;
+    expect(document.activeElement).toBe(options);
+    typeButton(target).click();
+    await settle();
+    const tracks = typeChoice("Tracks");
     expect(tracks.disabled).toBe(true);
     const note = document.getElementById(tracks.getAttribute("aria-describedby")!);
     expect(note?.hidden).toBe(true);
     expect(note?.textContent).toContain("Discogs does not support tracks");
-    expect(document.activeElement).toBe(options);
     expect(target.querySelector(".search-toolbar")).toBeNull();
     expect(searchSource).not.toHaveBeenCalled();
   });
@@ -275,34 +322,36 @@ describe("SearchPanel on a phone", () => {
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({
       query: "Fixture live set", sourceIds: ["youtube"], kinds: ["video", "set"],
     }));
-    expect(target.querySelector('[aria-label="Remove filter: Type: Videos"]')).not.toBeNull();
+    // The type button shows the type, so it is not repeated as a filter.
+    expect(typeButton(target).getAttribute("aria-label")).toBe("Show: Videos");
+    expect(target.querySelector('[aria-label="Remove filter: Type: Videos"]')).toBeNull();
     expect(target.querySelector('[aria-label="Remove filter: Sources: YouTube"]')).not.toBeNull();
   });
 
-  it("shows recent searches as the desktop dropdown never as chips", async () => {
+  it("lists recent searches on the start page, once, and clears them there", async () => {
     storage.set("burrata.discovery.search-history.v1", JSON.stringify({ version: 1, entries: [{ query: "aurora", mode: "online", sourceChoice: "all", kind: "all", customSourceIds: [], savedAt: Date.now() }] }));
     const { target } = render();
     await settle();
-    expect(target.querySelector(".phone-recent-chip")).toBeNull();
-    const input = target.querySelector<HTMLInputElement>("input[type=search], input[type=text]")!;
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.focus();
     input.dispatchEvent(new FocusEvent("focus"));
     await settle();
-    const menu = target.querySelector("#search-history-menu");
-    expect(menu?.textContent).toContain("aurora");
-    expect(menu?.textContent).toContain("Clear history");
+    expect(target.querySelector("#search-history-menu")).toBeNull();
+    expect(target.querySelectorAll('[aria-label="Recent searches"]')).toHaveLength(1);
+    expect(target.querySelector(".phone-recent")?.textContent).toBe("aurora");
+    target.querySelector<HTMLButtonElement>(".clear-search-history")!.click();
+    await settle();
+    expect(target.querySelector('[aria-label="Recent searches"]')).toBeNull();
   });
   it("runs a recent search when it is tapped", async () => {
     storage.set("burrata.discovery.search-history.v1", JSON.stringify({ version: 1, entries: [{ query: "aurora", mode: "online", sourceChoice: "all", kind: "all", customSourceIds: [], savedAt: Date.now() }] }));
     const searchSource = vi.fn(async ({ sourceIds }: { sourceIds: string[] }) => ({ sourceId: sourceIds[0], complete: true, results: [] }));
     const { target } = render({ searchSource });
     await settle();
-    target.querySelector<HTMLInputElement>("input[type=search], input[type=text]")!.focus();
-    await settle();
-    target.querySelector<HTMLButtonElement>("#search-history-item-0")!.click();
+    target.querySelector<HTMLButtonElement>(".phone-recent")!.click();
     await settle();
     expect(searchSource.mock.lastCall?.[0]).toMatchObject({ query: "aurora" });
-    expect(target.querySelector("#search-history-menu")).toBeNull();
+    expect(target.querySelector(".phone-start")).toBeNull();
   });
 });
 
@@ -336,26 +385,29 @@ it.each([[320, 568], [390, 844]])("previews merged blocks and sorts whole sectio
   input.dispatchEvent(new Event("input", { bubbles: true }));
   target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await settle();
-  expect([...target.querySelectorAll(".source-group h3")].map(h => h.textContent)).toEqual(["Tracks", "Albums", "Artists", "Playlists", "Videos"]);
+  expect([...target.querySelectorAll(".source-group h3")].map(h => h.querySelector("span")?.textContent ?? h.textContent)).toEqual(["Tracks", "Albums", "Artists", "Playlists", "Videos"]);
   const sharedCards = () => [...target.querySelectorAll(".track-title")].filter(node => node.textContent?.trim() === "bandcamp0");
   expect(sharedCards()).toHaveLength(1);
   sharedCards()[0]!.closest("article")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
   expect(onContext.mock.lastCall![2].catalogAlternatives.map((item: { label: string }) => item.label).sort()).toEqual(ids);
   const titles = () => [...target.querySelectorAll(".track-title")].map(node => node.textContent?.trim());
   expect(titles()).toHaveLength(5);
-  target.querySelector<HTMLButtonElement>(".phone-see-all")!.click();
+  expect(target.querySelector(".phone-type-heading")?.textContent).toBe("Tracks6 ›");
+  target.querySelector<HTMLButtonElement>(".phone-type-heading")!.click();
   await settle();
+  expect(typeButton(target).getAttribute("aria-label")).toBe("Show: Tracks");
   expect(titles()).toHaveLength(6);
   expect(sharedCards()).toHaveLength(1);
   // The second line of a phone row is artist and length only.
   expect(target.textContent).not.toMatch(/Uploaded|Released/);
-  target.querySelector<HTMLButtonElement>(".sort-menu-button")!.click();
+  target.querySelector<HTMLButtonElement>(".phone-filters-open")!.click();
   await settle();
   await chooseSort(target, "releaseDate");
-  await setDirection(target, "asc");
+  const direction = () => target.querySelector<HTMLButtonElement>(".fp-dir")!;
+  if (direction().getAttribute("aria-pressed") === "true") direction().click();
   await settle();
   expect(titles()).toEqual(["bandcamp2", "soundcloud0", "soundcloud2", "bandcamp0", "soundcloud1", "bandcamp1"]);
-  await setDirection(target, "desc");
+  direction().click();
   await settle();
   expect(titles()).toEqual(["soundcloud1", "bandcamp0", "soundcloud2", "soundcloud0", "bandcamp2", "bandcamp1"]);
 });
@@ -369,7 +421,6 @@ it("fills a track-only results page and keeps expanded source status inside the 
   const { target } = render({ query: "night", searchSource: async () => ({ complete: true, results }) });
   await settle();
   expect(target.querySelectorAll(".track-title")).toHaveLength(12);
-  expect(target.querySelector(".phone-see-all")).toBeNull();
   expect(target.querySelector(".catalog-coverage")).toBeNull();
   const options = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
   const detailsIn = () => target.querySelector<HTMLDetailsElement>(".search-toolbar .catalog-coverage");
@@ -409,38 +460,44 @@ async function searchCards(kind: string, count: number, onAlbum = vi.fn()) {
 it.each([true, false])("uses provider order when switching from reversed All to Artists (phone=%s)", async phone => {
   layout.phone = phone;
   const { target } = await searchCards("artist", 3);
+  const sheet = async () => { if (phone) target.querySelector<HTMLButtonElement>(".phone-filters-open")!.click(); await settle(); };
   const titles = () => [...target.querySelectorAll(".result-title strong, .phone-row-title")].map(node => node.textContent);
-  target.querySelector<HTMLButtonElement>(".sort-menu-button")?.click();
+  if (phone) await sheet(); else target.querySelector<HTMLButtonElement>(".sort-menu-button")?.click();
   await settle();
-  // "Best match" has no direction buttons: choosing it again reverses it.
-  sortRow(target, "sourceOrder")!.click();
+  // Reverse "Best match": the menu row again on a wide screen, the direction button in the phone's filter window.
+  if (phone) target.querySelector<HTMLButtonElement>(".fp-dir")!.click(); else sortRow(target, "sourceOrder")!.click();
   await settle();
   expect(titles()).toEqual(["artist3", "artist2", "artist1"]);
-  [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click();
-  await settle();
-  // Phones keep the button in its place, without an effect; elsewhere it is not there.
-  const sort = target.querySelector<HTMLButtonElement>(".sort-menu-button");
-  if (phone) expect(sort?.disabled).toBe(true); else expect(sort).toBeNull();
+  if (phone) {
+    target.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+    await chooseType(target, "Artists");
+    await sheet();
+    expect(sortRow(target, "sourceOrder")).toBeNull();
+  } else {
+    [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click();
+    await settle();
+    expect(target.querySelector(".sort-menu-button")).toBeNull();
+  }
   expect(titles()).toEqual(["artist1", "artist2", "artist3"]);
 });
 
-it("restores the expanded album group on Back after opening album eight", async () => {
+it("restores an opened type on Back after opening album eight", async () => {
   const onAlbum = vi.fn();
   const { target, instance } = await searchCards("album", 8, onAlbum);
   const eighth = '[aria-label="Open album: album8"]';
   expect(target.querySelector(eighth)).toBeNull();
-  target.querySelector<HTMLButtonElement>(".phone-see-all")!.click();
+  target.querySelector<HTMLButtonElement>(".phone-type-heading")!.click();
   await settle();
   target.querySelector<HTMLButtonElement>(eighth)!.click();
   expect(onAlbum).toHaveBeenCalledOnce();
   const key = instance.captureNavigationSnapshot("album-eight");
   await destroy?.();
   target.remove();
-  const back = render({ navigationSnapshotKey: key });
+  const back = render({ navigationSnapshotKey: key, availableSources: [{ id: "bandcamp", name: "Bandcamp", enabled: true, kinds: ["track", "artist", "album"] }] });
   await back.instance.restoreNavigationSnapshot(key);
   await settle();
   expect(back.target.querySelector(eighth)).not.toBeNull();
-  expect(back.target.querySelector(".phone-see-all")?.getAttribute("aria-expanded")).toBe("true");
+  expect(typeButton(back.target).getAttribute("aria-label")).toBe("Show: Albums");
 });
 
 it("queues the results from the menu, not from a button in the bar", async () => {
@@ -449,7 +506,7 @@ it("queues the results from the menu, not from a button in the bar", async () =>
   const { target } = render({ onQueueTracks, query: "night", searchSource: async () => ({ complete: false, nextCursor: "next", results: [{ id: "q", sourceId: "bandcamp", kind: "track", title: "Night", track }] }) });
   await settle();
   expect(target.querySelector(".queue-search-results")).toBeNull();
-  target.querySelector<HTMLButtonElement>(".search-more")!.click();
+  target.querySelector<HTMLButtonElement>(".phone-filters-open")!.click();
   await settle();
   // Phones load more from the end of the list, not from the menu.
   expect(document.body.textContent).toContain("Automatically queue newly loaded results");
@@ -458,31 +515,19 @@ it("queues the results from the menu, not from a button in the bar", async () =>
   expect(onQueueTracks).toHaveBeenCalledExactlyOnceWith([track], "append");
 });
 
-it("keeps sort and more in place, disabled, for a type they do nothing for", async () => {
+it("keeps one row after a search: no type bar and no results bar, and a failed source marks the filter button", async () => {
   const kinds = ["track", "album"];
-  const { target } = render({ query: "night", availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds }],
-    searchSource: async () => ({ complete: true, results: kinds.map(kind => ({ id: kind, sourceId: "bandcamp", kind, title: `a ${kind}`, ...(kind === "track" ? { track: { id: kind, provider: "bandcamp", providerId: kind, sourceUrl: "", title: "a track", artist: "Artist", favorite: false, provenance: {} } } : {}) })) }) });
+  const { target } = render({ initialSources: ["bandcamp", "soundcloud"], availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds }, { id: "soundcloud", name: "SoundCloud", kinds }],
+    searchSource: async ({ sourceIds: [id] }: { sourceIds: string[] }) => { if (id === "soundcloud") throw new Error("offline"); return { complete: true, results: [{ id: "a", sourceId: id, kind: "album", title: "a" }] }; } });
   await settle();
-  const bar = target.querySelector(".phone-results-filter")!;
-  const disabled = () => [".sort-menu-button", ".list-header-options", ".search-more"].map(name => bar.querySelector<HTMLButtonElement>(name)?.disabled);
-  expect(disabled()).toEqual([false, false, false]);
-  [...bar.querySelectorAll<HTMLButtonElement>(".filters [role=tab]")].find(tab => tab.textContent?.trim() === "Albums")!.click();
+  await search(target, "night");
+  expect(target.querySelectorAll(".phone-search-row")).toHaveLength(1);
+  expect(target.querySelector(".results-text-filter")).toBeNull();
+  expect(target.querySelector('[role="tablist"]')).toBeNull();
+  expect(target.querySelector(".search-active-filters")).toBeNull();
+  const filters = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
+  expect(filters.getAttribute("aria-label")).toContain("a source is unavailable");
+  filters.click();
   await settle();
-  expect(disabled()).toEqual([true, false, true]);
-});
-
-it("shows the result types as a row in the results bar and opens the text filter with the filter options", async () => {
-  const kinds = ["track", "album", "artist", "playlist", "video", "set", "channel", "profile"];
-  const { target } = render({ query: "night", availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds }],
-    searchSource: async () => ({ complete: true, results: kinds.map(kind => ({ id: kind, sourceId: "bandcamp", kind, title: `a ${kind}`, ...(kind === "track" ? { track: { id: kind, provider: "bandcamp", providerId: kind, sourceUrl: "", title: "a track", artist: "Artist", favorite: false, provenance: {} } } : {}) })) }) });
-  await settle();
-  const bar = target.querySelector(".phone-results-filter")!;
-  expect([...bar.querySelectorAll(".filters [role=tab]")].map(tab => tab.textContent?.trim())).toEqual(["All", "Tracks", "Albums", "Artists", "Playlists", "Videos", "Channels"]);
-  expect(document.querySelector('[aria-label="Filter results"]')).toBeNull();
-  bar.querySelector<HTMLButtonElement>(".list-header-options")!.click();
-  await settle();
-  expect(document.querySelector('[aria-label="Filter results"]')).not.toBeNull();
-  const shown = target.querySelector(".source-results")!.textContent;
-  for (const kind of kinds) expect(shown).toContain(`a ${kind}`);
-  expect([...target.querySelectorAll(".source-group h3")].map(node => node.textContent)).toEqual(["Tracks", "Albums", "Artists", "Playlists", "Videos", "Channels"]);
+  expect(target.querySelector(".search-toolbar")!.textContent).toContain("Retry SoundCloud");
 });
