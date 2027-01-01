@@ -45,7 +45,7 @@
 {/if}
 
 <style>
-  .nav-history-menu { position: fixed; z-index: 80; width: 264px; max-height: 332px; overflow: auto; display: grid; gap: 2px; padding: 6px; box-sizing: border-box; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px #0006; }
+  .nav-history-menu { position: fixed; z-index: 80; width: 264px; max-height: 332px; overflow: auto; display: grid; gap: 2px; padding: 6px; box-sizing: border-box; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: var(--preset-corner, 8px); box-shadow: 0 8px 24px #0006; }
   .nav-history-menu strong { padding: 4px 8px; font-size: 11px; color: var(--muted); }
   .nav-history-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 0 8px; background: transparent; border-color: transparent; text-align: left; }
   .nav-history-row.current { opacity: 1; color: var(--accent); }

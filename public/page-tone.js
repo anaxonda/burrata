@@ -6,9 +6,24 @@
     var printTheme;
     try { printTheme = JSON.parse(localStorage.getItem("burrata.print-theme.v1")); } catch (error) { /* invalid preference */ }
     var colour;
+    var preset = printTheme && printTheme.preset;
+    if (preset !== "rave" && preset !== "rave-dark" && preset !== "okabe-ito") {
+      preset = printTheme && (printTheme.rave === "rave" || printTheme.rave === "rave-dark") ? printTheme.rave : null;
+    }
+    function prefersLight() {
+      return theme === "light" || theme === "system" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: light)").matches;
+    }
     if (printTheme && printTheme.enabled === true) {
       colour = printTheme.palette === "rose" ? "#ffdce6" : printTheme.palette === "blue" ? "#d9edff" : "#fff2ad";
-    } else if (theme === "light" || theme === "system" && matchMedia("(prefers-color-scheme: light)").matches) {
+    } else if (preset === "rave" || preset === "rave-dark") {
+      var dark = preset === "rave-dark";
+      colour = dark ? "#000000" : "#ffe94d";
+      document.documentElement.style.colorScheme = dark ? "dark" : "light";
+    } else if (preset === "okabe-ito") {
+      var light = prefersLight();
+      colour = light ? "#f5f7fa" : "#171a1f";
+      document.documentElement.style.colorScheme = light ? "light" : "dark";
+    } else if (prefersLight()) {
       colour = "#f6f8f4";
     }
     if (!colour) return;

@@ -693,7 +693,7 @@
     min-height: 0;
     overflow: hidden;
     border: 1px solid var(--line);
-    border-radius: 15px;
+    border-radius: var(--preset-corner, 15px);
     background: var(--surface);
     color: var(--text);
     box-shadow: 0 18px 60px #0009;
@@ -721,7 +721,7 @@
     height: 28px;
     line-height: normal;
     border: 1px solid var(--line);
-    border-radius: 7px;
+    border-radius: var(--preset-corner, 7px);
     background: var(--surface-raised, var(--surface));
     color: var(--text);
     padding: 0 6px;
@@ -733,7 +733,7 @@
   .queue-sort-upcoming button { flex: none; cursor: pointer; }
   /* The queue-replacement Undo notice sits in the panel's flow, above the
      list, so it never covers queue rows. */
-  .queue-undo-notice { display: flex; flex: none; align-items: center; gap: 8px; margin: 6px 10px; padding: 6px 6px 6px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--accent) 9%, var(--surface)); color: var(--accent); font-size: 12px; }
+  .queue-undo-notice { display: flex; flex: none; align-items: center; gap: 8px; margin: 6px 10px; padding: 6px 6px 6px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: var(--preset-corner, 9px); background: color-mix(in srgb, var(--accent) 9%, var(--surface)); color: var(--accent); font-size: 12px; }
   .queue-pause-marker { display: flex; align-items: center; gap: 8px; margin: 6px 10px; padding: 4px 6px 4px 10px; border-inline-start: 2px solid var(--accent); font-size: 12px; }
   .queue-pause-marker span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .queue-pause-marker button { flex: none; min-height: 30px; }
@@ -749,7 +749,7 @@
   /* Same secondary button as Identify; the destructive one only tints its label (not a second outlined style). */
   .clear-queue.danger { background: transparent; border-color: transparent; color: var(--danger); }
   .clear-queue.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); border-color: transparent; }
-  .close { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 8px; background: transparent; color: var(--muted); }
+  .close { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: var(--preset-corner, 8px); background: transparent; color: var(--muted); }
   .queue-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
   .queue-list { padding: 5px 9px 8px; }
   .queue-header .queue-tools-toggle { display:grid; place-items:center; min-width:36px; padding:0; }
@@ -758,18 +758,18 @@
   .queue-selection button { min-height: 28px; padding: 4px 7px; font-size: 10px; }
   .queue-selection button:disabled { opacity: .5; }
   .party-remove { order: 3; flex: none; }
-  .queue-list article { display: flex; align-items: center; gap: 3px; min-width: 0; padding: 4px 3px; border-bottom: 1px solid color-mix(in srgb, var(--line) 66%, transparent); border-radius: 7px; }
+  .queue-list article { display: flex; align-items: center; gap: 3px; min-width: 0; padding: 4px 3px; border-bottom: 1px solid color-mix(in srgb, var(--line) 66%, transparent); border-radius: var(--preset-corner, 7px); }
   .queue-list article.current { background: color-mix(in srgb, var(--accent) 10%, transparent); }
   .track-duration { flex: 0 0 auto; padding-left: 4px; color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
   .queue-favorite { flex:0 0 auto; color:var(--accent); font-size:14px; line-height:1; }
   .queue-more { position:relative; flex:0 0 auto; }
-  .queue-more summary,.radio-more { display:grid;place-items:center;list-style:none;width:40px;height:40px;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);font-size:23px;cursor:pointer;touch-action:manipulation; }
+  .queue-more summary,.radio-more { display:grid;place-items:center;list-style:none;width:40px;height:40px;padding:0;border:1px solid transparent;border-radius:var(--preset-corner, 8px);background:transparent;color:var(--muted);font-size:23px;cursor:pointer;touch-action:manipulation; }
   .queue-more summary::-webkit-details-marker { display:none; }
   .queue-more summary:hover,.radio-more:hover { color:var(--accent);background:var(--raised); }
   .queue-more summary:focus-visible,.radio-more:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
   .chapter-more summary { width:36px;height:36px; }
   .queue-empty { display: grid; justify-items: center; align-content: center; min-height: 180px; height: 100%; color: var(--muted); text-align: center; }
-  .queue-empty span { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 11px; border-radius: 13px; background: var(--raised); color: var(--accent); font-size: 22px; }
+  .queue-empty span { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 11px; border-radius: var(--preset-corner, 13px); background: var(--raised); color: var(--accent); font-size: 22px; }
   .queue-empty strong { color: var(--text); font-size: 12px; }
   .queue-empty p { margin: 5px 0 0; font-size: 10px; }
   .radio-current,.radio-history { padding: 12px 13px; border-top: 1px solid var(--line); }
@@ -796,7 +796,7 @@
   .chapter-list > header { margin-bottom: 7px; }
   .chapter-list h3 { font-size: 12px; }
   .chapter-row { display:flex;align-items:center;gap:2px;min-width:0; }
-  .chapter-list .chapter-play { display: grid; flex:1;grid-template-columns:35px minmax(0,1fr) 16px;align-items:center;gap:8px;min-width:0;padding:8px 6px;border-radius:6px;background:transparent;color:var(--muted);text-align:left; }
+  .chapter-list .chapter-play { display: grid; flex:1;grid-template-columns:35px minmax(0,1fr) 16px;align-items:center;gap:8px;min-width:0;padding:8px 6px;border-radius:var(--preset-corner, 6px);background:transparent;color:var(--muted);text-align:left; }
   .chapter-list .chapter-play.active { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); }
   .chapter-list .chapter-play.active.paused,.chapter-list .chapter-play.active.buffering { outline: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
   .chapter-list .chapter-play > span:first-child { font-size:9px;font-variant-numeric:tabular-nums; }
@@ -805,7 +805,7 @@
   .chapter-play-icon { visibility:hidden;font-size:9px; }
   .chapter-list .chapter-play:hover .chapter-play-icon,.chapter-list .chapter-play.active .chapter-play-icon { visibility:visible; }
   @media (max-width: 767px) {
-    .playback-queue-panel { top: 8px; right: 8px; bottom: calc(var(--player-height, 100px) + 8px + var(--sai-bottom)); width: calc(100vw - 16px); border-radius: 14px; }
+    .playback-queue-panel { top: 8px; right: 8px; bottom: calc(var(--player-height, 100px) + 8px + var(--sai-bottom)); width: calc(100vw - 16px); border-radius: var(--preset-corner, 14px); }
     .queue-header { padding: 12px 14px 10px; flex-wrap: wrap; gap: 6px; }
     .queue-list { padding-right: 6px; padding-left: 6px; }
   }

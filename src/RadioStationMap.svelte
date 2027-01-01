@@ -4,11 +4,13 @@
   import { clusterStations, limitMapView, mapPinSize, maxMapZoom, stationPoint, worldView, type MapProjection, type MapView } from "./lib/radio-map";
   import { drawRadioGlobe, drawRadioMap } from "./lib/radio-map-render";
 
-  let { stations, view, projection, onView, onProjection, onOpen, onPlay }: {
+  let { stations, view, projection, expanded = false, selectedId, onSelect, onView, onOpen, onPlay }: {
     stations: RadioStation[];
     view: MapView;
     projection: MapProjection;
-    onProjection: (projection: MapProjection) => void;
+    expanded?: boolean;
+    selectedId: string;
+    onSelect: (id: string) => void;
     onView: (view: MapView) => void;
     onOpen: (station: RadioStation) => void;
     onPlay?: (station: RadioStation) => void;
@@ -16,13 +18,13 @@
 
   let canvas = $state<HTMLCanvasElement>();
   let width = $state(0);
-  let selectedId = $state("");
+  const globe = $derived(projection === "globe");
   let selectedStations = $state<HTMLUListElement>();
   const selectedStationsId = $props.id();
   const canPan = $derived(view.zoom > 1 || projection === "globe");
   const canReset = $derived(view.zoom !== worldView.zoom || view.x !== worldView.x || view.y !== worldView.y);
   const withLocation = $derived(stations.filter(station => stationPoint(station.location)));
-  const clusters = $derived(clusterStations(withLocation, view, width, projection));
+  const clusters = $derived(clusterStations(withLocation, view, width || 360, projection, (width || 360) / (globe ? 1 : 2)));
   const selected = $derived(clusters.find(cluster => cluster.stations.some(station => station.id === selectedId)));
   let drag: { id: number; x: number; y: number; view: MapView } | null = null;
   let dragging = $state(false);
@@ -41,7 +43,6 @@
 
   function changeView(next: MapView) {
     onView(limitMapView(next, projection));
-    selectedId = "";
   }
   function zoom(factor: number) {
     const point = stationPoint(selected?.stations[0]?.location);
@@ -61,8 +62,9 @@
     dragging = false;
   }
   async function selectLocation(id: string, fromKeyboard: boolean) {
-    selectedId = selected?.stations.some(station => station.id === id) ? "" : id;
-    if (!selectedId || !fromKeyboard) return;
+    const next = selected?.id === id ? "" : id;
+    onSelect(next);
+    if (!next || !fromKeyboard) return;
     await tick();
     selectedStations?.focus();
   }
@@ -80,33 +82,30 @@
   }
 </script>
 
-<div class="radio-station-map">
+<div class="radio-station-map" class:globe class:expanded>
   <div class="map-viewport" bind:clientWidth={width} style:--pin-size={`${mapPinSize}px`}>
-    <canvas bind:this={canvas} width="1200" height="600" class:can-drag={canPan} aria-hidden="true"
+    <canvas bind:this={canvas} width={globe ? 600 : 1200} height="600" class:can-drag={canPan} aria-hidden="true"
       onpointerdown={startDrag} onpointermove={moveDrag} onpointerup={endDrag}
       onpointercancel={endDrag} onlostpointercapture={endDrag}></canvas>
     {#each clusters as cluster (cluster.id)}
       {@const single = cluster.stations.length === 1 ? cluster.stations[0] : undefined}
-      <button type="button" class="map-pin" class:pin-active={selected?.id === cluster.id}
+      <button type="button" class="map-pin" class:pin-single={Boolean(single)} class:pin-active={selected?.id === cluster.id}
         aria-label={single ? `Select ${single.name} on map` : `${cluster.stations.length} stations near this location`}
         aria-pressed={selected?.id === cluster.id} aria-controls={selected?.id === cluster.id ? selectedStationsId : undefined} title={single?.name}
         style:left={`clamp(${mapPinSize / 2}px, ${cluster.x * 100}%, calc(100% - ${mapPinSize / 2}px))`}
         style:top={`clamp(${mapPinSize / 2}px, ${cluster.y * 100}%, calc(100% - ${mapPinSize / 2}px))`}
         onclick={event => void selectLocation(cluster.id, event.detail === 0)}>
-        <span>{single ? "•" : cluster.stations.length}</span>
+        <span aria-hidden="true">{single ? "" : cluster.stations.length}</span>
       </button>
     {/each}
   </div>
+  <div class="map-tools">
   <p class="map-status" role="status">
     {#if withLocation.length}{withLocation.length} of {stations.length} stations have a reported location.
     {:else if stations.length}These stations have not reported map locations.
-    {:else}Search a country or station to see reported locations.{/if}
+    {:else}Search by station name, country or genre to see reported locations.{/if}
   </p>
   <div class="map-controls" role="group" aria-label="Station map controls">
-    <div class="map-control-group" role="group" aria-label="Map view">
-      <button type="button" aria-pressed={projection === "map"} onclick={() => { selectedId = ""; onProjection("map"); }}>Map</button>
-      <button type="button" aria-pressed={projection === "globe"} onclick={() => { selectedId = ""; onProjection("globe"); }}>Globe</button>
-    </div>
     <div class="map-control-group" role="group" aria-label="Zoom">
       <button type="button" aria-label="Zoom in" disabled={view.zoom >= maxMapZoom} onclick={() => zoom(2)}>+</button>
       <button type="button" aria-label="Zoom out" disabled={view.zoom === 1} onclick={() => zoom(0.5)}>−</button>
@@ -123,12 +122,14 @@
       <button type="button" onclick={() => changeView(worldView)}>Reset view</button>
     {/if}
   </div>
+  </div>
   {#if selected}
     <ul class="map-stations" id={selectedStationsId} aria-label="Stations at selected location" tabindex="-1" bind:this={selectedStations}>
       {#each selected.stations as station (station.id)}
         <li>
           <button type="button" class="open-station" onclick={() => onOpen(station)}>
-            {station.name}{#if station.location?.region || station.country}<small>{[station.location?.region, station.country].filter(Boolean).join(", ")}</small>{/if}
+            <strong>{station.name}</strong>
+            {#if station.location?.region || station.country || station.codec}<small>{[station.location?.region, station.country, station.codec].filter(Boolean).join(" · ")}</small>{/if}
           </button>
           {#if onPlay}<button type="button" aria-label={`Play ${station.name} from map`} onclick={() => onPlay?.(station)}>Play</button>{/if}
         </li>
@@ -138,24 +139,38 @@
 </div>
 
 <style>
-  .map-controls, .map-control-group { display: flex; flex-wrap: wrap; gap: 6px; }
-  .map-controls { margin-block-start: 8px; }
-  .map-controls button { min-width: 44px; min-height: 44px; }
-  .map-controls button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
-  .map-viewport { position: relative; aspect-ratio: 2; border-radius: var(--button-radius, 9px); overflow: hidden; background: var(--radio-map-water, #172c39); }
+  .radio-station-map { min-width: 0; container: radio-map / inline-size; }
+  .map-tools { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; margin-block-start: 8px; }
+  .map-controls, .map-control-group { display: flex; flex-wrap: wrap; gap: 4px; }
+  .map-controls button, .map-stations button { min-width: 30px; min-height: 30px; padding: 4px 8px; font-size: 13px; }
+  .map-viewport { position: relative; aspect-ratio: 2; width: 100%; border: 1px solid var(--line); box-sizing: border-box; border-radius: var(--button-radius, 9px); overflow: hidden; background: var(--radio-map-water, #172c39); }
+  .globe .map-viewport { aspect-ratio: 1; width: min(100%, 66dvh); margin-inline: auto; }
+  .expanded:not(.globe) .map-viewport { width: min(100%, calc((100dvh - 9rem) * 2)); margin-inline: auto; }
+  .expanded.globe .map-viewport { width: min(100%, max(12rem, calc(100dvh - 9rem))); }
   :global(.app-shell.light) .map-viewport { --radio-map-water: #d5e5e7; }
   :global(.app-shell[data-print-palette]) .map-viewport { --radio-map-water: var(--raised); }
   canvas { display: block; width: 100%; height: 100%; }
   canvas.can-drag { cursor: grab; touch-action: pan-y pinch-zoom; }
   canvas.can-drag:active { cursor: grabbing; }
-  .map-pin { position: absolute; display: grid; place-items: center; width: var(--pin-size); height: var(--pin-size); padding: 0; transform: translate(-50%, -50%); border: none; border-radius: 50%; background: transparent; }
-  .map-pin span { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #e6f8f3; border-radius: 50%; background: #184638; color: #fff; font-weight: 700; }
-  .map-pin.pin-active span { background: #e6f8f3; color: #184638; }
-  .map-pin:focus-visible span { outline: 2px solid #fff; outline-offset: 2px; }
-  .map-status { margin: 8px 0; color: var(--muted); font-size: 12px; }
-  .map-stations { margin: 8px 0 0; padding: 0; list-style: none; }
-  .map-stations li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
-  .map-stations button { min-height: 44px; }
-  .open-station { display: grid; text-align: start; overflow-wrap: anywhere; }
+  .map-pin { position: absolute; display: grid; place-items: center; width: var(--pin-size); min-width: var(--pin-size); height: var(--pin-size); min-height: var(--pin-size); padding: 0; transform: translate(-50%, -50%); border: 0; border-radius: 50%; background: transparent; }
+  .map-pin span { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid #e6f8f3; border-radius: 50%; background: #184638; color: #fff; font-size: 11px; font-weight: 750; }
+  .map-pin.pin-single span { width: 9px; height: 9px; }
+  .map-pin.pin-active span { background: #e6f8f3; color: #184638; border-color: #184638; outline: 2px solid #e6f8f3; }
+  .map-pin:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+  .map-status { margin: 0; color: var(--muted); font-size: 12px; }
+  .map-stations { margin: 8px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+  .map-stations li { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .map-stations .open-station { display: grid; text-align: start; overflow-wrap: anywhere; background: transparent; min-width: 0; }
   .open-station small { color: var(--muted); }
+  @media (pointer: coarse) {
+    .map-controls button, .map-stations button { min-width: 44px; min-height: 44px; }
+  }
+  @container radio-map (max-width: 520px) {
+    .map-controls button, .map-stations button { min-width: 44px; min-height: 44px; }
+  }
+  @media (forced-colors: active) {
+    .map-pin span { background: ButtonFace; color: ButtonText; border: 2px solid ButtonText; }
+    .map-pin.pin-active span { background: Highlight; border-color: Highlight; color: HighlightText; }
+    .map-pin:focus-visible { outline-color: Highlight; }
+  }
 </style>

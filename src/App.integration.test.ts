@@ -7387,8 +7387,9 @@ describe("saved recording navigation", () => {
       const target = { kind: "view", view: "settings", settingsCategory: "general", settingsTarget: "appearance-print-theme" };
       eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId, target } });
       await settle();
-      const control = document.querySelector<HTMLInputElement>("#appearance-print-theme");
-      expect(control?.checked).toBe(false);
+      const control = document.querySelector<HTMLButtonElement>("#appearance-theme");
+      expect(control?.getAttribute("aria-label")).not.toBe("Theme: Print");
+      expect(control?.getAttribute("aria-expanded")).toBe("false");
       expect(document.activeElement).toBe(control);
       expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",
         expect.objectContaining({ requestId, destination: "settings", status: "complete" }));

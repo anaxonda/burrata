@@ -6,7 +6,7 @@
   import { untrack, onMount } from "svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
   import { searchFold } from "./lib/search-fold";
-  import burrataLogo from "./assets/branding/burrata.png";
+  import BrandMark from "./BrandMark.svelte";
   import {playlistTitle} from "./lib/playlist-title";
   import type {RadioStation} from "./RadioView.svelte";
   import ProviderLogo from "./ProviderLogo.svelte";
@@ -430,7 +430,7 @@
 <aside bind:this={sidebar} {inert} class:drawer-open={drawerOpen} class:resizing class:compact class:sheet-playlists={sheetMode === "playlists"} class:sheet-more={sheetMode === "more"} class="library-sidebar" style={`--sidebar-width:${Math.max(minWidth, Math.min(maxWidth, width))}px`} aria-label="Library navigation">
   <div class="library-topbar">
     <div class="library-brand" aria-label="Burrata">
-      <img class="brand-mark" src={burrataLogo} alt="" width="30" height="30" /><span>burrata</span>
+      <BrandMark /><span>burrata</span>
     </div>
     {@render partyButton?.()}
     <button type="button" class="header-settings" class:active={view === "settings"} title={settingsBadge ? "Settings: an update is available" : "Settings"} aria-label={settingsBadge ? "Settings, update available" : "Settings"} onclick={() => { onSettings(); closeDrawer(); }}>
@@ -642,19 +642,11 @@
     font-weight: 760;
     letter-spacing: -0.8px;
   }
-  .header-settings { position:relative;display:grid;place-items:center;flex:none;width:30px;height:34px;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);font-size:18px; }
+  .header-settings { position:relative;display:grid;place-items:center;flex:none;width:30px;height:34px;padding:0;border:1px solid transparent;border-radius:var(--preset-corner, 8px);background:transparent;color:var(--muted);font-size:18px; }
   .settings-badge { position:absolute;top:4px;right:4px;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--surface,transparent); }
   .header-settings:hover { background:var(--raised);color:var(--text); }
   .header-settings.active { background:var(--raised);color:var(--accent); }
   .header-settings:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
-  .brand-mark {
-    display: block;
-    flex: none;
-    width: 30px;
-    height: 30px;
-    object-fit: contain;
-    border-radius: 7px;
-  }
   .library-primary { display: grid; gap: 4px; }
   .library-primary button {
     display: flex;
@@ -664,7 +656,7 @@
     min-height: 42px;
     padding: 0 11px;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--preset-corner, 8px);
     background: transparent;
     color: var(--muted);
     text-align: left;
@@ -690,7 +682,7 @@
     letter-spacing: 1.25px;
     text-transform: uppercase;
   }
-  .source-mark { display: grid; place-items: center; width: 19px; height: 19px; border-radius: 5px; background: var(--raised); color: var(--text); font-size: 11px; font-weight: 750; }
+  .source-mark { display: grid; place-items: center; width: 19px; height: 19px; border-radius: var(--preset-corner, 5px); background: var(--raised); color: var(--text); font-size: 11px; font-weight: 750; }
   .source-mark.spotify { color: #8fdf9b; }
   .source-mark.beatport { color: #d3ee75; }
   .source-mark.traxsource { color: #f5a16d; }
@@ -703,7 +695,7 @@
   .personal-playlists-toggle { display:flex; flex:1; align-items:center; gap:6px; border:0; background:none; padding:0; color:inherit; font:inherit; letter-spacing:inherit; text-transform:inherit; }
   .source-groups { display: grid; gap: 2px; margin-top: 14px; }
   .source-group { min-width: 0; }
-  .source-heading { display: flex; align-items: center; gap: 9px; min-height: 36px; padding: 4px 8px; border-radius: 7px; color: var(--muted); cursor: pointer; list-style: none; }
+  .source-heading { display: flex; align-items: center; gap: 9px; min-height: 36px; padding: 4px 8px; border-radius: var(--preset-corner, 7px); color: var(--muted); cursor: pointer; list-style: none; }
   .source-heading::-webkit-details-marker { display: none; }
   .source-heading:hover { background: var(--raised); color: var(--text); }
   .source-name { flex: 1; font-size: 11px; font-weight: 620; }
@@ -718,11 +710,11 @@
   .browse-source { background:transparent;color:var(--muted);border:0;text-align:left;padding:7px 10px;font-size:11px; }
   .browse-source:hover { color:var(--accent); }
   .source-empty { margin: 3px 8px 7px 29px; color: var(--muted); font-size: 10px; }
-  .playlist-card { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text); text-align: left; }
+  .playlist-card { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--preset-corner, 8px); background: transparent; color: var(--text); text-align: left; }
   .playlist-card:hover { background: var(--raised); }
   .playlist-card.active { border-color: color-mix(in srgb, var(--accent) 25%, transparent); background: color-mix(in srgb, var(--raised) 78%, var(--accent) 8%); }
   .playlist-card.playing { border-color: color-mix(in srgb, var(--accent) 58%, transparent); background: color-mix(in srgb, var(--raised) 68%, var(--accent) 16%); }
-  .playlist-glyph { display: grid; place-items: center; flex: 0 0 34px; width: 34px; height: 34px; border-radius: 7px; background: var(--raised); color: var(--muted); font-size: 15px; }
+  .playlist-glyph { display: grid; place-items: center; flex: 0 0 34px; width: 34px; height: 34px; border-radius: var(--preset-corner, 7px); background: var(--raised); color: var(--muted); font-size: 15px; }
   .playlist-glyph.liked { background: linear-gradient(145deg, #6546a6, #b8499b); color: #fff; }
   .playlist-glyph.history { background: color-mix(in srgb, var(--accent) 16%, var(--raised)); color: var(--accent); font-size: 20px; }
   .collection-glyph { color: var(--muted); }
@@ -732,7 +724,7 @@
   .playlist-copy small { color: var(--muted); font-size: 10px; }
   .jobs-count { display: grid; place-items: center; min-width: 19px; height: 19px; margin-left: auto; padding: 0 5px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 18%, var(--raised)); color: var(--accent); font-size: 10px; }
   .sidebar-scrim { display: none; }
-  .rail-toggle { display:grid;place-items:center;flex:none;width:26px;height:30px;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--raised);color:var(--text); }
+  .rail-toggle { display:grid;place-items:center;flex:none;width:26px;height:30px;padding:0;border:1px solid var(--line);border-radius:var(--preset-corner, 7px);background:var(--raised);color:var(--text); }
   .library-brand > span { overflow:hidden;text-overflow:ellipsis; }
   .drawer-heading { display:none; }
   .phone-more-groups { display:none; }
@@ -741,9 +733,9 @@
   .compact .library-topbar { flex-wrap:wrap;justify-content:space-between;gap:0;margin:0 0 8px; }
   .compact .library-brand { justify-content:center;flex:1;margin:0; }
   .compact .library-brand>span:last-child,.compact .nav-label { display:none; }
-  .compact .brand-mark { width:26px;height:26px; }
+  .compact .library-brand { --brand-mark-size: 26px; }
   .compact .header-settings { width:26px;height:30px;font-size:16px; }
-  .compact .rail-toggle { display:grid;place-items:center;width:48px;height:40px;margin:12px auto 0;border:1px solid var(--line);border-radius:9px;background:var(--raised);color:var(--text);font-size:19px; }
+  .compact .rail-toggle { display:grid;place-items:center;width:48px;height:40px;margin:12px auto 0;border:1px solid var(--line);border-radius:var(--preset-corner, 9px);background:var(--raised);color:var(--text);font-size:19px; }
   .compact .library-primary { grid-template-columns:1fr;gap:5px; }
   .compact .library-primary button { justify-content:center;width:48px;min-height:44px;margin:auto;padding:0; }
   .compact .primary-icon { width:auto;font-size:22px; }
@@ -758,7 +750,7 @@
   .compact.drawer-open .playlist-section { margin-top:0; }
   .compact.drawer-open .library-brand { display:none; }
   .compact .drawer-heading { display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;color:var(--text);font-size:13px; }
-  .compact .drawer-heading button { width:30px;height:30px;padding:0;border-color:transparent;border-radius:var(--button-round);background:transparent;color:var(--text);font-size:20px; }
+  .compact .drawer-heading button { width:30px;height:30px;padding:0;border-color:transparent;border-radius:var(--preset-corner, var(--button-round));background:transparent;color:var(--text);font-size:20px; }
   @media (min-width: 901px) {
     .library-sidebar { width:var(--sidebar-width,200px); }
   }

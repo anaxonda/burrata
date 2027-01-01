@@ -204,8 +204,10 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
   --button-edge: #98a993;
   color-scheme: light;
 }
-/* Print is a device-local light palette. Artwork, control sizes and navigation use their normal styles. */
+/* Print is a device-local light palette with a shared surface and control corner. */
 .app-shell[data-print-palette] {
+  --preset-corner: var(--button-radius);
+  --preset-focus: inset 0 0 0 2px var(--accent);
   --text: #201924;
   --muted: #524358;
   --accent-ink: #fff;
@@ -439,10 +441,10 @@ h3 {
 .ghost, .quiet { background: transparent; color: var(--text); border-color: transparent; }
 .ghost:hover:not(:disabled), .quiet:hover:not(:disabled) { background: var(--raised); }
 .ghost:active:not(:disabled), .quiet:active:not(:disabled) { background: var(--button-down); }
-.icon-button { display: inline-grid; place-items: center; width: var(--btn-height); min-width: var(--btn-height); padding: 0; background: transparent; border-color: transparent; border-radius: var(--button-round); }
+.icon-button { display: inline-grid; place-items: center; width: var(--btn-height); min-width: var(--btn-height); padding: 0; background: transparent; border-color: transparent; border-radius: var(--preset-corner, var(--button-round)); }
 .icon-button:hover:not(:disabled) { background: var(--raised); }
 .icon-button:active:not(:disabled) { background: var(--button-down); }
-.chip { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: var(--button-round); }
+.chip { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: var(--preset-corner, var(--button-round)); }
 .chip:is([aria-pressed="true"], [aria-current], .active) { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
 .danger {
   color: var(--danger);
@@ -1043,7 +1045,7 @@ tbody tr.rejected {
   width: 42px;
   height: 42px;
   background: var(--raised);
-  border-radius: 6px;
+  border-radius: var(--preset-corner, 6px);
   display: flex;
   justify-content: center;
   align-items: center;
@@ -1054,7 +1056,7 @@ tbody tr.rejected {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: 6px;
+  border-radius: var(--preset-corner, 6px);
 }
 .player-track-copy {
   min-width: 0;
@@ -3007,3 +3009,204 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .server-offline-notice > span:last-child { flex: none; }
 .app-shell.server-offline > :is(main, .sidebar, .library-sidebar, .player-panel-host:not(.fullscreen-panel)) { margin-bottom: var(--offline-height); }
 .app-shell.server-offline .notification-stack:not(.fullscreen) { margin-bottom: var(--offline-height); }
+
+/* Rave uses one paper per section. The lights-off preset uses that paper as ink. */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) {
+  --button-radius: 2px;
+  --preset-corner: var(--button-radius);
+  --preset-focus: inset 0 0 0 2px var(--accent);
+  --button-edge: var(--line);
+  --button-fill: var(--surface);
+  --button-hover: var(--raised);
+  --button-down: var(--base);
+  --context-menu-surface: var(--surface);
+  --context-menu-hover: var(--raised);
+  --context-menu-primary: var(--raised);
+  --context-menu-border: var(--line);
+  --context-menu-text: var(--text);
+  --context-menu-muted: var(--muted);
+  --rave-paper: #ffe94d;
+  --rave-rule: var(--accent);
+  --rave-ticks: repeating-linear-gradient(to right, var(--muted) 0 1px, transparent 1px 8px);
+}
+.app-shell[data-theme="rave"] {
+  --base: var(--rave-paper);
+  --surface: color-mix(in srgb, var(--base) 48%, #fff);
+  --raised: color-mix(in srgb, var(--base) 78%, #fff);
+  --text: #000000;
+  --muted: #3b3022;
+  --line: #554628;
+  --accent: #000000;
+  --accent-ink: var(--base);
+  --danger: #650c18;
+  --warning: #4e2c00;
+  --success: #003615;
+  color-scheme: light;
+}
+.app-shell[data-theme="rave-dark"] {
+  --base: #000000;
+  --surface: #141411;
+  --raised: #27251d;
+  --text: #fff8dd;
+  --muted: #c1b9a2;
+  --line: #93866b;
+  --accent: var(--rave-paper);
+  --accent-ink: #000000;
+  --danger: #ffaba2;
+  --warning: #ffcc76;
+  --success: #aee999;
+  color-scheme: dark;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.brand, main > header h1, main .page-heading > h1, main .page-heading .station-copy h1) {
+  font-family: "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", "Aptos Narrow", system-ui, sans-serif;
+  font-weight: 900;
+  letter-spacing: -.025em;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > .sidebar {
+  border-inline-end-color: var(--rave-rule);
+  background: var(--raised);
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > :is(footer.player:not(.phone-np), .mobile-nav),
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > main > header {
+  border-block-color: var(--rave-rule);
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):not(:disabled) {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--accent-ink);
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav) > button.active .dot {
+  background: currentColor;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.section-switcher, .settings) button:disabled {
+  opacity: .65;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .entity-card :is(.ec-copy, .ec-row) {
+  border-inline-start: 3px solid var(--rave-label, var(--rave-paper));
+  padding-inline-start: .45rem;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .entity-card .ec-badge {
+  color: #000000;
+  background: var(--rave-label, var(--rave-paper));
+  border: 1px solid #000000;
+  border-radius: 2px;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .position-slot > .track-position {
+  border-radius: 2px;
+  box-shadow: inset 0 -1px var(--line);
+  font-variant-numeric: tabular-nums;
+}
+/* The static tuner scale adds no control, pointer target or layout height. */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) footer.player :is(.seek-control:has(> .seek:enabled), .waveform-seek:has(> .waveform-range:enabled))::after {
+  content: "";
+  position: absolute;
+  inset-inline: 4px;
+  inset-block-end: -5px;
+  height: 3px;
+  background: var(--rave-ticks);
+  opacity: .65;
+  pointer-events: none;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) footer.player .waveform-seek::after {
+  inset-block-end: 2px;
+}
+
+/* Okabe–Ito follows the base light/dark choice. Keep the original colors available for accents. */
+.app-shell[data-theme="okabe-ito"] {
+  --okabe-black: #000000;
+  --okabe-orange: #e69f00;
+  --okabe-sky-blue: #56b4e9;
+  --okabe-green: #009e73;
+  --okabe-yellow: #f0e442;
+  --okabe-blue: #0072b2;
+  --okabe-vermilion: #d55e00;
+  --okabe-purple: #cc79a7;
+  --base: #171a1f;
+  --surface: #20252d;
+  --raised: #2b333f;
+  --line: #8191a6;
+  --text: #eef3f9;
+  --muted: #c1cbd9;
+  --accent: var(--okabe-sky-blue);
+  --accent-ink: var(--okabe-black);
+  --warning: var(--okabe-orange);
+  --success: color-mix(in srgb, var(--okabe-green) 70%, #fff);
+  --danger: color-mix(in srgb, var(--okabe-vermilion) 68%, #fff);
+  --okabe-focus: var(--okabe-yellow);
+  --context-menu-surface: var(--surface);
+  --context-menu-hover: var(--raised);
+  --context-menu-primary: var(--raised);
+  --context-menu-border: var(--line);
+  --context-menu-text: var(--text);
+  --context-menu-muted: var(--muted);
+  --button-edge: var(--line);
+  --button-fill: var(--surface);
+  --button-hover: var(--raised);
+  --button-down: var(--base);
+  --row-current-bg: color-mix(in srgb, var(--accent) 10%, transparent);
+  --row-selected-bg: color-mix(in srgb, var(--accent) 18%, transparent);
+  --row-selected-bar: inset 3px 0 var(--accent);
+}
+.app-shell.light[data-theme="okabe-ito"] {
+  --base: #f5f7fa;
+  --surface: #ffffff;
+  --raised: #e7edf5;
+  --line: #677487;
+  --text: #182130;
+  --muted: #4b576b;
+  --accent: color-mix(in srgb, var(--okabe-blue) 84%, var(--okabe-black));
+  --accent-ink: #ffffff;
+  --warning: color-mix(in srgb, var(--okabe-orange) 55%, var(--okabe-black));
+  --success: color-mix(in srgb, var(--okabe-green) 62%, var(--okabe-black));
+  --danger: color-mix(in srgb, var(--okabe-vermilion) 66%, var(--okabe-black));
+  --okabe-focus: var(--okabe-black);
+}
+.app-shell[data-theme="okabe-ito"] :is(button, a, summary, input, select, textarea):focus-visible {
+  outline-color: var(--okabe-focus);
+}
+.app-shell[data-theme="okabe-ito"] :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):not(:disabled) {
+  color: var(--text);
+  font-weight: 700;
+  box-shadow: inset 0 -3px var(--accent);
+}
+.app-shell[data-theme="okabe-ito"] :is(.shared-track-list li, .track-table tr).current:not(.focused-history-occurrence) {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.app-shell[data-theme="okabe-ito"] .notice.error {
+  border-color: var(--line);
+  border-inline-start: 4px solid var(--danger);
+}
+.app-shell[data-theme="okabe-ito"] :is(.seek-control .bookmark-marker, .waveform-seek .bookmark-cluster) {
+  color: var(--okabe-black);
+  background: var(--okabe-purple);
+}
+.app-shell[data-theme="okabe-ito"] .waveform-seek .bookmark-marker::before {
+  background-color: var(--okabe-purple);
+}
+.app-shell[data-theme="okabe-ito"] :is(.waveform-seek, .seek-control) .bookmark-marker:focus-visible {
+  outline: 2px solid var(--okabe-focus);
+  outline-offset: 2px;
+}
+
+.app-shell:is([data-print-palette], [data-theme]) .about-burrata {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  --brand-mark-size: 26px;
+}
+
+.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar :is(.header-settings.active, .library-primary button.active, .playlist-card.active) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .playlist-glyph.liked {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .source-mark {
+  color: var(--text);
+}

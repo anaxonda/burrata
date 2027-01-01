@@ -6,6 +6,7 @@
   import type { Snippet } from "svelte";
   import ListRow, { type RowMenuPoint } from "./ListRow.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
+  import { raveLabelColor } from "./lib/print-theme";
   import { touchGestures } from "./lib/touch-gestures";
 
   let { title, subtitle = "", meta = "", detail = "", icon = "", art, layout = "grid", round = false, active = false, sourceBadge = "", label, menuLabel = "", playLabel = "",
@@ -37,6 +38,7 @@
     class?: string;
   } = $props();
   const shownMeta = $derived(gridCardPrefs.detailed && detail ? detail : meta);
+  const tapeLabel = $derived(raveLabelColor(`${title}:${subtitle}`));
   let moreButton = $state<HTMLButtonElement>();
   function openMenu(event: Event) {
     if (!onmenu) return;
@@ -49,13 +51,13 @@
 </script>
 
 {#if layout === "list"}
-  <div class={`entity-card ec-list ${className}`}>
+  <div class={`entity-card ec-list ${className}`} style:--rave-label={tapeLabel}>
   <ListRow class="ec-row" {title} subtitle={[subtitle, gridCardPrefs.detailed && detail ? detail : meta].filter(Boolean).join(" · ")} {round} {active} {icon} {art} {label}
     onclick={onOpen} {onmenu} {menuLabel} />
   {@render extra?.()}
   </div>
 {:else}
-  <article class={`entity-card ec-grid ${className}`} class:active use:touchGestures={onmenu ? { onLongPress: point => onmenu({ x: point.x, y: point.y, rect: point.rect }) } : {}} oncontextmenu={openMenu}>
+  <article class={`entity-card ec-grid ${className}`} style:--rave-label={tapeLabel} class:active use:touchGestures={onmenu ? { onLongPress: point => onmenu({ x: point.x, y: point.y, rect: point.rect }) } : {}} oncontextmenu={openMenu}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="ec-cover" onclick={event => { if (!(event.target as Element).closest("button")) onOpen(); }}>
       <div class="ec-art" class:round aria-hidden="true">{#if art}{@render art()}{:else}<span class="ec-icon">{icon}</span>{/if}</div>
@@ -75,7 +77,7 @@
 <style>
   .ec-grid { display: grid; gap: .45rem; align-content: start; min-width: 0; max-width: 100%; padding: 0; border: 1px solid transparent; background: transparent; box-sizing: border-box; }
   .ec-cover { position: relative; min-width: 0; cursor: pointer; }
-  .ec-art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: 6px; background: color-mix(in srgb, var(--accent) 14%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent); }
+  .ec-art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: var(--preset-corner, 6px); background: color-mix(in srgb, var(--accent) 14%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent); }
   .ec-art.round { border-radius: 50%; }
   .ec-art :global(img) { width: 100%; height: 100%; object-fit: cover; }
   .ec-icon { font-size: 2rem; font-weight: 700; color: var(--accent); }

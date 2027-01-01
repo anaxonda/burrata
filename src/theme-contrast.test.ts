@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RAVE_PAPERS, ravePaperColor, type RavePaper } from "./lib/print-theme";
 
 // Vitest serves CSS imports as empty strings, so read the stylesheets from disk.
 // @ts-ignore node builtin without @types/node
@@ -80,6 +81,56 @@ describe("theme token contrast (WCAG AA text)", () => {
         expect(contrast(parse(fg, resolved), parse(bg, resolved))).toBeGreaterThanOrEqual(min);
       });
     }
+  }
+});
+
+describe("Rave inks, edges and keyboard focus", () => {
+  const rave = tokensFor('.app-shell:is([data-theme="rave"], [data-theme="rave-dark"])');
+  const surfaces = ["var(--base)", "var(--surface)", "var(--raised)"];
+  const checks: Array<[string, string, number]> = [
+    ...pairs,
+    ...surfaces.flatMap((background) => [
+      ...["muted", "accent", "danger", "warning", "success"].map(ink => [`var(--${ink})`, background, 4.5] as [string, string, number]),
+      ["var(--button-edge)", background, 3] as [string, string, number],
+    ]),
+  ];
+  for (const preset of ["rave", "rave-dark"] as const) {
+    for (const paper of Object.keys(RAVE_PAPERS) as RavePaper[]) {
+      it(`${preset} uses readable ${paper} ink and paper combinations`, () => {
+        const tokens = tokensFor(`.app-shell[data-theme="${preset}"]`, { ...rave, "--rave-paper": ravePaperColor(paper) });
+        for (const [foreground, background, minimum] of checks) {
+          expect(contrast(parse(foreground, tokens), parse(background, tokens)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
+        }
+        expect(contrast(parse(ravePaperColor(paper), tokens), [0, 0, 0])).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+  }
+});
+
+describe("Okabe–Ito contrast", () => {
+  const dark = tokensFor('.app-shell[data-theme="okabe-ito"]');
+  const light = tokensFor('.app-shell.light[data-theme="okabe-ito"]', dark);
+
+  it("keeps the eight source colors in the palette", () => {
+    expect(["black", "orange", "sky-blue", "green", "yellow", "blue", "vermilion", "purple"].map(name => dark[`--okabe-${name}`]))
+      .toEqual(["#000000", "#e69f00", "#56b4e9", "#009e73", "#f0e442", "#0072b2", "#d55e00", "#cc79a7"]);
+  });
+
+  for (const [scheme, tokens] of [["dark", dark], ["light", light]] as const) {
+    it(`${scheme} keeps text, selection, focus and control edges legible`, () => {
+      const checks: Array<[string, string, number]> = [
+        ...pairs,
+        ["var(--okabe-black)", "var(--okabe-purple)", 4.5],
+        ["var(--text)", "color-mix(in srgb, var(--danger) 9%, var(--surface))", 4.5],
+      ];
+      for (const bg of ["var(--base)", "var(--surface)", "var(--raised)"]) {
+        for (const fg of ["muted", "accent", "warning", "success", "danger"]) checks.push([`var(--${fg})`, bg, 4.5]);
+        checks.push(["var(--okabe-focus)", bg, 3], ["var(--button-edge)", bg, 3]);
+      }
+      for (const [foreground, background, minimum] of checks) {
+        expect(contrast(parse(foreground, tokens), parse(background, tokens)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
+      }
+    });
   }
 });
 

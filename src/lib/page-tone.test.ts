@@ -2,7 +2,7 @@
 // @ts-expect-error The app's TypeScript config carries no Node types; this runs in Node.
 import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
-import { DEFAULT_PRINT_THEME, loadPrintTheme, PRINT_PALETTES, PRINT_THEME_KEY, savePrintTheme } from "./print-theme";
+import { DEFAULT_PRINT_THEME, loadPrintTheme, PRINT_PALETTES, PRINT_THEME_KEY, raveLabelColor, ravePaperColor, ravePaperForView, savePrintTheme } from "./print-theme";
 import { darkBackdropVeil, cachedPageTheme, pageColour, PAGE_THEME_KEY, resetPageTone, setNowPlayingPage, setPageControls, setPageTheme } from "./page-tone";
 
 const meta = () => document.querySelector('meta[name="theme-color"]')!.getAttribute("content");
@@ -103,6 +103,97 @@ it.each(PRINT_PALETTES)("matches $label across the saved preference, before firs
   expect(localStorage.getItem(PRINT_THEME_KEY)).toBeNull();
   setPageTheme("dark", false);
   expect(shown()).toEqual(all("#101412"));
+});
+
+it.each([
+  { rave: "rave", choice: "dark", colour: "#ffe94d", scheme: "light", ambientTheme: "light" },
+  { rave: "rave-dark", choice: "light", colour: "#000000", scheme: "dark", ambientTheme: "dark" },
+] as const)("uses $rave at first paint and after mount, regardless of the base theme", ({ rave, choice, colour, scheme, ambientTheme }) => {
+  savePrintTheme({ ...DEFAULT_PRINT_THEME, preset: rave });
+  expect(loadPrintTheme().preset).toBe(rave);
+  localStorage.setItem(PAGE_THEME_KEY, choice);
+  new Function(readFileSync("public/page-tone.js", "utf8") as string)();
+  expect(document.documentElement.style.backgroundColor).toBe(rgb(colour));
+  expect(document.documentElement.style.colorScheme).toBe(scheme);
+  expect(meta()).toBe(colour);
+
+  setPageTheme(choice, choice === "light", rave);
+  expect(shown()).toEqual(all(colour));
+  expect(cachedPageTheme()).toBe(choice);
+  setNowPlayingPage(cover);
+  expect(shown()).toEqual(all(pageColour(ambientTheme, cover, true, rave)));
+  setNowPlayingPage(null);
+
+  const radioPaper = ravePaperForView("radio");
+  setPageTheme(choice, choice === "light", rave, radioPaper);
+  expect(shown()).toEqual(all(rave === "rave-dark" ? colour : "#6de8e7"));
+  savePrintTheme({ ...DEFAULT_PRINT_THEME });
+  setPageTheme(choice, choice === "light");
+  expect(shown()).toEqual(all(choice === "light" ? "#f6f8f4" : "#101412"));
+  expect(document.documentElement.style.colorScheme).toBe("");
+});
+
+it("uses the requested papers across sections and keeps each label color stable", () => {
+  const views = ["library", "downloads", "history", "favorites", "artist", "search", "collections", "radio"];
+  expect(views.map(view => ravePaperColor(ravePaperForView(view)))).toEqual(
+    ["#ffe94d", "#ffbb74", "#ffa082", "#fd94d3", "#d5a1fb", "#91c1ff", "#80f386", "#6de8e7"],
+  );
+  const titles = ["Station one", "Station two", "Station three"];
+  const labels = titles.map(raveLabelColor);
+  expect(new Set(labels).size).toBeGreaterThan(1);
+  expect([...titles].reverse().map(raveLabelColor)).toEqual([...labels].reverse());
+});
+
+it("keeps an existing Print record ahead of an invalid or conflicting saved Rave value", () => {
+  const boot = new Function(readFileSync("public/page-tone.js", "utf8") as string);
+  localStorage.setItem(PRINT_THEME_KEY, '{"enabled":true,"palette":"rose","corners":"round","rave":"rave-dark"}');
+  expect(loadPrintTheme()).toEqual({ enabled: true, palette: "rose", corners: "round" });
+  boot();
+  expect(meta()).toBe("#ffdce6");
+  localStorage.setItem(PRINT_THEME_KEY, '{"rave":"unrecognized"}');
+  expect(loadPrintTheme()).toEqual(DEFAULT_PRINT_THEME);
+});
+
+it("migrates a saved Rave choice while preferring the new validated preset", () => {
+  const boot = new Function(readFileSync("public/page-tone.js", "utf8") as string);
+  const saved = { ...DEFAULT_PRINT_THEME, palette: "rose", corners: "round", rave: "rave-dark" };
+  localStorage.setItem(PRINT_THEME_KEY, JSON.stringify({ ...saved, preset: "unrecognized" }));
+  expect(loadPrintTheme()).toEqual({ enabled: false, palette: "rose", corners: "round", preset: "rave-dark" });
+  boot();
+  expect(meta()).toBe("#000000");
+
+  localStorage.setItem(PRINT_THEME_KEY, JSON.stringify({ ...saved, preset: "okabe-ito" }));
+  expect(loadPrintTheme().preset).toBe("okabe-ito");
+  boot();
+  expect(meta()).toBe("#171a1f");
+});
+
+it.each([
+  { choice: "dark", systemLight: true, scheme: "dark", colour: "#171a1f" },
+  { choice: "light", systemLight: false, scheme: "light", colour: "#f5f7fa" },
+  { choice: "system", systemLight: true, scheme: "light", colour: "#f5f7fa" },
+  { choice: "system", systemLight: false, scheme: "dark", colour: "#171a1f" },
+] as const)("keeps Okabe–Ito aligned with $choice (system light $systemLight) from first paint", ({ choice, systemLight, scheme, colour }) => {
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: systemLight })));
+  try {
+    savePrintTheme({ ...DEFAULT_PRINT_THEME, preset: "okabe-ito" });
+    localStorage.setItem(PAGE_THEME_KEY, choice);
+    new Function(readFileSync("public/page-tone.js", "utf8") as string)();
+    expect(document.documentElement.style.backgroundColor).toBe(rgb(colour));
+    expect(document.documentElement.style.colorScheme).toBe(scheme);
+    expect(meta()).toBe(colour);
+
+    setPageTheme(choice, systemLight, "okabe-ito");
+    expect(shown()).toEqual(all(colour));
+    expect(document.documentElement.style.colorScheme).toBe(scheme);
+    expect(cachedPageTheme()).toBe(choice);
+    setNowPlayingPage(cover);
+    expect(shown()).toEqual(all(pageColour(scheme, cover, true, "okabe-ito")));
+    setNowPlayingPage(null);
+    expect(shown()).toEqual(all(colour));
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("falls back to safe default palette and corners when a saved choice is invalid", () => {

@@ -1,6 +1,7 @@
 <script lang="ts">
   // A choice setting as a button showing the current value; it opens the shared menu (popover on desktop, bottom sheet
   // on phone) instead of a native <select>. Use inside SettingRow.
+  import { tick } from "svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import type { ActionGroup } from "./lib/track-actions";
 
@@ -27,12 +28,21 @@
     anchorRect = box ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom } : null;
     open = true;
   }
+
+  async function close() {
+    open = false;
+    // The trigger stays inert until the dialog is removed from the top layer.
+    await tick();
+    if (!open && button?.isConnected && button.ownerDocument.activeElement === button.ownerDocument.body) {
+      button.focus({ preventScroll: true });
+    }
+  }
 </script>
 <button type="button" class="setting-choice" {id} bind:this={button} aria-haspopup="dialog" aria-expanded={open} {disabled} aria-label={`${label}: ${current}`} onclick={show}>
   <span>{current}</span><span class="setting-choice-caret" aria-hidden="true">▾</span>
 </button>
 {#if open}
-  <ActionSheet class="setting-choice-menu" {label} title={label} closeLabel={`Close ${label}`} {anchorRect} anchorAlign="end" {groups} onClose={() => { open = false; button?.focus(); }} />
+  <ActionSheet class="setting-choice-menu" {label} title={label} closeLabel={`Close ${label}`} {anchorRect} anchorAlign="end" {groups} onClose={close} />
 {/if}
 <style>
   .setting-choice { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 7.5rem; max-width: 100%; }

@@ -31,7 +31,7 @@ type Setting = {
 };
 
 const settings: Setting[] = [
-  { category: "general", label: "Theme", target: "appearance-theme", keywords: "appearance dark light mode colors" },
+  { category: "general", label: "Theme", target: "appearance-theme", keywords: "appearance dark light system mode colors rave yellow music preset okabe ito color blind colour vision contrast" },
   { category: "general", label: "Print theme", target: "appearance-print-theme", keywords: "appearance high contrast paper ink colors colours palette button corners" },
   { category: "general", label: "Animations", target: "animations-setting", keywords: "appearance animation reduce motion movement transitions effects sliding" },
   { category: "general", label: "Show play and view counts", target: "provider-counts-setting", keywords: "appearance spotify plays youtube views provider counts popularity" },
@@ -188,4 +188,9 @@ export const settingsSearchTargets: readonly { target: string; category: Setting
 export function settingForTarget(target: string, desktop: boolean): { target: string; category: SettingsCategory } | null {
   const setting = settings.find(entry => entry.target === target);
   return setting && (!setting.desktopOnly || desktop) ? { target: setting.target, category: setting.category } : null;
+}
+
+/** Print is now an option in the shared Theme control. Keep existing navigation targets. */
+export function settingsControlId(target: string): string {
+  return target === "appearance-print-theme" ? "appearance-theme" : target;
 }

@@ -97,15 +97,15 @@
   .track-select.current .track-copy strong { color: var(--accent); }
   .track-copy small { color: var(--muted); font-size: 10px; }
   .track-copy .party-added-by { display:block; color:var(--party, #e879f9); font-size:.75em; }
-  .queue-row { display: flex; align-items: center; gap: 0.6rem; min-height: 56px; padding: 6px 4px; box-sizing: border-box; border-radius: 8px; }
+  .queue-row { display: flex; align-items: center; gap: 0.6rem; min-height: 56px; padding: 6px 4px; box-sizing: border-box; border-radius: var(--preset-corner, 8px); }
   .queue-row.own { background: color-mix(in srgb, var(--party, #e879f9) 14%, transparent); box-shadow: inset 3px 0 0 var(--party, #e879f9); }
   .queue-row.current { font-weight: 600; }
-  img, .art { flex: none; width: 44px; height: 44px; border-radius: 6px; object-fit: cover; display: grid; place-items: center; background: rgba(255,255,255,.08); }
+  img, .art { flex: none; width: 44px; height: 44px; border-radius: var(--preset-corner, 6px); object-fit: cover; display: grid; place-items: center; background: rgba(255,255,255,.08); }
   .copy { flex: 1; min-width: 0; display: grid; }
   .line { display: block; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
   .copy small { opacity: 0.7; }
   .by { color: var(--party, #e879f9); }
-  .row-select { display: flex; align-items: center; gap: 0.6rem; flex: 1; min-width: 0; min-height: 44px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; text-shadow: inherit; cursor: pointer; }
+  .row-select { display: flex; align-items: center; gap: 0.6rem; flex: 1; min-width: 0; min-height: 44px; padding: 0; border: 0; border-radius: var(--preset-corner, 8px); background: transparent; color: inherit; font: inherit; text-align: left; text-shadow: inherit; cursor: pointer; }
   .row-select:hover, .row-select:focus-visible { background: color-mix(in srgb, currentColor 14%, transparent); }
   .actions { display: flex; gap: 0.3rem; flex: none; }
 </style>

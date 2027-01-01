@@ -22,7 +22,7 @@
   import EntityCard from "./EntityCard.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import StationLogo from "./StationLogo.svelte";
-  import StationSearch, { type StationSearchDraft, type StationSearchState } from "./StationSearch.svelte";
+  import StationSearch, { type StationDirectorySelection, type StationSearchDraft, type StationSearchState } from "./StationSearch.svelte";
   import { directStationLogo, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
   import { radioSecondary } from "./lib/phone-list";
@@ -32,6 +32,7 @@
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
   import type { StationLocation } from "./lib/radio-map";
+  import { stationVotes } from "./lib/radio-browser-view";
 
   export type RadioNavigationState = { scrollTop: number; stationFilter: string; ownerDirectory?: { show: boolean; search: StationSearchState } };
   export type RadioStation = {
@@ -41,7 +42,7 @@
     description?: string | null; location?: StationLocation | null;
   };
   type RadioStationDetails = Partial<RadioStation> & { stationId: string; nowPlaying?: RadioTrackMetadata | null; history?: RadioTrackMetadata[]; historyAvailable?: boolean; note?: string };
-  export type RadioStationSearchResult = RadioStation;
+  export type RadioStationSearchResult = RadioStation & { votes?: number };
   export type RadioTrackMetadata = {
     stationId: string; artist: string; title: string; album?: string | null; year?: string | null;
     identifiers?: { isrc?: string | null; shazamId?: string | null; appleMusicUrl?: string | null } | null;
@@ -768,6 +769,39 @@
       {#if !directory && removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
   </nav>{/snippet}
+  {#snippet directoryRows(shown: RadioStationSearchResult[], selection: StationDirectorySelection, owner: boolean)}
+    <ul class="station-result-rows" aria-label={owner ? "Directory stations" : "Radio stations"}>
+      {#each shown as station (station.id)}
+        {@const saved = owner && stations.some(row => row.id === station.id)}
+        {@const active = selection.selectedId === station.id}
+        {@const votes = selection.sort === "popular" ? stationVotes(station.votes) : undefined}
+        {@const summary = [station.location?.region, station.country, station.codec,
+          (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : "", votes === undefined ? "" : `${votes.toLocaleString()} ${votes === 1 ? "vote" : "votes"}`].filter(Boolean).join(" · ")}
+        <li class="station-card directory-result" class:active>
+          <button type="button" class="station-result-info ec-title" aria-label={station.name} aria-current={active ? "true" : undefined}
+            onclick={() => { selection.select(station.id); if (owner) openOwnerResult(station, "open"); else chooseStation(station); }}>
+            <span class="station-result-logo"><StationLogo stationId={station.id} favicon={owner ? undefined : station.faviconUrl || station.favicon}
+              name={station.name} recover={!owner} lookup={logoLookup} /></span>
+            <span class="station-result-copy"><strong dir="auto">{station.name}</strong><small>{summary || "Internet radio"}</small></span>
+          </button>
+          <div class="station-result-actions">
+            {#if !owner || saved || ownerDiscovery?.onPlay}
+              <button type="button" aria-label={`Play ${station.name}`} title="Play station" onclick={() => {
+                selection.select(station.id);
+                if (!owner) playFromCard(station);
+                else if (saved) onPlayStation(station);
+                else openOwnerResult(station, "play");
+              }}><span aria-hidden="true">▶</span></button>
+            {/if}
+            {#if owner && !saved}
+              <button type="button" disabled={Boolean(savingDirectoryStation)} aria-label={`Save ${station.name}`} title="Save station"
+                onclick={() => void saveDirectoryStation(station)}><span aria-hidden="true">{savingDirectoryStation === station.id ? "…" : "+"}</span></button>
+            {:else if saved}<span class="saved-station-label">Saved</span>{/if}
+          </div>
+        </li>
+      {/each}
+    </ul>
+  {/snippet}
   {#snippet sharedStationStatus()}
     {#if directory?.shared?.status === "loading"}
       <p class="radio-empty" role="status">Loading shared stations…</p>
@@ -796,8 +830,10 @@
       {:else}
         {#if directory.canSearch !== false}
           {#key searchRestoreRevision}
-            <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft} results={stationCards}
-              emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }} />
+            <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft}
+              emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }}>
+              {#snippet results(found, selection)}{@render directoryRows(found, selection, false)}{/snippet}
+            </StationSearch>
           {/key}
         {/if}
         {#if shared.length}
@@ -818,29 +854,14 @@
       <StationSearch initial={ownerDiscovery.search} onFound={ownerDiscovery.onSearch} onDraft={ownerDiscovery.onDraft}
         map={{ onOpen: station => openOwnerResult(station, "open"),
           onPlay: ownerDiscovery.onPlay ? station => openOwnerResult(station, "play") : undefined }}>
-        {#snippet results(found)}
-          <nav class="stations" aria-label="Directory stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
-            {#each found as station (station.id)}
-              {@const saved = stations.some(row => row.id === station.id)}
-              <div class="discovery-station">
-                <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name}
-                  subtitle={[station.location?.region, station.country].filter(Boolean).join(", ")} icon="♫"
-                  onOpen={() => openOwnerResult(station, "open")}
-                  onPlay={ownerDiscovery?.onPlay ? () => openOwnerResult(station, "play") : undefined} playLabel={`Play ${station.name}`}>
-                  {#snippet art()}<StationLogo stationId={station.id} name={station.name} recover={false} />{/snippet}
-                </EntityCard>
-                {#if !saved}
-                  <button type="button" disabled={Boolean(savingDirectoryStation)} aria-label={`Save ${station.name}`}
-                    onclick={() => void saveDirectoryStation(station)}>{savingDirectoryStation === station.id ? "Saving…" : "Save station"}</button>
-                {:else}<span class="saved-station-label">Saved</span>{/if}
-              </div>
-            {/each}
-          </nav>
-        {/snippet}
+        {#snippet results(found, selection)}{@render directoryRows(found, selection, true)}{/snippet}
       </StationSearch>
       {/key}
     {:else}
       {@const station = selectedStation}
+      {@const details = [station.location?.region, station.country, station.language, ...stationTags(station), station.codec,
+        (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ")}
+      {#if details}<p class="station-details">{details}</p>{/if}
       <div class="radio-directory-options">
         <button type="button" onclick={returnToOwnerResults}>Back to station results</button>
         {#if ownerDiscovery.onPlay || selectedSavedStation}
@@ -927,15 +948,30 @@
 <style>
   .radio-heart { float: right; }
   .radio-directory-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-  .radio-directory-options button, .station-favorite, .discovery-station > button { min-height: 44px; }
-  .discovery-station { display: grid; align-content: start; justify-items: stretch; gap: 6px; }
-  .discovery-station > button, .saved-station-label { justify-self: start; }
-  .saved-station-label { color: var(--muted); padding: 6px 0; }
+  .radio-directory-options button, .station-favorite { min-height: 44px; }
+  .station-result-rows { list-style: none; margin: 0; padding: 0; border-block-start: 1px solid var(--line); }
+  .directory-result { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px; border-block-end: 1px solid var(--line); border-inline-start: 2px solid transparent; }
+  .directory-result.active { background: var(--raised); border-inline-start-color: var(--accent); }
+  .station-result-info { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 44px; border: 0; padding: 4px; background: transparent; text-align: start; }
+  .station-result-logo { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: var(--button-radius, 5px); background: var(--raised); overflow: hidden; }
+  .station-result-logo :global(img) { width: 100%; height: 100%; object-fit: contain; }
+  .station-result-copy { display: grid; gap: 2px; overflow: hidden; }
+  .station-result-copy strong, .station-result-copy small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .station-result-copy small, .saved-station-label { color: var(--muted); font-size: 11px; }
+  .station-result-actions { display: flex; gap: 4px; align-items: center; }
+  .station-result-actions button { min-width: 44px; min-height: 44px; padding: 0; }
+  @media (pointer: fine) {
+    @container (min-width: 720px) {
+      .directory .radio-directory-options button { min-height: 32px; padding: 4px 9px; }
+      .station-result-info { min-height: 34px; }
+      .station-result-actions button { min-width: 29px; min-height: 29px; }
+    }
+  }
   .radio-directory-options button[aria-pressed="true"], .station-favorite[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   .station-favorite { display: inline-flex; gap: 8px; align-items: center; }
   .station-favorite :global(svg) { width: 16px; height: 16px; }
   .radio-page{box-sizing:border-box;flex:1 1 auto;min-height:0;min-width:0;width:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-wrap:anywhere;margin:0;--radio-inset:clamp(16px,2%,32px);padding:var(--radio-inset);color:var(--text);container-type:inline-size}.page-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:24px}.page-heading h1{margin:3px 0;font-size:clamp(24px,4vw,34px)}.page-heading p:not(.eyebrow){margin:5px 0;color:var(--muted)}.heading-actions{display:flex;align-items:center;gap:12px}.heading-actions>a{color:var(--accent);font-size:13px}.eyebrow{margin:0;color:var(--muted);font-size:10px;font-weight:650;letter-spacing:.12em}.stations{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr));gap:1rem}
-  :global(.app-shell.phone) .stations{grid-template-columns:minmax(0,1fr);gap:0}.radio-now-playing,.history{margin-top:26px;padding:18px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}.station-details{margin:7px 0;color:var(--muted);font-size:12px;line-height:1.5}.radio-now-playing :global(.station-actions){margin:10px 0}.radio-track-card{display:grid;grid-template-columns:128px minmax(0,1fr);gap:18px;align-items:center;margin-top:12px}.radio-track-card :global(img),:global(.art-placeholder){width:128px;aspect-ratio:1;object-fit:cover;border-radius:9px;background:var(--raised)}:global(.art-placeholder){display:grid;place-items:center;color:var(--muted);font-size:44px}.radio-track-copy{min-width:0}.radio-track-copy h2{margin:0 0 6px;font-size:22px}.radio-track-copy p{margin:8px 0;color:var(--muted);font-size:13px}.artist-link{border:0;padding:0;background:transparent;color:var(--accent);text-align:left;font-size:16px;text-decoration:underline}.radio-empty{color:var(--muted);font-size:12px;line-height:1.5}.history h2{margin:0 0 9px;font-size:15px}.history h2 small{color:var(--muted);font-weight:400}.error{padding:12px;border:1px solid #a44;border-radius:8px;color:#ff9c9c}@media(max-width:560px){.page-heading{display:block}.heading-actions{margin-top:10px;flex-wrap:wrap}.radio-track-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.radio-track-card :global(img),:global(.art-placeholder){width:88px}.radio-track-copy h2{font-size:18px}.radio-now-playing,.history{padding:13px}}
+  :global(.app-shell.phone) .stations{grid-template-columns:minmax(0,1fr);gap:0}.radio-now-playing,.history{margin-top:26px;padding:18px;border:1px solid var(--line);border-radius:var(--preset-corner, 12px);background:var(--surface)}.station-details{margin:7px 0;color:var(--muted);font-size:12px;line-height:1.5}.radio-now-playing :global(.station-actions){margin:10px 0}.radio-track-card{display:grid;grid-template-columns:128px minmax(0,1fr);gap:18px;align-items:center;margin-top:12px}.radio-track-card :global(img),:global(.art-placeholder){width:128px;aspect-ratio:1;object-fit:cover;border-radius:var(--preset-corner, 9px);background:var(--raised)}:global(.art-placeholder){display:grid;place-items:center;color:var(--muted);font-size:44px}.radio-track-copy{min-width:0}.radio-track-copy h2{margin:0 0 6px;font-size:22px}.radio-track-copy p{margin:8px 0;color:var(--muted);font-size:13px}.artist-link{border:0;padding:0;background:transparent;color:var(--accent);text-align:left;font-size:16px;text-decoration:underline}.radio-empty{color:var(--muted);font-size:12px;line-height:1.5}.history h2{margin:0 0 9px;font-size:15px}.history h2 small{color:var(--muted);font-weight:400}.error{padding:12px;border:1px solid #a44;border-radius:var(--preset-corner, 8px);color:#ff9c9c}@media(max-width:560px){.page-heading{display:block}.heading-actions{margin-top:10px;flex-wrap:wrap}.radio-track-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.radio-track-card :global(img),:global(.art-placeholder){width:88px}.radio-track-copy h2{font-size:18px}.radio-now-playing,.history{padding:13px}}
   .directory > .page-heading { padding: 0; margin-block-end: 12px; }
   .directory .radio-directory-options { margin-block-end: 12px; }
   .shared-radio-stations { margin-block-start: 16px; }
@@ -946,7 +982,7 @@
   .radio-page:not(.directory) > .page-heading:not(.station-hero) { padding-block-start: var(--radio-inset); }
   .history { --list-bar-bg: var(--surface); }
   @container (max-width: 640px){.page-heading{flex-wrap:wrap}.heading-actions{flex-wrap:wrap}.station-identity{flex:1 1 260px}.station-actions{flex-wrap:wrap}.radio-track-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.radio-track-card :global(img),:global(.art-placeholder){width:88px}.radio-track-copy h2{overflow-wrap:anywhere;font-size:18px}.radio-now-playing,.history{padding:13px}}
-  .station-identity{display:flex;align-items:center;gap:12px;min-width:0}:global(.station-favicon),:global(.station-art-placeholder){width:38px;height:38px;object-fit:contain;border-radius:7px}:global(.station-art-placeholder){display:grid;place-items:center;flex:none;background:var(--raised);color:var(--muted);font-size:20px}.station-identity>div{min-width:0}.identify-button{border:1px solid var(--line);border-radius:7px;padding:7px 11px;background:var(--raised);color:var(--text)}
+  .station-identity{display:flex;align-items:center;gap:12px;min-width:0}:global(.station-favicon),:global(.station-art-placeholder){width:38px;height:38px;object-fit:contain;border-radius:var(--preset-corner, 7px)}:global(.station-art-placeholder){display:grid;place-items:center;flex:none;background:var(--raised);color:var(--muted);font-size:20px}.station-identity>div{min-width:0}.identify-button{border:1px solid var(--line);border-radius:var(--preset-corner, 7px);padding:7px 11px;background:var(--raised);color:var(--text)}
   .history-pagination{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:12px;font-size:12px;color:var(--muted)}
   .full-history{align-self:center;margin-left:auto;border:0;padding:7px 0;background:transparent;color:var(--accent);font:inherit;font-size:12px;cursor:pointer}
 

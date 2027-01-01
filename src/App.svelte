@@ -303,6 +303,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { CannotSaveFileError } from "./lib/save-text-file";
   import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore } from "./lib/guest-playlists";
   import { trackArtworkSources } from "./lib/catalog-artwork";
+  import BrandMark from "./BrandMark.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import BurrataUpdate from "./BurrataUpdate.svelte";
   // A guest keeps its theme in this browser; the host never stores it.
@@ -728,7 +729,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ReleaseSetup from "./ReleaseSetup.svelte";
   import SettingsNavigation from "./SettingsNavigation.svelte";
   import SettingChoice from "./SettingChoice.svelte";
-  import { allowsSetting, browserSettings, settingForTarget, settingsCategories, type SettingsCategory } from "./lib/settings-search";
+  import { allowsSetting, browserSettings, settingForTarget, settingsCategories, settingsControlId, type SettingsCategory } from "./lib/settings-search";
   import { AUTOMATION_LIBRARY_TABS, classicalLibraryState, classicalPageReceipt, resolveClassicalTarget, type ResolvedClassicalTarget } from "./lib/library-ui-automation";
   import PlaylistSettings from "./PlaylistSettings.svelte";
   import HistoryMirrorSettings from "./HistoryMirrorSettings.svelte";
@@ -755,7 +756,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const loadQueuePanel = onDemand(() => import("./PlaybackQueuePanel.svelte").then(module => module.default));
   import CoverTintHost from "./CoverTintHost.svelte";
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
-  import { loadPrintTheme, savePrintTheme, type PrintTheme } from "./lib/print-theme";
+  import { isRavePreset, loadPrintTheme, palettePrefersLight, ravePaperColor, ravePaperForView, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
   import { coverTintKey, loadCoverTintMode, parseCoverTintMode, type CoverTintMode } from "./lib/cover-tint";
@@ -1424,7 +1425,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let systemLight = $state(systemPrefersLight());
   let printTheme = $state(loadPrintTheme());
   const printPalette = $derived(printTheme.enabled ? printTheme.palette : null);
-  const appearanceLight = $derived(printPalette !== null || settings.theme === "light" || settings.theme === "system" && systemLight);
+  const appearancePalette = $derived(printPalette ?? printTheme.preset ?? null);
+  const ravePaper = $derived(isRavePreset(printTheme.preset) ? ravePaperForView(view) : undefined);
+  const appearanceLight = $derived(palettePrefersLight(appearancePalette, settings.theme === "light" || settings.theme === "system" && systemLight));
   function setPrintTheme(next: PrintTheme) {
     printTheme = next;
     savePrintTheme(next);
@@ -1445,7 +1448,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   onMount(()=>{if(typeof window.matchMedia!=="function")return;const query=window.matchMedia("(prefers-color-scheme: light)");const update=()=>systemLight=query.matches;update();query.addEventListener("change",update);return()=>query.removeEventListener("change",update);});
   $effect(() => { setAndroidDisplay("setBarsLight", appearanceLight); });
-  $effect(() => { setPageTheme(settings.theme ?? "dark", systemLight, printPalette); });
+  $effect(() => { setPageTheme(settings.theme ?? "dark", systemLight, appearancePalette, ravePaper); });
   $effect(() => { setPageControls(!npControlsHidden); });
   function handleDesktopExternalAnchor(event: MouseEvent) {
     if (!desktop() || event.defaultPrevented) return;
@@ -12530,7 +12533,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       await new Promise(done => setTimeout(done, 50));
     }
     if (view !== "settings" || settingsCategory !== category || !allowsSetting(browserRows, category, targetId)) return;
-    const target = document.getElementById(targetId);
+    const target = document.getElementById(settingsControlId(targetId));
     if (!target?.closest(".settings")) { setNotice("That setting is not available here right now. It may depend on another option or on this screen size."); return; }
     for (let group = target.closest("details"); group; group = group.parentElement?.closest("details") ?? null) {
       group.open = true;
@@ -13197,7 +13200,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               await openSettingsCategory(target.settingsCategory!, target.settingsTarget);
               await tick();
               if (disposed || activeUiNavigationRequest !== request.requestId) return;
-              const element = document.getElementById(target.settingsTarget);
+              const element = document.getElementById(settingsControlId(target.settingsTarget));
               let collapsed = false;
               for (let group = element?.closest("details") ?? null; group; group = group.parentElement?.closest("details") ?? null) collapsed ||= !group.open;
               const rect = element?.getBoundingClientRect();
@@ -13786,7 +13789,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const { query, country, tag, region, mapOpen, mapView, found } = stationSearch;
         if (draft.query !== query || draft.country !== country || draft.tag !== tag
           || draft.region !== region || draft.mapOpen !== mapOpen || draft.mapView !== mapView
-          || draft.manualMapView !== stationSearch.manualMapView || draft.mapProjection !== stationSearch.mapProjection) {
+          || draft.manualMapView !== stationSearch.manualMapView || draft.mapProjection !== stationSearch.mapProjection
+          || draft.selectedResultId !== stationSearch.selectedResultId || draft.sort !== stationSearch.sort) {
           stationSearch = { ...draft, found };
         }
       }),
@@ -14820,7 +14824,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={appearanceLight} data-print-palette={printPalette} data-print-corners={printPalette ? printTheme.corners : null} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={appearanceLight} data-theme={printTheme.preset} style:--rave-paper={ravePaper ? ravePaperColor(ravePaper) : null} data-print-palette={printPalette} data-print-corners={printPalette ? printTheme.corners : null} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if remoteParty && webDevice.ended}
     <section class="party-ended">
       <h1 role="status" data-testid="guest-ended">{webDevice.ended}</h1>
@@ -15245,7 +15249,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <div class="settings-side"><SettingsNavigation rows={browserRows} albumMode={hostTools && loudnessSettings.mode === "album"} active={settingsCategory} desktop={desktop()} {phone} home={settingsHome} summaries={settingsSummaries} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} /></div>
         {#if !(phone && settingsHome)}<div class="settings-content">
         {#if !hostTools}<p class="settings-group-hint">These are kept in this browser only.</p>{/if}
-        {#if hostTools && phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
+        {#if hostTools && phone && settingsCategory === "advanced"}<h2 class="about-burrata"><BrandMark presetsOnly />About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
         {#if settingsCategory === "general"}
         {#if phone}
           {#if hostTools}<PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} open={phoneTabPage} onOpen={()=>phoneTabPage=true} onClose={()=>phoneTabPage=false} />{/if}
@@ -16449,7 +16453,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </dialog>
     </div>{/if}
   {#if showFullNowPlaying}{@render notifications(true)}{/if}
-  <CoverTintHost url={coverTintUrl} mode={printPalette ? "off" : npCoverTint} fullscreen={showFullNowPlaying} light={appearanceLight} />
+  <CoverTintHost url={coverTintUrl} mode={appearancePalette ? "off" : npCoverTint} fullscreen={showFullNowPlaying} light={appearanceLight} />
   {#snippet playerPanelStatus(label: string, failed = false)}
     <div class="player-panel-status">
       {#if failed}
