@@ -91,6 +91,21 @@ impl ArtistArea {
     }
 }
 
+// Exact MusicBrainz country areas from the verified ISO 3166-1 snapshot.
+fn embedded_country_areas() -> &'static [ArtistArea] {
+    static COUNTRIES: OnceLock<Vec<ArtistArea>> = OnceLock::new();
+    COUNTRIES.get_or_init(|| {
+        serde_json::from_str(include_str!("musicbrainz-countries.json")).unwrap_or_default()
+    })
+}
+
+fn embedded_country(id: &str) -> Option<ArtistArea> {
+    embedded_country_areas()
+        .iter()
+        .find(|area| area.mbid == id)
+        .cloned()
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistPlace {
@@ -166,8 +181,10 @@ impl ArtistService {
 
     pub fn cached_artist_area(&self, area_mbid: &str) -> Option<ArtistArea> {
         let id = normalized_mbid(area_mbid)?;
-        let payload = self.store.get_provider_cache(AREA_CACHE, &id).ok()??;
-        matches_area(&payload, &id)
+        embedded_country(&id).or_else(|| {
+            let payload = self.store.get_provider_cache(AREA_CACHE, &id).ok()??;
+            matches_area(&payload, &id)
+        })
     }
 
     pub async fn list_artists_by_area(
@@ -181,17 +198,21 @@ impl ArtistService {
         validate_page(offset, limit)?;
         let id = normalized_mbid(area_mbid).ok_or(PlaceError::Invalid)?;
         let genre = genre.map(PlaceGenre::parse).transpose()?;
-        let payload = self
-            .musicbrainz_json(
-                &format!("area/{id}"),
-                &[("inc", "area-rels".into())],
-                AREA_CACHE,
-                &id,
-                PROFILE_TTL,
-            )
-            .await
-            .map_err(|_| PlaceError::Unavailable)?;
-        let area = matches_area(&payload, &id).ok_or(PlaceError::InvalidResponse)?;
+        let area = if let Some(country) = embedded_country(&id) {
+            country
+        } else {
+            let payload = self
+                .musicbrainz_json(
+                    &format!("area/{id}"),
+                    &[("inc", "area-rels".into())],
+                    AREA_CACHE,
+                    &id,
+                    PROFILE_TTL,
+                )
+                .await
+                .map_err(|_| PlaceError::Unavailable)?;
+            matches_area(&payload, &id).ok_or(PlaceError::InvalidResponse)?
+        };
         let query = artist_place_term(&area, relationship, genre.as_ref());
         let payload = self
             .place_search("artist", &query, ARTIST_SEARCH, offset, limit)
@@ -559,6 +580,109 @@ mod tests {
     const COUNTRY: &str = "00000000-0000-4000-8000-000000000083";
     const BAND: &str = "00000000-0000-4000-8000-000000000084";
     const PERSON: &str = "00000000-0000-4000-8000-000000000085";
+    const CHILE: &str = "82d5f4d6-aed4-3ff5-81d1-5363ac6e97a7";
+
+    #[test]
+    fn country_table_has_unique_canonical_ids_and_iso_codes() {
+        let countries = embedded_country_areas();
+        assert_eq!(countries.len(), 249);
+        let mut ids = HashSet::new();
+        let mut codes = HashSet::new();
+        for country in countries {
+            let code = country.association_country_code().unwrap();
+            assert_eq!(
+                normalized_mbid(&country.mbid).as_deref(),
+                Some(country.mbid.as_str())
+            );
+            assert_eq!(iso_country(code).as_deref(), Some(code));
+            assert!(ids.insert(country.mbid.as_str()));
+            assert!(codes.insert(code));
+            assert!(!country.name.is_empty() && country.name == country.name.trim());
+            assert!(!country.name.chars().any(char::is_control));
+        }
+        let chile = embedded_country(CHILE).unwrap();
+        assert_eq!(chile.name, "Chile");
+        assert_eq!(chile.association_country_code(), Some("CL"));
+        assert!(embedded_country(CITY).is_none());
+    }
+
+    #[test]
+    fn cached_artist_area_resolves_exact_countries_and_still_reads_other_cached_areas() {
+        use std::sync::Arc;
+        let store =
+            Arc::new(crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap());
+        let artists = ArtistService::new(Arc::clone(&store)).unwrap();
+        assert!(store
+            .get_provider_cache(AREA_CACHE, CHILE)
+            .unwrap()
+            .is_none());
+        let chile = artists
+            .cached_artist_area(&CHILE.to_ascii_uppercase())
+            .unwrap();
+        assert_eq!(chile.mbid, CHILE);
+        assert_eq!(chile.association_country_code(), Some("CL"));
+        assert!(artists.cached_artist_area(CITY).is_none());
+        assert!(artists.cached_artist_area("Chile").is_none());
+
+        store
+            .set_provider_cache(
+                AREA_CACHE,
+                CITY,
+                &json!({
+                    "id":CITY,"name":"Chile","type":"City","iso-3166-1-codes":["CL"]
+                }),
+                SEARCH_TTL,
+            )
+            .unwrap();
+        let city = artists.cached_artist_area(CITY).unwrap();
+        assert_eq!(city.mbid, CITY);
+        assert_eq!(city.name, "Chile");
+        assert_eq!(city.association_country_code(), None);
+    }
+
+    #[tokio::test]
+    async fn known_country_lists_artists_while_area_lookup_is_unavailable() {
+        use axum::{extract::OriginalUri, http::StatusCode, routing::get, Json, Router};
+        use std::sync::Arc;
+
+        let app = Router::new()
+            .route("/ws/2/artist", get(|OriginalUri(uri): OriginalUri| async move {
+                let url = reqwest::Url::parse(&format!("http://localhost{uri}")).unwrap();
+                assert_eq!(url.query_pairs().find(|(key, _)| key == "query").unwrap().1,
+                    "(beginarea:\"Chile\" OR area:\"Chile\" OR country:CL)");
+                Json(json!({"offset":0,"count":2,"artists":[
+                    {"id":BAND,"name":"Fixture group","country":"CL", "begin-area":{"id":CITY,"name":"Other city"}},
+                    {"id":PERSON,"name":"Same-name decoy","country":"AR","area":{"id":SAME_NAME_CITY,"name":"Chile","type":"City"}}
+                ]}))
+            }))
+            .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let store =
+            Arc::new(crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap());
+        let mut artists = ArtistService::new(store).unwrap();
+        artists.use_artist_fixture_endpoints(&origin);
+
+        let (area, page) = artists
+            .list_artists_by_area(CHILE, PlaceRelationship::Any, None, 0, 25)
+            .await
+            .unwrap();
+        assert_eq!(area.mbid, CHILE);
+        assert_eq!(page.source_total, 2);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].artist.id, BAND);
+        assert!(page.items[0].matched_associated);
+        assert!(!page.items[0].matched_begin);
+        assert!(page.items[0].associated_area.is_none());
+        assert!(matches!(
+            artists
+                .list_artists_by_area(CITY, PlaceRelationship::Any, None, 0, 25)
+                .await,
+            Err(PlaceError::Unavailable)
+        ));
+        server.abort();
+    }
 
     #[test]
     fn areas_use_only_verified_parent_relationships_and_literal_searches() {

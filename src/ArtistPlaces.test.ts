@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error Match the component to the browser runtime used above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import ArtistPlaces from "./ArtistPlaces.svelte";
+import musicBrainzCountries from "../crates/burrata-providers/src/artists/musicbrainz-countries.json";
 import { emptyPlaceBrowse, initialArtistPlaces, stripArtistPlaces, type ArtistArea, type ArtistPlace } from "./lib/artist-places";
 import type { RegionalChart } from "./lib/regional-song-chart-types";
 
@@ -385,4 +386,97 @@ it("omits the chart tab without permission and discards a stale comparison after
   expect(call.mock.calls).toEqual([
     ["get_regional_song_chart", { countryCode: "CL" }], ["get_regional_song_chart", { countryCode: "AR" }],
   ]);
+});
+
+it("keeps same-name place search available and hides the shortcut only when the country is already listed", async () => {
+  const georgia = musicBrainzCountries.find(area => area.countryCode === "GE")!;
+  const town = { ...place, name: "Georgia", parent: "Vermont" };
+  const call = vi.fn(async (tool: string) => tool === "search_artist_areas"
+    ? { items: [town, georgia], nextOffset: null }
+    : { area: town, items: [], nextOffset: null });
+  const view = setup({ call, allowLibrary: false, allowPopularity: false });
+  await settle();
+  const input = 'input[placeholder="City, region, or country"]';
+  view.input(input, "Georg");
+  await settle();
+  expect(view.target.querySelector(".country-shortcut")).toBeNull();
+  view.input(input, "  geORgia  ");
+  await settle();
+  expect(view.target.querySelector(".country-shortcut")?.textContent).toContain("Country · GE · MusicBrainz");
+  expect(view.button("Find places")?.disabled).toBe(false);
+  expect(call).not.toHaveBeenCalled();
+
+  view.submit();
+  await settle();
+  expect(view.target.querySelector(".country-shortcut")).toBeNull();
+  expect(view.target.querySelector('[aria-label="Matching places"]')?.textContent).toContain("Vermont");
+  view.choose("Vermont");
+  await settle();
+  expect(call.mock.calls).toEqual([
+    ["search_artist_areas", { query: "geORgia", offset: 0, limit: 25 }],
+    ["list_artists_by_area", { areaMbid: town.mbid, relationship: "any", offset: 0, limit: 25 }],
+  ]);
+});
+
+it("allows a direct country choice while a previous place lookup is stalled and ignores the late response", async () => {
+  let finish: (value: unknown) => void = () => {};
+  const pending = new Promise(resolve => { finish = resolve; });
+  const call = vi.fn().mockReturnValueOnce(pending);
+  const view = setup({ call, entry: { draft: "Portland" }, allowLibrary: false, allowPopularity: false });
+  await settle();
+  view.submit();
+  await settle();
+  view.input('input[placeholder="City, region, or country"]', "Chile");
+  await settle();
+  const shortcut = view.target.querySelector<HTMLButtonElement>(".country-shortcut")!;
+  expect(shortcut.disabled).toBe(false);
+  finish({ items: [other], nextOffset: null });
+  await settle();
+  expect(view.target.querySelector('[aria-label="Matching places"]')).toBeNull();
+  expect(shortcut.textContent).toContain("Chile");
+  expect(call).toHaveBeenCalledTimes(1);
+});
+
+it("loads a bundled country on selection and can add a second country with the genre intact after a search failure", async () => {
+  const chile = musicBrainzCountries.find(area => area.countryCode === "CL")!;
+  const argentina = musicBrainzCountries.find(area => area.countryCode === "AR")!;
+  const call = vi.fn(async (tool: string, args: Record<string, unknown>) => {
+    if (tool === "search_artist_areas") throw new Error("503");
+    return { area: args.areaMbid === chile.mbid ? chile : argentina, items: [], nextOffset: null };
+  });
+  const view = setup({ call, allowLibrary: false, allowPopularity: false });
+  await settle();
+  const shortcut = () => view.target.querySelector<HTMLButtonElement>(".country-shortcut");
+  view.input('input[placeholder="City, region, or country"]', " cL ");
+  await settle();
+  expect(shortcut()?.textContent).toContain("Country · CL · MusicBrainz");
+  expect(call).not.toHaveBeenCalled();
+  shortcut()!.click();
+  await settle();
+  expect(call).toHaveBeenCalledExactlyOnceWith("list_artists_by_area", {
+    areaMbid: chile.mbid, relationship: "any", offset: 0, limit: 25,
+  });
+  view.button("Folk")!.click();
+  await settle();
+
+  view.button("Add country")!.click();
+  await settle();
+  view.input('input[placeholder="Country"]', "Chile");
+  await settle();
+  expect(shortcut()).toBeNull();
+  view.input('input[placeholder="Country"]', "Argentina");
+  await settle();
+  expect(shortcut()?.textContent).toContain("Country · AR · MusicBrainz");
+  expect(call).toHaveBeenCalledTimes(2);
+  view.submit();
+  await settle();
+  expect(view.target.textContent).toContain("Could not find places on MusicBrainz");
+  expect(shortcut()?.disabled).toBe(false);
+  shortcut()!.click();
+  await settle();
+  expect(call).toHaveBeenLastCalledWith("list_artists_by_area", {
+    areaMbid: argentina.mbid, relationship: "any", genre: "Folk", offset: 0, limit: 25,
+  });
+  expect(view.api.captureNavigation().places.map(place => place.area.mbid)).toEqual([chile.mbid, argentina.mbid]);
+  expect(call).toHaveBeenCalledTimes(4);
 });

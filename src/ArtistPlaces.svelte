@@ -1,3 +1,18 @@
+<script module lang="ts">
+  import musicBrainzCountries from "../crates/burrata-providers/src/artists/musicbrainz-countries.json";
+  import type { ArtistArea } from "./lib/artist-places";
+
+  function countryLookupKey(value: string): string {
+    return value.normalize("NFD").replace(/\p{M}/gu, "").trim().replace(/\s+/g, " ").toLowerCase();
+  }
+
+  const countryByNameOrCode = new Map<string, ArtistArea>();
+  for (const area of musicBrainzCountries) {
+    countryByNameOrCode.set(countryLookupKey(area.name), area);
+    countryByNameOrCode.set(countryLookupKey(area.countryCode), area);
+  }
+</script>
+
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import PageError from "./PageError.svelte";
@@ -9,7 +24,7 @@
     areaQualifier, artistPlaceRows, beginPlaceLabel, confirmsArtistPlace, emptyPlaceBrowse, emptyPlacePage,
     initialArtistPlaces, isCountry, loadedArtistPlaceRows, placePage,
     MAX_COUNTRIES, PLACE_GENRE_LIMIT, PLACE_PAGE, PLACE_QUERY_LIMIT, PLACE_ROWS,
-    type ArtistArea, type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState,
+    type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState,
     type CatalogArtistPlacePage, type LibraryArtistPlacePage, type LoadedPlaces, type PlaceBrowse, type PlacePage,
     type PlacePopularity, type PlaceRelationship, type PlaceSource, type PlaceSort,
   } from "./lib/artist-places";
@@ -54,6 +69,12 @@
   const selectedIds = $derived(new Set(browser.places.map(place => place.area.mbid)));
   const placeChoices = $derived(browser.choices.items.filter(area => !selectedIds.has(area.mbid) && (!countries || isCountry(area))));
 
+  const directCountry = $derived.by(() => {
+    const match = countryByNameOrCode.get(countryLookupKey(trimmed));
+    if (!match || selectedIds.has(match.mbid) || placeChoices.some(area => area.mbid === match.mbid)) return;
+    return match;
+  });
+
   onMount(() => {
     if (section) setScrollTop(section, browser.scroll);
     (activeMode === "artists" && browser.places.length ? selectedHeading : heading)?.focus({ preventScroll: true });
@@ -73,6 +94,15 @@
   function clearProgress() {
     sequence++;
     progress = null;
+  }
+
+  function editPlace(draft: string) {
+    if (browser.query && draft.trim() !== browser.query) {
+      if (progress?.kind === "places") clearProgress();
+      browser = { ...browser, draft, query: "", choices: emptyPlacePage() };
+    } else {
+      browser = { ...browser, draft };
+    }
   }
 
   async function searchPlaces(query: string, more = false) {
@@ -325,10 +355,16 @@
       <form onsubmit={event => { event.preventDefault(); void searchPlaces(trimmed); }}>
         <label class="place-query">{countries ? "Country name or code" : "Place name or country code"}
           <input type="search" maxlength={PLACE_QUERY_LIMIT} placeholder={countries ? "Country" : "City, region, or country"} bind:this={placeInput}
-            value={browser.draft} oninput={event => browser = { ...browser, draft: event.currentTarget.value }} />
+            value={browser.draft} oninput={event => editPlace(event.currentTarget.value)} />
         </label>
         <button type="submit" class="primary" disabled={Boolean(progress) || Array.from(trimmed).length < 2}>Find places</button>
       </form>
+      {#if directCountry}
+        {@const country = directCountry}
+        <button type="button" class="country-shortcut" disabled={Boolean(progress) || !slots} onclick={() => void selectArea(country)}>
+          <strong>{country.name}</strong><small>Country · {country.countryCode} · MusicBrainz</small>
+        </button>
+      {/if}
       {#if progress?.kind === "places"}<p role="status">Finding places on MusicBrainz…</p>{/if}
       {#if browser.choices.failed}
         <PageError message="Could not find places on MusicBrainz." onRetry={() => void searchPlaces(browser.query, browser.choices.nextOffset !== undefined)} />
@@ -485,6 +521,10 @@
   label { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .2rem; margin: 0; }
   form { margin-block: .65rem; }
   .place-query { flex: 1 1 14rem; }
+  .country-shortcut {
+    display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .5rem;
+    white-space: normal; text-align: start; overflow-wrap: anywhere;
+  }
   .genre { flex: 1 1 18rem; margin: 0; }
   .draft-genre { white-space: normal; overflow-wrap: anywhere; }
   .genre .place-query { flex-basis: 8rem; }

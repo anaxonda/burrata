@@ -1,6 +1,8 @@
 //! Owner-only Places membership and cached location evidence.
 use crate::{CommandError, ErrorCode, ServiceCtx};
-use burrata_providers::artists::{parse_artist_place, ArtistPlace, PlaceGenre, PlaceRelationship};
+use burrata_providers::artists::{
+    parse_artist_place, ArtistPlace, ArtistService, PlaceGenre, PlaceRelationship,
+};
 use burrata_store::storage::Store;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -33,10 +35,10 @@ fn normalized_mbid(input: &str) -> Option<String> {
     id.eq_ignore_ascii_case(input).then_some(id)
 }
 
-fn available_country_code(ctx: &ServiceCtx, input: &str, area_mbid: &str) -> Option<String> {
+fn available_country_code(artists: &ArtistService, input: &str, area_mbid: &str) -> Option<String> {
     // An argument is only a hint. Do not infer association from a country
     // code the caller attached to an unrelated area.
-    let area = ctx.artists.cached_artist_area(area_mbid)?;
+    let area = artists.cached_artist_area(area_mbid)?;
     area.association_country_code()
         .filter(|code| code.eq_ignore_ascii_case(input))
         .map(str::to_owned)
@@ -75,7 +77,7 @@ pub(super) fn list(ctx: &ServiceCtx, args: &Value) -> Result<Value, CommandError
     let country_code = args
         .country_code
         .as_deref()
-        .and_then(|code| available_country_code(ctx, code, &area_mbid));
+        .and_then(|code| available_country_code(&ctx.artists, code, &area_mbid));
     let genre = args
         .genre
         .as_deref()
@@ -181,6 +183,7 @@ mod tests {
     const DIFFERENT_CITY: &str = "20000000-0000-4000-8000-000000000001";
     const FIRST: &str = "30000000-0000-4000-8000-000000000001";
     const SECOND: &str = "40000000-0000-4000-8000-000000000001";
+    const CHILE: &str = "82d5f4d6-aed4-3ff5-81d1-5363ac6e97a7";
 
     fn profile(id: &str, area: &str) -> Value {
         json!({
@@ -188,6 +191,57 @@ mod tests {
             "begin-area":{"id":area,"name":"Same place name"},
             "area":{"id":DIFFERENT_CITY,"name":"Same place name"}
         })
+    }
+
+    #[test]
+    fn places_library_can_match_a_known_country_with_no_cached_area_lookup() {
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            Store::open(
+                &dir.path().join("library.sqlite"),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        );
+        let artists = ArtistService::new(Arc::clone(&store)).unwrap();
+        let country = available_country_code(&artists, "cl", CHILE);
+        assert_eq!(country.as_deref(), Some("CL"));
+        assert_eq!(available_country_code(&artists, "AR", CHILE), None);
+        assert_eq!(available_country_code(&artists, "CL", CITY), None);
+
+        for (id, code) in [(FIRST, "CL"), (SECOND, "AR")] {
+            store.save_library_artist(serde_json::from_value(json!({
+                "kind":"artist","name":"Fixture artist","provider":"musicbrainz","providerId":id
+            })).unwrap()).unwrap();
+            let mut raw = profile(id, CITY);
+            raw["country"] = json!(code);
+            store
+                .set_provider_cache("artists.profile.musicbrainz", id, &raw, 60)
+                .unwrap();
+        }
+
+        let page = read_page(
+            &store,
+            |value| {
+                parse_artist_place(
+                    value,
+                    CHILE,
+                    country.as_deref(),
+                    PlaceRelationship::Any,
+                    None,
+                )
+            },
+            BTreeSet::new(),
+            0,
+            25,
+        )
+        .unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["artist"]["id"], FIRST);
+        assert_eq!(page["items"][0]["matchedAssociated"], true);
+        assert_eq!(page["items"][0]["matchedBegin"], false);
+        assert_eq!(page["members"], json!([{"mbid":FIRST,"plays":null}]));
     }
 
     #[test]

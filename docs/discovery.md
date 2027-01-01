@@ -47,11 +47,21 @@ they report regions. **Popular** sorts those stations by directory votes.
 
 ## Artists and songs by place
 
-In **Search → By place → Artists**, enter a city, region, country, or country
-code. Choose **Find places** and confirm the MusicBrainz match. If the
-country is Chile, try **Folk**, then **Sort → Popular**. Use **Add country**
+In **Search → By place → Artists**, type `Chile` or `CL` and select the
+country that appears. Try **Folk**, then **Sort → Popular**. Use **Add country**
 to include up to five countries in one list. An artist who matches more
 than one appears once, with the evidence for each country.
+
+An exact country name or two-letter code offers a shortcut without sending
+your input to a place search. Select it to look up artists. For cities,
+regions, and names with several meanings, choose **Find places** and
+confirm the MusicBrainz match. For example, you can distinguish the US
+state of Georgia from the country. Country shortcuts still work when
+place lookup is unavailable. Catalog results depend on artist search.
+
+The shortcuts use 249 ISO 3166-1 country codes and their area IDs from the
+[MusicBrainz country directory](https://musicbrainz.org/statistics/countries)
+as of January 1, 2027. See the [MusicBrainz core data license](https://musicbrainz.org/doc/About/Data_License).
 
 **Birth or formation** requires the exact recorded place. A band formed in
 Santiago can be missing from that filter for Chile. **Any relationship**
