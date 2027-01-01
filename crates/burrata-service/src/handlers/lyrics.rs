@@ -10,6 +10,7 @@ use crate::{
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::{lyrics, lyrics_autoplay_metadata, lyrics_discovery, lyrics_translation};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub(super) const NAMES: &[&str] = &[
@@ -136,6 +137,42 @@ async fn current_document(
         .unwrap_or(found)
 }
 
+/// Guest lyrics use only public metadata. An ICY song may have no runtime.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GuestVisibleTrack {
+    provider: Option<String>,
+    track_name: String,
+    artist_name: String,
+    album_name: Option<String>,
+    duration_seconds: Option<f64>,
+    playback_range: Option<Value>,
+    #[serde(default)]
+    radio: bool,
+}
+
+fn guest_visible_track(value: Value) -> Result<lyrics::LyricsRequestInput, CommandError> {
+    let input: GuestVisibleTrack = serde_json::from_value(value)
+        .map_err(|_| CommandError::invalid_argument("Invalid visible track"))?;
+    let duration_seconds = input
+        .duration_seconds
+        .or_else(|| input.radio.then_some(0.))
+        .ok_or_else(|| CommandError::invalid_argument("Invalid visible track duration"))?;
+    Ok(lyrics::LyricsRequestInput {
+        provider: input.provider,
+        track_id: None,
+        local_path: None,
+        track_name: input.track_name,
+        artist_name: input.artist_name,
+        album_name: input.album_name,
+        duration_seconds,
+        playback_range: input.playback_range,
+        radio: input.radio,
+        detection: None,
+        detected_track_verified: false,
+    })
+}
+
 pub(super) fn call<'a>(
     ctx: &'a ServiceCtx,
     name: &'a str,
@@ -146,9 +183,7 @@ pub(super) fn call<'a>(
             "get_lyrics" | "search_lyric_candidates" | "select_lyric_candidate"
                 if super::GUEST_CATALOG.try_with(|_| ()).is_ok() =>
             {
-                let visible =
-                    serde_json::from_value::<lyrics::LyricsRequestInput>(a["visibleTrack"].clone())
-                        .map_err(|_| CommandError::invalid_argument("Invalid visible track"))?;
+                let visible = guest_visible_track(a["visibleTrack"].clone())?;
                 if name == "search_lyric_candidates" {
                     return encode(&lyrics_discovery::public_search(visible).await);
                 }
@@ -160,13 +195,7 @@ pub(super) fn call<'a>(
                             .map_err(failed)?,
                     );
                 }
-                let request = lyrics::LyricsRequest {
-                    track_name: visible.track_name,
-                    artist_name: visible.artist_name,
-                    album_name: visible.album_name,
-                    duration_seconds: visible.duration_seconds,
-                };
-                encode(&lyrics::public_lyrics(&request).await)
+                encode(&lyrics::public_visible_lyrics(visible).await)
             }
             "get_lyrics" => {
                 let (snapshot, visible) = lyric_scope(ctx, &a)?;
@@ -454,6 +483,134 @@ async fn export(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
     }
     ctx.notify_library();
     Ok(json!({"saved":true,"assetId":updated.id}))
+}
+
+#[cfg(test)]
+mod guest_tests {
+    use super::*;
+
+    fn named_song() -> Value {
+        json!({
+            "trackName": "Fixture Song",
+            "artistName": "Fixture Artist",
+            "radio": true,
+            "trackId": "local:fixture",
+            "localPath": "/fixture/private.flac",
+            "detection": {"trackId": "local:fixture"}
+        })
+    }
+
+    fn record(artist: &str) -> lyrics::ApiRecord {
+        lyrics::ApiRecord {
+            track_name: "Fixture Song".into(),
+            artist_name: artist.into(),
+            album_name: None,
+            duration: 180.,
+            instrumental: false,
+            synced_lyrics: Some("[00:03]Fixture lyrics".into()),
+            plain_lyrics: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn guest_radio_never_uses_private_metadata_or_recording_timestamps() {
+        lyrics::TEST_RECORD
+            .scope(("42".into(), record("Fixture Artist")), async {
+                let mut named = named_song();
+                for duration in [None, Some(Value::Null), Some(json!(0)), Some(json!(180))] {
+                    if let Some(duration) = duration {
+                        named["durationSeconds"] = duration;
+                    }
+                    let input = guest_visible_track(named.clone()).unwrap();
+                    assert!(input.track_id.is_none());
+                    assert!(input.local_path.is_none());
+                    assert!(input.detection.is_none());
+                    let found = lyrics::public_visible_lyrics(input.clone()).await;
+                    assert_eq!(found.status, "unsynced");
+                    assert_eq!(found.plain_lyrics.as_deref(), Some("Fixture lyrics"));
+                    assert!(found
+                        .lines
+                        .unwrap()
+                        .iter()
+                        .all(|line| line.time_seconds.is_none()));
+                    assert!(found.source_offset_seconds.is_none());
+
+                    let candidates = lyrics_discovery::public_search(input.clone()).await;
+                    assert_eq!(candidates.candidates.len(), 1);
+                    assert!(!candidates.candidates[0].has_synced);
+                    assert!(candidates.candidates[0].plain_text_match);
+                    let choice = lyrics_discovery::public_choice(input, "42").await.unwrap();
+                    assert_eq!(choice.document.status, "unsynced");
+                }
+
+                named["radio"] = json!(false);
+                let input = guest_visible_track(named).unwrap();
+                assert_eq!(lyrics::public_visible_lyrics(input).await.status, "synced");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn invalid_guest_metadata_and_unrelated_radio_matches_are_refused() {
+        lyrics::TEST_RECORD
+            .scope(("42".into(), record("Another Artist")), async {
+                let input = guest_visible_track(named_song()).unwrap();
+                assert_eq!(
+                    lyrics::public_visible_lyrics(input.clone()).await.status,
+                    "unmatched"
+                );
+                assert_eq!(
+                    lyrics_discovery::public_search(input.clone()).await.status,
+                    "notFound"
+                );
+                assert!(lyrics_discovery::public_choice(input, "42").await.is_err());
+
+                for (field, value) in [
+                    ("trackName", json!(" ")),
+                    ("artistName", json!("a\0b")),
+                    ("albumName", json!("x".repeat(257))),
+                    ("durationSeconds", json!(-1.)),
+                    ("durationSeconds", json!(3601.)),
+                    ("playbackRange", json!({"startTime": 5, "endTime": 20})),
+                ] {
+                    let mut visible = named_song();
+                    visible[field] = value;
+                    let input = guest_visible_track(visible).unwrap();
+                    assert_eq!(
+                        lyrics::public_visible_lyrics(input.clone()).await.status,
+                        "invalidRequest",
+                        "{field}"
+                    );
+                    assert_eq!(
+                        lyrics_discovery::public_search(input).await.status,
+                        "invalidRequest",
+                        "{field}"
+                    );
+                }
+
+                for duration in [f64::INFINITY, f64::NAN] {
+                    let mut input = guest_visible_track(named_song()).unwrap();
+                    input.duration_seconds = duration;
+                    assert_eq!(
+                        lyrics::public_visible_lyrics(input).await.status,
+                        "invalidRequest"
+                    );
+                }
+
+                let mut visible = named_song();
+                visible["radio"] = json!("true");
+                assert!(guest_visible_track(visible.clone()).is_err());
+                visible["radio"] = json!(false);
+                assert!(guest_visible_track(visible.clone()).is_err());
+                visible["durationSeconds"] = json!(0);
+                let input = guest_visible_track(visible).unwrap();
+                assert_eq!(
+                    lyrics::public_visible_lyrics(input).await.status,
+                    "invalidRequest"
+                );
+            })
+            .await;
+    }
 }
 
 #[cfg(test)]

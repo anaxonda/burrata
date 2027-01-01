@@ -420,7 +420,7 @@ pub async fn search(
 
 /// Guest searches never consult or populate selectable host scopes.
 pub async fn public_search(input: LyricsRequestInput) -> Page {
-    let Some((key, request, _)) = context(&Value::Null, Some(input)) else {
+    let Some((key, request, _)) = public_context(input) else {
         return Page {
             scope_id: String::new(),
             status: "invalidRequest".into(),
@@ -428,6 +428,13 @@ pub async fn public_search(input: LyricsRequestInput) -> Page {
         };
     };
     search_requests(key, request.clone(), vec![request], None).await
+}
+
+fn public_context(input: LyricsRequestInput) -> Option<(String, LyricsRequest, Option<String>)> {
+    if input.radio {
+        lyrics::public_radio_request(&input)?;
+    }
+    context(&Value::Null, Some(input))
 }
 
 async fn search_requests(
@@ -458,7 +465,7 @@ async fn search_requests(
 /// nothing, so it can never replace the lyrics the host chose.
 pub async fn public_choice(input: LyricsRequestInput, id: &str) -> Result<Document, String> {
     let (key, request, _) =
-        context(&Value::Null, Some(input)).ok_or("Name a song with a title and an artist")?;
+        public_context(input).ok_or("Name a song with a title and an artist")?;
     let (page, mut records) =
         search_records(key, request.clone(), vec![request.clone()], None).await;
     let record = records
@@ -514,11 +521,17 @@ async fn search_records(
 ) -> (Page, HashMap<String, ApiRecord>) {
     let mut records = HashMap::new();
     let mut reachable = false;
+    // Only public radio requests have no runtime and no host artist service.
+    let public_radio = artists.is_none() && request.duration_seconds == 0.;
+    let acceptable = |record: &ApiRecord| {
+        plausible(&requests, record)
+            && (!public_radio || lyrics::radio_record_matches(&request, record))
+    };
     let lookup = async {
         #[cfg(feature = "test-support")]
         if let Ok((id, record)) = lyrics::TEST_RECORD.try_with(Clone::clone) {
             reachable = true;
-            if plausible(&requests, &record) {
+            if acceptable(&record) {
                 records.insert(id, record);
             }
             return Ok::<(), ()>(());
@@ -575,7 +588,7 @@ async fn search_records(
                 let Ok(record) = serde_json::from_value::<ApiRecord>(raw) else {
                     continue;
                 };
-                if plausible(&requests, &record) {
+                if acceptable(&record) {
                     records.entry(id.to_string()).or_insert(record);
                 }
             }
@@ -605,27 +618,27 @@ async fn search_records(
             let automatic = requests.iter().any(|request| {
                 request.duration_seconds > 0. && lyrics::record_matches(request, record)
             });
+            let plain_text_match = public_radio
+                || (!automatic
+                    && requests
+                        .iter()
+                        .any(|request| lyrics::plain_text_record_matches(request, record)));
             Candidate {
                 id: id.clone(),
                 track_name: record.track_name.clone(),
                 artist_name: record.artist_name.clone(),
                 album_name: record.album_name.clone(),
                 duration_seconds: record.duration,
-                has_synced: record
-                    .synced_lyrics
-                    .as_ref()
-                    .is_some_and(|v| !v.trim().is_empty()),
+                has_synced: !public_radio
+                    && record
+                        .synced_lyrics
+                        .as_ref()
+                        .is_some_and(|v| !v.trim().is_empty()),
                 automatic_match: automatic,
-                plain_text_match: !automatic
-                    && requests
-                        .iter()
-                        .any(|request| lyrics::plain_text_record_matches(request, record)),
+                plain_text_match,
                 explanation: if automatic {
                     "Recording metadata or verified artist alias matches"
-                } else if requests
-                    .iter()
-                    .any(|request| lyrics::plain_text_record_matches(request, record))
-                {
+                } else if plain_text_match {
                     "Same song and performer; displayed without timing for this version"
                 } else {
                     "Related lyrics; performance or artist credit requires your choice"

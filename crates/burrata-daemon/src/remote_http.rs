@@ -715,6 +715,12 @@ async fn gated_call(
     let mut preview_needed = false;
     let name = call.name.as_str();
     let party_reads = device.is_party_guest() && crate::party::scoped_read(name);
+    // Radio lyrics must use the listening guest's named song. Even a malformed
+    // radio flag must bypass routes that use the supplied id as a host lookup.
+    let radio_lyrics = crate::party::PARTY_LYRICS.contains(&name)
+        && call.arguments["visibleTrack"]
+            .get("radio")
+            .is_some_and(|flag| flag.as_bool() != Some(false));
     let party_rules = if party_reads || (device.is_party_guest() && name == "search_source") {
         let rules = state
             .service
@@ -723,7 +729,7 @@ async fn gated_call(
             .ok_or_else(party_denied)?;
         crate::party::check_library_access(&rules, true, name)?;
         if (crate::party::PARTY_PAGES.contains(&name) && !rules.catalog_pages)
-            || (crate::party::PARTY_LYRICS.contains(&name) && !rules.lyrics)
+            || (crate::party::PARTY_LYRICS.contains(&name) && (!rules.lyrics || radio_lyrics))
             || (name == "resolve_track_album" && call.arguments["spotifyOnly"] == true)
         {
             return Err(party_denied());
@@ -1112,7 +1118,7 @@ async fn gated_call(
     // playlist, which would tell it whether the host has the file.
     if let Some(perms) = guest_perms
         .as_ref()
-        .filter(|_| !party_reads && call.name == "get_lyrics" && !dry_run)
+        .filter(|_| !party_reads && call.name == "get_lyrics" && !radio_lyrics && !dry_run)
     {
         if let Some(id) = call.arguments["visibleTrack"]["trackId"]
             .as_str()
@@ -1390,7 +1396,8 @@ async fn gated_call(
     })?;
     if !device.is_party_guest()
         && guest_perms.is_some()
-        && (crate::guest_access::connected_catalog(&call.name)
+        && (radio_lyrics
+            || crate::guest_access::connected_catalog(&call.name)
             || matches!(
                 call.name.as_str(),
                 "list_radio_stations" | "get_station_details" | "resolve_radio_station_artwork"

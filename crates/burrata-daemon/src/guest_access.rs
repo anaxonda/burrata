@@ -2347,6 +2347,23 @@ mod tests {
     }
 
     #[test]
+    fn radio_lyrics_require_search_online() {
+        let args = json!({
+            "visibleTrack": {"trackName": "T", "artistName": "A", "radio": true},
+            "candidateId": "42"
+        });
+        let allowed = junco();
+        let mut denied = allowed.clone();
+        denied.search_online = false;
+        for (name, key) in NAMED_TRACK_TOOLS {
+            if *key == "visibleTrack" {
+                assert!(ok(&allowed, name, args.clone()), "{name}");
+                assert!(!ok(&denied, name, args.clone()), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn a_song_without_an_artist_is_refused_with_the_reason() {
         let p = junco();
         for artist in [json!(null), json!(""), json!("  ")] {

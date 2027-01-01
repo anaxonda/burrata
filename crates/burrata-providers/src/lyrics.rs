@@ -352,16 +352,59 @@ fn shazam_fallback(request: &LyricsRequest, primary: LyricsResponse) -> LyricsRe
 }
 
 pub fn valid_request(request: &LyricsRequest) -> bool {
+    valid_request_names(request) && (1.0..=3600.0).contains(&request.duration_seconds)
+}
+
+fn valid_request_names(request: &LyricsRequest) -> bool {
     valid_text(&request.track_name)
         && valid_text(&request.artist_name)
         && request.album_name.as_deref().is_none_or(valid_text)
-        && request.duration_seconds.is_finite()
-        && (1.0..=3600.0).contains(&request.duration_seconds)
+}
+
+pub(crate) fn public_radio_request(input: &LyricsRequestInput) -> Option<LyricsRequest> {
+    if !(0.0..=3600.0).contains(&input.duration_seconds) {
+        return None;
+    }
+    radio_request(&Value::Null, Some(input))
+}
+
+/// A guest names a song directly. Radio lyrics use public search and the
+/// returned lyrics are plain text even when the song has a known duration.
+pub async fn public_visible_lyrics(input: LyricsRequestInput) -> LyricsResponse {
+    if input.playback_range.is_some() {
+        return response("invalidRequest");
+    }
+    if !input.radio {
+        return public_lyrics(&input.into()).await;
+    }
+    let Some(request) = public_radio_request(&input) else {
+        return response("invalidRequest");
+    };
+    #[cfg(feature = "test-support")]
+    if let Ok((_, record)) = TEST_RECORD.try_with(Clone::clone) {
+        return if radio_record_matches(&request, &record) {
+            untimed_record(&request, record)
+        } else {
+            response("unmatched")
+        };
+    }
+    #[cfg(test)]
+    let endpoint = TEST_ENDPOINTS
+        .try_with(|(_, search)| search.clone())
+        .unwrap_or_else(|_| Url::parse(SEARCH_ENDPOINT).unwrap());
+    #[cfg(not(test))]
+    let endpoint = Url::parse(SEARCH_ENDPOINT).unwrap();
+    tokio::time::timeout(LOOKUP_BUDGET, radio_search(&request, &endpoint))
+        .await
+        .unwrap_or_else(|_| response("providerUnavailable"))
 }
 
 /// The public sources alone, without the host's remembered choices, files or recognition cache:
 /// LRCLIB, and YouTube Music for a song LRCLIB does not have.
 pub async fn public_lyrics(request: &LyricsRequest) -> LyricsResponse {
+    if !valid_request(request) {
+        return response("invalidRequest");
+    }
     #[cfg(feature = "test-support")]
     if let Ok((_, record)) = TEST_RECORD.try_with(Clone::clone) {
         return classify_record(request, record);
@@ -514,10 +557,7 @@ pub fn radio_request(
             duration_seconds: 0.,
         }
     };
-    (valid_text(&request.track_name)
-        && valid_text(&request.artist_name)
-        && request.album_name.as_deref().is_none_or(valid_text))
-    .then_some(request)
+    valid_request_names(&request).then_some(request)
 }
 
 /// The recording the radio song was recognized as, with its catalog length. Its synced lyrics must
@@ -543,21 +583,9 @@ async fn get_radio_track_lyrics(request: LyricsRequest) -> LyricsResponse {
     }) {
         return value;
     }
-    let lookup = async {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .connect_timeout(Duration::from_secs(3))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(format!("Burrata/{}", crate::tools::app_version()))
-            .build()
-            .map_err(|_| ())?;
-        Ok::<_, ()>(search_fallback(&client, &Url::parse(SEARCH_ENDPOINT).unwrap(), &request).await)
-    };
     let result = shazam_fallback(
         &request,
-        lookup
-            .await
-            .unwrap_or_else(|_| response("providerUnavailable")),
+        radio_search(&request, &Url::parse(SEARCH_ENDPOINT).unwrap()).await,
     );
     if matches!(result.status.as_str(), "unsynced") {
         if let Ok(mut entries) = cache().lock() {
@@ -578,6 +606,19 @@ async fn get_radio_track_lyrics(request: LyricsRequest) -> LyricsResponse {
     result
 }
 
+async fn radio_search(request: &LyricsRequest, endpoint: &Url) -> LyricsResponse {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!("Burrata/{}", crate::tools::app_version()))
+        .build()
+    else {
+        return response("providerUnavailable");
+    };
+    search_fallback(&client, endpoint, request).await
+}
+
 fn radio_text_matches(request: &LyricsRequest, title: &str, artist: &str, duration: f64) -> bool {
     duration.is_finite()
         && duration > 0.
@@ -586,7 +627,7 @@ fn radio_text_matches(request: &LyricsRequest, title: &str, artist: &str, durati
         && any_spelling(&request.artist_name, artist, complete_artist_credit_matches)
 }
 
-fn radio_record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
+pub(crate) fn radio_record_matches(request: &LyricsRequest, record: &ApiRecord) -> bool {
     !record.instrumental
         && radio_text_matches(
             request,
@@ -2901,6 +2942,67 @@ mod tests {
         };
         assert_eq!(classify_record(&request, record(202.0)).status, "synced");
         assert_eq!(classify_record(&request, record(206.0)).status, "unmatched");
+    }
+
+    #[tokio::test]
+    async fn public_radio_uses_the_search_endpoint_and_preserves_provider_failure() {
+        use axum::{extract::Query, http::StatusCode, routing::get, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let search = {
+            let calls = calls.clone();
+            get(move |Query(params): Query<HashMap<String, String>>| {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    if params.len() == 2
+                        && params.get("track_name").map(String::as_str) == Some("Fixture Song")
+                        && params.get("artist_name").map(String::as_str) == Some("Fixture Artist")
+                    {
+                        StatusCode::TOO_MANY_REQUESTS
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    }
+                }
+            })
+        };
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/search", search))
+                .await
+                .unwrap();
+        });
+        let input = serde_json::from_value(serde_json::json!({
+            "trackName": "Fixture Song", "artistName": "Fixture Artist",
+            "durationSeconds": 0., "radio": true
+        }))
+        .unwrap();
+        let endpoints = (
+            Url::parse(&format!("http://{address}/get")).unwrap(),
+            Url::parse(&format!("http://{address}/search")).unwrap(),
+        );
+        retain_shazam_lyrics(&serde_json::json!({
+            "title": "Fixture Song", "subtitle": "Fixture Artist", "key": "42",
+            "sections": [{"type": "LYRICS", "text": ["Private fixture lyrics"]}]
+        }));
+        let result = TEST_ENDPOINTS
+            .scope(endpoints, public_visible_lyrics(input))
+            .await;
+        server.abort();
+        let private = shazam_cache()
+            .lock()
+            .unwrap()
+            .remove(&shazam_pair("Fixture Song", "Fixture Artist"))
+            .unwrap();
+        assert_eq!(private.value.provider, "shazam");
+        assert_eq!(result.status, "providerUnavailable");
+        assert!(result.plain_lyrics.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]
