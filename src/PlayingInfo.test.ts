@@ -1012,6 +1012,8 @@ describe("PlayingInfo for a browser guest", () => {
     const target = render(radioTrack, { onPlay: vi.fn(), onFavorite, onLiveVersions, onRadio: vi.fn(),
       onIdentifyRadio: vi.fn(), onMoreInfo: vi.fn(), onOpenMpv: vi.fn() });
     await settle();
+    // Docked desktop and phone Now Playing both hide the panel header.
+    expect(target.querySelector('.track-hero [aria-label="More track actions"]')).not.toBeNull();
     expect(buttons(target)).toEqual(["Play", "", "Add to playlist"]);
     target.querySelector<HTMLButtonElement>('[aria-label="Add to favorites"]')!.click();
     expect(onFavorite).toHaveBeenCalledOnce();
