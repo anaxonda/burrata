@@ -102,6 +102,7 @@ import { compareTrackText } from "./lib/track-sort";
     getArtistTopTracks,
     onOpenArtistProvider, onOpenDiscogsRelease, onOpenAlbumPage,
     onShowMergedArtist,
+    onOpenConcerts,
     getArtistReleases,
     enrichReleaseIdentity,
     groupUnspecifiedReleaseTypes = true,
@@ -2402,12 +2403,14 @@ import { compareTrackText } from "./lib/track-sort";
           {@const disabled = busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))}
           <CollectionActions name={display.name || "artist"} {disabled} onPlay={() => void playArtist(false)} onShuffle={oneRow ? undefined : () => void playArtist(true)} />
         {/if}
+        {#if onOpenConcerts && !bandcampLabel && !oneRow}<button type="button" onclick={onOpenConcerts}>Concerts</button>{/if}
         {#if selectedArtist?.name}
           {#if !oneRow}{@render saveArtist()}{/if}
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content" use:closeOnChoice>
             {#if oneRow}
               <p class="provider-menu-heading artist-menu-name">{display.name}{#if display.original}<small> {display.original}</small>{/if}{#if bandcampLabel}<small> Bandcamp label</small>{/if}</p>
               {@render artistFacts()}
+              {#if onOpenConcerts && !bandcampLabel}<button type="button" onclick={onOpenConcerts}>Concerts</button>{/if}
               {#if !webDevice.party && !bandcampLabel && onPlayTrack}<button type="button" disabled={busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))} onclick={() => void playArtist(true)}>Shuffle</button>{/if}
               {@render saveArtist(message => { saveError = message ? { artist: artistCatalogKey(selectedArtist!.artist), message } : null; })}
               {@render photoSource()}

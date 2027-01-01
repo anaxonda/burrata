@@ -263,6 +263,7 @@ export interface ArtistPageProps {
   getArtistTopTracks?: (artist: ArtistRef, cursor?: string | null) => Promise<{ items: Track[]; nextCursor?: string | null }>;
   onOpenArtistProvider?: (artist: ArtistRef, name: string) => void | Promise<void>;
   onShowMergedArtist?: () => void | Promise<void>;
+  onOpenConcerts?: () => void;
   getArtistReleases: (artist: ArtistRef, cursor?: string | null) => Promise<ArtistReleasePage>;
   groupUnspecifiedReleaseTypes?: boolean;
   enrichReleaseIdentity?: (releases: readonly ArtistReleaseRef[], signal?: AbortSignal) => Promise<Record<string, string[]>>;
