@@ -130,6 +130,60 @@ pub fn strip_file_fields(value: &mut Value) {
     }
 }
 
+/// Apply the guest's Spotify grant to public artist/release crosslinks. The
+/// caller resolves the grant for this request before invoking the projection.
+pub fn project_guest_catalog_links(name: &str, result: &mut Value, spotify_allowed: bool) {
+    if !matches!(
+        name,
+        "catalog_search_identity_links" | "catalog_search_release_links"
+    ) {
+        return;
+    }
+    let Some(groups) = result.as_object_mut() else {
+        *result = json!({});
+        return;
+    };
+    for links in groups.values_mut() {
+        let public = links
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|link| guest_catalog_link(link, spotify_allowed))
+            .collect::<Vec<_>>();
+        *links = json!(public);
+    }
+}
+
+fn guest_catalog_link(raw: &str, spotify_allowed: bool) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let host = url.domain()?.trim_end_matches('.');
+    let spotify = matches!(host, "spotify.com" | "spotify.link" | "spoti.fi")
+        || host.ends_with(".spotify.com");
+    if spotify && !spotify_allowed {
+        return None;
+    }
+    // Keep an exact artist or album link even if the source attached share
+    // tracking. Carry only the public item ID to the guest, never the query.
+    if host == "open.spotify.com" {
+        if let Some((kind, id)) = url.path().trim_matches('/').split_once('/') {
+            if matches!(kind, "artist" | "album")
+                && burrata_core::spotify_catalog_identity::valid_spotify_id(id)
+            {
+                return Some(format!("https://open.spotify.com/{kind}/{id}"));
+            }
+        }
+    }
+    burrata_core::public_url::shareable_link(raw)
+}
+
 /// What a guest never learns from a song row, in a call's reply or an event: where the host
 /// keeps it, where it came from and what the host thinks of it.
 pub fn strip_host_track_state(value: &mut Value) {
@@ -507,6 +561,62 @@ fn is_private_or_signed_url(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_artist_and_release_links_preserve_public_identities_in_their_grant() {
+        let artist = format!("https://open.spotify.com/artist/{}", "a".repeat(22));
+        let album = format!("https://open.spotify.com/album/{}", "b".repeat(22));
+        let discogs = "https://www.discogs.com/artist/31";
+        let musicbrainz = "https://musicbrainz.org/artist/a324e018-ebad-498d-a002-0b7eeaa0b07b";
+        let input = json!({
+            "artist:musicbrainz:a": [discogs, format!("{artist}?si=public-share-ref"), musicbrainz],
+            "musicbrainz:b": [format!("{album}?si=public-share-ref"), "https://i.example.net/spotify"],
+        });
+        for name in [
+            "catalog_search_identity_links",
+            "catalog_search_release_links",
+        ] {
+            let mut allowed = input.clone();
+            project_guest_catalog_links(name, &mut allowed, true);
+            assert_eq!(
+                allowed["artist:musicbrainz:a"],
+                json!([discogs, artist, musicbrainz])
+            );
+            assert_eq!(
+                allowed["musicbrainz:b"],
+                json!([album, "https://i.example.net/spotify"])
+            );
+            let mut denied = input.clone();
+            project_guest_catalog_links(name, &mut denied, false);
+            assert_eq!(
+                denied["artist:musicbrainz:a"],
+                json!([discogs, musicbrainz])
+            );
+            assert_eq!(
+                denied["musicbrainz:b"],
+                json!(["https://i.example.net/spotify"])
+            );
+        }
+    }
+
+    #[test]
+    fn guest_catalog_link_projection_strips_unsafe_values_and_leaves_other_tools_alone() {
+        let mut result = json!({"row": [
+            "https://spotify.link/short-link", "https://open.spotify.com./artist/a",
+            "https://files.example/a?credential=private", "http://artist.example/artist",
+            "https://private.ts.net/artist", "https://identity.example:8443/artist",
+            "https://user@example.org/artist", {"url":"https://example.net"}, null,
+            "https://www.youtube.com/watch?v=abcdefghijk&extra=private",
+        ]});
+        let before = result.clone();
+        project_guest_catalog_links("get_artist_profile", &mut result, false);
+        assert_eq!(result, before);
+        project_guest_catalog_links("catalog_search_identity_links", &mut result, false);
+        assert_eq!(
+            result,
+            json!({"row": ["https://www.youtube.com/watch?v=abcdefghijk"]})
+        );
+    }
 
     #[test]
     fn a_saved_song_keeps_only_public_links_in_its_provenance() {
