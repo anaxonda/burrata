@@ -1179,6 +1179,12 @@ impl Fitness {
         if !crate::recording_match::runtime_close(wanted, seconds) {
             return Err(Refusal::Length);
         }
+        // The ordinary verifier must establish what the primary title
+        // means. A mention of the song in parentheses cannot do that for
+        // an AI pick, even with an exact artist or uploader substring.
+        if policy_matching::dated_credit(candidate).is_some() {
+            return Err(Refusal::Title);
+        }
         let version = track.version.as_deref().unwrap_or_default();
         let named = version_kinds(&format!("{} {version}", track.title));
         let mut allowed = version_kinds(track.album.as_deref().unwrap_or_default());

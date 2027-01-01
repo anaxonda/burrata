@@ -67,13 +67,190 @@ fn same_topic_name(artist: &str, channel: &str) -> bool {
     artist.is_ascii() && artist.contains(' ') && key(artist).len() >= 7 && key(artist) == key(name)
 }
 
+/// An entire caption of the form "Local title: Performer, YYYY (Other title)".
+/// Recognizing the shape is not a claim that either title is an alias.
+pub(in super::super) fn dated_credit(row: &Candidate) -> Option<(&str, &str, &str, &str)> {
+    if row.provider != "youtube" || row.title.len() > 512 {
+        return None;
+    }
+    let (main, other) = group(&row.title)?;
+    let (local, by) = main.split_once([':', '：'])?;
+    let (credit, year) = by.rsplit_once(',')?;
+    let year = year.trim();
+    (year.len() == 4 && year.bytes().all(|c| c.is_ascii_digit())).then_some((
+        local.trim(),
+        credit.trim(),
+        year,
+        other,
+    ))
+}
+
+fn folded(text: &str) -> String {
+    burrata_core::recording_identity::search_fold(text)
+        .replace('œ', "oe")
+        .replace('æ', "ae")
+}
+
+// Compare every token in order. Allow one missing linking "de" immediately
+// before the final place name, only in a long, distinctive ensemble credit.
+fn same_ensemble(artist: &str, credit: &str) -> bool {
+    let Some((start, place)) = artist.rsplit_once(' ') else {
+        return false;
+    };
+    let words: std::collections::HashSet<_> = artist
+        .split_whitespace()
+        .filter(|word| word.chars().count() >= 4)
+        .collect();
+    words.len() >= 4
+        && place.chars().count() >= 4
+        && artist.split_whitespace().count() >= 6
+        && (artist == credit
+            || start
+                .strip_suffix(" de")
+                .is_some_and(|prefix| credit == format!("{prefix} {place}")))
+}
+
+/// A separate catalog title or recording identifier can explain the local
+/// title. Without it, offer a choice only. Never use an upload or reissue
+/// date as the recording date.
+fn bilingual_needs_review(
+    store: &Store,
+    track: &Track,
+    row: &Candidate,
+    ordinary: &MatchAssessment,
+    (local, by, year, other): (&str, &str, &str, &str),
+) -> Option<bool> {
+    let meta = row.source_metadata.as_ref()?;
+    let music = &meta[crate::youtube_autoplay_metadata::FIELDS_KEY];
+    let identity = burrata_core::recording_identity::RecordingIdentity::from_track(track);
+    let manual = &track.provenance["manualFields"];
+    let id = row.id.strip_prefix("youtube:")?;
+    if !matches!(
+        track.provider.as_str(),
+        "spotify" | "deezer" | "itunes" | "musicbrainz" | "catalog"
+    ) || track.provider_id.is_empty()
+        || manual["title"] == true
+        || manual["artist"] == true
+        || manual["artistCredits"] == true
+        || identity.identifier_conflict
+        || identity.credits_uncertain
+        || identity.credits.len() > 1
+        || identity
+            .credits
+            .first()
+            .is_some_and(|c| folded(&c.name) != folded(&track.artist))
+        || row.chapters.as_ref().is_some_and(|c| !c.is_empty())
+        || music["invalidTrack"] == true
+        || music["live"] == true
+        || exercise(track, row)
+        || !matches!(&year[..2], "19" | "20")
+        || track
+            .recording_date
+            .as_deref()
+            .and_then(|d| d.get(..4))
+            .is_some_and(|date| date != year)
+        || !valid_youtube_video_id(id)
+        || meta["resolvedProviderId"].as_str()? != id
+        || (!music.is_null() && music["videoId"].as_str()? != id)
+        || ordinary.reasons.iter().any(|r| {
+            matches!(
+                r,
+                recording_match::MatchReason::SourceIdentityConflict
+                    | recording_match::MatchReason::ConflictingRequestIdentifiers
+                    | recording_match::MatchReason::ConflictingRequestVersions
+                    | recording_match::MatchReason::ConflictingCandidateVersions
+            )
+        })
+    {
+        return None;
+    }
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text.len() <= 256
+            && !text.contains(" - ")
+            && text
+                .chars()
+                .all(|c| c.is_alphabetic() || c.is_whitespace() || matches!(c, '\'' | '’' | '-'))
+            && !crate::search_names::names_a_version(text)
+            && !folded(text).split_whitespace().any(|w| {
+                matches!(
+                    w,
+                    "ad" | "advert"
+                        | "advertisement"
+                        | "promo"
+                        | "trailer"
+                        | "suite"
+                        | "movement"
+                        | "ii"
+                        | "iii"
+                        | "iv"
+                )
+            })
+    };
+    if ![local, other, by, &track.title, &track.artist]
+        .into_iter()
+        .all(plain)
+    {
+        return None;
+    }
+    let artist = folded(&track.artist);
+    let title = folded(&track.title);
+    let other = folded(other);
+    let local = folded(local);
+    if !same_ensemble(&artist, &folded(by))
+        || other.chars().count() < 12
+        || other.split_whitespace().count() < 3
+        || local.chars().count() < 10
+        || local.split_whitespace().count() < 3
+        || (title != other && title.strip_prefix("the ") != Some(other.as_str()))
+    {
+        return None;
+    }
+    // A separate credit is a veto even if the caption contains a complete
+    // match. Leave the original fields in place for the shared evaluator.
+    for field in [
+        &music["artist"],
+        &music["topicArtist"],
+        &meta["artist"],
+        &meta["catalogArtist"],
+    ] {
+        if !field.is_null() && folded(field.as_str()?) != artist {
+            return None;
+        }
+    }
+    for field in ["artists", "artistNames", "youtubeGeneratedArtistCredits"] {
+        if !meta[field].is_null() {
+            let [credit] = meta[field].as_array()?.as_slice() else {
+                return None;
+            };
+            if folded(credit.as_str()?) != artist {
+                return None;
+            }
+        }
+    }
+    let mut corroborated = ordinary.dimensions.isrc == Comparison::Agree;
+    if let Some(name) = music["track"].as_str().filter(|s| *s != row.title) {
+        if folded(name) != title {
+            return None;
+        }
+        corroborated = true;
+    }
+    if !corroborated {
+        corroborated = crate::lyrics_aliases::cached_playback_titles(store, track)
+            .titles()
+            .iter()
+            .any(|name| folded(name) == local);
+    }
+    Some(!corroborated)
+}
+
 pub(super) fn comparison(
     store: &Store,
     track: &Track,
     row: &Candidate,
     stage: MatchStage,
     ordinary: &MatchAssessment,
-) -> Option<(Track, Candidate)> {
+) -> Option<(Track, Candidate, bool)> {
     let delta = (track.duration_seconds? - row.duration_seconds?).abs();
     if !delta.is_finite()
         || delta > 2.0
@@ -126,7 +303,10 @@ pub(super) fn comparison(
     let full = format!("{title} {artist}");
     let exact_pair = caption == full || caption == format!("{artist} {title}");
     let mut performer = track.artist.as_str();
-    if exercise(track, row) {
+    let mut needs_review = false;
+    if let Some(parts) = dated_credit(row) {
+        needs_review = bilingual_needs_review(store, track, row, ordinary, parts)?;
+    } else if exercise(track, row) {
         // Allow only a complete title and credit, with no version words in
         // the class description. Never infer a recording from the instructor.
         let middle = caption.strip_prefix(&format!("{title} "))?;
@@ -289,5 +469,5 @@ pub(super) fn comparison(
             }
         }
     }
-    Some((request, comparison))
+    Some((request, comparison, needs_review))
 }

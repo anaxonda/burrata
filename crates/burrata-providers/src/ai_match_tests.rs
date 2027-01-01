@@ -1844,6 +1844,34 @@ async fn three_searches_in_either_direction_and_corrected_album_breaks_refusal()
 }
 
 #[test]
+fn bilingual_caption_is_never_promoted_by_an_ai_pick_or_retried_after_refusal() {
+    let (_dir, store) = store();
+    let mut track = song();
+    track.artist = "Le Choeur des Enfants du Theatre de Nantes".into();
+    let candidate = upload(
+        "aaaaaaaaaaa",
+        "Un autre morceau: Le Choeur des Enfants du Theatre de Nantes, 1978 (Blue Paper Boat)",
+        &track.artist,
+        229.,
+    );
+    assert!(matches!(
+        fitness(&track).check(&store, &track, &candidate),
+        Err(Refusal::Title)
+    ));
+    reject(&store, &track.id, &candidate.id).unwrap();
+    assert!(candidate_failed(
+        &candidate,
+        &without_rejected(&store, &track, &[])
+    ));
+    let record = store.ai_match_record(&track.id).unwrap();
+    let (rules, _, _) = playback_fitness(&store, &store, &track, &record, &Settings::default());
+    assert!(matches!(
+        rules.check(&store, &track, &candidate),
+        Err(Refusal::Rejected)
+    ));
+}
+
+#[test]
 fn search_words_are_not_aliases_and_listener_rejections_do_not_rotate() {
     let (_dir, store) = store();
     let mut track = song();
