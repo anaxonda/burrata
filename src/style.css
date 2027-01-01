@@ -3220,6 +3220,8 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 
 /* Neutral interface colors. Artwork and video are still drawn in their original colors. */
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) {
+  /* Only blurred, decorative copies of artwork use this token. */
+  --ambient-saturation: 0;
   --base: #171717;
   --surface: #202020;
   --raised: #303030;

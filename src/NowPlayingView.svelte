@@ -44,10 +44,12 @@
   import PlaylistOriginLine from "./PlaylistOriginLine.svelte";
   import type { PlaylistOrigin, PlaylistOriginTarget } from "./lib/playlist-origin";
   import { createArtworkDoubleTap, type ArtworkTransport, type SkipHint } from "./lib/artwork-double-tap";
-  let { artworkFailed = false, onArtworkError, onStation, radioLyrics, onRadioLyricsShown, sample, onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, translationOthers, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translationFallbackAvailable = false, openTranslationSettings, translateLyrics, wordLookup = null, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAiTextSetting, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onArtworkTouchSettled, artworkClickTaps = false, onFavorite, embedded = false, details = true, extra, doubleTapSides, playlistOrigin = null, onOpenPlaylistOrigin }: {
+  let { artworkFailed = false, onArtworkError, onStation, radioLyrics, onRadioLyricsShown, sample, onOpenDisplay, ambientBackground = true, monochromeBackdrop = false, artworkStyle = "square", playing = false, spinSeconds = 1.8, spinLock = null, backgroundMovement = "drift", sideBySide = false, onNoLyrics, outputDelayMs = 0, playbackIdentity = "", beat = null, recordLabel = "none", onChooseSource, artworkGestures, artworkTransport, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, translationOthers, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translationFallbackAvailable = false, openTranslationSettings, translateLyrics, wordLookup = null, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAiTextSetting, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onArtworkTouchSettled, artworkClickTaps = false, onFavorite, embedded = false, details = true, extra, doubleTapSides, playlistOrigin = null, onOpenPlaylistOrigin }: {
     musicVideoVersion?: string;
     /** The playlist the playing entry was started from. */ playlistOrigin?: PlaylistOrigin | null; onOpenPlaylistOrigin?: (target: PlaylistOriginTarget) => void;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
+    /** Tone down the ambient layers independently of foreground artwork. */
+    monochromeBackdrop?: boolean;
     /** The artwork is a radio station logo (shown on a backdrop sized by its shape). */ stationLogo?: boolean;
     /** Beat effects (Pulse / Beat ring / Grid strip) over the cover; null or all Off draws nothing. */
     /** Output delay in ms (device delay plus fine adjustment): lyrics highlight later by this much. */
@@ -149,7 +151,7 @@
    *  (and drifting) layer. Cross-origin covers the canvas cannot read fall back to the blurred image. */
   let backdropBlur = $state<string | null>(null);
   let softCover = $state.raw<SoftCover | null>(null);
-  $effect(() => { const tiny = backdropBlur; let current = true; softCover = null; if (tiny) void loadSoftCover(tiny).then(soft => { if (current) softCover = soft; }); return () => { current = false; }; });
+  $effect(() => { const tiny = backdropBlur; let current = true; softCover = null; if (tiny) void loadSoftCover(tiny, monochromeBackdrop).then(soft => { if (current) softCover = soft; }); return () => { current = false; }; });
   /** Mean luminance of the cover (0..1): a dark cover must not turn the light-theme backdrop mid-grey, so the backdrop opacity follows it. */
   let backdropLuma = $state(0.35);
   const darkVeil = $derived(darkBackdropVeil(backdropLuma));
@@ -427,11 +429,11 @@
   .np-backdrop-tiny { display: block; position: absolute; inset: -6%; background: var(--np-soft) 0 0 / 100% 100%; }
   :global(.app-shell.light) .np-backdrop-tiny { background-image: var(--np-soft-light); }
   /* Only where the cover's pixels cannot be read (no palette): a filtered picture, which therefore does not drift. */
-  .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(1.2); }
+  .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(var(--ambient-saturation, 1.2)); }
   .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) var(--np-veil-top, 45%), transparent), color-mix(in srgb, var(--base, #101512) var(--np-veil-bottom, 85%), transparent)); }
   /* Light theme: a clearly visible pastel of the cover (not a white wash); the base shows through only softly. */
   :global(.app-shell.light) .np-backdrop-crop { opacity: var(--np-light-op, .5); }
-  :global(.app-shell.light) .np-backdrop-crop img { filter: blur(60px) saturate(1.1) brightness(1.12); }
+  :global(.app-shell.light) .np-backdrop-crop img { filter: blur(60px) saturate(var(--ambient-saturation, 1.1)) brightness(1.12); }
   :global(.app-shell.light) .np-backdrop::after { background: linear-gradient(rgba(255,255,255,.05), rgba(255,255,255,.42)); }
   /* In Now Playing the playback bar is translucent so the ambient backdrop runs edge to edge beneath it (no seam); a soft local scrim keeps text legible. */
   :global(.app-shell.np-open > footer.player) { background: linear-gradient(transparent, color-mix(in srgb, var(--base, #101512) 40%, transparent)) !important; border-top-color: transparent !important; box-shadow: none !important; backdrop-filter: none; }

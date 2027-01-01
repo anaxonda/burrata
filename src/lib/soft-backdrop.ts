@@ -64,9 +64,19 @@ export function floorColour(data: ArrayLike<number>, width: number, height: numb
   return sum.map(v => Math.round(v / n)) as [number, number, number];
 }
 
+/** Create the two ambient layers without filtering the original cover or the record label. */
+export function backdropPixels(source: Uint8ClampedArray, width: number, height: number, monochrome: boolean) {
+  const blurred = blurPixels(source, width, height, BACKDROP_SIGMA);
+  return {
+    dark: toneAdjust(blurred, monochrome ? 0 : 1.2, 1),
+    light: toneAdjust(blurred, monochrome ? 0 : 1.05, 1.12),
+  };
+}
+
 /** `tiny` is the palette's small picture of the cover (a data URL). Null where no canvas is available. */
-export function loadSoftCover(tiny: string): Promise<SoftCover | null> {
-  const hit = cache.get(tiny);
+export function loadSoftCover(tiny: string, monochrome = false): Promise<SoftCover | null> {
+  const key = monochrome ? "grey:" + tiny : tiny;
+  const hit = cache.get(key);
   if (hit) return hit;
   const promise = new Promise<SoftCover | null>(resolve => {
     const img = new Image();
@@ -78,20 +88,22 @@ export function loadSoftCover(tiny: string): Promise<SoftCover | null> {
         if (!ctx) return resolve(null);
         ctx.drawImage(img, 0, 0, SOFT_SIZE, SOFT_SIZE);
         const source = ctx.getImageData(0, 0, SOFT_SIZE, SOFT_SIZE);
-        const bake = (sigma: number, saturate: number, brightness: number) => {
+        const bake = (pixels: Uint8ClampedArray) => {
           const out = ctx.createImageData(SOFT_SIZE, SOFT_SIZE);
-          out.data.set(toneAdjust(blurPixels(source.data, SOFT_SIZE, SOFT_SIZE, sigma), saturate, brightness));
+          out.data.set(pixels);
           ctx.putImageData(out, 0, 0);
           return { url: canvas.toDataURL("image/png"), floor: floorColour(out.data, SOFT_SIZE, SOFT_SIZE) };
         };
-        const dark = bake(BACKDROP_SIGMA, 1.2, 1), light = bake(BACKDROP_SIGMA, 1.05, 1.12);
-        resolve({ dark: dark.url, light: light.url, record: bake(RECORD_SIGMA, 0.6, 0.34).url, floor: { dark: dark.floor, light: light.floor } });
+        const ambient = backdropPixels(source.data, SOFT_SIZE, SOFT_SIZE, monochrome);
+        const dark = bake(ambient.dark), light = bake(ambient.light);
+        const record = bake(toneAdjust(blurPixels(source.data, SOFT_SIZE, SOFT_SIZE, RECORD_SIGMA), 0.6, 0.34));
+        resolve({ dark: dark.url, light: light.url, record: record.url, floor: { dark: dark.floor, light: light.floor } });
       } catch { resolve(null); }
     };
     img.onerror = () => resolve(null);
     img.src = tiny;
   });
   if (cache.size >= 24) cache.delete(cache.keys().next().value!);
-  cache.set(tiny, promise);
+  cache.set(key, promise);
   return promise;
 }
