@@ -220,6 +220,24 @@ fn jitter(seconds: u64) -> Duration {
     Duration::from_millis(seconds * (800 + u64::from(byte) * 400 / 255))
 }
 
+// The request owns the gate while queued. Upgrading on the worker is
+// the handoff: cancellation before it releases the gate and skips the
+// read, cancellation afterwards leaves the running read protected.
+async fn on_wait_worker<T: Send + 'static>(
+    gate: GateGuard,
+    read: impl FnOnce() -> Result<T, CommandError> + Send + 'static,
+) -> Result<(T, Arc<GateGuard>), CommandError> {
+    let gate = Arc::new(gate);
+    let queued = Arc::downgrade(&gate);
+    let result = tokio::task::spawn_blocking(move || {
+        let _gate = queued.upgrade().ok_or_else(|| fail(STOPPED))?;
+        read()
+    })
+    .await
+    .map_err(|e| fail(format!("store task failed: {e}")))??;
+    Ok((result, gate))
+}
+
 impl DeviceSyncService {
     pub(super) fn wait_rights(
         &self,
@@ -258,11 +276,14 @@ impl DeviceSyncService {
     async fn wait_read<T: Send + 'static>(
         &self,
         read: impl FnOnce(&Self) -> Result<T, CommandError> + Send + 'static,
-    ) -> Result<(T, GateGuard), CommandError> {
+    ) -> Result<(T, Arc<GateGuard>), CommandError> {
         let gate = self.gate.clone().lock_owned().await;
-        let service = self.service.upgrade().ok_or_else(|| fail(STOPPED))?;
-        let (result, gate) = on_store_gated(&self.store, gate, move |_| read(&service)).await?;
-        Ok((result?, gate))
+        let service = self.service.clone();
+        on_wait_worker(gate, move || {
+            let service = service.upgrade().ok_or_else(|| fail(STOPPED))?;
+            read(&service)
+        })
+        .await
     }
 
     pub(super) async fn peer_wait(
@@ -695,6 +716,54 @@ async fn mobile_changed() {
     }
     #[cfg(not(target_os = "android"))]
     std::future::pending::<()>().await;
+}
+
+#[test]
+fn cancelled_wait_reads_release_queued_gates_but_keep_running_reads_protected() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // The only blocking worker is busy reading for another service.
+            let first = Arc::new(tokio::sync::Mutex::new(()));
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (release, held) = std::sync::mpsc::channel();
+            let mut running = Box::pin(on_wait_worker(
+                first.clone().lock_owned().await,
+                move || {
+                    entered.send(()).unwrap();
+                    held.recv().unwrap();
+                    Ok(())
+                },
+            ));
+            assert!(futures_util::poll!(&mut running).is_pending());
+            started.await.unwrap();
+            drop(running);
+            assert!(first.try_lock().is_err(), "running read lost its gate");
+
+            let second = Arc::new(tokio::sync::Mutex::new(()));
+            let (read, observed) = tokio::sync::oneshot::channel();
+            let mut queued = Box::pin(on_wait_worker(
+                second.clone().lock_owned().await,
+                move || {
+                    let _ = read.send(());
+                    Ok(())
+                },
+            ));
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            assert!(second.try_lock().is_err());
+            drop(queued);
+            assert!(second.try_lock().is_ok(), "queued read kept its gate");
+            release.send(()).unwrap();
+            assert!(observed.await.is_err(), "cancelled queued read ran");
+            assert!(first.try_lock().is_ok(), "completed read kept its gate");
+        })
+        .await
+        .expect("single-worker cancellation did not drain");
+    });
 }
 
 #[test]

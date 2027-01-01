@@ -6046,7 +6046,16 @@ async fn held_wait_refuses_a_second_waiter_and_rechecks_rights_stop_unlink_and_s
             } else {
                 assert!(result.is_err(), "{action}: {result:?}");
                 if action == "shutdown" {
-                    // The HTTP error alone cannot prove the handler was dropped.
+                    // A closed connection alone cannot prove the shutdown
+                    // branch cancelled dispatch before its listener timed out.
+                    assert!(
+                        matches!(
+                            &result,
+                            Err(burrata_remote::RemoteError::Daemon { status: 200, code, message })
+                                if code == "REMOTE_FORBIDDEN" && message == "Sync server stopped."
+                        ),
+                        "{result:?}"
+                    );
                     let mut probe = args;
                     probe["seen"] = json!("previous-process");
                     let reply = within(2, dispatch_wait(&server, probe)).await.unwrap();
