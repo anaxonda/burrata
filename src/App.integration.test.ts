@@ -4257,8 +4257,13 @@ describe("saved recording navigation", () => {
     await settle();
     collectionCard("Empty Collection").click();
     await settle();
+    // The playlist's actions are in its ... menu: the page keeps no action row.
+    expect(document.querySelector(".playlist-toolbar")).toBeNull();
+    expect([...document.querySelectorAll("button")].some(button => button.textContent?.trim() === "Import tracks")).toBe(false);
     for (const method of ["close", "escape", "backdrop"]) {
-      [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Import tracks")!.click();
+      document.querySelector<HTMLButtonElement>('[aria-label^="More playlist actions for"]')!.click();
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".playlist-menu button")].find(button => button.textContent?.trim() === "Import tracks")!.click();
       await settle();
       const dialog = document.querySelector<HTMLDialogElement>("dialog.import-dialog")!;
       expect(dialog.querySelector(".import-hub")).not.toBeNull();
@@ -4283,7 +4288,9 @@ describe("saved recording navigation", () => {
     collectionCard("Empty Collection").click();
     await settle();
     expect(document.querySelector("h1")?.textContent).toBe("Empty Collection");
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Import tracks")!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label^="More playlist actions for"]')!.click();
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".playlist-menu button")].find(button => button.textContent?.trim() === "Import tracks")!.click();
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".import-hub button")].find(button => button.textContent?.includes("Import a playlist or album link"))!.click();
     await settle();
@@ -19023,6 +19030,11 @@ describe("narrow phone navigation", () => {
 
   it.each([true, false])("on a phone (small: %s) has the playlist's Shuffle once, in the header or in its menu", async (small) => {
     vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(small);
+    // A menu lists only what can be done now, so the playlist needs songs.
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => command === "list_collections"
+      ? (await original(command, args) as { id: string }[]).map(item => item.id === "collection-empty" ? { ...item, trackCount: 3 } : item)
+      : original(command, args));
     await mountPhone();
     await openHome("Playlists");
     [...document.querySelectorAll<HTMLButtonElement>("main .phone-row-main")].find(row => row.textContent?.includes("Empty Collection"))!.click();
@@ -19034,7 +19046,7 @@ describe("narrow phone navigation", () => {
     header.querySelector<HTMLButtonElement>(".collection-more")!.click(); await settle();
     const menu = document.querySelector<HTMLElement>('dialog[aria-label^="Actions for "]')!;
     expect([...menu.querySelectorAll("button")].filter(button => button.textContent?.trim() === "Shuffle")).toHaveLength(small ? 1 : 0);
-    expect(menu.textContent?.includes("0 tracks")).toBe(small);
+    expect(menu.textContent?.includes("3 tracks")).toBe(small);
   });
 
   it.each([["collections", "Linked Spotify", "collection-empty"], ["charts", "Latest Saved Import", latestImport.collectionId]])("opens the creator's profile from a small phone's playlist menu (%s page)", async (_page, row, sourceCollectionId) => {
