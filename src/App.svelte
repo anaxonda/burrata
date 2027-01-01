@@ -13,6 +13,7 @@
   import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
   import { liveArtistDraft, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
   import { artistPlacesSnapshotRows, stripArtistPlaces, type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState } from "./lib/artist-places";
+  import type { RegionalChartEntry } from "./lib/regional-song-chart-types";
   import { stripWorksResults, workDiscoverySnapshotRows, worksDraft, type WorksDiscoveryState } from "./lib/works-discovery";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { createStationLogoResolver, directStationLogo, radioCover, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
@@ -996,6 +997,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   };
   let artistPlaces = $state.raw<ArtistPlacesView>();
   let artistPlacesInstance: { captureNavigation: () => ArtistPlacesState } | undefined;
+  const regionalChartTool = "get_regional_song_chart";
+  let guestChartOffer = $state.raw<{ scope: string; connection: ReturnType<typeof transport>; allowed: boolean }>();
+  const regionalChartAllowed = $derived(artistPlacesAllowed && supports(regionalChartTool) && (
+    webDevice.active?.guest
+      ? Boolean(guestChartOffer && guestChartOffer.scope === artistPlacesScope && guestChartOffer.connection === transport() && guestChartOffer.allowed)
+      : !capabilities().web || capabilities().embedded || transport().advertises?.(regionalChartTool) === true
+  ));
   let previousArtistPlacesScope: string | undefined;
   function currentArtistPlaces(active?: ArtistPlacesView) {
     return Boolean(active && artistPlacesAllowed && active.scope === artistPlacesScope
@@ -1009,6 +1017,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     previousArtistPlacesScope = scope;
     if (view !== "places" || currentArtistPlaces(artistPlaces)) return;
     untrack(() => { query = ""; void navigate("search", false); });
+  });
+  $effect(() => {
+    const active = artistPlaces;
+    if (view !== "places" || !active || !currentArtistPlaces(active) || !webDevice.active?.guest || !supports(regionalChartTool)) return;
+    if (guestChartOffer && guestChartOffer.scope === active.scope && guestChartOffer.connection === active.connection) return;
+    untrack(() => {
+      const offer = { scope: active.scope, connection: active.connection, allowed: false };
+      guestChartOffer = offer;
+      // Owner connections already learn their advertised tools at startup.
+      void active.connection.call<{ tools?: { name: string }[] }>("get_capabilities", {}).then(result => {
+        if (guestChartOffer === offer && currentArtistPlaces(active)) {
+          guestChartOffer = { ...offer, allowed: result?.tools?.some(tool => tool.name === regionalChartTool) === true };
+        }
+      }).catch(() => { /* Keep the chart hidden when the offer is unavailable. */ });
+    });
   });
   let searchNavigationSnapshotKey = $state<string|null>(null);
   let navigationSnapshotSequence = 0;
@@ -11834,10 +11857,23 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function callArtistPlaces<T>(active: ArtistPlacesView, command: string, args: Record<string, unknown>) {
     if (view !== "places" || !currentArtistPlaces(active) || active.key !== artistPlaces?.key
       || (command === "library_artists_by_area" && !artistPlacesLibraryAllowed)
-      || (command === "get_artist_popularity" && !artistPlacesPopularityAllowed)) {
+      || (command === "get_artist_popularity" && !artistPlacesPopularityAllowed)
+      || (command === regionalChartTool && !regionalChartAllowed)) {
       return Promise.reject(new Error("Artists by place access changed"));
     }
     return active.connection.call<T>(command, args);
+  }
+  async function openChartSong(song: RegionalChartEntry) {
+    if (view !== "places" || !currentArtistPlaces(artistPlaces) || !regionalChartAllowed || restoringRoute) return;
+    leaveNowPlaying();
+    rememberRoute();
+    searchNavigationSnapshotKey = null;
+    automationSearch = null;
+    query = `${song.title} ${song.artist}`;
+    catalogSearchSource = "all";
+    catalogSearchKind = "tracks";
+    catalogSearchRequest++;
+    await navigate("search", false);
   }
   async function openWorksDiscovery(value: string, fromAddress = false) {
     if (!worksDiscoveryAllowed || restoringRoute) return;
@@ -15779,9 +15815,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           componentProps={{
             call: (command: string, args: Record<string, unknown>) => callArtistPlaces(active, command, args),
             entry: active.entry, initialState: active.state, allowLibrary: artistPlacesLibraryAllowed,
-            allowPopularity: artistPlacesPopularityAllowed, onNavigate: rememberRoute,
+            allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true, onNavigate: rememberRoute,
             onBack: () => { if (backRoutes.length) void pageBack(); else void openSearchFromDiscovery("all"); },
             onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name, true),
+            onOpenChartSong: (song: RegionalChartEntry) => void openChartSong(song),
           }} />
       {/key}
     {:else if view === "works" && worksDiscovery && worksDiscoveryAllowed && worksDiscovery.scope === worksDiscoveryScope}

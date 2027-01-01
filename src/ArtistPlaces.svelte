@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import PageError from "./PageError.svelte";
+  import Tabs from "./Tabs.svelte";
+  import RegionalSongChart from "./RegionalSongChart.svelte";
+  import { initialRegionalChart, type RegionalChartEntry } from "./lib/regional-song-chart-types";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import {
     areaQualifier, artistPlaceRows, beginPlaceLabel, confirmsArtistPlace, emptyPlaceBrowse, emptyPlacePage,
@@ -11,15 +14,17 @@
     type PlacePopularity, type PlaceRelationship, type PlaceSource, type PlaceSort,
   } from "./lib/artist-places";
 
-  let { call, entry, initialState, allowLibrary, allowPopularity, onBack, onNavigate, onOpenArtist }: {
+  let { call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, onBack, onNavigate, onOpenArtist, onOpenChartSong }: {
     call: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
     entry?: ArtistPlacesEntry;
     initialState?: ArtistPlacesState;
     allowLibrary: boolean;
     allowPopularity: boolean;
+    allowChart?: boolean;
     onBack: () => void;
     onNavigate: () => void;
     onOpenArtist: (artist: ArtistPlace) => void;
+    onOpenChartSong?: (song: RegionalChartEntry) => void;
   } = $props();
 
   type BrowseMode = "initial" | "more" | "retry";
@@ -30,6 +35,9 @@
       ...emptyPlaceBrowse(place.area), catalog: place.catalog,
     })) };
   }));
+  let regionalChart = $state.raw(untrack(() => browser.chart ?? initialRegionalChart()));
+  const activeMode = $derived(allowChart && browser.mode === "charts" ? "charts" : "artists");
+  const countryCodes = $derived(browser.places.flatMap(({ area }) => isCountry(area) && area.countryCode ? [area.countryCode.toUpperCase()] : []));
   let progress = $state.raw<SearchProgress | null>(null);
   let section: HTMLElement | undefined = $state();
   let heading: HTMLElement | undefined = $state();
@@ -48,12 +56,18 @@
 
   onMount(() => {
     if (section) setScrollTop(section, browser.scroll);
-    (browser.places.length ? selectedHeading : heading)?.focus({ preventScroll: true });
+    (activeMode === "artists" && browser.places.length ? selectedHeading : heading)?.focus({ preventScroll: true });
   });
   onDestroy(() => { sequence++; });
 
   export function captureNavigation(): ArtistPlacesState {
-    return { ...browser, scroll: section ? getScrollTop(section) : 0 };
+    return { ...browser, chart: allowChart ? regionalChart : undefined,
+      scroll: section ? getScrollTop(section) : 0 };
+  }
+
+  function chooseMode(mode: string) {
+    if (!allowChart || mode !== "artists" && mode !== "charts" || mode === activeMode) return;
+    browser = { ...browser, mode };
   }
 
   function clearProgress() {
@@ -252,9 +266,16 @@
 </script>
 
 
-<section class="places" aria-label="Artists by place" bind:this={section}>
+<section class="places" aria-label={activeMode === "charts" ? "Chart songs by place" : "Artists by place"} bind:this={section}>
   <div class="content">
-    <div class="heading"><h1 tabindex="-1" bind:this={heading}>Artists by place</h1><button type="button" onclick={onBack}>Back</button></div>
+    <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1><button type="button" onclick={onBack}>Back</button></div>
+    {#if allowChart}
+      <Tabs label="By place mode" value={activeMode} onchange={chooseMode}
+        items={[{ id: "artists", label: "Artists" }, { id: "charts", label: "Chart songs" }]} />
+    {/if}
+    {#if activeMode === "charts"}
+      <RegionalSongChart {call} selectedCountries={countryCodes} bind:state={regionalChart} onOpenSong={song => onOpenChartSong?.(song)} />
+    {:else}
 
     {#snippet artistSource()}
       {#if allowLibrary}
@@ -423,6 +444,7 @@
         </ul>
       {/if}
 
+    {/if}
     {/if}
   </div>
 </section>
