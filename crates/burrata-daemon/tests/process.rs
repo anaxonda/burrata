@@ -68,6 +68,45 @@ fn wait_for_file(path: &std::path::Path, child: &mut Child) -> serde_json::Value
     panic!("no discovery file");
 }
 
+#[test]
+fn owned_daemon_shuts_down_and_removes_discovery_when_stdin_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = dir.path().join("credentials.enc");
+    let mut child = daemon(&[
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--listen",
+        "127.0.0.1:0",
+        "--no-speakers",
+        "--shutdown-on-stdin-eof",
+        "--secrets-file",
+        secrets.to_str().unwrap(),
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    let read_only_discovery = dir.path().join("automation-read.json");
+    wait_for_file(&read_only_discovery, &mut child);
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let exit = loop {
+        if let Some(exit) = child.try_wait().unwrap() {
+            break exit;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("owned daemon did not stop on stdin EOF");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(exit.success(), "exit status {exit}");
+    assert!(!dir.path().join("automation.json").exists());
+    assert!(!read_only_discovery.exists());
+}
+
 #[cfg(unix)]
 fn signal_and_wait(signal: &str) {
     let dir = tempfile::tempdir().unwrap();

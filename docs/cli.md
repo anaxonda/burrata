@@ -94,3 +94,18 @@ Use `tui --line` for the line interface, which is also the fallback if keyboard
 mode is unavailable. Type `help` for commands. `select 2`, `open 2` and `add 2`
 refer to row 2 on the visible page. `pause-after 2` uses the exact occurrence on
 the queue page. Use `quit` or close standard input to leave the session.
+
+To start and own a loopback daemon, choose a profile directory that does not yet
+exist. Its parent directory must exist. The CLI uses the `burrata-daemon`
+executable next to itself unless you supply `--daemon PATH`.
+
+```sh
+burrata-cli tui --start-local /path/to/new-private-profile
+burrata-cli tui --start-local /path/to/another-private-profile --control --audio
+```
+
+The owned daemon uses an ephemeral loopback port and a credential store inside
+its new profile. Output is disabled unless you pass `--audio`, which allows the
+daemon to open the local audio device. Quitting the terminal or closing its
+input stops the owned process. The profile stays on disk. A terminal attached
+to an existing desktop or daemon leaves that process running.

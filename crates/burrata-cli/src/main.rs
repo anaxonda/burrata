@@ -16,6 +16,7 @@ use std::time::Duration;
 #[path = "../../burrata-core/src/api_version.rs"]
 mod api_version;
 mod concerts;
+mod owned_daemon;
 mod playback;
 mod terminal;
 
@@ -1033,6 +1034,8 @@ data commands (read-only):
   search <q> [--source a,b] [--kind artist,album,...] [--cursor C] [--page N]
   queue | track <id> | status | now
   tui [--control] [--line]      browse in the terminal (read-only unless --control)
+  tui --start-local PROFILE [--daemon PATH] [--audio] [--control] [--line]
+                               run an owned loopback daemon in a new profile
 mutating or library-caching commands (refused with --read-only; release, artist overview/tracks, search --source write tracks to the library cache):
   play | resume | pause | next | prev | volume <0-100> | radio play <id>
   play TRACK_ID...                            play exact IDs in order
@@ -2578,6 +2581,7 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
         limit: None,
         offset: None,
     };
+    let mut specified_data_dir = false;
     let mut rest: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -2585,7 +2589,8 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
             "--raw" => g.raw = true,
             "--read-only" => g.read_only = true,
             "--data-dir" => {
-                g.data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a value")?))
+                specified_data_dir = true;
+                g.data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a value")?));
             }
             "--url" => g.url = Some(it.next().ok_or("--url needs a value")?.clone()),
             "--token-file" => {
@@ -2644,6 +2649,19 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
             || g.offset.is_some()
         {
             return Err("tui has its own display and pagination; omit --raw, --format, --fields, --limit and --offset".into());
+        }
+        if options.start.is_some()
+            && (specified_data_dir
+                || g.url.is_some()
+                || g.token_file.is_some()
+                || g.fingerprint.is_some())
+        {
+            return Err(
+                "use --start-local PROFILE by itself instead of an attachment target".into(),
+            );
+        }
+        if options.start.is_some() {
+            g.data_dir = None;
         }
         g.read_only = !options.control;
     }
@@ -4643,6 +4661,7 @@ fn run() -> Result<(), CliError> {
             println!("{USAGE}");
             return Ok(());
         }
+        Action::Terminal(options) => return terminal::run(options, &g),
         a if g.read_only && is_mutating(a) => {
             return Err(CliError::Usage(
                 "refused: this command changes app state and --read-only was given".into(),
@@ -4652,7 +4671,7 @@ fn run() -> Result<(), CliError> {
     }
     let (ep, token) = automation_endpoint(&g)?;
     match p.action {
-        Action::Help => {}
+        Action::Help | Action::Terminal(_) => {}
         Action::Tools => {
             let (status, resp) =
                 http(&ep, &token, "GET", "/tools", None).map_err(CliError::Unreachable)?;
@@ -4674,7 +4693,6 @@ fn run() -> Result<(), CliError> {
                 }
             }
         }
-        Action::Terminal(options) => terminal::run(&options, &g, ep, token)?,
         Action::Events(names) => {
             stream_events(&ep, &token, names.as_deref(), g.format)?;
         }

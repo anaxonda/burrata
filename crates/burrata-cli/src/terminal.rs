@@ -1,11 +1,13 @@
+use super::owned_daemon::{OwnedDaemon, Start};
 use super::{
     automation_endpoint, call_tool, extract_items, extract_meta, parse_command, tool_call,
-    truncate, Action, Call, CliError, Endpoint, Globals, Query,
+    truncate, Action, Call, CliError, Globals, Query,
 };
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::io::IsTerminal;
 use std::io::{self, BufRead, Read, Write};
+use std::path::PathBuf;
 
 const PAGE: u64 = 12;
 const HELP: &str = "library | search TITLE | playlists | queue | open [ROW] | select ROW | more | previous | back | refresh | help | quit\nControl mode: play [ROW] | add [ROW] | next [ROW] | pause | resume | pause-after [ROW] | clear-pause-marker";
@@ -15,16 +17,36 @@ const CONTROL_KEYS: &str = "P Play selected · A Add to queue · N Play next · 
 #[derive(Debug, PartialEq)]
 pub(super) struct Options {
     pub(super) control: bool,
+    pub(super) start: Option<Start>,
     line: bool,
 }
 
 pub(super) fn parse(args: &[String]) -> Result<Options, String> {
-    let options = super::parse_opts(args, &[], &["--control", "--line"])?;
+    let options = super::parse_opts(
+        args,
+        &["--start-local", "--daemon"],
+        &["--control", "--line", "--audio"],
+    )?;
     if !options.pos.is_empty() {
-        return Err("use tui [--control] [--line]".into());
+        return Err(
+            "use tui [--control] [--line] [--start-local PROFILE [--daemon PATH] [--audio]]".into(),
+        );
     }
+    let start = match options.val("--start-local") {
+        Some(path) if !path.trim().is_empty() && !path.starts_with("--") => Some(Start {
+            profile: PathBuf::from(path),
+            executable: options.val("--daemon").map(PathBuf::from),
+            audio: options.has("--audio"),
+        }),
+        Some(_) => return Err("--start-local needs a new private profile directory".into()),
+        None if options.val("--daemon").is_some() || options.has("--audio") => {
+            return Err("--daemon and --audio require --start-local PROFILE".into())
+        }
+        None => None,
+    };
     Ok(Options {
         control: options.has("--control"),
+        start,
         line: options.has("--line"),
     })
 }
@@ -658,16 +680,26 @@ impl Drop for TerminalMode {
     }
 }
 
-pub(super) fn run(
-    options: &Options,
-    g: &Globals,
-    endpoint: Endpoint,
-    token: String,
-) -> Result<(), CliError> {
+pub(super) fn run(options: &Options, g: &Globals) -> Result<(), CliError> {
+    let mut globals = g.clone();
+    let mut owned = options
+        .start
+        .as_ref()
+        .map(OwnedDaemon::launch)
+        .transpose()?;
+    let (endpoint, token) = if let Some(owned) = &mut owned {
+        globals.data_dir = Some(owned.profile.clone());
+        owned.wait_for_endpoint(&globals)?
+    } else {
+        automation_endpoint(&globals)?
+    };
+    let g = &globals;
     let mut browser = Browser::new(g);
     let target = format!(
         "{} {}:{}",
-        if g.url.is_some() {
+        if owned.is_some() {
+            "Owned local daemon"
+        } else if g.url.is_some() {
             "Configured endpoint"
         } else {
             "Local profile"
@@ -733,6 +765,52 @@ mod tests {
             None
         )
         .is_err());
+    }
+
+    #[test]
+    fn private_daemon_start_is_explicit_and_cannot_take_over_an_attachment() {
+        let start = parse_args(
+            &[
+                "tui".into(),
+                "--start-local".into(),
+                "new-profile".into(),
+                "--control".into(),
+                "--audio".into(),
+            ],
+            Some("owner-profile".into()),
+        )
+        .unwrap();
+        assert!(!start.g.read_only);
+        assert!(start.g.data_dir.is_none());
+        let Action::Terminal(Options {
+            start: Some(start), ..
+        }) = start.action
+        else {
+            panic!("expected private launch")
+        };
+        assert_eq!(start.profile, PathBuf::from("new-profile"));
+        assert!(start.audio);
+        for args in [
+            &[
+                "tui",
+                "--start-local",
+                "new-profile",
+                "--url",
+                "http://localhost:1234",
+            ][..],
+            &[
+                "--data-dir",
+                "owner-profile",
+                "tui",
+                "--start-local",
+                "new-profile",
+            ],
+            &["tui", "--audio"],
+            &["tui", "--daemon", "burrata-daemon"],
+        ] {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+            assert!(parse_args(&args, None).is_err(), "{args:?}");
+        }
     }
 
     #[test]
