@@ -20,6 +20,22 @@ fn stdout(output: &Output) -> String {
 }
 
 #[test]
+fn cli_reports_build_version_without_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let expected = format!(
+        "burrata-cli {} ({})",
+        env!("BURRATA_APP_VERSION"),
+        env!("BURRATA_BUILD_ID")
+    );
+    for args in [&["--version"][..], &["--url", "invalid", "-V"]] {
+        let output = cli(dir.path(), args);
+        assert!(output.status.success());
+        assert_eq!(stdout(&output).trim_end(), expected);
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
 fn cli_refuses_playback_mutations_in_read_only_mode_before_discovery() {
     let dir = tempfile::tempdir().unwrap();
     for command in [

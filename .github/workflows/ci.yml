@@ -801,10 +801,11 @@ jobs:
             --binary "$binaries/burrata-daemon" --binary "$binaries/burrata-cli" \
             --file packaging/burrata-daemon.service --file docs/daemon.md \
             --file LICENSE --file scripts/release/THIRD_PARTY_NOTICES.md
-          expected_version="$(node -p "require('./package.json').version")"
-          test "$("$output/$name/burrata-daemon" --version)" = "burrata-daemon $expected_version (${GITHUB_SHA:0:12})"
-          # The CLI has help and embedded version negotiation, but no --version command.
-          LC_ALL=C grep -aFq "${GITHUB_SHA:0:12}" "$output/$name/burrata-cli"
+          expected_version="$(awk -F '"' '/^version = "/ { print $2; exit }' src-tauri/Cargo.toml)"
+          test -n "$expected_version"
+          expected_identity="$expected_version (${GITHUB_SHA:0:12})"
+          test "$("$output/$name/burrata-daemon" --version)" = "burrata-daemon $expected_identity"
+          test "$("$output/$name/burrata-cli" --version)" = "burrata-cli $expected_identity"
           "$output/$name/burrata-cli" help | grep -F 'tui [--control] [--line]'
           test -x "$output/$name/tools/yt-dlp"
           test -x "$output/$name/tools/node"
