@@ -61,6 +61,33 @@ fn cli_refuses_playback_mutations_in_read_only_mode_before_discovery() {
     }
 }
 
+#[test]
+fn cli_refuses_privileged_queries_and_new_work_caches_before_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    for command in [
+        &["server", "guests"][..],
+        &["server", "party"],
+        &["sync"],
+        &["sync", "status"],
+        &["lyrics", "export"],
+        &["lyrics", "export", "--mode", "lrc"],
+        &["call", "list_composer_works"],
+        &["call", "get_catalog_work"],
+        &["call", "list_work_recordings"],
+    ] {
+        let mut args = vec!["--read-only", "--format", "json"];
+        args.extend_from_slice(command);
+        let output = cli(dir.path(), &args);
+        assert_eq!(output.status.code(), Some(2), "{command:?}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["error"]["code"], "USAGE");
+        assert!(json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--read-only"));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cli_talks_to_the_daemon_through_its_discovery_file() {
     let dir = tempfile::tempdir().unwrap();
