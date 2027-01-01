@@ -394,8 +394,8 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .playback-queue-panel button,
 .app-shell.phone .playback-queue-panel summary { min-height: 44px; }
 
-/* Context menus and dialogs never extend under the tab bar. */
-.app-shell.phone dialog { max-width: calc(100vw - 16px); }
+/* Ordinary dialogs keep a gutter. The full-screen map provides its own safe-area padding. */
+.app-shell.phone dialog:where(:not(.expanded-station-map)) { max-width: calc(100vw - 16px); }
 @media (prefers-reduced-motion: reduce) {
   .app-shell.phone .table-tools.phone-sheet-open,
   .app-shell.phone .player-panel-host,
