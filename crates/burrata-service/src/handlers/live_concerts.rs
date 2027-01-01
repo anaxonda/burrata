@@ -1,0 +1,314 @@
+//! Public concert metadata. This handler does not consult the service context.
+use crate::{BoxFuture, CommandError, ErrorCode, ServiceCtx};
+use burrata_providers::relisten::{
+    self, calendar_date, LiveError, Relisten, ShowFilter, ShowRef, MAX_CURSOR, MAX_OFFSET,
+    MAX_PAGE, MAX_QUERY, MAX_SONGS, MAX_VIEWED_SHOWS, PROVIDER,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub(super) const NAMES: &[&str] = &[
+    "search_live_artists",
+    "list_live_shows",
+    "list_live_venues",
+    "get_live_show",
+    "search_live_songs",
+];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchArtists {
+    query: String,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListShows {
+    artist_id: String,
+    date: Option<String>,
+    year: Option<u16>,
+    venue_id: Option<String>,
+    cursor: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListVenues {
+    artist_id: String,
+    query: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetShow {
+    artist_id: String,
+    date: String,
+    show_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchSongs {
+    artist_id: String,
+    query: String,
+    limit: Option<usize>,
+    #[serde(default)]
+    viewed_shows: Vec<ShowRef>,
+}
+
+enum Request {
+    Artists(SearchArtists),
+    Shows(ListShows),
+    Venues(ListVenues),
+    Show(GetShow),
+    Songs(SearchSongs),
+}
+
+fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, CommandError> {
+    serde_json::from_value(args)
+        .map_err(|_| CommandError::invalid_argument("Check the concert discovery arguments"))
+}
+
+fn query(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= MAX_QUERY
+        && !value.chars().any(char::is_control)
+}
+
+fn limit(value: Option<usize>, maximum: usize) -> bool {
+    value.is_none_or(|limit| (1..=maximum).contains(&limit))
+}
+
+fn parse(name: &str, args: Value) -> Result<Request, CommandError> {
+    let request = match name {
+        "search_live_artists" => Request::Artists(decode(args)?),
+        "list_live_shows" => Request::Shows(decode(args)?),
+        "list_live_venues" => Request::Venues(decode(args)?),
+        "get_live_show" => Request::Show(decode(args)?),
+        "search_live_songs" => Request::Songs(decode(args)?),
+        _ => {
+            return Err(CommandError::new(
+                ErrorCode::UnknownTool,
+                "Unknown concert discovery tool",
+            ))
+        }
+    };
+    let valid = match &request {
+        Request::Artists(args) => query(&args.query) && limit(args.limit, MAX_PAGE),
+        Request::Shows(args) => {
+            let imported = args
+                .venue_id
+                .as_ref()
+                .is_some_and(|id| id.starts_with("imported_venue_"));
+            let by_year = args.year.is_some() && args.venue_id.is_none();
+            relisten::valid_artist_id(&args.artist_id)
+                && args
+                    .year
+                    .is_none_or(|year| args.date.is_none() && (1..=9999).contains(&year))
+                && args
+                    .venue_id
+                    .as_deref()
+                    .is_none_or(relisten::valid_venue_id)
+                && args
+                    .date
+                    .as_deref()
+                    .is_none_or(|date| calendar_date(date).is_some())
+                && args.offset.is_none_or(|offset| {
+                    offset == 0 || ((imported || by_year) && offset <= MAX_OFFSET)
+                })
+                && args.cursor.as_deref().is_none_or(|cursor| {
+                    !imported
+                        && args.date.is_none()
+                        && cursor.len() <= MAX_CURSOR
+                        && relisten::valid_cursor(cursor)
+                        && if args.venue_id.is_none() {
+                            args.year.is_none() && relisten::parse_year_cursor(cursor).is_some()
+                        } else {
+                            true
+                        }
+                })
+                && limit(args.limit, MAX_PAGE)
+        }
+        Request::Venues(args) => {
+            relisten::valid_artist_id(&args.artist_id)
+                && args.query.as_deref().is_none_or(query)
+                && args.offset.is_none_or(|offset| offset <= MAX_OFFSET)
+                && limit(args.limit, MAX_PAGE)
+        }
+        Request::Show(args) => {
+            relisten::valid_artist_id(&args.artist_id)
+                && relisten::valid_show_id(&args.show_id)
+                && calendar_date(&args.date).is_some()
+        }
+        Request::Songs(args) => {
+            relisten::valid_artist_id(&args.artist_id)
+                && query(&args.query)
+                && limit(args.limit, MAX_SONGS)
+                && args.viewed_shows.len() <= MAX_VIEWED_SHOWS
+                && args.viewed_shows.iter().all(|show| {
+                    relisten::valid_show_id(&show.id) && calendar_date(&show.date).is_some()
+                })
+        }
+    };
+    if valid {
+        Ok(request)
+    } else {
+        Err(CommandError::invalid_argument(
+            "Check the concert query, IDs, date or page parameters",
+        ))
+    }
+}
+
+pub(super) fn call<'a>(
+    _ctx: &'a ServiceCtx,
+    name: &'a str,
+    args: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        let request = parse(name, args)?;
+        let relisten = Relisten::shared().map_err(error)?;
+        tokio::time::timeout(Duration::from_secs(12), execute(relisten, request))
+            .await
+            .map_err(|_| error(LiveError::Timeout))?
+            .map_err(error)
+    })
+}
+
+async fn execute(relisten: &Relisten, request: Request) -> Result<Value, LiveError> {
+    Ok(match request {
+        Request::Artists(args) => {
+            let (artists, truncated) = relisten
+                .search_artists(&args.query, args.limit.unwrap_or(25))
+                .await?;
+            json!({"provider": PROVIDER, "artists": artists, "truncated": truncated})
+        }
+        Request::Shows(args) => {
+            let filter = ShowFilter {
+                date: args.date,
+                year: args.year,
+                venue_id: args.venue_id,
+                cursor: args.cursor,
+                limit: args.limit.unwrap_or(25),
+            };
+            let page = relisten
+                .list_shows(&args.artist_id, filter, args.offset.unwrap_or(0))
+                .await?;
+            json!({"provider": PROVIDER, "shows": page.shows, "years": page.years, "truncated": page.truncated,
+                "nextCursor": page.next_cursor, "nextOffset": page.next_offset})
+        }
+        Request::Venues(args) => {
+            let (venues, next_offset) = relisten
+                .list_venues(
+                    &args.artist_id,
+                    args.query.as_deref(),
+                    args.offset.unwrap_or(0),
+                    args.limit.unwrap_or(25),
+                )
+                .await?;
+            json!({"provider": PROVIDER, "venues": venues, "truncated": next_offset.is_some(), "nextOffset": next_offset})
+        }
+        Request::Show(args) => {
+            let date = calendar_date(&args.date).ok_or(LiveError::Invalid)?;
+            let detail = relisten
+                .show_details(&args.artist_id, &args.show_id, date)
+                .await?;
+            json!({"provider": PROVIDER, "show": detail.show, "sources": detail.sources, "truncated": detail.truncated})
+        }
+        Request::Songs(args) => {
+            let (coverage, songs, truncated) = relisten
+                .search_songs(
+                    &args.artist_id,
+                    &args.query,
+                    args.limit.unwrap_or(MAX_SONGS),
+                    &args.viewed_shows,
+                )
+                .await?;
+            json!({"provider": PROVIDER, "coverage": coverage, "songs": songs, "truncated": truncated})
+        }
+    })
+}
+
+fn error(error: LiveError) -> CommandError {
+    let (code, message) = match error {
+        LiveError::Invalid => (
+            ErrorCode::InvalidArgument,
+            "Check the concert query, IDs, date or page parameters",
+        ),
+        LiveError::NotFound => (
+            ErrorCode::NotFound,
+            "This concert or artist is unavailable on Relisten",
+        ),
+        LiveError::Busy => (ErrorCode::Busy, "Relisten is busy. Try again in a moment."),
+        LiveError::RateLimited => (
+            ErrorCode::RateLimited,
+            "Relisten has limited requests. Try again in a moment.",
+        ),
+        LiveError::Timeout => (ErrorCode::Timeout, "Relisten took too long to respond"),
+        LiveError::TooLarge => (
+            ErrorCode::ResponseTooLarge,
+            "Relisten returned too much concert metadata",
+        ),
+        LiveError::Unavailable => (
+            ErrorCode::OperationFailed,
+            "Relisten is temporarily unavailable",
+        ),
+        LiveError::InvalidResponse => (
+            ErrorCode::InvalidResponse,
+            "Relisten returned unexpected concert metadata",
+        ),
+    };
+    CommandError::new(code, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_date_ids_and_page_bounds_are_rejected_before_io() {
+        let artist = "artist_5yaz7dbkrwdtjk87e7dbd7rvjc";
+        let show = "show_4xz8carjkams789sndb05bwwrx";
+        for (name, args) in [
+            ("search_live_artists", json!({"query":" " })),
+            ("search_live_artists", json!({"query":"artist","limit":0})),
+            (
+                "list_live_shows",
+                json!({"artistId":artist,"cursor":"https://example.invalid"}),
+            ),
+            ("list_live_shows", json!({"artistId":artist,"offset":25})),
+            ("list_live_venues", json!({"artistId":"../../catalog"})),
+            (
+                "get_live_show",
+                json!({"artistId":artist,"showId":show,"date":"2019-02-29"}),
+            ),
+            (
+                "get_live_show",
+                json!({"artistId":artist,"showId":show,"date":"1977-5-08"}),
+            ),
+            (
+                "search_live_songs",
+                json!({"artistId":artist,"query":"song","limit":50}),
+            ),
+            (
+                "search_live_songs",
+                json!({"artistId":artist,"query":"song","viewedShows":[{"id":show,"date":"not a date"}]}),
+            ),
+        ] {
+            let Err(error) = parse(name, args) else {
+                panic!("{name} accepted invalid arguments");
+            };
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+        }
+        assert!(parse(
+            "get_live_show",
+            json!({"artistId":artist,"showId":show,"date":"2017-05-27"})
+        )
+        .is_ok());
+    }
+}

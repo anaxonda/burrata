@@ -1,0 +1,54 @@
+{
+  "id": "show_4xz8carjkams789sndb05bwwrx",
+  "artist_id": "artist_5yaz7dbkrwdtjk87e7dbd7rvjc",
+  "date": "2017-05-27T00:00:00Z",
+  "display_date": "2017-05-27",
+  "source_count": 1,
+  "imported_venue": {
+    "id": "imported_venue_7kkhth7bdsr7n160n74cb8qjrn",
+    "artist_id": "artist_5yaz7dbkrwdtjk87e7dbd7rvjc",
+    "name": "Music Hall",
+    "location": "Unknown Location",
+    "show_count": 1
+  },
+  "sources": [
+    {
+      "id": "source_2evjzhvz780860px6byv6hfncq",
+      "artist_id": "artist_5yaz7dbkrwdtjk87e7dbd7rvjc",
+      "show_id": "show_4xz8carjkams789sndb05bwwrx",
+      "recording_type": null,
+      "taper": null,
+      "sets": [
+        {
+          "index": 2,
+          "tracks": null
+        },
+        {
+          "index": 1,
+          "tracks": [
+            {
+              "id": "track_00000000000000000000000002",
+              "title": "Charlotte’s Forest",
+              "duration": 206,
+              "artist_id": "artist_5yaz7dbkrwdtjk87e7dbd7rvjc",
+              "show_id": "show_4xz8carjkams789sndb05bwwrx",
+              "source_id": "source_2evjzhvz780860px6byv6hfncq",
+              "track_position": 2,
+              "mp3_url": "https://example.invalid/ignored.mp3"
+            },
+            {
+              "id": "track_00000000000000000000000001",
+              "title": null,
+              "duration": null,
+              "artist_id": "artist_5yaz7dbkrwdtjk87e7dbd7rvjc",
+              "show_id": "show_4xz8carjkams789sndb05bwwrx",
+              "source_id": "source_2evjzhvz780860px6byv6hfncq",
+              "track_position": 1,
+              "mp3_url": "https://example.invalid/ignored.mp3"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

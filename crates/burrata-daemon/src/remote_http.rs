@@ -1413,6 +1413,7 @@ async fn gated_call(
         && (radio_lyrics
             || public_spotify_playlist
             || crate::guest_access::connected_catalog(&call.name)
+            || crate::guest_access::public_music_metadata(&call.name)
             || matches!(
                 call.name.as_str(),
                 "list_radio_stations" | "get_station_details" | "resolve_radio_station_artwork"

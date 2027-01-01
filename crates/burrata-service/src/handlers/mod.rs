@@ -14,6 +14,7 @@ mod beat_correction;
 pub use beat_correction::detect_again;
 mod bookmarks;
 pub mod catalog_enrichment;
+mod composed_works;
 mod connections;
 mod destructive;
 mod device_sync;
@@ -26,6 +27,7 @@ mod extras;
 mod guest_library;
 mod history;
 mod imports;
+mod live_concerts;
 
 pub use burrata_store::storage::GUEST_CATALOG;
 tokio::task_local! {
@@ -342,6 +344,8 @@ const GROUPS: &[(&[&str], Call)] = &[
     (album_fallback::NAMES, album_fallback::call),
     (downloads::NAMES, downloads::call),
     (discovery::NAMES, discovery::call),
+    (live_concerts::NAMES, live_concerts::call),
+    (composed_works::NAMES, composed_works::call),
     (playlists::NAMES, playlists::call),
     (radio::NAMES, radio::call),
     (settings::NAMES, settings::call),

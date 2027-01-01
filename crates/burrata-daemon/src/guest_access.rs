@@ -431,6 +431,24 @@ const CATALOG_MORE_TOOLS: &[&str] = &[
     "search_tracks",
     "youtube_upload_dates",
 ];
+const LIVE_CONCERT_TOOLS: &[&str] = &[
+    "search_live_artists",
+    "list_live_shows",
+    "list_live_venues",
+    "get_live_show",
+    "search_live_songs",
+];
+
+const COMPOSED_WORK_TOOLS: &[&str] = &[
+    "list_composer_works",
+    "get_catalog_work",
+    "list_work_recordings",
+];
+
+pub(crate) fn public_music_metadata(name: &str) -> bool {
+    LIVE_CONCERT_TOOLS.contains(&name) || COMPOSED_WORK_TOOLS.contains(&name)
+}
+
 /// Tools that would otherwise read the host's playback or library to know the track: a guest must
 /// name the track itself (`track` for album lookups, `visibleTrack` for lyrics), never a host id.
 const NAMED_TRACK_TOOLS: &[(&str, &str)] = &[
@@ -449,6 +467,8 @@ pub(crate) fn lists_public_rows(name: &str) -> bool {
         SEARCH_TOOLS,
         CATALOG_PAGE_TOOLS,
         CATALOG_MORE_TOOLS,
+        LIVE_CONCERT_TOOLS,
+        COMPOSED_WORK_TOOLS,
         ACCOUNT_PLAYLIST_TOOLS,
         SERVER_DOWNLOAD_TOOLS,
     ]
@@ -1132,6 +1152,13 @@ pub fn gate(
                 .is_some_and(|provider| guest_artist_provider_granted(perms, provider)))
         .then_some(())
         .ok_or_else(|| not_shared(name));
+    }
+    if public_music_metadata(name) {
+        return if perms.search_online {
+            Ok(())
+        } else {
+            Err(denied("Online search is not allowed for guests"))
+        };
     }
     if CATALOG_PAGE_TOOLS.contains(&name) || CATALOG_MORE_TOOLS.contains(&name) {
         if name == "search_tracks" {
@@ -2017,6 +2044,22 @@ mod tests {
             "get_release_tracks",
             json!({"release":{"provider":"spotify","id":"r"}})
         ));
+    }
+
+    #[test]
+    fn guest_public_music_metadata_requires_the_online_search_grant() {
+        let mut perms = GuestPermissions::default();
+        let tools = LIVE_CONCERT_TOOLS.iter().chain(COMPOSED_WORK_TOOLS);
+        for name in tools.clone() {
+            assert!(!ok(&perms, name, json!({"query":"Spotify show"})));
+        }
+        perms.search_online = true;
+        for name in tools {
+            let spec = burrata_service::catalog::registry().lookup(name).unwrap();
+            assert!(!crate::party::party_guest_allows(spec), "{name}");
+            assert!(ok(&perms, name, json!({"query":"Spotify show"})), "{name}");
+            assert!(lists_public_rows(name));
+        }
     }
 
     #[test]

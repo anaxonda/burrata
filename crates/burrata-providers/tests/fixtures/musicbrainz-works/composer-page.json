@@ -1,0 +1,141 @@
+{
+  "work-offset": 0,
+  "work-count": 8441,
+  "works": [
+    {
+      "title": "“Jesus bleibet meine Freude” from Cantata, BWV 147",
+      "id": "b32602a9-b122-4188-9321-1098106e49ce",
+      "type": null,
+      "disambiguation": "for piano, Chuquisengo",
+      "attributes": [],
+      "iswcs": [],
+      "relations": [
+        {
+          "target-type": "artist",
+          "direction": "backward",
+          "type": "composer",
+          "type-id": "d59d99ea-23d4-4a80-b066-edca32ee158f",
+          "attributes": [],
+          "attribute-values": {},
+          "begin": null,
+          "end": null,
+          "artist": {
+            "id": "24f1766e-9635-4d58-a4d4-9413f9f98a4c",
+            "name": "Johann Sebastian Bach",
+            "type": "Person"
+          }
+        },
+        {
+          "target-type": "artist",
+          "direction": "backward",
+          "type": "instrument arranger",
+          "type-id": "0084e70a-873e-4f7f-b3ff-635b9e863dae",
+          "attributes": [
+            "piano"
+          ],
+          "attribute-values": {},
+          "begin": null,
+          "end": null,
+          "artist": {
+            "id": "f9795b30-fa3f-49ab-bee7-5decabb7968a",
+            "name": "Juan José Chuquisengo",
+            "type": "Person"
+          }
+        },
+        {
+          "target-type": "work",
+          "direction": "backward",
+          "type": "arrangement",
+          "type-id": "51975ed8-bbfa-486b-9f28-5947f4370299",
+          "attributes": [],
+          "attribute-values": {},
+          "begin": null,
+          "end": null,
+          "work": {
+            "title": "Kantate, BWV 147 „Herz und Mund und Tat und Leben“: Teil II, X. Choral „Jesus bleibet meine Freude“",
+            "id": "bb71e7f6-8cd0-37fa-8eef-dac459e03a09",
+            "type": null,
+            "disambiguation": "Jesu, Joy of Man’s Desiring",
+            "attributes": [],
+            "iswcs": [
+              "T-905.387.081-8"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "title": "\"Erbarme Dich\" from the Saint Matthew Passion",
+      "id": "d2f4ada3-7e75-41be-930d-c2da04c01d8a",
+      "type": null,
+      "disambiguation": "for two pianos, Anderson & Roe",
+      "attributes": [],
+      "iswcs": [],
+      "relations": [
+        {
+          "target-type": "artist",
+          "direction": "backward",
+          "type": "arranger",
+          "type-id": "d3fd781c-5894-47e2-8c12-86cc0e2c8d08",
+          "attributes": [],
+          "attribute-values": {},
+          "begin": null,
+          "end": null,
+          "artist": {
+            "id": "3bccede4-9f78-479f-9f53-74615955a585",
+            "name": "Greg Anderson",
+            "type": "Person"
+          }
+        },
+        {
+          "target-type": "artist",
+          "direction": "backward",
+          "type": "arranger",
+          "type-id": "d3fd781c-5894-47e2-8c12-86cc0e2c8d08",
+          "attributes": [],
+          "attribute-values": {},
+          "begin": null,
+          "end": null,
+          "artist": {
+            "id": "86755aff-567f-4efd-965c-eaf66d221f4a",
+            "name": "Elizabeth Joy Roe",
+            "type": "Person"
+          }
+        },
+        {
+          "target-type": "artist",
+          "direction": "backward",
+          "type": "composer",
+          "type-id": "d59d99ea-23d4-4a80-b066-edca32ee158f",
+          "attributes": [],
+          "attribute-values": {},
+          "begin": null,
+          "end": null,
+          "artist": {
+            "id": "24f1766e-9635-4d58-a4d4-9413f9f98a4c",
+            "name": "Johann Sebastian Bach",
+            "type": "Person"
+          }
+        },
+        {
+          "target-type": "work",
+          "direction": "backward",
+          "type": "arrangement",
+          "type-id": "51975ed8-bbfa-486b-9f28-5947f4370299",
+          "attributes": [],
+          "attribute-values": {},
+          "begin": null,
+          "end": null,
+          "work": {
+            "title": "Matthäus-Passion, BWV 244: Teil II, XXXIX. Aria (Alto) \"Erbarme dich, mein Gott\"",
+            "id": "eeb9e808-1172-3722-9b2e-1f1c60468de0",
+            "type": null,
+            "disambiguation": "",
+            "attributes": [],
+            "iswcs": []
+          }
+        }
+      ]
+    }
+  ]
+}

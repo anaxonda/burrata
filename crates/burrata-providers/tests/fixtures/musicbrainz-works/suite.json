@@ -1,0 +1,184 @@
+{
+  "title": "Cello Suite solo no. 1 major, BWV 1007",
+  "id": "f976b915-499b-4d29-967b-d63c9c32d85f",
+  "type": null,
+  "disambiguation": "for marimba, Kuniko",
+  "attributes": [],
+  "iswcs": [],
+  "relations": [
+    {
+      "target-type": "artist",
+      "direction": "backward",
+      "type": "arranger",
+      "type-id": "d3fd781c-5894-47e2-8c12-86cc0e2c8d08",
+      "attributes": [],
+      "attribute-values": {},
+      "begin": null,
+      "end": null,
+      "artist": {
+        "id": "9a4a35fa-0ffc-448b-a725-b80b7f041f4c",
+        "name": "Kuniko Kato",
+        "type": "Person"
+      }
+    },
+    {
+      "target-type": "artist",
+      "direction": "backward",
+      "type": "composer",
+      "type-id": "d59d99ea-23d4-4a80-b066-edca32ee158f",
+      "attributes": [],
+      "attribute-values": {},
+      "begin": null,
+      "end": null,
+      "artist": {
+        "id": "24f1766e-9635-4d58-a4d4-9413f9f98a4c",
+        "name": "Johann Sebastian Bach",
+        "type": "Person"
+      }
+    },
+    {
+      "target-type": "work",
+      "direction": "backward",
+      "type": "arrangement",
+      "type-id": "51975ed8-bbfa-486b-9f28-5947f4370299",
+      "attributes": [],
+      "attribute-values": {},
+      "begin": null,
+      "end": null,
+      "work": {
+        "title": "Suite für Violoncello solo no. 1 G-Dur, BWV 1007",
+        "id": "55b871c7-5174-422b-9987-01b96e292fbd",
+        "type": "Suite",
+        "disambiguation": "",
+        "attributes": [],
+        "iswcs": []
+      }
+    },
+    {
+      "target-type": "work",
+      "direction": "forward",
+      "type": "parts",
+      "type-id": "ca8d3642-ce5f-49f8-91f2-125d72524e6a",
+      "ordering-key": 1,
+      "attributes": [
+        "movement"
+      ],
+      "attribute-values": {},
+      "begin": null,
+      "end": null,
+      "work": {
+        "title": "Cello Suite solo no. 1 major, BWV 1007: I. Prélude",
+        "id": "c0717721-c6a3-4798-afa4-4c2c820ea9c3",
+        "type": null,
+        "disambiguation": "for marimba, Kuniko",
+        "attributes": [],
+        "iswcs": []
+      }
+    },
+    {
+      "target-type": "work",
+      "direction": "forward",
+      "type": "parts",
+      "type-id": "ca8d3642-ce5f-49f8-91f2-125d72524e6a",
+      "ordering-key": 2,
+      "attributes": [
+        "movement"
+      ],
+      "attribute-values": {},
+      "begin": null,
+      "end": null,
+      "work": {
+        "title": "Cello Suite solo no. 1 major, BWV 1007: II. Allemande",
+        "id": "e6c79470-cfe9-4031-b1b8-229e1544476e",
+        "type": null,
+        "disambiguation": "for marimba, Kuniko",
+        "attributes": [],
+        "iswcs": []
+      }
+    },
+    {
+      "target-type": "work",
+      "direction": "forward",
+      "type": "parts",
+      "type-id": "ca8d3642-ce5f-49f8-91f2-125d72524e6a",
+      "ordering-key": 3,
+      "attributes": [
+        "movement"
+      ],
+      "attribute-values": {},
+      "begin": null,
+      "end": null,
+      "work": {
+        "title": "Cello Suite solo no. 1 major, BWV 1007: III. Courante",
+        "id": "abd3a3f9-e107-49b0-be8f-ef77ad9ac375",
+        "type": null,
+        "disambiguation": "for marimba, Kuniko",
+        "attributes": [],
+        "iswcs": []
+      }
+    },
+    {
+      "target-type": "work",
+      "direction": "forward",
+      "type": "parts",
+      "type-id": "ca8d3642-ce5f-49f8-91f2-125d72524e6a",
+      "ordering-key": 4,
+      "attributes": [
+        "movement"
+      ],
+      "attribute-values": {},
+      "begin": null,
+      "end": null,
+      "work": {
+        "title": "Cello Suite solo no. 1 major, BWV 1007: IV. Sarabande",
+        "id": "6d3d0025-e422-45f4-8f8e-a717bbb9208c",
+        "type": null,
+        "disambiguation": "for marimba, Kuniko",
+        "attributes": [],
+        "iswcs": []
+      }
+    },
+    {
+      "target-type": "work",
+      "direction": "forward",
+      "type": "parts",
+      "type-id": "ca8d3642-ce5f-49f8-91f2-125d72524e6a",
+      "ordering-key": 5,
+      "attributes": [
+        "movement"
+      ],
+      "attribute-values": {},
+      "begin": null,
+      "end": null,
+      "work": {
+        "title": "Cello Suite solo no. 1 major, BWV 1007: V. Menuet I & II",
+        "id": "f61185a5-a8f2-405d-9859-b591a2bb26c6",
+        "type": null,
+        "disambiguation": "for marimba, Kuniko",
+        "attributes": [],
+        "iswcs": []
+      }
+    },
+    {
+      "target-type": "work",
+      "direction": "forward",
+      "type": "parts",
+      "type-id": "ca8d3642-ce5f-49f8-91f2-125d72524e6a",
+      "ordering-key": 6,
+      "attributes": [
+        "movement"
+      ],
+      "attribute-values": {},
+      "begin": null,
+      "end": null,
+      "work": {
+        "title": "Cello Suite solo no. 1 major, BWV 1007: VI. Gigue",
+        "id": "e0eba6f0-c63f-4ed2-95c8-a43096d8b852",
+        "type": null,
+        "disambiguation": "for marimba, Kuniko",
+        "attributes": [],
+        "iswcs": []
+      }
+    }
+  ]
+}

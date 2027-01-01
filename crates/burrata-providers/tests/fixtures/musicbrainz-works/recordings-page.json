@@ -1,0 +1,82 @@
+{
+  "recording-offset": 0,
+  "recording-count": 264,
+  "recordings": [
+    {
+      "id": "6581d55b-4dd1-402b-9725-64df3b767b8e",
+      "title": "♪バッハ:無伴奏チェロ組曲第1番ト長調 BWV1007～プレリュード",
+      "length": 188693,
+      "first-release-date": "2007-03-28",
+      "disambiguation": "",
+      "video": false,
+      "artist-credit": [
+        {
+          "name": "多井智紀",
+          "joinphrase": "",
+          "artist": {
+            "id": "b365fc1d-8420-48a6-8991-75eb77477077",
+            "name": "多井智紀"
+          }
+        }
+      ],
+      "relations": [
+        {
+          "target-type": "work",
+          "direction": "forward",
+          "type": "performance",
+          "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+          "attributes": [],
+          "attribute-values": {},
+          "begin": null,
+          "end": null,
+          "work": {
+            "title": "Suite für Violoncello solo no. 1 G-Dur, BWV 1007: I. Prélude",
+            "id": "b80b189d-f15e-39fe-b965-a9ba030383d0",
+            "type": null,
+            "disambiguation": "",
+            "attributes": [],
+            "iswcs": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ef5872b7-f5fe-4717-a7ea-eb63b7ea70b4",
+      "title": "♪バッハ:無伴奏チェロ組曲第1番ト長調 BWV1007～プレリュード",
+      "length": 170733,
+      "first-release-date": "2007-03-28",
+      "disambiguation": "",
+      "video": false,
+      "artist-credit": [
+        {
+          "name": "Anner Bylsma",
+          "joinphrase": "",
+          "artist": {
+            "id": "68ff4d23-dbd3-459a-a295-df867b8ce9b9",
+            "name": "Anner Bylsma"
+          }
+        }
+      ],
+      "relations": [
+        {
+          "target-type": "work",
+          "direction": "forward",
+          "type": "performance",
+          "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+          "attributes": [],
+          "attribute-values": {},
+          "begin": null,
+          "end": null,
+          "work": {
+            "title": "Suite für Violoncello solo no. 1 G-Dur, BWV 1007: I. Prélude",
+            "id": "b80b189d-f15e-39fe-b965-a9ba030383d0",
+            "type": null,
+            "disambiguation": "",
+            "attributes": [],
+            "iswcs": []
+          }
+        }
+      ]
+    }
+  ]
+}
