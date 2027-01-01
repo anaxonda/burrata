@@ -61,6 +61,16 @@ export function albumSource(candidate: Pick<Candidate, "sourceMetadata"> | null 
   return source && typeof source.id === "string" && typeof source.title === "string" && (source.kind === "playlist" || source.kind === "video") ? source : null;
 }
 
+/** Older hosts only acknowledged the rejection. A newer host explicitly
+ * distinguishes an album refusal from a rejected single recording. */
+export function refusedAlbumSourceId(result: unknown, source: PlayingAlbumSource | null): string | null {
+  if (result && typeof result === "object" && "albumSourceId" in result) {
+    const id = result.albumSourceId;
+    return typeof id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(id) ? id : null;
+  }
+  return source?.id ?? null;
+}
+
 function clock(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds)), pad = (value: number) => String(value).padStart(2, "0");
   const hours = Math.floor(whole / 3600), minutes = Math.floor(whole / 60) % 60;

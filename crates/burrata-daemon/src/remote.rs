@@ -847,6 +847,30 @@ mod tests {
     }
 
     #[test]
+    fn album_source_status_and_preview_require_the_same_access_as_selection() {
+        // Even the automatic listing can contain the identifier of an
+        // unlisted playlist when it is the selected source.
+        for name in ["find_album_sources", "set_album_source"] {
+            let command = spec(name);
+            let policy = RemotePolicy {
+                remote_manage: true,
+            };
+            for tier in [Tier::Read, Tier::Control, Tier::Downloads] {
+                assert!(!policy.visible(tier, command));
+                assert_eq!(
+                    policy.check(tier, command).unwrap_err().code,
+                    ErrorCode::TokenScopeDenied
+                );
+            }
+            assert_eq!(policy.check(Tier::Manage, command), Ok(Verdict::Allow));
+            let locked = RemotePolicy {
+                remote_manage: false,
+            };
+            assert!(!locked.visible(Tier::Admin, command));
+        }
+    }
+
+    #[test]
     fn remote_manage_is_off_by_default() {
         let policy = RemotePolicy {
             remote_manage: false,

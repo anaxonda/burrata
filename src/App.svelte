@@ -743,7 +743,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import StationInfo from "./StationInfo.svelte";
   import TrackInfoSearch from "./TrackInfoSearch.svelte";
   import AlbumSourceDialog from "./AlbumSourceDialog.svelte";
-  import { albumSource, albumSourceOrigin, asksForSource, setAlbumSource, type AlbumSourceRequest } from "./lib/album-source";
+  import { albumSource, albumSourceOrigin, asksForSource, refusedAlbumSourceId, setAlbumSource, type AlbumSourceRequest } from "./lib/album-source";
   import PhonePlayerTabs from "./PhonePlayerTabs.svelte";
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import CoverTintHost from "./CoverTintHost.svelte";
@@ -4278,10 +4278,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function rejectPlayingMatch() {
     const track = playingTrack, candidate = playingCandidate;
     if (!track || !candidate) return;
-    await call("reject_ai_match", { trackId: track.id, candidateId: candidate.id });
-    const source = albumSource(candidate);
-    if (source) {
-      refusedAlbumSource = { trackId: track.id, id: source.id };
+    const result = await call("reject_ai_match", { trackId: track.id, candidateId: candidate.id });
+    const sourceId = refusedAlbumSourceId(result, albumSource(candidate));
+    refusedAlbumSource = sourceId ? { trackId: track.id, id: sourceId } : null;
+    if (sourceId) {
       setNotice("Not used for this album again.", "transient", "albumSourceRefused");
     }
     forgetWebSource(track.id);
