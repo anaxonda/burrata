@@ -16,15 +16,18 @@
   import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
   import TrackList from "./TrackList.svelte";
   import OtherEditions from "./OtherEditions.svelte";
+  import DiscogsReleaseHistory from "./DiscogsReleaseHistory.svelte";
+  import { discogsHistoryMaster, type LoadDiscogsHistory } from "./lib/discogs-release-history";
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
   let {
-    release, getReleaseEditions, onOpenEdition, tracks = [], loading = false, error = "", onPlay = () => {}, onQueue = () => {}, onQueueAlbum,
+    release, getReleaseEditions, onOpenEdition, loadDiscogsHistory, tracks = [], loading = false, error = "", onPlay = () => {}, onQueue = () => {}, onQueueAlbum,
     onDownload = () => {}, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onPlayAlbum, onChooseSources, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onArtist, onReleaseArtist, onContext, onPlaylist, onAddSelectedToPlaylist, onFavorite,
     playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, mobileBack,
   }: {
     release: ArtistReleaseRef & { artworkUrl?: string | null };
     getReleaseEditions?: ComponentProps<typeof OtherEditions>["getReleaseEditions"]; onOpenEdition?: (edition: ArtistReleaseRef) => void;
+    loadDiscogsHistory?: LoadDiscogsHistory;
     tracks?: Track[]; loading?: boolean; error?: string;
     onPlay?: (track: Track, tracks: Track[], index: number) => void;
     onQueue?: (tracks: Track[], mode: "next" | "append") => void; onQueueAlbum?: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void; onDownload?: (track: Track) => void; onDownloadAlbum?: (tracks: Track[], onReceipt?: (receipt: unknown) => void | Promise<void>) => unknown | Promise<unknown>; onSearchAlbumSoulseek?: () => unknown | Promise<unknown>; onSearchAlbumYouTube?: () => void; soulseekSearchAvailable?: boolean; onPlayAlbum?: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveToLibrary?: (tracks: Track[]) => Promise<void>;
@@ -36,6 +39,7 @@
     playingTrackId?: string; bufferingTrackId?: string; paused?: boolean; mobileBack?: import("svelte").Snippet;
   } = $props();
 
+  const discogsMaster = $derived(loadDiscogsHistory ? discogsHistoryMaster(release) : null);
   let releaseElement: HTMLElement | null = null;
   export function captureNavigationState() { return {filter,sort,sortDirection,minDuration,maxDuration,...releaseArguments({ releaseFrom, releaseTo }),scroll:releaseElement?getScrollTop(releaseElement):0}; }
   export async function restoreNavigationState(state:ReturnType<typeof captureNavigationState>) {
@@ -205,6 +209,9 @@
     {#if error}<p class="error" role="alert">{cleanErrorText(error)}</p>{/if}
     {#if saveLibraryError}<p class="error" role="alert">{saveLibraryError}</p>{/if}
     {#if saveLibraryNotice}<p class="muted" role="status">{saveLibraryNotice}</p>{/if}
+    {#if discogsMaster && loadDiscogsHistory}
+      {#key discogsMaster.masterId}<DiscogsReleaseHistory master={discogsMaster} loadPage={loadDiscogsHistory} />{/key}
+    {/if}
     {#if loading && !tracks.length}<p class="muted" role="status">Loading release tracks…</p>{/if}
   {/snippet}
   <AlbumDetailView
