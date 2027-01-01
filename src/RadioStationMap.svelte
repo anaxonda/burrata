@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import type { RadioStation } from "./RadioView.svelte";
   import { clusterStations, limitMapView, mapPinSize, maxMapZoom, stationPoint, worldView, type MapProjection, type MapView } from "./lib/radio-map";
   import { drawRadioGlobe, drawRadioMap } from "./lib/radio-map-render";
@@ -37,7 +37,8 @@
     const ids = new Set(group.stations.map(station => station.id));
     return sortedResults.filter(station => ids.has(station.id));
   });
-  let drag: { id: number; x: number; y: number; view: MapView } | null = null;
+  const touchDragSlop = 10; // CSS pixels
+  let drag: { id: number; x: number; y: number; view: MapView; touch: boolean } | null = null;
   let dragging = $state(false);
 
   $effect(() => {
@@ -62,16 +63,27 @@
   function pan(x: number, y: number) {
     changeView({ ...view, x: view.x + x / view.zoom, y: view.y + y / view.zoom });
   }
-  function startDrag(event: PointerEvent) {
-    if (drag || event.button !== 0 || !canPan) return;
-    event.currentTarget instanceof HTMLCanvasElement && event.currentTarget.setPointerCapture?.(event.pointerId);
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, view };
+  function startDrag(event: PointerEvent & { currentTarget: HTMLCanvasElement }) {
+    const touch = event.pointerType === "touch";
+    if (drag || event.button !== 0 || !canPan || (touch && !event.isPrimary)) return;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, view, touch };
+    if (touch) window.addEventListener("pointerdown", cancelOnSecondTouch, true);
   }
-  function endDrag(event: PointerEvent) {
-    if (drag?.id !== event.pointerId) return;
+  function clearDrag() {
+    if (drag?.touch) window.removeEventListener("pointerdown", cancelOnSecondTouch, true);
     drag = null;
     dragging = false;
   }
+  function cancelOnSecondTouch(event: PointerEvent) {
+    // A second contact can land on a pin or outside the map.
+    if (event.pointerType === "touch" && !event.isPrimary) clearDrag();
+  }
+  function endDrag(event: PointerEvent) {
+    if (drag?.id === event.pointerId) clearDrag();
+  }
+  onDestroy(clearDrag);
+
   async function selectLocation(id: string, fromKeyboard: boolean) {
     const next = selected?.id === id ? "" : id;
     onSelect(next);
@@ -88,13 +100,25 @@
 
   function moveDrag(event: PointerEvent & { currentTarget: HTMLCanvasElement }) {
     if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (drag.touch && !dragging) {
+      const sideways = Math.abs(dx);
+      const vertical = Math.abs(dy);
+      if (Math.max(sideways, vertical) < touchDragSlop) return;
+      // Leave vertical gestures to native scrolling before it dispatches pointercancel.
+      if (vertical >= sideways) {
+        clearDrag();
+        return;
+      }
+    }
     const { clientWidth, clientHeight } = event.currentTarget;
     if (!clientWidth || !clientHeight) return;
     dragging = true;
     changeView({
       ...drag.view,
-      x: drag.view.x - (event.clientX - drag.x) / (clientWidth * drag.view.zoom),
-      y: drag.view.y - (event.clientY - drag.y) / (clientHeight * drag.view.zoom),
+      x: drag.view.x - dx / (clientWidth * drag.view.zoom),
+      y: drag.view.y - dy / (clientHeight * drag.view.zoom),
     });
   }
 </script>
