@@ -2575,7 +2575,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       // Now Playing is already full screen on a phone: this action enters the immersive artwork view instead of closing it.
       ? { id: "fullscreen", icon: "⤢", label: immersedNowPlaying ? "Exit full-screen artwork" : "Full-screen artwork", pressed: immersedNowPlaying, disabled: !playingTrack, onSelect: () => { openPlayerPanel(null); void toggleImmersiveNowPlaying(); } }
       : { id: "fullscreen", icon: "⤢", label: "Full-screen Now Playing", pressed: showFullNowPlaying, disabled: !playingTrack, onSelect: () => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; } });
-    add("heart", { id: "heart", icon: "♡", label: playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites", pressed: playbackActionTrack?.favorite ?? false, disabled: !playbackActionTrack || Boolean(liveRadioPlayback && !currentRadioSong), keepOpen: true, onSelect: () => { const track = playbackActionTrack; if (track) void favorite(track); } });
+    add("heart", { id: "heart", icon: "♡", label: playbackActionTrack?.favorite ? "Remove playing track from Liked Songs" : "Add playing track to Liked Songs", pressed: playbackActionTrack?.favorite ?? false, disabled: !playbackActionTrack || Boolean(liveRadioPlayback && !currentRadioSong), keepOpen: true, onSelect: () => { const track = playbackActionTrack; if (track) void favorite(track); } });
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track info", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
@@ -11767,7 +11767,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!guestMayTune(station.id)) return;
     const saved = guestRadioFavorites.some(favorite => favorite.id === station.id);
     if (!guestRadioHttp?.setGuestRadioFavorite?.(station, !saved)) {
-      setNotice("This browser’s storage is unavailable. Radio favorites could not be updated.");
+      setNotice("This browser’s storage is unavailable. Saved stations could not be updated.");
       return;
     }
     radioFavoritesRevision++;
@@ -16310,7 +16310,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                         : view === "library"
                           ? hostTools ? "No saved recordings yet" : "The host has not shared any music here"
                           : view === "favorites"
-                            ? "No favorites yet"
+                            ? "No liked songs yet"
                             : "Nothing here yet"}
                 </span>
                 <span class="empty-hint">
@@ -16328,7 +16328,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                         : view === "library"
                           ? (hostTools ? "Import a playlist, album, or chart to start your library. Completed downloads appear with their local audio files." : "")
                           : view === "favorites"
-                            ? "Use the heart on a recording to save it to your Favorites playlist."
+                            ? "Use the heart on a song to add it to Liked Songs."
                       : "Save recordings or import local files to build your library."}
                 </span>
                 {#if listFiltered && (view !== "collections" || collectionId)}<button type="button" class="link-button" onclick={clearListFilter}>Clear filter</button>{/if}
@@ -16996,7 +16996,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/snippet}
     {#if !phone}{@render playbackShareIndicator()}{/if}
       {#snippet playingHeart()}
-        <button class="icon-button player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from favorites":"Add playing track to favorites"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>
+        <button class="icon-button player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from Liked Songs":"Add playing track to Liked Songs"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from Liked Songs" : "Add playing track to Liked Songs"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>
       {/snippet}
     {#snippet miniArt()}
       <div class="mini-art">

@@ -159,13 +159,13 @@ describe("ArtistPage", () => {
 
       menu.open = true;
       const save = menu.querySelector<HTMLButtonElement>(".save-artist")!;
-      expect(save.textContent?.trim()).toBe(saved ? "Remove artist save" : "Save artist");
+      expect(save.textContent?.trim()).toBe(saved ? "Remove from Library" : "Save to Library");
       save.click();
       await settle();
       expect(menu.open).toBe(false);
       if (saved) expect(read).toHaveBeenCalledWith("remove_library_entity_save", { id: savedId });
       else expect(read).toHaveBeenCalledWith("save_library_artist", { entry: expect.objectContaining({ id: savedId }) });
-      expect(save.textContent?.trim()).toBe(saved ? "Save artist" : "Remove artist save");
+      expect(save.textContent?.trim()).toBe(saved ? "Save to Library" : "Remove from Library");
     } finally {
       read.mockImplementation(original);
     }
@@ -851,7 +851,7 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".artist-actions")?.textContent).not.toContain("Concerts");
     expect(target.querySelector(".artist-actions .collection-play")).toBeNull();
     expect([...target.querySelectorAll('[aria-label="Artist sections"] button')].map(button => button.textContent)).toEqual(["Discography"]);
-    expect(target.querySelector(".artist-actions")?.textContent).not.toContain("Save artist");
+    expect(target.querySelector(".artist-actions")?.textContent).not.toContain("Save to Library");
     expect(target.querySelector(".artist-provider-menu button")).toBeNull();
     expect(target.querySelector(".release-list")?.textContent).toContain("First Artist");
     expect(target.querySelector(".release-list")?.textContent).toContain("Second Artist");
@@ -932,7 +932,7 @@ describe("ArtistPage", () => {
     const save=vi.fn(async()=>{}),playlist=vi.fn();
     const target=render({initialArtistRef:ref.artist,initialSection:'releases',onSaveAlbumToLibrary:save,onAddAlbumToPlaylist:playlist,getArtistProfile:async()=>profile(ref,emptyReleasePage(ref.artist.id,[album])),getReleaseTracks:async()=>songs});
     await settle();
-    menuButton(await openAlbumMenu(target), /^Save album/)?.click();await settle();
+    menuButton(await openAlbumMenu(target), /^Save to Library/)?.click();await settle();
     expect(save).toHaveBeenCalledWith(songs,album);
     expect(playlist).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(target.querySelector('.album-save-status')?.textContent).toContain('Album saved to library'));
@@ -2605,7 +2605,7 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".expanded-tracks")?.textContent).toContain("Second");
     expect(target.querySelector(".expanded-tracks")?.textContent).not.toContain("First");
     await openAlbumMenu(target);
-    target.querySelector<HTMLButtonElement>('[aria-label="Save album Save Record to library"]')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Save Save Record to Library"]')!.click();
     await settle();
     expect(onSaveAlbumToLibrary).not.toHaveBeenCalled();
     expect(onPlayTrack).not.toHaveBeenCalled();
@@ -2626,7 +2626,7 @@ describe("ArtistPage", () => {
     });
     await settle();
     await openAlbumMenu(target);
-    const saveButton = target.querySelector<HTMLButtonElement>('[aria-label="Save album Shared Save to library"]')!;
+    const saveButton = target.querySelector<HTMLButtonElement>('[aria-label="Save Shared Save to Library"]')!;
     saveButton.click();
     await openAlbumMenu(target);
     const edition = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Shared Save"]')!;
@@ -2636,7 +2636,7 @@ describe("ArtistPage", () => {
     expect(getReleaseTracks).toHaveBeenCalledTimes(1);
     expect(onSaveAlbumToLibrary).not.toHaveBeenCalled();
     await openAlbumMenu(target);
-    expect(target.querySelector('[aria-label="Save album Shared Save to library"]')?.textContent).toContain("Save to Library");
+    expect(target.querySelector('[aria-label="Save Shared Save to Library"]')?.textContent).toContain("Save to Library");
   });
 });
 

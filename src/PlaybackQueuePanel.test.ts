@@ -148,12 +148,12 @@ describe("PlaybackQueuePanel", () => {
     const other = {...track, id:"not-favorite", title:"Other track"};
     const target = render({tracks:[track, other, track], favoriteTrackIds:[track.id]}); await tick();
     const rows = [...target.querySelectorAll("article")];
-    expect(rows.map(row => Boolean(row.querySelector('[aria-label="Favorited"]')))).toEqual([true,false,true]);
+    expect(rows.map(row => Boolean(row.querySelector('[aria-label="Liked"]')))).toEqual([true,false,true]);
   });
 
   it("uses embedded favorite state when no saved favorite list is supplied", async () => {
     const target = render({tracks:[{...track, favorite:true}]}); await tick();
-    expect(target.querySelector('.track-select [aria-label="Favorited"] svg')?.getAttribute('fill')).toBe("currentColor");
+    expect(target.querySelector('.track-select [aria-label="Liked"] svg')?.getAttribute('fill')).toBe("currentColor");
   });
 
   it("requests saved row data only when a queue row enters the viewport", async () => {

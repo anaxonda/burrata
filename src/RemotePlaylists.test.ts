@@ -246,7 +246,7 @@ describe("RemotePlaylists", () => {
     await settle();
     target.querySelector<HTMLButtonElement>('[aria-label="Play Dub, Dancehall & Lovers Rock with Vanilla"]')!.click();
     expect(onPlay).toHaveBeenCalledWith(first, [first], 0);
-    target.querySelector<HTMLButtonElement>('[aria-label="Add Dub, Dancehall & Lovers Rock with Vanilla to favorites"]')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Add Dub, Dancehall & Lovers Rock with Vanilla to Liked Songs"]')!.click();
     target.querySelector<HTMLButtonElement>('[aria-label="Download Dub, Dancehall & Lovers Rock with Vanilla"]')!.click();
     expect(onFavorite).toHaveBeenCalledWith(first);
     expect(onDownload).toHaveBeenCalledWith(first);

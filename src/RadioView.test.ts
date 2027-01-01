@@ -454,7 +454,7 @@ describe("RadioView for a guest", () => {
     expect(onOpen).toHaveBeenCalledWith(station);
     route.set(station.id);
     await settle();
-    const favorite = document.querySelector<HTMLButtonElement>('[aria-label="Remove Jazz Harbour from Radio favorites"]')!;
+    const favorite = document.querySelector<HTMLButtonElement>('[aria-label="Remove Jazz Harbour from saved stations"]')!;
     expect(favorite.getAttribute("aria-pressed")).toBe("true");
     favorite.click();
     expect(onToggle).toHaveBeenCalledWith(station);
@@ -788,13 +788,13 @@ describe("RadioView", () => {
     expect(document.querySelector('[aria-label^="Recently heard"] .track-title')?.textContent).toContain("Earlier Song");
     document.querySelector<HTMLButtonElement>(".full-history")!.click();
     expect(onOpenHistory).toHaveBeenCalledWith("main");
-    const heart = document.querySelector<HTMLButtonElement>('.radio-now-playing [aria-label="Add Live Song to favorites"]')!;
+    const heart = document.querySelector<HTMLButtonElement>('.radio-now-playing [aria-label="Add Live Song to Liked Songs"]')!;
     expect(heart.getAttribute("aria-pressed")).toBe("false");
     heart.click();
     await tick();
     expect(onFavoriteTrack).toHaveBeenCalledWith(expect.objectContaining({ id: `radio_song:${liveId}`, freshBroadcast: true, album: "Current Album" }));
-    expect(document.querySelector('[aria-label="Add Earlier Song to favorites"]')).toBeTruthy();
-    document.querySelector<HTMLButtonElement>('[aria-label="Add Earlier Song to favorites"]')!.click();
+    expect(document.querySelector('[aria-label="Add Earlier Song to Liked Songs"]')).toBeTruthy();
+    document.querySelector<HTMLButtonElement>('[aria-label="Add Earlier Song to Liked Songs"]')!.click();
     for (let i = 0; i < 8; i++) await Promise.resolve();
     expect(onFavoriteTrack).toHaveBeenCalledWith(expect.objectContaining({ id: `radio_song:${earlierId}`, sourceUrl: "" }));
     document.querySelector<HTMLButtonElement>(".identify-button")!.click();

@@ -17,7 +17,7 @@ export const TRACK_ACTIONS: readonly TrackActionSpec[] = [
   { id: "next", label: "Play next", shortLabel: "Next", icon: "next" },
   { id: "queue", label: "Add to queue", shortLabel: "Queue", icon: "queue" },
   { id: "playlist", label: "Add to playlist…", shortLabel: "Playlist", icon: "playlist-add" },
-  { id: "like", label: "Like", shortLabel: "Like", icon: "heart" },
+  { id: "like", label: "Add to Liked Songs", shortLabel: "Like", icon: "heart" },
   { id: "download", label: "Download…", shortLabel: "Download", icon: "download" },
   { id: "zip", label: ZIP_LABEL, shortLabel: "Zip", icon: "device" },
   { id: "selectAll", label: "Select all", shortLabel: "All", icon: "list-check" },
@@ -111,7 +111,7 @@ const ALBUM: readonly ActionDef[] = [
   d("next", "Play next", "next", "queue"),
   d("queue", "Add to queue", "queue", "queue"),
   d("playlist", "Add to playlist…", "playlist-add", "library"),
-  d("save", "Save to Library", "heart", "library"),
+  d("save", "Save to Library", "plus", "library"),
   d("artist", "Go to artist", "user", "goto"),
   d("browse", "Browse catalog", "search", "goto"),
   d("open", "Open album", "album", "goto"),
@@ -133,14 +133,14 @@ const ARTIST: readonly ActionDef[] = [
   d("next", "Play next", "next", "queue"),
   d("playlist", "Add to playlist…", "playlist-add", "library"),
   d("queue", "Add to queue", "queue", "queue"),
-  d("save", "Save artist", "heart", "library"),
+  d("save", "Save to Library", "plus", "library"),
   d("browse", "Browse catalog", "search", "goto"),
   d("open", "Open artist", "user", "goto"),
   d("merged", "Show merged artist", "user", "goto"),
   d("details", "Artist information", "info", "info"),
   d("source", "Open on source", "external", "info"),
   d("download", "Download discography…", "download", "download"),
-  d("removeSave", "Remove artist save", "trash", "remove", { destructive: true }),
+  d("removeSave", "Remove from Library", "trash", "remove", { destructive: true }),
 ];
 
 const PLAYLIST: readonly ActionDef[] = [
@@ -163,7 +163,7 @@ const PLAYLIST: readonly ActionDef[] = [
   d("mirror", "Keep a copy up to date…", "swap", "download", { contexts: ["file"] }),
   d("restoreSongs", "Restore removed songs", "refresh", "remove", { contexts: ["captured"] }),
   d("refresh", "Refresh playlist", "refresh", "remove", { contexts: ["remote"] }),
-  d("delete", "Delete playlist", "trash", "remove", { destructive: true, confirm: "Delete this playlist? It can be restored from Deleted playlists." }),
+  d("delete", "Delete playlist", "trash", "remove", { destructive: true }),
 ];
 
 const STATION: readonly ActionDef[] = [

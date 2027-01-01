@@ -85,7 +85,7 @@ describe("RemotePlaylistDetail", () => {
     expect(header.querySelector(".playlist-summary")?.textContent).toContain("1 track");
     expect(header.querySelector(".playlist-ambient")?.getAttribute("src")).toBe("https://images.example/playlist-cover.jpg");
     expect([...header.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].map(button => button.title)).toEqual([
-      "Play all tracks", "Add to library", "More playlist actions",
+      "Play all tracks", "Save to Library", "More playlist actions",
     ]);
   });
 
@@ -164,7 +164,7 @@ describe("RemotePlaylistDetail", () => {
     expect(target.textContent).not.toContain("Couldn't load this playlist's tracks");
     expect(target.querySelector(".remote-detail-retry")?.textContent).toBe("Retry loading playlist");
     expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].map(button => button.title)).toEqual([
-      "Play loaded tracks", "Add to library", "More playlist actions",
+      "Play loaded tracks", "Save to Library", "More playlist actions",
     ]);
   });
 
@@ -214,7 +214,7 @@ describe("RemotePlaylistDetail", () => {
     expect(onBrowseOwner).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("offers Add to library only where the server accepts it (guest %s)", async guest => {
+  it.each([true, false])("offers Save to Library only where the server accepts it (guest %s)", async guest => {
     webDevice.active = { player: {} as never, http: {} as never, guest };
     try {
       const call = vi.fn(async (command: string) => command === "browse_remote_playlist"
@@ -222,7 +222,7 @@ describe("RemotePlaylistDetail", () => {
         : {});
       const target = render(call);
       await settle();
-      expect(Boolean(target.querySelector('[aria-label="Add to library"]'))).toBe(!guest);
+      expect(Boolean(target.querySelector('[aria-label="Save to Library"]'))).toBe(!guest);
     } finally {
       webDevice.active = null;
     }
@@ -480,7 +480,7 @@ describe("RemotePlaylistDetail", () => {
     expect(restoredCall).not.toHaveBeenCalledWith("browse_remote_playlist", expect.anything());
   });
 
-  it("keeps Play and more in a small phone's header and moves Shuffle, Add to library and the facts into the menu", async () => {
+  it("keeps Play and more in a small phone's header and moves Shuffle, Save to Library and the facts into the menu", async () => {
     vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
     const call = vi.fn(async () => ({ provider: "spotify", playlistId: "remote-id", title: "Remote mix", ownerName: "Ann", tracks: [track("track-1")], total: 1, complete: true }));
     const target = render(call, { mobileBack: createRawSnippet(() => ({ render: () => "<button>Back</button>" })) }); await settle();
@@ -494,10 +494,10 @@ describe("RemotePlaylistDetail", () => {
     expect(menu.textContent).toContain("By Ann");
     const labels = [...menu.querySelectorAll("button")].map(button => button.textContent?.trim());
     expect(labels.filter(label => label === "Shuffle all tracks")).toHaveLength(1);
-    expect(labels).toContain("Add to library");
+    expect(labels).toContain("Save to Library");
   });
 
-  it("filters tracks, loads more, and only imports on Add to library", async () => {
+  it("filters tracks, loads more, and only imports on Save to Library", async () => {
     const first = track("track-1", "Blue song"); const second = track("track-2", "Red song");
     const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
       if (command === "browse_remote_playlist") return args?.cursor
@@ -511,21 +511,21 @@ describe("RemotePlaylistDetail", () => {
     expect(target.textContent).toContain("1 of 2 tracks");
     expect([...target.querySelectorAll<HTMLButtonElement>("button")].some(button => button.textContent?.trim() === "Retry loading playlist")).toBe(false);
     expect(target.querySelector(".remote-detail-more")?.textContent?.trim()).toBe("Load more tracks");
-    expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].map(button=>button.title)).toEqual(["Play loaded tracks", "Add to library", "More playlist actions"]);
+    expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].map(button=>button.title)).toEqual(["Play loaded tracks", "Save to Library", "More playlist actions"]);
     expect(call).not.toHaveBeenCalledWith("import_remote_playlists", expect.anything());
     target.querySelector<HTMLButtonElement>(".remote-detail-more")!.click(); await settle();
     expect(call).toHaveBeenCalledWith("browse_remote_playlist", expect.objectContaining({ provider: "spotify", playlistId: "https://open.spotify.com/playlist/remote-id", cursor: "page-2", requestId: expect.any(String) }));
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(2);
     expect(target.textContent).toContain("2 tracks");
-    expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].slice(0,3).map(button=>button.title)).toEqual(["Play all tracks", "Add to library", "More playlist actions"]);
+    expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].slice(0,3).map(button=>button.title)).toEqual(["Play all tracks", "Save to Library", "More playlist actions"]);
     const filter = target.querySelector<HTMLInputElement>('[aria-label="Filter playlist tracks"]')!;
     filter.value = "Red"; filter.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(1);
     expect(target.textContent).toContain("Red song");
     expect(target.textContent).not.toContain("Blue song");
     expect(target.textContent).toContain("2 tracks");
-    expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].slice(0,3).map(button=>button.title)).toEqual(["Play matching tracks", "Add to library", "More playlist actions"]);
-    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Add to library")!.click(); await settle();
+    expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].slice(0,3).map(button=>button.title)).toEqual(["Play matching tracks", "Save to Library", "More playlist actions"]);
+    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Save to Library")!.click(); await settle();
     expect(call).toHaveBeenCalledWith("import_remote_playlists", { provider: "spotify", playlistIds: ["https://open.spotify.com/playlist/remote-id"] });
     expect(onImported).toHaveBeenCalledTimes(1);
   });
@@ -538,7 +538,7 @@ describe("RemotePlaylistDetail", () => {
     });
     const failedImported = vi.fn();
     const failed = render(failedCall, { onImported: failedImported }); await settle();
-    [...failed.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Add to library")!.click(); await settle();
+    [...failed.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Save to Library")!.click(); await settle();
     expect(failed.querySelector('[role="alert"]')?.textContent).toContain("Provider refused");
     expect(failed.textContent).not.toContain("Playlist added to your library.");
     expect(failedImported).not.toHaveBeenCalled();
@@ -551,7 +551,7 @@ describe("RemotePlaylistDetail", () => {
     });
     const incompleteImported = vi.fn();
     const incomplete = render(incompleteCall, { onImported: incompleteImported }); await settle();
-    [...incomplete.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Add to library")!.click(); await settle();
+    [...incomplete.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Save to Library")!.click(); await settle();
     expect(incomplete.querySelector('[role="status"]')?.textContent).toContain("missing items");
     expect(incompleteImported).toHaveBeenCalledTimes(1);
   });
@@ -565,7 +565,7 @@ describe("RemotePlaylistDetail", () => {
       throw new Error(`Unexpected command ${command}`);
     });
     const onImported = vi.fn(); const target = render(call, { onImported }); await settle();
-    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Add to library")!.click(); await settle();
+    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Save to Library")!.click(); await settle();
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Cancel import")!.click(); await settle();
     await new Promise(resolve => setTimeout(resolve, 850)); await settle();
     expect(call).toHaveBeenCalledWith("cancel_remote_playlist_import", { jobId: "race-detail" });
@@ -583,7 +583,7 @@ describe("RemotePlaylistDetail", () => {
       throw new Error(`Unexpected command ${command}`);
     });
     const onImported = vi.fn(); const target = render(call, { onImported }); await settle();
-    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Add to library")!.click(); await settle();
+    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.title === "Save to Library")!.click(); await settle();
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Cancel import")!.click(); await settle();
     await new Promise(resolve => setTimeout(resolve, 850)); await settle();
     expect(target.querySelector('[role="status"]')?.textContent).toContain("Playlist added with missing items.");
@@ -721,7 +721,7 @@ describe("RemotePlaylistDetail", () => {
     expect(target.textContent).toContain("Snapshot incomplete");
     expect(target.querySelector(".remote-detail-more")).toBeNull();
     expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].slice(0, 3).map(button => button.title)).toEqual([
-      "Play loaded tracks", "Add to library", "More playlist actions",
+      "Play loaded tracks", "Save to Library", "More playlist actions",
     ]);
   });
 
@@ -904,7 +904,7 @@ describe("RemotePlaylistDetail", () => {
     const target = render(call); await settle();
     expect(target.textContent).toContain("1 track");
     expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].slice(0, 3).map(button => button.title)).toEqual([
-      "Play loaded tracks", "Add to library", "More playlist actions",
+      "Play loaded tracks", "Save to Library", "More playlist actions",
     ]);
   });
 

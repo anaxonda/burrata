@@ -4,7 +4,7 @@ export type SettingsCategory = "general" | "playback" | "library" | "downloads" 
 export const settingsCategories = [
   { id: "general", label: "General", icon: "sliders", blurb: "Appearance and layout" },
   { id: "playback", label: "Playback", icon: "play", blurb: "Sources, matching, crossfade, volume" },
-  { id: "library", label: "Library", icon: "library", blurb: "Playlists, favorites, backup" },
+  { id: "library", label: "Library", icon: "library", blurb: "Playlists, Liked Songs, backup" },
   { id: "downloads", label: "Downloads", icon: "download", blurb: "Folder, layout, sources" },
   { id: "connections", label: "Connections", icon: "link", blurb: "Devices & Sharing, accounts, services, assistants" },
   // The id stays "advanced" because automation navigation targets use it.
@@ -84,7 +84,7 @@ const settings: Setting[] = [
   { category: "playback", label: "Beat detection", target: "beat-detection-setting", keywords: "advanced audio analysis pulse ring beat grid effects light balanced accurate off cpu processing" },
   { category: "playback", label: "Radio delay for beat matching", target: "radio-beat-delay-setting", keywords: "advanced audio analysis radio beat detection pulse sync later 5 10 seconds", desktopOnly: true, nativeOnly: true },
   { category: "playback", label: "Analyze streams ahead of playback", target: "np-analyze-ahead-setting", keywords: "advanced audio analysis now playing waveform beat grid look-ahead stream analysis memory ram preview" },
-  { category: "library", label: "Favorites playlist", target: "playlist-settings-title", keywords: "liked songs heart playlist default" },
+  { category: "library", label: "Liked Songs playlist", target: "playlist-settings-title", keywords: "liked songs heart playlist default" },
   { category: "library", label: "Keep playlist files (M3U) in sync", target: "playlist-mirroring-setting", keywords: "m3u8 mirror sync local copies files playlist" },
   { category: "library", label: "Keep older copies of playlist files", target: "playlist-snapshot-history-setting", keywords: "playlist history snapshots undo older copies database size" },
   { category: "library", label: "Include yt-dlp search links in exports", target: "playlist-export-settings", keywords: "playlist exports search links" },

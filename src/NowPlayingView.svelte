@@ -360,7 +360,7 @@
         {:else}<p class="album-caption">{track.album}</p>{/if}
       {/if}
       {#if playlistOrigin}<PlaylistOriginLine origin={playlistOrigin} onOpen={onOpenPlaylistOrigin ? () => onOpenPlaylistOrigin(playlistOrigin.target) : undefined} />{/if}
-      {#if onFavorite}<button class="favorite" onclick={onFavorite} aria-label={track.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={track.favorite}><HeartIcon filled={track.favorite} /></button>{/if}
+      {#if onFavorite}<button class="favorite" onclick={onFavorite} aria-label={track.favorite ? "Remove from Liked Songs" : "Add to Liked Songs"} aria-pressed={track.favorite}><HeartIcon filled={track.favorite} /></button>{/if}
       {@render extra?.()}
     </div>
     {#if details && loadArtist && onArtist && onQueue}

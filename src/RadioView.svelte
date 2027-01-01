@@ -856,13 +856,13 @@
       {#if directory.favorites}
         <div class="radio-directory-options" role="group" aria-label="Radio station views">
           <button type="button" aria-pressed={!directory.favorites.show} onclick={() => directory?.favorites?.onShow(false)}>Browse stations</button>
-          <button type="button" aria-pressed={directory.favorites.show} onclick={() => directory?.favorites?.onShow(true)}>Radio favorites</button>
+          <button type="button" aria-pressed={directory.favorites.show} onclick={() => directory?.favorites?.onShow(true)}>Saved stations</button>
         </div>
       {/if}
       {#if directory.favorites?.show}
         {#if directory.favorites.stations.length}
           {@render stationCards(directory.favorites.stations)}
-        {:else if !sharedPending}<p class="radio-empty" role="status">No favorite stations available. Open a station to add it to Radio favorites.</p>{/if}
+        {:else if !sharedPending}<p class="radio-empty" role="status">No saved stations yet. Open a station to save it.</p>{/if}
         {@render sharedStationStatus()}
       {:else}
         {#if directory.canSearch !== false}
@@ -922,8 +922,8 @@
       {#if directory?.favorites}
         {@const station = selectedStation}
         {@const saved = directory.favorites.stations.some(favorite => favorite.id === station.id)}
-        <button type="button" class="station-favorite" aria-pressed={saved} aria-label={saved ? `Remove ${station.name} from Radio favorites` : `Add ${station.name} to Radio favorites`} onclick={() => directory?.favorites?.onToggle(station)}>
-          <HeartIcon filled={saved} />{saved ? "Favorited station" : "Favorite station"}
+        <button type="button" class="station-favorite" aria-pressed={saved} aria-label={saved ? `Remove ${station.name} from saved stations` : `Save ${station.name}`} onclick={() => directory?.favorites?.onToggle(station)}>
+          <MenuIcon name={saved ? "check" : "plus"} />{saved ? "Saved station" : "Save station"}
         </button>
       {/if}
       {#if editStreamOpen}<form class="edit-station-url" onsubmit={(event) => { event.preventDefault(); void saveStationStreamUrl(); }}><label for="radio-stream-url">Stream URL</label><input id="radio-stream-url" aria-label="Edit stream URL" type="url" disabled={editStreamSaving} bind:value={editedStationUrl} maxlength="2048" required /><button type="button" disabled={alternateStreamSearching || editStreamSaving} onclick={() => void searchAlternateStreams()}>{alternateStreamSearching ? "Searching…" : "Find alternate streams"}</button>{#if alternateStreamResults.length}<ul aria-label="Alternate streams" class="search-results">{#each alternateStreamResults as candidate (candidate.id)}<li><div><strong>{candidate.name}</strong><small>{[candidate.country, candidate.codec, (candidate.bitrateKbps ?? candidate.bitrate) ? `${candidate.bitrateKbps ?? candidate.bitrate} kbps` : "Reported stream details"].filter(Boolean).join(" · ")}</small></div><button type="button" onclick={() => { editedStationUrl = candidate.streamUrl; }}>{"Use URL"}</button></li>{/each}</ul>{:else if !alternateStreamSearching}<small>Search directory matches by station name. Check the stream before saving; reported codec and bitrate may vary.</small>{/if}<button class="primary" disabled={editStreamSaving || !editedStationUrl.trim()}>{editStreamSaving ? "Saving…" : "Save stream URL"}</button><button type="button" class="remove-station" disabled={editStreamSaving} onclick={cancelStationUrlEdit}>Cancel URL edit</button><small>The new stream will be used the next time you play this station.</small></form>{/if}
@@ -941,7 +941,7 @@
           {/key}
           <div class="radio-track-copy">
             {#if !directory && onFavoriteTrack}
-              <button class="icon-button radio-heart" aria-label={liked ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={liked} onclick={() => favoriteHistoryTrack(song, item)}><HeartIcon filled={liked} /></button>
+              <button class="icon-button radio-heart" aria-label={liked ? `Remove ${item.title} from Liked Songs` : `Add ${item.title} to Liked Songs`} aria-pressed={liked} onclick={() => favoriteHistoryTrack(song, item)}><HeartIcon filled={liked} /></button>
             {/if}
             <h2>{item.title}</h2><button class="artist-link" aria-label={`Search artist information for ${item.artist}`} onclick={() => openArtistForMetadata(item)}>{item.artist}</button>{#if item.album}<p>{item.album}{item.year ? ` · ${item.year}` : ""}</p>{/if}</div>
         </div>

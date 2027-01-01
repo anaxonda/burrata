@@ -472,7 +472,7 @@
         </button>{/if}
         {#if matchesPlaylist(playlistNames[favoritesId], favoritesCollection?.name, playlistNames.favorites, "Liked Songs", "Favorites")}<button class="playlist-card" class:active={activeCollectionId===favoritesId || view === "favorites"} onclick={() => { onPlaylist(favoritesId); closeDrawer(); }} oncontextmenu={(event)=>{ if (restrictedLibrary) return; event.preventDefault();onPlaylistContext?.(favoritesId,event);}}>
           <span class="playlist-glyph liked" aria-hidden="true"><TileIcon glyph="♥︎" /></span>
-          <span class="playlist-copy"><strong>{playlistNames[favoritesId]??favoritesCollection?.name??playlistNames.favorites??"Liked Songs"}</strong><small>{favoritesCollection ? `${favoritesCollection.trackCount} ${favoritesCollection.trackCount === 1 ? "track" : "tracks"}` : "Your favorites"}</small></span>
+          <span class="playlist-copy"><strong>{playlistNames[favoritesId]??favoritesCollection?.name??playlistNames.favorites??"Liked Songs"}</strong><small>{favoritesCollection ? `${favoritesCollection.trackCount} ${favoritesCollection.trackCount === 1 ? "track" : "tracks"}` : "Songs you like"}</small></span>
         </button>{/if}
   {/snippet}
 

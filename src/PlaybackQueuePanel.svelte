@@ -609,7 +609,7 @@
               playback={{ index: index + queueOffset, paused, buffering, onKey: event => moveSelectionKey(event, index),
                 onClick: event => (phone && selecting) || event.ctrlKey || event.metaKey || event.shiftKey ? selectQueueRow(index, event) : onPlay(index) }}>
               {#snippet actions()}
-                {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
+                {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Liked" title="In Liked Songs"><HeartIcon filled /></span>{/if}
                 {#if markedPause}<span class="queue-pause-symbol" role="img" aria-label="Pause after this track" title="Pause after this track">Ⅱ</span>{/if}
                 {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
               {/snippet}

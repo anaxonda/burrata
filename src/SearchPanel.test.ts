@@ -2533,13 +2533,13 @@ describe("SearchPanel", () => {
     expect(target.querySelectorAll(".compact-track .position-play")).toHaveLength(2);
     expect(target.querySelector(".compact-track .shared-track-list li.current")?.textContent).toContain("Second Track");
     expect(target.querySelector('[aria-label="Download BaBa Extended Mix"]')).not.toBeNull();
-    expect(target.querySelector('[aria-label="Add BaBa Extended Mix to favorites"]')).not.toBeNull();
+    expect(target.querySelector('[aria-label="Add BaBa Extended Mix to Liked Songs"]')).not.toBeNull();
 
     (await moreSwitch(target, "Play remaining loaded search results"))!.click();
     await settle();
     target.querySelector<HTMLButtonElement>('.position-play[aria-label="Play BaBa Extended Mix"]')!.click();
     expect(onPlay).toHaveBeenCalledWith(video, [catalogTrack, video], 1); // Tracks stand above videos.
-    target.querySelector<HTMLButtonElement>('[aria-label="Add BaBa Extended Mix to favorites"]')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Add BaBa Extended Mix to Liked Songs"]')!.click();
     target.querySelector<HTMLButtonElement>('[aria-label="Download BaBa Extended Mix"]')!.click();
     expect(onFavorite).toHaveBeenCalledWith(video);
     expect(onDownload).toHaveBeenCalledWith(video);

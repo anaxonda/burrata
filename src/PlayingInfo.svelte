@@ -547,8 +547,8 @@ import { playingSourceNote } from "./lib/playing-source";
       <div class="actions" role="group" aria-label="Track actions">
         {#if onPlay && offered.play}<button type="button" class="primary" onclick={onPlay}><MenuIcon name="play" />Play</button>{/if}
         {#if onFavorite && offered.like}
-          <button type="button" class="favorite" aria-label={favorite ? "Remove from favorites" : "Add to favorites"}
-            title={favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={favorite}
+          <button type="button" class="favorite" aria-label={favorite ? "Remove from Liked Songs" : "Add to Liked Songs"}
+            title={favorite ? "Remove from Liked Songs" : "Add to Liked Songs"} aria-pressed={favorite}
             onclick={onFavorite}><HeartIcon filled={favorite} /></button>
         {/if}
         {#if offered.playlist}<button type="button" class="playlist" onclick={onPlaylist}><MenuIcon name="playlist-add" />Add to playlist</button>{/if}
