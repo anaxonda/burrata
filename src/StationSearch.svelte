@@ -397,7 +397,7 @@
   h2 { margin: 0; font-size: 15px; color: var(--text); }
   .map-placeholder { display: grid; place-items: center; min-height: 11rem; border-radius: var(--button-radius, 8px); background: var(--raised); color: var(--muted); }
   .radio-empty { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
-  .error { padding: 12px; border: 1px solid var(--danger); border-radius: 8px; color: var(--danger); }
+  .error { padding: 12px; border: 1px solid var(--danger); border-radius: var(--preset-corner, 8px); color: var(--danger); }
   .expanded-station-map { box-sizing: border-box; width: min(74rem, calc(100vw - 18px)); max-width: none; max-height: min(calc(100dvh - 18px), 100%); overflow: auto; overscroll-behavior: contain; padding: 10px; border: 1px solid var(--line); border-radius: var(--button-radius, 10px); background: var(--surface); color: var(--text); }
   .expanded-station-map::backdrop { background: #0009; }
   .expanded-station-map > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-block-end: 8px; }

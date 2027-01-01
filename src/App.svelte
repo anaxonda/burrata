@@ -303,6 +303,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { CannotSaveFileError } from "./lib/save-text-file";
   import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore } from "./lib/guest-playlists";
   import { trackArtworkSources } from "./lib/catalog-artwork";
+  import BrandMark from "./BrandMark.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import BurrataUpdate from "./BurrataUpdate.svelte";
   // A guest keeps its theme in this browser; the host never stores it.
@@ -15248,7 +15249,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <div class="settings-side"><SettingsNavigation rows={browserRows} albumMode={hostTools && loudnessSettings.mode === "album"} active={settingsCategory} desktop={desktop()} {phone} home={settingsHome} summaries={settingsSummaries} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} /></div>
         {#if !(phone && settingsHome)}<div class="settings-content">
         {#if !hostTools}<p class="settings-group-hint">These are kept in this browser only.</p>{/if}
-        {#if hostTools && phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
+        {#if hostTools && phone && settingsCategory === "advanced"}<h2 class="about-burrata"><BrandMark presetsOnly />About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
         {#if settingsCategory === "general"}
         {#if phone}
           {#if hostTools}<PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} open={phoneTabPage} onOpen={()=>phoneTabPage=true} onClose={()=>phoneTabPage=false} />{/if}

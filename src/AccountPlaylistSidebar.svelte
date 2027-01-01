@@ -140,7 +140,7 @@
 </section>
 
 <style>
-  .playlist-cover{display:block;width:34px;height:34px;flex:none;border-radius:7px;overflow:hidden}.playlist-title{display:flex;align-items:center;gap:8px;width:100%}.playlist-copy{display:grid;min-width:0}.playlist-copy strong{font-weight:560;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .playlist-cover{display:block;width:34px;height:34px;flex:none;border-radius:var(--preset-corner, 7px);overflow:hidden}.playlist-title{display:flex;align-items:center;gap:8px;width:100%}.playlist-copy{display:grid;min-width:0}.playlist-copy strong{font-weight:560;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .account-playlists { display:grid; gap:7px; min-width:0; }
   header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
   .scope-label { color:var(--muted); font-size:10px; }

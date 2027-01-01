@@ -120,7 +120,7 @@
     margin: -4px 0 12px;
     padding: 4px;
     border: 1px solid var(--line);
-    border-radius: 9px;
+    border-radius: var(--preset-corner, 9px);
     background: var(--surface);
   }
   .settings-search-results button {
@@ -149,9 +149,9 @@
   .settings-nav-icon { display: inline-grid; place-items: center; opacity: .85; }
   .nav-badge { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
   .settings-home { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 2px; }
-  .settings-home-row { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 8px 12px; text-align: left; white-space: normal; background: transparent; border-radius: 12px; font-weight: 400; }
+  .settings-home-row { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 8px 12px; text-align: left; white-space: normal; background: transparent; border-radius: var(--preset-corner, 12px); font-weight: 400; }
   .settings-home-row:hover:not(:disabled) { background: var(--raised); }
-  .settings-home-icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--button-fill); color: var(--accent); }
+  .settings-home-icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--preset-corner, 12px); background: var(--button-fill); color: var(--accent); }
   .settings-home-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
   .settings-home-name { font-size: 15px; font-weight: 600; }
   .settings-home-text small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

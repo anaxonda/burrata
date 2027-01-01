@@ -204,8 +204,10 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
   --button-edge: #98a993;
   color-scheme: light;
 }
-/* Print is a device-local light palette. Artwork, control sizes and navigation use their normal styles. */
+/* Print is a device-local light palette with a shared surface and control corner. */
 .app-shell[data-print-palette] {
+  --preset-corner: var(--button-radius);
+  --preset-focus: inset 0 0 0 2px var(--accent);
   --text: #201924;
   --muted: #524358;
   --accent-ink: #fff;
@@ -439,10 +441,10 @@ h3 {
 .ghost, .quiet { background: transparent; color: var(--text); border-color: transparent; }
 .ghost:hover:not(:disabled), .quiet:hover:not(:disabled) { background: var(--raised); }
 .ghost:active:not(:disabled), .quiet:active:not(:disabled) { background: var(--button-down); }
-.icon-button { display: inline-grid; place-items: center; width: var(--btn-height); min-width: var(--btn-height); padding: 0; background: transparent; border-color: transparent; border-radius: var(--button-round); }
+.icon-button { display: inline-grid; place-items: center; width: var(--btn-height); min-width: var(--btn-height); padding: 0; background: transparent; border-color: transparent; border-radius: var(--preset-corner, var(--button-round)); }
 .icon-button:hover:not(:disabled) { background: var(--raised); }
 .icon-button:active:not(:disabled) { background: var(--button-down); }
-.chip { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: var(--button-round); }
+.chip { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: var(--preset-corner, var(--button-round)); }
 .chip:is([aria-pressed="true"], [aria-current], .active) { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
 .danger {
   color: var(--danger);
@@ -1043,7 +1045,7 @@ tbody tr.rejected {
   width: 42px;
   height: 42px;
   background: var(--raised);
-  border-radius: 6px;
+  border-radius: var(--preset-corner, 6px);
   display: flex;
   justify-content: center;
   align-items: center;
@@ -1054,7 +1056,7 @@ tbody tr.rejected {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: 6px;
+  border-radius: var(--preset-corner, 6px);
 }
 .player-track-copy {
   min-width: 0;
@@ -3011,7 +3013,8 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 /* Rave uses one paper per section. The lights-off preset uses that paper as ink. */
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) {
   --button-radius: 2px;
-  --button-round: 3px;
+  --preset-corner: var(--button-radius);
+  --preset-focus: inset 0 0 0 2px var(--accent);
   --button-edge: var(--line);
   --button-fill: var(--surface);
   --button-hover: var(--raised);
@@ -3188,4 +3191,22 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell[data-theme="okabe-ito"] :is(.waveform-seek, .seek-control) .bookmark-marker:focus-visible {
   outline: 2px solid var(--okabe-focus);
   outline-offset: 2px;
+}
+
+.app-shell:is([data-print-palette], [data-theme]) .about-burrata {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  --brand-mark-size: 26px;
+}
+
+.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar :is(.header-settings.active, .library-primary button.active, .playlist-card.active) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .playlist-glyph.liked {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .source-mark {
+  color: var(--text);
 }

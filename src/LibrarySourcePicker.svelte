@@ -71,7 +71,7 @@
 <style>
   /* The same chips as every other choice in the Sort & filter panel. */
   .library-source-inline { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-  .library-source-inline > button.source-chip { flex: 0 0 auto; width: auto; min-height: 36px; margin: 0; padding: 0 12px; border-radius: var(--button-round, 18px); background: transparent; border-color: var(--line); }
+  .library-source-inline > button.source-chip { flex: 0 0 auto; width: auto; min-height: 36px; margin: 0; padding: 0 12px; border-radius: var(--preset-corner, var(--button-round, 18px)); background: transparent; border-color: var(--line); }
   .library-source-inline > button.source-chip[aria-pressed="true"] { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
   @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) { .library-source-inline > button.source-chip { min-height: 44px; } }
   .library-source-filter {
