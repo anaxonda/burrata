@@ -97,6 +97,29 @@ describe("guest library gate", () => {
     expect(refusedLocally("get_remote_artist", { artistId: "a" }, jellyfinOnly)).toBe(true);
     expect(refusedLocally("get_remote_artist", { artistId: "a" }, { ...jellyfinOnly, spotify: "search" })).toBe(false);
   });
+  it("classifies catalog requests by structured provider selections rather than titles", () => {
+    const online = { ...jellyfinOnly, searchOnline: true, spotify: "off" as const };
+    const spotify = { ...jellyfinOnly, searchOnline: false, spotify: "search" as const };
+    const both = { ...online, spotify: "search" as const };
+    const artist = { provider: "musicbrainz", id: "fixture" };
+    const origin = { provider: "spotify", id: "fixture" };
+    const release = { release: { provider: "discogs", id: "fixture" }, title: "Spotify Sessions" };
+    for (const [name, args] of [
+      ["get_artist_tracks", { artist, query: "Spotify Sessions" }],
+      ["get_release_tracks", { release }],
+      ["search_albums", { query: "Spotify Sessions" }],
+    ] as const) {
+      expect(refusedLocally(name, args, online)).toBe(false);
+      expect(refusedLocally(name, args, spotify)).toBe(true);
+    }
+    expect(refusedLocally("get_artist_artwork", { artist: origin, name: "MusicBrainz" }, spotify)).toBe(false);
+    expect(refusedLocally("get_artist_artwork", { artist, origin }, online)).toBe(true);
+    expect(refusedLocally("get_artist_artwork", { artist, origin }, spotify)).toBe(true);
+    expect(refusedLocally("get_artist_artwork", { artist, origin }, both)).toBe(false);
+    expect(refusedLocally("get_artist_artwork", { artist, origin: { provider: "library" } }, both)).toBe(true);
+    expect(refusedLocally("get_release_tracks", { release: { ...release, provider: "spotify" } }, both)).toBe(true);
+    expect(refusedLocally("get_remote_track", { provider: "library" }, both)).toBe(true);
+  });
   it("asks only for the Spotify reads and media servers the server would answer", () => {
     const at = (spotify: GuestSwitches["spotify"], tool: string) => refusedLocally(tool, { provider: "spotify" }, { ...jellyfinOnly, spotify });
     expect(["matching", "search", "playlists"].map(level => at(level as GuestSwitches["spotify"], "list_remote_playlists"))).toEqual([true, true, false]);

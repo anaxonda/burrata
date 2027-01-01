@@ -874,6 +874,46 @@ fn public_source(value: &Value) -> bool {
         })
 }
 
+/// Authorize the provider fields the handler uses. Names, titles and query
+/// text do not select an account or widen a guest's search grant.
+fn catalog_request_allowed(perms: &GuestPermissions, name: &str, args: &Value) -> bool {
+    let spotify_allowed = perms.spotify >= SpotifyAccess::Search;
+    if SPOTIFY_ACCOUNT_TOOLS.contains(&name) {
+        return spotify_allowed && (name != "get_remote_track" || args["provider"] == "spotify");
+    }
+    let selector_allowed =
+        |selector: &Value, allow_spotify: bool| match selector["provider"].as_str() {
+            Some("musicbrainz" | "discogs" | "youtube-music" | "bandcamp" | "monochrome") => {
+                perms.search_online
+            }
+            Some("spotify") => allow_spotify && spotify_allowed,
+            _ => false,
+        };
+    match name {
+        "get_artist_artwork" => {
+            selector_allowed(&args["artist"], true)
+                && (args["origin"].is_null() || selector_allowed(&args["origin"], true))
+        }
+        "catalog_artist_crosswalk" => selector_allowed(&args["artist"], true),
+        "get_artist_profile"
+        | "get_artist_discography"
+        | "get_artist_releases"
+        | "get_artist_top_tracks"
+        | "get_artist_tracks"
+        | "get_artist_collaborations" => selector_allowed(&args["artist"], false),
+        "get_release_tracks" | "get_release_editions" => {
+            let release = &args["release"];
+            selector_allowed(&release["release"], false)
+                && release
+                    .get("provider")
+                    .is_none_or(|outer| outer == &release["release"]["provider"])
+                && ((name == "get_release_tracks" && args.get("artist").is_none())
+                    || selector_allowed(&args["artist"], false))
+        }
+        _ => perms.search_online,
+    }
+}
+
 /// Whether a guest with `perms` may call `spec` with `args`. Deny by default.
 pub fn gate(
     perms: &GuestPermissions,
@@ -1164,13 +1204,7 @@ pub fn gate(
         if name == "search_tracks" {
             crate::party::check_guest_track_search(args)?;
         }
-        // Spotify pages use the host's sign-in: they need the host's Spotify choice, not just Search online.
-        // Some always use it without naming it in the arguments.
-        let spotify = SPOTIFY_ACCOUNT_TOOLS.contains(&name)
-            || args.to_string().to_ascii_lowercase().contains("spotify");
-        return if spotify && perms.spotify >= SpotifyAccess::Search
-            || !spotify && perms.search_online
-        {
+        return if catalog_request_allowed(perms, name, args) {
             Ok(())
         } else {
             Err(denied("Online search is not allowed for guests"))
@@ -1997,53 +2031,112 @@ mod tests {
 
     #[test]
     fn search_online_opens_public_catalog_pages_but_nothing_private() {
-        let mut p = GuestPermissions::default();
-        for name in CATALOG_PAGE_TOOLS {
-            assert!(
-                !ok(
-                    &p,
-                    name,
-                    json!({"release":{"provider":"musicbrainz","id":"r"}})
-                ),
-                "{name} off"
-            );
-        }
-        p.search_online = true;
+        let public = GuestPermissions {
+            search_online: true,
+            spotify: SpotifyAccess::Off,
+            ..Default::default()
+        };
+        let spotify = GuestPermissions {
+            search_online: false,
+            spotify: SpotifyAccess::Search,
+            ..Default::default()
+        };
+        let both = GuestPermissions {
+            search_online: true,
+            ..spotify.clone()
+        };
+        let artist = json!({"provider":"musicbrainz","id":"r"});
         for name in SPOTIFY_ACCOUNT_TOOLS {
+            let args = if *name == "get_remote_track" {
+                json!({"provider":"spotify","trackId":"r"})
+            } else {
+                json!({"artistId":"r","albumId":"r"})
+            };
+            assert!(!ok(&public, name, args.clone()), "{name} uses Spotify");
+            assert!(ok(&spotify, name, args), "{name} accepts Spotify Search");
+        }
+        assert!(!ok(
+            &both,
+            "get_remote_track",
+            json!({"provider":"musicbrainz","trackId":"r"})
+        ));
+        for (name, args) in [
+            (
+                "get_artist_tracks",
+                json!({"artist":artist,"query":"Spotify sessions"}),
+            ),
+            (
+                "get_artist_artwork",
+                json!({"artist":artist,"name":"Spotify sessions"}),
+            ),
+            (
+                "get_release_tracks",
+                json!({"release":{"release":{"provider":"musicbrainz","id":"r"},"title":"Spotify sessions"}}),
+            ),
+            (
+                "get_release_editions",
+                json!({"release":{"release":{"provider":"discogs","id":"r"},"title":"Spotify sessions"},"artist":artist}),
+            ),
+            ("search_albums", json!({"query":"Spotify sessions"})),
+            ("search_artists", json!({"query":"Spotify sessions"})),
+            (
+                "search_tracks",
+                json!({"query":"Spotify sessions","providers":["youtube"]}),
+            ),
+            (
+                "catalog_artist_crosswalk",
+                json!({"artist":artist,"name":"Spotify sessions"}),
+            ),
+        ] {
             assert!(
-                !ok(&p, name, json!({"artistId":"r"})),
-                "{name} uses Spotify"
+                ok(&public, name, args.clone()),
+                "{name}: a public selector ignores free text"
+            );
+            assert!(
+                !ok(&spotify, name, args),
+                "{name}: text cannot substitute for Search online"
             );
         }
-        for name in CATALOG_PAGE_TOOLS {
-            if SPOTIFY_ACCOUNT_TOOLS.contains(name) {
-                continue;
-            }
+        let spotify_artist = json!({"provider":"spotify","id":"r"});
+        let pure_spotify = json!({"artist":spotify_artist, "name":"MusicBrainz catalog"});
+        assert!(ok(&spotify, "get_artist_artwork", pure_spotify.clone()));
+        assert!(ok(
+            &spotify,
+            "catalog_artist_crosswalk",
+            pure_spotify.clone()
+        ));
+        assert!(!ok(&public, "get_artist_artwork", pure_spotify.clone()));
+        assert!(!ok(&both, "get_artist_profile", pure_spotify));
+        let mixed = json!({"artist":artist,"origin":spotify_artist});
+        assert!(!ok(&public, "get_artist_artwork", mixed.clone()));
+        assert!(!ok(&spotify, "get_artist_artwork", mixed.clone()));
+        assert!(ok(&both, "get_artist_artwork", mixed));
+        for (name, invalid) in [
+            (
+                "get_artist_artwork",
+                json!({"artist":artist,"origin":{"provider":"library","id":"r"}}),
+            ),
+            (
+                "get_release_tracks",
+                json!({"release":{"release":{"provider":"spotify","id":"r"}}}),
+            ),
+            (
+                "get_release_tracks",
+                json!({"release":{"provider":"musicbrainz","release":{"provider":"discogs","id":"r"}}}),
+            ),
+            (
+                "get_release_tracks",
+                json!({"release":{"release":{"provider":"library","id":"r"},"title":"Spotify sessions"}}),
+            ),
+        ] {
             assert!(
-                ok(
-                    &p,
-                    name,
-                    json!({"release":{"provider":"musicbrainz","id":"r"}})
-                ),
-                "{name} on"
-            );
-            assert!(
-                !ok(&p, name, json!({"release":{"provider":"spotify","id":"r"}})),
-                "{name} spotify needs its own switch"
+                !ok(&both, name, invalid),
+                "{name}: unsupported or ambiguous provider"
             );
         }
         for name in ["get_notes", "list_playback_history"] {
-            assert!(!ok(&p, name, json!({})), "{name} stays private");
+            assert!(!ok(&both, name, json!({})), "{name} stays private");
         }
-        p.spotify = SpotifyAccess::Search;
-        for name in SPOTIFY_ACCOUNT_TOOLS {
-            assert!(ok(&p, name, json!({"artistId":"r"})), "{name} on");
-        }
-        assert!(ok(
-            &p,
-            "get_release_tracks",
-            json!({"release":{"provider":"spotify","id":"r"}})
-        ));
     }
 
     #[test]

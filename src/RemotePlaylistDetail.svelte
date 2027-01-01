@@ -36,7 +36,7 @@
   type Page = {
     provider: Provider; playlistId: string; title?: string | null; url?: string | null; artworkUrl?: string | null; imageUrl?: string | null;
     ownerName?: string | null; ownerUrl?: string | null; visibility?: string | null;
-    tracks: Track[]; nextCursor?: string | null; total?: number | null; complete?: boolean;
+    tracks: Track[]; nextCursor?: string | null; total?: number | null; complete?: boolean; publicPagingUnavailable?: boolean;
     canEdit?: boolean; writeCapabilities?: { add: boolean; remove: boolean; reorder: boolean };
   };
   type ImportJob = { jobId?: string; state?: string; completed?: number; total?: number; results?: { complete?: boolean }[]; errors?: { message?: string }[]; error?: string | null };
@@ -415,12 +415,13 @@
   {/if}
   {#if loading}<p class="remote-detail-status" role="status">Loading playlist…</p>{/if}
   {#if error}<p class="remote-detail-error" role="alert">{cleanErrorText(error)}</p>{/if}
-  {#if error && spotifyExternalUrl}<p class="remote-detail-status"><a href={spotifyExternalUrl} target="_blank" rel="noreferrer">Open in Spotify</a></p>{/if}
+  {#if page?.publicPagingUnavailable}<p class="remote-detail-status">Spotify did not confirm a revision for this playlist. Only the first page is shown.</p>{/if}
+  {#if (error || page?.publicPagingUnavailable) && spotifyExternalUrl}<p class="remote-detail-status"><a href={spotifyExternalUrl} target="_blank" rel="noreferrer">Open in Spotify</a></p>{/if}
   {#if notice}<p class="remote-detail-notice" role="status">{notice}</p>{/if}
   {#if adding && importProgress}<div class="remote-detail-progress" role="status"><span>Adding playlist · {progressCount()} of {importProgress.total ?? 1}</span><progress max={importProgress.total || 1} value={progressCount()}></progress><button onclick={() => void cancelImport()} disabled={cancelRequested}>{cancelRequested ? "Canceling…" : "Cancel import"}</button></div>{/if}
   {#if tracks.length}<TrackList presentation="playlist" scrollContainer={scrollElement} tracks={visibleTracks} selectionContext={`playlist:${provider}:${playlistUrl}`} selectionKeys={visibleOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${page?.title || "Remote playlist"} tracks`} meta={trackMeta} onPlay={canPlayPlaylist ? onPlay : undefined} onQueue={canPlayPlaylist ? onQueue : undefined} onQueueSelected={canPlayPlaylist && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onNext={canPlayPlaylist ? onNext : undefined} onDownload={canPlayPlaylist ? onDownload : undefined} onFavorite={onFavorite} onPlaylist={onPlaylist} {onAddSelectedToPlaylist} onArtist={onArtist} onAlbum={onAlbum} onInfo={onInfo} onContext={onContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if !loading && !error && page}<p class="remote-detail-status">{emptyStateMessage}</p>{/if}
   {#if cursor}<button class="remote-detail-more" use:autoPage={{key:`${cursor}:${tracks.length}`,enabled:!loadingMore&&!loading,onMore:() => browse(false)}} disabled={loadingMore} onclick={() => void browse(false)}>{loadingMore ? "Loading more…" : "Load more tracks"}</button>{/if}
-  {#if page?.complete !== true && !cursor}<button class="remote-detail-retry primary" disabled={loading || loadingMore} onclick={retryPlaylistBrowse}>{loading ? "Retrying playlist…" : "Retry loading playlist"}</button>{/if}
+  {#if page?.complete !== true && !page?.publicPagingUnavailable && !cursor}<button class="remote-detail-retry primary" disabled={loading || loadingMore} onclick={retryPlaylistBrowse}>{loading ? "Retrying playlist…" : "Retry loading playlist"}</button>{/if}
 </section>
 
 <style>

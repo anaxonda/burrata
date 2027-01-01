@@ -83,6 +83,36 @@ function publicPageArguments(args: Record<string, unknown>): boolean {
     PAGE_ARGUMENTS.includes(key) || value === undefined || (Object.prototype.hasOwnProperty.call(PAGE_VALUES, key) && (value === null || PAGE_VALUES[key]!(value))));
 }
 
+function catalogRequestAllowed(tool: string, args: Record<string, unknown>, publicSearch: boolean, spotifySearch: boolean): boolean {
+  if ((GUEST_TOOL_LISTS.SPOTIFY_ACCOUNT_TOOLS as readonly string[]).includes(tool)) {
+    return spotifySearch && (tool !== "get_remote_track" || args.provider === "spotify");
+  }
+  const object = (value: unknown) => value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+  const providerOf = (selector: unknown) => object(selector)?.provider;
+  const selectorAllowed = (selector: unknown, allowSpotify = false) => {
+    const provider = providerOf(selector);
+    return provider === "spotify" ? allowSpotify && spotifySearch
+      : typeof provider === "string" && ["musicbrainz", "discogs", "youtube-music", "bandcamp", "monochrome"].includes(provider) && publicSearch;
+  };
+  switch (tool) {
+    case "get_artist_artwork":
+      return selectorAllowed(args.artist, true) && (args.origin == null || selectorAllowed(args.origin, true));
+    case "catalog_artist_crosswalk":
+      return selectorAllowed(args.artist, true);
+    case "get_artist_profile": case "get_artist_discography": case "get_artist_releases":
+    case "get_artist_top_tracks": case "get_artist_tracks": case "get_artist_collaborations":
+      return selectorAllowed(args.artist);
+    case "get_release_tracks": case "get_release_editions": {
+      const release = object(args.release);
+      return selectorAllowed(release?.release)
+        && (!release || !Object.prototype.hasOwnProperty.call(release, "provider") || release.provider === providerOf(release.release))
+        && ((tool === "get_release_tracks" && args.artist === undefined) || selectorAllowed(args.artist));
+    }
+    default: return publicSearch;
+  }
+}
+
 function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitches): boolean {
   const listed = (name: keyof typeof GUEST_TOOL_LISTS) => (GUEST_TOOL_LISTS[name] as readonly string[]).includes(tool);
   // Old-style switches, as the server maps them.
@@ -155,7 +185,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   if (Object.prototype.hasOwnProperty.call(NAMED_TRACK_TOOLS, tool)) return perms.searchOnline && Boolean(args[NAMED_TRACK_TOOLS[tool]!]);
   if (listed("LIVE_CONCERT_TOOLS") || listed("COMPOSED_WORK_TOOLS")) return perms.searchOnline;
   if (listed("CATALOG_PAGE_TOOLS") || listed("CATALOG_MORE_TOOLS")) {
-    return listed("SPOTIFY_ACCOUNT_TOOLS") || JSON.stringify(args).toLowerCase().includes("spotify") ? spotifySearch : perms.searchOnline;
+    return catalogRequestAllowed(tool, args, perms.searchOnline, spotifySearch);
   }
   return false;
 }

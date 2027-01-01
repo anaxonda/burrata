@@ -1504,20 +1504,26 @@ pub(crate) async fn authorize_guest_stream(
     // Apply legacy playlist selections at sign time too. Signing must not
     // resolve an arbitrary private listing before serve-time authorization.
     let scope = explicit_scope(&perms);
+    let spotify_online = crate::guest_access::may_stream_spotify(&perms, id, download);
     let track = match explicit_guest_stream_track(ctx, &scope, id, download).await {
         Ok(track) => track,
         // Not a shared listing: a public online result still plays on the guest's own device.
         // So does a public Spotify song, by matching it to public audio.
         Err(())
-            if crate::guest_access::may_stream_online(&perms, id, download)
-                || crate::guest_access::may_stream_spotify(&perms, id, download) =>
+            if crate::guest_access::may_stream_online(&perms, id, download) || spotify_online =>
         {
             if !guest_online_budget(&device.id, signing) {
-                return Err(Refused::NotAllowed);
+                return Err(if spotify_online {
+                    Refused::Spotify(
+                        burrata_providers::remote_playlists::GuestSpotifyLookupFailure::GuestLimit,
+                    )
+                } else {
+                    Refused::NotAllowed
+                });
             }
             let store = ctx.store.clone();
             let key = id.to_owned();
-            let track = if crate::guest_access::may_stream_spotify(&perms, id, download) {
+            let track = if spotify_online {
                 public_spotify_track(ctx, &device.id, id).await?
             } else {
                 tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
