@@ -30,7 +30,7 @@ use crate::playback_purpose::Purpose;
 pub mod ai_match;
 #[path = "playback_match.rs"]
 mod policy_matching;
-pub(crate) use policy_matching::dated_album_caption;
+pub(crate) use policy_matching::{album_extraction_matches, dated_album_caption};
 #[path = "youtube_link.rs"]
 pub mod youtube_link;
 pub use crate::spotify_role_diagnostics;
@@ -3452,12 +3452,7 @@ async fn resolve_with_album(
             ))
             .await;
             if let Ok(source) = result.as_mut() {
-                if !policy_matching::album_extraction_matches(
-                    store,
-                    track,
-                    &candidate,
-                    source.candidate.as_ref(),
-                ) {
+                if !album_extraction_matches(store, track, &candidate, source.candidate.as_ref()) {
                     return Err(SOURCE_IDENTITY_REJECTED.to_owned());
                 }
                 album_fallback::mark(source.candidate.as_mut(), &candidate);

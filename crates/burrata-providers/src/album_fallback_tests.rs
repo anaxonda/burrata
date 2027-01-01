@@ -46,6 +46,7 @@ pub(crate) fn store(sources: Vec<AlbumSource>) -> (tempfile::TempDir, Arc<Store>
             ("mb:2".into(), "Nine Lamps".into(), Some(305.0)),
         ],
         sources,
+        incomplete: false,
     };
     let key = found_key(&store, &song("", "", 0.0)).unwrap();
     store
@@ -446,7 +447,7 @@ fn bilingual_album_requires_two_independent_neighbors_in_the_source_edition() {
             title: format!("{artist} - {}", track.title),
             artist: "Archive".into(),
             duration_seconds: track.duration_seconds,
-            provenance: json!({"position":i+1,"positionScope":"playlist"}),
+            provenance: json!({"position":i+1,"positionScope":"playlist","artistSource":"uploader"}),
             ..Track::default()
         })
         .collect::<Vec<_>>();
@@ -490,6 +491,21 @@ fn bilingual_album_requires_two_independent_neighbors_in_the_source_edition() {
     }
     assert!(certain(&reverse, heading));
     assert!(!certain(&videos, "Umbrella Weather Deluxe"));
+    let mut bare = videos.clone();
+    bare[2].provenance["channelName"] = json!(artist);
+    for i in [1, 3] {
+        bare[i].title = tracks[i].title.clone();
+    }
+    assert!(certain(&bare, heading));
+    for i in [1, 3] {
+        bare[i]
+            .provenance
+            .as_object_mut()
+            .unwrap()
+            .remove("artistSource");
+        bare[i].artist = format!("Different Performer {i}");
+    }
+    assert!(!certain(&bare, heading));
     let mut gap = videos.clone();
     gap[3].provenance["position"] = json!(5);
     assert!(!certain(&gap, heading));
@@ -525,6 +541,7 @@ fn bilingual_album_requires_two_independent_neighbors_in_the_source_edition() {
             .map(|s| (s.id.clone(), s.title.clone(), s.duration_seconds))
             .collect(),
         sources: vec![source],
+        incomplete: false,
     };
     let (_dir, store) = store(vec![]);
     let track = &tracks[2];
@@ -570,4 +587,84 @@ async fn album_outcomes_distinguish_cache_user_choices_and_lookup_failures() {
         json!({"albumOutcome":"private failure text"})
     )
     .is_empty());
+}
+
+#[test]
+fn dated_whole_album_heading_preserves_validated_chapter_after_extraction() {
+    let tracks = [
+        song("mb:1", "Low Tide", 214.),
+        song("mb:2", "Nine Lamps", 305.),
+    ];
+    let id = "abcdefg0000";
+    let mut upload = Candidate {
+        provider: "youtube".into(),
+        id: format!("youtube:{id}"),
+        title: "Umbrella Weather: The Fixtures, 1978 (Archive Upload)".into(),
+        duration_seconds: Some(519.),
+        chapters: Some(
+            serde_json::from_value(json!([
+                {"id":"one","title":"Low Tide","startTime":0,"endTime":214,"confidence":"high"},
+                {"id":"two","title":"Nine Lamps","startTime":214,"endTime":519,"confidence":"high"}
+            ]))
+            .unwrap(),
+        ),
+        ..Default::default()
+    };
+    assert!(names_album(
+        &upload.title,
+        "",
+        &["The Fixtures"],
+        &["Umbrella Weather"]
+    ));
+    let source = video_source(id, &upload, &songs_of(&tracks)).unwrap();
+    let (_dir, store) = store(vec![source]);
+    let track = &tracks[1];
+    note_checked(&store, track);
+    let chosen = remembered(&store, track).unwrap();
+    assert_eq!(
+        crate::playback_sources::dated_album_caption(track, &chosen.title),
+        Some(false)
+    );
+    assert!(crate::playback_sources::album_extraction_matches(
+        &store,
+        track,
+        &chosen,
+        Some(&upload)
+    ));
+    mark(Some(&mut upload), &chosen);
+    let section = section_range(Some(&upload), None).unwrap();
+    assert_eq!((section.start_time, section.end_time), (214., 519.));
+}
+
+#[test]
+fn one_failed_playlist_keeps_other_mappings_without_a_negative_cache_hit() {
+    let (sources, complete) = playlist_results(vec![
+        Err("unavailable".into()),
+        Ok(Some((10., source("playlist", "abc1234", &[(0, true)])))),
+    ]);
+    assert!(!complete);
+    let (_dir, store) = store(sources);
+    let first = song("mb:1", "Low Tide", 214.);
+    let second = song("mb:2", "Nine Lamps", 305.);
+    let mut album = known_album(&store, &first).unwrap();
+    album.incomplete = !complete;
+    store
+        .set_provider_cache(
+            CACHE,
+            &found_key(&store, &first).unwrap(),
+            &json!(album),
+            PAUSE_TTL,
+        )
+        .unwrap();
+    let saved = known_album(&store, &second).unwrap();
+    note_checked(&store, &first);
+    note_checked(&store, &second);
+    assert_eq!(
+        lookup_result(&store, &first, &saved).1,
+        LookupOutcome::Matched
+    );
+    assert_eq!(
+        lookup_result(&store, &second, &saved).1,
+        LookupOutcome::Failed
+    );
 }

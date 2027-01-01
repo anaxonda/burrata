@@ -100,15 +100,22 @@ fn folded(text: &str) -> String {
 
 // Only the secondary title purports to match. Other parentheticals
 // (including versions on the actual song) follow the ordinary AI guards.
-pub(in super::super) fn secondary_title_only(track: &Track, row: &Candidate) -> bool {
+pub(in super::super) fn secondary_title_only(
+    track: &Track,
+    row: &Candidate,
+    names_song: impl Fn(&str) -> bool,
+) -> bool {
     let Some((local, _, _, other)) = dated_credit(row) else {
         return false;
     };
     let title = folded(&track.title);
-    let other = folded(other);
-    !title.is_empty()
-        && folded(local) != title
-        && (title == other || title.strip_prefix("the ") == Some(other.as_str()))
+    if folded(local) == title || names_song(local) {
+        return false;
+    }
+    let alternate = folded(other);
+    names_song(other)
+        || (!title.is_empty()
+            && (title == alternate || title.strip_prefix("the ") == Some(alternate.as_str())))
 }
 
 // Compare every token in order. Allow one missing linking "de" immediately
@@ -224,7 +231,11 @@ pub(crate) fn album_extraction_matches(
     chosen: &Candidate,
     fresh: Option<&Candidate>,
 ) -> bool {
-    if dated_album_caption(track, &chosen.title).is_none() {
+    // A validated chapter inherits a whole-album heading and runtime.
+    // This gate compares individual song uploads only.
+    if crate::album_fallback::album_source(chosen).is_some_and(|source| source["kind"] == "video")
+        || dated_album_caption(track, &chosen.title).is_none()
+    {
         return true;
     }
     let Some(fresh) = fresh.filter(|row| {

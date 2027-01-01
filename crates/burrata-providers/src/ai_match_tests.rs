@@ -1858,9 +1858,32 @@ fn bilingual_caption_is_never_promoted_by_an_ai_pick_or_retried_after_refusal() 
         fitness(&track).check(&store, &track, &candidate),
         Err(Refusal::Title)
     ));
+    let mut known = fitness(&track);
+    known.titles.push("종이배".into());
     let mut ordinary = candidate.clone();
-    ordinary.title = format!("Blue Paper Boat: {}, 1978 (Archive)", track.artist);
-    assert!(!policy_matching::secondary_title_only(&track, &ordinary));
+    for annotation in [
+        "Blue Paper Boat from the archive",
+        "종이배",
+        "종이배 from the archive",
+    ] {
+        ordinary.title = format!("Another song: {}, 1978 ({annotation})", track.artist);
+        assert!(matches!(
+            known.check(&store, &track, &ordinary),
+            Err(Refusal::Title)
+        ));
+    }
+    for (primary, note) in [
+        ("Blue Paper Boat", "Archive"),
+        ("종이배", "Blue Paper Boat"),
+        ("Another song", "Archive"),
+    ] {
+        ordinary.title = format!("{primary}: {}, 1978 ({note})", track.artist);
+        assert!(!policy_matching::secondary_title_only(
+            &track,
+            &ordinary,
+            |text| names_song(text, &known.titles)
+        ));
+    }
     ordinary.title = format!("Blue Paper Boat: {}, 1978 (Remix)", track.artist);
     assert!(matches!(
         fitness(&track).check(&store, &track, &ordinary),

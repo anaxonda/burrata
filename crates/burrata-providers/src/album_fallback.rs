@@ -110,6 +110,10 @@ pub struct Album {
     pub songs: Vec<(String, String, Option<f64>)>,
     /// Best first.
     pub sources: Vec<AlbumSource>,
+    /// At least one discovery failed. Keep any usable mappings during the
+    /// short retry delay without treating missing songs as negative hits.
+    #[serde(default)]
+    incomplete: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -542,6 +546,9 @@ fn lookup_result(
     {
         return (None, LookupOutcome::Refused);
     }
+    if album.incomplete {
+        return (None, LookupOutcome::Failed);
+    }
     (None, LookupOutcome::NoMatch)
 }
 
@@ -756,14 +763,16 @@ async fn look_now(
                 .map(|(track, song)| (track.id.clone(), song.title.clone(), song.seconds))
                 .collect(),
             sources: Vec::new(),
+            incomplete: false,
         };
         if names.artists.is_empty() || place(&album, track).is_none() {
             return Ok((album, true));
         }
         // The certain playlist comes first; the video is only needed for songs it does not have.
-        let playlists = playlists(store, &names, &songs, &facts.songs).await;
-        let mut complete = playlists.is_ok();
-        album.sources = playlists.unwrap_or_default();
+        let (sources, mut complete) = playlists(store, &names, &songs, &facts.songs)
+            .await
+            .unwrap_or_default();
+        album.sources = sources;
         let certain = |song| {
             let mut all = album.sources.iter().flat_map(|source| &source.songs);
             all.any(|found: &SongSource| found.sure && found.song == song)
@@ -784,6 +793,7 @@ async fn look_now(
                 }
             }
         }
+        album.incomplete = !complete;
         Ok::<_, String>((album, complete))
     };
     let (album, complete) = tokio::time::timeout(BUDGET, look)
@@ -792,7 +802,9 @@ async fn look_now(
     if album.sources.is_empty() && !complete {
         return Err("YouTube could not be searched for the album".into());
     }
-    let keep = if album.sources.is_empty() || !complete {
+    let keep = if !complete {
+        PAUSE_TTL
+    } else if album.sources.is_empty() {
         NOTHING_TTL
     } else {
         FOUND_TTL
@@ -863,10 +875,10 @@ async fn playlists(
     names: &Names,
     songs: &[AlbumSong],
     tracks: &[Track],
-) -> Result<Vec<AlbumSource>, String> {
+) -> Result<(Vec<AlbumSource>, bool), String> {
     let found = crate::youtube_public_catalog::search(&query(names), "playlist").await?;
     let settings = store.settings()?;
-    let mut sources: Vec<(f64, AlbumSource)> = Vec::new();
+    let mut reads = Vec::new();
     let mut named = found["items"]
         .as_array()
         .into_iter()
@@ -884,29 +896,29 @@ async fn playlists(
         .collect::<Vec<_>>();
     // Spend the same three reads on album titles before artist-only hits.
     named.sort_by_key(|(missing_album, missing_artist, _)| (*missing_album, *missing_artist));
-    let mut incomplete = false;
     for (_, _, id) in named.into_iter().take(MAX_PLAYLISTS) {
-        // Do not turn a failed read into a three-day negative cache hit.
-        let Ok((text, videos)) = read_playlist(id, &settings).await else {
-            incomplete = true;
-            continue;
-        };
-        let Some((bits, source)) =
+        let read = read_playlist(id, &settings).await.map(|(text, videos)| {
             playlist_source(id, &text, &videos, names, songs, tracks, &settings)
-        else {
-            continue;
-        };
-        let whole = source.songs.iter().filter(|song| song.sure).count() == songs.len();
-        sources.push((bits, source));
+        });
+        let whole = matches!(&read, Ok(Some((_, source))) if source.songs.iter().filter(|song| song.sure).count() == songs.len());
+        reads.push(read);
         if whole {
             break;
         }
     }
-    if incomplete && sources.is_empty() {
-        return Err("An album playlist could not be read".into());
-    }
+    Ok(playlist_results(reads))
+}
+
+fn playlist_results(
+    reads: Vec<Result<Option<(f64, AlbumSource)>, String>>,
+) -> (Vec<AlbumSource>, bool) {
+    let complete = reads.iter().all(Result::is_ok);
+    let mut sources = reads.into_iter().flatten().flatten().collect::<Vec<_>>();
     sources.sort_by(|left, right| right.0.total_cmp(&left.0));
-    Ok(sources.into_iter().map(|(_, source)| source).collect())
+    (
+        sources.into_iter().map(|(_, source)| source).collect(),
+        complete,
+    )
 }
 
 /// The first [`MAX_VIDEOS`] entries of a playlist.
@@ -1015,7 +1027,15 @@ fn anchored_slot(
         let video = videos.get(other.video)?;
         let name = title(&song.title);
         let caption = title(&video.title);
-        (position(video)? == at + direction * offset
+        // Public playlist rows label an unrelated uploader explicitly.
+        // Otherwise a supplied artist is a performer credit (e.g. Topic).
+        let artist = burrata_core::recording_identity::artist_search_fold;
+        let credit = artist(&video.artist);
+        let compatible = video.provenance["artistSource"] == "uploader"
+            || credit.is_empty()
+            || credit == artist(&song.artist);
+        (compatible
+            && position(video)? == at + direction * offset
             && video.provider_id != row.provider_id
             && crate::playback_sources::valid_youtube_video_id(&video.provider_id)
             && song.disc_number == tracks[pair.song].disc_number
