@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fromStore, writable } from "../node_modules/svelte/src/store/index-client.js";
 import isrcNormalization from "../docs/fixtures/isrc-normalization.json";
 beforeEach(() => {
+  localStorage.removeItem("burrata.radio.directory-view.v1");
   globalThis.ResizeObserver = class {observe() {} unobserve() {} disconnect() {}} as unknown as typeof ResizeObserver;
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {configurable: true, value: function(this: HTMLDialogElement) {this.setAttribute("open", "");}});
 });
@@ -46,14 +47,14 @@ describe("RadioView for a guest", () => {
     });
     const onSearch = vi.fn(), onOpen = vi.fn(), onPlayStation = vi.fn();
     await show({ onPlayStation, directory: { search: nothing, onSearch, onOpen } });
-    expect(document.body.textContent).toContain("Search for a station to start listening.");
+    expect(document.querySelector('[aria-label="Station directory view"] button[aria-pressed="true"]')?.textContent).toBe("Map");
     const input = document.querySelector<HTMLInputElement>('[aria-label="Search internet radio"]')!;
     input.value = "jazz";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await tick();
     document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    expect(onSearch).toHaveBeenCalledWith({ query: "jazz", country: "", tag: "", found: [found] });
+    expect(onSearch).toHaveBeenCalledWith({ query: "jazz", country: "", tag: "", mapOpen: true, found: [found] });
     expect(document.querySelector('[aria-label="Radio stations"]')?.textContent).toContain("Jazz Harbour");
     expect(document.querySelector('[aria-label^="Remove"]')).toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')!.click();
@@ -80,18 +81,20 @@ describe("RadioView for a guest", () => {
     await settle();
     expect(document.body.textContent).not.toContain("Jazz Harbour");
     expect(onDraft).toHaveBeenLastCalledWith({
-      query: "", country: "FR", tag: "", resultFilters: { query: "", country: "CA", tag: "" },
+      query: "", country: "FR", tag: "", mapOpen: true, resultFilters: { query: "", country: "CA", tag: "" },
     });
     document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     expect(mocks.call).toHaveBeenCalledWith("search_radio_stations", { query: "", country: "FR", tag: null, limit: 20 });
 
     setCountry("DE");
+    setCountry("FR");
     finishSearch([{ ...found, name: "Old France result" }]);
     await settle();
     expect(onSearch).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain("Old France result");
     expect(document.body.textContent).toContain("Search to update station results.");
 
+    setCountry("DE");
     const restored = { ...onDraft.mock.lastCall![0], found: [found] };
     cleanup?.();
     await show({ directory: { ...directory, search: restored } });
@@ -155,7 +158,7 @@ describe("RadioView for a guest", () => {
       } });
       await import("./RadioStationMap.svelte");
       await settle();
-      [...document.querySelectorAll<HTMLButtonElement>(".map-controls button")].find(button => button.textContent === "Globe")!.click();
+      [...document.querySelectorAll<HTMLButtonElement>(".directory-views button")].find(button => button.textContent === "Globe")!.click();
       await settle();
       expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ mapProjection: "globe", mapView: expect.objectContaining({ zoom: 1 }) }));
       expect(document.querySelector('[aria-label="Select West Coast on map"]')).not.toBeNull();
@@ -169,7 +172,7 @@ describe("RadioView for a guest", () => {
     const resolveLogo = vi.fn().mockResolvedValue(null);
     const onSearch = vi.fn(), onOpen = vi.fn(), onPlayStation = vi.fn();
     mocks.call.mockResolvedValue([quebec, ontario]);
-    await show({ onPlayStation, directory: { search: nothing, onSearch, onOpen, resolveLogo } });
+    await show({ onPlayStation, directory: { search: { ...nothing, mapOpen: false }, onSearch, onOpen, resolveLogo } });
     const country = document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!;
     expect(country.querySelector('option[value="CA"]')?.textContent).toBe("Canada");
     country.value = "CA";
@@ -178,14 +181,14 @@ describe("RadioView for a guest", () => {
     document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("search_radio_stations", { query: "", country: "CA", tag: null, limit: 20 });
-    expect(onSearch).toHaveBeenCalledWith({ query: "", country: "CA", tag: "", found: [quebec, ontario] });
+    expect(onSearch).toHaveBeenCalledWith({ query: "", country: "CA", tag: "", mapOpen: false, found: [quebec, ontario] });
     const cards = () => document.querySelector('[aria-label="Radio stations"]')?.textContent ?? "";
     expect(cards()).toContain("Jazz Harbour");
     expect(cards()).toContain("Lake City");
     expect(document.querySelector(".radio-station-map")).toBeNull();
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     try {
-      [...document.querySelectorAll("button")].find(button => button.textContent === "Show station map")!.click();
+      [...document.querySelectorAll("button")].find(button => button.textContent === "Map")!.click();
       await import("./RadioStationMap.svelte");
       await settle();
       expect(document.querySelector(".radio-station-map")?.textContent).toContain("1 of 2 stations");
@@ -211,21 +214,21 @@ describe("RadioView for a guest", () => {
     const island = { ...found, id: "rb:158796ee-34db-4310-b9b0-d59cfb462136", name: "Island", location: { region: "East", latitude: -17, longitude: 179 } };
     try {
       await show({ directory: {
-        search: { ...nothing, query: "Coast", found: [station, island], region: "West" },
+        search: { ...nothing, query: "Coast", found: [station, island], region: "West", mapOpen: false },
         onOpen: vi.fn(), onSearch, onDraft, resolveLogo: vi.fn().mockResolvedValue(null),
       } });
       const button = (name: string) => [...document.querySelectorAll("button")].find(row => row.textContent === name)!;
-      button("Show station map").click();
+      button("Map").click();
       await import("./RadioStationMap.svelte");
       await settle();
       expect(document.querySelector('[aria-label="Select West Coast on map"]')).not.toBeNull();
-      button("Hide station map").click();
+      button("List").click();
       await settle();
       const region = document.querySelector<HTMLSelectElement>('[aria-label="Region in station results"]')!;
       region.value = "East";
       region.dispatchEvent(new Event("change", { bubbles: true }));
       await settle();
-      button("Show station map").click();
+      button("Map").click();
       await settle();
       expect(document.querySelector('[aria-label="Select Island on map"]')).not.toBeNull();
       button("Globe").click();
@@ -240,41 +243,121 @@ describe("RadioView for a guest", () => {
     } finally { canvas.mockRestore(); }
   });
 
-  it("reveals the map surface on narrow screens and returns focus to its toggle on close", async () => {
+  it("expands one square globe and restores focus and selection without searching", async () => {
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-    const scrollIntoView = vi.fn();
-    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
     try {
       const onDraft = vi.fn();
-      await show({ directory: { search: nothing, onOpen: vi.fn(), onSearch: vi.fn(), onDraft } });
-      const button = (name: string) => [...document.querySelectorAll("button")].find(row => row.textContent === name)!;
-      const mapPanel = document.querySelector<HTMLElement>(".station-map-panel")!;
-      expect(mapPanel.hidden).toBe(true);
-      button("Show station map").click();
+      const station = { ...found, location: { latitude: 0, longitude: 0 } };
+      await show({ directory: { search: { ...nothing, query: "Jazz", found: [station], mapOpen: true, mapProjection: "globe" },
+        onOpen: vi.fn(), onSearch: vi.fn(), onDraft, resolveLogo: vi.fn().mockResolvedValue(null) } });
       await import("./RadioStationMap.svelte");
       await settle();
-
-      expect(document.activeElement).toBe(mapPanel);
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start", inline: "nearest" });
-      const surface = mapPanel.querySelector("canvas")!;
-      const controls = mapPanel.querySelector('[aria-label="Station map controls"]')!;
-      expect(surface.compareDocumentPosition(controls) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(mapPanel.querySelector('[aria-label="Pan west"]')).toBeNull();
-      expect(mapPanel.textContent).toContain("Search a country or station to see reported locations.");
-      expect(onDraft).toHaveBeenLastCalledWith({ query: "", country: "", tag: "", mapOpen: true });
-      expect(mocks.call).not.toHaveBeenCalled();
-
-      button("Hide station map").click();
+      const pin = () => document.querySelector<HTMLButtonElement>('[aria-label="Select Jazz Harbour on map"]');
+      pin()!.click();
       await settle();
-      expect(mapPanel.hidden).toBe(true);
-      expect(document.activeElement).toBe(button("Show station map"));
-      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest", inline: "nearest" });
-    } finally {
-      if (originalScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScroll);
-      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-      canvas.mockRestore();
-    }
+      expect(pin()?.getAttribute("aria-pressed")).toBe("true");
+      const expand = document.querySelector<HTMLButtonElement>('[aria-label="Expand station globe"]')!;
+      expand.click();
+      await settle();
+      const dialog = document.querySelector<HTMLDialogElement>(".expanded-station-map")!;
+      expect(dialog.open).toBe(true);
+      expect(document.activeElement).toBe(dialog.querySelector(".restore-station-map"));
+      expect(document.querySelectorAll(".radio-station-map canvas")).toHaveLength(1);
+      expect(dialog.querySelector("canvas")?.width).toBe(dialog.querySelector("canvas")?.height);
+      expect(pin()?.getAttribute("aria-pressed")).toBe("true");
+      dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+      await settle();
+      expect(document.querySelector(".expanded-station-map")).toBeNull();
+      expect(document.activeElement).toBe(expand);
+      expect(pin()?.getAttribute("aria-pressed")).toBe("true");
+      expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ selectedResultId: station.id }));
+      expect(mocks.call).not.toHaveBeenCalled();
+    } finally { canvas.mockRestore(); }
+  });
+
+  it("remembers only the explicit view and accepts suggested or custom genres without prefetch", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    try {
+      const directory = { search: nothing, onOpen: vi.fn(), onSearch: vi.fn() };
+      await show({ directory });
+      const view = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".directory-views button")].find(row => row.textContent === name)!;
+      expect(view("Map").getAttribute("aria-pressed")).toBe("true");
+      const country = document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!;
+      country.value = "CA";
+      country.dispatchEvent(new Event("change", { bubbles: true }));
+      view("Globe").click();
+      await settle();
+      view("List").click();
+      await settle();
+      expect(localStorage.getItem("burrata.radio.directory-view.v1")).toBe("list");
+      cleanup?.();
+      await show({ directory });
+      expect(view("List").getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelector(".radio-station-map")).toBeNull();
+      document.querySelector<HTMLButtonElement>('[aria-label="Show station genres"]')!.click();
+      await settle();
+      const genreActions = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Station genres"] button')];
+      expect(genreActions.map(button => button.textContent)).toContain("Jazz");
+      genreActions.find(button => button.textContent === "Jazz")!.click();
+      await settle();
+      const genre = document.querySelector<HTMLInputElement>('[aria-label="Station genre filter"]')!;
+      expect(genre.value).toBe("Jazz");
+      expect(mocks.call).not.toHaveBeenCalled();
+      genre.value = "Custom local groove";
+      genre.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      mocks.call.mockResolvedValue([]);
+      document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+      expect(mocks.call).toHaveBeenCalledExactlyOnceWith("search_radio_stations", { query: "", country: null, tag: "Custom local groove", limit: 20 });
+      cleanup?.();
+      await show({ directory: { ...directory, search: { ...nothing, mapOpen: true } } });
+      expect(view("Map").getAttribute("aria-pressed")).toBe("true");
+      expect(localStorage.getItem("burrata.radio.directory-view.v1")).toBe("list");
+    } finally { canvas.mockRestore(); }
+  });
+
+  it("sorts loaded guest directory rows without changing the map, selection or provider request", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    try {
+      const onDraft = vi.fn();
+      const rows = [
+        { ...found, name: "Echo", location: { latitude: 0, longitude: -80 } },
+        { ...found, id: "b", name: "Zulu", votes: 7, location: { latitude: 0, longitude: 0 } },
+        { ...found, id: "c", name: "Alpha", votes: 7 },
+        { ...found, id: "d", name: "Bravo", votes: 0 },
+        { ...found, id: "e", name: "Delta", votes: -1 },
+      ];
+      const directory = { search: { ...nothing, query: "Radio", found: rows, mapOpen: true },
+        onOpen: vi.fn(), onSearch: vi.fn(), onDraft, resolveLogo: vi.fn().mockResolvedValue(null) };
+      await show({ directory });
+      await import("./RadioStationMap.svelte");
+      await settle();
+      const names = () => [...document.querySelectorAll(".station-result-copy strong")].map(row => row.textContent);
+      const pins = () => [...document.querySelectorAll(".map-pin")].map(pin => pin.getAttribute("aria-label"));
+      const order = () => document.querySelector<HTMLSelectElement>('[aria-label="Sort loaded stations"]')!;
+      const setOrder = async (sort: string) => { order().value = sort; order().dispatchEvent(new Event("change", { bubbles: true })); await settle(); };
+      expect(names()).toEqual(["Echo", "Zulu", "Alpha", "Bravo", "Delta"]);
+      document.querySelector<HTMLButtonElement>('[aria-label="Select Zulu on map"]')!.click();
+      await settle();
+      const originalPins = pins();
+      await setOrder("popular");
+      expect(names()).toEqual(["Zulu", "Alpha", "Bravo", "Echo", "Delta"]);
+      expect(document.querySelector('[aria-label="Bravo"]')?.textContent).toContain("0 votes");
+      expect(document.querySelector('[aria-label="Delta"]')?.textContent).not.toContain("votes");
+      expect(pins()).toEqual(originalPins);
+      expect(document.querySelector('[aria-label="Zulu"]')?.getAttribute("aria-current")).toBe("true");
+      await setOrder("name");
+      expect(names()).toEqual(["Alpha", "Bravo", "Delta", "Echo", "Zulu"]);
+      const restored = { ...onDraft.mock.lastCall![0], found: rows };
+      cleanup?.();
+      await show({ directory: { ...directory, search: restored } });
+      expect(order().value).toBe("name");
+      expect(document.querySelector('[aria-label="Zulu"]')?.getAttribute("aria-current")).toBe("true");
+      await setOrder("match");
+      expect(names()).toEqual(["Echo", "Zulu", "Alpha", "Bravo", "Delta"]);
+      expect(mocks.call).not.toHaveBeenCalled();
+    } finally { canvas.mockRestore(); }
   });
 
   it("restores an open globe without focusing or scrolling it and retains results without coordinates", async () => {

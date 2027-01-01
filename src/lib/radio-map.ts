@@ -36,8 +36,8 @@ export function mapPosition(point: MapPoint, view: MapView): MapPoint {
 const longitude = (x: number) => (x - 0.5) * Math.PI * 2;
 const latitude = (y: number) => (0.5 - y) * Math.PI;
 
-/** Orthographic globe coordinates in the same 2:1 viewport as the map. */
-export function globePosition(point: MapPoint, view: MapView): MapPoint | null {
+/** Orthographic globe coordinates, using the viewport height as the diameter at unit zoom. */
+export function globePosition(point: MapPoint, view: MapView, aspect = 2): MapPoint | null {
   const phi = latitude(point.y), center = latitude(view.y);
   const delta = longitude(point.x) - longitude(view.x);
   const sinPhi = Math.sin(phi), cosPhi = Math.cos(phi);
@@ -45,7 +45,7 @@ export function globePosition(point: MapPoint, view: MapView): MapPoint | null {
   const cosDelta = Math.cos(delta);
   if (sinCenter * sinPhi + cosCenter * cosPhi * cosDelta < 0) return null;
   return {
-    x: 0.5 + cosPhi * Math.sin(delta) * view.zoom / 4,
+    x: 0.5 + cosPhi * Math.sin(delta) * view.zoom / (2 * aspect),
     y: 0.5 - (cosCenter * sinPhi - sinCenter * cosPhi * cosDelta) * view.zoom / 2,
   };
 }
@@ -82,7 +82,7 @@ export function fitRadioMap(positions: readonly MapPoint[], projection: MapProje
   const center = { x, y, zoom: 1 };
   let zoom = 4;
   for (const point of positions) {
-    const projected = globePosition(point, center);
+    const projected = globePosition(point, center, 1);
     if (!projected) return { ...positions[0]!, zoom: 1 };
     const extent = Math.max(Math.abs(projected.x - 0.5), Math.abs(projected.y - 0.5));
     if (extent > 0) zoom = Math.min(zoom, 0.36 / extent);
@@ -93,27 +93,28 @@ export function fitRadioMap(positions: readonly MapPoint[], projection: MapProje
 export interface MapCluster<T> extends MapPoint { id: string; stations: T[] }
 
 export function clusterStations<T extends { id: string; location?: StationLocation | null }>(
-  stations: readonly T[], view: MapView, width: number, projection: MapProjection = "map",
+  stations: readonly T[], view: MapView, width: number, projection: MapProjection = "map", height = width / 2,
 ): MapCluster<T>[] {
   // Keep the first station as each fixed anchor. Moving the center as a
   // group grows can leave two previously separate touch targets overlapping.
   const groups: MapCluster<T>[] = [];
   const viewport = Number.isFinite(width) && width > 0 ? width : 360;
+  const viewportHeight = Number.isFinite(height) && height > 0 ? height : viewport / 2;
   const clamp = (fraction: number, size: number) => Math.max(mapPinSize / 2, Math.min(size - mapPinSize / 2, fraction * size));
   for (const station of stations) {
     const point = stationPoint(station.location);
     if (!point) continue;
-    const projected = projection === "globe" ? globePosition(point, view) : mapPosition(point, view);
+    const projected = projection === "globe" ? globePosition(point, view, viewport / viewportHeight) : mapPosition(point, view);
     if (!projected) continue;
     const { x, y } = projected;
     if (x < 0 || x > 1 || y < 0 || y > 1) continue;
-    // Compare the same edge-clamped rectangles used by the 2:1 viewport.
+    // Compare the same edge-clamped rectangles used by the viewport.
     // The station directory returns a small bounded page (normally 20).
-    const left = clamp(x, viewport), top = clamp(y, viewport / 2);
+    const left = clamp(x, viewport), top = clamp(y, viewportHeight);
     let nearest: MapCluster<T> | undefined;
     let distance = Infinity;
     for (const group of groups) {
-      const dx = left - clamp(group.x, viewport), dy = top - clamp(group.y, viewport / 2);
+      const dx = left - clamp(group.x, viewport), dy = top - clamp(group.y, viewportHeight);
       if (Math.abs(dx) >= mapPinSize + 2 || Math.abs(dy) >= mapPinSize + 2) continue;
       const squared = dx * dx + dy * dy;
       if (squared < distance) {

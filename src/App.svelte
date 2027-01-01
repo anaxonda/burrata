@@ -13788,7 +13788,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const { query, country, tag, region, mapOpen, mapView, found } = stationSearch;
         if (draft.query !== query || draft.country !== country || draft.tag !== tag
           || draft.region !== region || draft.mapOpen !== mapOpen || draft.mapView !== mapView
-          || draft.manualMapView !== stationSearch.manualMapView || draft.mapProjection !== stationSearch.mapProjection) {
+          || draft.manualMapView !== stationSearch.manualMapView || draft.mapProjection !== stationSearch.mapProjection
+          || draft.selectedResultId !== stationSearch.selectedResultId || draft.sort !== stationSearch.sort) {
           stationSearch = { ...draft, found };
         }
       }),
