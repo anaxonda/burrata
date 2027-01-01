@@ -35,8 +35,8 @@ describe("pageCapabilities", () => {
     expect(lists.editsPlaylist("a")).toBe(true);
     expect(lists.editsPlaylist("b")).toBe(false);
   });
-  it("offers Radio only while the host allows online search", () => {
-    expect(pageCapabilities(true, guest({radioStations:{mode:"all"}})).views).toContain("radio");
+  it("offers Radio for online search or shared stations and puts favorites in Playlists", () => {
+    expect(pageCapabilities(true, guest({radioStations:{mode:"all"}})).views).toEqual(["playlists", "radio"]);
     expect(pageCapabilities(true, guest({ searchOnline: true })).views).toEqual(["playlists", "history", "radio"]);
     // With nothing to listen to there is no history or likes entry either; the owner always has both.
     expect(pageCapabilities(true, guest({})).views).toEqual([]);

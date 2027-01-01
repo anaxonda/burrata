@@ -2,6 +2,8 @@
 // @ts-expect-error Use Svelte's browser runtime because Vitest otherwise picks its server export.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error Use the browser store runtime with the Svelte test mount.
+import { fromStore, writable } from "../node_modules/svelte/src/store/index-client.js";
 import isrcNormalization from "../docs/fixtures/isrc-normalization.json";
 beforeEach(() => {
   globalThis.ResizeObserver = class {observe() {} unobserve() {} disconnect() {}} as unknown as typeof ResizeObserver;
@@ -14,6 +16,7 @@ vi.mock("./lib/api", () => ({ call: mocks.call }));
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import { headerDock } from "./lib/header-dock.svelte";
 import RadioView from "./RadioView.svelte";
+import { resetStationLogoCache } from "./lib/radio-station-art";
 import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
 
 const stations: RadioStation[] = [
@@ -23,7 +26,7 @@ const stations: RadioStation[] = [
   { id: "global", name: "Global Mix", streamUrl: "https://stream.radioparadise.com/eclectic-flac", sourceUrl: "https://radioparadise.com/listen/stream-links" },
 ];
 let cleanup: (() => void) | undefined;
-afterEach(() => { cleanup?.(); cleanup = undefined; vi.useRealTimers(); vi.clearAllMocks(); document.body.innerHTML = ""; });
+afterEach(() => { cleanup?.(); cleanup = undefined; vi.useRealTimers(); resetStationLogoCache(); vi.clearAllMocks(); document.body.innerHTML = ""; });
 
 describe("RadioView for a guest", () => {
   const found: RadioStation = { id: "rb:960e57c5-0601-11e8-ae97-52543be04c81", name: "Jazz Harbour", streamUrl: "https://radio.example/jazz", sourceUrl: "https://www.radio-browser.info/", country: "Canada", codec: "MP3", bitrateKbps: 192, faviconUrl: "http://radio.example/logo.png" };
@@ -66,6 +69,75 @@ describe("RadioView for a guest", () => {
       directory: { search: nothing, onOpen: vi.fn(), onSearch: vi.fn() } });
     expect(document.querySelector(".radio-track-card")?.textContent).toContain("Harbour Lights");
     expect(document.querySelector(".identify-button, .history")).toBeNull();
+  });
+
+  it("opens a saved station and exposes the favorite toggle on its page", async () => {
+    const station = { ...found, faviconUrl: null, streamUrl: "", sourceUrl: "" };
+    const onOpen = vi.fn(), onToggle = vi.fn();
+    const directory = {
+      search: nothing, onOpen, onSearch: vi.fn(), resolveLogo: vi.fn().mockResolvedValue(null),
+      favorites: { stations: [station], show: true, onShow: vi.fn(), onToggle },
+    };
+    const route = writable(""), current = fromStore(route);
+    const instance = mount(RadioView, { target: document.body, props: {
+      onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: [station], directory,
+      get selectedStationId() { return current.current; },
+    } });
+    cleanup = () => { void unmount(instance); };
+    await settle();
+    expect(document.querySelector(".station-search")).toBeNull();
+    document.querySelector<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')!.click();
+    expect(onOpen).toHaveBeenCalledWith(station);
+    route.set(station.id);
+    await settle();
+    const favorite = document.querySelector<HTMLButtonElement>('[aria-label="Remove Jazz Harbour from Radio favorites"]')!;
+    expect(favorite.getAttribute("aria-pressed")).toBe("true");
+    favorite.click();
+    expect(onToggle).toHaveBeenCalledWith(station);
+    expect(mocks.call).not.toHaveBeenCalled();
+  });
+
+  it("replaces a broken guest song cover with the station logo and clears it on song and station changes", async () => {
+    const station = { ...found, faviconUrl: null };
+    const other = { ...station, id: "shared:main", name: "Other Station", faviconUrl: "https://images.example/other.png" };
+    const logo = "data:image/png;base64,AA";
+    let finishLogo!: (value: string) => void;
+    const waiting = new Promise<string>(resolve => { finishLogo = resolve; });
+    const state = writable({ station, title: "First Song", artworkUrl: "https://images.example/first.png" });
+    const current = fromStore(state);
+    const instance = mount(RadioView, { target: document.body, props: {
+      onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: [station, other],
+      get selectedStationId() { return current.current.station.id; },
+      get playingStationId() { return current.current.station.id; },
+      get currentStationMetadata() {
+        const row = current.current;
+        return { stationId: row.station.id, title: row.title, artist: "Artist", sourceUrl: "", artworkUrl: row.artworkUrl, metadataConfidence: "station-reported" };
+      },
+      directory: { search: nothing, onOpen: vi.fn(), onSearch: vi.fn(),
+        resolveLogo: id => id === station.id ? Promise.resolve(logo) : waiting },
+    } });
+    cleanup = () => { void unmount(instance); };
+    await settle();
+    const cover = () => document.querySelector<HTMLImageElement>(".radio-track-card img");
+    expect(cover()?.getAttribute("src")).toBe("https://images.example/first.png");
+    cover()!.dispatchEvent(new Event("error"));
+    await settle();
+    expect(cover()?.getAttribute("src")).toBe(logo);
+    state.set({ station, title: "Second Song", artworkUrl: "https://images.example/second.png" });
+    await settle();
+    expect(cover()?.getAttribute("src")).toBe("https://images.example/second.png");
+    state.set({ station: other, title: "Another Station Song", artworkUrl: "" });
+    await settle();
+    expect(cover()?.getAttribute("src")).toBe(other.faviconUrl);
+    document.querySelector<HTMLImageElement>(".station-favicon")!.dispatchEvent(new Event("error"));
+    await settle();
+    state.set({ station, title: "Third Song", artworkUrl: "https://images.example/third.png" });
+    await settle();
+    finishLogo("data:image/png;base64,BB");
+    await settle();
+    expect(cover()?.getAttribute("src")).toBe("https://images.example/third.png");
+    expect(document.querySelector(".station-favicon")?.getAttribute("src")).toBe(logo);
+    expect(document.querySelector(".radio-track-card")?.textContent).not.toContain("Another Station Song");
   });
 
   it("shows shared stations without directory search or station editing", async () => {

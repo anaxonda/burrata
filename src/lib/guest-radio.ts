@@ -1,3 +1,4 @@
+import type { RadioStation } from "../RadioView.svelte";
 import { normalizeArtistLookup } from "./album-navigation";
 import type { Candidate, Track } from "./types";
 
@@ -26,4 +27,40 @@ export function youtubeSeed(track: Track | null | undefined): Candidate | undefi
     durationSeconds: track.durationSeconds ?? null, artworkUrl: track.artworkUrl ?? null, formats: [], permission: "", confidence: "high", score: 1,
     reasons: [], official: false,
   };
+}
+
+
+export type GuestRadioFavorite = { id: string; name?: string };
+
+/** Radio Browser's canonical public ID. A saved row cannot substitute a stream address. */
+export const isPublicRadioStation = (id: string) =>
+  /^rb:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+
+export const isSharedRadioStation = (id: string) => /^shared:[a-zA-Z0-9:_-]{1,113}$/.test(id);
+
+export function allowedGuestRadioStation(id: string, canSearch: boolean, sharedIds: ReadonlySet<string>): boolean {
+  return isPublicRadioStation(id) ? canSearch : isSharedRadioStation(id) && sharedIds.has(id);
+}
+
+/** Shared station names always come from the current grant. Public names are display text only. */
+export function guestRadioFavorite(id: string, name?: unknown): GuestRadioFavorite | null {
+  if (isSharedRadioStation(id)) return { id };
+  if (!isPublicRadioStation(id)) return null;
+  const label = typeof name === "string" ? name.trim().slice(0, 200) : "";
+  return label && !/[/\\\p{Cc}]/u.test(label) ? { id, name: label } : { id };
+}
+
+export function visibleGuestRadioFavorites(
+  favorites: readonly GuestRadioFavorite[],
+  known: readonly RadioStation[],
+  canSearch: boolean,
+  sharedIds: ReadonlySet<string>,
+): RadioStation[] {
+  const byId = new Map(known.map(station => [station.id, station]));
+  return favorites.flatMap(({ id, name }) => {
+    if (!allowedGuestRadioStation(id, canSearch, sharedIds)) return [];
+    const fresh = byId.get(id);
+    if (fresh) return [fresh];
+    return isPublicRadioStation(id) ? [{ id, name: name || "Internet radio station", streamUrl: "", sourceUrl: "" }] : [];
+  });
 }

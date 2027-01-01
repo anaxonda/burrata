@@ -1,3 +1,4 @@
+import { guestRadioFavorite, type GuestRadioFavorite } from "./guest-radio";
 import type { Track } from "./types";
 import { randomUuid } from "./uuid";
 
@@ -43,6 +44,33 @@ export class GuestStore {
   /** Whether a `storage` event's key is one of this host's likes. */
   isLikeKey(key: string | null): boolean {
     return Boolean(this.prefix && key?.startsWith(`${this.prefix}like.`));
+  }
+
+  isRadioFavoriteKey(key: string | null): boolean {
+    return Boolean(this.prefix && key?.startsWith(`${this.prefix}radio.`));
+  }
+
+  radioFavorites(): GuestRadioFavorite[] {
+    return this.keys("radio.").flatMap(key => {
+      try {
+        const id = key.slice(this.prefix.length + "radio.".length);
+        const saved = JSON.parse(this.storage.getItem(key) ?? "null") as { name?: unknown } | null;
+        const favorite = saved && guestRadioFavorite(id, saved.name);
+        return favorite ? [favorite] : [];
+      } catch { return []; }
+    });
+  }
+
+  setRadioFavorite(station: GuestRadioFavorite, saved: boolean): boolean {
+    if (!this.prefix) return false;
+    const favorite = guestRadioFavorite(station.id, station.name);
+    if (!favorite) return false;
+    const name = `radio.${favorite.id}`;
+    if (saved) return this.put(name, { name: favorite.name });
+    try {
+      this.storage.removeItem(this.prefix + name);
+      return true;
+    } catch { return false; }
   }
 
   /** Newest first. */
@@ -152,7 +180,7 @@ export class GuestStore {
   }
 
   /** The keys of one kind, sorted. */
-  private keys(kind: "play." | "like."): string[] {
+  private keys(kind: "play." | "like." | "radio."): string[] {
     if (!this.prefix) return [];
     const prefix = this.prefix + kind, found: string[] = [];
     try {

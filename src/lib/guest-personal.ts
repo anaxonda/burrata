@@ -4,6 +4,7 @@
  * and favorites, and stores none of this. It is only asked, with the ids of the remembered songs, which of
  * them this guest may still be shown.
  */
+import type { GuestRadioFavorite } from "./guest-radio";
 import { GuestStore } from "./guest-store";
 import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
 import type { Track } from "./types";
@@ -23,6 +24,18 @@ export class GuestPersonal {
 
   isLikeKey(key: string | null): boolean {
     return this.store.isLikeKey(key);
+  }
+
+  radioFavorites(): GuestRadioFavorite[] {
+    return this.store.radioFavorites();
+  }
+
+  setRadioFavorite(station: GuestRadioFavorite, saved: boolean): boolean {
+    return this.store.setRadioFavorite(station, saved);
+  }
+
+  isRadioFavoriteKey(key: string | null): boolean {
+    return this.store.isRadioFavoriteKey(key);
   }
 
   /** Every play kept, also those not shown: Clear history removes them all. */

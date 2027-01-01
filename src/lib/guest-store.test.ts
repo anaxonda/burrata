@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { GuestStore, HISTORY_LIMIT, downloadToThisDevice, storedTrack } from "./guest-store";
 import type { Track } from "./types";
+import { visibleGuestRadioFavorites } from "./guest-radio";
 
 const memory = (room = Infinity) => {
   const map = new Map<string, string>();
@@ -46,6 +47,31 @@ describe("GuestStore", () => {
     // One id is never a prefix of another.
     expect(visit("aaaa").history()).toEqual([]);
     expect(visit("aaaa1111.play").history()).toEqual([]);
+  });
+
+  it("keeps radio favorites across reloads for just this host and applies the current station grants", () => {
+    const storage = memory();
+    const store = new GuestStore(storage, "host.a");
+    const directory = { id: "rb:960e57c5-0601-11e8-ae97-52543be04c81", name: "Jazz Harbour",
+      streamUrl: "https://example.test/stream?token=dummy", sourceUrl: "/private/playlist", faviconUrl: "https://example.test/secret" };
+    const shared = { id: "shared:custom:night", name: "Shared Night Drive", streamUrl: "", sourceUrl: "" };
+    expect(store.setRadioFavorite(directory, true)).toBe(true);
+    expect(store.setRadioFavorite(shared, true)).toBe(true);
+    expect(store.setRadioFavorite({ id: "rb:https://example.test/private" }, true)).toBe(false);
+    expect([...storage.map.values()]).toEqual([JSON.stringify({ name: directory.name }), "{}"]);
+    expect([...storage.map.keys()].every(key => store.isRadioFavoriteKey(key))).toBe(true);
+    expect(new GuestStore(storage, "host").radioFavorites()).toEqual([]);
+    expect(new GuestStore(storage, "").setRadioFavorite(directory, true)).toBe(false);
+    const afterReload = new GuestStore(storage, "host.a");
+    const saved = afterReload.radioFavorites();
+    expect(visibleGuestRadioFavorites(saved, [], false, new Set())).toEqual([]);
+    expect(visibleGuestRadioFavorites(saved, [], true, new Set())).toEqual([{
+      id: directory.id, name: directory.name, streamUrl: "", sourceUrl: "",
+    }]);
+    expect(visibleGuestRadioFavorites(saved, [shared], false, new Set([shared.id]))).toEqual([shared]);
+    expect(visibleGuestRadioFavorites(saved, [shared], false, new Set())).toEqual([]);
+    expect(afterReload.setRadioFavorite(directory, false)).toBe(true);
+    expect(store.radioFavorites()).toEqual([{ id: shared.id }]);
   });
 
   const oldRecord = () => JSON.stringify({ version: 1, queue: [], history: [{ trackId: "local:old", playedAt: 1 }, { trackId: "local:old", playedAt: 2 }], likes: ["local:liked", "local:old"], notes: [] });

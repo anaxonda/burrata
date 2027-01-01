@@ -10,7 +10,7 @@
   import Notice from "./Notice.svelte";
   import Tabs from "./Tabs.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
-  import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
+  import { createStationLogoResolver, directStationLogo, radioCover, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
   import { randomUuid } from "./lib/uuid";
   import { isGuestCollection } from "./lib/guest-collections";
   import { forgetLibraryFirstPage, librarySignature, readLibraryFirstPage, reuseLibraryPrefix, writeLibraryFirstPage } from "./lib/library-first-page-cache";
@@ -489,6 +489,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let selectedRadioStationId=$state(capabilities().guest ? "" : "main");
   /** A guest's directory search, kept for Back. */
   let stationSearch=$state.raw<StationSearchState>({query:"",country:"",tag:"",found:null});
+  let showRadioFavorites = $state(false);
   let showAddRadio=$state(false);
   let remoteOwner=$state("");let remotePlaylistUrl=$state("");
   /** The name a search row showed for the playlist it opens. */
@@ -731,7 +732,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
   import type { CurrentTrackLyrics } from "./LyricsPanel.svelte";
   import { guestLyricsChoice, rememberGuestLyrics, guestPaste, setGuestPaste, writeGuestLyrics } from "./lib/guest-lyrics";
-  import { sameRecording, youtubeSeed } from "./lib/guest-radio";
+  import { allowedGuestRadioStation, isSharedRadioStation, sameRecording, visibleGuestRadioFavorites, youtubeSeed } from "./lib/guest-radio";
+  import type { HttpTransport } from "./lib/http-transport";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits } from "./lib/artist-catalog";
@@ -3632,7 +3634,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     artistScrollRestore = { top };
   }
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history">("overview");
-  type Route = { settingsHome?: boolean; phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
+  type Route = { settingsHome?: boolean; phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; radioFavorites?: boolean; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
     route: Route;
     back: Route[];
@@ -5644,7 +5646,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       ? `music video version · ${time(seconds)}` : undefined;
   });
   function captureRoute(): Route {
-    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, settingsCategory: view === "settings" ? settingsCategory : undefined, settingsHome: view === "settings" ? settingsHome : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table ? getScrollTop(table) : 0 };
+    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, radioFavorites: view === "radio" && showRadioFavorites, settingsCategory: view === "settings" ? settingsCategory : undefined, settingsHome: view === "settings" ? settingsHome : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table ? getScrollTop(table) : 0 };
   }
   function rememberRoute(overrides: Partial<Route> = {}) {
     routeRestorationEpoch++; restoringRoute = false; restoringNativeArtistSnapshot = false;
@@ -5775,6 +5777,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
       if (phone) { phoneListing = route.phoneListing ?? "tracks"; phoneHome = route.phoneHome ?? false; }
       if (route.radioStationId !== undefined) selectedRadioStationId = route.radioStationId;
+      showRadioFavorites = route.radioFavorites === true;
       if (route.settingsCategory && allowsSetting(browserRows, route.settingsCategory)) { settingsCategory = route.settingsCategory; settingsHome = route.settingsHome ?? false; }
       spotifyNavigationSnapshotKey = route.spotifyNavigationSnapshotKey ?? null;
       searchNavigationSnapshotKey = route.searchNavigationSnapshotKey ?? null;
@@ -7052,7 +7055,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // dead station favicon): resolved station art for radio, else the cover lookup.
   const playingFallbackCover = $derived.by(() => {
     if (!playingTrack || (playingTrack.artworkUrl && !failedArtwork[playingTrack.artworkUrl])) return null;
-    if (playingRadioStation && radioLargeArtwork?.stationId === playingRadioStation.id && radioLargeArtwork.url) return radioLargeArtwork.url;
+    if (playingRadioStation && availableStationCover) return availableStationCover;
     return fetchedPlayingCover && fetchedPlayingCover.key === coverLookupKey && !failedArtwork[fetchedPlayingCover.url ?? ""] ? fetchedPlayingCover.url : null;
   });
   const playingDisplayCover = $derived(artworkDisplayUrls[playingTrack?.artworkUrl ?? ""]
@@ -7064,7 +7067,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => {
     const backend = webDevice.active?.player?.backend;
     const id = playingArtworkId;
-    const cover = playingFallbackCover;
+    const cover = !hostTools && liveRadioPlayback ? playingDisplayCover : playingFallbackCover;
     if (!backend || !id || !cover) return;
     backend.setMediaArtwork(id, cover);
     return () => backend.setMediaArtwork(id, null);
@@ -10718,7 +10721,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     view === "artist" ? openSpotifyAlbumTitle || activeArtistName || pageHeading
       : view === "library" ? libraryBrowser.entity?.name || pageHeading
       : view === "search" ? searchRelease?.title || query.trim() || pageHeading
-      : view === "radio" ? radioStations.find(station => station.id === selectedRadioStationId)?.name || pageHeading
+      : view === "radio" ? visibleRadioStations.find(station => station.id === selectedRadioStationId)?.name || pageHeading
       : pageHeading
   );
   // Shown as "Next from: …" in the queue for the list that started playback.
@@ -11214,29 +11217,105 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const provenance = playingTrack.provenance as {stationId?:string;radioStationId?:string} | undefined;
     return provenance?.radioStationId || provenance?.stationId || playingTrack.providerId || "";
   });
-  const playingRadioStation = $derived(radioStations.find(station => station.id === playingRadioStationId) ?? null);
-  // Full-screen radio: a larger station image while no song artwork is known.
-  let radioLargeArtwork = $state<{ stationId: string; url: string | null } | null>(null);
-  $effect(() => {
-    const station = playingRadioStation;
-    // Resolved whenever a station plays: full screen uses it as the cover and the
-    // mini player falls back to it when the listed favicon fails.
-    if (!station) return;
-    if (untrack(() => radioLargeArtwork?.stationId === station.id)) return;
-    const stationId = station.id;
-    radioLargeArtwork = { stationId, url: null };
-    // A larger image when the station has one, else its regular logo (both resolved by the host, so a
-    // plain-http logo still shows); the player draws a placeholder only when neither exists.
-    void (capabilities().guest ? resolveStationLogo(stationId) : call<string | null>("resolve_radio_station_artwork_large", { stationId }))
-      .then(url => (typeof url === "string" && url.startsWith("data:image/") ? url : resolveStationLogo(stationId)))
-      .catch(() => resolveStationLogo(stationId))
-      .then(url => {
-        if (radioLargeArtwork?.stationId === stationId) radioLargeArtwork = { stationId, url: typeof url === "string" && url.startsWith("data:image/") ? url : null };
-      }).catch(() => {});
+  const guestRadioHttp = $derived(webDevice.active?.guest && webDevice.me?.kind === "guest" && !webDevice.ended ? webDevice.active.http : null);
+  const guestRadioCanSearch = $derived(Boolean(guestRadioHttp && webDevice.me?.permissions?.searchOnline));
+  const guestRadioShare = $derived(guestRadioHttp ? webDevice.me?.permissions?.radioStations : undefined);
+  const guestRadioShareKey = $derived(JSON.stringify(guestRadioShare ?? null));
+  let guestRadioShares = $state.raw<{ http: HttpTransport; key: string; rows: RadioStation[] } | null>(null);
+  const sharedGuestRadioStations = $derived(
+    guestRadioShares && guestRadioShares.http === guestRadioHttp && guestRadioShares.key === guestRadioShareKey
+      ? guestRadioShares.rows : [],
+  );
+  const sharedGuestRadioIds = $derived(new Set(sharedGuestRadioStations.map(station => station.id)));
+  const guestMayTune = (id: string) => allowedGuestRadioStation(id, guestRadioCanSearch, sharedGuestRadioIds);
+  let radioFavoritesRevision = $state(0);
+  const guestRadioFavorites = $derived.by(() => {
+    radioFavoritesRevision;
+    const saved = guestRadioHttp?.guestRadioFavorites?.() ?? [];
+    return visibleGuestRadioFavorites(saved, [...radioStations, ...sharedGuestRadioStations], guestRadioCanSearch, sharedGuestRadioIds);
   });
-  const radioStationCover = $derived(playingRadioStation && radioLargeArtwork?.stationId === playingRadioStation.id && !currentRadioSong?.artworkUrl && !activeDetectedArtwork
-    && !((playingTrack?.provenance as { radioMetadata?: { artworkUrl?: string | null } } | undefined)?.radioMetadata?.artworkUrl)
-    ? radioCover({ stationLogo: radioLargeArtwork.url }) : null);
+  $effect(() => {
+    const http = guestRadioHttp;
+    if (!http) return;
+    const refresh = (event: StorageEvent) => {
+      if (event.key === null || http.isGuestRadioFavoriteKey?.(event.key)) radioFavoritesRevision++;
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  });
+  function toggleGuestRadioFavorite(station: RadioStation) {
+    if (!guestMayTune(station.id)) return;
+    const saved = guestRadioFavorites.some(favorite => favorite.id === station.id);
+    if (!guestRadioHttp?.setGuestRadioFavorite?.(station, !saved)) {
+      setNotice("This browser’s storage is unavailable. Radio favorites could not be updated.");
+      return;
+    }
+    radioFavoritesRevision++;
+  }
+  const restoredGuestRadioStation = $derived.by(() => {
+    const track = nativeSnapshot?.track;
+    const id = playingRadioStationId;
+    if (!track || !guestMayTune(id) || isSharedRadioStation(id)) return null;
+    return { id, name: track.title, streamUrl: "", sourceUrl: "" } satisfies RadioStation;
+  });
+  const visibleRadioStations = $derived.by(() => {
+    if (hostTools) return radioStations;
+    const rows = new Map<string, RadioStation>();
+    for (const station of [...sharedGuestRadioStations, ...radioStations, ...guestRadioFavorites]) {
+      if (guestMayTune(station.id) && !rows.has(station.id)) rows.set(station.id, station);
+    }
+    const restored = restoredGuestRadioStation;
+    if (restored && !rows.has(restored.id)) rows.set(restored.id, restored);
+    return [...rows.values()];
+  });
+  const playingRadioStation = $derived(visibleRadioStations.find(station => station.id === playingRadioStationId) ?? null);
+  const unavailableStationLogo: StationLogoLookup = async () => null;
+  let guestStationLogo = $state.raw<StationLogoLookup>(unavailableStationLogo);
+  $effect(() => {
+    const http = guestRadioHttp;
+    guestRadioShareKey;
+    guestRadioCanSearch;
+    if (!http) { guestStationLogo = unavailableStationLogo; return; }
+    const controller = new AbortController();
+    guestStationLogo = createStationLogoResolver(stationId => guestMayTune(stationId)
+      ? http.callTool<string | null>("resolve_radio_station_artwork", { stationId }, false, controller.signal)
+      : Promise.resolve(null), controller.signal).resolve;
+    return () => controller.abort();
+  });
+  const guestDirectStationCover = $derived(hostTools ? "" : directStationLogo(playingRadioStation?.faviconUrl || playingRadioStation?.favicon));
+  // Resolve only when the guest lacks a usable direct favicon. The owner can request a larger cover.
+  let radioLargeArtwork = $state.raw<{ stationId: string; generation: number | undefined; url: string | null } | null>(null);
+  $effect(() => {
+    const stationId = playingRadioStation?.id;
+    const generation = nativeSnapshot?.generation;
+    const guest = !hostTools;
+    const lookup = guest ? guestStationLogo : resolveStationLogo;
+    const direct = guestDirectStationCover;
+    const needsLogo = !guest || !direct || failedArtwork[direct];
+    radioLargeArtwork = null;
+    if (!stationId || !needsLogo) return;
+    let current = true;
+    const fallback = () => current ? lookup(stationId) : Promise.resolve(null);
+    void (guest ? fallback() : call<string | null>("resolve_radio_station_artwork_large", { stationId })
+      .then(url => url?.startsWith("data:image/") ? url : fallback()).catch(fallback))
+      .then(url => {
+        if (current && playingRadioStation?.id === stationId && generation === nativeSnapshot?.generation) {
+          radioLargeArtwork = { stationId, generation, url };
+        }
+      }).catch(() => {});
+    return () => { current = false; };
+  });
+  const availableStationCover = $derived.by(() => {
+    const resolved = radioLargeArtwork?.stationId === playingRadioStation?.id && radioLargeArtwork?.generation === nativeSnapshot?.generation
+      ? radioLargeArtwork?.url : null;
+    return [guestDirectStationCover, resolved].find(url => url && !failedArtwork[url]) ?? null;
+  });
+  const radioStationCover = $derived.by(() => {
+    const metadataCover = (playingTrack?.provenance as { radioMetadata?: { artworkUrl?: string | null } } | undefined)?.radioMetadata?.artworkUrl;
+    const songCover = currentRadioSong?.artworkUrl || metadataCover;
+    return playingRadioStation && !activeDetectedArtwork && (!songCover || failedArtwork[songCover])
+      ? radioCover({ stationLogo: availableStationCover }) : null;
+  });
   const coverTintUrl = $derived(highResArtworkSources([radioStationCover, playingDisplayCover]).find(Boolean) ?? null);
   const playingRadioStationName = $derived.by(() => {
     if (!liveRadioPlayback) return "";
@@ -11244,35 +11323,48 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return playingRadioStation?.name || provenance?.radioStationName || nativeSnapshot?.radioNowPlaying?.stationName || "Radio";
   });
   function radioStationTrack(station: RadioStation): Track {
+    const guest = !hostTools;
     return {
       id: `radio:${station.id}`,
       provider: "radio",
       providerId: station.id,
       title: station.name,
       artist: station.provider === "radio_paradise" ? "Radio Paradise" : "Internet radio",
-      artworkUrl: directStationLogo(station.faviconUrl) || undefined,
-      sourceUrl: station.homepageUrl ?? station.sourceUrl,
+      artworkUrl: guest ? undefined : directStationLogo(station.faviconUrl) || undefined,
+      sourceUrl: guest ? "" : station.homepageUrl ?? station.sourceUrl,
       favorite: false,
-      provenance: { stationId: station.id, radioStreamUrl: station.streamUrl, sourceKind: "radio" },
+      provenance: { stationId: station.id, sourceKind: "radio", ...(guest ? {} : { radioStreamUrl: station.streamUrl }) },
     };
   }
-  // A guest's page returned with a station playing: its page and name still work.
-  $effect(() => {
-    if (!capabilities().guest || !liveRadioPlayback || !playingTrack || playingRadioStation || playingRadioStationId.startsWith("shared:")) return;
-    const track = playingTrack, streamUrl = (track.provenance as { radioStreamUrl?: string } | null)?.radioStreamUrl ?? "";
-    const station: RadioStation = { id: playingRadioStationId, name: track.title, streamUrl, sourceUrl: track.sourceUrl, homepageUrl: track.sourceUrl || null, faviconUrl: track.artworkUrl };
-    untrack(() => { radioStations = [...radioStations, station]; });
-  });
-  /** The guest's Radio page: the directory search. */
   async function openRadioDirectory() {
-    if (view !== "radio") { selectedRadioStationId = ""; await navigate("radio"); return; }
-    if (!selectedRadioStationId) return;
+    if (view !== "radio") {
+      selectedRadioStationId = "";
+      showRadioFavorites = false;
+      await navigate("radio");
+      return;
+    }
+    if (!selectedRadioStationId && !showRadioFavorites) return;
     rememberRoute();
     selectedRadioStationId = "";
+    showRadioFavorites = false;
+  }
+  function openGuestRadioFavorites(show: boolean) {
+    if (!guestRadioHttp || !page.views?.includes("radio")) return;
+    if (view === "radio") {
+      if (showRadioFavorites === show && !selectedRadioStationId) return;
+      rememberRoute();
+      selectedRadioStationId = "";
+      showRadioFavorites = show;
+    } else {
+      selectedRadioStationId = "";
+      showRadioFavorites = show;
+      void navigate("radio");
+    }
   }
   function openRadioStation(station: RadioStation) {
+    if (!hostTools && !guestMayTune(station.id)) return;
     if (!hostTools && view === "radio") {
-      // From the results to a station: Back returns to the results.
+      // Back returns to the directory or favorites the station was opened from.
       if (selectedRadioStationId !== station.id) { rememberRoute(); selectedRadioStationId = station.id; }
       return;
     }
@@ -11285,6 +11377,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (settings.playRadioOnClick && playingRadioStationId !== station.id) playRadioStation(station);
   }
   function playRadioStation(station: RadioStation) {
+    if (!hostTools && !guestMayTune(station.id)) return;
     showAddRadio = false;
     selectedRadioStationId = station.id;
     const track = radioStationTrack(station);
@@ -12756,6 +12849,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       });
       void Promise.all([layoutListenerReady, queueUiListenerReady, queueUiCancelListenerReady, searchListenerReady, playerPanelListenerReady, navigationListenerReady, identifyListenerReady, identifyCancelListenerReady]).then(ready => { frontendListenersReady = ready.every(Boolean); publishFrontendReady(); });
       register<{stations:RadioStation[]}>("radio-stations-changed",({stations})=>{
+        if (!hostTools) return;
         radioStations=stations;
         if(!stations.some(station=>station.id===selectedRadioStationId))selectedRadioStationId=stations[0]?.id??"";
       });
@@ -13117,26 +13211,35 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onInfoChapter: (parent: Track, candidate: Candidate, chapter: Chapter) => { const virtual = virtualChapterTrack(parent, candidate, chapter); if (virtual) searchMoreInfo(virtual, candidate, chapter.title); },
   });
   $effect(() => {
-    if (hostTools) return;
-    const share = webDevice.me?.permissions?.radioStations;
-    const mode = share?.mode;
-    let cancelled = false;
-    const update = (rows: RadioStation[]) => {
-      if (!cancelled) untrack(() => {
-        radioStations = [...rows, ...radioStations.filter(s => !s.id.startsWith("shared:"))];
-      });
-    };
-    if (mode && mode !== "none") void call<RadioStation[]>("get_radio_stations").then(update).catch(() => update([]));
-    else update([]);
-    return () => { cancelled = true; };
+    const http = guestRadioHttp, key = guestRadioShareKey, share = guestRadioShare;
+    guestRadioShares = null;
+    if (!http || !share || share.mode === "none") return;
+    let current = true;
+    void call<RadioStation[]>("get_radio_stations").then(rows => {
+      if (current && key === guestRadioShareKey && http === guestRadioHttp) {
+        guestRadioShares = { http, key, rows: rows.filter(station => isSharedRadioStation(station.id) &&
+          (share.mode === "all" || share.stations.includes(station.id.slice(7)))) };
+      }
+    }).catch(() => {});
+    return () => { current = false; };
+  });
+  $effect(() => {
+    if (hostTools || guestRadioCanSearch) return;
+    stationSearch = { query: "", country: "", tag: "", found: null };
+    radioStations = [];
   });
   const radioViewProps = $derived({
     directory: hostTools ? undefined : {
-      canSearch: webDevice.me?.permissions?.searchOnline, search: stationSearch, onOpen: openRadioStation,
+      canSearch: guestRadioCanSearch, search: stationSearch, onOpen: openRadioStation, resolveLogo: guestStationLogo,
+      favorites: guestRadioHttp ? {
+        stations: guestRadioFavorites, onToggle: toggleGuestRadioFavorite, show: showRadioFavorites, onShow: openGuestRadioFavorites,
+      } : undefined,
       onSearch: (search: StationSearchState) => {
-        const found = search.found ?? [];
-        stationSearch = search;
-        radioStations = [...found, ...radioStations.filter(station => !found.some(item => item.id === station.id))];
+        if (!guestRadioCanSearch) return;
+        const found = (search.found ?? []).filter(station => guestMayTune(station.id));
+        stationSearch = { ...search, found };
+        radioStations = [...found, ...radioStations.filter(station =>
+          (station.id === playingRadioStationId || station.id === selectedRadioStationId) && !found.some(item => item.id === station.id))];
       },
     },
     onAddSelectedToPlaylist: addTracksToPlaylist, onTrackAlbum: (track: Track) => void openTrackAlbum(track),
@@ -13148,7 +13251,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     favoriteTrackIds, onPlayTrack: (track: Track, list: Track[], index: number) => void startPreview(track, false, false, list, index),
     onDownloadTrack: (track: Track) => void openDownloadChooser(track), onFavoriteTrack: (track: Track) => void favorite(track),
     onQueueTracks: queueArtistTracks, onAddTrackToPlaylist: addArtistTrack,
-    savedStations: radioStations, stationNames: Object.fromEntries(radioStations.map(station => [station.id, station.name])),
+    savedStations: visibleRadioStations, stationNames: Object.fromEntries(visibleRadioStations.map(station => [station.id, station.name])),
     selectedStationId: selectedRadioStationId,
     onStationsChanged: (stations: RadioStation[]) => { const added = stations.find(station => !radioStations.some(existing => existing.id === station.id)); radioStations = stations; if (added) selectedRadioStationId = added.id; else if (!stations.some(station => station.id === selectedRadioStationId)) selectedRadioStationId = stations[0]?.id ?? ""; },
     onPlayStation: playRadioStation, onPausePlayback: () => void toggleCurrentPlayback(), playOnStationClick: settings.playRadioOnClick === true,
@@ -13317,7 +13420,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     phoneHomeShown || showQueue ? null
       : view === "library" && (libraryBrowser.entity?.kind === "artist" || libraryBrowser.entity?.kind === "album") ? libraryBrowser.entity.name
       : view === "artist" && activeArtistRef && !spotifyArtistId && !spotifyAlbumId ? activeArtistName
-      : view === "radio" && selectedRadioStationId ? radioStations.find(station => station.id === selectedRadioStationId)?.name ?? null
+      : view === "radio" && selectedRadioStationId ? visibleRadioStations.find(station => station.id === selectedRadioStationId)?.name ?? null
       : null
   );
   $effect(() => { if (phone && phoneHome && phoneRoot === null && !restoringRoute) untrack(() => { phoneHome = false; }); });
@@ -14450,7 +14553,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             { id: "favorites", name: sidebarLayout.names?.favorites ?? "Liked Songs", glyph: "♥︎", meta: String(favoriteTrackIds.length) },
           ].filter(entry => shows(entry.name)) : []}
           {#if page.browserPlaylists && !phone}<div class="guest-playlist-tools"><button type="button" class="guest-new-playlist" onclick={() => void createNewPlaylist()}>＋ New playlist</button><button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}><MenuIcon name="more" /></button></div>{/if}
+          {@const showRadioEntry = Boolean(guestRadioHttp && page.views?.includes("radio") && shows("Radio favorites"))}
           <div class="playlist-page-rows">
+            {#if showRadioEntry}
+              <ListRow class="phone-playlist-row" title="Radio favorites" meta={String(guestRadioFavorites.length)} onclick={() => openGuestRadioFavorites(true)}>
+                {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback="◉" /></span>{/snippet}
+              </ListRow>
+            {/if}
             {#each personal as entry (entry.id)}
               <ListRow class="phone-playlist-row" title={entry.name} meta={entry.meta} onclick={() => void openPlaylist(entry.id)}>
                 {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback={entry.glyph} /></span>{/snippet}
@@ -14465,7 +14574,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               {#if !own.length}<p class="playlists-page-empty">No playlists of your own yet.</p>{/if}
             {/if}
           </div>
-          {#if !shared.length && !page.browserPlaylists && !page.personal}<p class="playlists-page-empty" role="status">No playlists yet.</p>{:else if needle && !personal.length && ![...shared, ...own].some(item => shows(item.name))}<p class="playlists-page-empty" role="status">No playlists match this filter.</p>{/if}
+          {#if !showRadioEntry && !shared.length && !page.browserPlaylists && !page.personal}<p class="playlists-page-empty" role="status">No playlists yet.</p>{:else if needle && !showRadioEntry && !personal.length && ![...shared, ...own].some(item => shows(item.name))}<p class="playlists-page-empty" role="status">No playlists match this filter.</p>{/if}
           {#if page.browserPlaylists}<input bind:this={guestImportInput} data-testid="guest-import" type="file" accept="application/json,.json" hidden onchange={event => { void importForGuest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />{/if}
         {:else}
         <div class="playlist-page-rows">
@@ -15934,11 +16043,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
     {#snippet miniArt()}
       <div class="mini-art">
-        {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if radioStationCover}<img class="station-art" src={radioStationCover} alt="" />{:else if playingTrack && playingDisplayCover}{@const artworkSource = playingDisplayCover}{#key artworkSource}<img
+        {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if radioStationCover && playingTrack}{@const artwork = radioStationCover}{@const track = playingTrack}<img class="station-art" src={artwork} alt="" onerror={() => void recoverDisplayArtwork(track, artwork)} />{:else if playingTrack && playingDisplayCover}{@const artworkSource = playingDisplayCover}{#key artworkSource}<img
           src={artworkSource}
-          onerror={(event) => { if (event.currentTarget.isConnected && playingTrack && !artworkSource.startsWith("data:")) void recoverDisplayArtwork(playingTrack, artworkSource); }}
+          onerror={(event) => { if (event.currentTarget.isConnected && playingTrack && (!hostTools || !artworkSource.startsWith("data:"))) void recoverDisplayArtwork(playingTrack, artworkSource); }}
           alt=""
-        />{/key}{:else if playingRadioStation}<StationLogo stationId={playingRadioStation.id} favicon={playingRadioStation.faviconUrl ?? ""} name={playingRadioStation.name} />{:else if playingTrack && fetchedPlayingCover?.url}<ArtworkImage generated={playingTrack} generatedText={false} />{:else}♫{/if}
+        />{/key}{:else if playingRadioStation}<StationLogo stationId={playingRadioStation.id} favicon={playingRadioStation.faviconUrl ?? ""} name={playingRadioStation.name} lookup={hostTools ? resolveStationLogo : guestStationLogo} />{:else if playingTrack && fetchedPlayingCover?.url}<ArtworkImage generated={playingTrack} generatedText={false} />{:else}♫{/if}
       </div>
     {/snippet}
     {#snippet playButton()}

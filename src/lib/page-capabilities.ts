@@ -117,8 +117,9 @@ export function pageCapabilities(guest: boolean | "party", me: MyPermissions | n
     hostTools: false,
     views: [
       ...(library ? ["tracks", "artists", "albums"] as const : []),
-      // The Playlists page holds Liked Songs.
-      ...(personal ? ["playlists", "history"] as const : []),
+      // The Playlists page also holds the guest’s radio favorites.
+      ...(personal || radio ? ["playlists"] as const : []),
+      ...(personal ? ["history"] as const : []),
       // Stations of the public directory.
       ...(search || radio ? ["radio"] as const : []),
     ],
