@@ -114,7 +114,7 @@ describe("RadioView for a guest", () => {
         return { stationId: row.station.id, title: row.title, artist: "Artist", sourceUrl: "", artworkUrl: row.artworkUrl, metadataConfidence: "station-reported" };
       },
       directory: { search: nothing, onOpen: vi.fn(), onSearch: vi.fn(),
-        resolveLogo: id => id === station.id ? Promise.resolve(logo) : waiting },
+        resolveLogo: (id: string) => id === station.id ? Promise.resolve(logo) : waiting },
     } });
     cleanup = () => { void unmount(instance); };
     await settle();

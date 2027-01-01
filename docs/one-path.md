@@ -7,10 +7,10 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 <!-- one-path-summary:begin -->
 | | Count |
 |---|---|
-| UI commands | 407 |
-| Reach a shared tool over HTTP | 316 (pass-through 269, adapted 47) |
-| Desktop command calls the shared service code | 316 of 316 |
-| Desktop command still has its own copy of the logic | 0 of 316 |
+| UI commands | 408 |
+| Reach a shared tool over HTTP | 317 (pass-through 269, adapted 48) |
+| Desktop command calls the shared service code | 317 of 317 |
+| Desktop command still has its own copy of the logic | 0 of 317 |
 | Own copy, reason recorded below | 0 |
 | Own copy, no reason recorded | 0 |
 | Browser-local or empty result | 12 |

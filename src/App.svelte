@@ -10721,7 +10721,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     view === "artist" ? openSpotifyAlbumTitle || activeArtistName || pageHeading
       : view === "library" ? libraryBrowser.entity?.name || pageHeading
       : view === "search" ? searchRelease?.title || query.trim() || pageHeading
-      : view === "radio" ? visibleRadioStations.find(station => station.id === selectedRadioStationId)?.name || pageHeading
+      : view === "radio" ? selectedRadioStationName() || pageHeading
       : pageHeading
   );
   // Shown as "Next from: …" in the queue for the list that started playback.
@@ -11268,6 +11268,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (restored && !rows.has(restored.id)) rows.set(restored.id, restored);
     return [...rows.values()];
   });
+  function selectedRadioStationName(): string | null {
+    return visibleRadioStations.find(station => station.id === selectedRadioStationId)?.name ?? null;
+  }
   const playingRadioStation = $derived(visibleRadioStations.find(station => station.id === playingRadioStationId) ?? null);
   const unavailableStationLogo: StationLogoLookup = async () => null;
   let guestStationLogo = $state.raw<StationLogoLookup>(unavailableStationLogo);
@@ -13420,7 +13423,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     phoneHomeShown || showQueue ? null
       : view === "library" && (libraryBrowser.entity?.kind === "artist" || libraryBrowser.entity?.kind === "album") ? libraryBrowser.entity.name
       : view === "artist" && activeArtistRef && !spotifyArtistId && !spotifyAlbumId ? activeArtistName
-      : view === "radio" && selectedRadioStationId ? visibleRadioStations.find(station => station.id === selectedRadioStationId)?.name ?? null
+      : view === "radio" && selectedRadioStationId ? selectedRadioStationName()
       : null
   );
   $effect(() => { if (phone && phoneHome && phoneRoot === null && !restoringRoute) untrack(() => { phoneHome = false; }); });
