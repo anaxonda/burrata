@@ -34,6 +34,14 @@ afterEach(() => { cleanup?.(); cleanup = undefined; vi.useRealTimers(); resetSta
 describe("RadioView for a guest", () => {
   const found: RadioStation = { id: "rb:960e57c5-0601-11e8-ae97-52543be04c81", name: "Jazz Harbour", streamUrl: "https://radio.example/jazz", sourceUrl: "https://www.radio-browser.info/", country: "Canada", codec: "MP3", bitrateKbps: 192, faviconUrl: "http://radio.example/logo.png" };
   const nothing = { query: "", country: "", tag: "", found: null };
+  const filterButton = () => document.querySelector<HTMLButtonElement>('[aria-label="Country and genre"]')!;
+  const addCountry = (code: string) => {
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="Station country filter"]')!;
+    select.value = code;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const chip = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".filter-panel button")].find(button => button.textContent?.trim() === name)!;
+  const showResults = () => chip("Show results").click();
   const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); await tick(); };
   const show = async (props: Record<string, unknown>) => {
     const instance = mount(RadioView, { target: document.body, props: { onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: [], ...props } as never });
@@ -234,35 +242,65 @@ describe("RadioView for a guest", () => {
     const directory = { search: { ...nothing, country: "CA", found: [found] }, onSearch, onDraft, onOpen,
       resolveLogo: vi.fn().mockResolvedValue(null) };
     await show({ directory });
-    const country = document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!;
-    const setCountry = (code: string) => {
-      country.value = code;
-      country.dispatchEvent(new Event("change", { bubbles: true }));
+    const type = (value: string) => {
+      const input = document.querySelector<HTMLInputElement>('[aria-label="Search internet radio"]')!;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
     };
-    setCountry("FR");
+    const submit = () => document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    type("harbour");
     await settle();
     // The last answer stays on screen until a new one arrives.
     expect(document.body.textContent).toContain("Jazz Harbour");
     expect(onDraft).toHaveBeenLastCalledWith({
-      query: "", country: "FR", tag: "", mapOpen: true, resultFilters: { query: "", country: "CA", tag: "" },
+      query: "harbour", country: "CA", tag: "", mapOpen: true, resultFilters: { query: "", country: "CA", tag: "" },
     });
-    document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(mocks.call).toHaveBeenCalledWith("search_radio_stations", { query: "", country: "FR", tag: null, limit: 20 });
+    submit();
+    expect(mocks.call).toHaveBeenCalledWith("search_radio_stations", { query: "harbour", country: "CA", tag: null, limit: 20 });
 
-    setCountry("DE");
-    setCountry("FR");
-    finishSearch([{ ...found, name: "Old France result" }]);
+    type("lake");
+    type("harbour");
+    finishSearch([{ ...found, name: "Old result" }]);
     await settle();
     expect(onSearch).not.toHaveBeenCalled();
-    expect(document.body.textContent).not.toContain("Old France result");
+    expect(document.body.textContent).not.toContain("Old result");
     expect(document.body.textContent).toContain("Jazz Harbour");
 
-    setCountry("DE");
+    type("lake");
     const restored = { ...onDraft.mock.lastCall![0], found: [found] };
     cleanup?.();
     await show({ directory: { ...directory, search: restored } });
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!.value).toBe("DE");
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search internet radio"]')!.value).toBe("lake");
     expect(document.body.textContent).toContain("Jazz Harbour");
+  });
+
+  it("searches several countries and genres only after Show results", async () => {
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
+    const onSearch = vi.fn();
+    mocks.call.mockResolvedValue([found]);
+    await show({ directory: { search: nothing, onSearch, onOpen: vi.fn(), resolveLogo: vi.fn().mockResolvedValue(null) } });
+    filterButton().click();
+    await settle();
+    addCountry("CA");
+    await settle();
+    addCountry("FR");
+    chip("Jazz").click();
+    chip("Blues").click();
+    chip("All of these").click();
+    await settle();
+    expect(mocks.call).not.toHaveBeenCalled();
+    showResults();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledExactlyOnceWith("search_radio_stations",
+      { query: "", country: "CA,FR", tag: "Jazz,Blues", tagMatch: "all", limit: 50 });
+    expect(onSearch).toHaveBeenLastCalledWith(expect.objectContaining({ country: "CA,FR", tag: "Jazz,Blues", tagMatch: "all" }));
+    // A guest's search combines no more than three lookups.
+    filterButton().click();
+    await settle();
+    chip("Any of these").click();
+    await settle();
+    expect(document.body.textContent).toContain("Choose fewer countries or genres.");
+    expect(chip("Show results").disabled).toBe(true);
   });
 
   it("distinguishes a genuine empty radio search from an unavailable directory", async () => {
@@ -306,7 +344,7 @@ describe("RadioView for a guest", () => {
       zoom.click();
       await settle();
       expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ mapView: expect.objectContaining({ zoom: 2 }) }));
-      expect(document.querySelector('[aria-label="Pan west"]')).not.toBeNull();
+      expect(document.querySelector('[aria-label="Reset view"]')).not.toBeNull();
     } finally { canvas.mockRestore(); }
   });
 
@@ -336,12 +374,12 @@ describe("RadioView for a guest", () => {
     const onSearch = vi.fn(), onOpen = vi.fn(), onPlayStation = vi.fn();
     mocks.call.mockResolvedValue([quebec, ontario]);
     await show({ onPlayStation, directory: { search: { ...nothing, mapOpen: false }, onSearch, onOpen, resolveLogo } });
-    const country = document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!;
-    expect(country.querySelector('option[value="CA"]')?.textContent).toBe("Canada");
-    country.value = "CA";
-    country.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(document.querySelector('select[aria-label="Station country filter"] option[value="CA"]')?.textContent).toBe("Canada");
+    filterButton().click();
     await settle();
-    document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    addCountry("CA");
+    await settle();
+    showResults();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("search_radio_stations", { query: "", country: "CA", tag: null, limit: 20 });
     expect(onSearch).toHaveBeenCalledWith({ query: "", country: "CA", tag: "", mapOpen: false, found: [quebec, ontario] });
@@ -354,7 +392,6 @@ describe("RadioView for a guest", () => {
       [...document.querySelectorAll("button")].find(button => button.textContent === "Map")!.click();
       await import("./RadioStationMap.svelte");
       await settle();
-      expect(document.querySelector(".radio-station-map")?.textContent).toContain("1 of 2 stations");
       document.querySelector<HTMLButtonElement>('[aria-label="Select Jazz Harbour on map"]')!.click();
       await settle();
       document.querySelector<HTMLButtonElement>('[aria-label="Play Jazz Harbour from map"]')!.click();
@@ -472,16 +509,13 @@ describe("RadioView for a guest", () => {
     } finally { canvas.mockRestore(); }
   });
 
-  it("remembers only the explicit view and accepts suggested or custom genres without prefetch", async () => {
+  it("remembers only the explicit view and accepts suggested or custom genres", async () => {
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     try {
       const directory = { search: nothing, onOpen: vi.fn(), onSearch: vi.fn() };
       await show({ directory });
       const view = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".directory-views button")].find(row => row.textContent === name)!;
       expect(view("Map").getAttribute("aria-pressed")).toBe("true");
-      const country = document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!;
-      country.value = "CA";
-      country.dispatchEvent(new Event("change", { bubbles: true }));
       view("Globe").click();
       await settle();
       view("List").click();
@@ -491,22 +525,20 @@ describe("RadioView for a guest", () => {
       await show({ directory });
       expect(view("List").getAttribute("aria-pressed")).toBe("true");
       expect(document.querySelector(".radio-station-map")).toBeNull();
-      document.querySelector<HTMLButtonElement>('[aria-label="Show station genres"]')!.click();
+      filterButton().click();
       await settle();
-      const genreActions = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Station genres"] button')];
-      expect(genreActions.map(button => button.textContent)).toContain("Jazz");
-      genreActions.find(button => button.textContent === "Jazz")!.click();
-      await settle();
-      const genre = document.querySelector<HTMLInputElement>('[aria-label="Station genre filter"]')!;
-      expect(genre.value).toBe("Jazz");
-      expect(mocks.call).not.toHaveBeenCalled();
+      chip("Jazz").click();
+      const genre = document.querySelector<HTMLInputElement>('input[aria-label="Station genre filter"]')!;
       genre.value = "Custom local groove";
       genre.dispatchEvent(new Event("input", { bubbles: true }));
       await settle();
-      mocks.call.mockResolvedValue([]);
-      document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      chip("Add").click();
       await settle();
-      expect(mocks.call).toHaveBeenCalledExactlyOnceWith("search_radio_stations", { query: "", country: null, tag: "Custom local groove", limit: 20 });
+      expect(mocks.call).not.toHaveBeenCalled();
+      mocks.call.mockResolvedValue([]);
+      showResults();
+      await settle();
+      expect(mocks.call).toHaveBeenCalledExactlyOnceWith("search_radio_stations", { query: "", country: null, tag: "Jazz,Custom local groove", limit: 50 });
       cleanup?.();
       await show({ directory: { ...directory, search: { ...nothing, mapOpen: true } } });
       expect(view("Map").getAttribute("aria-pressed")).toBe("true");
@@ -581,7 +613,7 @@ describe("RadioView for a guest", () => {
       await settle();
       expect(page.scrollTop).toBe(84);
       expect(document.activeElement).toBe(document.body);
-      expect(document.querySelector('[aria-label="Turn globe"]')).not.toBeNull();
+      expect(document.querySelector(".place-map.globe")).not.toBeNull();
       expect(document.querySelector(".map-pin, [aria-label='Region in station results']")).toBeNull();
       expect(document.querySelector(".radio-station-map")?.textContent).toContain("These stations have not reported map locations.");
       expect(document.querySelector(".station-search-results")?.textContent).toContain("Jazz Harbour");

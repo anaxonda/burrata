@@ -62,6 +62,18 @@
   const badge = $derived((leading && value.trim() ? 1 : 0) + activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
   function filterChanged(next: ListFilterState) { if (spec) saveState(spec, next); onFilterChange?.(next); }
   let open = $state(false);
+  // With an apply step the panel edits this copy, taken each time it opens.
+  let draft: ListFilterState | undefined = $state.raw();
+  function openPanel() {
+    open = !open;
+    if (!open) return;
+    draft = undefined;
+    onOptionsOpen?.();
+  }
+  function applyDraft() {
+    if (draft) { filter = draft; filterChanged(draft); }
+    close();
+  }
   let trigger = $state<HTMLButtonElement>();
   let popover = $state<HTMLDivElement>();
   let floating = $state(false);
@@ -260,7 +272,7 @@
 {#snippet filterControls()}
   {#if leading}<div class="list-header-sheet-field">{@render field()}</div>{/if}
   {#if spec && filter}
-    <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
+    <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={() => spec.apply ? draft ?? filter! : filter!, next => { if (spec.apply) draft = next; else filter = next; }} count={shownCount} {noun} onchange={spec.apply ? undefined : filterChanged} onApply={spec.apply ? applyDraft : undefined} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
   {:else if options}
     <div class="list-option-controls">{@render options()}</div>
   {/if}
@@ -276,7 +288,7 @@
   {/if}
   {#if hasOptions}
     <span class="list-header-tools">
-      <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label={compact ? shownAria ?? panelName : panelName} aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
+      <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label={compact ? shownAria ?? panelName : panelName} aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={openPanel}>
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
       </button>
       {#if shownActive > 0}<span class="sr-only" id={countDescriptionId}>{shownActive} active {shownActive === 1 ? "filter" : "filters"}</span>{/if}

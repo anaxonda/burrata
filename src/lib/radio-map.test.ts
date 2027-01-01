@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clusterStations, fitRadioMap, globePosition, globeTextureProjector, limitMapView, mapPosition, stationPoint, worldView, zoomMapAt } from "./radio-map";
+import { clusterStations, fitRadioMap, globePosition, globeTextureProjector, limitMapView, mapLabels, mapPosition, stationPoint, worldView, zoomMapAt, zoomToGroup } from "./radio-map";
 
 describe("radio station map", () => {
   it("maps a reported coordinate pair and ignores absent or invalid coordinates", () => {
@@ -116,7 +116,7 @@ describe("radio station map", () => {
     const next = zoomMapAt(view, 3, mapPosition(location, view), center, "map", 2);
     expect(mapPosition(location, next)).toEqual({ x: expect.closeTo(center.x), y: expect.closeTo(center.y) });
     expect(zoomMapAt(view, 0, center, center, "map", 2)).toEqual(worldView);
-    expect(zoomMapAt(view, 16, center, center, "map", 2).zoom).toBe(8);
+    expect(zoomMapAt(view, 32, center, center, "map", 2).zoom).toBe(16);
   });
 
   it("anchors globe zoom off center at the date line and in both hemispheres", () => {
@@ -144,4 +144,29 @@ describe("radio station map", () => {
     expect(globePosition(location, next, 1)).toEqual({ x: expect.closeTo(0, 3), y: expect.closeTo(0, 3) });
   });
 
+});
+
+describe("tapping a group", () => {
+  const place = (id: string, latitude: number, longitude: number) => ({ id, location: { latitude, longitude } });
+
+  it.each(["map", "globe"] as const)("zooms the %s until separate places split, and lists places that never do", projection => {
+    const apart = [place("lisbon", 38.7, -9.1), place("madrid", 40.4, -3.7)];
+    const width = 360, height = projection === "map" ? 180 : 360;
+    expect(clusterStations(apart, worldView, width, projection, height)).toHaveLength(1);
+    const closer = zoomToGroup(apart, worldView, width, projection, height)!;
+    expect(closer.zoom).toBeGreaterThan(1);
+    expect(clusterStations(apart, closer, width, projection, height)).toHaveLength(2);
+    const together = [place("a", 38.7, -9.1), place("b", 38.7, -9.1)];
+    expect(zoomToGroup(together, worldView, width, projection, height)).toBeNull();
+  });
+
+  it("names countries and then cities as the map zooms, clear of pins and each other", () => {
+    const data = { countries: [["Portugal", 1719, 504, 3]], cities: [["Lisbon", 1709, 513]] };
+    const view = (zoom: number) => ({ x: 0.476, y: 0.28, zoom });
+    expect(mapLabels(data, view(1), "map", 360, 180)).toEqual([]);
+    expect(mapLabels(data, view(2), "map", 360, 180).map(label => label.name)).toEqual(["Portugal"]);
+    expect(mapLabels(data, view(16), "map", 360, 180).map(label => label.name)).toEqual(["Portugal", "Lisbon"]);
+    const pin = mapLabels(data, view(2), "map", 360, 180)[0]!;
+    expect(mapLabels(data, view(2), "map", 360, 180, [pin])).toEqual([]);
+  });
 });

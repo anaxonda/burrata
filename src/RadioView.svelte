@@ -849,7 +849,7 @@
             {#key searchRestoreRevision}
               <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft}
                 browseWorldwide={directory.browseAllowed === true} browseSession={directory.session}
-                emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }}>
+                maxLookups={3} emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }}>
                 {#snippet results(found, selection)}{@render directoryRows(found, selection, false)}{/snippet}
               </StationSearch>
             {/key}

@@ -9,7 +9,7 @@ export interface MapPoint { x: number; y: number }
 export interface MapView { x: number; y: number; zoom: number }
 export type MapProjection = "map" | "globe";
 export const worldView: MapView = { x: 0.5, y: 0.5, zoom: 1 };
-export const maxMapZoom = 8;
+export const maxMapZoom = 16;
 export const mapPinSize = 44;
 
 export function stationPoint(location: StationLocation | null | undefined): MapPoint | null {
@@ -180,4 +180,56 @@ export function clusterStations<T extends { id: string; location?: StationLocati
     else groups.push({ id: station.id, x, y, stations: [station] });
   }
   return groups;
+}
+
+/** The view that pulls a tapped group apart: the group's middle, zoomed in until it splits.
+ * Null when its members are in the same place, so that only a list can show them. */
+export function zoomToGroup<T extends { id: string; location?: StationLocation | null }>(
+  members: readonly T[], view: MapView, width: number, projection: MapProjection = "map", height = width / 2,
+): MapView | null {
+  const points = members.flatMap(member => stationPoint(member.location) ?? []);
+  if (points.length < 2) return null;
+  const first = points[0]!.x;
+  const xs = points.map(({ x }) => projection === "map" ? x : first + ((x - first + 1.5) % 1) - 0.5);
+  const ys = points.map(({ y }) => y);
+  const x = ((Math.min(...xs) + Math.max(...xs)) / 2 + 1) % 1, y = (Math.min(...ys) + Math.max(...ys)) / 2;
+  for (let zoom = view.zoom; zoom < maxMapZoom;) {
+    zoom = Math.min(maxMapZoom, zoom * 2);
+    const next = limitMapView({ x, y, zoom }, projection);
+    const groups = clusterStations(members, next, width, projection, height);
+    if (groups.length > 1 || (groups[0]?.stations.length ?? 0) < points.length) return next;
+  }
+  return null;
+}
+
+export interface MapLabel extends MapPoint { name: string; city: boolean }
+type LabelData = { countries: (string | number)[][]; cities: (string | number)[][] };
+
+/** Country names from 2×, large cities from 4×, more of each further in. Names never overlap
+ * each other or a pin, and the largest places come first. */
+export function mapLabels(
+  data: LabelData, view: MapView, projection: MapProjection, width: number, height: number,
+  pins: readonly MapPoint[] = [],
+): MapLabel[] {
+  if (view.zoom < 2 || width <= 0 || height <= 0) return [];
+  const rank = view.zoom >= 8 ? 9 : view.zoom >= 4 ? 5 : 3;
+  const candidates = [
+    ...data.countries.filter(row => (row[3] as number) <= rank).map(row => ({ row, city: false })),
+    ...(view.zoom >= 4 ? data.cities.map(row => ({ row, city: true })) : []),
+  ];
+  const taken = pins.map(pin => ({ x: pin.x * width, y: pin.y * height, half: 12, tall: 24 }));
+  const labels: MapLabel[] = [];
+  for (const { row, city } of candidates) {
+    const point = { x: (row[1] as number) / 3600, y: (row[2] as number) / 1800 };
+    const at = projection === "globe" ? globePosition(point, view, width / height) : mapPosition(point, view);
+    if (!at) continue;
+    const name = row[0] as string, half = name.length * 3.2 + 3;
+    const x = at.x * width, y = at.y * height;
+    if (x < half || x > width - half || y < 8 || y > height - 8) continue;
+    if (taken.some(box => Math.abs(box.x - x) < box.half + half && Math.abs(box.y - y) < (box.tall + 14) / 2)) continue;
+    taken.push({ x, y, half, tall: 14 });
+    labels.push({ name, city, x: at.x, y: at.y });
+    if (labels.length === 40) break;
+  }
+  return labels;
 }

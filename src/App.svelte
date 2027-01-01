@@ -14058,7 +14058,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       onDraft: (draft: StationSearchDraft) => untrack(() => {
         if (!guestRadioCanSearch) return;
         const { query, country, tag, region, mapOpen, mapView, found } = stationSearch;
-        if (draft.query !== query || draft.country !== country || draft.tag !== tag
+        if (draft.query !== query || draft.country !== country || draft.tag !== tag || draft.tagMatch !== stationSearch.tagMatch
           || draft.region !== region || draft.mapOpen !== mapOpen || draft.mapView !== mapView
           || draft.manualMapView !== stationSearch.manualMapView || draft.mapProjection !== stationSearch.mapProjection
           || draft.selectedResultId !== stationSearch.selectedResultId || draft.sort !== stationSearch.sort
