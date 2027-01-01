@@ -46,7 +46,7 @@
   });
   const remove = async (root: Root) => {
     if (!await confirmDialog("Its music leaves the folder view. No files are deleted.", { title: `Remove the folder “${root.name}”?`, confirmLabel: "Remove", danger: true })) return;
-    await run(async () => { await approveDeletion(["remove_directory_root"], () => call("remove_directory_browser_root", { rootId: root.id })); });
+    await run(async () => { await approveDeletion({ tools: ["remove_directory_root"], target: root.id }, () => call("remove_directory_browser_root", { rootId: root.id })); });
   };
   onMount(() => { void refresh(); });
 </script>

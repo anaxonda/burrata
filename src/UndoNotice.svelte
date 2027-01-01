@@ -16,4 +16,9 @@
     <button type="button" onclick={undoRemoval}>Undo</button>
     <button type="button" class="notification-close" aria-label="Dismiss notice" onclick={() => void commitRemoval()}>×</button>
   </div>
+{:else if undoState.failure && (local || !undoState.hosts)}
+  <div class="banner notice undo-removal" role="alert">
+    <span>{undoState.failure}</span>
+    <button type="button" class="notification-close" aria-label="Dismiss notice" onclick={() => undoState.failure = ""}>×</button>
+  </div>
 {/if}

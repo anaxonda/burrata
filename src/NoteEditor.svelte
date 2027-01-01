@@ -61,7 +61,7 @@
   }
   function remove() {
     const args = noteTargetArgs(request, kind);
-    removeWithUndo({ key: noteKey(args), message: "Deleted note.", tools: ["delete_note"], commit: () => removeNote(args),
+    removeWithUndo({ key: noteKey(args), message: "Deleted note.", name: "the note", approval: { tools: ["delete_note"], target: args }, commit: () => removeNote(args),
       onError: failure => void confirmDialog(failure instanceof Error ? failure.message : String(failure), { title: "Could not delete the note", confirmLabel: "OK" }) });
     onClose();
   }

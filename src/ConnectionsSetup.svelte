@@ -123,7 +123,7 @@
     if (!await confirmDialog("Other Soulseek users can no longer download from it. No files are deleted.", { title: "Stop sharing this folder?", confirmLabel: "Stop sharing", danger: true })) return;
     sharesBusy = true; sharesMessage = "";
     try {
-      slskdSharesStatus = await approveDeletion(["remove_managed_slskd_share"], () => call<SlskdSharesStatus>("remove_managed_slskd_share", { shareId }));
+      slskdSharesStatus = await approveDeletion({ tools: ["remove_managed_slskd_share"], target: shareId }, () => call<SlskdSharesStatus>("remove_managed_slskd_share", { shareId }));
       sharesMessage = "Folder removed from the managed slskd shares.";
     } catch (error) { sharesMessage = `Could not remove folder: ${String(error)}`; }
     finally { sharesBusy = false; }

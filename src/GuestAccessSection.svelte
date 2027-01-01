@@ -568,7 +568,7 @@
                 }}>Give lasting access</button>{/if}
                 <button type="button" class="danger" data-testid="guest-remove" disabled={busy} onclick={async () => {
                   if (await confirmDialog("Their access stops at once. To let them back in, share a new link.", { title: `Remove ${guest.name}?`, confirmLabel: "Remove", danger: true })) {
-                    void approveDeletion(["revoke_paired_device"], () => act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest."));
+                    void approveDeletion({ tools: ["revoke_paired_device"], target: guest.id }, () => act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest."));
                   }
                 }}>Remove</button>
               </span>

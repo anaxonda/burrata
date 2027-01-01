@@ -340,7 +340,7 @@
       } else if (await run("remote_forget", {}, "Could not remove the server.") && wasEnabled) location.reload();
       return;
     }
-    if (row.client && !(await approveDeletion(["revoke_paired_device"], () => run("revoke_paired_device", { deviceId: row.client!.id }, "Could not remove the device.")))) return;
+    if (row.client && !(await approveDeletion({ tools: ["revoke_paired_device"], target: row.client!.id }, () => run("revoke_paired_device", { deviceId: row.client!.id }, "Could not remove the device.")))) return;
     if (row.peer) await run("start_device_sync", { action: "removeDevice", peer: row.peer.peerId });
   }
 

@@ -355,7 +355,7 @@
       identifying: recognizing || identifyingPlayingStation,
       editUrl: directory ? undefined : () => { if (editing) cancelStationUrlEdit(); else openStationUrlEdit(station); },
       editingUrl: editing,
-      remove: shared ? shared.remove : directory || !removable(station) ? undefined : () => removeWithUndo({ key: `station:${station.id}`, message: `Removed station “${station.name}”.`, tools: ["remove_radio_station"], commit: () => removeStation(station) }),
+      remove: shared ? shared.remove : directory || !removable(station) ? undefined : () => removeWithUndo({ key: `station:${station.id}`, message: `Removed station “${station.name}”.`, name: `station “${station.name}”`, approval: { tools: ["remove_radio_station"], target: station.id }, commit: () => removeStation(station) }),
     };
   }
   const visibleHistory = $derived.by(() => {

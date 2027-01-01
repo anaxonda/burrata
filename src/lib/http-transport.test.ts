@@ -512,7 +512,7 @@ describe("two-step deletion for a remote owner session", () => {
     const confirmDeletion = vi.fn().mockResolvedValue(true);
     const http = new HttpTransport({ fetch: fetchMock, confirmDeletion });
     await expect(http.callTool("delete_track_bookmark", { id: "b1" })).resolves.toEqual({ deleted: true });
-    expect(confirmDeletion).toHaveBeenCalledWith({ tool: "delete_track_bookmark", preview: { summary: "1 bookmark" } });
+    expect(confirmDeletion).toHaveBeenCalledWith({ tool: "delete_track_bookmark", args: { id: "b1" }, preview: { summary: "1 bookmark" } });
     expect(bodyOf(fetchMock, 1).dryRun).toBe(true);
     expect(bodyOf(fetchMock, 2)).toMatchObject({ name: "delete_track_bookmark", arguments: { id: "b1" }, confirmationToken: "tok-1" });
   });

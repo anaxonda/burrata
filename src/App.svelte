@@ -7344,7 +7344,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     lastAddedBookmark = null;
     setNotice("");
     // This is already an Undo: no second one.
-    if (bookmark) await approveDeletion(["delete_track_bookmark"], () => commitBookmarkDelete(bookmark));
+    if (bookmark) await approveDeletion({ tools: ["delete_track_bookmark"], target: bookmark.id }, () => commitBookmarkDelete(bookmark));
   }
   function addNoteToAddedBookmark() {
     bookmarkNoteEditor = lastAddedBookmark;
@@ -7371,7 +7371,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     announceBookmarksChanged();
   }
   function deletePlayingBookmark(bookmark: SeekBookmarkMarker) {
-    removeWithUndo({ key: `bookmark:${bookmark.id}`, message: `Deleted bookmark “${bookmark.name}”.`, tools: ["delete_track_bookmark"], commit: () => commitBookmarkDelete(bookmark) });
+    removeWithUndo({ key: `bookmark:${bookmark.id}`, message: `Deleted bookmark “${bookmark.name}”.`, name: `bookmark “${bookmark.name}”`, approval: { tools: ["delete_track_bookmark"], target: bookmark.id }, commit: () => commitBookmarkDelete(bookmark) });
   }
   async function commitBookmarkDelete(bookmark: SeekBookmarkMarker) {
     try {
@@ -11321,7 +11321,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function renameCurrentPlaylist(){if(!currentCollection||!renamePlaylistName.trim())return;await run(async()=>{await call("rename_collection",{collectionId:currentCollection!.id,name:renamePlaylistName.trim()});if(sidebarLayout.names?.[currentCollection!.id])sidebarLayout=await call<typeof sidebarLayout>("save_sidebar_layout",{layout:{...sidebarLayout,names:{...sidebarLayout.names,[currentCollection!.id]:renamePlaylistName.trim()}}});collections=await call<Collection[]>("list_collections");renamingPlaylist=false;});}
   function removeSidebarStation(station:RadioStation){
-    removeWithUndo({key:`station:${station.id}`,message:`Removed station “${station.name}”.`,tools:["remove_radio_station"],onError:failure=>setNotice(String(failure)),commit:async()=>{
+    removeWithUndo({key:`station:${station.id}`,message:`Removed station “${station.name}”.`,name:`station “${station.name}”`,approval:{tools:["remove_radio_station"],target:station.id},onError:failure=>setNotice(String(failure)),commit:async()=>{
       radioStations=await call<RadioStation[]>("remove_radio_station",{stationId:station.id});
       if(selectedRadioStationId===station.id)selectedRadioStationId=radioStations[0]?.id??"";
     }});
@@ -12251,7 +12251,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!item) return;
     if (!await confirmDialog("This play is deleted from your listening history. It cannot be brought back.", { title: `Delete this play of “${item.track.title}”?`, confirmLabel: "Delete", danger: true })) return;
     await run(async () => {
-      await approveDeletion(["remove_playback_history_entry"], () => call("remove_playback_history_entry", { sessionId: item.sessionId }));
+      await approveDeletion({ tools: ["remove_playback_history_entry"], target: item.sessionId! }, () => call("remove_playback_history_entry", { sessionId: item.sessionId }));
       historyRequest++;
       const reload = historyBusy;
       historyBusy = false;
@@ -12397,7 +12397,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function deletePlaylist(target = currentCollection) {
     if (!target) return;
     await run(async () => {
-      await approveDeletion(["delete_collection", "delete_playlist"], () => call("delete_collection", { collectionId: target.id }));
+      await approveDeletion({ tools: ["delete_collection", "delete_playlist"], target: target.id }, () => call("delete_collection", { collectionId: target.id }));
       deletedPlaylist = target;
       collections = await call<Collection[]>("list_collections");
       browserImports = await call<typeof browserImports>("list_browser_imports");
@@ -15009,7 +15009,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
   {@const deviceDownloadShown = fullscreen && (Boolean(webDevice.downloadHint || webDevice.downloadFailure) || webDevice.zip.shown)}
-  {#if error || playbackQueueSaveError || floatingNotice || undoState.current || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner || deviceDownloadShown}
+  {#if error || playbackQueueSaveError || floatingNotice || undoState.current || undoState.failure || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner || deviceDownloadShown}
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
       {#if deviceDownloadShown}{@render deviceDownload()}{/if}
       {#if error || playbackQueueSaveError}

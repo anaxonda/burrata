@@ -46,7 +46,7 @@
     revoking = true;
     error = "";
     try {
-      await approveDeletion(["revoke_paired_device"], () => call("revoke_paired_device", { deviceId: id }));
+      await approveDeletion({ tools: ["revoke_paired_device"], target: id }, () => call("revoke_paired_device", { deviceId: id }));
       incoming = incoming.filter((client) => client.id !== id);
     } catch {
       error = "Could not remove the download connection.";

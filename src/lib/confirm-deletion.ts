@@ -1,5 +1,5 @@
 import { openModal } from "./modal-stack";
-import { isApprovedDeletion } from "./undo-removal.svelte";
+import { takeApproval } from "./undo-removal.svelte";
 import type { DeletionConfirmation } from "./http-transport";
 
 const questions: Record<string, string> = {
@@ -42,7 +42,7 @@ function previewLine(preview: unknown): string {
 /** A plain confirmation dialog for the second step of a remote deletion. Resolves true only on explicit confirmation. */
 export function confirmDeletion(request: DeletionConfirmation, doc: Document = document): Promise<boolean> {
   // Already decided in the page, and it can still be undone there.
-  if (isApprovedDeletion(request.tool)) return Promise.resolve(true);
+  if (takeApproval(request.tool, request.args)) return Promise.resolve(true);
   return new Promise(resolve => {
     const dialog = doc.createElement("dialog");
     dialog.className = "confirm-deletion";

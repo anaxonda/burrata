@@ -8,14 +8,22 @@ export type Removal = {
   key: string;
   message: string;
   commit: () => unknown;
-  /** Server delete tools this covers: the second "are you sure" of a remote server is answered for them. */
-  tools?: readonly string[];
+  /** What the default failure message calls the item: "Could not remove X. It was kept." */
+  name: string;
+  /** The server delete this makes, so that a remote server's second "are you sure" is not repeated for it. */
+  approval?: Approval;
   onError?: (failure: unknown) => void;
 };
 
+/**
+ * One delete call the person has already decided on: one of `tools`, for this `target` (an id, or the fields that
+ * name the item). It answers one question about exactly that item, never one about another.
+ */
+export type Approval = { tools: readonly string[]; target: string | number | Record<string, unknown> };
+
 export const UNDO_MS = 7000;
-export const undoState = $state<{ current: Removal | null; committing: string[]; hosts: number }>({ current: null, committing: [], hosts: 0 });
-const approved: string[] = [];
+export const undoState = $state<{ current: Removal | null; committing: string[]; hosts: number; failure: string }>({ current: null, committing: [], hosts: 0, failure: "" });
+const approved = new Set<Approval>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 export function isRemoved(key: string): boolean {
@@ -24,6 +32,7 @@ export function isRemoved(key: string): boolean {
 
 export function removeWithUndo(removal: Removal) {
   void commitRemoval();
+  undoState.failure = "";
   undoState.current = removal;
   holdRemoval(false);
 }
@@ -46,22 +55,42 @@ export async function commitRemoval(): Promise<void> {
   undoState.current = null;
   undoState.committing.push(removal.key);
   try {
-    await approveDeletion(removal.tools ?? [], removal.commit);
+    await (removal.approval ? approveDeletion(removal.approval, removal.commit) : removal.commit());
   } catch (failure) {
-    removal.onError?.(failure);
+    if (removal.onError) removal.onError(failure);
+    else undoState.failure = `Could not remove ${removal.name}. It was kept.`;
   } finally {
     const at = undoState.committing.indexOf(removal.key);
     if (at >= 0) undoState.committing.splice(at, 1);
   }
 }
 
-/** Run a delete the user has already decided on (it can be undone), so a remote server's question is not repeated. */
-export async function approveDeletion<T>(tools: readonly string[], run: () => T | Promise<T>): Promise<T> {
-  approved.push(...tools);
+/** Run a delete the user has already decided on, so that a remote server's question is not repeated. */
+export async function approveDeletion<T>(approval: Approval, run: () => T | Promise<T>): Promise<T> {
+  // A copy: two deletes of the same item each get their own answer.
+  const own = { ...approval };
+  approved.add(own);
   try { return await run(); }
-  finally { for (const tool of tools) approved.splice(approved.indexOf(tool), 1); }
+  finally { approved.delete(own); }
 }
 
-export function isApprovedDeletion(tool: string): boolean { return approved.includes(tool); }
+/** Whether `args` name the target, however deep the transport has put it. */
+function names(args: unknown, target: Approval["target"]): boolean {
+  if (args === target) return true;
+  if (!args || typeof args !== "object") return false;
+  const record = args as Record<string, unknown>;
+  if (typeof target === "object" && Object.entries(target).every(([key, value]) => record[key] === value)) return true;
+  return Object.values(record).some(value => names(value, target));
+}
+
+/** Use up the approval for this exact delete, if there is one. */
+export function takeApproval(tool: string, args: unknown): boolean {
+  for (const approval of approved) {
+    if (!approval.tools.includes(tool) || !names(args, approval.target)) continue;
+    approved.delete(approval);
+    return true;
+  }
+  return false;
+}
 
 if (typeof window !== "undefined") window.addEventListener("pagehide", () => void commitRemoval());

@@ -204,7 +204,7 @@
     rootBusy = true;
     const rootId = node.rootId;
     try {
-      await approveDeletion(["remove_directory_root"], () => call!("remove_directory_browser_root", { rootId }));
+      await approveDeletion({ tools: ["remove_directory_root"], target: rootId }, () => call!("remove_directory_browser_root", { rootId }));
       const wasSelected = selectedFolder?.rootId === rootId;
       await refreshRoots();
       onRootsChanged();
