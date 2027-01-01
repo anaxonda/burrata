@@ -1,4 +1,5 @@
 import { transport } from "./api";
+import type { ConcertYoutubeState } from "./concert-youtube";
 
 export type LiveArtist = { id: string; name: string; slug: string; musicbrainzId: string | null; url: string };
 export type LiveVenue = { id: string | null; name: string; location: string | null; showCount: number | null };
@@ -58,7 +59,7 @@ export type LivePage =
   | { kind: "shows"; artist: LiveArtist; venue?: LiveVenue; year: string; years: LiveYear[]; results: ShowResults | null }
   | { kind: "venues"; artist: LiveArtist; query: string; results: VenueResults | null }
   | { kind: "songs"; artist: LiveArtist; query: string; results: SongResults | null }
-  | { kind: "show"; artist: LiveArtist; show: LiveShow; details: ShowDetails | null; sourceId: string | null };
+  | { kind: "show"; artist: LiveArtist; show: LiveShow; song?: string; youtube?: ConcertYoutubeState; details: ShowDetails | null; sourceId: string | null };
 
 type PositionedPage = { page: LivePage; scroll: number };
 type ViewedShow = LiveShowRef & { artistId: string };
