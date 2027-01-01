@@ -2583,6 +2583,9 @@ impl RemotePlaylistService {
                 "positionScope":"playlist","available":available});
             Ok(public)
         }).collect::<Result<Vec<_>>>()?;
+        // By this point the page and every playable row have passed public
+        // verification. The track cache projection drops playlist positions.
+        self.store.cache_guest_spotify_page(&tracks)?;
         let next_cursor = if complete {
             None
         } else {
@@ -8456,7 +8459,9 @@ mod tests {
             assert!(out.get(private_field).is_none(), "{private_field}");
         }
         assert!(store.get_track(&song_id).unwrap().is_none());
-        assert!(store.guest_spotify_track(&song_id).unwrap().is_none());
+        let cached = store.guest_spotify_track(&song_id).unwrap().unwrap();
+        assert_eq!(cached.title, "Fixture song");
+        assert!(cached.provenance.is_null());
         let cursor = out["nextCursor"].as_str().unwrap();
         assert_ne!(cursor, "1");
         let other = GuestSearchScope {
@@ -8487,6 +8492,10 @@ mod tests {
         assert_eq!(provider.requested_pages.lock().unwrap().len(), 1);
 
         let mut next = first.clone();
+        let next_song = "D".repeat(22);
+        let next_song_id = format!("spotify:{next_song}");
+        next["entries"][0]["trackId"] = json!(next_song);
+        next["entries"][0]["url"] = json!(format!("https://open.spotify.com/track/{next_song}"));
         next["nextCursor"] = Value::Null;
         next["complete"] = json!(true);
         for (path, replacement) in [
@@ -8515,8 +8524,8 @@ mod tests {
                 "{path}"
             );
         }
-        assert!(store.get_track(&song_id).unwrap().is_none());
-        assert!(store.guest_spotify_track(&song_id).unwrap().is_none());
+        assert!(store.get_track(&next_song_id).unwrap().is_none());
+        assert!(store.guest_spotify_track(&next_song_id).unwrap().is_none());
         *provider.reply.lock().unwrap() = next;
         let out = GUEST_CALLER
             .scope(
@@ -8528,6 +8537,8 @@ mod tests {
         assert_eq!(out["tracks"][0]["provenance"]["position"], 2);
         assert_eq!(out["complete"], true);
         assert!(out["nextCursor"].is_null());
+        assert!(store.guest_spotify_track(&next_song_id).unwrap().is_some());
+        assert!(store.get_track(&next_song_id).unwrap().is_none());
         assert_eq!(
             provider.requested_pages.lock().unwrap().last().unwrap()["cursor"],
             "1"

@@ -1698,6 +1698,7 @@ impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
                     raw["playlist"]["isPublic"] = json!(true);
                     raw["playlist"]["ownerName"] = json!("Fixture host account profile");
                     raw["playlist"]["canEdit"] = json!(true);
+                    raw["entries"][0]["durationSeconds"] = json!(180.);
                 }
                 Ok(raw)
             }
@@ -2002,15 +2003,15 @@ async fn spotify_search_opens_only_verified_public_playlist_pages() {
     use serde_json::json;
     let _turn = SPOTIFY_LOOKUPS.lock().await;
     let dir = tempfile::tempdir().unwrap();
-    let (daemon, ctx, remote, device, token) =
-        spotify_guest(dir.path(), Arc::new(FakeSpotify::default())).await;
+    let spotify = Arc::new(FakeSpotify::default());
+    let (daemon, ctx, remote, device, token) = spotify_guest(dir.path(), spotify.clone()).await;
     let mut perms = daemon.devices.guest_permissions(&device.id).unwrap();
     perms.spotify = SpotifyAccess::Search;
     // Public playlist inspection follows Spotify Search independently of online playback.
     perms.search_online = false;
     daemon
         .devices
-        .set_guest_permissions(&device.id, perms)
+        .set_guest_permissions(&device.id, perms.clone())
         .unwrap();
     let checked = spotify_call(
         &remote,
@@ -2028,7 +2029,7 @@ async fn spotify_search_opens_only_verified_public_playlist_pages() {
     assert!(!checked.contains("accountId"), "{checked}");
     let song = format!("spotify:{}", "P".repeat(22));
     assert!(ctx.store.get_track(&song).unwrap().is_none());
-    assert!(ctx.store.guest_spotify_track(&song).unwrap().is_none());
+    assert!(ctx.store.guest_spotify_track(&song).unwrap().is_some());
     assert!(
         authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &song, false, true)
             .await
@@ -2051,6 +2052,17 @@ async fn spotify_search_opens_only_verified_public_playlist_pages() {
     )
     .await;
     assert!(account.contains("TOKEN_SCOPE_DENIED"), "{account}");
+    perms.search_online = true;
+    daemon
+        .devices
+        .set_guest_permissions(&device.id, perms)
+        .unwrap();
+    let signed = authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &song, false, true)
+        .await
+        .unwrap();
+    assert!(signed.public_only);
+    assert_eq!(signed.track.unwrap().title, "Fixture track");
+    assert_eq!(spotify.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     daemon.shutdown().await;
 }
 
