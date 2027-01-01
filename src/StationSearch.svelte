@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import type { RadioStation } from "./RadioView.svelte";
-  import type { MapView } from "./lib/radio-map";
-  export type StationSearchDraft = { query: string; country: string; tag: string; region?: string; mapOpen?: boolean; mapView?: MapView };
+  import type { MapProjection, MapView } from "./lib/radio-map";
+  export type StationSearchDraft = { query: string; country: string; tag: string; region?: string; mapOpen?: boolean; mapView?: MapView; mapProjection?: MapProjection };
   export type StationSearchState = StationSearchDraft & { /** Null until a search has answered. */ found: RadioStation[] | null };
 </script>
 
@@ -9,14 +9,14 @@
   import { onDestroy, untrack, type Snippet } from "svelte";
   import { call } from "./lib/api";
   import { stationCountries } from "./lib/radio-countries";
-  import { worldView } from "./lib/radio-map";
+  import { fitRadioMap, limitMapView, stationPoint, worldView } from "./lib/radio-map";
 
   let { initial, onFound, onDraft, results, map }: {
     initial?: StationSearchState;
     onFound?: (state: StationSearchState) => void;
     onDraft?: (draft: StationSearchDraft) => void;
     results: Snippet<[RadioStation[]]>;
-    map?: { onOpen: (station: RadioStation) => void; onPlay: (station: RadioStation) => void };
+    map?: { onOpen: (station: RadioStation) => void; onPlay?: (station: RadioStation) => void };
   } = $props();
 
   const kept = untrack(() => initial);
@@ -27,6 +27,7 @@
   let regionFilter = $state(kept?.region ?? "");
   let mapOpen = $state(kept?.mapOpen ?? false);
   let mapView = $state.raw<MapView>(kept?.mapView ?? worldView);
+  let mapProjection = $state<MapProjection>(kept?.mapProjection ?? "map");
   let searchResults = $state<RadioStation[]>(kept?.found ?? []);
   let searching = $state(false);
   let searched = $state(Boolean(kept?.found));
@@ -44,7 +45,8 @@
     return {
       query: searchQuery.trim(), country: countryFilter.trim(), tag: tagFilter.trim(),
       ...(regionFilter ? { region: regionFilter } : {}), ...(mapOpen ? { mapOpen: true } : {}),
-      ...(mapView.zoom > 1 ? { mapView } : {}),
+      ...(mapView !== worldView ? { mapView } : {}),
+      ...(mapProjection !== "map" ? { mapProjection } : {}),
     };
   }
   function announceDraft() { onDraft?.(draft()); }
@@ -61,7 +63,7 @@
       if (!disposed && request === searchRequest) {
         searchResults = found;
         regionFilter = "";
-        mapView = worldView;
+        mapView = mapOpen && country ? defaultLocationView(found) : worldView;
         searched = true;
         onFound?.({ ...draft(), found });
       }
@@ -71,8 +73,15 @@
       if (!disposed && request === searchRequest) searching = false;
     }
   }
+  function defaultLocationView(rows: RadioStation[]): MapView {
+    return fitRadioMap(rows.flatMap(station => {
+      const point = stationPoint(station.location);
+      return point ? [point] : [];
+    }), mapProjection);
+  }
   function toggleMap() {
     mapOpen = !mapOpen;
+    if (mapOpen && mapView === worldView && countryFilter) mapView = defaultLocationView(shown);
     announceDraft();
     if (mapOpen && !searched && !searching && countryFilter) void searchStations();
   }
@@ -122,7 +131,10 @@
   {#await loadMap()}
     <p class="radio-empty" role="status">Loading station map…</p>
   {:then RadioStationMap}
-    <RadioStationMap stations={shown} view={mapView} onView={view => { mapView = view; announceDraft(); }} onOpen={map.onOpen} onPlay={map.onPlay} />
+    <RadioStationMap stations={shown} view={mapView} projection={mapProjection}
+      onView={view => { mapView = view; announceDraft(); }}
+      onProjection={projection => { mapProjection = projection; mapView = limitMapView(mapView, projection); announceDraft(); }}
+      onOpen={map.onOpen} onPlay={map.onPlay} />
   {:catch}
     <p role="status" class="radio-empty">The station map is unavailable.</p>
   {/await}

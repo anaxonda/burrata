@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolveNameOnlyArtist, type NameFallbackDeps } from "./artist-name-fallback";
 import type { ArtistProvider, ArtistSearchResult } from "./artist-types";
 
@@ -14,13 +14,48 @@ function deps(search: Partial<Record<ArtistProvider, ArtistSearchResult[]>>, tit
 }
 
 describe("resolveNameOnlyArtist", () => {
-  it("does not attach a lone guest artist by name without independent song evidence", async () => {
+  it("does not upgrade a guest artist from one matching song title", async () => {
     const candidate = row("musicbrainz", "mb1", "Ruby Waters");
-    const d = deps({ musicbrainz: [candidate] }, { "musicbrainz:mb1": ["Independent Song"] });
-    d.requireCorroboration = true;
+    const d = deps({ musicbrainz: [candidate] });
+    const catalog = vi.fn(async () => ({ trackTitles: ["Lights Along the Highway"] }));
+    d.guestEvidence = { anchor: { trackTitles: ["Lights Along the Highway"] }, catalog };
+    expect((await resolveNameOnlyArtist("Ruby Waters", "Lights Along the Highway", d, signal)).status).toBe("none");
+    expect(catalog).not.toHaveBeenCalled();
+  });
+
+  it("requires an independent distinctive release or two distinct recordings for a guest", async () => {
+    const wanted = row("musicbrainz", "right", "Ruby Waters");
+    const namesake = row("musicbrainz", "other", "Ruby Waters");
+    const d = deps({ musicbrainz: [wanted, namesake] });
+    const release = "Lights Along the Highway";
+    const second = "Across the Deep Water";
+    d.guestEvidence = {
+      anchor: { releaseTitles: [release, "Greatest Hits"] },
+      catalog: async artist => artist.id === "right" ? { releaseTitles: [release] }
+        : { trackTitles: [release], releaseTitles: ["Greatest Hits"] },
+    };
+    expect(await resolveNameOnlyArtist("Ruby Waters", release, d, signal)).toEqual({
+      status: "resolved", artist: wanted.artist, name: wanted.name, linked: [],
+    });
+    d.guestEvidence = {
+      anchor: { trackTitles: [release, second] },
+      catalog: async artist => artist.id === "right" ? { trackTitles: [release, second] }
+        : { trackTitles: [release, release], releaseTitles: [second] },
+    };
+    expect(await resolveNameOnlyArtist("Ruby Waters", release, d, signal)).toMatchObject({ status: "resolved", artist: wanted.artist, linked: [] });
+  });
+
+  it("accepts shared public ISRC evidence but does not merge competing candidates", async () => {
+    const wanted = row("musicbrainz", "right", "Ruby Waters");
+    const namesake = row("youtube-music", "other", "Ruby Waters");
+    const d = deps({ musicbrainz: [wanted], "youtube-music": [namesake] });
+    d.guestEvidence = {
+      anchor: { isrcs: ["US-ABC-12-34567"] },
+      catalog: async artist => ({ isrcs: artist.id === "right" ? ["USABC1234567"] : [] }),
+    };
+    expect(await resolveNameOnlyArtist("Ruby Waters", null, d, signal)).toMatchObject({ status: "resolved", artist: wanted.artist, linked: [] });
+    d.guestEvidence.catalog = async () => ({ isrcs: ["USABC1234567"] });
     expect((await resolveNameOnlyArtist("Ruby Waters", null, d, signal)).status).toBe("ambiguous");
-    expect((await resolveNameOnlyArtist("Ruby Waters", "Namesake Song", d, signal)).status).toBe("ambiguous");
-    expect(await resolveNameOnlyArtist("Ruby Waters", "Independent Song", d, signal)).toMatchObject({ status: "resolved", artist: candidate.artist });
   });
 
   it("checks official homonyms even if only one typing suggestion matched", async () => {

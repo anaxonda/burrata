@@ -7,6 +7,7 @@ export interface StationLocation {
 
 export interface MapPoint { x: number; y: number }
 export interface MapView { x: number; y: number; zoom: number }
+export type MapProjection = "map" | "globe";
 export const worldView: MapView = { x: 0.5, y: 0.5, zoom: 1 };
 export const maxMapZoom = 8;
 
@@ -18,8 +19,11 @@ export function stationPoint(location: StationLocation | null | undefined): MapP
   return { x: (longitude + 180) / 360, y: (90 - latitude) / 180 };
 }
 
-export function limitMapView(view: MapView): MapView {
+export function limitMapView(view: MapView, projection: MapProjection = "map"): MapView {
   const zoom = Math.min(maxMapZoom, Math.max(1, view.zoom));
+  if (projection === "globe") {
+    return { x: ((view.x % 1) + 1) % 1, y: Math.min(1, Math.max(0, view.y)), zoom };
+  }
   const margin = 0.5 / zoom;
   return { x: Math.max(margin, Math.min(1 - margin, view.x)), y: Math.max(margin, Math.min(1 - margin, view.y)), zoom };
 }
@@ -28,10 +32,51 @@ export function mapPosition(point: MapPoint, view: MapView): MapPoint {
   return { x: (point.x - view.x) * view.zoom + 0.5, y: (point.y - view.y) * view.zoom + 0.5 };
 }
 
+const longitude = (x: number) => (x - 0.5) * Math.PI * 2;
+const latitude = (y: number) => (0.5 - y) * Math.PI;
+
+/** Orthographic globe coordinates in the same 2:1 viewport as the map. */
+export function globePosition(point: MapPoint, view: MapView): MapPoint | null {
+  const phi = latitude(point.y), center = latitude(view.y);
+  const delta = longitude(point.x) - longitude(view.x);
+  const sinPhi = Math.sin(phi), cosPhi = Math.cos(phi);
+  const sinCenter = Math.sin(center), cosCenter = Math.cos(center);
+  const cosDelta = Math.cos(delta);
+  if (sinCenter * sinPhi + cosCenter * cosPhi * cosDelta < 0) return null;
+  return {
+    x: 0.5 + cosPhi * Math.sin(delta) * view.zoom / 4,
+    y: 0.5 - (cosCenter * sinPhi - sinCenter * cosPhi * cosDelta) * view.zoom / 2,
+  };
+}
+
+/** The public land texture coordinates visible at this pixel of the globe. */
+export function globeTexturePoint(x: number, y: number, center: MapPoint): MapPoint | null {
+  const square = x * x + y * y;
+  if (square > 1) return null;
+  const z = Math.sqrt(1 - square);
+  const sinCenter = Math.sin(latitude(center.y)), cosCenter = Math.cos(latitude(center.y));
+  const phi = Math.asin(Math.min(1, Math.max(-1, z * sinCenter + y * cosCenter)));
+  const lambda = longitude(center.x) + Math.atan2(x, z * cosCenter - y * sinCenter);
+  const wrapped = ((lambda / (Math.PI * 2) + 1.5) % 1 + 1) % 1;
+  return { x: wrapped, y: 0.5 - phi / Math.PI };
+}
+
+export function fitRadioMap(positions: readonly MapPoint[], projection: MapProjection): MapView {
+  if (!positions.length) return worldView;
+  const first = positions[0]!.x;
+  const xs = positions.map(({ x }) => first + ((x - first + 1.5) % 1) - 0.5);
+  const ys = positions.map(({ y }) => y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const spread = Math.max(maxX - minX, maxY - minY, 0.08);
+  if (spread > 0.5) return worldView;
+  const x = ((minX + maxX) / 2 + 1) % 1, y = (minY + maxY) / 2;
+  return limitMapView({ x, y, zoom: Math.min(4, 0.7 / spread) }, projection);
+}
+
 export interface MapCluster<T> extends MapPoint { id: string; stations: T[] }
 
 export function clusterStations<T extends { id: string; location?: StationLocation | null }>(
-  stations: readonly T[], view: MapView, width: number,
+  stations: readonly T[], view: MapView, width: number, projection: MapProjection = "map",
 ): MapCluster<T>[] {
   const bins = new Map<string, MapCluster<T>>();
   const columns = Math.max(5, Math.round(width / 40));
@@ -39,7 +84,9 @@ export function clusterStations<T extends { id: string; location?: StationLocati
   for (const station of stations) {
     const point = stationPoint(station.location);
     if (!point) continue;
-    const { x, y } = mapPosition(point, view);
+    const projected = projection === "globe" ? globePosition(point, view) : mapPosition(point, view);
+    if (!projected) continue;
+    const { x, y } = projected;
     if (x < 0 || x > 1 || y < 0 || y > 1) continue;
     const id = `${Math.min(columns - 1, Math.floor(x * columns))}:${Math.min(rows - 1, Math.floor(y * rows))}`;
     const group = bins.get(id);

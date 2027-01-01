@@ -213,6 +213,9 @@ impl StreamLimits {
         &self,
         station_id: &str,
     ) -> Result<burrata_core::radio_types::RadioStation, PlanError> {
+        if !burrata_providers::radio::is_directory_station_id(station_id) || self.missing_stations().contains_key(station_id) {
+            return Err(unavailable());
+        }
         #[cfg(not(test))]
         let found = burrata_providers::radio::directory_station(station_id).await;
         #[cfg(test)]
@@ -221,7 +224,7 @@ impl StreamLimits {
             directory.1 += 1;
             Ok::<_, String>(directory.0.get(station_id).cloned())
         };
-        let found = found.map_err(|_| unavailable())?;
+        let found = found.map_err(|_| unavailable())?.filter(|station| station.id == station_id);
         if found.is_none() {
             let mut missing = self.missing_stations();
             if missing.len() >= MISSING_STATIONS_MAX {
@@ -417,6 +420,7 @@ impl StreamLimits {
         guest_listener: Option<String>,
     ) {
         let keep = match (&stamp, &plan.origin) {
+            _ if track.provenance["temporaryRadioDirectory"] == true => Duration::from_secs(15),
             (Some(_), Origin::Http(Remote::Web { url, radio, .. })) if !radio => {
                 address_ttl(url, chrono::Utc::now().timestamp())
             }
@@ -1841,6 +1845,13 @@ async fn forget_outdated(service: &Arc<DaemonService>, key: &str, id: &str, publ
     }
 }
 
+fn owner_directory_station(id: &str, public_only: bool, guest: bool, purpose: Purpose) -> Option<&str> {
+    if public_only || guest || !matches!(purpose, Purpose::OwnerListens | Purpose::OwnerWithoutAsking) {
+        return None;
+    }
+    crate::guest_access::directory_station(id)
+}
+
 async fn plan_for(
     service: &Arc<DaemonService>,
     id: &str,
@@ -1864,10 +1875,12 @@ async fn plan_for(
     );
     let entitled = entitled_track.as_ref();
     let guest_listener = guest.then_some(listener);
+    let owner_directory = owner_directory_station(id, public_only, guest, purpose);
     if let Some(hit) = kept_plan(service, &key, id, entitled, public_only, guest_listener).await {
         // What only plays is looked up again for a download. A verified source found then takes
         // its place, for listening too.
-        if purpose != Purpose::Download || !hit.1.playback_only() {
+        let temporary_station = hit.0.provenance["temporaryRadioDirectory"] == true;
+        if (!temporary_station || owner_directory.is_some()) && (purpose != Purpose::Download || !hit.1.playback_only()) {
             return Ok(hit);
         }
     }
@@ -2349,6 +2362,26 @@ async fn plan_uncached(
     let ctx = &service.ctx;
     let store = ctx.store.clone();
     let owned_id = id.to_owned();
+    if let Some(station_id) = owner_directory_station(id, public_only, guest, purpose) {
+        let store = store.clone();
+        let saved_id = station_id.to_owned();
+        let saved = tokio::task::spawn_blocking(move || {
+            burrata_providers::radio::get_radio_stations_saved(&store)
+                .map(|stations| stations.iter().any(|station| station.id == saved_id))
+        })
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+        if !saved {
+            let station = service.stream.directory_station(station_id).await?;
+            let settings = ctx.store.playback_settings().map_err(|_| unavailable())?;
+            let ffmpeg = burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg");
+            let mut track = burrata_service::support::radio_station_track(&station);
+            track.provenance["temporaryRadioDirectory"] = true.into();
+            let plan = directory_station_plan(&service.stream.policy, station, ffmpeg);
+            return Ok((track, plan));
+        }
+    }
     // A radio station is not a catalog listing until a native play caches it;
     // a browser signs `radio:<id>` directly, so rebuild it from the saved
     // station list (the same track `play_radio_station` caches).
@@ -4374,6 +4407,34 @@ fn cookie_caller(devices: &crate::tokens::TokenStore, headers: &HeaderMap) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsaved_directory_radio_requires_owner_playback_and_an_exact_public_id() {
+        let id = "radio:rb:960e57c5-0601-11e8-ae97-52543be04c81";
+        assert_eq!(super::owner_directory_station(id, false, false, Purpose::OwnerListens), id.strip_prefix("radio:"));
+        assert!(super::owner_directory_station(id, false, false, Purpose::OwnerWithoutAsking).is_some());
+        for (public_only, guest, purpose) in [
+            (true, true, Purpose::GuestListens), (false, true, Purpose::OwnerListens),
+            (false, false, Purpose::Other), (false, false, Purpose::Download),
+        ] {
+            assert!(super::owner_directory_station(id, public_only, guest, purpose).is_none());
+        }
+        for id in ["radio:custom:private", "radio:shared:main", "radio:rb:stale", "radio:https://radio.example/stream"] {
+            assert!(super::owner_directory_station(id, false, false, Purpose::OwnerListens).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_directory_station_remains_unavailable_without_another_lookup() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = StreamLimits::new(directory.path());
+        let id = "rb:960e57c5-0601-11e8-ae97-52543be04c81";
+        assert!(limits.directory_station("rb:invalid").await.is_err());
+        assert!(limits.directory_station(id).await.is_err());
+        assert!(limits.missing_stations().contains_key(id));
+        assert!(limits.directory_station(id).await.is_err());
+        assert_eq!(limits.directory.lock().unwrap().1, 1);
+    }
 
     #[test]
     fn guest_stream_future_sizes() {
