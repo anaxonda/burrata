@@ -2868,14 +2868,27 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         ),
         "play" => playback::parse_play(rest)?,
         "resume" => playback::parse_resume(rest)?,
-        "pause" => mutating("pause_playback", json!({})),
+        "pause" | "next" | "prev" => {
+            if !rest.is_empty() {
+                return Err(format!("{cmd} takes no arguments"));
+            }
+            match cmd {
+                "pause" => mutating("pause_playback", json!({})),
+                "next" => mutating("playback_command", json!({"command": {"action": "next"}})),
+                _ => mutating(
+                    "playback_command",
+                    json!({"command": {"action": "previous"}}),
+                ),
+            }
+        }
         "pause-after" => playback::parse_pause_after(rest)?,
-        "next" => mutating("next_track", json!({})),
-        "prev" => mutating("previous_track", json!({})),
         "volume" => {
-            let n: f64 = rest
-                .first()
-                .and_then(|v| v.parse().ok())
+            let [value] = rest else {
+                return Err("volume needs exactly one number from 0 to 100".into());
+            };
+            let n: f64 = value
+                .parse()
+                .ok()
                 .filter(|n: &f64| n.is_finite() && (0.0..=100.0).contains(n))
                 .ok_or("volume needs a number from 0 to 100")?;
             mutating("set_volume", json!({"volume": n / 100.0}))
@@ -3703,6 +3716,9 @@ fn parse_radio(rest: &[String], g: &Globals) -> Result<Action, String> {
             let o = parse_opts(tail, &[], &[])?;
             let id = o.pos.first().ok_or("radio info/play needs a station id")?;
             if sub == Some("play") {
+                if o.pos.len() != 1 {
+                    return Err("radio play needs exactly one station id".into());
+                }
                 mutating("play_radio_station", json!({"stationId": id}))
             } else {
                 query(
@@ -4931,7 +4947,7 @@ fn run() -> Result<(), CliError> {
             print_value(&r, g.raw);
         }
         Action::Query(q) => {
-            if matches!(q.call.tool.as_str(), "next_track" | "previous_track") {
+            if q.call.tool == "playback_command" {
                 check_tool_known(&ep, &token, &q.call.tool)?;
             }
             let r = call_tool(&ep, &token, &q.call)?;
@@ -4982,15 +4998,25 @@ fn run() -> Result<(), CliError> {
 }
 
 fn check_tool_known(ep: &Endpoint, token: &str, tool: &str) -> Result<(), CliError> {
-    let (_, resp) = http(ep, token, "GET", "/tools", None).map_err(CliError::Unreachable)?;
-    let known = resp["tools"]
-        .as_array()
-        .is_some_and(|t| t.iter().any(|x| x["name"] == tool));
-    if known {
+    let (status, resp) = http(ep, token, "GET", "/tools", None).map_err(CliError::Unreachable)?;
+    require_listed_tool(status, &resp, tool)
+}
+
+fn require_listed_tool(status: u16, resp: &Value, tool: &str) -> Result<(), CliError> {
+    if status == 401 {
+        return Err(CliError::Tool(
+            "unauthorized: the automation credentials were rejected".into(),
+        ));
+    }
+    if status == 200
+        && resp["tools"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|x| x["name"] == tool))
+    {
         Ok(())
     } else {
         Err(CliError::Tool(format!(
-            "this Burrata build exposes no automation tool for that action ({tool})"
+            "this Burrata host does not expose {tool} for this connection"
         )))
     }
 }
@@ -5739,6 +5765,35 @@ mod tests {
     }
 
     #[test]
+    fn skip_shortcuts_use_the_registered_playback_command() {
+        for (shortcut, action) in [("next", "next"), ("prev", "previous")] {
+            let call = call_of(&[shortcut]);
+            assert_eq!(call.tool, "playback_command");
+            assert_eq!(call.args, json!({"command": {"action": action}}));
+            assert!(is_mutating(&action_of(&[shortcut])));
+        }
+        for tool in ["next_track", "previous_track", "playback_command"] {
+            let Action::Call(call) = action_of(&["call", tool]) else {
+                panic!("explicit calls must stay generic");
+            };
+            assert_eq!(call.tool, tool);
+        }
+    }
+
+    #[test]
+    fn skip_requires_current_connection_to_list_the_transport_tool() {
+        let listed = json!({"tools": [{"name": "playback_command"}]});
+        let legacy = json!({"tools": [{"name": "next_track"}, {"name": "previous_track"}]});
+        assert!(require_listed_tool(200, &listed, "playback_command").is_ok());
+        assert!(require_listed_tool(200, &legacy, "playback_command").is_err());
+        assert!(require_listed_tool(404, &listed, "playback_command").is_err());
+        assert!(matches!(
+            require_listed_tool(401, &listed, "playback_command"),
+            Err(CliError::Tool(message)) if message.contains("unauthorized")
+        ));
+    }
+
+    #[test]
     fn playback_mutations_reject_incomplete_or_unknown_arguments() {
         for args in [
             &["play", "--query"][..],
@@ -5750,6 +5805,11 @@ mod tests {
             &["play", "local:x", "-q"],
             &["play", ""],
             &["resume", "--typo"],
+            &["pause", "unexpected"],
+            &["next", "unexpected"],
+            &["prev", "--typo"],
+            &["volume", "50", "unexpected"],
+            &["radio", "play", "station", "unexpected"],
             &["queue", "add"],
             &["queue", "next"],
             &["queue", "add", "local:x", "--typo"],

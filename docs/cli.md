@@ -45,11 +45,18 @@ burrata-cli pause-after queue-entry-id
 burrata-cli pause-after --clear
 burrata-cli pause
 burrata-cli resume
+burrata-cli next
+burrata-cli prev
 ```
 
 Copy the track IDs from `search`, `library` or `playlist PLAYLIST_ID`, and copy
 playlist IDs from `playlists`. `play TRACK_ID...` starts the selected track list
 in order. `play` with no arguments resumes playback, as does `resume`.
+
+`next` and `prev` move playback through the current queue. They require a host
+that exposes `playback_command` to your connection and has native playback
+available. Use `queue next TRACK_ID...` to insert tracks near the front of the
+queue.
 
 `pause-after` marks the current queue entry for a one-time pause when it ends.
 For a later occurrence, copy its `entryId` from `queue --format table`.
