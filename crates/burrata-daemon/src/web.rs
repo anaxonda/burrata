@@ -2554,20 +2554,7 @@ async fn sign_stream(
     .await
     {
         Ok(track) => track,
-        Err(crate::stream::Refused::TryAgain) => {
-            return error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "BUSY",
-                "The server is busy. Try again in a moment.",
-            )
-        }
-        Err(crate::stream::Refused::NotAllowed) => {
-            return error_response(
-                StatusCode::FORBIDDEN,
-                "TOKEN_SCOPE_DENIED",
-                "the host has not allowed guests to play or keep this track",
-            )
-        }
+        Err(refusal) => return refusal.response(),
     };
     let guest = device.as_ref().is_some_and(|d| d.is_guest());
     let owner = device

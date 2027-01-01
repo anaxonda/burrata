@@ -16,6 +16,7 @@ export const CSRF_HEADER = "X-Burrata-Request";
 
 import { notSharedMessage } from "./not-shared";
 import { missingArtist, refusedLocally } from "./guest-gate";
+import { spotifyPlaybackMessage } from "./spotify-playback-errors";
 import type { GuestCollections } from "./guest-collections";
 import type { GuestPersonal } from "./guest-personal";
 import type { GuestSwitches } from "./my-permissions";
@@ -305,6 +306,9 @@ export class HttpTransport implements Transport {
         this.options.onSharingClosed?.();
         throw new WebCallError(SHARING_CLOSED_TEXT, SHARING_CLOSED, response.status);
       }
+      const code = response.headers.get("x-burrata-error");
+      const spotify = spotifyPlaybackMessage(code);
+      if (this.guest && code && spotify) throw new WebCallError(spotify, code, response.status);
       const refusal = response.status === 403 ? "The host has not allowed you to play this song."
         : response.status === 503 ? "The host is busy. Try again in a moment." : null;
       throw new WebCallError(this.guest && refusal ? refusal : "Could not authorize audio for this track.", "FAILED", response.status);

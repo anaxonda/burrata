@@ -228,6 +228,43 @@ describe("RemotePlaylistDetail", () => {
     }
   });
 
+  it("clears Search-only Spotify rows on a denied continuation and links to Spotify", async () => {
+    const playlistId = "A".repeat(22);
+    const url = `https://open.spotify.com/playlist/${playlistId}`;
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    webDevice.me = {
+      kind: "guest",
+      permissions: {
+        spotify: "search", searchOnline: false, playback: "none",
+        library: { mode: "none" }, editPlaylists: { mode: "none" },
+        browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false,
+        saveToDevice: false, downloadOnServer: false,
+      },
+    };
+    try {
+      const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        expect(command).toBe("browse_remote_playlist");
+        if (args?.cursor) throw new Error("Not shared by the host");
+        return { provider: "spotify", playlistId, title: "Previously confirmed playlist",
+          tracks: [track("one", "First fixture song")], nextCursor: "verified-cursor", total: 2, complete: false };
+      });
+      const target = render(call, { playlistUrl: `${url}?si=fixture`, knownTitle: "Prior title" });
+      await settle();
+      expect(target.textContent).toContain("First fixture song");
+      expect(target.querySelector<HTMLButtonElement>(".collection-play")?.disabled).toBe(true);
+      target.querySelector<HTMLButtonElement>(".remote-detail-more")!.click();
+      await settle();
+      expect(target.textContent).not.toContain("First fixture song");
+      expect(target.textContent).not.toContain("Prior title");
+      expect(target.querySelector('[role="alert"]')?.textContent).toContain("Spotify did not confirm");
+      expect(target.querySelector('a[target="_blank"]')?.getAttribute("href")).toBe(url);
+      expect(target.querySelector(".remote-detail-more")).toBeNull();
+    } finally {
+      webDevice.me = null;
+      webDevice.active = null;
+    }
+  });
+
   it("browses playlist tracks without importing and forwards play/queue callbacks", async () => {
     const rows = [track("track-1", "First track"), track("track-2", "Second track")];
     const call = vi.fn(async (command: string) => {

@@ -32,18 +32,57 @@ const SPOTIFY_RATE_LIMIT_MAX_SECS: u64 = 3600;
 /// Exact-track lookups all guests together may send to Spotify in a minute.
 pub const GUEST_SPOTIFY_SHARED_LOOKUPS_PER_MINUTE: usize = 60;
 
-/// Whether a failed exact-track lookup says nothing about the song: a rate limit, a timeout,
-/// a signed-out account and the like. False only when Spotify's answer was about the song.
-pub fn spotify_lookup_may_succeed_later(error: &str) -> bool {
-    ![
-        "API_DENIED",
-        "TRACK_NOT_FOUND",
-        "UNSUPPORTED",
-        "A Spotify track ID",
-        "Spotify returned a different track",
-    ]
-    .iter()
-    .any(|permanent| error.starts_with(permanent))
+/// Safe public reasons for a failed Spotify metadata lookup. None disclose
+/// the host's account status or details received from the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestSpotifyLookupFailure {
+    ProviderRateLimit,
+    GuestLimit,
+    Timeout,
+    Unavailable,
+    TrackUnavailable,
+}
+
+impl GuestSpotifyLookupFailure {
+    pub fn classify(error: &str) -> Self {
+        match error {
+            error if error.starts_with("GUEST_SPOTIFY_RATE_LIMITED:") => Self::GuestLimit,
+            error if error.starts_with("RATE_LIMITED:") => Self::ProviderRateLimit,
+            error if error.to_ascii_lowercase().contains("timed out") => Self::Timeout,
+            error
+                if error.starts_with("TRACK_NOT_FOUND")
+                    || error.starts_with("Spotify returned a different track")
+                    || error.starts_with("Spotify returned a track URL for a different ID") =>
+            {
+                Self::TrackUnavailable
+            }
+            _ => Self::Unavailable,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ProviderRateLimit => "SPOTIFY_RATE_LIMITED",
+            Self::GuestLimit => "SPOTIFY_GUEST_LIMIT",
+            Self::Timeout => "SPOTIFY_LOOKUP_TIMEOUT",
+            Self::Unavailable => "SPOTIFY_LOOKUP_UNAVAILABLE",
+            Self::TrackUnavailable => "SPOTIFY_TRACK_UNAVAILABLE",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ProviderRateLimit => "Spotify is limiting song lookups. Try again later.",
+            Self::GuestLimit => {
+                "The guest limit for Spotify song lookups was reached. Try again in a moment."
+            }
+            Self::Timeout => "Spotify took too long to return song details. Try again in a moment.",
+            Self::Unavailable => "Spotify song details are unavailable right now. Try again later.",
+            Self::TrackUnavailable => {
+                "Spotify could not find details for this song. Choose another song."
+            }
+        }
+    }
 }
 static SPOTIFY_CATALOG_RATE_LIMIT_UNTIL: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
@@ -741,6 +780,7 @@ pub struct RemotePlaylistService {
     duration_backfill_commit_gate: Arc<Mutex<()>>,
     /// When guests' recent exact-track lookups were sent.
     guest_lookups: Arc<Mutex<std::collections::VecDeque<std::time::Instant>>>,
+    public_playlist_cursors: Arc<Mutex<HashMap<String, PublicSpotifyPlaylistCursor>>>,
     public_duration_backoff_until: Arc<Mutex<Option<tokio::time::Instant>>>,
     previews: Arc<Mutex<HashMap<String, StoredPreview>>>,
     track_match_candidates: Arc<Mutex<HashMap<String, CachedTrackMatch>>>,
@@ -748,6 +788,17 @@ pub struct RemotePlaylistService {
     change_notifier: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     /// Runs import jobs on the host runtime; falls back to the ambient tokio runtime.
     task_spawner: Arc<Mutex<Option<TaskSpawner>>>,
+}
+
+#[derive(Clone)]
+struct PublicSpotifyPlaylistCursor {
+    device_id: String,
+    playlist_id: String,
+    account_id: String,
+    revision: Option<String>,
+    offset: usize,
+    total: usize,
+    issued_at: std::time::Instant,
 }
 
 /// Starts a detached background task on the host's async runtime.
@@ -2135,6 +2186,7 @@ impl RemotePlaylistService {
             duration_backfill_deferred: Arc::new(Mutex::new(HashSet::new())),
             duration_backfill_commit_gate: Arc::new(Mutex::new(())),
             guest_lookups: Default::default(),
+            public_playlist_cursors: Default::default(),
             public_duration_backoff_until: Arc::new(Mutex::new(None)),
             previews: Arc::new(Mutex::new(HashMap::new())),
             track_match_candidates: Arc::new(Mutex::new(HashMap::new())),
@@ -2408,6 +2460,163 @@ impl RemotePlaylistService {
                 binding
             })
             .collect())
+    }
+
+    /// Only a provider response with current, explicit public visibility can
+    /// supply this guest view. Account playlist browsing and its cache are separate.
+    pub async fn browse_public_spotify_playlist(
+        &self,
+        reference: &str,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        let invalid = || "Spotify did not confirm this public playlist page".to_owned();
+        let scope = crate::storage::guest_search_scope()
+            .filter(|scope| scope.public_spotify_playlist && !scope.device_id.is_empty())
+            .ok_or_else(invalid)?;
+        let playlist_id = normalize_playlist_reference("spotify", reference)?;
+        if !valid_spotify_id(&playlist_id) {
+            return Err(invalid());
+        }
+        let previous = if let Some(cursor) = cursor {
+            let cursors = self.public_playlist_cursors.lock().map_err(|_| invalid())?;
+            Some(
+                cursors
+                    .get(cursor)
+                    .filter(|page| {
+                        page.device_id == scope.device_id
+                            && page.playlist_id == playlist_id
+                            && page.issued_at.elapsed() < std::time::Duration::from_secs(600)
+                    })
+                    .cloned()
+                    .ok_or_else(invalid)?,
+            )
+        } else {
+            None
+        };
+        let account = self.require_account("spotify").await?;
+        if previous
+            .as_ref()
+            .is_some_and(|page| page.account_id != account.id)
+        {
+            return Err(invalid());
+        }
+        let offset = previous.as_ref().map_or(0, |page| page.offset);
+        let mut args = json!({"playlistId":playlist_id,"limit":REMOTE_BROWSE_PAGE_SIZE});
+        if offset > 0 {
+            args["cursor"] = json!(offset.to_string());
+        }
+        let reply = self
+            .bridge
+            .provider_operation("spotify", "getPlaylist", args)
+            .await?;
+        let metadata = &reply["playlist"];
+        let url = format!("https://open.spotify.com/playlist/{playlist_id}");
+        if reply["accountId"].as_str() != Some(account.id.as_str())
+            || reply["publicPlaylistVerified"].as_bool() != Some(true)
+            || metadata["visibility"].as_str() != Some("public")
+            || metadata
+                .get("isPublic")
+                .is_some_and(|flag| !flag.is_null() && flag.as_bool() != Some(true))
+            || metadata["id"].as_str() != Some(playlist_id.as_str())
+            || metadata["url"].as_str() != Some(url.as_str())
+        {
+            return Err(invalid());
+        }
+
+        let entries = reply["entries"]
+            .as_array()
+            .filter(|entries| entries.len() <= REMOTE_BROWSE_PAGE_SIZE)
+            .ok_or_else(invalid)?;
+        let total = reply["total"]
+            .as_u64()
+            .filter(|count| *count <= MAX_PLAYLIST_ENTRIES as u64)
+            .ok_or_else(invalid)? as usize;
+        if metadata
+            .get("total")
+            .is_some_and(|value| !value.is_null() && value.as_u64() != Some(total as u64))
+        {
+            return Err(invalid());
+        }
+        let revision = match reply.get("revision") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(revision))
+                if !revision.is_empty()
+                    && revision.len() <= 512
+                    && !revision.chars().any(char::is_control) =>
+            {
+                Some(revision.clone())
+            }
+            _ => return Err(invalid()),
+        };
+        let end = offset + entries.len();
+        let complete = end == total;
+        let next_offset = end.to_string();
+        let valid_cursor = if complete {
+            reply["nextCursor"].is_null()
+        } else {
+            !entries.is_empty() && reply["nextCursor"].as_str() == Some(next_offset.as_str())
+        };
+        if end > total
+            || !valid_cursor
+            || reply["complete"].as_bool() != Some(complete)
+            || previous
+                .as_ref()
+                .is_some_and(|page| page.total != total || page.revision != revision)
+        {
+            return Err(invalid());
+        }
+
+        let page = parse_browse_tracks(entries, "spotify", "public")?;
+        let tracks = page.into_iter().enumerate().map(|(index, track)| {
+            let position = offset + index + 1;
+            let available = track.provenance["available"].as_bool() == Some(true);
+            let mut public = if available {
+                crate::storage::guest_spotify_projection(&track).ok_or_else(invalid)?
+            } else {
+                Track {
+                    id: format!("unavailable:{position}"),
+                    title: "Unavailable track".into(),
+                    ..Default::default()
+                }
+            };
+            public.provenance = json!({"remoteEntryId":format!("public-{position}"),"position":position,
+                "positionScope":"playlist","available":available});
+            Ok(public)
+        }).collect::<Result<Vec<_>>>()?;
+        let next_cursor = if complete {
+            None
+        } else {
+            let state = PublicSpotifyPlaylistCursor {
+                device_id: scope.device_id,
+                playlist_id: playlist_id.clone(),
+                account_id: account.id,
+                revision,
+                offset: end,
+                total,
+                issued_at: std::time::Instant::now(),
+            };
+            let mut cursors = self.public_playlist_cursors.lock().map_err(|_| invalid())?;
+            cursors
+                .retain(|_, page| page.issued_at.elapsed() < std::time::Duration::from_secs(600));
+            if cursors.len() >= 256 {
+                if let Some(oldest) = cursors
+                    .iter()
+                    .min_by_key(|(_, page)| page.issued_at)
+                    .map(|(id, _)| id.clone())
+                {
+                    cursors.remove(&oldest);
+                }
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            cursors.insert(id.clone(), state);
+            Some(id)
+        };
+        Ok(json!({
+            "provider":"spotify", "playlistId":playlist_id, "url":url,
+            "title":bounded_optional_text(metadata, "title", 256),
+            "artworkUrl":metadata["artworkUrl"].as_str().and_then(burrata_core::public_url::catalog_art),
+            "visibility":"public", "tracks":tracks, "nextCursor":next_cursor, "total":total, "complete":complete,
+        }))
     }
 
     /// Read one provider playlist page without creating an archive or local collection.
@@ -3293,12 +3502,13 @@ impl RemotePlaylistService {
         if !valid_spotify_id(track_id) {
             return Err("A Spotify track ID must contain exactly 22 letters or digits".into());
         }
-        let account = self.require_account("spotify").await?;
         // While Spotify's own cooldown runs, nothing is sent, so nothing is counted.
-        if spotify_catalog_rate_limit_remaining().is_none() && !self.guest_lookup_turn() {
-            return Err(format!(
-                "RATE_LIMITED: {SPOTIFY_RATE_LIMITED_MESSAGE} (guests' limit, HTTP 429)"
-            ));
+        if let Some(remaining) = spotify_catalog_rate_limit_remaining() {
+            return Err(spotify_rate_limited_error(remaining));
+        }
+        let account = self.require_account("spotify").await?;
+        if !self.guest_lookup_turn() {
+            return Err("GUEST_SPOTIFY_RATE_LIMITED: public lookup allowance exhausted".into());
         }
         let (track, _account_id) = self
             .get_remote_track_for_account("spotify", track_id, account)
@@ -8162,6 +8372,166 @@ mod tests {
         calls: Mutex<Vec<(String, Value)>>,
         gapped_album_page: bool,
         invalid_album_position: bool,
+    }
+
+    struct PublicPlaylistFixture {
+        reply: Mutex<Value>,
+        requested_pages: Mutex<Vec<Value>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ProviderTransport for PublicPlaylistFixture {
+        fn provider_operations_supported(&self) -> bool {
+            true
+        }
+
+        async fn provider_operation(
+            &self,
+            provider: &str,
+            operation: &str,
+            args: Value,
+        ) -> Result<Value> {
+            assert_eq!(provider, "spotify");
+            match operation {
+                "status" => Ok(json!({"accountId":"fixture-account"})),
+                "getPlaylist" => {
+                    self.requested_pages.lock().unwrap().push(args);
+                    Ok(self.reply.lock().unwrap().clone())
+                }
+                _ => panic!("unexpected operation {operation}"),
+            }
+        }
+
+        async fn provider_operation_cancellable(
+            &self,
+            provider: &str,
+            operation: &str,
+            args: Value,
+            _cancel: Option<Arc<AtomicBool>>,
+        ) -> Result<Value> {
+            self.provider_operation(provider, operation, args).await
+        }
+    }
+
+    #[tokio::test]
+    async fn public_spotify_playlist_proof_is_required_again_on_each_exact_page() {
+        use crate::storage::{GuestSearchScope, GUEST_CALLER};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
+        let id = "A".repeat(22);
+        let song = "B".repeat(22);
+        let song_id = format!("spotify:{song}");
+        let first = json!({
+            "accountId":"fixture-account","publicPlaylistVerified":true,"revision":"r1",
+            "playlist":{"id":id,"url":format!("https://open.spotify.com/playlist/{id}"),"title":"Public playlist",
+                "visibility":"public","isPublic":true,"canEdit":true,"ownerName":"Private profile","total":2},
+            "entries":[{"entryId":"provider-entry","trackId":song,"title":"Fixture song","artist":"Fixture artist",
+                "url":format!("https://open.spotify.com/track/{song}"),"durationSeconds":180}],
+            "nextCursor":"1","total":2,"complete":false
+        });
+        let provider = Arc::new(PublicPlaylistFixture {
+            reply: Mutex::new(first.clone()),
+            requested_pages: Mutex::new(Vec::new()),
+        });
+        let service = RemotePlaylistService::new(store.clone(), provider.clone());
+        let guest = GuestSearchScope {
+            device_id: "fixture-guest".into(),
+            public_spotify_playlist: true,
+            ..Default::default()
+        };
+
+        let out = GUEST_CALLER
+            .scope(
+                guest.clone(),
+                service.browse_public_spotify_playlist(&id, None),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["visibility"], "public");
+        assert_eq!(out["tracks"][0]["title"], "Fixture song");
+        assert_eq!(out["tracks"][0]["provenance"]["remoteEntryId"], "public-1");
+        for private_field in ["accountId", "ownerName", "canEdit", "isPublic", "revision"] {
+            assert!(out.get(private_field).is_none(), "{private_field}");
+        }
+        assert!(store.get_track(&song_id).unwrap().is_none());
+        assert!(store.guest_spotify_track(&song_id).unwrap().is_none());
+        let cursor = out["nextCursor"].as_str().unwrap();
+        assert_ne!(cursor, "1");
+        let other = GuestSearchScope {
+            device_id: "other-guest".into(),
+            ..guest.clone()
+        };
+        assert!(GUEST_CALLER
+            .scope(
+                other,
+                service.browse_public_spotify_playlist(&id, Some(cursor))
+            )
+            .await
+            .is_err());
+        assert!(GUEST_CALLER
+            .scope(
+                guest.clone(),
+                service.browse_public_spotify_playlist(&"C".repeat(22), Some(cursor))
+            )
+            .await
+            .is_err());
+        assert!(GUEST_CALLER
+            .scope(
+                guest.clone(),
+                service.browse_public_spotify_playlist(&id, Some("1"))
+            )
+            .await
+            .is_err());
+        assert_eq!(provider.requested_pages.lock().unwrap().len(), 1);
+
+        let mut next = first.clone();
+        next["nextCursor"] = Value::Null;
+        next["complete"] = json!(true);
+        for (path, replacement) in [
+            ("/publicPlaylistVerified", Value::Null),
+            ("/playlist/visibility", Value::Null),
+            ("/playlist/visibility", json!("private")),
+            ("/playlist/visibility", json!("unlisted")),
+            ("/playlist/isPublic", json!(false)),
+            ("/playlist/id", json!("C".repeat(22))),
+            ("/accountId", json!("other-account")),
+            ("/revision", json!("r2")),
+            ("/nextCursor", json!("2")),
+            ("/total", json!(3)),
+        ] {
+            let mut rejected = next.clone();
+            *rejected.pointer_mut(path).unwrap() = replacement;
+            *provider.reply.lock().unwrap() = rejected;
+            assert!(
+                GUEST_CALLER
+                    .scope(
+                        guest.clone(),
+                        service.browse_public_spotify_playlist(&id, Some(cursor))
+                    )
+                    .await
+                    .is_err(),
+                "{path}"
+            );
+        }
+        assert!(store.get_track(&song_id).unwrap().is_none());
+        assert!(store.guest_spotify_track(&song_id).unwrap().is_none());
+        *provider.reply.lock().unwrap() = next;
+        let out = GUEST_CALLER
+            .scope(
+                guest,
+                service.browse_public_spotify_playlist(&id, Some(cursor)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["tracks"][0]["provenance"]["position"], 2);
+        assert_eq!(out["complete"], true);
+        assert!(out["nextCursor"].is_null());
+        assert_eq!(
+            provider.requested_pages.lock().unwrap().last().unwrap()["cursor"],
+            "1"
+        );
     }
 
     #[async_trait::async_trait]

@@ -12001,6 +12001,58 @@ describe("native playback frontend", () => {
     expectNoPlaybackStart();
   });
 
+  it("automatically requests untimed lyrics for each browser guest radio song", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const before = { active: webDevice.active, me: webDevice.me };
+    const requested: Array<{ name: string; arguments: { visibleTrack?: Record<string, unknown> } }> = [];
+    const http = new HttpTransport({ guest: true, fetch: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as typeof requested[number];
+      requested.push(body);
+      const song = body.arguments.visibleTrack;
+      const result = song?.radio === true && song.durationSeconds === 0
+        ? { status: "unsynced", provider: "lrclib", plainLyrics: `Untimed fixture for ${song.trackName}` }
+        : { status: "invalidRequest", provider: "lrclib" };
+      return Response.json({ structuredContent: { result } });
+    } });
+    const permissions = {
+      library: { mode: "none" as const }, searchOnline: true, playback: "none" as const,
+      browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false,
+      editPlaylists: { mode: "none" as const }, saveToDevice: false, downloadOnServer: false,
+    };
+    http.setGuestPermissions(permissions);
+    http.setPlayback({ usesDaemonPlayback: false } as never);
+    mocks.http = http;
+    webDevice.active = { player: {} as never, http, guest: true };
+    webDevice.me = { kind: "guest", permissions };
+    onTestFinished(() => { mocks.http = undefined; Object.assign(webDevice, before); });
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation((command, args) => command === "get_current_track_lyrics"
+      ? http.call(command, args) : original(command, args));
+
+    const station: Track = { ...savedTrack, id: "radio:station-fixture", provider: "radio", providerId: "station-fixture",
+      title: "Station fixture", artist: "Station", durationSeconds: 9_000, localPath: null,
+      provenance: { sourceKind: "radio", stationId: "station-fixture" } };
+    const song = (title: string) => ({
+      title, artist: "Fixture Artist", stationName: station.title,
+      metadata: { stationId: "station-fixture", title, artist: "Fixture Artist" },
+    });
+    const state = makeNativeSnapshot({ engine: "webview", revision: 11, status: "playing", paused: false,
+      track: station, trackId: station.id, queue: [station], currentIndex: 0,
+      duration: 9_000, radioNowPlaying: song("First radio song") });
+    mountNative(state);
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Open fullscreen lyrics"]')!.click();
+    await waitFor(() => expect(document.body.textContent).toContain("Untimed fixture for First radio song"));
+    emitNative({ ...state, revision: 12, radioNowPlaying: song("Second radio song") });
+    await waitFor(() => expect(document.body.textContent).toContain("Untimed fixture for Second radio song"));
+    expect(document.body.textContent).not.toContain("Untimed fixture for First radio song");
+    for (const trackName of ["First radio song", "Second radio song"]) {
+      expect(requested).toContainEqual(expect.objectContaining({ name: "get_lyrics", arguments: {
+        visibleTrack: expect.objectContaining({ trackName, artistName: "Fixture Artist", radio: true, durationSeconds: 0, playbackRange: null }),
+      } }));
+    }
+  });
+
   it("opens and closes track information without replacing fullscreen Now Playing", async () => {
     const track = savedTrack;
     mountNative(makeNativeSnapshot({ status: "paused", paused: true, track, trackId: track.id, queue: [track], currentIndex: 0 }));

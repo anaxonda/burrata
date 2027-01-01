@@ -444,6 +444,98 @@ pub fn spotify_playlist(data: &Value, owner: Option<&Value>, self_id: &str) -> O
     }))
 }
 
+/// Positive evidence from the raw fetchPlaylist object, before its normalized
+/// display fields can hide missing or contradictory provider values.
+fn public_playlist_verified(raw: &Value, requested_id: &str) -> bool {
+    let uri = format!("spotify:playlist:{requested_id}");
+    let identities = [
+        ("id", requested_id),
+        ("uri", uri.as_str()),
+        ("_uri", uri.as_str()),
+    ];
+    if !identities
+        .iter()
+        .any(|&(key, expected)| raw.get(key).and_then(Value::as_str) == Some(expected))
+        || identities.iter().any(|&(key, expected)| {
+            raw.get(key)
+                .is_some_and(|actual| actual.as_str() != Some(expected))
+        })
+    {
+        return false;
+    }
+    let mut confirmed = false;
+    let mut check = |key: &str, value: &Value| match key.to_ascii_lowercase().as_str() {
+        "visibility" => {
+            let public = value
+                .as_str()
+                .is_some_and(|text| text.eq_ignore_ascii_case("public"));
+            confirmed |= public;
+            public
+        }
+        "public" | "ispublic" => {
+            let public = value.as_bool() == Some(true);
+            confirmed |= public;
+            public
+        }
+        "collaborative" | "iscollaborative" | "unlisted" | "isunlisted" => {
+            value.as_bool() == Some(false)
+        }
+        _ => true,
+    };
+    for object in [raw.as_object(), raw["attributes"].as_object()]
+        .into_iter()
+        .flatten()
+    {
+        if object.iter().any(|(key, value)| !check(key, value)) {
+            return false;
+        }
+    }
+    let attributes = &raw["attributes"];
+    if let Some(items) = attributes
+        .as_array()
+        .or_else(|| attributes["items"].as_array())
+    {
+        for item in items {
+            for key in ["key", "name", "label"]
+                .into_iter()
+                .filter_map(|field| item[field].as_str())
+            {
+                if !check(key, &item["value"]) {
+                    return false;
+                }
+            }
+        }
+    }
+    confirmed
+}
+
+#[cfg(test)]
+#[test]
+fn public_playlist_requires_consistent_raw_evidence() {
+    let id = "A".repeat(22);
+    for (fields, expected) in [
+        (json!({}), false),
+        (json!({"visibility":"public"}), true),
+        (
+            json!({"public":true,"isPublic":true,"collaborative":false}),
+            true,
+        ),
+        (json!({"visibility":null,"public":true}), false),
+        (json!({"visibility":"unlisted","public":true}), false),
+        (json!({"public":false}), false),
+        (
+            json!({"public":true,"attributes":{"items":[{"name":"isPublic","value":false}]}}),
+            false,
+        ),
+        (json!({"public":true,"collaborative":true}), false),
+        (json!({"public":true,"uri":"spotify:playlist:other"}), false),
+    ] {
+        let mut raw = fields;
+        raw["id"] = json!(id);
+        assert_eq!(public_playlist_verified(&raw, &id), expected, "{raw}");
+    }
+}
+
 pub(crate) fn urlencode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
@@ -629,7 +721,13 @@ impl SpotifyReader<'_> {
                 })),
             }
         }
-        let total = number(get(raw, &["content", "totalCount"])).map(|t| t as u64);
+        let raw_total = get(raw, &["content", "totalCount"]);
+        let total = number(raw_total).map(|t| t as u64);
+        let public_page_count = raw_total.and_then(|count| {
+            count
+                .as_u64()
+                .or_else(|| count.as_str()?.parse::<u64>().ok())
+        });
         let consumed = raw_items.len() as u64;
         let has_more = match total {
             None => consumed >= limit,
@@ -638,6 +736,9 @@ impl SpotifyReader<'_> {
         Ok(json!({
             "accountId": account,
             "playlist": playlist,
+            "publicPlaylistVerified": public_playlist_verified(raw, playlist_id)
+                && get(raw, &["content", "items"]).is_some_and(Value::is_array)
+                && public_page_count.is_some() && public_page_count == total,
             "entries": entries,
             "nextCursor": (consumed > 0 && has_more).then(|| (offset + consumed).to_string()),
             "total": total,

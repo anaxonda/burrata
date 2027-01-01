@@ -434,6 +434,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { createReachabilityMonitor, REACHABILITY_EVENT } from "./lib/server-reachability";
   import { fetchStatus, SHARING_CLOSED_TEXT } from "./lib/http-transport";
   import { forgetWebSource, worthTryingAgain } from "./lib/web-playback";
+  import { isSpotifyPlaybackMessage } from "./lib/spotify-playback-errors";
   import { fullscreenOffer, readFullscreenEnvironment, toggleDocumentFullscreen } from "./lib/web-fullscreen";
   import { isIosDevice, isStandalone } from "./lib/install-app";
   import SettingsIcon from "./SettingsIcon.svelte";
@@ -7808,7 +7809,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => { current = false; };
   });
   const playbackTerminalMessage = $derived.by(() => {
-    if (worthTryingAgain(nativeSnapshot?.playerMessage)) return nativeSnapshot!.playerMessage!;
+    if (worthTryingAgain(nativeSnapshot?.playerMessage) || isSpotifyPlaybackMessage(nativeSnapshot?.playerMessage)) return nativeSnapshot!.playerMessage!;
     const failure = currentPlaybackSourceFailure;
     if (!failure && (!playingTrack || !exactYouTubeMusicTrack(playingTrack))) return "";
     return safeNativeFailurePart(failure?.terminalMessage ?? failure?.reason ?? nativeSnapshot?.playerMessage, "");
@@ -7854,7 +7855,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (remoteParty) return partyView?.nowPlaying?.addedBy ? `added by ${partyView.nowPlaying.addedBy}` : partyView?.partyName ?? "";
       if (pendingTrackResolution && !bufferingAudio) return "Finding audio…";
       switch (nativeSnapshot?.status) {
-        case "failed": return worthTryingAgain(nativeSnapshot.playerMessage) ? nativeSnapshot.playerMessage! : "Playback unavailable";
+        case "failed": return worthTryingAgain(nativeSnapshot.playerMessage) || isSpotifyPlaybackMessage(nativeSnapshot.playerMessage) ? nativeSnapshot.playerMessage! : "Playback unavailable";
         case "buffering": return "Buffering…";
         case "resolving": return "Finding audio…";
         case "paused": return "Paused";

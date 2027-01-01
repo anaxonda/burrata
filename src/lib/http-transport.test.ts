@@ -239,6 +239,16 @@ describe("HttpTransport browser playback", () => {
     await expect(new HttpTransport({ guest: true, fetch: busy }).signStream("spotify:x")).rejects.toMatchObject({ message: "The host is busy. Try again in a moment.", status: 503 });
   });
 
+  it.each([
+    [503, "SPOTIFY_RATE_LIMITED", "Spotify is limiting song lookups. Try again later."],
+    [404, "SPOTIFY_TRACK_UNAVAILABLE", "Spotify could not find details for this song. Choose another song."],
+  ])("keeps Spotify metadata reasons distinct from host authorization (%s)", async (status, code, message) => {
+    const fetch = vi.fn(async () => new Response('{"error":{"message":"Fixture private provider details"}}',
+      { status, headers: { "x-burrata-error": code } }));
+    await expect(new HttpTransport({ guest: true, fetch }).signStream("spotify:x"))
+      .rejects.toMatchObject({ message, status, code });
+  });
+
   it("calls registry tools directly for session sync", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({ deviceId: "d" })));
     const http = new HttpTransport({ fetch: fetchMock });

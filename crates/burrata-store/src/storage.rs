@@ -860,6 +860,7 @@ pub struct GuestSearchScope {
     pub removal_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub radio_all: bool,
     pub radio_ids: Vec<String>,
+    pub public_spotify_playlist: bool,
     pub catalog_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub device_id: String,
     pub saved: bool,
@@ -894,7 +895,7 @@ const GUEST_SPOTIFY_TRACKS: &str = "guest.spotify-track.v1";
 const GUEST_SPOTIFY_TTL: u64 = 24 * 60 * 60;
 const GUEST_SPOTIFY_PAGE_LIMIT: usize = 50;
 
-fn guest_spotify_projection(track: &Track) -> Option<Track> {
+pub fn guest_spotify_projection(track: &Track) -> Option<Track> {
     let item = &track.provider_id;
     if track.provider != "spotify"
         || !burrata_core::spotify_catalog_identity::valid_spotify_id(item)

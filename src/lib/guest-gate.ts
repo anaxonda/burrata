@@ -113,9 +113,9 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   if (tool === "party_start" || tool === "party_control") return Boolean(perms.canStartParty);
   // One public YouTube playlist needs only Search online; the server then reads it with no account.
   if (tool === "get_remote_playlist" && args.provider === "youtube" && perms.searchOnline) return true;
-  // Spotify search needs the search grant; lists and contents need the playlists one.
+  // Spotify Search can open one playlist only after server-side public verification.
   if (listed("ACCOUNT_PLAYLIST_TOOLS")) return args.provider === "spotify"
-    ? spotify === "playlists" || (spotifySearch && tool === "search_remote_playlists")
+    ? spotify === "playlists" || (spotifySearch && (tool === "search_remote_playlists" || tool === "get_remote_playlist"))
     : args.provider === "youtube" && (perms.youtube ?? "off") !== "off";
   if (tool === "catalog_artist_suggestions") return args.provider === "spotify" ? spotify !== "off" : publicSuggestionProvider(args.provider) && perms.searchOnline;
   if (LIBRARY_READ_TOOLS.includes(tool)) {
