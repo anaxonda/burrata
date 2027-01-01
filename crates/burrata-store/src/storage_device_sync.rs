@@ -2474,6 +2474,17 @@ impl Store {
             .map_err(err)
     }
 
+    /// Clear a queued operation only if this is still the version acknowledged.
+    pub fn sync_delete_meta_if(&self, key: &str, expected: &str) -> Result<bool> {
+        self.lock_connection()?
+            .execute(
+                "DELETE FROM sync_meta WHERE key=?1 AND value=?2",
+                [key, expected],
+            )
+            .map(|changed| changed != 0)
+            .map_err(err)
+    }
+
     /// Meta keys that start with `prefix` (no wildcards in the prefix).
     pub fn sync_meta_keys(&self, prefix: &str) -> Result<Vec<String>> {
         let conn = self.lock_connection()?;

@@ -5157,59 +5157,84 @@ async fn a_running_exchange_does_not_touch_a_link_that_was_stopped_() {
     }
 }
 
+struct StopNoticeRelay {
+    address: String,
+    task: tokio::task::JoinHandle<()>,
+    count: Arc<std::sync::atomic::AtomicUsize>,
+    notices: tokio::sync::watch::Receiver<usize>,
+    acknowledge: tokio::sync::watch::Sender<bool>,
+    release: tokio::sync::watch::Sender<bool>,
+}
+
+async fn stop_notice_relay(phone: &Node, token: &str) -> StopNoticeRelay {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::watch;
+
+    let client = Arc::new(remote_client(phone, token));
+    let count = Arc::new(AtomicUsize::new(0));
+    let (observed, notices) = watch::channel(0usize);
+    let (acknowledge, first) = watch::channel(false);
+    let (release, duplicate) = watch::channel(false);
+    let router = axum::Router::new().fallback({
+        let count = count.clone();
+        move |body: axum::body::Bytes| {
+            let (client, count, observed) = (client.clone(), count.clone(), observed.clone());
+            let (mut first, mut duplicate) = (first.clone(), duplicate.clone());
+            async move {
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let unlink = request["arguments"]["op"] == "unlink";
+                let number = unlink.then(|| count.fetch_add(1, Ordering::AcqRel) + 1);
+                if let Some(number) = number.filter(|n| *n > 1) {
+                    // An older sender already captured the pending notice. Let its
+                    // request reach the phone only after the explicit resume.
+                    observed.send_replace(number);
+                    let _ = duplicate.wait_for(|released| *released).await;
+                }
+                let reply = client
+                    .fetch("POST", "/v1/call", Some(body.to_vec()))
+                    .await
+                    .unwrap();
+                if number == Some(1) {
+                    // The phone stopped, but the pending notice is still durable
+                    // until the initiator sees this acknowledgement.
+                    observed.send_replace(1);
+                    let _ = first.wait_for(|released| *released).await;
+                }
+                let body: Value = serde_json::from_slice(&reply.body).unwrap();
+                (
+                    axum::http::StatusCode::from_u16(reply.status).unwrap(),
+                    axum::Json(body),
+                )
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let relay = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    StopNoticeRelay {
+        address,
+        task: relay,
+        count,
+        notices,
+        acknowledge,
+        release,
+    }
+}
+
 /// A second cleanup must not deliver an old stop after an explicit resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pending_stop_notice_cannot_overtake_named_resume() {
     within(60, async {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::sync::watch;
+        use std::sync::atomic::Ordering;
 
         let (directory, open) = manual_initiator();
         let (store, sync) = open();
         let phone = node("Phone", false).await;
         let (_, token) = phone.daemon.devices.create("Local", Tier::Manage).unwrap();
-        let client = Arc::new(remote_client(&phone, &token));
-        let count = Arc::new(AtomicUsize::new(0));
-        let (observed, mut notices) = watch::channel(0usize);
-        let (acknowledge, first) = watch::channel(false);
-        let (release, duplicate) = watch::channel(false);
-        let router = axum::Router::new().fallback({
-            let count = count.clone();
-            move |body: axum::body::Bytes| {
-                let (client, count, observed) = (client.clone(), count.clone(), observed.clone());
-                let (mut first, mut duplicate) = (first.clone(), duplicate.clone());
-                async move {
-                    let request: Value = serde_json::from_slice(&body).unwrap();
-                    let unlink = request["arguments"]["op"] == "unlink";
-                    let number = unlink.then(|| count.fetch_add(1, Ordering::AcqRel) + 1);
-                    if let Some(number) = number.filter(|n| *n > 1) {
-                        // An older sender already captured the pending notice. Let its
-                        // request reach the phone only after the explicit resume.
-                        observed.send_replace(number);
-                        let _ = duplicate.wait_for(|released| *released).await;
-                    }
-                    let reply = client
-                        .fetch("POST", "/v1/call", Some(body.to_vec()))
-                        .await
-                        .unwrap();
-                    if number == Some(1) {
-                        // The phone stopped, but the pending notice is still durable
-                        // until the initiator sees this acknowledgement.
-                        observed.send_replace(1);
-                        let _ = first.wait_for(|released| *released).await;
-                    }
-                    let body: Value = serde_json::from_slice(&reply.body).unwrap();
-                    (
-                        axum::http::StatusCode::from_u16(reply.status).unwrap(),
-                        axum::Json(body),
-                    )
-                }
-            }
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let relay = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        directory.add(&phone.name, &address, None, &token).unwrap();
+        let mut relay = stop_notice_relay(&phone, &token).await;
+        directory
+            .add(&phone.name, &relay.address, None, &token)
+            .unwrap();
         join_service(&sync, &phone, json!(["library"])).await;
         let id = phone.sync().device_id().unwrap();
 
@@ -5218,16 +5243,16 @@ async fn a_pending_stop_notice_cannot_overtake_named_resume() {
             let id = id.clone();
             async move { sync.stop(&id).await.unwrap() }
         });
-        notices.wait_for(|n| *n >= 1).await.unwrap();
+        relay.notices.wait_for(|n| *n >= 1).await.unwrap();
         let mut cleanup = tokio::spawn({
             let sync = sync.clone();
             async move { sync.sync_now(None).await.unwrap() }
         });
         let duplicate_held = tokio::select! {
             result = &mut cleanup => { result.unwrap(); false }
-            result = notices.wait_for(|n| *n >= 2) => { result.unwrap(); true }
+            result = relay.notices.wait_for(|n| *n >= 2) => { result.unwrap(); true }
         };
-        acknowledge.send_replace(true);
+        relay.acknowledge.send_replace(true);
         stopped.await.unwrap();
         assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "stopped");
         assert_eq!(peer_state(&phone, "Local"), "stopped");
@@ -5238,7 +5263,7 @@ async fn a_pending_stop_notice_cannot_overtake_named_resume() {
         assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "active");
         assert_eq!(peer_state(&phone, "Local"), "active");
 
-        release.send_replace(true);
+        relay.release.send_replace(true);
         if duplicate_held {
             cleanup.await.unwrap();
         }
@@ -5248,9 +5273,115 @@ async fn a_pending_stop_notice_cannot_overtake_named_resume() {
             "a stale unlink undid the resume"
         );
         assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "active");
-        assert_eq!(count.load(Ordering::Acquire), 1);
-        relay.abort();
-        let _ = relay.await;
+        assert_eq!(relay.count.load(Ordering::Acquire), 1);
+        relay.task.abort();
+        let _ = relay.task.await;
+        phone.daemon.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_stop_acknowledgement_preserves_a_new_stop_and_other_links_progress() {
+    within(60, async {
+        let (directory, open) = manual_initiator();
+        let (store, sync) = open();
+        let phone = node("Phone", false).await;
+        let other = node("Other", false).await;
+        let (_, token) = phone.daemon.devices.create("Local", Tier::Manage).unwrap();
+        let (_, other_token) = other.daemon.devices.create("Local", Tier::Manage).unwrap();
+        let mut relay = stop_notice_relay(&phone, &token).await;
+        directory
+            .add(&phone.name, &relay.address, None, &token)
+            .unwrap();
+        other.add_to(&directory, &other_token);
+        join_service(&sync, &phone, json!(["library"])).await;
+        join_service(&sync, &other, json!(["library"])).await;
+        let id = phone.sync().device_id().unwrap();
+        let key = format!("stop-notice:{id}");
+
+        let first = tokio::spawn({
+            let sync = sync.clone();
+            let id = id.clone();
+            async move { sync.stop(&id).await.unwrap() }
+        });
+        relay.notices.wait_for(|n| *n >= 1).await.unwrap();
+        let original = store.sync_meta(&key).unwrap().unwrap();
+        let resume = sync.sync_now(Some(&id));
+        tokio::pin!(resume);
+        assert!(futures_util::poll!(&mut resume).is_pending());
+
+        // This Stop cancels the waiting resume and completes locally while
+        // the earlier network call is held.
+        sync.stop(&id).await.unwrap();
+        let cancelled = resume.await.unwrap();
+        assert_eq!(cancelled["peers"][0]["ok"], false, "{cancelled}");
+        assert_eq!(
+            cancelled["peers"][0]["error"],
+            "Sync with this device was stopped."
+        );
+        let current = store.sync_meta(&key).unwrap().unwrap();
+        assert_ne!(current, original);
+        assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "stopped");
+
+        let report = sync.sync_now(Some("Other")).await.unwrap();
+        assert_eq!(report["peers"][0]["ok"], true, "{report}");
+        assert_eq!(peer_state(&other, "Local"), "active");
+
+        relay.acknowledge.send_replace(true);
+        first.await.unwrap();
+        assert_eq!(
+            store.sync_meta(&key).unwrap().as_deref(),
+            Some(current.as_str())
+        );
+        let retry = tokio::spawn({
+            let sync = sync.clone();
+            async move { sync.sync_now(None).await.unwrap() }
+        });
+        relay.notices.wait_for(|n| *n >= 2).await.unwrap();
+        relay.release.send_replace(true);
+        retry.await.unwrap();
+        assert!(store.sync_meta(&key).unwrap().is_none());
+        assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "stopped");
+        assert_eq!(peer_state(&phone, "Local"), "stopped");
+        relay.task.abort();
+        let _ = relay.task.await;
+        tokio::join!(phone.daemon.shutdown(), other.daemon.shutdown());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_legacy_pending_stop_is_delivered_after_the_peer_reconnects() {
+    within(60, async {
+        let (directory, open) = manual_initiator();
+        let (store, sync) = open();
+        let phone = node("Phone", false).await;
+        let (_, token) = phone.daemon.devices.create("Local", Tier::Manage).unwrap();
+        let dir = phone.add_to(&directory, &token);
+        let address = directory.connection(&dir).unwrap().address;
+        join_service(&sync, &phone, json!(["library"])).await;
+        let id = phone.sync().device_id().unwrap();
+        let key = format!("stop-notice:{id}");
+
+        directory.set_address(&dir, &vacated_address()).unwrap();
+        sync.stop(&id).await.unwrap();
+        assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "stopped");
+        assert_eq!(peer_state(&phone, "Local"), "active");
+        assert!(store.sync_meta(&key).unwrap().is_some());
+        store.sync_set_meta(&key, "1").unwrap(); // an outstanding notice from the previous version
+
+        directory.set_address(&dir, &address).unwrap();
+        sync.sync_now(None).await.unwrap();
+        assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "stopped");
+        assert_eq!(peer_state(&phone, "Local"), "stopped");
+        assert!(store.sync_meta(&key).unwrap().is_none());
+
+        let report = sync.sync_now(Some(&id)).await.unwrap();
+        assert_eq!(report["peers"][0]["ok"], true, "{report}");
+        assert_eq!(report["peers"][0]["resumed"], true, "{report}");
+        assert_eq!(store.sync_peer(&id).unwrap().unwrap().state, "active");
+        assert_eq!(peer_state(&phone, "Local"), "active");
         phone.daemon.shutdown().await;
     })
     .await;
