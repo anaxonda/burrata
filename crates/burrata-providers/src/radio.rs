@@ -80,6 +80,7 @@ struct RadioBrowserStation {
     state: Option<String>,
     geo_lat: Option<Value>,
     geo_long: Option<Value>,
+    votes: Option<Value>,
     bitrate: Option<u32>,
     codec: Option<String>,
     language: Option<String>,
@@ -117,6 +118,8 @@ pub struct RadioDirectoryResult {
     pub station: RadioStation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<RadioDirectoryLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub votes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -162,9 +165,16 @@ impl From<RadioBrowserStation> for RadioDirectoryResult {
                     longitude: coordinates.map(|(_, longitude)| longitude),
                 }
             });
+        // Bound the public integer to values browsers can represent exactly.
+        let votes = value
+            .votes
+            .as_ref()
+            .and_then(Value::as_u64)
+            .filter(|votes| *votes <= 9_007_199_254_740_991);
         Self {
             station: value.into(),
             location,
+            votes,
         }
     }
 }
@@ -2057,6 +2067,36 @@ mod tests {
         let saved = add_radio_station(station, &store).unwrap();
         let forged = saved.iter().find(|s| s.name == "Forged").unwrap();
         assert!(!forged.is_custom);
+    }
+
+    #[test]
+    fn directory_votes_accept_only_nonnegative_safe_integers_and_are_never_saved() {
+        let entry = |votes| {
+            let row = serde_json::from_value::<RadioBrowserStation>(json!({
+                "stationuuid": "960e57c5-0601-11e8-ae97-52543be04c81", "name": "Fixture",
+                "url": "https://radio.example/live", "votes": votes,
+            }))
+            .unwrap();
+            RadioDirectoryResult::from(row)
+        };
+        for accepted in [0, 21, 9_007_199_254_740_991u64] {
+            let response = serde_json::to_value(entry(json!(accepted))).unwrap();
+            assert_eq!(response["votes"], accepted);
+            let saved = serde_json::from_value::<RadioStation>(response).unwrap();
+            assert!(serde_json::to_value(saved).unwrap().get("votes").is_none());
+        }
+        for invalid in [
+            json!(null),
+            json!(-1),
+            json!(1.5),
+            json!("21"),
+            json!(9_007_199_254_740_992u64),
+        ] {
+            assert!(serde_json::to_value(entry(invalid))
+                .unwrap()
+                .get("votes")
+                .is_none());
+        }
     }
 
     #[test]

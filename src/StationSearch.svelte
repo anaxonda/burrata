@@ -1,10 +1,11 @@
 <script lang="ts" module>
-  import type { RadioStation } from "./RadioView.svelte";
+  import type { RadioStationSearchResult as RadioStation } from "./RadioView.svelte";
+  import type { StationBrowseSort } from "./lib/radio-browser-view";
   import type { MapProjection, MapView } from "./lib/radio-map";
-  export type StationDirectorySelection = { selectedId: string; select: (id: string) => void };
+  export type StationDirectorySelection = { selectedId: string; sort: StationBrowseSort; select: (id: string) => void };
   type StationSearchFilters = { query: string; country: string; tag: string };
   export type StationSearchDraft = StationSearchFilters & {
-    region?: string; mapOpen?: boolean; mapView?: MapView; mapProjection?: MapProjection; manualMapView?: boolean; selectedResultId?: string;
+    region?: string; sort?: StationBrowseSort; mapOpen?: boolean; mapView?: MapView; mapProjection?: MapProjection; manualMapView?: boolean; selectedResultId?: string;
     /** The completed result's filters, when the editable draft has changed. */
     resultFilters?: StationSearchFilters;
   };
@@ -31,7 +32,7 @@
   import { call } from "./lib/api";
   import { stationCountries } from "./lib/radio-countries";
   import { modalDialog } from "./lib/modal-dialog";
-  import { preferredStationBrowseView, rememberStationBrowseView, stationGenreSuggestions, type StationBrowseView } from "./lib/radio-browser-view";
+  import { preferredStationBrowseView, rememberStationBrowseView, sortStationResults, stationGenreSuggestions, type StationBrowseView } from "./lib/radio-browser-view";
   import { fitRadioMap, limitMapView, stationPoint, worldView } from "./lib/radio-map";
 
   let { initial, onFound, onDraft, results, map, emptyHint = "Search for a station to start listening." }: {
@@ -49,6 +50,7 @@
   let countryFilter = $state(kept?.country ?? "");
   let tagFilter = $state(kept?.tag ?? "");
   let regionFilter = $state(kept?.region ?? "");
+  let resultSort = $state<StationBrowseSort>(kept?.sort ?? "match");
   const initialView = untrack(() => !map ? "list" : kept?.mapOpen === undefined ? preferredStationBrowseView()
     : kept.mapOpen ? kept.mapProjection ?? "map" : "list");
   let display = $state<StationBrowseView>(initialView);
@@ -85,6 +87,7 @@
   const regions = $derived([...new Set(currentResults.flatMap(row => row.location?.region ? [row.location.region] : []))]
     .sort((a, b) => a.localeCompare(b)));
   const shown = $derived(regionFilter ? currentResults.filter(station => station.location?.region === regionFilter) : currentResults);
+  const sortedResults = $derived(sortStationResults(shown, resultSort));
   const canFilterRegion = $derived(regions.length > 1 ||
     (regions.length === 1 && currentResults.some(station => !station.location?.region)));
   const canSearch = $derived(Boolean([...filters.query].length >= 2 || filters.country || filters.tag));
@@ -98,7 +101,7 @@
     return {
       ...filters,
       ...(resultFilters && !searched ? { resultFilters } : {}),
-      ...(regionFilter ? { region: regionFilter } : {}), ...(map ? { mapOpen } : {}),
+      ...(regionFilter ? { region: regionFilter } : {}), ...(map ? { mapOpen } : {}), ...(resultSort !== "match" ? { sort: resultSort } : {}),
       ...(selectedResultId ? { selectedResultId } : {}),
       ...(mapView !== worldView ? { mapView } : {}),
       ...(manualMapView ? { manualMapView } : {}),
@@ -305,6 +308,19 @@
       {#if map && searched && (currentResults.length || regionFilter)}
         <div class="station-results-heading">
           <h2>{shown.length} {shown.length === 1 ? "station" : "stations"}</h2>
+          <div class="station-result-filters">
+          <label>Sort loaded stations
+            <select aria-label="Sort loaded stations" value={resultSort} onchange={event => {
+              const next = event.currentTarget.value;
+              if (next !== "match" && next !== "name" && next !== "popular") return;
+              resultSort = next;
+              announceDraft();
+            }}>
+              <option value="match">Best match</option>
+              <option value="popular">Popular</option>
+              <option value="name">A–Z</option>
+            </select>
+          </label>
           {#if canFilterRegion || regionFilter}
             <label>Region in results
               <select aria-label="Region in station results" value={regionFilter} onchange={event => changeRegion(event.currentTarget.value)}>
@@ -314,11 +330,12 @@
               </select>
             </label>
           {/if}
+          </div>
         </div>
       {/if}
       {#if unavailable}<p role="alert" class="error">The station directory is unavailable. Try again.</p>{/if}
       {#if shown.length}
-        {@render results(shown, { selectedId: activeResultId, select: selectResult })}
+        {@render results(sortedResults, { selectedId: activeResultId, sort: resultSort, select: selectResult })}
       {:else if searching}
         <p class="radio-empty" role="status">Searching for stations…</p>
       {:else if !unavailable}
@@ -361,7 +378,8 @@
   .station-directory-content { display: grid; gap: 14px; margin-block-start: 12px; align-items: start; }
   .station-map-panel, .station-search-results { min-width: 0; }
   .station-results-heading { margin-block-end: 7px; }
-  .station-results-heading label { flex: 0 1 11rem; }
+  .station-result-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+  .station-result-filters label { flex: 1 1 auto; }
   h2 { margin: 0; font-size: 15px; color: var(--text); }
   .map-placeholder { display: grid; place-items: center; min-height: 11rem; border-radius: var(--button-radius, 8px); background: var(--raised); color: var(--muted); }
   .radio-empty { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }

@@ -317,6 +317,49 @@ describe("RadioView for a guest", () => {
     } finally { canvas.mockRestore(); }
   });
 
+  it("sorts loaded guest directory rows without changing the map, selection or provider request", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    try {
+      const onDraft = vi.fn();
+      const rows = [
+        { ...found, name: "Echo", location: { latitude: 0, longitude: -80 } },
+        { ...found, id: "b", name: "Zulu", votes: 7, location: { latitude: 0, longitude: 0 } },
+        { ...found, id: "c", name: "Alpha", votes: 7 },
+        { ...found, id: "d", name: "Bravo", votes: 0 },
+        { ...found, id: "e", name: "Delta", votes: -1 },
+      ];
+      const directory = { search: { ...nothing, query: "Radio", found: rows, mapOpen: true },
+        onOpen: vi.fn(), onSearch: vi.fn(), onDraft, resolveLogo: vi.fn().mockResolvedValue(null) };
+      await show({ directory });
+      await import("./RadioStationMap.svelte");
+      await settle();
+      const names = () => [...document.querySelectorAll(".station-result-copy strong")].map(row => row.textContent);
+      const pins = () => [...document.querySelectorAll(".map-pin")].map(pin => pin.getAttribute("aria-label"));
+      const order = () => document.querySelector<HTMLSelectElement>('[aria-label="Sort loaded stations"]')!;
+      const setOrder = async (sort: string) => { order().value = sort; order().dispatchEvent(new Event("change", { bubbles: true })); await settle(); };
+      expect(names()).toEqual(["Echo", "Zulu", "Alpha", "Bravo", "Delta"]);
+      document.querySelector<HTMLButtonElement>('[aria-label="Select Zulu on map"]')!.click();
+      await settle();
+      const originalPins = pins();
+      await setOrder("popular");
+      expect(names()).toEqual(["Zulu", "Alpha", "Bravo", "Echo", "Delta"]);
+      expect(document.querySelector('[aria-label="Bravo"]')?.textContent).toContain("0 votes");
+      expect(document.querySelector('[aria-label="Delta"]')?.textContent).not.toContain("votes");
+      expect(pins()).toEqual(originalPins);
+      expect(document.querySelector('[aria-label="Zulu"]')?.getAttribute("aria-current")).toBe("true");
+      await setOrder("name");
+      expect(names()).toEqual(["Alpha", "Bravo", "Delta", "Echo", "Zulu"]);
+      const restored = { ...onDraft.mock.lastCall![0], found: rows };
+      cleanup?.();
+      await show({ directory: { ...directory, search: restored } });
+      expect(order().value).toBe("name");
+      expect(document.querySelector('[aria-label="Zulu"]')?.getAttribute("aria-current")).toBe("true");
+      await setOrder("match");
+      expect(names()).toEqual(["Echo", "Zulu", "Alpha", "Bravo", "Delta"]);
+      expect(mocks.call).not.toHaveBeenCalled();
+    } finally { canvas.mockRestore(); }
+  });
+
   it("restores an open globe without focusing or scrolling it and retains results without coordinates", async () => {
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     try {

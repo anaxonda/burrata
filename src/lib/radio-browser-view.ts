@@ -29,3 +29,15 @@ export function stationGenreSuggestions(draft: string, tags: readonly (string | 
   return [...names.values()].filter(name => name.toLowerCase().includes(query))
     .sort((left, right) => left.localeCompare(right)).slice(0, 24);
 }
+
+export type StationBrowseSort = "match" | "popular" | "name";
+
+export function stationVotes(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function sortStationResults<T extends { name: string; votes?: number }>(stations: T[], order: StationBrowseSort): T[] {
+  if (order === "match") return stations;
+  if (order === "name") return [...stations].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  return [...stations].sort((a, b) => (stationVotes(b.votes) ?? -1) - (stationVotes(a.votes) ?? -1));
+}

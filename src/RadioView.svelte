@@ -32,6 +32,7 @@
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
   import type { StationLocation } from "./lib/radio-map";
+  import { stationVotes } from "./lib/radio-browser-view";
 
   export type RadioNavigationState = { scrollTop: number; stationFilter: string; ownerDirectory?: { show: boolean; search: StationSearchState } };
   export type RadioStation = {
@@ -41,7 +42,7 @@
     description?: string | null; location?: StationLocation | null;
   };
   type RadioStationDetails = Partial<RadioStation> & { stationId: string; nowPlaying?: RadioTrackMetadata | null; history?: RadioTrackMetadata[]; historyAvailable?: boolean; note?: string };
-  export type RadioStationSearchResult = RadioStation;
+  export type RadioStationSearchResult = RadioStation & { votes?: number };
   export type RadioTrackMetadata = {
     stationId: string; artist: string; title: string; album?: string | null; year?: string | null;
     identifiers?: { isrc?: string | null; shazamId?: string | null; appleMusicUrl?: string | null } | null;
@@ -768,13 +769,14 @@
       {#if !directory && removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
   </nav>{/snippet}
-  {#snippet directoryRows(shown: RadioStation[], selection: StationDirectorySelection, owner: boolean)}
+  {#snippet directoryRows(shown: RadioStationSearchResult[], selection: StationDirectorySelection, owner: boolean)}
     <ul class="station-result-rows" aria-label={owner ? "Directory stations" : "Radio stations"}>
       {#each shown as station (station.id)}
         {@const saved = owner && stations.some(row => row.id === station.id)}
         {@const active = selection.selectedId === station.id}
+        {@const votes = selection.sort === "popular" ? stationVotes(station.votes) : undefined}
         {@const summary = [station.location?.region, station.country, station.codec,
-          (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ")}
+          (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : "", votes === undefined ? "" : `${votes.toLocaleString()} ${votes === 1 ? "vote" : "votes"}`].filter(Boolean).join(" · ")}
         <li class="station-card directory-result" class:active>
           <button type="button" class="station-result-info ec-title" aria-label={station.name} aria-current={active ? "true" : undefined}
             onclick={() => { selection.select(station.id); if (owner) openOwnerResult(station, "open"); else chooseStation(station); }}>
