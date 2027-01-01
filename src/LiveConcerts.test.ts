@@ -48,7 +48,7 @@ async function type(query: string) {
 }
 
 async function chooseArtist() {
-  const row = [...document.querySelectorAll<HTMLButtonElement>("button.result")].find(button => button.textContent?.includes(artist.slug));
+  const row = [...document.querySelectorAll<HTMLButtonElement>("button.result")].find(button => button.textContent?.includes(artist.name));
   expect(row).toBeDefined();
   row!.click();
   await settle();
@@ -138,6 +138,40 @@ it("uses artist-scoped venues and sends only opened show references with song lo
     artistId: "a", query: "Song Title", viewedShows: [{ id: "s", date: "1977-05-08" }],
   }, expect.any(AbortSignal));
   expect(document.body.textContent).toContain("Partial results from the shows");
+});
+
+it("adds a Back step for opened pages only, not for tabs or filters, and leaves Back to the app", async () => {
+  const request = vi.fn(async (tool: string) => {
+    switch (tool) {
+      case "search_live_artists": return payload({ artists: [artist] });
+      case "list_live_venues": return payload({ venues: [venue], nextOffset: null });
+      case "list_live_shows": return payload({ shows: [show], years: [{ year: 1977, showCount: 1 }], nextCursor: null, nextOffset: null });
+      case "get_live_show": return payload({ show, sources: [] });
+      default: throw new Error(`Unexpected tool ${tool}`);
+    }
+  });
+  const onNavigate = vi.fn();
+  const main = document.createElement("main");
+  document.body.append(main);
+  const instance = mount(LiveConcerts, { target: main, props: { allowed: true, entry: { query: artist.name }, request: request as unknown as LiveConcertCall, onNavigate, onBack: vi.fn() } as never });
+  cleanup = () => { void unmount(instance); };
+  await tick();
+  expect([...main.querySelectorAll("button")].map(button => button.textContent?.trim())).not.toContain("Back");
+  await press("Find artists");
+  expect(main.querySelector("button.result")?.textContent?.trim()).toBe(artist.name);
+  await chooseArtist();
+  expect(onNavigate).toHaveBeenCalledTimes(1);
+  await press("Venues");
+  await press("Live songs");
+  await press("Shows");
+  const year = main.querySelector<HTMLSelectElement>(".year-filter select")!;
+  year.value = "1977";
+  year.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(onNavigate).toHaveBeenCalledTimes(1);
+  main.querySelector<HTMLButtonElement>("button.result")!.click();
+  await settle();
+  expect(onNavigate).toHaveBeenCalledTimes(2);
 });
 
 it("cancels a pending search, ignores a late answer and retries the current query", async () => {

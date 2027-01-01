@@ -200,6 +200,29 @@ const chileanGroup = {
   matchedAssociated: true, genres: ["chilean folk"],
 };
 
+it("adds no Back step for choosing places or filters and has no second Back button", async () => {
+  const call = vi.fn(async (tool: string) => {
+    if (tool === "search_artist_areas") return { items: [chile], nextOffset: null };
+    return { area: chile, items: [chileanGroup], nextOffset: null };
+  });
+  const onNavigate = vi.fn();
+  const view = setup({ call, entry: { draft: "Chile" }, allowLibrary: false, allowPopularity: false, onNavigate });
+  await settle();
+  view.submit();
+  await settle();
+  view.choose("Chile");
+  await settle();
+  view.button("Folk")!.click();
+  await settle();
+  view.select("Place relationship", "born");
+  await settle();
+  view.button("Change place")?.click();
+  view.action("Remove Chile")?.click();
+  await settle();
+  expect(onNavigate).not.toHaveBeenCalled();
+  expect(view.button("Back")).toBeUndefined();
+});
+
 it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide popularity and per-country evidence", async () => {
   const call = vi.fn(async (tool: string, args: Record<string, unknown>) => {
     if (tool === "search_artist_areas") return { items: args.query === "Chile" ? [chile] : [argentina, place], nextOffset: null };

@@ -427,7 +427,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     && availableSources.find(source => source.id === "musicbrainz")?.enabled !== false
     && supports("catalog_artist_suggestions") && supports("list_composer_works")
     && supports("get_catalog_work") && supports("list_work_recordings"));
-  const worksDiscoveryAllowed = $derived(worksLibraryAllowed || worksPublicAllowed);
+  const worksDiscoveryAllowed = $derived(worksPublicAllowed);
   const artistPlacesAllowed = $derived(discoveryOnlineAllowed && canOpenGuestCatalogProvider("musicbrainz")
     && availableSources.find(source => source.id === "musicbrainz")?.enabled !== false
     && supports("search_artist_areas") && supports("list_artists_by_area")
@@ -439,7 +439,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     && (!hostTools || webDevice.hostTool("get_artist_popularity")));
   const discoveryDestinations = $derived<DiscoveryDestination[]>([
     ...(discoveryRadioAllowed ? ["radio" as const] : []),
-    ...(liveDiscoveryAllowed ? ["concerts" as const, "venues" as const] : []),
+    ...(liveDiscoveryAllowed ? ["concerts" as const] : []),
     ...(worksDiscoveryAllowed ? ["works" as const] : []),
     ...(artistPlacesAllowed ? ["places" as const] : []),
   ]);
@@ -890,7 +890,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     | "source-browser"
     | "radio"
     | "concerts"
-    | "venues"
     | "works"
     | "places"
     | "search"
@@ -976,13 +975,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     input?.select();
   }
 
-  type LiveDiscoveryMode = NonNullable<LiveConcertsEntry["mode"]>;
   type LiveDiscoveryRoute = { entry: LiveConcertsEntry; scope: number; draft: string; snapshotKey?: string; youtubeRevision?: number };
   let liveDiscovery = $state.raw<{
     key: number; scope: number; entry: LiveConcertsEntry; state?: LiveConcertsState;
   }>();
-  function isLiveDiscovery(view: string): view is LiveDiscoveryMode {
-    return view === "concerts" || view === "venues";
+  function isLiveDiscovery(view: string): view is "concerts" {
+    return view === "concerts";
   }
   $effect(() => {
     if (!isLiveDiscovery(view) || !liveDiscovery || liveDiscoveryAllowed && liveDiscovery.scope === liveDiscoveryScope) return;
@@ -6104,7 +6102,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           ? providerNavigationSnapshots.get<LiveConcertsState>("live-discovery", saved.snapshotKey, String(liveDiscoveryScope)) ?? undefined
           : undefined;
         liveDiscovery = {
-          key: ++navigationSnapshotSequence, scope: liveDiscoveryScope, entry: saved?.entry ?? { mode: route.view },
+          key: ++navigationSnapshotSequence, scope: liveDiscoveryScope, entry: saved?.entry ?? {},
           state: snapshot && (!concertYoutubeAllowed || saved?.youtubeRevision !== concertYoutubeRevision)
             ? withoutConcertYoutube(snapshot) : snapshot,
         };
@@ -11948,7 +11946,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } else if (destination === "works") {
       void openWorksDiscovery(draft);
     } else {
-      void openLiveDiscovery({ mode: destination, query: liveDiscoveryText(draft) });
+      void openLiveDiscovery({ mode: target?.venues ? "venues" : "concerts", query: liveDiscoveryText(draft) });
     }
   }
   async function openArtistPlaces(entry: ArtistPlacesEntry = {}, fromAddress = false, reusePrior = false) {
@@ -12007,7 +12005,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!worksPublicAllowed) return Promise.reject(new Error("MusicBrainz search is unavailable."));
     return artistNavigationReads.read<ArtistSearchResult[]>("catalog_artist_suggestions", { provider: "musicbrainz", query: term }, signal);
   }
-  async function openDiscoverySavedWork(composerKey: string, workKey: string) {
+  async function openLibraryWorks(composerKey?: string, workKey?: string) {
     if (!worksLibraryAllowed || view !== "works" || restoringRoute) return;
     leaveNowPlaying();
     rememberRoute();
@@ -12027,7 +12025,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!liveDiscoveryAllowed || restoringRoute) return;
     const mode = entry.mode ?? "concerts";
     const prior = !fromAddress && !entry.artist && !entry.song
-      ? [...backRoutes].reverse().find(({ view: target, liveDiscovery: saved }) => target === mode && saved?.scope === liveDiscoveryScope &&
+      ? [...backRoutes].reverse().find(({ view: target, liveDiscovery: saved }) => target === "concerts" && saved?.scope === liveDiscoveryScope &&
+        (saved.entry.mode ?? "concerts") === mode &&
         (!entry.query || entry.query === saved.draft || entry.query === saved.entry.query))
       : undefined;
     if (!fromAddress) {
@@ -12040,7 +12039,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     liveDiscovery = { key: ++navigationSnapshotSequence, scope: liveDiscoveryScope, entry: { ...entry, mode } };
     if (phone) phoneHome = false;
-    await navigate(mode, false);
+    await navigate("concerts", false);
   }
   function openArtistConcerts() {
     const name = liveDiscoveryText(activeArtistName);
@@ -14196,7 +14195,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const timer = setTimeout(() => markFailuresSeen(ids), FAILED_NOTICE_MS);
     return () => clearTimeout(timer);
   });
-  const phoneViewTab = $derived<PhoneTabId | null>(view === "places" ? (artistPlaces?.entry.source === "library" ? "library" : "search") : view === "search" || view === "works" || isLiveDiscovery(view) || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
+  // Concerts, Works and By place name no tab: they stay under the one they were opened from.
+  const phoneViewTab = $derived<PhoneTabId | null>(view === "places" && artistPlaces?.entry.source === "library" ? "library" : view === "search" || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
     if (view === "history") return "history";
@@ -14273,7 +14273,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const phoneListOwnsNavigation = $derived(phone && !phoneHomeShown && !autotagReviewId && (
     phoneRoot === "playlists" || phoneRoot === "radio" ||
     (view === "library" && (!mediaServerScope || mediaServerStatus(mediaServerScope)?.visible)) || playlistHeroVisible ||
-    view === "artist" || view === "radio" || view === "works" || view === "places" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
+    view === "artist" || view === "radio" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   const hideDesktopListTitle = $derived(!phone && (
     view === "library" || view === "artist" || view === "radio" || view === "works" || view === "places" || isLiveDiscovery(view) ||
@@ -14719,7 +14719,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => { bar.stop(); npBarAway = false; document.removeEventListener("keydown", show, true); panel.removeEventListener("focusin", focused); };
   });
   /** A sub-page with no history behind it (pasted link, restored session): Back goes to its tab's first page, never nowhere. */
-  const orphanSubPage = $derived(phone && backRoutes.length === 0 && (Boolean(searchRelease) || view === "artist" || view === "works" || view === "places"));
+  const orphanSubPage = $derived(phone && backRoutes.length === 0 && (Boolean(searchRelease) || view === "artist" || view === "works" || view === "places" || view === "concerts"));
   const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen || orphanSubPage ||
     (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
   async function pageBack(): Promise<void> {
@@ -14846,8 +14846,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         case "favorites": case "history": case "downloads": await navigate(target.kind, false); break;
         case "folders": await openSection("folders", false); break;
         case "radio": if (target.stationId) selectedRadioStationId = target.stationId; await navigate("radio", false); break;
-        case "concerts": case "venues":
-          if (liveDiscoveryAllowed) await openLiveDiscovery({ mode: target.kind }, true);
+        case "concerts":
+          if (liveDiscoveryAllowed) await openLiveDiscovery({}, true);
           else { query = ""; await navigate("search", false); }
           break;
         case "places":
@@ -15937,8 +15937,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           componentProps={{
             call: (command: string, args: Record<string, unknown>) => callArtistPlaces(active, command, args),
             entry: active.entry, initialState: active.state, allowLibrary: artistPlacesLibraryAllowed,
-            allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true, onNavigate: rememberRoute,
-            onBack: () => { if (backRoutes.length) void pageBack(); else void openSearchFromDiscovery("all"); },
+            allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true,
             onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name, true),
             onOpenChartSong: (song: RegionalChartEntry) => void openChartSong(song),
           }} />
@@ -15952,8 +15951,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (worksDiscovery?.key === active.key) worksViewInstance = (instance ?? undefined) as typeof worksViewInstance;
           }}
           componentProps={{ call, initialDraft: active.draft, initialState: active.state, allowLibrary: worksLibraryAllowed,
+            onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name, true),
             allowPublic: worksPublicAllowed, searchComposers: searchWorksComposers, onNavigate: rememberRoute,
-            onBack: backFromWorks, onOpenSaved: openDiscoverySavedWork }} />
+            onBack: backFromWorks, onOpenLibrary: openLibraryWorks }} />
       {/key}
     {:else if isLiveDiscovery(view) && liveDiscovery && liveDiscoveryAllowed && liveDiscovery.scope === liveDiscoveryScope}
       {@const active = liveDiscovery}
@@ -15965,8 +15965,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (liveDiscovery?.key === active.key) liveDiscovery = { ...liveDiscovery, state };
           },
           onNavigate: rememberRoute,
-          onBack: () => { if (backRoutes.length) void pageBack(); else void openSearchFromDiscovery("all"); },
-          onForward: forwardRoutes.length ? () => void stepRoute("forward") : undefined,
         }} />
       {/key}
     {:else if view === "source-browser"}

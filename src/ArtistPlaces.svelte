@@ -30,15 +30,13 @@
     type PlacePopularity, type PlaceRelationship, type PlaceSource, type PlaceSort,
   } from "./lib/artist-places";
 
-  let { call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, onBack, onNavigate, onOpenArtist, onOpenChartSong }: {
+  let { call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, onOpenArtist, onOpenChartSong }: {
     call: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
     entry?: ArtistPlacesEntry;
     initialState?: ArtistPlacesState;
     allowLibrary: boolean;
     allowPopularity: boolean;
     allowChart?: boolean;
-    onBack: () => void;
-    onNavigate: () => void;
     onOpenArtist: (artist: ArtistPlace) => void;
     onOpenChartSong?: (song: RegionalChartEntry) => void;
   } = $props();
@@ -126,7 +124,6 @@
   async function selectArea(area: ArtistArea) {
     if (progress || !slots || selectedIds.has(area.mbid)
       || browser.places.length && (!countries || !isCountry(area) || browser.places.length >= MAX_COUNTRIES)) return;
-    onNavigate();
     browser = { ...browser, places: [...browser.places, emptyPlaceBrowse(area)], choosing: false, evicted: false };
     void browseArtists([area.mbid]);
     await tick();
@@ -147,7 +144,6 @@
   }
 
   async function removePlace(area: ArtistArea) {
-    onNavigate();
     const places = browser.places.filter(place => place.area.mbid !== area.mbid);
     if (!places.length) clearProgress();
     browser = { ...browser, places, choosing: places.length > 0 && browser.choosing };
@@ -237,7 +233,6 @@
   }
 
   function applyFilters(filters: Partial<Pick<ArtistPlacesState, "genre" | "genreDraft" | "relationship">>) {
-    onNavigate();
     clearProgress();
     browser = { ...browser, ...filters, places: browser.places.map(place => emptyPlaceBrowse(place.area)) };
     void browseArtists(browser.places.map(place => place.area.mbid));
@@ -301,7 +296,7 @@
 
 <section class="places" aria-label={activeMode === "charts" ? "Chart songs by place" : "Artists by place"} bind:this={section}>
   <div class="content">
-    <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1><button type="button" onclick={onBack}>Back</button></div>
+    <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1></div>
     {#if allowChart}
       <Tabs label="By place mode" value={activeMode} onchange={chooseMode}
         items={[{ id: "artists", label: "Artists" }, { id: "charts", label: "Chart songs" }]} />
@@ -515,6 +510,8 @@
   .content { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; container-type: inline-size; }
   .heading, .selection, form, .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
   .heading { justify-content: space-between; align-items: center; margin-bottom: .3rem; }
+  /* On a phone the top bar already names the page and holds Back. */
+  :global(.app-shell.phone) .heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .selection { align-items: center; margin-block: .55rem; }
   h1, h2, p { margin: .3rem 0; }
   h1 { font-size: 1.25rem; }

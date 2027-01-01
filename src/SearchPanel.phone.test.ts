@@ -73,11 +73,11 @@ describe("SearchPanel on a phone", () => {
 
   it("keeps all allowed shortcuts reachable without horizontal tab scrolling or extra searches", async () => {
     const onOpenDiscovery = vi.fn();
-    const { target, searchSource } = render({ discoveryDestinations: ["radio", "concerts", "venues", "works", "places"], onOpenDiscovery });
+    const { target, searchSource } = render({ discoveryDestinations: ["radio", "concerts", "works", "places"], onOpenDiscovery });
     await settle();
     const actions = target.querySelectorAll<HTMLButtonElement>('[aria-label="Browse music"] button');
-    expect(Array.from(actions, action => action.textContent?.trim())).toEqual(["Radio", "Concerts", "Venues", "Works", "By place"]);
-    actions[3]!.click();
+    expect(Array.from(actions, action => action.textContent?.trim())).toEqual(["Radio", "Concerts", "Works", "By place"]);
+    actions[2]!.click();
     expect(onOpenDiscovery).toHaveBeenCalledWith("works", "");
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "Radio stations in Canada";
