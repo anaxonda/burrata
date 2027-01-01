@@ -166,6 +166,292 @@ fn exact_cross_provider_file_hydrates_without_merging_recordings() {
 }
 
 #[test]
+fn present_files_need_no_match_index_check() {
+    let (dir, store) = db();
+    add_matching_asset(&dir, &store, "present");
+    store
+        .lock_connection()
+        .unwrap()
+        .execute("DELETE FROM local_asset_match_keys", [])
+        .unwrap();
+    history_counts::take();
+    let files = store.list_assets().unwrap();
+    assert_eq!(files.len(), 1);
+    let groups = store
+        .list_track_files_for_recordings(&[files[0].recording_id.clone()])
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].files[0].id, "present");
+    assert_eq!(history_counts::take().2, 0);
+}
+
+#[test]
+fn recording_file_batch_checks_match_keys_once_with_missing_files() {
+    let (dir, store) = db();
+    let requested = request();
+    let unmatched = track(
+        "unmatched",
+        "fixture",
+        "Different title",
+        "Artist",
+        Some(180.0),
+    );
+    store.save_track(&requested).unwrap();
+    store.save_track(&unmatched).unwrap();
+    for id in ["missing-first", "missing-second"] {
+        let mut missing = asset(
+            id,
+            "Baba",
+            None,
+            &requested.artist,
+            None,
+            None,
+            &dir.path().join(format!("{id}.flac")),
+            false,
+        );
+        missing.track = requested.clone();
+        missing.recording_id = requested.id.clone();
+        store.save_asset(&missing).unwrap();
+    }
+    add_matching_asset(&dir, &store, "replacement");
+
+    let ids = [
+        requested.id.clone(),
+        unmatched.id.clone(),
+        requested.id.clone(),
+    ];
+    let other_writer = Connection::open(dir.path().join("local-matches.sqlite")).unwrap();
+    store
+        .lock_connection()
+        .unwrap()
+        .busy_timeout(std::time::Duration::from_millis(50))
+        .unwrap();
+    for cold in [true, false] {
+        if cold {
+            store
+                .lock_connection()
+                .unwrap()
+                .execute("DELETE FROM local_asset_match_keys", [])
+                .unwrap();
+        } else {
+            // Warm key reads and TEMP updates do not require a main write lock.
+            other_writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        }
+        history_counts::take();
+        let groups = store.list_track_files_for_recordings(&ids).unwrap();
+        assert_eq!(history_counts::take().2, 1, "cold keys: {cold}");
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].track_id, unmatched.id);
+        assert!(groups[0].files.is_empty());
+        assert_eq!(groups[1].track_id, requested.id);
+        assert_eq!(
+            groups[1]
+                .files
+                .iter()
+                .map(|file| file.id.as_str())
+                .collect::<Vec<_>>(),
+            ["missing-second", "missing-first", "replacement"],
+        );
+        if !cold {
+            assert_eq!(store.list_assets().unwrap().len(), 3);
+            other_writer.execute_batch("ROLLBACK").unwrap();
+        }
+    }
+}
+
+#[test]
+fn file_batches_pick_up_deleted_and_changed_records_before_hydration() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+
+    for by_recording in [true, false] {
+        let (dir, store) = db();
+        let register = |id: &str| {
+            let mut file = asset(
+                id,
+                id,
+                None,
+                "Artist",
+                Some(190.),
+                None,
+                &dir.path().join(format!("{id}.flac")),
+                false,
+            );
+            file.track = track(id, "local", id, "Artist", Some(190.));
+            file.recording_id = file.track.id.clone();
+            store.save_asset(&file).unwrap();
+            file
+        };
+        let mut keep = register("kept");
+        let remove = register("removed");
+        let ids = [keep.track.id.clone(), remove.track.id.clone()];
+        let other = Store::open_for_test(&dir.path().join("local-matches.sqlite")).unwrap();
+        // Change both records just as the first writer batch starts. The
+        // queued IDs are still in order, but both payloads are now stale.
+        let mut once = true;
+        store
+            .lock_connection()
+            .unwrap()
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Transaction {
+                        operation: TransactionOperation::Begin
+                    }
+                ) && std::mem::take(&mut once)
+                {
+                    other
+                        .remove_missing_track_file_record(&remove.track.id, &remove.id)
+                        .unwrap();
+                    keep.hash = "updated".to_owned();
+                    other.save_asset(&keep).unwrap();
+                }
+                Authorization::Allow
+            }));
+        let files = if by_recording {
+            let mut groups = store.list_track_files_for_recordings(&ids).unwrap();
+            assert_eq!(groups.len(), 2);
+            assert_eq!(groups[1].track_id, ids[1]);
+            assert!(groups[1].files.is_empty());
+            groups.remove(0).files
+        } else {
+            store.list_assets().unwrap()
+        };
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].id, "kept");
+        assert_eq!(files[0].hash, "updated");
+    }
+}
+
+#[test]
+fn cold_file_batches_recover_after_a_competing_wal_commit() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    for by_recording in [true, false] {
+        let (dir, store) = db();
+        let requested = request();
+        store.save_track(&requested).unwrap();
+        for index in 0..8 {
+            let id = format!("missing-{index}");
+            let mut missing = asset(
+                &id,
+                "Baba",
+                None,
+                &requested.artist,
+                None,
+                None,
+                &dir.path().join(format!("{id}.flac")),
+                false,
+            );
+            missing.track = requested.clone();
+            missing.recording_id = requested.id.clone();
+            store.save_asset(&missing).unwrap();
+        }
+        add_matching_asset(&dir, &store, "replacement");
+        let other = Connection::open(dir.path().join("local-matches.sqlite")).unwrap();
+        other
+            .execute_batch(
+                "DELETE FROM local_asset_match_keys;
+                 CREATE TABLE racing_writer(probe INTEGER);",
+            )
+            .unwrap();
+        {
+            let writer = store.lock_connection().unwrap();
+            let mut race_once = true;
+            // A real commit after the reader has seen missing keys. SQLite
+            // will reject promotion of that old WAL snapshot to a writer.
+            writer.authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Insert {
+                        table_name: "local_asset_match_keys"
+                    }
+                ) && std::mem::take(&mut race_once)
+                {
+                    other
+                        .execute("INSERT INTO racing_writer VALUES(1)", [])
+                        .unwrap();
+                }
+                Authorization::Allow
+            }));
+        }
+        history_counts::take();
+        let listed = if by_recording {
+            let mut groups = store
+                .list_track_files_for_recordings(&[requested.id])
+                .unwrap();
+            assert_eq!(groups.len(), 1);
+            groups.remove(0).files
+        } else {
+            store.list_assets().unwrap()
+        };
+        assert_eq!(listed.len(), 9);
+        assert!(listed
+            .iter()
+            .all(|row| row.track.asset_id.as_deref() == Some("replacement")));
+        let checks = history_counts::take().2;
+        let (commits, indexed): (u32, u32) = store
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM racing_writer), (SELECT COUNT(*) FROM local_asset_match_keys)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(commits, 1);
+        assert!(
+            checks <= 2,
+            "stale snapshot retried {checks} times, by recording: {by_recording}"
+        );
+        assert_eq!(indexed, 9);
+    }
+}
+
+#[test]
+fn asset_listing_releases_its_reader_before_matching_on_the_writer() {
+    use rusqlite::hooks::{AuthContext, Authorization};
+    use std::sync::{Arc, OnceLock};
+
+    let (dir, store) = db();
+    let store = Arc::new(store);
+    assert!(!store.read_connections.is_empty());
+    store
+        .save_asset(&asset(
+            "missing",
+            "Missing",
+            None,
+            "Artist",
+            Some(180.),
+            None,
+            &dir.path().join("missing.flac"),
+            false,
+        ))
+        .unwrap();
+    // Observe the *first* statement on the writer. No timing or second
+    // thread is needed to see whether this request still holds a reader.
+    let available = Arc::new(OnceLock::new());
+    let observation = available.clone();
+    let weak = Arc::downgrade(&store);
+    store
+        .lock_connection()
+        .unwrap()
+        .authorizer(Some(move |_: AuthContext<'_>| {
+            observation.get_or_init(|| {
+                weak.upgrade()
+                    .unwrap()
+                    .read_connections
+                    .iter()
+                    .all(|reader| reader.try_lock().is_ok())
+            });
+            Authorization::Allow
+        }));
+    let rows = store.list_assets().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].track.local_availability, "missing");
+    assert_eq!(available.get(), Some(&true));
+}
+
+#[test]
 fn batch_key_checks_follow_the_snapshot_and_retry_after_a_failed_backfill() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 
@@ -228,6 +514,118 @@ fn batch_key_checks_follow_the_snapshot_and_retry_after_a_failed_backfill() {
         .unwrap();
     assert!(repaired);
     assert_eq!(read(), 1, "a new batch checks its own snapshot");
+}
+
+#[test]
+fn list_assets_batches_missing_file_key_checks_and_keeps_hydration() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    for pooled in [true, false] {
+        let (dir, mut store) = db();
+        assert!(!store.read_connections.is_empty());
+        if !pooled {
+            store.read_connections.clear();
+        }
+        let requested = request();
+        let canonical = track(
+            "canonical-asset-list",
+            "fixture",
+            &requested.title,
+            &requested.artist,
+            requested.duration_seconds,
+        );
+        store.save_track(&requested).unwrap();
+        store.save_track(&canonical).unwrap();
+        store
+            .merge_recordings(&canonical.id, std::slice::from_ref(&requested.id))
+            .unwrap();
+        let missing_file = |id: &str, source: &Track| {
+            let mut file = asset(
+                id,
+                &source.title,
+                None,
+                &source.artist,
+                None,
+                None,
+                &dir.path().join(format!("{id}.flac")),
+                false,
+            );
+            file.track = source.clone();
+            file.recording_id = "legacy-payload-identity".into();
+            store.save_asset(&file).unwrap();
+        };
+        missing_file("oldest-missing", &requested);
+        add_matching_asset(&dir, &store, "replacement");
+        for index in 0..199 {
+            let id = format!("unmatched-{index:03}");
+            let track = track(&id, "fixture", "Unmatched", "Another artist", None);
+            missing_file(&id, &track);
+        }
+        missing_file("newest-missing", &requested);
+
+        // The first file uses the same exact match via a payload scan when
+        // repair fails. The next file retries, and the next batch checks again.
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("DELETE FROM local_asset_match_keys", [])
+            .unwrap();
+        let mut fail_once = true;
+        store
+            .lock_connection()
+            .unwrap()
+            .authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Insert {
+                    table_name: "local_asset_match_keys",
+                } if std::mem::take(&mut fail_once) => Authorization::Deny,
+                _ => Authorization::Allow,
+            }));
+        history_counts::take();
+        let listed = store.list_assets().unwrap();
+        assert_eq!(history_counts::take().2, 3, "read pool: {pooled}");
+        assert_eq!(listed.len(), 202);
+        assert_eq!(listed[0].id, "newest-missing");
+        assert_eq!(listed[200].id, "replacement");
+        assert_eq!(listed[201].id, "oldest-missing");
+        for index in [0, 201] {
+            let file = &listed[index];
+            assert_eq!(file.recording_id, canonical.id);
+            assert_eq!(file.track.id, requested.id);
+            assert_eq!(file.track.album, requested.album);
+            assert_eq!(file.track.source_url, requested.source_url);
+            assert_eq!(file.track.bpm, requested.bpm);
+            assert_eq!(file.track.key, requested.key);
+            assert_eq!(file.track.asset_id.as_deref(), Some("replacement"));
+            assert_eq!(file.track.local_availability, "available");
+            assert_eq!(
+                file.track.local_path.as_deref(),
+                Some(listed[200].path.as_str())
+            );
+            assert!(!std::path::Path::new(&file.path).exists());
+        }
+        assert_eq!(listed[1].id, "unmatched-198");
+        assert_eq!(listed[1].track.asset_id.as_deref(), Some("unmatched-198"));
+        assert_eq!(listed[1].track.local_availability, "missing");
+        assert!(listed[1].track.local_path.is_none());
+        let (canonical_id, replacement_is_indexed): (String, bool) = store
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT l.recording_id, EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id='replacement') FROM catalog_listings l WHERE l.id=?1",
+                [&requested.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(canonical_id, canonical.id);
+        assert!(replacement_is_indexed);
+        history_counts::take();
+        assert_eq!(store.list_assets().unwrap().len(), listed.len());
+        assert_eq!(
+            history_counts::take().2,
+            2,
+            "warm keys, read pool: {pooled}"
+        );
+    }
 }
 
 #[test]

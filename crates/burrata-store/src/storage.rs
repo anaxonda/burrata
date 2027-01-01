@@ -11071,51 +11071,50 @@ impl Store {
     }
 
     pub fn list_assets(&self) -> Result<Vec<LocalAsset>> {
-        // Listed on a WAL reader (a backup estimate or a library screen must not hold the writer); the few
-        // assets whose track needs the writer's file matching are finished there afterwards.
+        // Keep reads off the writer when a WAL reader is available. Only
+        // tracks needing file matching go through the writer in batches.
+        const WRITER_CHUNK: usize = 200;
+        let hooks = &crate::hooks::NoopStoreHooks;
         let conn = self.lock_read_connection()?;
         let mut stmt = conn
-            .prepare("SELECT payload FROM local_assets ORDER BY rowid DESC")
+            .prepare("SELECT id,recording_id,payload FROM local_assets ORDER BY rowid DESC")
             .map_err(err)?;
         let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(err)?
-            .collect::<std::result::Result<Vec<_>, _>>()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+            })
             .map_err(err)?;
-        if self.read_connections.is_empty() {
-            return rows
-                .into_iter()
-                .map(|raw| hydrate_asset(self.hooks.as_ref(), &conn, decode(raw)?))
-                .collect();
-        }
-        let mut out: Vec<Option<LocalAsset>> = Vec::with_capacity(rows.len());
-        let mut later: Vec<(usize, LocalAsset)> = Vec::new();
-        for (index, raw) in rows.into_iter().enumerate() {
-            let mut asset: LocalAsset = decode(raw)?;
-            asset.recording_id = conn
-                .query_row(
-                    "SELECT recording_id FROM local_assets WHERE id=?1",
-                    [&asset.id],
-                    |r| r.get(0),
-                )
-                .map_err(err)?;
-            match hydrate_read_only(&crate::hooks::NoopStoreHooks, &conn, asset.track.clone())? {
+        let mut out = Vec::new();
+        let mut later = Vec::new();
+        for (index, row) in rows.enumerate() {
+            let (id, recording_id, raw) = row.map_err(err)?;
+            let mut asset = listed_asset(&id, recording_id, raw)?;
+            match hydrate_read_only(hooks, &conn, asset.track)? {
                 Some(track) => {
                     asset.track = track;
                     out.push(Some(asset));
                 }
                 None => {
                     out.push(None);
-                    later.push((index, asset));
+                    later.push((index, id));
                 }
             }
         }
         drop(stmt);
-        if !later.is_empty() {
-            let writer = self.lock_connection()?;
-            for (index, mut asset) in later {
-                asset.track = hydrate(&crate::hooks::NoopStoreHooks, &writer, asset.track)?;
-                out[index] = Some(asset);
+        drop(conn);
+        let mut later = later.into_iter().peekable();
+        while later.peek().is_some() {
+            {
+                let writer = self.lock_connection()?;
+                let mut batch = FileMatchBatch::new(&writer);
+                for (index, id) in later.by_ref().take(WRITER_CHUNK) {
+                    out[index] = batch.asset(&id, None)?;
+                }
+                batch.finish()?;
+            }
+            if later.peek().is_some() {
+                // Let a waiting command acquire the writer between batches.
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
         Ok(out.into_iter().flatten().collect())
@@ -11139,23 +11138,26 @@ impl Store {
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "WITH requested(track_id) AS (VALUES {values_sql}), resolved AS (SELECT requested.track_id,COALESCE(catalog_listings.recording_id,requested.track_id) recording_id FROM requested LEFT JOIN catalog_listings ON catalog_listings.id=requested.track_id) SELECT resolved.track_id,local_assets.payload FROM resolved JOIN local_assets ON local_assets.recording_id=resolved.recording_id ORDER BY local_assets.rowid DESC"
+            "WITH requested(track_id) AS (VALUES {values_sql}), resolved AS (SELECT requested.track_id,COALESCE(catalog_listings.recording_id,requested.track_id) recording_id FROM requested LEFT JOIN catalog_listings ON catalog_listings.id=requested.track_id) SELECT resolved.track_id,local_assets.id FROM resolved JOIN local_assets ON local_assets.recording_id=resolved.recording_id ORDER BY local_assets.rowid DESC"
         );
         let conn = self.lock_connection()?;
+        // Finish this cursor before matching. A pending SELECT would pin a
+        // stale WAL snapshot even after a failed key repair ends its transaction.
         let mut stmt = conn.prepare(&sql).map_err(err)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(ids.iter()), |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(err)?;
+        drop(stmt);
+        let mut batch = FileMatchBatch::new(&conn);
         let mut grouped = std::collections::HashMap::<String, Vec<LocalAsset>>::new();
-        for row in rows {
-            let (track_id, payload) = row.map_err(err)?;
-            grouped.entry(track_id).or_default().push(hydrate_asset(
-                self.hooks.as_ref(),
-                &conn,
-                decode(payload)?,
-            )?);
+        for (track_id, asset_id) in rows {
+            if let Some(file) = batch.asset(&asset_id, Some(&track_id))? {
+                grouped.entry(track_id).or_default().push(file);
+            }
         }
         let settings = current_matching_settings(&conn);
         for id in &ids {
@@ -11164,24 +11166,42 @@ impl Store {
                 .iter()
                 .any(|file| burrata_core::local_source::is_file_without_host(Path::new(&file.path)))
             {
-                let raw: Option<String> = conn
-                    .query_row(
-                        "SELECT metadata FROM catalog_listings WHERE id=?1",
-                        [id],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(err)?;
-                if let Some(raw) = raw {
-                    let request = hydrate(self.hooks.as_ref(), &conn, decode(raw)?)?;
-                    if let Some(row) =
-                        local_matches::find(self.hooks.as_ref(), &conn, &request, &settings)?
-                    {
-                        files.push(local_matches::effective_file(&conn, &row)?);
+                let request = batch.read(|conn, ready| {
+                    let raw: Option<String> = conn
+                        .query_row(
+                            "SELECT metadata FROM catalog_listings WHERE id=?1",
+                            [id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(err)?;
+                    raw.map(|raw| {
+                        hydrate_with_match_keys(self.hooks.as_ref(), conn, decode(raw)?, ready)
+                    })
+                    .transpose()
+                })?;
+                if let Some(request) = request {
+                    let replacement = batch.read(|conn, ready| {
+                        if !*ready {
+                            *ready = local_matches::ensure_asset_keys(conn).is_ok();
+                        }
+                        local_matches::find_with_keys(
+                            self.hooks.as_ref(),
+                            conn,
+                            &request,
+                            &settings,
+                            *ready,
+                        )?
+                        .map(|row| local_matches::effective_file(conn, &row))
+                        .transpose()
+                    })?;
+                    if let Some(file) = replacement {
+                        files.push(file);
                     }
                 }
             }
         }
+        batch.finish()?;
         Ok(ids
             .into_iter()
             .map(|track_id| TrackFilesForRecording {
@@ -28090,6 +28110,83 @@ mod tests {
         assert!(store.connection_wait_metrics().is_none());
         let _ = store.settings().unwrap();
         assert!(store.connection_wait_metrics().is_none());
+    }
+}
+
+fn listed_asset(id: &str, recording_id: String, raw: String) -> Result<LocalAsset> {
+    let mut asset: LocalAsset = decode(raw)?;
+    if asset.id != id {
+        return Err("Local file identity does not match the stored record".into());
+    }
+    asset.recording_id = recording_id;
+    Ok(asset)
+}
+
+/// Share a successful full-index check within one file-list snapshot. If a
+/// competing writer committed after our first read, repairing stale keys may
+/// fail with SQLITE_BUSY_SNAPSHOT. Finish that lookup using the usual payload
+/// scan, then let the next lookup try again on a fresh snapshot.
+struct FileMatchBatch<'a> {
+    writer: &'a Connection,
+    checked: Option<rusqlite::Transaction<'a>>,
+}
+
+impl<'a> FileMatchBatch<'a> {
+    fn new(writer: &'a Connection) -> Self {
+        Self {
+            writer,
+            checked: None,
+        }
+    }
+
+    fn read<T>(&mut self, lookup: impl FnOnce(&Connection, &mut bool) -> Result<T>) -> Result<T> {
+        let mut ready = self.checked.is_some();
+        let tx = match self.checked.take() {
+            Some(tx) => tx,
+            None => rusqlite::Transaction::new_unchecked(
+                self.writer,
+                rusqlite::TransactionBehavior::Deferred,
+            )
+            .map_err(err)?,
+        };
+        let result = lookup(&tx, &mut ready)?;
+        if ready {
+            self.checked = Some(tx);
+        } else {
+            tx.commit().map_err(err)?;
+        }
+        Ok(result)
+    }
+
+    // Another writer can remove, move or reassign a queued file between
+    // batches. Resolve its current owner and payload in the same snapshot.
+    fn asset(&mut self, id: &str, track_id: Option<&str>) -> Result<Option<LocalAsset>> {
+        self.read(|conn, ready| {
+            let row = conn
+                .prepare_cached(
+                    "SELECT recording_id,payload FROM local_assets WHERE id=?1
+                 AND (?2 IS NULL OR recording_id=COALESCE(
+                   (SELECT recording_id FROM catalog_listings WHERE id=?2),?2))",
+                )
+                .map_err(err)?
+                .query_row(params![id, track_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+                .map_err(err)?;
+            let Some((recording_id, raw)) = row else {
+                return Ok(None);
+            };
+            let mut asset = listed_asset(id, recording_id, raw)?;
+            asset.track =
+                hydrate_with_match_keys(&crate::hooks::NoopStoreHooks, conn, asset.track, ready)?;
+            Ok(Some(asset))
+        })
+    }
+
+    fn finish(self) -> Result<()> {
+        if let Some(tx) = self.checked {
+            tx.commit().map_err(err)?;
+        }
+        Ok(())
     }
 }
 
