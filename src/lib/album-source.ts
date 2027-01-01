@@ -2,6 +2,7 @@
 // YouTube playlist, or its part of a full-album video. Never verified.
 import type { PlaylistOrigin } from "./playlist-origin";
 import type { Candidate, NativePlaybackFailure, Track } from "./types";
+import { parseYoutubePlaylistLink } from "./youtube-playlist-link";
 
 type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -12,13 +13,45 @@ export interface AlbumSourceRow {
   /** Songs of the album it has. */ matched: number;
   /** The title of the video for the song that was asked for. */ songVideo?: string | null;
 }
-export interface AlbumSources { title: string; artist: string; songs: number; sources: AlbumSourceRow[]; used?: string | null; /** The user's own choice. */ chosen?: string | null }
+export interface AlbumSources { title: string; artist: string; songs: number; sources: AlbumSourceRow[]; used?: string | null; /** The user's own choice. */ chosen?: string | null; linked?: AlbumLink | null }
 
 /** Any song of the album; `failed` when it just could not be played. */
 export interface AlbumSourceRequest { trackId: string; failed?: boolean }
 export const findAlbumSources = (call: Call, trackId: string) => call<AlbumSources>("find_album_sources", { trackId });
 export const setAlbumSource = (call: Call, trackId: string, id: string, decision: "choose" | "refuse" | "clear") =>
   call("set_album_source", { trackId, id, decision });
+
+export interface AlbumLink { id: string; eligibleCount: number; total: number }
+
+export interface AlbumLinkReview extends AlbumLink {
+  reviewId: string | null;
+  title: string;
+  owner: string | null;
+  album: string;
+  artist: string;
+  songs: Array<{
+    index: number;
+    title: string;
+    videoTitle: string | null;
+    position: number | null;
+    usable: boolean;
+    reason: string | null;
+  }>;
+}
+
+export function albumPlaylistReference(value: string): string | null {
+  const id = value.trim();
+  return /^[A-Za-z0-9_-]{10,80}$/.test(id) ? id : parseYoutubePlaylistLink(id);
+}
+
+export const getLinkedAlbumPlaylist = (call: Call, trackId: string) =>
+  call<{ linked?: AlbumLink | null }>("find_album_sources", { trackId, linkedOnly: true });
+export const reviewAlbumPlaylist = (call: Call, trackId: string, playlistUrl: string) =>
+  call<{ review: AlbumLinkReview; linked: AlbumLink | null }>("find_album_sources", { trackId, playlistUrl });
+export const linkAlbumPlaylist = (call: Call, trackId: string, id: string, reviewId: string) =>
+  call<{ ok: true; linked: AlbumLink }>("set_album_source", { trackId, id, decision: "link", reviewId });
+export const unlinkAlbumPlaylist = (call: Call, trackId: string, id: string) =>
+  call<{ ok: true; linked: null }>("set_album_source", { trackId, id, decision: "unlink" });
 
 /** What the playing candidate says about the playlist or video it came from. */
 export interface PlayingAlbumSource { kind: "playlist" | "video"; id: string; title: string; owner?: string | null; section?: [number, number] | null }
