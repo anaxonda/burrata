@@ -403,6 +403,7 @@ jobs:
           TEST_FILTER: ${{ inputs.test_filter }}
           TEST_PACKAGES: ${{ inputs.test_packages }}
           TEST_ALL_TARGETS: ${{ inputs.test_all_targets }}
+          RUST_BACKTRACE: '1'
           RUST_MIN_STACK: '16777216'
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
@@ -427,6 +428,13 @@ jobs:
           done
           if [[ "$TEST_ALL_TARGETS" != true ]]; then targets+=(--lib); fi
           cargo test --locked --no-fail-fast "${targets[@]}" "$TEST_FILTER"
+          if [[ "$TEST_FILTER" == "first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes" &&
+                "$TEST_PACKAGES" == burrata-daemon && "$TEST_ALL_TARGETS" == true ]]; then
+            for sample in 2 3; do
+              echo "Observing the large-sync runtime shutdown, sample $sample"
+              cargo test --locked -p burrata-daemon --test device_sync "$TEST_FILTER" -- --exact
+            done
+          fi
       - name: Run requested Vitest files
         if: inputs.vitest_files
         shell: bash
