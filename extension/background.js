@@ -301,7 +301,16 @@ async function runProviderPageOperation(provider,operation,args,hashes){
     fail('UNSUPPORTED',`Unsupported YouTube operation: ${operation}`);
   };
   try{
-    if(provider==='spotify'){if(!location.hostname.endsWith('spotify.com'))fail('PROVIDER_CHANGED','Spotify is not open in this tab.');return await spotify();}
+    if(provider==='spotify'){
+      if(!location.hostname.endsWith('spotify.com'))fail('PROVIDER_CHANGED','Spotify is not open in this tab.');
+      // The serialized executor must use the same evidence checks as the
+      // injected Spotify adapter for every read that can seed song pages.
+      if(['search','getPlaylist','getAlbumTracks'].includes(operation)){
+        if(!globalThis.BurrataSpotifyProvider?.run)fail('PROVIDER_CHANGED','Spotify read adapter is unavailable.');
+        return await globalThis.BurrataSpotifyProvider.run(provider,operation,args,hashes);
+      }
+      return await spotify();
+    }
     if(provider==='youtube'){if(!['www.youtube.com','music.youtube.com'].includes(location.hostname))fail('PROVIDER_CHANGED','YouTube is not open in this tab.');return await youtube();}
     fail('UNSUPPORTED',`Unsupported provider: ${provider}`);
   }catch(error){return {__burrataProviderError:{code:error?.code||'PROVIDER_CHANGED',message:String(error?.message||'Provider request failed.')}};}
