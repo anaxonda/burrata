@@ -33,7 +33,8 @@ type Setting = {
 };
 
 const settings: Setting[] = [
-  { category: "general", label: "Theme", target: "appearance-theme", keywords: "appearance dark light system mode colors rave yellow music preset okabe ito monochrome grayscale greyscale color blind colour vision contrast interface font typeface serif condensed monospace" },
+  { category: "general", label: "Theme", target: "appearance-theme", keywords: "appearance dark light system mode colors rave yellow music preset okabe ito monochrome grayscale greyscale color blind colour vision contrast" },
+  { category: "general", label: "Interface font", target: "appearance-font", keywords: "appearance typeface text serif condensed monospace system font typography", uiOnly: true },
   { category: "general", label: "Print theme", target: "appearance-print-theme", keywords: "appearance high contrast paper ink colors colours palette button corners" },
   { category: "general", label: "Hide sidebar", target: "appearance-hide-sidebar", keywords: "appearance desktop navigation panel show reveal layout", wideOnly: true, uiOnly: true },
   { category: "general", label: "Animations", target: "animations-setting", keywords: "appearance animation reduce motion movement transitions effects sliding" },
@@ -145,7 +146,7 @@ function words(value: string): string[] {
 // Browser-only targets never enter the desktop automation catalog.
 export function browserSettings(page: import("./page-capabilities").AppCapabilities, phone: boolean, fullscreen: boolean, touch: boolean): Setting[] | undefined {
   if (page.hostTools) return undefined;
-  const rows = settings.filter(({ target }) => ["appearance-theme", "appearance-print-theme", "animations-setting"].includes(target)
+  const rows = settings.filter(({ target }) => ["appearance-theme", "appearance-print-theme", "appearance-font", "animations-setting"].includes(target)
     || (target === "appearance-hide-sidebar" && !phone)
     || (page.beats && ["dual-tempo-setting", "np-pulse", "np-ring", "np-grid"].includes(target))
     || (target === "np-side-lyrics-setting" && page.lyrics && !phone))
