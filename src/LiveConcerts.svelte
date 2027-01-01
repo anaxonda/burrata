@@ -1,0 +1,459 @@
+<script lang="ts">
+  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import {
+    initialLiveConcertsState, liveConcertCall, liveDuration, relistenLink,
+    rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist,
+    type LiveArtist, type LiveConcertCall, type LiveConcertsEntry, type LiveConcertsState,
+    type LivePage, type LiveShow, type LiveVenue,
+  } from "./lib/live-concerts";
+
+  let { entry = {}, allowed, initialState, onStateChange, onBack, request = liveConcertCall }: {
+    entry?: LiveConcertsEntry;
+    allowed: boolean;
+    initialState?: LiveConcertsState;
+    onStateChange?: (state: LiveConcertsState) => void;
+    onBack?: () => void;
+    request?: LiveConcertCall;
+  } = $props();
+
+  const pageSize = 20;
+  const maxRows = 100;
+  const historyLimit = 12;
+  let state = $state.raw(untrack(() => allowed && initialState ? initialState : initialLiveConcertsState(entry)));
+  let page = $derived(state.current.page);
+  let heading = $state<HTMLElement>();
+  let element = $state<HTMLElement>();
+  let controller: AbortController | null = null;
+  let loading = $state("");
+  let error = $state("");
+  let retry = $state.raw<(() => void) | null>(null);
+  let viewport: HTMLElement | null = null;
+  let positionRevision = 0;
+
+  function save(next: LiveConcertsState) {
+    state = next;
+    onStateChange?.(next);
+  }
+
+  function updatePage(next: LivePage) {
+    save({ ...state, current: { ...state.current, page: next } });
+  }
+
+  function stop() {
+    controller?.abort();
+    controller = null;
+    loading = "";
+    error = "";
+    retry = null;
+  }
+
+  $effect(() => {
+    if (allowed) return;
+    untrack(() => {
+      stop();
+      save(initialLiveConcertsState(entry));
+    });
+  });
+
+  onMount(() => {
+    viewport = element?.closest("main") ?? null;
+    if (!viewport) return;
+    viewport.scrollTop = state.current.scroll;
+    function recordScroll() {
+      if (!viewport || viewport.scrollTop === state.current.scroll) return;
+      save({ ...state, current: { ...state.current, scroll: viewport.scrollTop } });
+    }
+    viewport.addEventListener("scroll", recordScroll, { passive: true });
+    return () => viewport?.removeEventListener("scroll", recordScroll);
+  });
+
+  onDestroy(() => { positionRevision++; controller?.abort(); });
+
+  async function restorePosition(scroll: number) {
+    const revision = ++positionRevision;
+    await tick();
+    if (revision !== positionRevision || !allowed) return;
+    heading?.focus({ preventScroll: true });
+    if (viewport) viewport.scrollTop = scroll;
+  }
+
+  function navigate(next: LivePage) {
+    stop();
+    save({
+      ...state,
+      current: { page: next, scroll: 0 },
+      history: [...state.history, state.current].slice(-historyLimit),
+      future: [],
+    });
+    void restorePosition(0);
+  }
+
+  export function back(): boolean {
+    const previous = state.history.at(-1);
+    if (!allowed || !previous) return false;
+    stop();
+    save({ ...state, current: previous, history: state.history.slice(0, -1), future: [state.current, ...state.future] });
+    void restorePosition(previous.scroll);
+    return true;
+  }
+
+  export function forward(): boolean {
+    const next = state.future[0];
+    if (!allowed || !next) return false;
+    stop();
+    save({ ...state, current: next, history: [...state.history, state.current], future: state.future.slice(1) });
+    void restorePosition(next.scroll);
+    return true;
+  }
+
+  async function load<T>(label: string, read: (signal: AbortSignal) => Promise<T>, apply: (result: T) => void) {
+    if (!allowed) return;
+    stop();
+    const active = controller = new AbortController();
+    loading = label;
+    try {
+      const result = await read(active.signal);
+      if (allowed && controller === active && !active.signal.aborted) apply(result);
+    } catch {
+      if (allowed && controller === active && !active.signal.aborted) {
+        error = `Could not load ${label.toLowerCase()}.`;
+        retry = () => void load(label, read, apply);
+      }
+    } finally {
+      if (controller === active) {
+        controller = null;
+        loading = "";
+      }
+    }
+  }
+
+  function edit(next: LivePage) {
+    stop();
+    updatePage(next);
+  }
+
+  function searchArtists(current: Extract<LivePage, { kind: "artists" }>) {
+    const query = current.query.trim();
+    if (!query) return;
+    void load("Artists", signal => request("search_live_artists", { query, limit: pageSize }, signal), result => {
+      updatePage({ ...current, results: result });
+      if (query === entry.artist?.name.trim()) {
+        const verified = verifiedLiveArtist(result.artists, entry.artist.musicbrainzId);
+        if (verified) selectArtist(verified);
+      }
+    });
+  }
+
+  function selectArtist(artist: LiveArtist) {
+    if (entry.mode === "venues") {
+      openVenues(artist);
+    } else if (entry.song?.trim()) {
+      openSongs(artist, entry.song.trim());
+    } else {
+      openShows(artist);
+    }
+  }
+
+  function openShows(artist: LiveArtist, venue?: LiveVenue) {
+    const next: Extract<LivePage, { kind: "shows" }> = { kind: "shows", artist, venue, year: "", years: [], results: null };
+    navigate(next);
+    searchShows(next);
+  }
+
+  function searchShows(current: Extract<LivePage, { kind: "shows" }>, more = false) {
+    const cursor = more ? current.results?.nextCursor : null;
+    const offset = more ? current.results?.nextOffset : null;
+    const prior = more ? current.results?.shows ?? [] : [];
+    const limit = Math.min(pageSize, maxRows - prior.length);
+    if (limit <= 0 || (more && !cursor && offset == null)) return;
+    void load("Shows", signal => request("list_live_shows", {
+      artistId: current.artist.id,
+      ...(current.venue?.id ? { venueId: current.venue.id } : {}),
+      ...(current.year ? { year: Number(current.year) } : {}),
+      ...(cursor ? { cursor } : offset != null ? { offset } : {}),
+      limit,
+    }, signal), result => updatePage({
+      ...current,
+      years: result.years.length ? result.years : current.years,
+      results: { ...result, shows: [...new Map([...prior, ...result.shows].map(show => [`${show.id}:${show.date}`, show])).values()].slice(0, maxRows) },
+    }));
+  }
+
+  function selectYear(current: Extract<LivePage, { kind: "shows" }>, year: string) {
+    const next = { ...current, year, results: null };
+    updatePage(next);
+    searchShows(next);
+  }
+
+  function openVenues(artist: LiveArtist) {
+    const next = { kind: "venues", artist, query: "", results: null } as const;
+    navigate(next);
+    searchVenues(next);
+  }
+
+  function searchVenues(current: Extract<LivePage, { kind: "venues" }>, more = false) {
+    const offset = more ? current.results?.nextOffset : null;
+    const prior = more ? current.results?.venues ?? [] : [];
+    const limit = Math.min(pageSize, maxRows - prior.length);
+    const query = current.query.trim();
+    if (limit <= 0 || (more && offset == null)) return;
+    void load("Venues", signal => request("list_live_venues", {
+      artistId: current.artist.id, limit,
+      ...(query ? { query } : {}),
+      ...(offset == null ? {} : { offset }),
+    }, signal), result => updatePage({
+      ...current, results: { ...result, venues: [...prior, ...result.venues].slice(0, maxRows) },
+    }));
+  }
+
+  function openSongs(artist: LiveArtist, query = "") {
+    const next = { kind: "songs", artist, query, results: null } as const;
+    navigate(next);
+    if (query) searchSongs(next);
+  }
+
+  function searchSongs(current: Extract<LivePage, { kind: "songs" }>) {
+    const query = current.query.trim();
+    if (!query) return;
+    const viewedShows = viewedShowsForArtist(state.viewed, current.artist.id);
+    void load("Live songs", signal => request("search_live_songs", {
+      artistId: current.artist.id, query, ...(viewedShows.length ? { viewedShows } : {}),
+    }, signal), result => updatePage({ ...current, results: result }));
+  }
+
+  function openShow(artist: LiveArtist, show: LiveShow) {
+    const next = { kind: "show", artist, show, details: null, sourceId: null } as const;
+    navigate(next);
+    loadShow(next);
+  }
+
+  function loadShow(current: Extract<LivePage, { kind: "show" }>) {
+    void load("Recording sources", signal => request("get_live_show", {
+      artistId: current.artist.id, date: current.show.date, showId: current.show.id,
+    }, signal), result => {
+      if (result.show.id !== current.show.id || result.show.date !== current.show.date) throw new Error("Show identity changed");
+      save({
+        ...state,
+        current: { ...state.current, page: { ...current, details: result, sourceId: result.sources[0]?.id ?? null } },
+        viewed: rememberViewedShow(state.viewed, current.artist.id, current.show),
+      });
+    });
+  }
+</script>
+
+{#snippet showRows(artist: LiveArtist, shows: LiveShow[])}
+  <ul class="results">
+    {#each shows as show (`${show.id}:${show.date}`)}
+      <li>
+        <button class="result" type="button" onclick={() => openShow(artist, show)}>
+          <span class="result-title"><time datetime={show.date}>{show.date}</time><strong>{show.venue?.name ?? "Venue unknown"}</strong></span>
+          {#if show.venue?.location}<span class="detail">{show.venue.location}</span>{/if}
+          {#if show.sourceCount !== null}<span class="detail">{show.sourceCount} {show.sourceCount === 1 ? "recording source" : "recording sources"}</span>{/if}
+        </button>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
+<section class="concert-view" bind:this={element} aria-labelledby="live-concerts-heading">
+  {#if allowed}
+    <header class="page-heading">
+      <div>
+        <h1 id="live-concerts-heading" tabindex="-1" bind:this={heading}>
+          {#if page.kind === "artists"}{entry.mode === "venues" ? "Venues" : "Concerts"}
+          {:else if page.kind === "show"}{page.artist.name} · {page.show.date}
+          {:else}{page.artist.name}{/if}
+        </h1>
+        {#if page.kind === "show" && page.show.venue}
+          <p>{page.show.venue.name}{page.show.venue.location ? ` · ${page.show.venue.location}` : ""}</p>
+        {:else}<p>Live concert metadata from Relisten</p>{/if}
+      </div>
+      <div class="actions">
+        {#if state.history.length || onBack}<button type="button" onclick={() => { if (!back()) onBack?.(); }}>Back</button>{/if}
+        {#if state.future.length}<button type="button" onclick={forward}>Forward</button>{/if}
+      </div>
+    </header>
+
+    {#if page.kind !== "artists"}
+      {@const artist = page.artist}
+      {@const clearVenue = page.kind === "shows" && Boolean(page.venue)}
+      <nav class="section-switcher" aria-label="Concert discovery">
+        <button type="button" aria-pressed={page.kind === "shows" || page.kind === "show"} onclick={() => { if (page.kind !== "shows" || clearVenue) openShows(artist); }}>Shows</button>
+        <button type="button" aria-pressed={page.kind === "venues"} onclick={() => { if (page.kind !== "venues") openVenues(artist); }}>Venues</button>
+        <button type="button" aria-pressed={page.kind === "songs"} onclick={() => { if (page.kind !== "songs") openSongs(artist); }}>Live songs</button>
+      </nav>
+    {/if}
+
+    {#if loading}<div class="feedback"><p role="status">Loading {loading.toLowerCase()}…</p><button type="button" onclick={stop}>Cancel</button></div>{/if}
+    {#if error}<div class="feedback"><p role="alert">{error}</p>{#if retry}<button type="button" onclick={() => retry?.()}>Retry</button>{/if}</div>{/if}
+
+    {#if page.kind === "artists"}
+      {@const current = page}
+      <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchArtists(current); }}>
+        <label>Artist name<input type="search" maxlength="200" value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <button type="submit" class="primary" disabled={!current.query.trim() || Boolean(loading)}>Find artists</button>
+      </form>
+      {#if current.results}
+        {#if current.results.artists.length}
+          <ul class="results">
+            {#each current.results.artists as artist (artist.id)}
+              {@const url = relistenLink(artist.url, artist.slug)}
+              <li class="listing">
+                <button class="result" type="button" onclick={() => selectArtist(artist)}><strong>{artist.name}</strong><span class="detail">{artist.slug}</span></button>
+                {#if url}<a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${artist.name} on Relisten`}>Relisten ↗</a>{/if}
+              </li>
+            {/each}
+          </ul>
+          {#if current.results.truncated}<p class="hint" role="status">More artists may match. Enter a more specific name.</p>{/if}
+        {:else}<p class="hint" role="status">Relisten has no matching artists.</p>{/if}
+      {/if}
+    {:else if page.kind === "shows"}
+      {@const current = page}
+      {#if current.venue}<p class="filter-label">Venue <strong>{current.venue.name}</strong><button type="button" onclick={() => openShows(current.artist)}>Clear venue</button></p>{/if}
+      {#if current.years.length && !current.venue}
+        <label class="year-filter">Year
+          <select value={current.year} onchange={(event) => selectYear(current, event.currentTarget.value)}>
+            <option value="">All years</option>
+            {#each current.years as year (year.year)}<option value={String(year.year)}>{year.year} ({year.showCount})</option>{/each}
+          </select>
+        </label>
+      {/if}
+      {#if current.results?.shows.length}
+        {@render showRows(current.artist, current.results.shows)}
+        {#if current.results.nextCursor || current.results.nextOffset !== null}
+          {#if current.results.shows.length < maxRows}<button type="button" disabled={Boolean(loading)} onclick={() => searchShows(current, true)}>More shows</button>
+          {:else}<p class="hint" role="status">Showing the first {maxRows} concerts. Use a year or venue to narrow the list.</p>{/if}
+        {:else if current.results.truncated}<p class="hint" role="status">Some shows may be missing from this list.</p>{/if}
+      {:else if !loading && !error}
+        {#if current.results}<p class="hint" role="status">Relisten has no shows for this selection.</p>
+        {:else}<button type="button" class="primary" onclick={() => searchShows(current)}>Load shows</button>{/if}
+      {/if}
+    {:else if page.kind === "venues"}
+      {@const current = page}
+      <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchVenues(current); }}>
+        <label>Venue or location<input type="search" maxlength="200" value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <button type="submit" class="primary" disabled={Boolean(loading)}>Find venues</button>
+      </form>
+      {#if current.results}
+        {#if current.results.venues.length}
+          <ul class="results">
+            {#each current.results.venues as venue}
+              <li>
+                {#snippet venueLabel()}
+                  <strong>{venue.name}</strong>
+                  {#if venue.location}<span class="detail">{venue.location}</span>{/if}
+                  {#if venue.showCount !== null}<span class="detail">{venue.showCount} {venue.showCount === 1 ? "show" : "shows"}</span>{/if}
+                {/snippet}
+                {#if venue.id}<button class="result" type="button" onclick={() => openShows(current.artist, venue)}>{@render venueLabel()}</button>
+                {:else}<div class="result">{@render venueLabel()}<span class="detail">Show list unavailable</span></div>{/if}
+              </li>
+            {/each}
+          </ul>
+          {#if current.results.nextOffset !== null}
+            {#if current.results.venues.length < maxRows}<button type="button" disabled={Boolean(loading)} onclick={() => searchVenues(current, true)}>More venues</button>
+            {:else}<p class="hint" role="status">Showing the first {maxRows} venues. Enter a more specific venue or location.</p>{/if}
+          {:else if current.results.truncated}<p class="hint" role="status">Some venues may be missing from this list.</p>{/if}
+        {:else}<p class="hint" role="status">Relisten has no venues for this selection.</p>{/if}
+      {/if}
+    {:else if page.kind === "songs"}
+      {@const current = page}
+      <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchSongs(current); }}>
+        <label>Song title<input type="search" maxlength="200" value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <button type="submit" class="primary" disabled={!current.query.trim() || Boolean(loading)}>Find live songs</button>
+      </form>
+      {#if current.results}
+        {#if current.results.coverage === "viewedShows"}<p class="hint" role="status">Partial results from the shows you’ve viewed here.</p>
+        {:else if current.results.coverage === "unavailable"}<p class="hint" role="status">Relisten has no song index for this artist. Open shows to search their tracklists here.</p>{/if}
+        {#if current.results.songs.length}
+          {#each current.results.songs as song (song.id)}
+            <section class="song">
+              <h2>{song.title}</h2>
+              {#if song.performanceCount !== null}<p class="detail">{song.performanceCount} {song.performanceCount === 1 ? "indexed performance" : "indexed performances"}</p>{/if}
+              {#if song.shows.length}{@render showRows(current.artist, song.shows)}
+              {:else}<p class="hint">Performance details are unavailable.</p>{/if}
+            </section>
+          {/each}
+          {#if current.results.truncated}<p class="hint" role="status">Some song or performance matches may be missing.</p>{/if}
+        {:else if current.results.coverage !== "unavailable"}<p class="hint" role="status">No matching songs in the available tracklists.</p>{/if}
+      {/if}
+    {:else}
+      {@const current = page}
+      {@const showLink = relistenLink(current.show.url, current.artist.slug, current.show.date)}
+      {@const selected = current.details?.sources.find(source => source.id === current.sourceId)}
+      <section class="show-details" aria-label="Recordings and tracklists">
+        <div class="actions">
+          <h2>Recording sources</h2>
+          {#if showLink}<a href={showLink} target="_blank" rel="noopener noreferrer">Show on Relisten ↗</a>{/if}
+        </div>
+        {#if current.details?.sources.length}
+          <label class="source-select">Source
+            <select value={current.sourceId ?? ""} onchange={(event) => updatePage({ ...current, sourceId: event.currentTarget.value })}>
+              {#each current.details.sources as source, index (source.id)}
+                <option value={source.id}>{index + 1}. {source.name}</option>
+              {/each}
+            </select>
+          </label>
+          {#if selected}
+            {@const sourceLink = relistenLink(selected.url, current.artist.slug, current.show.date, selected.id)}
+            {#if sourceLink}<a href={sourceLink} target="_blank" rel="noopener noreferrer">This source on Relisten ↗</a>{/if}
+            {#if selected.tracks.length}
+              <h3>Tracklist</h3>
+              <ol class="tracklist">
+                {#each selected.tracks as track}
+                  {@const duration = liveDuration(track.durationSeconds)}
+                  <li><span>{track.title}</span>{#if duration}<span class="detail">{duration}</span>{/if}</li>
+                {/each}
+              </ol>
+            {:else}<p class="hint" role="status">This source has no published tracklist.</p>{/if}
+          {/if}
+          {#if current.details.truncated}<p class="hint" role="status">Some recording or track details are unavailable.</p>{/if}
+        {:else if !loading && !error}
+          {#if current.details}<p class="hint" role="status">This show has no published recording sources.</p>
+          {:else}<button type="button" class="primary" onclick={() => loadShow(current)}>Load recordings</button>{/if}
+        {/if}
+      </section>
+    {/if}
+  {:else}
+    <h1 id="live-concerts-heading">Concert discovery</h1>
+    <p class="hint" role="status">Concert discovery is unavailable for this session.</p>
+    {#if onBack}<button type="button" onclick={onBack}>Back</button>{/if}
+  {/if}
+</section>
+
+<style>
+  .concert-view { display: grid; gap: 16px; max-width: 72rem; min-width: 0; margin: 0 auto; padding: clamp(12px, 3vw, 30px); overflow-wrap: anywhere; }
+  .page-heading, .actions, .feedback, .filter-label, .listing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .page-heading { justify-content: space-between; }
+  .page-heading h1, .page-heading p, h2, h3, .hint, .detail, .feedback p, .filter-label { margin: 0; }
+  .page-heading h1 { font-size: clamp(1.35rem, 4vw, 2rem); }
+  h2 { font-size: 1rem; }
+  h3 { font-size: .9rem; }
+  .page-heading p, .detail, .hint { font-size: .85rem; color: var(--muted); }
+  .section-switcher { display: flex; flex-wrap: wrap; gap: 6px; }
+  .section-switcher button[aria-pressed="true"] { border-color: var(--accent); }
+  .search-form { display: flex; gap: 8px; align-items: flex-end; max-width: 35rem; }
+  label { display: grid; gap: 6px; color: var(--muted); font-size: .85rem; min-width: 0; }
+  .search-form label { flex: 1; }
+  .source-select, .year-filter { width: fit-content; max-width: 100%; }
+  input, select { min-width: 0; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; }
+  button, input, select { min-height: 34px; }
+  a { width: fit-content; color: var(--text); text-underline-offset: .18em; }
+  .results, .tracklist { margin: 0; border-block: 1px solid var(--line); }
+  .results { list-style: none; padding: 0; }
+  .tracklist { padding-inline-start: 2.5em; }
+  .results > li + li, .tracklist > li + li { border-top: 1px solid var(--line); }
+  .result { width: 100%; display: grid; gap: 2px; text-align: left; padding: 8px 10px; color: var(--text); }
+  button.result { border: 1px solid transparent; background: transparent; }
+  button.result:hover, button.result:focus-visible { background: var(--raised); border-color: var(--line); }
+  .result-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
+  time, .tracklist > li .detail { font-variant-numeric: tabular-nums; }
+  .listing { flex-wrap: nowrap; padding-inline-end: 10px; }
+  .listing .result { flex: 1; min-width: 0; }
+  .listing a { flex-shrink: 0; }
+  .tracklist > li { padding: 6px 10px 6px 0; }
+  .tracklist > li .detail { margin-inline-start: 8px; }
+  .show-details, .song { display: grid; gap: 8px; }
+  .feedback { border-inline-start: 2px solid var(--line); padding-inline-start: 10px; }
+  .feedback [role="alert"] { color: var(--danger); }
+  @media (max-width: 390px) { .search-form { align-items: stretch; flex-direction: column; } }
+</style>

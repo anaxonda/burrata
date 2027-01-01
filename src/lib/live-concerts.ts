@@ -1,0 +1,113 @@
+import { transport } from "./api";
+
+export type LiveArtist = { id: string; name: string; slug: string; musicbrainzId: string | null; url: string };
+export type LiveVenue = { id: string | null; name: string; location: string | null; showCount: number | null };
+export type LiveShow = { id: string; date: string; venue: LiveVenue | null; sourceCount: number | null; url: string };
+export type LiveTrack = { id: string; title: string; durationSeconds: number | null };
+export type LiveSource = { id: string; name: string; url: string; tracks: LiveTrack[] };
+export type LiveSong = { id: string; title: string; performanceCount: number | null; shows: LiveShow[] };
+type LiveYear = { year: number; showCount: number };
+export type LiveShowRef = Pick<LiveShow, "id" | "date">;
+
+export type LiveConcertsEntry = {
+  mode?: "concerts" | "venues";
+  query?: string;
+  artist?: { name: string; musicbrainzId?: string };
+  song?: string;
+};
+
+type ArtistResults = { artists: LiveArtist[]; truncated: boolean };
+type ShowResults = { shows: LiveShow[]; years: LiveYear[]; truncated: boolean; nextCursor: string | null; nextOffset: number | null };
+type VenueResults = { venues: LiveVenue[]; truncated: boolean; nextOffset: number | null };
+type SongResults = { songs: LiveSong[]; coverage: "catalog" | "viewedShows" | "unavailable"; truncated: boolean };
+type ShowDetails = { show: LiveShow; sources: LiveSource[]; truncated: boolean };
+
+type LiveTools = {
+  search_live_artists: { args: { query: string; limit?: number }; result: ArtistResults };
+  list_live_shows: { args: { artistId: string; year?: number; date?: string; venueId?: string; limit?: number; cursor?: string; offset?: number }; result: ShowResults };
+  list_live_venues: { args: { artistId: string; query?: string; limit?: number; offset?: number }; result: VenueResults };
+  get_live_show: { args: { artistId: string; date: string; showId: string }; result: ShowDetails };
+  search_live_songs: { args: { artistId: string; query: string; limit?: number; viewedShows?: LiveShowRef[] }; result: SongResults };
+};
+
+export type LiveConcertTool = keyof LiveTools;
+export type LiveConcertCall = <Tool extends LiveConcertTool>(
+  tool: Tool,
+  args: LiveTools[Tool]["args"],
+  signal: AbortSignal,
+) => Promise<LiveTools[Tool]["result"] & { provider: "relisten" }>;
+
+export const liveConcertCall: LiveConcertCall = (tool, args, signal) => {
+  const host = transport() as ReturnType<typeof transport> & {
+    callTool?: <Result>(tool: string, args: Record<string, unknown>, keepalive: boolean, signal: AbortSignal) => Promise<Result>;
+  };
+  if (signal.aborted) return Promise.reject(signal.reason);
+  // The HTTP transport can cancel the read. Tauri IPC has no abort channel for
+  // these bounded tools. The view ignores a cancelled call's eventual response.
+  return host.callTool ? host.callTool(tool, args, false, signal) : host.call(tool, args);
+};
+
+export type LivePage =
+  | { kind: "artists"; query: string; results: ArtistResults | null }
+  | { kind: "shows"; artist: LiveArtist; venue?: LiveVenue; year: string; years: LiveYear[]; results: ShowResults | null }
+  | { kind: "venues"; artist: LiveArtist; query: string; results: VenueResults | null }
+  | { kind: "songs"; artist: LiveArtist; query: string; results: SongResults | null }
+  | { kind: "show"; artist: LiveArtist; show: LiveShow; details: ShowDetails | null; sourceId: string | null };
+
+type PositionedPage = { page: LivePage; scroll: number };
+type ViewedShow = LiveShowRef & { artistId: string };
+
+/** In-memory navigation state. Keep it scoped to the active profile and grant. */
+export type LiveConcertsState = {
+  current: PositionedPage;
+  history: PositionedPage[];
+  future: PositionedPage[];
+  viewed: ViewedShow[];
+};
+
+export function initialLiveConcertsState(entry: LiveConcertsEntry): LiveConcertsState {
+  return {
+    current: {
+      page: { kind: "artists", query: (entry.artist?.name ?? entry.query ?? "").trim(), results: null },
+      scroll: 0,
+    },
+    history: [], future: [], viewed: [],
+  };
+}
+
+export function verifiedLiveArtist(artists: LiveArtist[], expected?: string): LiveArtist | null {
+  if (!expected || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(expected)) return null;
+  const matches = artists.filter(artist => artist.musicbrainzId?.toLowerCase() === expected.toLowerCase());
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+export function rememberViewedShow(viewed: ViewedShow[], artistId: string, show: LiveShowRef): ViewedShow[] {
+  return [
+    { artistId, id: show.id, date: show.date },
+    ...viewed.filter(row => row.artistId !== artistId || row.id !== show.id || row.date !== show.date),
+  ].slice(0, 4);
+}
+
+export function viewedShowsForArtist(viewed: ViewedShow[], artistId: string): LiveShowRef[] {
+  return viewed.filter(row => row.artistId === artistId).map(({ id, date }) => ({ id, date }));
+}
+
+/** Accept only the expected canonical, public Relisten page for this row. */
+export function relistenLink(value: string, slug: string, date?: string, sourceId?: string): string | null {
+  if (!/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(slug)) return null;
+  const dateMatch = date?.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (date && !dateMatch) return null;
+  const source = sourceId?.replace(/^source_/, "");
+  if (sourceId && (!date || !source || !/^[a-z0-9]{26}$/.test(source))) return null;
+  const path = dateMatch ? `/${slug}/${dateMatch[1]}/${dateMatch[2]}/${dateMatch[3]}` : `/${slug}`;
+  const expected = `https://relisten.net${path}${source ? `?source=${source}` : ""}`;
+  return value === expected ? expected : null;
+}
+
+export function liveDuration(seconds: number | null): string | null {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return null;
+  const whole = Math.round(seconds);
+  const minutes = Math.floor(whole / 60);
+  const remainder = String(whole % 60).padStart(2, "0");
+  return `${minutes}:${remainder}`;
+}
