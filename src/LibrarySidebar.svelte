@@ -42,6 +42,7 @@
     activeCollectionId,
     activeSource = "all",
     onNavigate,
+    onSearchIntent,
     onPlaylist,
     onPlaylistContext,
     onSource,
@@ -96,6 +97,7 @@
     activeCollectionId: string;
     activeSource?: string;
     onNavigate: (view: string) => void;
+    onSearchIntent?: () => void;
     onPlaylist: (id: string) => void;
     onPlaylistContext?: (id: string, event: MouseEvent) => void;
     onSource: (provider: string) => void;
@@ -451,7 +453,8 @@
   </div>
 
   <nav class="library-primary" aria-label="Main navigation">
-    {#if !hideSearch}<button class:active={view === "search"} title="Search" aria-label="Search" onclick={() => { onNavigate("search"); closeDrawer(); }}>
+    {#if !hideSearch}<button class:active={view === "search"} title="Search" aria-label="Search"
+      onpointerenter={onSearchIntent} onfocus={onSearchIntent} onclick={() => { onNavigate("search"); closeDrawer(); }}>
       <span class="primary-icon" aria-hidden="true">⌕</span><span class="nav-label">Search</span>
     </button>{/if}
     <button class:active={view === "library" || view === "collections" || view === "favorites"} title="Library" aria-label="Library" onclick={() => { onNavigate("library"); closeDrawer(); }}>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { onDemand, warmPhoneSearch } from "./view-loading";
+import { onDemand, warmPhoneSearch, warmSearch } from "./view-loading";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -19,6 +19,22 @@ it("shares a panel load with automation and retries only on the next open", asyn
   await expect(ready).resolves.toBe("ready");
   expect(load()).toBe(ready);
   expect(loader).toHaveBeenCalledTimes(2);
+});
+
+it("shares a single search import across hover, keyboard focus and activation", async () => {
+  const loader = vi.fn(async () => "view");
+  const load = onDemand(loader);
+  const connection = { saveData: true };
+  vi.stubGlobal("navigator", { connection });
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  warmSearch(load);
+  expect(loader).not.toHaveBeenCalled();
+  connection.saveData = false;
+  warmSearch(load);
+  warmSearch(load);
+  expect(loader).toHaveBeenCalledOnce();
+  await expect(load()).resolves.toBe("view");
+  expect(loader).toHaveBeenCalledOnce();
 });
 
 it("cancels an idle search warmup on unmount even when the idle callback has already been queued", () => {

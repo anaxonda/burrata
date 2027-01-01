@@ -6974,6 +6974,29 @@ describe("saved recording navigation", () => {
     });
   });
 
+  it("never acknowledges an unavailable or superseded player panel as open", async () => {
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const panel = eventHandlers.get("automation-player-panel")!;
+    panel({ event: "automation-player-panel", id: 4, payload: { requestId: "no-current-track", panel: "info" } });
+    await settle();
+    expect(document.querySelector(".player-panel-host")).toBeNull();
+    expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
+      requestId: "no-current-track", panel: "info", status: "failed",
+    });
+    panel({ event: "automation-player-panel", id: 5, payload: { requestId: "superseded", panel: "queue" } });
+    panel({ event: "automation-player-panel", id: 6, payload: { requestId: "close-now", panel: "closed" } });
+    await settle();
+    expect(document.querySelector(".playback-queue-panel")).toBeNull();
+    expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
+      requestId: "superseded", panel: "queue", status: "failed",
+    });
+    expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
+      requestId: "close-now", panel: "closed", status: "complete",
+    });
+  });
+
   it("dismisses fullscreen Now Playing when automation closes the panel or completes navigation", async () => {
     nativePlaybackSnapshot = makeNativeSnapshot({
       status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0,
