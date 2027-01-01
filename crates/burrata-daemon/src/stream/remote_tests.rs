@@ -1950,9 +1950,16 @@ async fn spotify_guest(
     config.use_memory_credentials();
     let daemon = crate::start(config).await.unwrap();
     let mut ctx = daemon.service.ctx.clone();
-    ctx.remote_playlists = Some(Arc::new(
+    let remote_playlists = Arc::new(
         burrata_providers::remote_playlists::RemotePlaylistService::new(ctx.store.clone(), spotify),
-    ));
+    );
+    // The web search handler uses the daemon's existing discovery service.
+    // Album reads and search must see the same signed-in test transport.
+    ctx.discovery
+        .as_ref()
+        .expect("daemon discovery")
+        .set_remote_service(remote_playlists.clone());
+    ctx.remote_playlists = Some(remote_playlists);
     let service = crate::service::DaemonService::new(
         ctx.clone(),
         burrata_service::EventBus::new(None),
