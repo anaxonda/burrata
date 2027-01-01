@@ -2964,6 +2964,46 @@ describe("SearchPanel", () => {
     expect(onPlay).not.toHaveBeenCalled();
   });
 
+  it("auto-queues only new occurrences with matching release evidence on the next search page", async () => {
+    const row = (id: string, releaseDate?: string) => {
+      const track = { id, provider: "library", providerId: id, sourceUrl: `local:${id}`, artist: "Artist", title: `Song ${id}`, releaseDate, favorite: false, provenance: { uploadDateIso: "1985-04-01" } };
+      return { id: `row-${id}`, kind: "track", sourceId: "library", title: track.title, track };
+    };
+    const first = row("first", "1985"), matching = row("match", "1985-06");
+    const unknown = row("unknown"), outside = row("outside", "1984");
+    const searchSource = vi.fn(async ({ cursor }: { cursor?: string | null }) => cursor === "page-two"
+      ? { complete: true, results: [first, unknown, matching, outside] }
+      : { complete: false, nextCursor: "page-two", results: [first] });
+    const onQueueTracks = vi.fn();
+    const target = render({ searchSource, onQueueTracks });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "song";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+
+    for (const label of ["Released from", "Released through"]) {
+      const bound = target.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+      bound.value = "1985";
+      bound.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    await settle();
+    target.querySelector<HTMLButtonElement>(".fp-release-apply")!.click();
+    await settle();
+    expect(searchSource).toHaveBeenCalledTimes(1);
+    (await moreSwitch(target, "Automatically queue newly loaded search results"))!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>(".load-more")!.click();
+    await settle();
+
+    expect(searchSource).toHaveBeenCalledTimes(2);
+    expect(onQueueTracks).toHaveBeenCalledExactlyOnceWith([matching.track], "append");
+    expect(target.textContent).toContain("Song match");
+    expect(target.textContent).not.toContain("Song unknown");
+    expect(target.textContent).not.toContain("Song outside");
+  });
+
   it("keeps upcoming YouTube results visible and out of the auto-queue", async () => {
     storage.set("burrata.discovery.auto-queue-search-results.v1", "true");
     const upcoming = {id:"youtube:obKEphN9qSA",provider:"youtube",providerId:"obKEphN9qSA",title:"Upcoming set",artist:"",favorite:false,provenance:{youtubeUpcoming:true}};

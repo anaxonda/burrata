@@ -48,6 +48,7 @@ function writtenPeriod(year: string, month: string, day: string, weekday?: strin
 
 function releasePeriod(input: string | null | undefined): Period | null {
   const value = input?.trim() ?? "";
+  if (value.length > 128 || (value.length > 42 && new TextEncoder().encode(value).length > 128)) return null;
   const simple = periodFromBound(value);
   if (simple) return simple;
   const discogs = /^(\d{4})-(\d{2})-00$/.exec(value);
@@ -55,8 +56,8 @@ function releasePeriod(input: string | null | undefined): Period | null {
   const compact = /^(\d{4})(\d{2})(\d{2})$/.exec(value);
   if (compact) return calendarPeriod(Number(compact[1]), Number(compact[2]), Number(compact[3]));
 
-  const iso = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/.exec(value);
-  if (iso) return validTime(iso[2], iso[3], iso[4]) && validZone(iso[5]) ? periodFromBound(iso[1]) : null;
+  const iso = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/.exec(value);
+  if (iso) return Number(iso[4]) < 60 && validTime(iso[2], iso[3], iso[4]) && validZone(iso[5]) ? periodFromBound(iso[1]) : null;
 
   // Bandcamp retains written release dates. Match the written day even when an offset is present.
   const timed = /^(?:(Sun|Mon|Tue|Wed|Thu|Fri|Sat),\s*)?(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s+([+-]\d{4}|UT|GMT|[ECMP][DS]T)$/i.exec(value);

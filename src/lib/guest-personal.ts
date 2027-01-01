@@ -6,6 +6,7 @@
  */
 import type { GuestRadioFavorite } from "./guest-radio";
 import { GuestStore } from "./guest-store";
+import type { ReleaseBounds } from "./release-window";
 import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
 import type { Track } from "./types";
 
@@ -102,7 +103,7 @@ export class GuestPersonal {
         return;
       case "list_tracks": return await this.liked();
       case "list_tracks_page": {
-        const all = this.arranged(await this.liked(), args, args.direction === "desc");
+        const all = this.arranged(await this.liked(), args, args.direction === "desc", { releaseFrom: text(args.releaseFrom), releaseTo: text(args.releaseTo) });
         const offset = Number(args.offset ?? 0);
         return { tracks: all.slice(offset, offset + Number(args.limit ?? all.length)), total: all.length };
       }
@@ -114,13 +115,12 @@ export class GuestPersonal {
   }
 
   /** Text and length filters and the sorts, as the host applies them. "Play order" / "Original order" keep the given one. */
-  private arranged(tracks: Track[], options: Record<string, unknown>, reverse: boolean): Track[] {
+  private arranged(tracks: Track[], options: Record<string, unknown>, reverse: boolean, release: ReleaseBounds = {}): Track[] {
     const found = filterTracks(tracks, {
       query: text(options.query),
       minDurationSeconds: number(options.minDurationSeconds),
       maxDurationSeconds: number(options.maxDurationSeconds),
-      releaseFrom: text(options.releaseFrom),
-      releaseTo: text(options.releaseTo),
+      ...release,
     });
     const field = text(options.sortField) || "sourceOrder";
     if (field === "sourceOrder") return reverse ? found.reverse() : found;

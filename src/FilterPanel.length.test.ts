@@ -111,3 +111,40 @@ describe("page-kept fields", () => {
     expect(target.querySelector(".fp-link")).toBeNull();
   });
 });
+
+it("applies validated release bounds together and clears them with Reset", async () => {
+  const releaseSpec = { ...spec, release: true };
+  const onchange = vi.fn();
+  const target = document.createElement("div");
+  document.body.append(target);
+  const instance = mount(FilterPanelHarness, { target, props: { spec: releaseSpec, initial: defaultState(releaseSpec), onchange } });
+  destroy = () => unmount(instance);
+  const from = target.querySelector<HTMLInputElement>('[aria-label="Released from"]')!;
+  const through = target.querySelector<HTMLInputElement>('[aria-label="Released through"]')!;
+  const apply = target.querySelector<HTMLButtonElement>(".fp-release-apply")!;
+  async function type(input: HTMLInputElement, value: string) {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+  }
+
+  await type(from, "1900-02-29");
+  expect(from.getAttribute("aria-invalid")).toBe("true");
+  expect(apply.disabled).toBe(true);
+  await type(from, "1985");
+  await type(through, "1996-11");
+  expect(onchange).not.toHaveBeenCalled();
+
+  through.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await tick();
+  const applied = onchange.mock.lastCall?.[0];
+  expect(applied).toMatchObject({ releaseFrom: "1985", releaseTo: "1996-11" });
+  expect(chips(releaseSpec, applied)).toEqual(expect.arrayContaining([expect.objectContaining({ id: "released" })]));
+
+  target.querySelector<HTMLButtonElement>(".fp-reset")!.click();
+  await tick();
+  expect(onchange.mock.lastCall?.[0].releaseFrom).toBeUndefined();
+  expect(onchange.mock.lastCall?.[0].releaseTo).toBeUndefined();
+  expect(from.value).toBe("");
+  expect(through.value).toBe("");
+});

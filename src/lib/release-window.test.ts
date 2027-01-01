@@ -16,6 +16,15 @@ describe("release range", () => {
     expect(releaseMatches(date, parseReleaseWindow(bounds))).toBe(matches);
   });
 
+  it.each([
+    "1985-06-01t00:00:00Z",
+    "1985-06-01 00:00:00Z",
+    "1985-06-01T23:59:60Z",
+    `1985-06-01T00:00:00.${"1".repeat(128)}Z`,
+  ])("excludes invalid or oversized date evidence %s", date => {
+    expect(releaseMatches(date, parseReleaseWindow({ releaseFrom: "1985-06-01", releaseTo: "1985-06-01" }))).toBe(false);
+  });
+
   it("reports invalid editing bounds and omits cleared fields", () => {
     expect(releaseWindowProblems("1900-02-29", "")).toMatchObject({ from: true, to: false });
     expect(releaseWindowProblems("1985-04", "1985-03")).toMatchObject({ from: true, to: true });

@@ -991,7 +991,7 @@
     if (!onQueueTracks || request !== generation || navigationDestroyed) return;
     const fresh: Track[] = [];
     for (const row of incoming) {
-      if (!row.track || upcomingOnlineResult(row.sourceId, row.track)) continue;
+      if (!row.track || !matchesLoadedRelease(row) || upcomingOnlineResult(row.sourceId, row.track)) continue;
       const key = identity(row);
       if (seenSearchRows.has(key)) continue;
       const group = mergedMode && autoQueueSearchResults ? mergedGroupByRow.get(key) : undefined;
@@ -999,7 +999,7 @@
       seenSearchRows.add(key);
       if (autoQueueSearchResults && !queuedGroup) {
         const chosen = group ? preferredPlaybackRow(group.items) : row;
-        if (chosen.track && !upcomingOnlineResult(chosen.sourceId, chosen.track)) {
+        if (chosen.track && matchesLoadedRelease(chosen) && !upcomingOnlineResult(chosen.sourceId, chosen.track)) {
           fresh.push(trackWithSearchChapters(chosen.track, chosen));
         }
       }
@@ -1217,12 +1217,14 @@
     availability: downloadAvailability,
     ...durationRange(minimumDuration, maximumDuration),
   });
+  function matchesLoadedRelease(row: SearchRow): boolean {
+    return !filtersLoadedReleases || releaseMatches(searchReleaseDate(row), loadedReleaseWindow);
+  }
   const matchingRows = $derived.by(() => displayedSources.flatMap(source => {
     const rows = rowsBySource[source.id] ?? [];
     const candidates = rows.filter((row): row is SearchRow & { track: Track } => Boolean(row.track));
     const matching = new Set(filterTracks(candidates.map(row => row.track), durationFilter));
-    return candidates.filter(row => matching.has(row.track)
-      && (!filtersLoadedReleases || releaseMatches(searchReleaseDate(row), loadedReleaseWindow)));
+    return candidates.filter(row => matching.has(row.track) && matchesLoadedRelease(row));
   }));
   // Playback continuation follows the visible provider groups while the loaded
   // dataset remains intact for collection, sorting, selection, and snapshots.
@@ -1663,9 +1665,17 @@
   }
   const mergedGroups = $derived.by(() => {
     if (!mergedMode) return [];
-    // The provider can return the same track in multiple rows with different
-    // release evidence. Merge only the occurrences that passed this view's filters.
-    return groupCatalogItems(Object.keys(rowsBySource).flatMap(id => displayedRowsBySource[id] ?? []), catalogIdentity);
+    if (filtersLoadedReleases) {
+      // An identity can appear more than once with different release dates.
+      return groupCatalogItems(Object.values(displayedRowsBySource).flat(), catalogIdentity);
+    }
+    const allowedBySource = new Map(displayedSources.map(source => [
+      source.id, new Set((displayedRowsBySource[source.id] ?? []).map(identity)),
+    ]));
+    return groupCatalogItems(Object.entries(rowsBySource).flatMap(([id, rows]) => {
+      const allowed = allowedBySource.get(id);
+      return allowed ? rows.filter(row => allowed.has(identity(row))) : [];
+    }), catalogIdentity);
   });
   let mergedAnchors = new Map<string, number>();
   let mergedRowKeysByMember = new Map<string, string>();
