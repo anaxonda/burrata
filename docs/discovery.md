@@ -50,6 +50,11 @@ What they can do**.
   untimed lyrics. Concert and work searches depend on the available providers.
 - **Your radio stations** lets guests tune the stations you share, even with
   online search off. Saving a favorite leaves the host’s library unchanged.
+  Burrata checks the address against its built-in stations and public directory
+  results. You can remove a station marked **Unavailable to guests** from an
+  existing selection, but you can’t add it until Burrata can verify it.
+  If you see **Guest availability unverified**, check the list on the host.
+  A guest who sees **Could not load shared stations** can choose **Try again**.
 - **Keep guest access open after restart** reopens an active guest link with
   the same code and expiry. A stopped or expired link stays closed. A network
   change can change the address. The setting restores access only. Playback
@@ -57,8 +62,9 @@ What they can do**.
 
 ## Concerts and venues
 
-Choose **Concerts** on an artist page or **Find live versions** in the
-actions for a track. You can also use **Find artists** in Concerts and select
+Choose **Concerts** on an artist page. On narrow phones, look in the artist’s
+**More** menu. For a song, choose **Find live versions** in its track actions.
+You can also use **Find artists** in Concerts and select
 the matching artist on Relisten. Check the identity if two names look alike.
 
 **Shows** lets you browse by year. **Venues** narrows the shows to a location
@@ -80,7 +86,8 @@ checking. These links leave your playback source unchanged.
 
 In **Works**, start with a composer or a catalogue number. Follow a movement
 to its linked recordings, then narrow the results by credited performer or
-role. **Search IMSLP** opens a score search in your browser. See
+role. Use **Find this work on IMSLP** on a work page to open a score
+search in your browser. See
 [Browse works and scores](composed-works.md) for coverage and search tips.
 
 ## When an album has missing audio
