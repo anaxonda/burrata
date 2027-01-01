@@ -119,13 +119,17 @@ describe("SearchPanel on a phone", () => {
       searchSource: vi.fn(async () => ({ complete: false, nextCursor: "next", results: [{ id, sourceId: "bandcamp", kind: "track", title: track.title, track }] })),
     });
     await settle();
-    const toolbar = target.querySelector<HTMLElement>(".search-toolbar")!;
-    expect(toolbar.classList.contains("phone-sheet-open")).toBe(false);
+    const toolbarIn = () => target.querySelector<HTMLElement>(".search-toolbar");
+    expect(toolbarIn()).toBeNull();
     const filters = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
     expect(filters.classList.contains("filters-active")).toBe(false);
+    expect(filters.hasAttribute("aria-controls")).toBe(false);
     filters.click();
     await settle();
+    const toolbar = toolbarIn()!;
     expect(toolbar.classList.contains("phone-sheet-open")).toBe(true);
+    expect(toolbar.id).toBe(filters.getAttribute("aria-controls"));
+    expect(document.activeElement).toBe(toolbar.querySelector(".phone-sheet-head strong"));
     expect(target.querySelector(".phone-sheet-scrim")).not.toBeNull();
     for (const label of ["Search scope", "Result type"]) {
       expect(toolbar.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
@@ -138,8 +142,14 @@ describe("SearchPanel on a phone", () => {
     expect(filters.querySelector(".phone-filters-badge")?.textContent).toBe("1");
     toolbar.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
     await settle();
-    expect(toolbar.classList.contains("phone-sheet-open")).toBe(false);
+    expect(toolbarIn()).toBeNull();
     expect(document.activeElement).toBe(filters);
+    expect(filters.hasAttribute("aria-controls")).toBe(false);
+    filters.click();
+    await settle();
+    expect(toolbarIn()?.querySelector('[aria-label="Merged catalogs"]')?.getAttribute("aria-pressed")).toBe("false");
+    toolbarIn()!.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+    await settle();
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "night";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -150,7 +160,7 @@ describe("SearchPanel on a phone", () => {
     await settle();
     expect(document.querySelector("[aria-label=\"Filter results\"]")).not.toBeNull();
     expect(target.querySelector(".source-results .more-results")?.textContent).toBe("Load more results");
-    expect(toolbar.querySelector('[aria-label="Filter results"], .sort-menu, .filter-panel, .more-results')).toBeNull();
+    expect(toolbarIn()).toBeNull();
     expect(resultsFilter?.querySelector('.sort-menu')).not.toBeNull();
     expect(resultsFilter?.querySelector('[aria-label="Filter"]')).not.toBeNull();
   });
@@ -176,27 +186,64 @@ describe("SearchPanel on a phone", () => {
     text.dispatchEvent(new Event("input", { bubbles: true }));
     options.click();
     await settle();
-    const dialog = target.querySelector<HTMLElement>('[role="dialog"][aria-label="Search options"]')!;
-    expect(document.activeElement).toBe(dialog.querySelector("strong"));
+    const sheet = () => target.querySelector<HTMLElement>('[role="dialog"][aria-label="Search options"]');
+    expect(document.activeElement).toBe(sheet()?.querySelector("strong"));
     document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await settle();
     expect(document.activeElement).toBe(options);
+    expect(sheet()).toBeNull();
 
     options.click();
     await settle();
-    dialog.querySelector<HTMLButtonElement>(".search-options-reset")!.click();
+    sheet()!.querySelector<HTMLButtonElement>(".search-options-reset")!.click();
     await settle();
     expect(searchSource).toHaveBeenCalledTimes(2);
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ query: "The Submitted Song", sourceIds: ["bandcamp"] }));
     expect(text.value).toBe("An unsubmitted title under 4 minutes");
     expect(options.getAttribute("aria-label")).toBe("Search options");
     expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({ mode: "online", sourceId: "all", merged: true });
-    dialog.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+    sheet()!.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
     text.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({
       query: "An unsubmitted title under 4 minutes", sourceIds: ["bandcamp"],
     }));
+  });
+
+  it("keeps unsupported result descriptions reachable after closing the source picker and options sheet", async () => {
+    const { target, searchSource } = render({
+      initialSources: ["youtube", "discogs"],
+      availableSources: [
+        { id: "youtube", name: "YouTube", kinds: ["track"] },
+        { id: "discogs", name: "Discogs", kinds: ["artist", "album"] },
+      ],
+    });
+    await settle();
+    target.querySelector<HTMLButtonElement>('.initial-type-tabs [data-tab-id="tracks"]')!.click();
+    const options = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
+    options.click();
+    await settle();
+    const sourceButton = target.querySelector<HTMLButtonElement>(".sources-toggle")!;
+    sourceButton.click();
+    await settle();
+    const youtube = document.querySelector<HTMLInputElement>('.source-picker [data-source-id="youtube"]')!;
+    youtube.click();
+    await settle();
+    const escape = () => document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    escape();
+    await settle();
+    expect(document.querySelector(".source-picker")).toBeNull();
+    expect(document.activeElement).toBe(sourceButton);
+    escape();
+    await settle();
+    const tracks = target.querySelector<HTMLButtonElement>('.initial-type-tabs [data-tab-id="tracks"]')!;
+    expect(tracks.disabled).toBe(true);
+    const note = document.getElementById(tracks.getAttribute("aria-describedby")!);
+    expect(note?.hidden).toBe(true);
+    expect(note?.textContent).toContain("Discogs does not support tracks");
+    expect(document.activeElement).toBe(options);
+    expect(target.querySelector(".search-toolbar")).toBeNull();
+    expect(searchSource).not.toHaveBeenCalled();
   });
 
   it("shows a legacy set preset as Videos and keeps its source and query", async () => {
@@ -299,7 +346,7 @@ it.each([[320, 568], [390, 844]])("previews merged blocks and sorts whole sectio
   expect(titles()).toEqual(["soundcloud1", "bandcamp0", "soundcloud2", "soundcloud0", "bandcamp2", "bandcamp1"]);
 });
 
-it("fills a track-only results page without a five-row preview or a status bar", async () => {
+it("fills a track-only results page and keeps expanded source status inside the options sheet", async () => {
   const results = Array.from({ length: 12 }, (_, index) => {
     const id = String(index);
     return { id, kind: "track", sourceId: "bandcamp", title: id,
@@ -309,7 +356,21 @@ it("fills a track-only results page without a five-row preview or a status bar",
   await settle();
   expect(target.querySelectorAll(".track-title")).toHaveLength(12);
   expect(target.querySelector(".phone-see-all")).toBeNull();
-  expect(target.querySelector(".search-toolbar .catalog-coverage")).not.toBeNull();
+  expect(target.querySelector(".catalog-coverage")).toBeNull();
+  const options = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
+  const detailsIn = () => target.querySelector<HTMLDetailsElement>(".search-toolbar .catalog-coverage");
+  options.click();
+  await settle();
+  const details = detailsIn()!;
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await settle();
+  target.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+  await settle();
+  expect(target.querySelector(".catalog-coverage")).toBeNull();
+  options.click();
+  await settle();
+  expect(detailsIn()?.open).toBe(true);
 });
 
 async function searchCards(kind: string, count: number, onAlbum = vi.fn()) {

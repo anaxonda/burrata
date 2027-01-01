@@ -179,6 +179,7 @@
   let searchHistoryOpen = $state(false);
   // Phone layout: the sheet holds search options. The local text filter stays with the results.
   let filtersOpen = $state(false);
+  let phoneSourceCoverageOpen = $state(false);
   let searchOptionsButton = $state<HTMLButtonElement>();
   let searchOptionsHeading = $state<HTMLElement>();
   let activeFilterBar = $state<HTMLElement>();
@@ -2503,6 +2504,9 @@
   }
   const coverageNeedsAttention = $derived(displayedSources.some(({ id }) =>
     errors[id] || warnings[id]?.length || cursors[id] || overflowRows[id]?.length || statuses[id]?.endsWith("…")));
+  $effect(() => {
+    if (!phone || !submitted || !displayedSources.length || coverageNeedsAttention) phoneSourceCoverageOpen = false;
+  });
 </script>
 
 {#snippet peerFolderFiles(folder: SoulseekFolder)}
@@ -2590,9 +2594,11 @@
     <SearchMoreMenu groups={searchMoreGroups} disabled={!trackControlsApplicable} queueRest={guest || webDevice.party ? undefined : continueSearch} onQueueRest={enabled => continueSearch = enabled}
       autoQueue={onQueueTracks ? autoQueueSearchResults : undefined} onAutoQueue={setAutoQueueSearchResults} />
   {/snippet}
-  {#snippet sourceCoverage()}
+  {#snippet sourceCoverage(inPhoneOptions: boolean)}
           {#if submitted && displayedSources.length}
-            <details class="catalog-coverage" open={!sections.length && displayedSources.some(({ id }) => Boolean(errors[id]))} class:calm={!displayedSources.some(({ id }) => errors[id] || statuses[id]?.endsWith("…"))}>
+            <details class="catalog-coverage" open={inPhoneOptions ? phoneSourceCoverageOpen : !sections.length && displayedSources.some(({ id }) => Boolean(errors[id]))}
+              ontoggle={inPhoneOptions ? event => { phoneSourceCoverageOpen = event.currentTarget.open; } : undefined}
+              class:calm={!displayedSources.some(({ id }) => errors[id] || statuses[id]?.endsWith("…"))}>
               <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
               <ul>
                 {#each displayedSources as provider (provider.id)}
@@ -2607,6 +2613,10 @@
             </details>
           {/if}
   {/snippet}
+  {#snippet unsupportedKindsNote()}
+    {selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}
+  {/snippet}
+  {#if !phone || filtersOpen}
   <div id={searchOptionsId} class="search-toolbar" class:phone-sheet-open={filtersOpen}
     role={phone && filtersOpen ? "dialog" : "presentation"} aria-label={phone && filtersOpen ? "Search options" : undefined}
     onkeydown={event => {
@@ -2620,7 +2630,7 @@
   {#if phone && filtersOpen && activeSearchFilters.length}
     <button class="search-options-reset" type="button" onclick={resetSearchFilters}>Reset filters</button>
   {/if}
-  {#if phone && !coverageNeedsAttention}{@render sourceCoverage()}{/if}
+  {#if phone && !coverageNeedsAttention}{@render sourceCoverage(true)}{/if}
   <div class="primary-controls-toolbar">
   <div class="scope-controls" role="group" aria-label="Sources">
     <span class="search-control-label" aria-hidden="true">Sources</span>
@@ -2677,8 +2687,11 @@
   </div>
   {#if searchMode === "online" && !selectedSourceIds.length && enabledOnlineSources.length}
     <p class="scope-hint" role="status">Choose at least one source to search.</p>
-  {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
+  {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{@render unsupportedKindsNote()}</p>{/if}
   </div>
+  {:else if selectedSourceUnsupportedKinds.length}
+    <p id="unsupported-result-kinds" hidden>{@render unsupportedKindsNote()}</p>
+  {/if}
   {#if activeSearchFilters.length}
     <div class="search-active-filters" role="group" aria-label="Active search filters" inert={phone && filtersOpen} bind:this={activeFilterBar}>
       {#each activeSearchFilters as filter (filter.id)}
@@ -2811,7 +2824,7 @@
       {/snippet}
     </VirtualResults>
   {/snippet}
-  {#if !phone || coverageNeedsAttention}{@render sourceCoverage()}{/if}
+  {#if !phone || coverageNeedsAttention}{@render sourceCoverage(false)}{/if}
   {#if submitted && !sections.length && !searching && displayedSources.some(provider => statuses[provider.id] === "Complete")}
     <EmptyState class="search-empty" icon="search" title={displayedSources.length === 1 ? `No results from ${displayedSources[0]!.name}.` : "No results from the selected sources."} />
   {/if}
