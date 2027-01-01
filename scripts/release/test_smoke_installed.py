@@ -1181,8 +1181,10 @@ class WindowsAudioOutputDeferralTests(unittest.TestCase):
 
 class HeadlessWestonAndLiveReceiptTests(unittest.TestCase):
     def test_fixture_qualification_keeps_local_undo_and_reports_public_cases_not_run(self) -> None:
-        discovery = pathlib.Path("fixture-discovery.json")
-        temp = pathlib.Path("fixture-root")
+        # The default fallback probe writes a temporary extractor marker.
+        # Let that step succeed so it reaches the mocked provider boundary.
+        temp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        discovery = temp / "fixture-discovery.json"
         queue_result = {"observedBranch": "C", "localFixtures": True, "mixerPcmObserved": True}
         with patch.object(smoke, "check_local_queue_undo", return_value=queue_result) as queue, \
              patch.object(smoke, "private_automation") as public:
@@ -1199,6 +1201,7 @@ class HeadlessWestonAndLiveReceiptTests(unittest.TestCase):
             current = {}
             smoke.record_headless_playback_checks(current, discovery, temp, "local:original", "local:incoming")
             self.assertTrue(public.called)
+            self.assertFalse((temp / "deny-youtube").exists())
             self.assertEqual(current["informational"], dict.fromkeys(checks["informational"], "provider unavailable"))
 
     def test_fixture_qualification_requires_headless_mode(self) -> None:

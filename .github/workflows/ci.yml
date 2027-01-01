@@ -109,6 +109,13 @@ jobs:
       # Full tier = Windows, macOS, Linux bundles and Android. Not for ordinary pushes (see docs/ci-builds.md).
       full: ${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) || github.event_name == 'schedule' || (github.event_name == 'push' && (github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.test_filter && !inputs.vitest_files) }}
     steps:
+      # Never silently use the public provider checks when local fixtures
+      # were requested with an incompatible set of options.
+      - name: Validate fixture qualification options
+        if: github.event_name == 'workflow_dispatch' && inputs.fixture_qualification && (!inputs.full_matrix || inputs.tests_only || inputs.linux_only || inputs.live_only || inputs.test_filter || inputs.vitest_files)
+        run: |
+          echo "::error::Fixture qualification requires full_matrix with bundles and no test or platform filters."
+          exit 1
       - uses: actions/checkout@v7
         if: github.event_name == 'push' && github.ref_type == 'branch'
         with:
@@ -784,7 +791,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Package the Linux x64 daemon and CLI for fixture qualification
-        if: github.event_name == 'workflow_dispatch' && inputs.fixture_qualification && inputs.full_matrix && !inputs.tests_only && !inputs.linux_only && !inputs.live_only && !inputs.test_filter && !inputs.vitest_files
+        if: github.event_name == 'workflow_dispatch' && inputs.fixture_qualification
         shell: bash
         env:
           TARGET: x86_64-unknown-linux-gnu
@@ -815,7 +822,7 @@ jobs:
           tar -C "$output" -czf "$output/$name.tar.gz" "$name"
           (cd "$output" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'workflow_dispatch' && inputs.fixture_qualification && inputs.full_matrix && !inputs.tests_only && !inputs.linux_only && !inputs.live_only && !inputs.test_filter && !inputs.vitest_files
+        if: github.event_name == 'workflow_dispatch' && inputs.fixture_qualification
         with:
           name: fixture-daemon-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}/fixture-daemon-artifacts/*.tar.gz*
@@ -888,7 +895,7 @@ jobs:
       - name: Qualify the verified DEB with empty-profile startup and local PCM
         shell: bash
         env:
-          FIXTURE_QUALIFICATION: ${{ github.event_name == 'workflow_dispatch' && inputs.fixture_qualification && inputs.full_matrix && !inputs.tests_only && !inputs.linux_only && !inputs.live_only && !inputs.test_filter && !inputs.vitest_files }}
+          FIXTURE_QUALIFICATION: ${{ github.event_name == 'workflow_dispatch' && inputs.fixture_qualification }}
         run: |
           artifact_dir="$RUNNER_TEMP/burrata-live-artifact"
           (cd "$artifact_dir" && sha256sum --check SHA256SUMS.txt)

@@ -45,7 +45,11 @@ timeout --kill-after=5s 75s bwrap --unshare-all --die-with-parent --new-session 
 set -euo pipefail
 fail() { printf 'daemon CLI smoke: %s\n' "$*" >&2; exit 1; }
 
-/staged/burrata-daemon --version
+daemon_version="$(/staged/burrata-daemon --version)"
+cli_version="$(/staged/burrata-cli --version)"
+[[ "$daemon_version" == burrata-daemon\ * && "$cli_version" == "burrata-cli ${daemon_version#burrata-daemon }" ]] ||
+    fail "staged daemon and CLI versions differ"
+printf '%s\n' "$daemon_version" "$cli_version"
 /staged/burrata-cli help > cli-help.txt
 grep -Fq 'tui [--control] [--line]' cli-help.txt || fail "staged CLI has no terminal command"
 
