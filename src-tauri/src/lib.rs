@@ -71,6 +71,7 @@ pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
 mod legacy_discogs_credit;
 pub use burrata_providers::library_files;
+mod library_refresh;
 pub use burrata_providers::lidarr_metadata;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;
@@ -10654,8 +10655,8 @@ pub fn run() {
             sort_availability_backfill.request();
             {
                 // Rebuild the artist/album projection in the background once it has
-                // been stale for a few seconds (pages keep serving the previous one),
-                // at most every 20 s during bulk changes, and never during playback start.
+                // been stale for a few seconds. Keep serving the previous list,
+                // throttle bulk updates and yield to playback startup.
                 storage::library::SERVE_PREVIOUS_ENTITIES.store(true, std::sync::atomic::Ordering::Relaxed);
                 // The rebuild reads every saved track for seconds; run it on its own
                 // connection (WAL lets the app's connection keep reading meanwhile)
@@ -10665,13 +10666,12 @@ pub fn run() {
                 let playback = playback.clone();
                 let app_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut stale_ticks = 0u32;
-                    let mut last_rebuild: Option<std::time::Instant> = None;
+                    let mut schedule = library_refresh::RefreshSchedule::default();
                     let mut rebuild_store: Option<Arc<Store>> = None;
                     // Leave startup I/O alone; the previous projection is served meanwhile.
                     tokio::time::sleep(std::time::Duration::from_secs(15)).await;
                     loop {
-                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        tokio::time::sleep(library_refresh::POLL).await;
                         if LIBRARY_PROJECTION_REBUILD_STOPPED.load(std::sync::atomic::Ordering::Acquire) { return; }
                         let starting = {
                             let updates = playback.subscribe();
@@ -10688,9 +10688,7 @@ pub fn run() {
                                 .and_then(|result| result.ok())
                                 .unwrap_or(false)
                         };
-                        stale_ticks = if dirty { stale_ticks + 1 } else { 0 };
-                        let spaced = last_rebuild.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(20));
-                        if stale_ticks < 2 || starting || !spaced {
+                        if !schedule.due(std::time::Instant::now(), dirty, starting) {
                             continue;
                         }
                         if rebuild_store.is_none() {
@@ -10702,8 +10700,7 @@ pub fn run() {
                         }
                         let Some(worker_store) = rebuild_store.clone() else { continue };
                         let rebuilt = tokio::task::spawn_blocking(move || { let rebuilt = worker_store.refresh_library_entities_if_dirty(); worker_store.release_read_snapshots(); rebuilt }).await;
-                        last_rebuild = Some(std::time::Instant::now());
-                        stale_ticks = 0;
+                        schedule.finished(std::time::Instant::now(), matches!(&rebuilt, Ok(Err(_))));
                         if let Ok(Err(error)) = &rebuilt {
                             // The lists stay marked as outdated, so the next round tries again.
                             eprintln!("burrata: artist and album lists not rebuilt yet: {error}");
