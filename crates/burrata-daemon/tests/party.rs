@@ -96,7 +96,11 @@ async fn owner_token(host: &EmbeddedHost, http: &Client) -> String {
 }
 
 async fn call(http: &Client, host: &EmbeddedHost, token: &str, name: &str, args: Value) -> Value {
-    http.post(format!("{}/v1/call", base(host)))
+    call_url(http, &format!("{}/v1/call", base(host)), token, name, args).await
+}
+
+async fn call_url(http: &Client, url: &str, token: &str, name: &str, args: Value) -> Value {
+    http.post(url)
         .bearer_auth(token)
         .json(&json!({"name": name, "arguments": args}))
         .send()
@@ -105,6 +109,113 @@ async fn call(http: &Client, host: &EmbeddedHost, token: &str, name: &str, args:
         .json()
         .await
         .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_a_party_with_an_empty_host_queue_requires_paired_playback_access() {
+    use burrata_daemon::{
+        device_access::DevicePermissions,
+        guest_access::{PlaybackAccess, PlaylistAccess},
+        tokens::Tier,
+    };
+
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let http = client(share_dir.path());
+    let track = public_row(&source, source_dir.path(), true);
+    let playback = source.service.ctx.playback.as_ref().unwrap();
+    for (api, devices, access, current) in [
+        (
+            format!("{}/v1", base(&host)),
+            host.devices(),
+            PlaybackAccess::None,
+            json!({"startWith":"currentQueue","autoStart":false}),
+        ),
+        (
+            format!("http://{}/automation", source.addr),
+            &source.devices,
+            PlaybackAccess::Queue,
+            json!({"autoStart":false}),
+        ),
+    ] {
+        let (device, token) = devices
+            .create("Party switch fixture", Tier::Control)
+            .unwrap();
+        let mut permissions = DevicePermissions::default();
+        permissions.shared.edit_playlists = PlaylistAccess::all();
+        permissions.shared.playback = access;
+        devices
+            .set_permissions(&device.id, permissions.clone())
+            .unwrap();
+        let listing: Value = http
+            .get(format!("{api}/tools"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            listing["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "party_start"),
+            "{api}"
+        );
+        let url = format!("{api}/call");
+
+        playback
+            .queue_tracks(vec![track.clone()], "append", "userQueued")
+            .await
+            .unwrap();
+        let queued = playback.queue_position().0;
+        assert_eq!(queued.len(), 1, "{url}");
+
+        let empty = json!({"startWith":"empty","autoStart":false});
+        let refused = call_url(&http, &url, &token, "party_start", empty.clone()).await;
+        assert_eq!(
+            error_code(&refused),
+            "TOKEN_SCOPE_DENIED",
+            "{url}: {refused}"
+        );
+        assert_eq!(playback.queue_position().0, queued, "{url}");
+        let party = call_url(&http, &url, &token, "get_party", json!({})).await;
+        assert_eq!(result(&party)["active"], false, "{url}");
+
+        let started = call_url(&http, &url, &token, "party_start", current).await;
+        assert_eq!(result(&started)["active"], true, "{url}");
+        assert_eq!(playback.queue_position().0, queued, "{url}");
+        let ended = call_url(
+            &http,
+            &url,
+            &token,
+            "party_end",
+            json!({"savePlaylist":false}),
+        )
+        .await;
+        assert_eq!(result(&ended)["ended"], true, "{url}");
+
+        permissions.shared.playback = PlaybackAccess::Full;
+        devices.set_permissions(&device.id, permissions).unwrap();
+        let started = call_url(&http, &url, &token, "party_start", empty).await;
+        assert_eq!(result(&started)["active"], true, "{url}");
+        assert!(playback.queue_position().0.is_empty(), "{url}");
+        let ended = call_url(
+            &http,
+            &url,
+            &token,
+            "party_end",
+            json!({"savePlaylist":false}),
+        )
+        .await;
+        assert_eq!(result(&ended)["ended"], true, "{url}");
+    }
+    host.stop().await;
+    source.shutdown().await;
 }
 
 /// One second of silent mono PCM.
