@@ -3,7 +3,7 @@
  * floating buttons with it, not with what the app draws, so it follows the screen: the theme's base colour, and in full
  * Now Playing the colour the view ends in at the bottom. public/page-tone.js sets the first one before anything loads.
  */
-import { palettePrefersLight, PRINT_PALETTES, RAVE_PAPERS, type AppearancePalette, type RavePaper } from "./print-theme";
+import { isRavePreset, palettePrefersLight, PRINT_PALETTES, RAVE_PAPERS, type AppearancePalette, type RavePaper } from "./print-theme";
 
 export type PageThemeChoice = "dark" | "light" | "system";
 type Theme = "dark" | "light";
@@ -17,6 +17,7 @@ export interface NowPlayingPage {
 export const PAGE_THEME_KEY = "burrata.page-theme.v1";
 /** `--base` of the two themes (style.css). */
 export const PAGE_BASE: Record<Theme, RGB> = { dark: [16, 20, 18], light: [246, 248, 244] };
+const OKABE_ITO_BASE: Record<Theme, RGB> = { dark: [23, 26, 31], light: [245, 247, 250] };
 const WHITE: RGB = [255, 255, 255];
 
 /** Light theme: pastel strength of the backdrop; near-black covers fade to a faint tint instead of a grey slab. */
@@ -38,8 +39,9 @@ const hex = (rgb: RGB) => "#" + rgb.map(v => Math.round(v).toString(16).padStart
 /** The same layers, in the same order, that NowPlayingView.svelte paints along its bottom edge. */
 export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = true, palette: AppearancePalette | null = null, paper: RavePaper = "yellow"): string {
   const base = palette === "rave" ? RAVE_PAPERS[paper] : palette === "rave-dark" ? [0, 0, 0] as const
+    : palette === "okabe-ito" ? OKABE_ITO_BASE[theme]
     : PRINT_PALETTES.find(option => option.value === palette)?.page ?? PAGE_BASE[theme];
-  const light = palette ? palettePrefersLight(palette) : theme === "light";
+  const light = palettePrefersLight(palette, theme === "light");
   if (!now) return hex(base);
   let colour = base;
   if (now.ambient) {
@@ -61,7 +63,8 @@ let controlsShown = true;
 function paint() {
   const colour = pageColour(theme, nowPlaying, controlsShown, appearancePalette, ravePaper);
   document.documentElement.style.backgroundColor = colour;
-  document.documentElement.style.colorScheme = appearancePalette === "rave" ? "light" : appearancePalette === "rave-dark" ? "dark" : "";
+  document.documentElement.style.colorScheme = appearancePalette === "okabe-ito" || isRavePreset(appearancePalette)
+    ? (palettePrefersLight(appearancePalette, theme === "light") ? "light" : "dark") : "";
   document.body.style.backgroundColor = colour;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", colour);
 }

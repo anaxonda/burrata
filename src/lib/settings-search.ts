@@ -31,7 +31,7 @@ type Setting = {
 };
 
 const settings: Setting[] = [
-  { category: "general", label: "Theme", target: "appearance-theme", keywords: "appearance dark light system mode colors rave yellow music preset" },
+  { category: "general", label: "Theme", target: "appearance-theme", keywords: "appearance dark light system mode colors rave yellow music preset okabe ito color blind colour vision contrast" },
   { category: "general", label: "Print theme", target: "appearance-print-theme", keywords: "appearance high contrast paper ink colors colours palette button corners" },
   { category: "general", label: "Animations", target: "animations-setting", keywords: "appearance animation reduce motion movement transitions effects sliding" },
   { category: "general", label: "Show play and view counts", target: "provider-counts-setting", keywords: "appearance spotify plays youtube views provider counts popularity" },

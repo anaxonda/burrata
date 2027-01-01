@@ -5,7 +5,7 @@
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import type { Snippet } from "svelte";
   import { readName, saveName } from "./lib/device-name";
-  import { DEFAULT_PRINT_THEME, PRINT_CORNERS, PRINT_PALETTES, RAVE_PRESETS, type PrintTheme } from "./lib/print-theme";
+  import { APPEARANCE_PRESETS, DEFAULT_PRINT_THEME, PRINT_CORNERS, PRINT_PALETTES, type PrintTheme } from "./lib/print-theme";
 
   let { theme, onTheme, printTheme, onPrintTheme, display, hostTools, children }: {
     theme: string;
@@ -22,17 +22,17 @@
     { value: "dark", label: "Dark" },
     { value: "light", label: "Light" },
     { value: "print", label: "Print" },
-    ...RAVE_PRESETS,
+    ...APPEARANCE_PRESETS,
   ];
-  const selectedTheme = $derived(printTheme.enabled ? "print" : printTheme.rave ?? theme);
+  const selectedTheme = $derived(printTheme.enabled ? "print" : printTheme.preset ?? theme);
 
   function choose(value: string) {
-    const rave = RAVE_PRESETS.find(option => option.value === value);
-    if (value === "print" || rave) {
-      onPrintTheme({ ...printTheme, enabled: value === "print", rave: rave?.value });
+    const preset = APPEARANCE_PRESETS.find(option => option.value === value);
+    if (value === "print" || preset) {
+      onPrintTheme({ ...printTheme, enabled: value === "print", preset: preset?.value });
       return;
     }
-    if (printTheme.enabled || printTheme.rave) onPrintTheme({ ...printTheme, enabled: false, rave: undefined });
+    if (printTheme.enabled || printTheme.preset) onPrintTheme({ ...printTheme, enabled: false, preset: undefined });
     if (value === theme) return;
     if (!hostTools) {
       try { localStorage.setItem("burrata.guest.theme", value); } catch { /* storage unavailable */ }
@@ -48,7 +48,7 @@
 
 <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
   {@render display?.()}
-  <SettingRow label="Theme" wrap={false}>
+  <SettingRow label="Theme" hint={selectedTheme === "okabe-ito" ? "Follows your Dark, Light, or System setting." : ""} wrap={false}>
     <SettingChoice id="appearance-theme" label="Theme" value={selectedTheme} options={themeOptions} onchange={choose} />
   </SettingRow>
   {#if printTheme.enabled}

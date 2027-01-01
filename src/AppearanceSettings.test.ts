@@ -54,11 +54,11 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
       theme.click();
       await tick();
       const options = [...target.querySelectorAll<HTMLButtonElement>("dialog [data-action]")];
-      expect(options.map(option => option.dataset.action)).toEqual(["system", "dark", "light", "print", "rave", "rave-dark"]);
+      expect(options.map(option => option.dataset.action)).toEqual(["system", "dark", "light", "print", "rave", "rave-dark", "okabe-ito"]);
       expect(options.filter(option => option.getAttribute("aria-pressed") === "true")).toHaveLength(1);
       expect(target.querySelector(width === 320 ? "dialog.phone-sheet" : "dialog.action-menu")).not.toBeNull();
       const option = options.find(option => option.dataset.action === preset)!;
-      if (preset === "rave-dark" && width > 320) {
+      if (preset === "okabe-ito" && width > 320) {
         press(options[0]!, "End");
         expect(document.activeElement).toBe(option);
       }
@@ -87,12 +87,16 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
 
     await choose("rave");
     expect(theme.getAttribute("aria-label")).toBe("Theme: Rave");
-    expect(loadPrintTheme()).toEqual({ enabled: false, palette: "rose", corners: "round", rave: "rave" });
+    expect(loadPrintTheme()).toEqual({ enabled: false, palette: "rose", corners: "round", preset: "rave" });
     expect(select("Print palette")).toBeNull();
 
     await choose("rave-dark");
     expect(theme.getAttribute("aria-label")).toBe("Theme: Rave Dark");
-    expect(loadPrintTheme().rave).toBe("rave-dark");
+    expect(loadPrintTheme().preset).toBe("rave-dark");
+    await choose("okabe-ito");
+    expect(theme.getAttribute("aria-label")).toBe("Theme: Okabe–Ito");
+    expect(loadPrintTheme()).toEqual({ enabled: false, palette: "rose", corners: "round", preset: "okabe-ito" });
+    expect(select("Print palette")).toBeNull();
     expect(localStorage.getItem("burrata.guest.theme")).toBeNull();
 
     await choose("print");

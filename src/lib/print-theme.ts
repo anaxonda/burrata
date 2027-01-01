@@ -20,9 +20,10 @@ export const RAVE_PAPERS = {
 
 export type RavePaper = keyof typeof RAVE_PAPERS;
 
-export const RAVE_PRESETS = [
+export const APPEARANCE_PRESETS = [
   { value: "rave", label: "Rave" },
   { value: "rave-dark", label: "Rave Dark" },
+  { value: "okabe-ito", label: "Okabe–Ito", hint: "Follows your Dark, Light, or System setting" },
 ] as const;
 
 export function ravePaperForView(view: string): RavePaper {
@@ -61,10 +62,15 @@ export const PRINT_CORNERS = [
 ] as const;
 
 export type PrintPalette = typeof PRINT_PALETTES[number]["value"];
-export type RavePreset = typeof RAVE_PRESETS[number]["value"];
-export type AppearancePalette = PrintPalette | RavePreset;
+export type AppearancePreset = typeof APPEARANCE_PRESETS[number]["value"];
+export type AppearancePalette = PrintPalette | AppearancePreset;
 
-export function palettePrefersLight(palette: AppearancePalette): boolean {
+export function isRavePreset(palette: AppearancePalette | null | undefined): boolean {
+  return palette === "rave" || palette === "rave-dark";
+}
+
+export function palettePrefersLight(palette: AppearancePalette | null, baseLight: boolean): boolean {
+  if (palette === null || palette === "okabe-ito") return baseLight;
   return palette !== "rave-dark";
 }
 
@@ -72,28 +78,31 @@ export type PrintTheme = {
   enabled: boolean;
   palette: PrintPalette;
   corners: typeof PRINT_CORNERS[number]["value"];
-  rave?: RavePreset;
+  preset?: AppearancePreset;
 };
 
 export const DEFAULT_PRINT_THEME: Readonly<PrintTheme> = { enabled: false, palette: "lemon", corners: "soft" };
 
 export function loadPrintTheme(): PrintTheme {
   try {
-    const saved: Partial<PrintTheme> | null = JSON.parse(localStorage.getItem(PRINT_THEME_KEY) ?? "null");
+    const saved: (Partial<PrintTheme> & { rave?: unknown }) | null = JSON.parse(localStorage.getItem(PRINT_THEME_KEY) ?? "null");
     const enabled = saved?.enabled === true;
-    const rave = !enabled && RAVE_PRESETS.find(option => option.value === saved?.rave);
+    const preset = !enabled && (
+      APPEARANCE_PRESETS.find(option => option.value === saved?.preset)
+      ?? APPEARANCE_PRESETS.find(option => isRavePreset(option.value) && option.value === saved?.rave)
+    );
     return {
       enabled,
       palette: PRINT_PALETTES.find(option => option.value === saved?.palette)?.value ?? DEFAULT_PRINT_THEME.palette,
       corners: PRINT_CORNERS.find(option => option.value === saved?.corners)?.value ?? DEFAULT_PRINT_THEME.corners,
-      ...(rave ? { rave: rave.value } : {}),
+      ...(preset ? { preset: preset.value } : {}),
     };
   } catch { return { ...DEFAULT_PRINT_THEME }; }
 }
 
 export function savePrintTheme(theme: PrintTheme): void {
   try {
-    if (!theme.enabled && !theme.rave && theme.palette === DEFAULT_PRINT_THEME.palette && theme.corners === DEFAULT_PRINT_THEME.corners) {
+    if (!theme.enabled && !theme.preset && theme.palette === DEFAULT_PRINT_THEME.palette && theme.corners === DEFAULT_PRINT_THEME.corners) {
       localStorage.removeItem(PRINT_THEME_KEY);
     } else {
       localStorage.setItem(PRINT_THEME_KEY, JSON.stringify(theme));

@@ -3111,3 +3111,81 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) footer.player .waveform-seek::after {
   inset-block-end: 2px;
 }
+
+/* Okabe–Ito follows the base light/dark choice. Keep the original colors available for accents. */
+.app-shell[data-theme="okabe-ito"] {
+  --okabe-black: #000000;
+  --okabe-orange: #e69f00;
+  --okabe-sky-blue: #56b4e9;
+  --okabe-green: #009e73;
+  --okabe-yellow: #f0e442;
+  --okabe-blue: #0072b2;
+  --okabe-vermilion: #d55e00;
+  --okabe-purple: #cc79a7;
+  --base: #171a1f;
+  --surface: #20252d;
+  --raised: #2b333f;
+  --line: #8191a6;
+  --text: #eef3f9;
+  --muted: #c1cbd9;
+  --accent: var(--okabe-sky-blue);
+  --accent-ink: var(--okabe-black);
+  --warning: var(--okabe-orange);
+  --success: color-mix(in srgb, var(--okabe-green) 70%, #fff);
+  --danger: color-mix(in srgb, var(--okabe-vermilion) 68%, #fff);
+  --okabe-focus: var(--okabe-yellow);
+  --context-menu-surface: var(--surface);
+  --context-menu-hover: var(--raised);
+  --context-menu-primary: var(--raised);
+  --context-menu-border: var(--line);
+  --context-menu-text: var(--text);
+  --context-menu-muted: var(--muted);
+  --button-edge: var(--line);
+  --button-fill: var(--surface);
+  --button-hover: var(--raised);
+  --button-down: var(--base);
+  --row-current-bg: color-mix(in srgb, var(--accent) 10%, transparent);
+  --row-selected-bg: color-mix(in srgb, var(--accent) 18%, transparent);
+  --row-selected-bar: inset 3px 0 var(--accent);
+}
+.app-shell.light[data-theme="okabe-ito"] {
+  --base: #f5f7fa;
+  --surface: #ffffff;
+  --raised: #e7edf5;
+  --line: #677487;
+  --text: #182130;
+  --muted: #4b576b;
+  --accent: color-mix(in srgb, var(--okabe-blue) 84%, var(--okabe-black));
+  --accent-ink: #ffffff;
+  --warning: color-mix(in srgb, var(--okabe-orange) 55%, var(--okabe-black));
+  --success: color-mix(in srgb, var(--okabe-green) 62%, var(--okabe-black));
+  --danger: color-mix(in srgb, var(--okabe-vermilion) 66%, var(--okabe-black));
+  --okabe-focus: var(--okabe-black);
+}
+.app-shell[data-theme="okabe-ito"] :is(button, a, summary, input, select, textarea):focus-visible {
+  outline-color: var(--okabe-focus);
+}
+.app-shell[data-theme="okabe-ito"] :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):not(:disabled) {
+  color: var(--text);
+  font-weight: 700;
+  box-shadow: inset 0 -3px var(--accent);
+}
+.app-shell[data-theme="okabe-ito"] :is(.shared-track-list li, .track-table tr).current:not(.focused-history-occurrence) {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.app-shell[data-theme="okabe-ito"] .notice.error {
+  border-color: var(--line);
+  border-inline-start: 4px solid var(--danger);
+}
+.app-shell[data-theme="okabe-ito"] :is(.seek-control .bookmark-marker, .waveform-seek .bookmark-cluster) {
+  color: var(--okabe-black);
+  background: var(--okabe-purple);
+}
+.app-shell[data-theme="okabe-ito"] .waveform-seek .bookmark-marker::before {
+  background-color: var(--okabe-purple);
+}
+.app-shell[data-theme="okabe-ito"] :is(.waveform-seek, .seek-control) .bookmark-marker:focus-visible {
+  outline: 2px solid var(--okabe-focus);
+  outline-offset: 2px;
+}

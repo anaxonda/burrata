@@ -109,8 +109,8 @@ it.each([
   { rave: "rave", choice: "dark", colour: "#ffe94d", scheme: "light", ambientTheme: "light" },
   { rave: "rave-dark", choice: "light", colour: "#000000", scheme: "dark", ambientTheme: "dark" },
 ] as const)("uses $rave at first paint and after mount, regardless of the base theme", ({ rave, choice, colour, scheme, ambientTheme }) => {
-  savePrintTheme({ ...DEFAULT_PRINT_THEME, rave });
-  expect(loadPrintTheme().rave).toBe(rave);
+  savePrintTheme({ ...DEFAULT_PRINT_THEME, preset: rave });
+  expect(loadPrintTheme().preset).toBe(rave);
   localStorage.setItem(PAGE_THEME_KEY, choice);
   new Function(readFileSync("public/page-tone.js", "utf8") as string)();
   expect(document.documentElement.style.backgroundColor).toBe(rgb(colour));
@@ -152,6 +152,48 @@ it("keeps an existing Print record ahead of an invalid or conflicting saved Rave
   expect(meta()).toBe("#ffdce6");
   localStorage.setItem(PRINT_THEME_KEY, '{"rave":"unrecognized"}');
   expect(loadPrintTheme()).toEqual(DEFAULT_PRINT_THEME);
+});
+
+it("migrates a saved Rave choice while preferring the new validated preset", () => {
+  const boot = new Function(readFileSync("public/page-tone.js", "utf8") as string);
+  const saved = { ...DEFAULT_PRINT_THEME, palette: "rose", corners: "round", rave: "rave-dark" };
+  localStorage.setItem(PRINT_THEME_KEY, JSON.stringify({ ...saved, preset: "unrecognized" }));
+  expect(loadPrintTheme()).toEqual({ enabled: false, palette: "rose", corners: "round", preset: "rave-dark" });
+  boot();
+  expect(meta()).toBe("#000000");
+
+  localStorage.setItem(PRINT_THEME_KEY, JSON.stringify({ ...saved, preset: "okabe-ito" }));
+  expect(loadPrintTheme().preset).toBe("okabe-ito");
+  boot();
+  expect(meta()).toBe("#171a1f");
+});
+
+it.each([
+  { choice: "dark", systemLight: true, scheme: "dark", colour: "#171a1f" },
+  { choice: "light", systemLight: false, scheme: "light", colour: "#f5f7fa" },
+  { choice: "system", systemLight: true, scheme: "light", colour: "#f5f7fa" },
+  { choice: "system", systemLight: false, scheme: "dark", colour: "#171a1f" },
+] as const)("keeps Okabe–Ito aligned with $choice (system light $systemLight) from first paint", ({ choice, systemLight, scheme, colour }) => {
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: systemLight })));
+  try {
+    savePrintTheme({ ...DEFAULT_PRINT_THEME, preset: "okabe-ito" });
+    localStorage.setItem(PAGE_THEME_KEY, choice);
+    new Function(readFileSync("public/page-tone.js", "utf8") as string)();
+    expect(document.documentElement.style.backgroundColor).toBe(rgb(colour));
+    expect(document.documentElement.style.colorScheme).toBe(scheme);
+    expect(meta()).toBe(colour);
+
+    setPageTheme(choice, systemLight, "okabe-ito");
+    expect(shown()).toEqual(all(colour));
+    expect(document.documentElement.style.colorScheme).toBe(scheme);
+    expect(cachedPageTheme()).toBe(choice);
+    setNowPlayingPage(cover);
+    expect(shown()).toEqual(all(pageColour(scheme, cover, true, "okabe-ito")));
+    setNowPlayingPage(null);
+    expect(shown()).toEqual(all(colour));
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("falls back to safe default palette and corners when a saved choice is invalid", () => {

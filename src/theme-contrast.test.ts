@@ -107,6 +107,33 @@ describe("Rave inks, edges and keyboard focus", () => {
   }
 });
 
+describe("Okabe–Ito contrast", () => {
+  const dark = tokensFor('.app-shell[data-theme="okabe-ito"]');
+  const light = tokensFor('.app-shell.light[data-theme="okabe-ito"]', dark);
+
+  it("keeps the eight source colors in the palette", () => {
+    expect(["black", "orange", "sky-blue", "green", "yellow", "blue", "vermilion", "purple"].map(name => dark[`--okabe-${name}`]))
+      .toEqual(["#000000", "#e69f00", "#56b4e9", "#009e73", "#f0e442", "#0072b2", "#d55e00", "#cc79a7"]);
+  });
+
+  for (const [scheme, tokens] of [["dark", dark], ["light", light]] as const) {
+    it(`${scheme} keeps text, selection, focus and control edges legible`, () => {
+      const checks: Array<[string, string, number]> = [
+        ...pairs,
+        ["var(--okabe-black)", "var(--okabe-purple)", 4.5],
+        ["var(--text)", "color-mix(in srgb, var(--danger) 9%, var(--surface))", 4.5],
+      ];
+      for (const bg of ["var(--base)", "var(--surface)", "var(--raised)"]) {
+        for (const fg of ["muted", "accent", "warning", "success", "danger"]) checks.push([`var(--${fg})`, bg, 4.5]);
+        checks.push(["var(--okabe-focus)", bg, 3], ["var(--button-edge)", bg, 3]);
+      }
+      for (const [foreground, background, minimum] of checks) {
+        expect(contrast(parse(foreground, tokens), parse(background, tokens)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
+      }
+    });
+  }
+});
+
 describe("Library and Track Info status colours", () => {
   const checks: [string, string, number][] = [
     ["TrackList", ".library-saved-status", 4.5],

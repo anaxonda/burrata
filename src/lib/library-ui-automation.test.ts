@@ -75,6 +75,7 @@ describe("settings-search automation targets", () => {
     expect(settingForTarget(target.target, true)).toEqual(target);
     expect(settingsControlId(target.target)).toBe("appearance-theme");
     expect(findSettings("rave dark", false, true)[0]?.target).toBe("appearance-theme");
+    expect(findSettings("okabe–ito", false, true)[0]?.target).toBe("appearance-theme");
   });
 
   it("names each target once, with its category, and respects desktop-only settings", () => {
