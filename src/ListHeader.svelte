@@ -86,9 +86,17 @@
       return;
     }
     popover.showPopover();
-    positionPopover();
-    const observer = new ResizeObserver(positionPopover);
+    const scroller = popover.querySelector<HTMLElement>(".list-option-controls");
+    const footer = scroller?.querySelector<HTMLElement>(".fp-footer");
+    const measure = () => {
+      positionPopover();
+      // Keep keyboard focus and scrollIntoView above the sticky, wrapping count and reset row.
+      if (scroller && footer) scroller.style.scrollPaddingBlockEnd = `${footer.offsetHeight + 4}px`;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(popover);
+    if (footer) observer.observe(footer);
     return () => observer.disconnect();
   });
   // The docked bar renders in the app header, which can update before this page's own block is torn down: it reads

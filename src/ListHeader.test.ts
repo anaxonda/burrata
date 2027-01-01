@@ -14,6 +14,40 @@ const options = createRawSnippet(() => ({ render: () => `<label>Sort<select aria
 
 describe("ListHeader", () => {
   afterEach(() => { document.body.innerHTML = ""; });
+  it("reserves room for a wrapping desktop filter footer when scrolling to Apply", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(false);
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private run: () => void) {}
+      observe(el: Element) { observers.set(el, this.run); }
+      disconnect() { for (const [el, callback] of observers) if (callback === this.run) observers.delete(el); }
+    });
+    const spec: ListFilterSpec = { id: "release-songs", release: true };
+    const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", spec, filter: defaultState(spec), resultCount: 5 } });
+    try {
+      const popover = document.querySelector<HTMLElement>(".list-header-popover")!;
+      popover.showPopover = vi.fn();
+      popover.hidePopover = vi.fn();
+      const footer = popover.querySelector<HTMLElement>(".fp-footer")!;
+      const scroller = popover.querySelector<HTMLElement>(".list-option-controls")!;
+      let height = 60;
+      Object.defineProperty(footer, "offsetHeight", { get: () => height });
+      document.querySelector<HTMLButtonElement>(".list-header-options")!.click();
+      await tick();
+      expect(scroller.style.scrollPaddingBlockEnd).toBe("64px");
+      height = 96;
+      observers.get(footer)!();
+      expect(scroller.style.scrollPaddingBlockEnd).toBe("100px");
+      document.querySelector<HTMLButtonElement>(".list-header-options")!.click();
+      await tick();
+      expect(observers.has(footer)).toBe(false);
+    } finally {
+      await unmount(instance);
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
   for (const [name, phone] of [["412 px phone", true], ["1280 px wide", false]] as const) {
     it(`renders the quiet filter line and one options button, sheet/popover without the query (${name})`, async () => {
       vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
