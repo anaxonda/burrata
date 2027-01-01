@@ -978,7 +978,7 @@
   .directory-result { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px; border-block-end: 1px solid var(--line); border-inline-start: 2px solid transparent; }
   .directory-result.active { background: var(--raised); border-inline-start-color: var(--accent); }
   .station-result-info { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 44px; border: 0; padding: 4px; background: transparent; text-align: start; }
-  .station-result-logo { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: var(--button-radius, 5px); background: var(--raised); overflow: hidden; }
+  .station-result-logo { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: var(--preset-corner, var(--button-radius, 5px)); background: var(--raised); overflow: hidden; }
   .station-result-logo :global(img) { width: 100%; height: 100%; object-fit: contain; }
   .station-result-copy { display: grid; gap: 2px; overflow: hidden; }
   .station-result-copy strong, .station-result-copy small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

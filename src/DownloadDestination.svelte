@@ -23,9 +23,9 @@
 {/if}
 
 <style>
-  .download-destination { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: 10px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .download-destination { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: 10px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--preset-corner, 8px); }
   .download-destination legend { padding: 0 4px; color: var(--muted); font-size: 11px; font-weight: 650; }
-  .download-destination label { display: flex; gap: 6px; align-items: center; min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 99px; font-size: 13px; cursor: pointer; }
+  .download-destination label { display: flex; gap: 6px; align-items: center; min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--preset-corner, 99px); font-size: 13px; cursor: pointer; }
   .download-destination label.on { border-color: var(--accent); color: var(--accent); }
   .download-destination label { margin: 0; }
   .download-destination input { accent-color: var(--accent); width: auto; min-height: 0; }

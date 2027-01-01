@@ -103,7 +103,7 @@
 
 <style>
   .actions button { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
-  .subsonic-settings { min-width: 0; padding: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+  .subsonic-settings { min-width: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--preset-corner, 9px); background: var(--surface); }
   .subsonic-settings > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; cursor: pointer; }
   .subsonic-settings h3 { margin: 0; font-size: 14px; }
   .subsonic-state { color: var(--muted); font-size: 11px; }

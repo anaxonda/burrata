@@ -26,11 +26,11 @@
 </span>
 
 <style>
-  .chip { display: inline-flex; align-items: center; gap: .35rem; border: 1px solid var(--border); border-radius: .5rem; padding: .25rem .45rem; }
+  .chip { display: inline-flex; align-items: center; gap: .35rem; border: 1px solid var(--border); border-radius: var(--preset-corner, .5rem); padding: .25rem .45rem; }
   a { color: inherit; }
   details { position: relative; }
   summary { cursor: pointer; list-style: none; padding-inline: .15rem; }
   summary::-webkit-details-marker { display: none; }
-  details div { position: absolute; z-index: 8; inset-inline-start: 0; display: grid; min-width: max-content; padding: .25rem; background: var(--surface, #202328); border: 1px solid var(--border); border-radius: .4rem; }
+  details div { position: absolute; z-index: 8; inset-inline-start: 0; display: grid; min-width: max-content; padding: .25rem; background: var(--surface, #202328); border: 1px solid var(--border); border-radius: var(--preset-corner, .4rem); }
   button { text-align: start; }
 </style>

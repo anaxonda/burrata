@@ -32,7 +32,7 @@
   .video-description-backdrop { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; background: #0006; }
   .video-description-dialog {
     box-sizing: border-box; width: min(32rem, calc(100vw - 16px)); max-height: 70vh; overflow: auto;
-    overscroll-behavior: contain; padding: 0.75rem; border: 1px solid var(--line); border-radius: 8px;
+    overscroll-behavior: contain; padding: 0.75rem; border: 1px solid var(--line); border-radius: var(--preset-corner, 8px);
     background: var(--raised, #222); color: var(--text, #eee); box-shadow: 0 8px 24px #0006;
   }
   .video-description-dialog :global(.video-description-text) { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -656,7 +656,7 @@ footer.player[data-tier="medium"].radio-live { grid-template-rows: minmax(44px, 
 footer.player[data-tier="medium"] .player-live-pill {
   display: flex; grid-column: 1 / -1; grid-row: 2; align-items: center; justify-self: stretch;
   gap: 6px; min-width: 0; min-height: 24px; padding: 2px 10px; box-sizing: border-box;
-  border-radius: 12px; background: var(--raised); color: var(--muted); font-size: 11px; white-space: nowrap;
+  border-radius: var(--preset-corner, 12px); background: var(--raised); color: var(--muted); font-size: 11px; white-space: nowrap;
 }
 footer.player .player-live-pill .live-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 footer.player .player-live-pill .radio-live-label { color: var(--accent); font-weight: 700; letter-spacing: .04em; }

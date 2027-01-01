@@ -498,7 +498,7 @@
   label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; color: var(--muted); font-size: .85rem; min-width: 0; }
   .search-form label { flex: 1 1 12rem; }
   .source-select, .year-filter { width: fit-content; max-width: 100%; }
-  input, select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; font-size: var(--concert-field-size, inherit); }
+  input, select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--preset-corner, 6px); background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; font-size: var(--concert-field-size, inherit); }
   select { text-overflow: ellipsis; }
   button, input, select { min-height: var(--concert-control-height, 34px); }
   button { max-width: 100%; white-space: normal; }

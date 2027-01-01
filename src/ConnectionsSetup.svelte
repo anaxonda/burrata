@@ -325,7 +325,7 @@
 </SettingsDisclosure>
 
 <style>
-  details { margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+  details { margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--preset-corner, 8px); }
   .settings-group-hint { margin: 4px 0 0; font-size: 12px; }
   .connection-intro { display: flex; align-items: center; gap: 8px; }
   .connection-intro p { margin: 8px 0; font-size: 12px; }
@@ -343,17 +343,17 @@
   label.check { display: flex; align-items: center; }
   input:not([type="checkbox"], [type="radio"]) { width: 100%; min-width: 0; }
   small { display: block; margin: 12px 0; }
-  .slskd-shares{margin:16px 0 8px;padding:12px;border:1px solid var(--line);border-radius:8px;background:color-mix(in srgb,var(--surface) 70%,transparent)}
+  .slskd-shares{margin:16px 0 8px;padding:12px;border:1px solid var(--line);border-radius:var(--preset-corner, 8px);background:color-mix(in srgb,var(--surface) 70%,transparent)}
   .slskd-shares h3{margin:0;font-size:14px}
   .sharing-warning{padding:9px 11px;border-left:3px solid var(--warning,#d39c45);background:color-mix(in srgb,var(--warning,#d39c45) 10%,transparent);color:var(--text)!important;font-weight:600}
   .share-setup-note,.empty-shares{font-size:12px}
-  .share-mode{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px}.share-mode legend{padding:0 4px;color:var(--muted);font-size:11px;font-weight:650}.share-mode label{display:flex;align-items:center;gap:6px;margin:0}.share-mode p{flex-basis:100%;margin:0}
+  .share-mode{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0;padding:8px 10px;border:1px solid var(--line);border-radius:var(--preset-corner, 8px)}.share-mode legend{padding:0 4px;color:var(--muted);font-size:11px;font-weight:650}.share-mode label{display:flex;align-items:center;gap:6px;margin:0}.share-mode p{flex-basis:100%;margin:0}
   .slskd-shares ul{display:grid;gap:7px;margin:10px 0;padding:0;list-style:none}
-  .slskd-shares li{display:grid;gap:3px;min-width:0;padding:8px 10px;border-radius:6px;background:var(--raised)}
+  .slskd-shares li{display:grid;gap:3px;min-width:0;padding:8px 10px;border-radius:var(--preset-corner, 6px);background:var(--raised)}
   .slskd-shares li strong,.slskd-shares li small{overflow-wrap:anywhere;margin:0}
   .slskd-shares li strong{font-size:12px}.slskd-shares li small{font-size:10px}
   .remove-share{justify-self:start;margin-top:5px;font-size:11px}
-  .slskd-download-settings{margin:16px 0 8px;padding:12px;border:1px solid var(--line);border-radius:8px;background:color-mix(in srgb,var(--surface) 70%,transparent)}
+  .slskd-download-settings{margin:16px 0 8px;padding:12px;border:1px solid var(--line);border-radius:var(--preset-corner, 8px);background:color-mix(in srgb,var(--surface) 70%,transparent)}
   .slskd-download-settings h3{margin:0;font-size:14px}
   .slskd-download-settings dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 12px;font-size:12px}.slskd-download-settings dl div{display:contents}.slskd-download-settings dt{font-weight:600}.slskd-download-settings dd{margin:0;overflow-wrap:anywhere}
 </style>

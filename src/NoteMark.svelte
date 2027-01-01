@@ -80,7 +80,7 @@
   .note-album{color:#3fb8a8;font-size:8px}
   .note-artist{color:#c77dd6;font-size:8px}
   .note-mark:hover,.note-mark:focus-visible{filter:brightness(1.25)}
-  .note-popover{position:fixed;z-index:60;width:320px;max-height:280px;overflow:auto;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);box-shadow:0 8px 28px rgba(0,0,0,.35);text-align:left;font-weight:400}
+  .note-popover{position:fixed;z-index:60;width:320px;max-height:280px;overflow:auto;padding:10px 12px;border:1px solid var(--line);border-radius:var(--preset-corner, 10px);background:var(--surface);color:var(--text);box-shadow:0 8px 28px rgba(0,0,0,.35);text-align:left;font-weight:400}
   .note-popover p{margin:0;font-size:12px;color:var(--muted)}
   .note-popover section{padding:6px 0;border-top:1px solid var(--line)}
   .note-popover section:first-child{border-top:0;padding-top:0}

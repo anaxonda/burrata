@@ -150,15 +150,15 @@
 <style>
   .playlist-sync { min-width:0; display:grid; justify-items:start; gap:8px; }
   .sync-trigger,.sync-apply { padding:7px 11px; font-size:11px; }
-  .sync-review { min-width:0; display:grid; gap:3px; padding:8px; border-radius:7px; background:var(--raised); font-size:11px; }
+  .sync-review { min-width:0; display:grid; gap:3px; padding:8px; border-radius:var(--preset-corner, 7px); background:var(--raised); font-size:11px; }
   .sync-review span { color:var(--muted); }
   .sync-change-group { min-width:0; width:100%; display:grid; gap:5px; }
   .sync-change-group h4 { display:flex; justify-content:space-between; margin:0; font-size:11px; }
   .sync-change-group h4 span { color:var(--muted); }
   .sync-change-group ul { display:grid; gap:4px; max-height:160px; overflow:auto; margin:0; padding:0; list-style:none; }
-  .sync-change-group li { min-width:0; padding:6px; border-radius:5px; background:var(--raised); font-size:10px; overflow-wrap:anywhere; }
+  .sync-change-group li { min-width:0; padding:6px; border-radius:var(--preset-corner, 5px); background:var(--raised); font-size:10px; overflow-wrap:anywhere; }
   .sync-error,.sync-notice,.sync-blocked { margin:0; font-size:11px; line-height:1.4; overflow-wrap:anywhere; }
   .sync-error { color:var(--danger,#d66); }
   .sync-notice { color:var(--success,#5bab8a); }
-  .sync-blocked { padding:7px; border-radius:6px; background:color-mix(in srgb,var(--warning,#d39c45) 10%,transparent); color:var(--warning,#d39c45); }
+  .sync-blocked { padding:7px; border-radius:var(--preset-corner, 6px); background:color-mix(in srgb,var(--warning,#d39c45) 10%,transparent); color:var(--warning,#d39c45); }
 </style>

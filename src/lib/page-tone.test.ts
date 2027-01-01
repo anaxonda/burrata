@@ -2,7 +2,7 @@
 // @ts-expect-error The app's TypeScript config carries no Node types; this runs in Node.
 import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
-import { DEFAULT_PRINT_THEME, loadPrintTheme, PRINT_PALETTES, PRINT_THEME_KEY, raveLabelColor, ravePaperColor, ravePaperForView, savePrintTheme } from "./print-theme";
+import { DEFAULT_PRINT_THEME, loadPrintTheme, pageKind, PRINT_PALETTES, PRINT_THEME_KEY, ravePaperColor, ravePaperFor, savePrintTheme } from "./print-theme";
 import { darkBackdropVeil, cachedPageTheme, pageColour, PAGE_THEME_KEY, resetPageTone, setNowPlayingPage, setPageControls, setPageTheme } from "./page-tone";
 
 const meta = () => document.querySelector('meta[name="theme-color"]')!.getAttribute("content");
@@ -124,7 +124,7 @@ it.each([
   expect(shown()).toEqual(all(pageColour(ambientTheme, cover, true, rave)));
   setNowPlayingPage(null);
 
-  const radioPaper = ravePaperForView("radio");
+  const radioPaper = ravePaperFor(pageKind("radio"));
   setPageTheme(choice, choice === "light", rave, radioPaper);
   expect(shown()).toEqual(all(rave === "rave-dark" ? colour : "#ff9f90"));
   savePrintTheme({ ...DEFAULT_PRINT_THEME });
@@ -133,15 +133,24 @@ it.each([
   expect(document.documentElement.style.colorScheme).toBe("");
 });
 
-it("uses the requested papers across sections and keeps each label color stable", () => {
-  const views = ["library", "downloads", "history", "favorites", "artist", "search", "collections", "radio"];
-  expect(views.map(view => ravePaperColor(ravePaperForView(view)))).toEqual(
-    ["#fbe53a", "#fbe53a", "#fbe53a", "#a2e8a8", "#ffb766", "#d6f45f", "#a2e8a8", "#ff9f90"],
-  );
-  const titles = ["Station one", "Station two", "Station three"];
-  const labels = titles.map(raveLabelColor);
-  expect(new Set(labels).size).toBeGreaterThan(1);
-  expect([...titles].reverse().map(raveLabelColor)).toEqual([...labels].reverse());
+it("gives each kind of page its paper: by what the page is about, never by what plays", () => {
+  const paper = (...page: Parameters<typeof pageKind>) => ravePaperColor(ravePaperFor(pageKind(...page)));
+  const yellow = "#fbe53a", sky = "#86d5f7", orange = "#ffb766", green = "#a2e8a8", lime = "#d6f45f", coral = "#ff9f90";
+  expect([paper("library", "tracks"), paper("settings"), paper("history"), paper("downloads"), paper("directory-browser")]).toEqual(Array(5).fill(yellow));
+  expect([paper("library", "albums"), paper("library", "artists", "album"), paper("search", undefined, "album")]).toEqual(Array(3).fill(sky));
+  expect([paper("library", "artists"), paper("artist"), paper("works"), paper("library", "works"), paper("library", "albums", "artist")]).toEqual(Array(5).fill(orange));
+  expect([paper("collections"), paper("favorites"), paper("library", "playlists")]).toEqual(Array(3).fill(green));
+  expect([paper("search"), paper("charts"), paper("source-browser")]).toEqual(Array(3).fill(lime));
+  expect([paper("radio"), paper("concerts"), paper("places")]).toEqual(Array(3).fill(coral));
+});
+
+it("washes cover colour over the page fully in Dark and Light, weakly in Print, not at all elsewhere", () => {
+  const plain = pageColour("light", { ...cover, ambient: false }, false, "rose");
+  const strength = (palette: Parameters<typeof pageColour>[3]) => pageColour("light", cover, false, palette);
+  expect(strength("rose")).not.toBe(plain);
+  for (const flat of ["rave", "rave-dark", "okabe-ito", "monochrome", "monochrome-dark"] as const) {
+    expect(pageColour("dark", cover, true, flat), flat).toBe(pageColour("dark", { ...cover, ambient: false }, true, flat));
+  }
 });
 
 it("keeps an existing Print record ahead of an invalid or conflicting saved Rave value", () => {

@@ -545,6 +545,6 @@ import { compareTrackText } from "./lib/track-sort";
   .recording-meta{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .icon-action{display:grid;place-items:center;flex:none;width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--accent);font-size:15px;cursor:pointer}
   .icon-action:hover{border-color:var(--accent)}
-  .recording-badge{flex:none;margin-inline-start:.4rem;padding:0 .45rem;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:11px;white-space:nowrap}
+  .recording-badge{flex:none;margin-inline-start:.4rem;padding:0 .45rem;border:1px solid var(--line);border-radius:var(--preset-corner, 999px);color:var(--muted);font-size:11px;white-space:nowrap}
   .recording-badge.complete{border-color:color-mix(in srgb,var(--accent) 60%,transparent);color:var(--accent)}
 </style>

@@ -845,17 +845,17 @@
 
 <style>
   .mono { font-family: monospace; font-size: 0.8rem; word-break: break-all; }
-  .network-share-confirm, .devices-request, .devices-added { border: 1px solid var(--border, #444); border-radius: 8px; padding: 0.8rem; margin: 0.6rem 0; }
+  .network-share-confirm, .devices-request, .devices-added { border: 1px solid var(--border, #444); border-radius: var(--preset-corner, 8px); padding: 0.8rem; margin: 0.6rem 0; }
   .devices-added { background: var(--surface); display: grid; gap: 0.4rem; text-align: left; }
   .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-  .sharing-card { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; padding: 0.8rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  .sharing-card { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; padding: 0.8rem; border: 1px solid var(--line); border-radius: var(--preset-corner, 12px); background: var(--surface); }
   .sharing-card :global(.sharing-title), .sharing-card :global(.sharing-actions) { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
   .sharing-card :global(.sharing-actions button) { padding-inline: 0.65rem; }
   .sharing-card :global(.settings-group-hint) { margin: 0; }
   .own-device > summary { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; cursor: pointer; padding: 0.6rem 0; }
   .own-device strong { overflow-wrap: anywhere; }
-  .manage-label, .devices-menu > button.manage-button { min-height: var(--btn-height, 32px); display: inline-flex; align-items: center; padding: 0 0.75rem; background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: var(--button-radius, 8px); font-size: 12px; font-weight: 600; }
+  .manage-label, .devices-menu > button.manage-button { min-height: var(--btn-height, 32px); display: inline-flex; align-items: center; padding: 0 0.75rem; background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: var(--preset-corner, var(--button-radius, 8px)); font-size: 12px; font-weight: 600; }
   .own-device[open] > summary .manage-label, .own-device > summary:hover .manage-label, .devices-menu > button.manage-button:hover, .devices-menu > button.manage-button[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 8%, transparent); }
   .devices-tailnet { display: grid; gap: 0.3rem; margin: 0.4rem 0; }
   .devices-group { border-top: 1px solid var(--line); padding: 0.6rem 0; }
@@ -870,6 +870,6 @@
   .devices-fix { justify-self: start; margin-top: 0.2rem; }
   .devices-rename { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .devices-menu { position: relative; }
-  .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; width: min(22rem, calc(100vw - 4rem)); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--raised); border: 1px solid var(--border, #444); border-radius: 8px; }
+  .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; width: min(22rem, calc(100vw - 4rem)); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--raised); border: 1px solid var(--border, #444); border-radius: var(--preset-corner, 8px); }
   .devices-menu-list label { display: flex; gap: 0.5rem; align-items: center; }
 </style>

@@ -67,7 +67,7 @@
     position:fixed; inset:max(8px,var(--sai-top,0px)) 0 auto; margin:auto; box-sizing:border-box;
     width:min(640px,calc(100vw - 24px)); max-height:18dvh; overflow:auto; overflow-wrap:anywhere;
     text-align:center; font-weight:600; font-size:clamp(18px,3vw,28px); padding:8px;
-    background:var(--surface); border-radius:10px;
+    background:var(--surface); border-radius:var(--preset-corner, 10px);
   }
   .current-lyric:empty { visibility:hidden }
   :global(.action-menu.timing-menu) { width:min(332px,calc(100vw - 16px)); max-width:calc(100vw - 16px) }

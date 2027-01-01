@@ -104,7 +104,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .library-sidebar .phone-more-groups { display: block; }
 .app-shell.phone .library-sidebar .phone-more-row {
   display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; margin: 0 0 6px; padding: 0 12px; box-sizing: border-box;
-  border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text); font-size: 16px; text-align: left;
+  border: 1px solid var(--line); border-radius: var(--preset-corner, 10px); background: var(--raised); color: var(--text); font-size: 16px; text-align: left;
 }
 .app-shell.phone .library-sidebar .phone-more-row > span[aria-hidden="true"] { width: 22px; text-align: center; color: var(--muted); }
 .app-shell.phone .library-sidebar .phone-more-row.active { color: var(--accent); }
@@ -192,7 +192,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .track-list-viewport li[data-swipe] { transition: none; }
 .app-shell.phone .track-list-viewport li[data-swipe="right"] { box-shadow: inset 6px 0 0 var(--accent); }
 .app-shell.phone .track-list-viewport li[data-swipe="left"] { box-shadow: inset -6px 0 0 var(--accent); }
-.app-shell.phone .track-list-viewport li .artwork { display: grid; flex: 0 0 44px; width: 44px; height: 44px; border-radius: 6px; }
+.app-shell.phone .track-list-viewport li .artwork { display: grid; flex: 0 0 44px; width: 44px; height: 44px; border-radius: var(--preset-corner, 6px); }
 .app-shell.phone .track-list-viewport li .phone-track-artwork { position: relative; flex: 0 0 44px; width: 44px; height: 44px; }
 /* No empty gutter: the artwork starts at the row's left padding, in line with the header content. */
 .app-shell.phone .track-list-viewport li .position-slot { display: contents; }
@@ -202,7 +202,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 /* Keep loading and playing badges on the artwork so changing state cannot move the row contents. */
 .app-shell.phone .track-list-viewport li[data-track-index] .phone-track-artwork > .playback-state {
   position: absolute; inset: auto 2px 2px auto; z-index: 1; opacity: 1; width: 20px; height: 20px; padding: 0; margin: 0;
-  display: grid; place-items: center; overflow: visible; clip: auto; border-radius: 6px; pointer-events: none;
+  display: grid; place-items: center; overflow: visible; clip: auto; border-radius: var(--preset-corner, 6px); pointer-events: none;
   background: var(--surface); color: var(--accent);
 }
 .app-shell.phone .track-list-viewport li .playback-state .playback-eq { width: 12px; height: 12px; }
@@ -248,7 +248,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
   position: fixed; z-index: 59; left: 0; right: 0; bottom: 0; top: auto; max-height: 78dvh; box-sizing: border-box;
   display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 12px; overflow-y: auto; overscroll-behavior: contain;
   padding: 8px 16px calc(16px + var(--sai-bottom)); margin: 0;
-  background: var(--surface); border: 1px solid var(--line); border-bottom: 0; border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
+  background: var(--surface); border: 1px solid var(--line); border-bottom: 0; border-radius: var(--preset-corner, var(--sheet-radius)) var(--preset-corner, var(--sheet-radius)) 0 0;
   box-shadow: 0 -12px 40px #0008;
   animation: phone-sheet-up 240ms var(--sheet-ease);
 }
@@ -316,7 +316,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
   display: flex; align-items: center; justify-content: center; position: fixed; z-index: 59; top: var(--sai-top); left: 0; right: 0; height: 48px; touch-action: none;
 }
 .app-shell.phone .phone-np-handle button { width: 96px; min-height: 48px; border: 0; background: transparent; box-shadow: none; color: var(--text); filter: drop-shadow(0 1px 3px #000a); }
-.app-shell.phone .playback-queue-panel .phone-sheet-handle span { width: 40px; height: 5px; border-radius: 3px; background: var(--line); }
+.app-shell.phone .playback-queue-panel .phone-sheet-handle span { width: 40px; height: 5px; border-radius: var(--preset-corner, 3px); background: var(--line); }
 .app-shell.phone .now-playing-view:where(:not(.embedded)) .fullscreen-corner { display: none; }
 /*
  * Layout, top to bottom: handle, artwork (square, as wide as fits), then the footer takes the rest of the
@@ -374,7 +374,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .player-panel-host,
 .app-shell.phone .player-panel-host.fullscreen-panel {
   position: fixed; z-index: 60; inset: 8dvh 0 0 0; width: auto; box-sizing: border-box; grid-column: auto; grid-row: auto;
-  border: 1px solid var(--line); border-bottom: 0; border-radius: var(--sheet-radius) var(--sheet-radius) 0 0; box-shadow: 0 -12px 40px #0008;
+  border: 1px solid var(--line); border-bottom: 0; border-radius: var(--preset-corner, var(--sheet-radius)) var(--preset-corner, var(--sheet-radius)) 0 0; box-shadow: 0 -12px 40px #0008;
   padding-bottom: var(--sai-bottom); animation: phone-sheet-up 240ms var(--sheet-ease);
 }
 .app-shell.phone .player-panel-host .player-panel-tabs { display: none; }
@@ -448,7 +448,7 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .phone-filters-open { display: inline-flex; align-items: center; gap: 6px; }
 .app-shell.phone .phone-filters-badge {
   display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
-  border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700;
+  border-radius: var(--preset-corner, 10px); background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700;
 }
 .app-shell.phone .phone-recent-searches { display: block; padding: 4px 12px 12px; }
 .app-shell.phone .phone-recent-searches-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
@@ -1035,7 +1035,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
    Placement comes from ShareIndicator (besideCover); the hit area is extended with a pseudo-element so the row gets no taller. */
 .app-shell.phone > footer.player .share-indicator-button {
   position: absolute; z-index: 3; flex: none; width: auto; min-width: 0; min-height: 0; height: 16px; padding: 0 2px; gap: 2px;
-  border: 0; border-radius: 4px; background: transparent; opacity: 1; line-height: 1;
+  border: 0; border-radius: var(--preset-corner, 4px); background: transparent; opacity: 1; line-height: 1;
 }
 .app-shell.phone > footer.player .share-indicator-button svg { width: 16px; height: 16px; }
 .app-shell.phone > footer.player .share-indicator-button::after { content: ""; position: absolute; inset: -14px -10px; }
@@ -1370,8 +1370,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* The radio station heading is a hero card like the others: logo, name beside it, Back top-left, page options top-right. */
 .app-shell.phone .radio-page:has(> .station-hero) { padding-top: 0; }
 .app-shell.phone .radio-page .station-hero {
-  display: block; position: relative; margin-bottom: 0; padding: 8px; border-radius: 9px;
-  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 13%, var(--surface)), var(--base));
+  display: block; position: relative; margin-bottom: 0; padding: 8px; border-radius: var(--preset-corner, 9px);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) calc(13% * var(--wash, 1)), var(--surface)), var(--base));
 }
 .app-shell.phone .radio-page .station-hero .station-identity { align-items: flex-start; gap: 10px; }
 .app-shell.phone .radio-page .station-hero :is(.station-favicon, .station-art-placeholder) { flex: none; width: 88px; height: 88px; border-radius: var(--preset-corner, 8px); font-size: 34px; }

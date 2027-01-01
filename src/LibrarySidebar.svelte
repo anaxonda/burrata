@@ -722,7 +722,7 @@
   .playlist-copy { display: grid; min-width: 0; gap: 3px; }
   .playlist-copy strong { overflow: hidden; color: var(--text); font-size: 11px; font-weight: 590; text-overflow: ellipsis; white-space: nowrap; }
   .playlist-copy small { color: var(--muted); font-size: 10px; }
-  .jobs-count { display: grid; place-items: center; min-width: 19px; height: 19px; margin-left: auto; padding: 0 5px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 18%, var(--raised)); color: var(--accent); font-size: 10px; }
+  .jobs-count { display: grid; place-items: center; min-width: 19px; height: 19px; margin-left: auto; padding: 0 5px; border-radius: var(--preset-corner, 10px); background: color-mix(in srgb, var(--accent) 18%, var(--raised)); color: var(--accent); font-size: 10px; }
   .sidebar-scrim { display: none; }
   .rail-toggle { display:grid;place-items:center;flex:none;width:26px;height:30px;padding:0;border:1px solid var(--line);border-radius:var(--preset-corner, 7px);background:var(--raised);color:var(--text); }
   .library-brand > span { overflow:hidden;text-overflow:ellipsis; }

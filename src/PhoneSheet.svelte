@@ -82,7 +82,7 @@
     .phone-sheet.expandable.tall[open] { height: 90dvh; max-height: 90dvh; }
   }
   .sheet-handle { flex: none; align-self: center; width: 100%; height: 24px; margin: 0; padding: 0; background: transparent; border: 0; touch-action: none; position: relative; }
-  .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--muted); opacity: .6; }
+  .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 5px; margin-left: -20px; border-radius: var(--preset-corner, 3px); background: var(--muted); opacity: .6; }
   .phone-sheet:not(.pulling) { transition: translate 160ms ease; }
   @media (prefers-reduced-motion: reduce) { .phone-sheet:not(.pulling) { transition: none !important; } }
   /* Over a page that stays in reach nothing is dimmed. */

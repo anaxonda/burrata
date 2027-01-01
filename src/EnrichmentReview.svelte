@@ -94,7 +94,7 @@
 {/if}
 <style>
   .enrichment-review::backdrop{background:#0009}
-  .enrichment-review{box-sizing:border-box;width:min(720px,calc(100vw - 32px));max-height:min(88vh,900px);overflow:auto;padding:1rem;border:1px solid var(--line,#454a50);border-radius:12px;background:var(--panel,#1d2024);color:inherit}
+  .enrichment-review{box-sizing:border-box;width:min(720px,calc(100vw - 32px));max-height:min(88vh,900px);overflow:auto;padding:1rem;border:1px solid var(--line,#454a50);border-radius:var(--preset-corner, 12px);background:var(--panel,#1d2024);color:inherit}
   .enrichment-review header{display:flex;justify-content:space-between;gap:1rem;align-items:start}
   .enrichment-review h2{margin:.1rem 0 .35rem;font-size:1.2rem}.enrichment-review h3{font-size:1rem;margin:1rem 0 .3rem}
   .enrichment-review header p,.enrichment-empty{margin:.25rem 0;color:var(--muted,#a3a8ae);font-size:.88rem}

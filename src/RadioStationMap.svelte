@@ -194,7 +194,7 @@
   .map-tools { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; margin-block-start: 8px; }
   .map-controls, .map-control-group { display: flex; flex-wrap: wrap; gap: 4px; }
   .map-controls button, .map-stations button { min-width: 44px; min-height: 44px; padding: 4px 8px; font-size: 13px; }
-  .map-viewport { position: relative; aspect-ratio: 2; width: 100%; border: 1px solid var(--line); box-sizing: border-box; border-radius: var(--button-radius, 9px); overflow: hidden; background: var(--radio-map-water, #172c39); }
+  .map-viewport { position: relative; aspect-ratio: 2; width: 100%; border: 1px solid var(--line); box-sizing: border-box; border-radius: var(--preset-corner, var(--button-radius, 9px)); overflow: hidden; background: var(--radio-map-water, #172c39); }
   .globe .map-viewport { --radio-map-water: #10202a; aspect-ratio: 1; width: min(100%, 66dvh); margin-inline: auto; }
   .expanded.globe .map-viewport { width: min(100%, max(80dvh, calc(100dvh - 7rem))); }
   :global(.app-shell.light) .map-viewport { --radio-map-water: #d5e5e7; }

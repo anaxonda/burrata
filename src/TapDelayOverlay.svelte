@@ -62,7 +62,7 @@
   .tap-overlay{position:fixed;inset:0;z-index:4000;display:grid;place-items:center;background:#000c;padding:16px;margin:0;border:0;width:100%;height:100%;max-width:100%;max-height:100%;box-sizing:border-box;color:inherit;outline:none;cursor:pointer}.tap-overlay::backdrop{background:transparent}
   /* Quick taps anywhere are taps: no zoom, scrolling, selection or callout. */
   .tap-overlay,.tap-overlay *{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
-  .tap-card{display:grid;gap:.7rem;justify-items:center;text-align:center;max-width:420px;width:100%;box-sizing:border-box;padding:1.2rem;border-radius:16px;background:var(--surface,#18221d);color:var(--text,#e5ebe7)}
+  .tap-card{display:grid;gap:.7rem;justify-items:center;text-align:center;max-width:420px;width:100%;box-sizing:border-box;padding:1.2rem;border-radius:var(--preset-corner, 16px);background:var(--surface,#18221d);color:var(--text,#e5ebe7)}
   .tap-card h2,.tap-card p{margin:0}.tap-pad{width:min(70vw,38vh,260px);height:min(70vw,38vh,260px);border-radius:50%;font-size:1.6rem;font-weight:700;border:3px solid var(--accent,#b7e88b);background:#ffffff10;color:inherit;cursor:pointer}
   .tap-overlay:active .tap-pad{background:#ffffff30}.tap-error{color:#ffb4a8}.tap-count{font-variant-numeric:tabular-nums;color:var(--muted,#b5beb8)}
 </style>

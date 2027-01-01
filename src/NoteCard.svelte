@@ -44,7 +44,7 @@
 {/if}
 
 <style>
-  .note-card{max-width:62ch;margin:8px 0;padding:8px 12px;border:1px solid var(--line);border-left:3px solid #e0a030;border-radius:8px;background:color-mix(in srgb,var(--raised) 60%,transparent)}
+  .note-card{max-width:62ch;margin:8px 0;padding:8px 12px;border:1px solid var(--line);border-left:3px solid #e0a030;border-radius:var(--preset-corner, 8px);background:color-mix(in srgb,var(--raised) 60%,transparent)}
   .note-card header{display:flex;justify-content:space-between;gap:12px;margin-bottom:3px;font-size:11px;color:var(--muted)}
   .note-card button,.note-add{padding:0 4px;border:0;background:transparent;color:var(--accent);font-size:11px;cursor:pointer}
   .note-add{margin:4px 0;color:var(--muted)}

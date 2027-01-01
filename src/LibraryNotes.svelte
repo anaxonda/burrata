@@ -107,7 +107,7 @@
   /* padding: the app-wide page-header rule must not indent a note's heading away from its text. */
   header{display:flex;align-items:baseline;gap:.6rem;min-width:0;margin-bottom:.2rem;padding:0;font-size:13px}
   header strong{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--muted)}
+  .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:var(--preset-corner, 999px);font-size:11px;color:var(--muted)}
   .kind-track { color: var(--warning); }
   .kind-playlist_entry { color: color-mix(in srgb, var(--text) 55%, #4a90e2); }
   .kind-album { color: color-mix(in srgb, var(--text) 55%, #3fb8a8); }

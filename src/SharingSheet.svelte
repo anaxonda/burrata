@@ -32,7 +32,7 @@
 </dialog>
 
 <style>
-  dialog { width: min(30rem, 96vw); max-height: 90dvh; padding: 0; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 14px; }
+  dialog { width: min(30rem, 96vw); max-height: 90dvh; padding: 0; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: var(--preset-corner, 14px); }
   dialog::backdrop { background: rgb(0 0 0 / 55%); }
   header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.8rem 1rem; background: var(--surface); border-bottom: 1px solid var(--line); }
   footer { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; padding: 0.75rem 1rem; background: var(--surface); border-top: 1px solid var(--line); }
@@ -44,7 +44,7 @@
   .sheet-content :global(.permission-group[open] > summary::after) { transform: rotate(90deg); }
   .sheet-content :global(.permission-group[open] > summary) { color: var(--accent); }
   .sheet-content :global(.permission-group > summary small) { display: block; font-size: 0.8rem; margin-top: 0.2rem; font-weight: 400; color: var(--muted); }
-  .sheet-content :global(.permission-group > label) { display: flex; flex-direction: row; text-align: left; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.7rem; min-height: 44px; margin: 0; font-size: 0.85rem; background: var(--raised); border-radius: 8px; margin-bottom: 0.35rem; }
+  .sheet-content :global(.permission-group > label) { display: flex; flex-direction: row; text-align: left; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.7rem; min-height: 44px; margin: 0; font-size: 0.85rem; background: var(--raised); border-radius: var(--preset-corner, 8px); margin-bottom: 0.35rem; }
   .sheet-content :global(.permission-group > label select), .sheet-content :global(.permission-group > label input[type="text"]) { min-width: 0; max-width: 58%; }
   .sheet-content :global(.permission-group input[type="checkbox"]) { flex: none; width: auto; accent-color: var(--accent); }
   h3 { margin: 0; min-width: 0; font-size: 18px; line-height: 1.25; }
@@ -56,7 +56,7 @@
     .sheet-content :global(.permission-group > summary) { min-height: 48px; padding-block: 0.35rem; font-size: 15px; }
     footer :global(button) { flex: 1 1 0; min-height: 44px; }
     footer :global(small) { flex: 1 1 100%; }
-    dialog { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: 14px 14px 0 0; padding-bottom: var(--sai-bottom); transform: translateY(var(--sheet-y)); /* unset = none */ }
+    dialog { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: var(--preset-corner, 14px) var(--preset-corner, 14px) 0 0; padding-bottom: var(--sai-bottom); transform: translateY(var(--sheet-y)); /* unset = none */ }
     :global(.app-shell.phone) dialog { max-width: 100%; }
   }
 </style>

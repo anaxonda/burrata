@@ -3,7 +3,7 @@
  * floating buttons with it, not with what the app draws, so it follows the screen: the theme's base colour, and in full
  * Now Playing the colour the view ends in at the bottom. public/page-tone.js sets the first one before anything loads.
  */
-import { isMonochromePreset, isRavePreset, palettePrefersLight, PRINT_PALETTES, RAVE_PAPERS, type AppearancePalette, type RavePaper } from "./print-theme";
+import { coverWash, isMonochromePreset, isRavePreset, palettePrefersLight, PRINT_PALETTES, RAVE_PAPERS, type AppearancePalette, type RavePaper } from "./print-theme";
 
 export type PageThemeChoice = "dark" | "light" | "system";
 type Theme = "dark" | "light";
@@ -45,18 +45,17 @@ export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = 
   const light = palettePrefersLight(palette, theme === "light");
   if (!now) return hex(base);
   let colour = base;
-  const greyChrome = isMonochromePreset(palette);
-  if (now.ambient) {
+  const wash = coverWash(palette);
+  if (now.ambient && wash) {
     const veil = darkBackdropVeil(now.luma);
     if (light) colour = over(WHITE, base, 0.22); // .np-backdrop
     if (now.floor) {
       const floor = now.floor[light ? "light" : "dark"];
-      const grey = 0.2126 * floor[0] + 0.7152 * floor[1] + 0.0722 * floor[2];
-      colour = over(colour, greyChrome ? [grey, grey, grey] : floor, light ? Number(lightBackdropOpacity(now.luma)) : veil.opacity); // .np-backdrop-crop
+      colour = over(colour, floor, (light ? Number(lightBackdropOpacity(now.luma)) : veil.opacity) * wash); // .np-backdrop-crop
     }
     colour = light ? over(colour, WHITE, 0.42) : over(colour, base, veil.bottom); // .np-backdrop::after
   }
-  if (controls) colour = light ? over(colour, WHITE, 0.4) : over(colour, base, 0.4); // the Now Playing footer's scrim, gone with the controls
+  if (controls) colour = light ? over(colour, WHITE, 0.4 * wash) : over(colour, base, 0.4); // the Now Playing footer's scrim, gone with the controls
   return hex(colour);
 }
 
