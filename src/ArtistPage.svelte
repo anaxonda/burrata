@@ -47,6 +47,9 @@ import { compareTrackText } from "./lib/track-sort";
   import ArtistHistory from "./ArtistHistory.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
+  import MusicBrainzWorks from "./MusicBrainzWorks.svelte";
+  import { loadClassicalLibrary } from "./lib/classical-library";
+  import { canonicalMusicBrainzId } from "./lib/composed-works";
   import { safeArtworkUrls } from "./lib/artwork-url";
   import { editionDiscoveryControl } from "./lib/edition-discovery";
   import { currentAlbumIndex, albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, hasAlbumTrackDuration, matchingAlbumTrackIndex } from "./lib/album-playback-edition";
@@ -554,6 +557,9 @@ import { compareTrackText } from "./lib/track-sort";
       artistCatalogKey(unlink) === artistCatalogKey(artist)));
   });
   const supplementalArtists = $derived(linkedArtistSources.map(({ artist }) => artist).filter(artist => readableGuestProvider(artist.provider)));
+  const worksArtistMbid = $derived(canonicalMusicBrainzId(selectedArtist?.artist.provider === "musicbrainz"
+    ? selectedArtist.artist.id : supplementalArtists.find(ref => ref.provider === "musicbrainz")?.id));
+
   // Once any Spotify link has resolved on this page the failure note must disappear immediately.
   const spotifyLinkResolved = $derived(selectedArtist?.artist.provider === "spotify"
     || linkedArtistRefs.some(ref => ref.provider === "spotify")
@@ -2612,6 +2618,19 @@ import { compareTrackText } from "./lib/track-sort";
             </div>
           {/each}
         </section>
+      {/if}
+      {#if worksArtistMbid && selectedArtist && !webDevice.party && (!webDevice.active?.guest || webDevice.allowed.search)}
+        {@const artistMbid = worksArtistMbid}
+        {#key artistMbid}
+          <MusicBrainzWorks {call} {artistMbid} composerName={selectedArtist.name} showComposerScores={false}
+            loadLocalWorks={onPlayTrack && hostFeatures ? async () => (await loadClassicalLibrary(call)).index.composers
+              .find(composer => composer.musicbrainzId === artistMbid)?.works ?? [] : undefined}
+            onPlayLocalRecording={onPlayTrack ? recording => {
+              const first = recording.tracks[0];
+              if (first) return onPlayTrack?.(first, recording.tracks, 0);
+            } : undefined}
+            onOpenArtist={onOpenArtistProvider ? credit => onOpenArtistProvider?.({ provider: "musicbrainz", id: credit.mbid }, credit.name) : undefined} />
+        {/key}
       {/if}
       {#if profile && overviewLibraryTotal > 0 && onLoadLocalAssetsPage}
         <section class="overview-library" aria-label="In your library">

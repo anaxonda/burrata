@@ -1,5 +1,6 @@
 import { compareTrackText } from "./track-sort";
 import type { Track } from "./types";
+import { canonicalMusicBrainzId } from "./composed-works";
 import { displayAlbum } from "./track-display";
 import {
   catalogueNumbers, catalogueSortKey, classicalText, classicalWorkPlacement, composerIdentity, foldClassicalText as fold, labelFromKey,
@@ -47,6 +48,7 @@ export interface LibraryWork {
   key: string;
   title: string;
   composerKey: string;
+  musicbrainzId: string | null;
   catalogue: string | null;
   catalogueKey: string | null;
   form: string | null;
@@ -384,8 +386,14 @@ export function buildClassicalIndex(entries: readonly ClassicalEntry[], grouping
       .map(({ part, catalog, titles }) => ({ part, title: mostCommon(catalog.size ? catalog : titles) }))
       .sort((a, b) => (a.part ?? Number.MAX_SAFE_INTEGER) - (b.part ?? Number.MAX_SAFE_INTEGER) || compareTrackText(a.title, b.title));
     const recordings = buildRecordings(group.entries, movements.length === 0);
+    const musicbrainzIds = new Set(group.entries.flatMap(({ placement }) => {
+      const id = placement.source === "catalog" && placement.key.startsWith("musicbrainz:")
+        ? canonicalMusicBrainzId(placement.key.slice("musicbrainz:".length)) : null;
+      return id ? [id] : [];
+    }));
     works.set(key, {
       key, title, composerKey: group.composerKey,
+      musicbrainzId: musicbrainzIds.size === 1 ? (musicbrainzIds.values().next().value ?? null) : null,
       catalogue: catalogueKey ? labelFromKey(catalogueKey) : null,
       catalogueKey,
       form: workForm(title),
