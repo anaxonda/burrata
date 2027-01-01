@@ -68,6 +68,13 @@ describe("settings-search automation targets", () => {
     expect(navigate?.inputSchema.properties?.settingsTarget?.enum).toEqual(settingsSearchTargets.map(entry => entry.target));
   });
 
+  it("can navigate to the Print theme switch found by settings search", () => {
+    const target = { category: "general", target: "appearance-print-theme" };
+    expect(findSettings("print theme", false, true)[0]).toMatchObject(target);
+    expect(settingForTarget(target.target, false)).toEqual(target);
+    expect(settingForTarget(target.target, true)).toEqual(target);
+  });
+
   it("names each target once, with its category, and respects desktop-only settings", () => {
     const targets = settingsSearchTargets.map(entry => entry.target);
     expect(new Set(targets).size).toBe(targets.length);
