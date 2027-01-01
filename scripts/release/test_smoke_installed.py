@@ -1180,6 +1180,35 @@ class WindowsAudioOutputDeferralTests(unittest.TestCase):
 
 
 class HeadlessWestonAndLiveReceiptTests(unittest.TestCase):
+    def test_fixture_qualification_keeps_local_undo_and_reports_public_cases_not_run(self) -> None:
+        discovery = pathlib.Path("fixture-discovery.json")
+        temp = pathlib.Path("fixture-root")
+        queue_result = {"observedBranch": "C", "localFixtures": True, "mixerPcmObserved": True}
+        with patch.object(smoke, "check_local_queue_undo", return_value=queue_result) as queue, \
+             patch.object(smoke, "private_automation") as public:
+            checks = {}
+            smoke.record_headless_playback_checks(
+                checks, discovery, temp, "local:original", "local:incoming", fixture_qualification=True)
+            queue.assert_called_once_with(discovery, "local:original", "local:incoming")
+            public.assert_not_called()
+            self.assertEqual(checks, {"queueUndo": queue_result, "informational": {
+                "gojiraExact": "not run", "bandcampAlbum": "not run",
+                "strictFaultFallback": "not run", "queueUndoA": "not run",
+            }})
+            public.side_effect = smoke.SmokeFailure("provider", "public fixture disabled in test")
+            current = {}
+            smoke.record_headless_playback_checks(current, discovery, temp, "local:original", "local:incoming")
+            self.assertTrue(public.called)
+            self.assertEqual(current["informational"], dict.fromkeys(checks["informational"], "provider unavailable"))
+
+    def test_fixture_qualification_requires_headless_mode(self) -> None:
+        with patch.object(smoke.sys, "argv", [
+            str(SCRIPT), "--fixture-qualification", "--installer", "fixture.deb", "--evidence", "fixture.json",
+        ]), patch.object(smoke.sys, "stderr"):
+            with self.assertRaises(SystemExit) as error:
+                smoke.main()
+        self.assertEqual(error.exception.code, 2)
+
     def test_start_headless_weston_resolves_binary_and_records_exit_or_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
