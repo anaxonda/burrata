@@ -136,7 +136,7 @@
   .works-content { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; }
   h1 { margin: .6rem 0 .9rem; font-size: 1.4rem; }
   form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
-  .works-query { flex: 1 1 9rem; }
+  .works-query { flex: 1 1 6rem; }
   input, button { min-width: 0; min-height: 2.4rem; max-width: 100%; }
   ul { list-style: none; padding: 0; margin: .6rem 0; }
   li + li { margin-top: .25rem; }
