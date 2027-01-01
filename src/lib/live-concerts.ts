@@ -30,6 +30,12 @@ type LiveTools = {
   search_live_songs: { args: { artistId: string; query: string; limit?: number; viewedShows?: LiveShowRef[] }; result: SongResults };
 };
 
+export const MAX_LIVE_QUERY_LENGTH = 120;
+
+export function liveQueryFits(value: string): boolean {
+  return Array.from(value.trim()).length <= MAX_LIVE_QUERY_LENGTH;
+}
+
 export type LiveConcertTool = keyof LiveTools;
 export type LiveConcertCall = <Tool extends LiveConcertTool>(
   tool: Tool,

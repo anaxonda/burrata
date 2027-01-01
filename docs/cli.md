@@ -1,4 +1,4 @@
-# Burrata playback CLI
+# Burrata CLI
 
 Run `burrata-cli help` for the full command list. For local use, run Burrata with
 its automation endpoint enabled. The CLI reads the discovery file from the app’s
@@ -43,3 +43,27 @@ line. `--read-only` uses the read-scoped credential and refuses playback
 mutations. To use a network daemon, pass its HTTPS `--url`, `--token-file` and
 `--fingerprint`. Playback requires a credential with permission to control the
 selected host.
+
+## Concerts and recordings
+
+Concert commands browse Relisten metadata with a read credential. Start with
+`concerts artists` and pass the exact returned artist ID into the other commands.
+
+```sh
+burrata-cli --read-only concerts artists 'Artist name'
+burrata-cli --read-only concerts shows ARTIST_ID --year 1977
+burrata-cli --read-only concerts venues ARTIST_ID 'Venue or city'
+burrata-cli --read-only concerts show ARTIST_ID 1977-05-08 SHOW_ID
+burrata-cli --read-only concerts songs ARTIST_ID 'Song title'
+```
+
+`concerts shows` also accepts `--date YYYY-MM-DD` or `--venue VENUE_ID`. Use
+`--cursor` or `--offset` exactly as shown for the next page and keep the original
+filters. Use `--format json` to see the available years, all song performance
+examples returned and the complete metadata for each recording source. Show
+details group the tracklists by source and include public Relisten links.
+
+If Relisten has no song index for the artist, pass up to four exact shows you
+have inspected using `--viewed-shows 1977-05-08=SHOW_ID,1977-05-09=OTHER_ID`.
+The result identifies whether matches came from the catalog, only those shows,
+or whether song lookup was unavailable.

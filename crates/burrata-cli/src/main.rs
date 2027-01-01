@@ -15,6 +15,7 @@ use std::time::Duration;
 // client stays free of the core crate).
 #[path = "../../burrata-core/src/api_version.rs"]
 mod api_version;
+mod concerts;
 mod playback;
 
 fn client_info() -> api_version::ClientInfo {
@@ -939,6 +940,7 @@ enum Action {
     Now,
     Events(Option<String>),
     Call(Call),
+    Concerts(concerts::Request),
     Query(Query),
     ResolvePlayback(playback::Selection),
     Artist(ArtistReq),
@@ -988,6 +990,10 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
+  concerts artists QUERY | concerts venues ARTIST_ID [QUERY]
+  concerts shows ARTIST_ID [--year YYYY|--date YYYY-MM-DD] [--venue ID] [--cursor C]
+  concerts show ARTIST_ID YYYY-MM-DD SHOW_ID
+  concerts songs ARTIST_ID QUERY [--viewed-shows DATE=SHOW_ID,...]
   servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] [--replace-identity] | sync confirm <device> [code] [--replace-identity] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
@@ -2639,6 +2645,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
     Ok(match cmd {
         "help" | "--help" | "-h" => Action::Help,
         "tools" => Action::Tools,
+        "concerts" => Action::Concerts(concerts::parse(rest, g)?),
         "now" => Action::Now,
         "events" => {
             let o = parse_opts(rest, &["--names"], &[])?;
@@ -3650,6 +3657,11 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_download_operation",
     "get_history_mirror_options",
     "get_library_entity",
+    "get_live_show",
+    "list_live_shows",
+    "list_live_venues",
+    "search_live_artists",
+    "search_live_songs",
     "get_jellyfin_status",
     "get_jellyfin_track_artwork",
     "get_library_track_membership",
@@ -4686,6 +4698,10 @@ fn run() -> Result<(), CliError> {
                 let block = make_block(&q, &r, &g);
                 output(&[block], &r, &g);
             }
+        }
+        Action::Concerts(req) => {
+            let result = call_tool(&ep, &token, &req.call)?;
+            concerts::print(&req, result, &g);
         }
         Action::ResolvePlayback(selection) => {
             let result = playback::play_selection(

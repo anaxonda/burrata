@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import {
-    initialLiveConcertsState, liveConcertCall, liveDuration, relistenLink,
+    initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
     rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist,
     type LiveArtist, type LiveConcertCall, type LiveConcertsEntry, type LiveConcertsState,
     type LivePage, type LiveShow, type LiveVenue,
@@ -134,7 +134,7 @@
 
   function searchArtists(current: Extract<LivePage, { kind: "artists" }>) {
     const query = current.query.trim();
-    if (!query) return;
+    if (!query || !liveQueryFits(query)) return;
     void load("Artists", signal => request("search_live_artists", { query, limit: pageSize }, signal), result => {
       updatePage({ ...current, results: result });
       if (query === entry.artist?.name.trim()) {
@@ -196,7 +196,7 @@
     const prior = more ? current.results?.venues ?? [] : [];
     const limit = Math.min(pageSize, maxRows - prior.length);
     const query = current.query.trim();
-    if (limit <= 0 || (more && offset == null)) return;
+    if (!liveQueryFits(query) || limit <= 0 || (more && offset == null)) return;
     void load("Venues", signal => request("list_live_venues", {
       artistId: current.artist.id, limit,
       ...(query ? { query } : {}),
@@ -214,7 +214,7 @@
 
   function searchSongs(current: Extract<LivePage, { kind: "songs" }>) {
     const query = current.query.trim();
-    if (!query) return;
+    if (!query || !liveQueryFits(query)) return;
     const viewedShows = viewedShowsForArtist(state.viewed, current.artist.id);
     void load("Live songs", signal => request("search_live_songs", {
       artistId: current.artist.id, query, ...(viewedShows.length ? { viewedShows } : {}),
@@ -290,9 +290,10 @@
     {#if page.kind === "artists"}
       {@const current = page}
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchArtists(current); }}>
-        <label>Artist name<input type="search" maxlength="200" value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
-        <button type="submit" class="primary" disabled={!current.query.trim() || Boolean(loading)}>Find artists</button>
+        <label>Artist name<input type="search" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Find artists</button>
       </form>
+      {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
       {#if current.results}
         {#if current.results.artists.length}
           <ul class="results">
@@ -331,9 +332,10 @@
     {:else if page.kind === "venues"}
       {@const current = page}
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchVenues(current); }}>
-        <label>Venue or location<input type="search" maxlength="200" value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
-        <button type="submit" class="primary" disabled={Boolean(loading)}>Find venues</button>
+        <label>Venue or location<input type="search" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <button type="submit" class="primary" disabled={!liveQueryFits(current.query) || Boolean(loading)}>Find venues</button>
       </form>
+      {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
       {#if current.results}
         {#if current.results.venues.length}
           <ul class="results">
@@ -358,9 +360,10 @@
     {:else if page.kind === "songs"}
       {@const current = page}
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchSongs(current); }}>
-        <label>Song title<input type="search" maxlength="200" value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
-        <button type="submit" class="primary" disabled={!current.query.trim() || Boolean(loading)}>Find live songs</button>
+        <label>Song title<input type="search" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Find live songs</button>
       </form>
+      {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
       {#if current.results}
         {#if current.results.coverage === "viewedShows"}<p class="hint" role="status">Partial results from the shows you’ve viewed here.</p>
         {:else if current.results.coverage === "unavailable"}<p class="hint" role="status">Relisten has no song index for this artist. Open shows to search their tracklists here.</p>{/if}
