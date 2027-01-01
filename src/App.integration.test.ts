@@ -3605,12 +3605,61 @@ describe("saved recording navigation", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("list_tracks_page", expect.objectContaining({ view: "library", releaseFrom: "1985", releaseTo: "1985", offset: 0 }));
     expect(document.querySelector('[aria-label="Play Example undated song"]')).toBeNull();
+    expect(document.querySelector("#browser-release-playback-scope")).toBeNull();
 
     document.querySelector<HTMLButtonElement>('[aria-label="Play Example released match"]')!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("playback_command", expect.objectContaining({
       command: expect.objectContaining({ action: "play", fromView: expect.objectContaining({ view: "library", releaseFrom: "1985", releaseTo: "1985", startTrackId: dateMatch.id, startIndex: 0 }) }),
     }));
+  });
+
+  it("describes release-filtered browser playback until all matching rows are loaded", async () => {
+    const first: Track = { ...savedTrack, id: "example-release-first", title: "Example first release", releaseDate: "1985-02" };
+    const later: Track = { ...savedTrack, id: "example-release-later", title: "Example later release", releaseDate: "1985-11" };
+    const http = new HttpTransport();
+    vi.spyOn(http, "capabilities").mockReturnValue({ ...http.capabilities(), browserAudio: true });
+    mocks.http = http;
+    onTestFinished(() => { mocks.http = undefined; });
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_tracks_page" && args?.view === "library") {
+        const offset = Number(args.offset ?? 0);
+        const tracks = args.releaseFrom === "1985" ? [offset === 0 ? first : later] : [first, later];
+        return { tracks, total: 2, offset, limit: Number(args.limit ?? 200), sortAvailabilityPending: false, sortAvailability: null };
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+
+    const scope = () => document.querySelector("#browser-release-playback-scope");
+    const play = () => document.querySelector<HTMLButtonElement>('.track-title[aria-label="Play Example first release"]')!;
+    expect(scope()).toBeNull();
+    const bound = document.querySelector<HTMLInputElement>('[aria-label="Released from"]')!;
+    bound.value = "1985";
+    bound.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    document.querySelector<HTMLButtonElement>(".fp-release-apply")!.click();
+    await settle();
+
+    expect(scope()?.textContent).toContain("only the loaded matches for play or shuffle");
+    expect(play().getAttribute("aria-describedby")).toBe(scope()?.id);
+    expect(document.querySelector('.position-play[aria-label="Play Example first release"]')?.getAttribute("aria-describedby")).toBe(scope()?.id);
+    const pageReadCount = mocks.call.mock.calls.filter(([command]) => command === "list_tracks_page").length;
+    play().click();
+    await settle();
+    const command = mocks.call.mock.calls.find(([name, args]) => name === "playback_command" && args?.command?.action === "play")?.[1]?.command;
+    expect(command).toMatchObject({ action: "play", tracks: [expect.objectContaining({ id: first.id })], index: 0 });
+    expect(command).not.toHaveProperty("fromView");
+    expect(mocks.call.mock.calls.filter(([name]) => name === "list_tracks_page")).toHaveLength(pageReadCount);
+
+    document.querySelector<HTMLButtonElement>(".load-more-row button")!.click();
+    await settle();
+    expect(document.querySelector('[aria-label="Play Example later release"]')).not.toBeNull();
+    expect(scope()).toBeNull();
+    expect(play().hasAttribute("aria-describedby")).toBe(false);
   });
 
   it("holds the prior App rows while BPM sort is pending, then refetches and replaces them after readiness", async () => {
