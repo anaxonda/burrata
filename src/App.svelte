@@ -696,7 +696,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let deletedCollections = $state<Collection[] | null>(null);
   let showTrackDetails = $state(false);
   import ReleaseView from "./ReleaseView.svelte";
-  import type { DiscogsHistoryPage, LoadDiscogsHistory } from "./lib/discogs-release-history";
+  import { discogsHistoryMaster, type DiscogsHistoryPage, type LoadDiscogsHistory } from "./lib/discogs-release-history";
   import BeatGridSeek from "./BeatGridSeek.svelte";
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
   import SlimSeekLine from "./SlimSeekLine.svelte";
@@ -9637,17 +9637,48 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (artist.provider === "bandcamp") return bandcampArtistReads.read<ArtistReleasePage>("get_artist_discography", { artist, cursor });
     return call<ArtistReleasePage>("get_artist_discography", { artist, cursor });
   }
-  const discogsHistoryAllowed = $derived(!remoteParty && supports("get_discogs_master_versions")
+  const discogsHistoryTool = "get_discogs_master_versions";
+  const discogsHistoryScope = $derived({ connection: transport(), session: webDevice.active, grant: guestGrant });
+  let guestDiscogsHistoryOffer = $state.raw<{ scope: typeof discogsHistoryScope; allowed: boolean }>();
+  const discogsHistoryEligible = $derived(!remoteParty && supports(discogsHistoryTool)
     && canOpenGuestCatalogProvider("discogs")
     && availableSources.some(source => source.id === "discogs" && source.enabled !== false));
+  const discogsHistoryAllowed = $derived.by(() => {
+    if (!discogsHistoryEligible) return false;
+    const { connection, session } = discogsHistoryScope;
+    if (connection.allows?.(discogsHistoryTool) === false) return false;
+    const caps = capabilities();
+    if (!caps.web || caps.embedded || connection.advertises?.(discogsHistoryTool) === true) return true;
+    const offer = guestDiscogsHistoryOffer;
+    return session?.guest === true && offer?.scope === discogsHistoryScope && offer.allowed;
+  });
+  $effect(() => {
+    if (startupPending || view !== "search" || !searchRelease || !discogsHistoryMaster(searchRelease) || !discogsHistoryEligible) return;
+    const scope = discogsHistoryScope;
+    const caps = capabilities();
+    if (!scope.session?.guest || !caps.web || caps.embedded || guestDiscogsHistoryOffer?.scope === scope
+      || scope.connection.allows?.(discogsHistoryTool) === false || scope.connection.advertises?.(discogsHistoryTool) === true) return;
+    untrack(() => {
+      const offer = { scope, allowed: false };
+      guestDiscogsHistoryOffer = offer;
+      // Paired clients already learn the host's tool list during connection.
+      void scope.connection.call<{ tools?: { name: string }[] }>("get_capabilities", {}).then(result => {
+        if (guestDiscogsHistoryOffer === offer && discogsHistoryScope === scope && discogsHistoryEligible) {
+          guestDiscogsHistoryOffer = { scope, allowed: result?.tools?.some(tool => tool.name === discogsHistoryTool) === true };
+        }
+      }).catch(() => { /* An unknown offer keeps the disclosure hidden. */ });
+    });
+  });
   const loadDiscogsHistory: LoadDiscogsHistory = async (master, cursor, signal) => {
     signal.throwIfAborted();
-    const stillAuthorized = albumOpeningScope();
+    const scope = discogsHistoryScope;
     if (!discogsHistoryAllowed) throw new Error("Discogs history is unavailable");
-    const page = await call<DiscogsHistoryPage>("get_discogs_master_versions", { ...master, cursor });
-    signal.throwIfAborted();
-    if (!stillAuthorized() || !discogsHistoryAllowed) throw new Error("Discogs history access changed");
-    return page;
+    try {
+      return await call<DiscogsHistoryPage>(discogsHistoryTool, { ...master, cursor });
+    } finally {
+      signal.throwIfAborted();
+      if (discogsHistoryScope !== scope || !discogsHistoryAllowed) throw new DOMException("Discarded stale Discogs history", "AbortError");
+    }
   };
   async function getReleaseEditions(release: ArtistReleaseRef, artist: ArtistRef, cursor?: string | null): Promise<ArtistReleasePage> {
     if (release.release.provider === "spotify") return { artist, items: [release], sourceCoverage: [], warnings: [] };
@@ -15875,7 +15906,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </div>
       </section>
     {:else if view === "search"}
-      {#if searchRelease}<ReleaseView mobileBack={phone ? mobilePartyBack : undefined} {getReleaseEditions} loadDiscogsHistory={discogsHistoryAllowed ? loadDiscogsHistory : undefined} onOpenEdition={edition => void openSearchAlbum(edition)} onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={webDevice.canAddToPlaylist ? addAlbumToPlaylist : undefined} onPlayAlbum={playReleaseAlbum} onChooseSources={canManageAlbumSources && searchReleaseTracks.length ? () => openAlbumSources({ trackId: searchReleaseTracks[0]!.id }) : undefined} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
+      {#if searchRelease}<ReleaseView mobileBack={phone ? mobilePartyBack : undefined} {getReleaseEditions} loadDiscogsHistory={discogsHistoryAllowed ? loadDiscogsHistory : undefined} {discogsHistoryScope} onOpenEdition={edition => void openSearchAlbum(edition)} onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={webDevice.canAddToPlaylist ? addAlbumToPlaylist : undefined} onPlayAlbum={playReleaseAlbum} onChooseSources={canManageAlbumSources && searchReleaseTracks.length ? () => openAlbumSources({ trackId: searchReleaseTracks[0]!.id }) : undefined} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
 <LazyView loader={loadSearchPanel} label="search" componentProps={{ ...searchPanelProps, partyButton: phone ? partyButton : undefined }} onInstance={captureSearchPanelInstance} />{/if}
     {:else if view === "radio"}
       <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioDiscoveryTabs, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />

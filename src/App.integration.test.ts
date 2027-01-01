@@ -10284,6 +10284,85 @@ describe("saved recording navigation", () => {
     expect(starts[starts.length-1]?.[1]?.command).toMatchObject({loudnessAlbumResource:null});
   });
 
+  it.each(["old paired host", "advertised paired host", "advertised guest", "stale guest offer"] as const)(
+    "requires advertised Discogs history on a web connection (%s)", async scenario => {
+      const { webDevice } = await import("./lib/web-device.svelte");
+      const guest = scenario.includes("guest");
+      const tool = "get_discogs_master_versions";
+      const sourceUrl = "https://www.discogs.com/master/42";
+      let finishOffer!: (tools: { tools: { name: string }[] }) => void;
+      const pendingOffer = new Promise<{ tools: { name: string }[] }>(resolve => { finishOffer = resolve; });
+      const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const command = typeof init?.body === "string" ? JSON.parse(init.body).name : null;
+        return Response.json({ structuredContent: { result: command === "get_capabilities" ? await pendingOffer : {} } });
+      });
+      const http = new HttpTransport({ guest, fetch });
+      mocks.http = http;
+      const originalSupports = http.supports.bind(http);
+      vi.spyOn(http, "supports").mockImplementation(name => name === tool || originalSupports(name));
+      const capabilityReads = vi.spyOn(http, "call");
+      vi.spyOn(http, "advertises").mockImplementation(name => name === tool && scenario === "advertised paired host");
+      const permissions = { library: { mode: "none" }, searchOnline: true, connectedServices: true, playback: "none",
+        browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" },
+        saveToDevice: false, downloadOnServer: false } as const;
+      webDevice.active = { player: {} as never, http, guest };
+      if (guest) webDevice.me = { kind: "guest", permissions };
+      discoveryAlbum = { release: { provider: "discogs", id: "42" }, sourceUrl, title: "Discogs Master Fixture", tracks: [], credits: [] };
+      discoveryAlbumTracks = [];
+      const history = vi.fn().mockResolvedValue({ items: [], nextCursor: null, total: 0, partial: false });
+      const baseline = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation((name, args) => name === tool ? history(args) : baseline(name, args));
+      const offers = () => capabilityReads.mock.calls.filter(([name]) => name === "get_capabilities");
+      const disclosure = () => document.querySelector<HTMLButtonElement>(".release-history .history-toggle");
+      try {
+        const instance = mount(App, { target: document.body });
+        unmountApp = () => { void unmount(instance); };
+        await settle();
+        expect(offers()).toHaveLength(0);
+        document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Search"]')!.click();
+        await settle(); await selectSearchSources(["Discogs"]);
+        [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Albums")!.click();
+        const query = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+        query.value = "Discogs Master Fixture";
+        query.dispatchEvent(new Event("input", { bubbles: true }));
+        submitSearch();
+        await waitFor(() => expect(document.querySelector(".source-results .open-result")).not.toBeNull());
+        expect(offers()).toHaveLength(0);
+        document.querySelector<HTMLButtonElement>(".source-results .open-result")!.click();
+        await waitFor(() => expect(document.querySelector(".release-view h1")?.textContent).toBe("Discogs Master Fixture"));
+
+        if (guest) {
+          await waitFor(() => expect(offers()).toHaveLength(1));
+          expect(disclosure()).toBeNull();
+          if (scenario === "stale guest offer") {
+            webDevice.me = { kind: "guest", permissions: { ...permissions, connectedServices: false } };
+            await settle();
+          }
+          finishOffer({ tools: [{ name: tool }] });
+          await settle();
+        } else {
+          expect(offers()).toHaveLength(0);
+        }
+
+        expect(history).not.toHaveBeenCalled();
+        if (scenario === "old paired host" || scenario === "stale guest offer") {
+          expect(disclosure()).toBeNull();
+          document.querySelector<HTMLButtonElement>(".release-view .more-trigger")!.click();
+          await settle();
+          expect(document.querySelector('dialog.album-menu [data-action="source"]')).not.toBeNull();
+        } else {
+          await waitFor(() => expect(disclosure()).not.toBeNull());
+          disclosure()!.click();
+          await waitFor(() => expect(history).toHaveBeenCalledExactlyOnceWith({ masterId: "42", sourceUrl, cursor: null }));
+        }
+      } finally {
+        webDevice.active = null;
+        webDevice.me = null;
+        finishOffer({ tools: [] });
+      }
+    },
+  );
+
   it.each([false, true])("uses the album fallback path with a verified owned row: %s", async (hasOwnedTrack) => {
     configuredMusicDirectory = "/saved/music";
     configuredPreferredDownloadSource = "soundcloud";

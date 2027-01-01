@@ -116,9 +116,14 @@ export function summarizeDiscogsHistory(versions: readonly DiscogsHistoryVersion
   };
 }
 
-export function unavailableDiscogsHistory(error: unknown): boolean {
-  const failure = error as { code?: unknown; message?: unknown } | null;
-  if (["UNKNOWN_TOOL", "UNKNOWN_COMMAND", "UNSUPPORTED_ON_WEB"].includes(String(failure?.code))) return true;
+export function discogsHistoryFailure(error: unknown): "unsupported" | "denied" | "retry" | null {
+  const failure = error as { name?: unknown; code?: unknown; message?: unknown; status?: unknown } | null;
+  const code = String(failure?.code);
+  if (failure?.name === "AbortError") return null;
+  if (["UNKNOWN_TOOL", "UNKNOWN_COMMAND", "UNSUPPORTED_ON_WEB"].includes(code)) return "unsupported";
+  if (["NOT_ALLOWED_FOR_THIS_DEVICE", "TOKEN_SCOPE_DENIED", "PERMISSION_DENIED", "REMOTE_FORBIDDEN", "FORBIDDEN"].includes(code)
+    || failure?.status === 401 || failure?.status === 403) return "denied";
   const message = typeof error === "string" ? error : failure?.message;
-  return typeof message === "string" && /\b(?:unknown (?:tool|command)|command .*not found)\b/i.test(message);
+  return typeof message === "string" && /\b(?:unknown (?:tool|command)|command .*not found)\b/i.test(message)
+    ? "unsupported" : "retry";
 }

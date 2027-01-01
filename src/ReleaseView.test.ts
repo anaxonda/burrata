@@ -159,6 +159,20 @@ describe("Discogs release history", () => {
     expect(historyPanel(target)?.textContent).not.toContain("1965");
   });
 
+  it.each(["NOT_ALLOWED_FOR_THIS_DEVICE", "TOKEN_SCOPE_DENIED"])("keeps the Discogs source available after a device refusal (%s)", async code => {
+    const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>().mockRejectedValue({ code, message: "Private provider detail" });
+    const target = render({ release: master("7"), tracks: [], loadDiscogsHistory });
+    await settle();
+    historyToggle(target).click(); await settle();
+    expect(historyPanel(target)?.querySelector('[role="status"]')?.textContent).toContain("Release history is unavailable to this device");
+    expect(historyPanel(target)?.querySelector("a")?.getAttribute("href")).toBe("https://www.discogs.com/master/7");
+    expect(historyButton(target, "Retry")).toBeUndefined();
+    expect(historyPanel(target)?.textContent).not.toContain("Private provider detail");
+    historyToggle(target).click(); await settle();
+    historyToggle(target).click(); await settle();
+    expect(loadDiscogsHistory).toHaveBeenCalledOnce();
+  });
+
   it("offers retry after a failure and leaves a Discogs link when the server is older", async () => {
     const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>()
       .mockRejectedValueOnce(new Error("Private provider detail"))

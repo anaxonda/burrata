@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import {
-    readDiscogsHistoryPage, summarizeDiscogsHistory, unavailableDiscogsHistory,
+    discogsHistoryFailure, readDiscogsHistoryPage, summarizeDiscogsHistory,
     type DiscogsHistoryMaster, type DiscogsHistoryPage, type DiscogsHistoryVersion, type LoadDiscogsHistory,
   } from "./lib/discogs-release-history";
 
@@ -12,7 +12,7 @@
   const versionListStep = 20;
   let open = $state(false);
   let loading = $state(false);
-  let error = $state<"retry" | "unsupported" | null>(null);
+  let error = $state<ReturnType<typeof discogsHistoryFailure>>(null);
   let loaded = $state.raw<DiscogsHistoryPage | null>(null);
   let visibleVersions = $state(versionListStep);
   let showVersions = $state(false);
@@ -25,7 +25,7 @@
   onDestroy(() => request?.abort());
 
   async function load() {
-    if (request || error === "unsupported" || loaded && !loaded.nextCursor) return;
+    if (request || error === "unsupported" || error === "denied" || (loaded && !loaded.nextCursor)) return;
     const controller = new AbortController();
     const cursor = loaded?.nextCursor ?? null;
     request = controller;
@@ -49,7 +49,10 @@
           || total != null && !page.nextCursor && unique.size !== total),
       };
     } catch (failure) {
-      if (!controller.signal.aborted) error = unavailableDiscogsHistory(failure) ? "unsupported" : "retry";
+      if (!controller.signal.aborted) {
+        error = discogsHistoryFailure(failure);
+        if (error === "denied" || error === "unsupported") loaded = null;
+      }
     } finally {
       if (request === controller && !controller.signal.aborted) {
         request = null;
@@ -134,11 +137,13 @@
       {#if loading}<p class="muted" role="status">Loading Discogs versions…</p>{/if}
       {#if error === "unsupported"}
         <p role="status">Release history is unavailable on this server. You can view versions on Discogs.</p>
+      {:else if error === "denied"}
+        <p role="status">Release history is unavailable to this device. You can view versions on Discogs.</p>
       {:else if error}
         <p class="history-error" role="alert">Could not load Discogs versions.</p>
         {#if !loaded}<button type="button" onclick={() => void load()}>Retry</button>{/if}
       {/if}
-      {#if loaded && error !== "unsupported" && (loaded.nextCursor || pageCount > 1)}
+      {#if loaded && error !== "unsupported" && error !== "denied" && (loaded.nextCursor || pageCount > 1)}
         <button type="button" aria-disabled={loading || !loaded.nextCursor} onclick={() => void load()}>
           {error === "retry" ? "Retry loading more versions" : loaded.nextCursor ? "Load more versions" : "No more pages"}
         </button>
