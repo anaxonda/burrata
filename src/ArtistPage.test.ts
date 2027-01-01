@@ -932,7 +932,7 @@ describe("ArtistPage", () => {
     const save=vi.fn(async()=>{}),playlist=vi.fn();
     const target=render({initialArtistRef:ref.artist,initialSection:'releases',onSaveAlbumToLibrary:save,onAddAlbumToPlaylist:playlist,getArtistProfile:async()=>profile(ref,emptyReleasePage(ref.artist.id,[album])),getReleaseTracks:async()=>songs});
     await settle();
-    menuButton(await openAlbumMenu(target), /^Save to Library/)?.click();await settle();
+    menuButton(await openAlbumMenu(target), /^Save .* to Library$/)?.click();await settle();
     expect(save).toHaveBeenCalledWith(songs,album);
     expect(playlist).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(target.querySelector('.album-save-status')?.textContent).toContain('Album saved to library'));

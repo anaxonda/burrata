@@ -2873,6 +2873,7 @@ describe("directory browser navigation and playback", () => {
 
     document.querySelector<HTMLButtonElement>('[aria-label="Unregister folder Archive"]')!.click();
     await settle();
+    answerConfirm(true); await settle();
     expect(mocks.call).toHaveBeenCalledWith("remove_directory_browser_root", { rootId: "archive-root" });
     expect(document.querySelector('[role="treeitem"][aria-label="Archive"]')).toBeNull();
     expect(document.querySelector('[aria-label="Folder path"]')?.textContent).toContain("Music");
@@ -4950,7 +4951,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(offsets).toEqual([0]);
     if (change === "insertion") historyEntries.push(play(400));
-    else { await chooseTrackAction("Remove from history", "Played 399"); answerConfirm(true); }
+    else { await chooseTrackAction("Remove from history", "Played 399"); answerConfirm(true); await settle(); }
     release();
     await settle(); await settle();
     const page = document.querySelector(".history-page")!;
@@ -9827,7 +9828,7 @@ describe("saved recording navigation", () => {
       const lookup = document.querySelector<HTMLInputElement>("#lyrics-lookup-setting")!;
       lookup.click(); await settle();
       expect(localStorage.getItem("burrata.lyrics-lookup.v1")).toBe("1");
-      expect(document.querySelector('[aria-label="Click or tap in lyrics"]')).not.toBeNull();
+      expect(document.querySelector("#lyrics-click-setting")).not.toBeNull();
       expect(document.querySelector('[aria-label="Dictionary to download"]')).toBeNull();
       expect(document.querySelector("button[aria-label^='Remove the']")).toBeNull();
       lookup.click();
@@ -10000,7 +10001,7 @@ describe("saved recording navigation", () => {
       for (const [query, names] of [
         ["HiSt", ["History"]],
         ["songs", ["Liked Songs"]],
-        ["rAdIo", ["Saved stations"]],
+        ["StAtIoN", ["Saved stations"]],
         ["missing", []],
         ["", ["Saved stations", "History", "Liked Songs", "Empty Collection", "Saved Collection"]],
       ] as const) {

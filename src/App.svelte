@@ -15426,10 +15426,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             { id: "favorites", name: sidebarLayout.names?.favorites ?? "Liked Songs", glyph: "♥︎", meta: String(favoriteTrackIds.length) },
           ].filter(entry => shows(entry.name)) : []}
           {#if page.browserPlaylists && !phone}<div class="guest-playlist-tools"><button type="button" class="guest-new-playlist" onclick={() => void createNewPlaylist()}>＋ New playlist</button><button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}><MenuIcon name="more" /></button></div>{/if}
-          {@const showRadioEntry = Boolean(guestRadioHttp && page.views?.includes("radio") && shows("Radio favorites"))}
+          {@const showRadioEntry = Boolean(guestRadioHttp && page.views?.includes("radio") && shows("Saved stations"))}
           <div class="playlist-page-rows">
             {#if showRadioEntry}
-              <ListRow class="phone-playlist-row" title="Radio favorites" meta={String(guestRadioFavorites.length)} onclick={() => openGuestRadioFavorites(true)}>
+              <ListRow class="phone-playlist-row" title="Saved stations" meta={String(guestRadioFavorites.length)} onclick={() => openGuestRadioFavorites(true)}>
                 {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback="◉" /></span>{/snippet}
               </ListRow>
             {/if}
