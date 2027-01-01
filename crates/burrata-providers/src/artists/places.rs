@@ -70,7 +70,7 @@ impl PlaceGenre {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistArea {
     pub mbid: String,
@@ -333,7 +333,7 @@ fn matches_area(value: &Value, id: &str) -> Option<ArtistArea> {
     parse_area(value).filter(|area| area.mbid == id)
 }
 
-fn parse_area(value: &Value) -> Option<ArtistArea> {
+pub(super) fn parse_area(value: &Value) -> Option<ArtistArea> {
     let parents = value["relations"].as_array().into_iter().flatten().chain(
         value["relation-list"]
             .as_array()
