@@ -3455,6 +3455,9 @@ async fn resolve_with_album(
                 if !album_extraction_matches(store, track, &candidate, source.candidate.as_ref()) {
                     return Err(SOURCE_IDENTITY_REJECTED.to_owned());
                 }
+                if let Some((shared, _)) = acquisition.album_lookup() {
+                    album_fallback::playlist_link::note_played(&shared, track, &candidate);
+                }
                 album_fallback::mark(source.candidate.as_mut(), &candidate);
             }
             result
@@ -3479,6 +3482,11 @@ async fn resolve_with_album(
             );
             if let Some(source) = own.await {
                 return Ok(source);
+            }
+            // A remembered automatic result must not starve a missing
+            // approved mapping of its bounded, digest-checked rebuild.
+            if let Some((shared, lookup)) = acquisition.album_lookup() {
+                album_fallback::playlist_link::refresh_missing(&shared, &lookup, track);
             }
             trace.event("album_wait", "other", json!({
                 "albumOutcome":album_fallback::LookupOutcome::Matched, "cacheHit":true, "ok":true

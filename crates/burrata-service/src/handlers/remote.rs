@@ -528,13 +528,13 @@ pub(super) fn call<'a>(
             "reject_ai_match" => {
                 let track_id = str_arg(&a, "trackId", 300)?;
                 let candidate_id = str_arg(&a, "candidateId", 120)?;
-                burrata_providers::playback_sources::ai_match::reject(
+                let album_source_id = burrata_providers::playback_sources::ai_match::reject_source(
                     &ctx.store,
                     &track_id,
                     &candidate_id,
                 )
                 .map_err(CommandError::failed)?;
-                json!({"rejected":true,"trackId":track_id,"candidateId":candidate_id})
+                json!({"rejected":true,"trackId":track_id,"candidateId":candidate_id,"albumSourceId":album_source_id})
             }
             "set_preferred_track_file" => {
                 let track_id = str_arg(&a, "trackId", 300)?;

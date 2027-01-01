@@ -213,7 +213,13 @@ pub fn clean_decisions(value: Value) -> Option<Value> {
             decided.refused.retain(id);
             decided.refused.truncate(MAX_REFUSED);
             decided.recordings.retain(|source, rows| {
-                rows.truncate(MAX_VIDEOS);
+                // At most two reviewed editions of a changed playlist can
+                // contribute 120 approved uploads each to one veto.
+                rows.truncate(if key.starts_with("album:edition:") {
+                    240
+                } else {
+                    MAX_VIDEOS
+                });
                 rows.retain(|row| {
                     id(&row.video)
                         && row.video.len() == 11
@@ -318,10 +324,15 @@ fn discovered_source(
         .filter(|source| decided.chosen.as_ref() == Some(&source.id))
         .find_map(|source| Some((source.clone(), song(source)?)));
     chosen.or_else(|| {
+        // Never silently substitute a changed upload from the same linked
+        // playlist when its approved mapping is unavailable.
+        let linked = playlist_link::reserved(store, track);
         album
             .sources
             .iter()
-            .filter(|source| !decided.refused.contains(&source.id))
+            .filter(|source| {
+                !decided.refused.contains(&source.id) && linked.as_ref() != Some(&source.id)
+            })
             .find_map(|source| {
                 let song = song(source).filter(|song| song.sure)?;
                 if source.kind == "playlist" {
@@ -614,11 +625,11 @@ pub(crate) async fn find_traced(
     trace: Option<&crate::playback_sources::SourceTrace>,
 ) -> (Option<Candidate>, LookupOutcome, bool) {
     note_checked(store, track);
+    playlist_link::refresh_missing(store, &lookup, track);
     if let Some(candidate) = remembered(store, track) {
         note_unsure(&track.id, false);
         return (Some(candidate), LookupOutcome::Matched, true);
     }
-    playlist_link::refresh_missing(store, &lookup, track);
     let Some(key) = found_key(store, track) else {
         return (None, LookupOutcome::Unavailable, false);
     };

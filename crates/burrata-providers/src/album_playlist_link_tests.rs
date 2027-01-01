@@ -234,3 +234,188 @@ fn a_stale_or_cancelled_review_is_inert_and_no_usable_slot_gets_no_token() {
     assert!(empty["review"]["reviewId"].is_null());
     assert_eq!(db.get_json_preference(DECISIONS).unwrap(), before);
 }
+
+fn approve(
+    db: &Arc<Store>,
+    facts: &AlbumFacts,
+    text: &PlaylistText,
+    videos: &[Track],
+    list: &str,
+) -> Binding {
+    let seed = &facts.songs[0];
+    let proposal = propose(db, seed, list, facts, text.clone(), videos).unwrap();
+    let response = review(db, seed, proposal).unwrap();
+    confirm(
+        db,
+        seed,
+        list,
+        response["review"]["reviewId"].as_str().unwrap(),
+    )
+    .unwrap();
+    current(db, seed).unwrap()
+}
+
+fn expire_mapping(db: &Store, binding: &Binding) {
+    db.set_provider_cache(CACHE, &cache_key(binding), &Value::Null, 60)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_remembered_automatic_result_cannot_starve_or_change_the_approved_mapping() {
+    struct Missing(Arc<tokio::sync::Notify>);
+    impl AlbumLookup for Missing {
+        fn album_of(&self, _: Track) -> BoxFuture<'static, Result<Option<AlbumFacts>, String>> {
+            self.0.notify_one();
+            Box::pin(async { Ok(None) })
+        }
+    }
+    let (_dir, db) = store(vec![]);
+    let (facts, text, videos) = release();
+    let track = &facts.songs[0];
+    let binding = approve(&db, &facts, &text, &videos, LIST);
+    let old = cached(&db, &edition(track).unwrap(), &binding).unwrap();
+    let mut changed = old.source.clone();
+    changed.kind = "playlist".into();
+    changed.songs[0].video_id = "other-00000".into();
+    let album = Album {
+        title: facts.title.clone(),
+        artist: track.artist.clone(),
+        songs: facts
+            .songs
+            .iter()
+            .map(|s| (s.id.clone(), s.title.clone(), s.duration_seconds))
+            .collect(),
+        sources: vec![
+            changed,
+            crate::album_fallback::tests::source("playlist", "AUTO123", &[(0, true)]),
+        ],
+        ..Default::default()
+    };
+    db.set_provider_cache(CACHE, &found_key(&db, track).unwrap(), &json!(album), 60)
+        .unwrap();
+    expire_mapping(&db, &binding);
+    let notified = Arc::new(tokio::sync::Notify::new());
+    let selected = find(
+        &db,
+        Arc::new(Missing(notified.clone())),
+        track,
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(selected.id, "youtube:AUTO1230000");
+    // The lookup stops at Missing. No test ever requests playlist metadata.
+    tokio::time::timeout(Duration::from_secs(3), notified.notified())
+        .await
+        .unwrap();
+    let mut changed = propose(&db, track, LIST, &facts, text, &videos)
+        .unwrap()
+        .mapping;
+    changed.source.songs[0].video_id = "other-00000".into();
+    assert!(!restore(&db, track, &binding, &changed));
+    assert_eq!(remembered(&db, track).unwrap().id, selected.id);
+    assert!(restore(&db, track, &binding, &old));
+    assert_eq!(remembered(&db, track).unwrap().id, "youtube:video-00000");
+    unlink(&db, track, LIST).unwrap();
+    assert!(!restore(&db, track, &binding, &old));
+}
+
+#[test]
+fn refusing_a_cold_link_retains_its_approved_videos_and_edition_only() {
+    let (_dir, db) = store(vec![]);
+    let (facts, text, videos) = release();
+    let track = &facts.songs[0];
+    let binding = approve(&db, &facts, &text, &videos, LIST);
+    expire_mapping(&db, &binding);
+    decide(&db, track, LIST, "refuse").unwrap();
+    for (i, row) in facts.songs.iter().enumerate() {
+        let video = format!("youtube:video-{i:05}");
+        assert!(refused_videos(&db, row).contains(&video));
+        let mut other = row.clone();
+        other.provenance["catalog"]["albumId"] = json!("other");
+        assert!(!refused_videos(&db, &other).contains(&video));
+    }
+    let saved = db.get_json_preference(DECISIONS).unwrap().unwrap();
+    assert_eq!(clean_decisions(saved.clone()), Some(saved));
+    decide(&db, track, LIST, "clear").unwrap();
+    assert!(refused_videos(&db, track).is_empty());
+}
+
+#[test]
+fn a_held_play_reports_and_undoes_the_original_list_even_after_unlink_or_replacement() {
+    use crate::playback_sources::ai_match::reject_source;
+    for replace in [false, true] {
+        let (_dir, db) = store(vec![]);
+        let (facts, text, mut videos) = release();
+        let track = &facts.songs[0];
+        db.cache_track(track).unwrap();
+        let binding = approve(&db, &facts, &text, &videos, LIST);
+        note_checked(&db, track);
+        let old = remembered(&db, track).unwrap();
+        note_played(&db, track, &old);
+        expire_mapping(&db, &binding);
+        if replace {
+            for (i, video) in videos.iter_mut().enumerate() {
+                video.provider_id = format!("other-{i:05}");
+            }
+            approve(&db, &facts, &text, &videos, "PLother123456789");
+        } else {
+            unlink(&db, track, LIST).unwrap();
+        }
+        let source = reject_source(&db, &track.id, &old.id).unwrap().unwrap();
+        assert_eq!(source, LIST);
+        assert!(refused_videos(&db, &facts.songs[1]).contains(&"youtube:video-00001".to_owned()));
+        if replace {
+            assert_eq!(status(&db, track)["id"], "PLother123456789");
+            assert_eq!(remembered(&db, track).unwrap().id, "youtube:other-00000");
+        }
+        decide(&db, track, &source, "clear").unwrap();
+        assert!(refused_videos(&db, track).is_empty());
+        assert!(refused_videos(&db, &facts.songs[1]).is_empty());
+        assert_eq!(current(&db, track).is_some(), replace);
+    }
+}
+
+#[test]
+fn replacing_and_unlinking_keep_legacy_choices_and_prior_edition_vetoes() {
+    let (_dir, db) = store(vec![]);
+    let (facts, text, mut videos) = release();
+    let track = &facts.songs[0];
+    let old = Decided {
+        chosen: Some("legacyChoice".into()),
+        refused: vec!["legacyRefused".into()],
+        ..Default::default()
+    };
+    save_decision(&db, album_key(track).unwrap(), old).unwrap();
+    approve(&db, &facts, &text, &videos, LIST);
+    decide(&db, track, LIST, "refuse").unwrap();
+    for (i, video) in videos.iter_mut().enumerate() {
+        video.provider_id = format!("other-{i:05}");
+    }
+    approve(&db, &facts, &text, &videos, "PLother123456789");
+    approve(&db, &facts, &text, &videos, "PLreplaced123456");
+    unlink(&db, track, "PLreplaced123456").unwrap();
+    let legacy = decision_for_key(&db, &album_key(track).unwrap());
+    assert_eq!(legacy.chosen.as_deref(), Some("legacyChoice"));
+    assert_eq!(legacy.refused, ["legacyRefused"]);
+    assert_eq!(
+        decision_for_key(&db, &edition(track).unwrap()).refused,
+        [LIST]
+    );
+}
+
+#[test]
+fn a_cold_saved_link_can_be_rejected_without_an_in_memory_receipt() {
+    let (_dir, db) = store(vec![]);
+    let (facts, text, videos) = release();
+    let track = &facts.songs[0];
+    db.cache_track(track).unwrap();
+    let binding = approve(&db, &facts, &text, &videos, LIST);
+    expire_mapping(&db, &binding);
+    let rejected =
+        crate::playback_sources::ai_match::reject_source(&db, &track.id, "youtube:video-00000")
+            .unwrap();
+    assert_eq!(rejected.as_deref(), Some(LIST));
+    assert!(status(&db, track).is_null());
+    assert!(refused_videos(&db, &facts.songs[1]).contains(&"youtube:video-00001".into()));
+}
