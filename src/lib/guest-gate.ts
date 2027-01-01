@@ -23,6 +23,7 @@ export const GUEST_TOOL_LISTS = {
     "get_song_radio", "search_albums", "search_artists",
     "search_tracks", "youtube_upload_dates",
   ],
+  LIVE_CONCERT_TOOLS: ["search_live_artists", "list_live_shows", "list_live_venues", "get_live_show", "search_live_songs"],
   QUEUE_TOOLS: ["queue_tracks", "play_tracks_queued"],
   FULL_PLAYBACK_TOOLS: ["playback_command", "pause_playback", "resume_playback", "seek_playback", "play_tracks", "play_search_result", "play_chapter", "restore_queue"],
   PLAYBACK_READ_TOOLS: ["playback_state", "get_playback_snapshot"],
@@ -147,6 +148,7 @@ function mayCall(tool: string, args: Record<string, unknown>, perms: GuestSwitch
   if (listed("SERVER_DOWNLOAD_TOOLS")) return perms.downloadOnServer;
   if (tool === "select_lyric_candidate" && (args.text != null || args.candidateId === "paste" || args.candidateId === "online")) return false;
   if (Object.prototype.hasOwnProperty.call(NAMED_TRACK_TOOLS, tool)) return perms.searchOnline && Boolean(args[NAMED_TRACK_TOOLS[tool]!]);
+  if (listed("LIVE_CONCERT_TOOLS")) return perms.searchOnline;
   if (listed("CATALOG_PAGE_TOOLS") || listed("CATALOG_MORE_TOOLS")) {
     return listed("SPOTIFY_ACCOUNT_TOOLS") || JSON.stringify(args).toLowerCase().includes("spotify") ? spotifySearch : perms.searchOnline;
   }

@@ -125,6 +125,7 @@ pub mod playlist_audio_candidate;
 pub mod playlist_dry_run;
 pub mod playlist_preferences;
 pub mod recording_verification;
+pub mod relisten;
 pub mod resolved_source;
 pub mod search_result_preparation;
 pub mod sidebar_layout;

@@ -612,6 +612,10 @@
       "reason": "needs the playback engine (present in the app)",
       "status": "supported"
     },
+    "get_live_show": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_local_playlist_download_status": {
       "reason": "Release downloads is unavailable on this host",
       "status": "unsupported"
@@ -1001,6 +1005,14 @@
       "status": "supported"
     },
     "list_library_entity_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_live_shows": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_live_venues": {
       "reason": "",
       "status": "supported"
     },
@@ -1673,6 +1685,14 @@
       "status": "supported"
     },
     "search_library": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_live_artists": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_live_songs": {
       "reason": "",
       "status": "supported"
     },

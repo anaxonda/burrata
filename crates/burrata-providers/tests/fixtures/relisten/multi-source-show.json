@@ -1,0 +1,76 @@
+{
+  "id": "show_0g9jbeawcz6sqvebcdadr9s070",
+  "artist_id": "artist_3qmp7zjbg1rpebhtyfy43096vj",
+  "date": "1977-05-08T00:00:00Z",
+  "display_date": "1977-05-08",
+  "source_count": 2,
+  "artist_venue": {
+    "artist_id": "artist_3qmp7zjbg1rpebhtyfy43096vj",
+    "artist_show_count": 3,
+    "venue": {
+      "id": "venue_bvhfka1g",
+      "name": "Barton Hall",
+      "city": "Ithaca",
+      "region": "NY",
+      "country": "US"
+    }
+  },
+  "sources": [
+    {
+      "id": "source_1eegx255a9khwxdpsfmjbtmh8g",
+      "artist_id": "artist_3qmp7zjbg1rpebhtyfy43096vj",
+      "show_id": "show_0g9jbeawcz6sqvebcdadr9s070",
+      "recording_type": "SBD",
+      "taper": "Betty Cantor",
+      "sets": [
+        {
+          "index": 2,
+          "tracks": null
+        },
+        {
+          "index": 1,
+          "tracks": [
+            {
+              "id": "track_00000000000000000000000001",
+              "title": "New Minglewood Blues",
+              "duration": 405,
+              "artist_id": "artist_3qmp7zjbg1rpebhtyfy43096vj",
+              "show_id": "show_0g9jbeawcz6sqvebcdadr9s070",
+              "source_id": "source_1eegx255a9khwxdpsfmjbtmh8g",
+              "track_position": 1,
+              "mp3_url": "https://example.invalid/ignored.mp3"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "source_1jwg93xqj2ak6vjam3n3w9padx",
+      "artist_id": "artist_3qmp7zjbg1rpebhtyfy43096vj",
+      "show_id": "show_0g9jbeawcz6sqvebcdadr9s070",
+      "recording_type": "Matrix",
+      "taper": null,
+      "sets": [
+        {
+          "index": 2,
+          "tracks": null
+        },
+        {
+          "index": 1,
+          "tracks": [
+            {
+              "id": "track_00000000000000000000000002",
+              "title": "New Minglewood Blues",
+              "duration": 365,
+              "artist_id": "artist_3qmp7zjbg1rpebhtyfy43096vj",
+              "show_id": "show_0g9jbeawcz6sqvebcdadr9s070",
+              "source_id": "source_1jwg93xqj2ak6vjam3n3w9padx",
+              "track_position": 2,
+              "mp3_url": "https://example.invalid/ignored.mp3"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

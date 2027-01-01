@@ -26,6 +26,7 @@ mod extras;
 mod guest_library;
 mod history;
 mod imports;
+mod live_concerts;
 
 pub use burrata_store::storage::GUEST_CATALOG;
 tokio::task_local! {
@@ -342,6 +343,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (album_fallback::NAMES, album_fallback::call),
     (downloads::NAMES, downloads::call),
     (discovery::NAMES, discovery::call),
+    (live_concerts::NAMES, live_concerts::call),
     (playlists::NAMES, playlists::call),
     (radio::NAMES, radio::call),
     (settings::NAMES, settings::call),
