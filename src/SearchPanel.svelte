@@ -2706,6 +2706,9 @@
   {#if onOpenDiscovery && availableDestinations.length && kind === "all" && searchMode === "online" && !filtersOpen}
     <DiscoveryShortcuts destinations={availableDestinations} draft={text} idle={!submitted && !text.trim()} onOpen={onOpenDiscovery} />
   {/if}
+  {#if kind === "artists" && availableDestinations.includes("places") && !filtersOpen}
+    <div class="search-active-filters"><button type="button" class="search-filter-chip" onclick={() => onOpenDiscovery?.("places", "")}>By place</button></div>
+  {/if}
   {#if submitted}
     <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone} role="group" aria-label="Refine results" inert={phone && filtersOpen}>
       <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result"

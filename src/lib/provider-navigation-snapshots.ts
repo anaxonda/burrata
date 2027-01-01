@@ -1,5 +1,5 @@
 /** Memory-only, account-scoped snapshots for provider-native browsing routes. */
-export type ProviderSnapshotKind = "playlists" | "playlist-detail" | "youtube-channel" | "spotify-artist" | "artist-page" | "search-panel" | "search-release" | "live-discovery" | "works-discovery";
+export type ProviderSnapshotKind = "playlists" | "playlist-detail" | "youtube-channel" | "spotify-artist" | "artist-page" | "search-panel" | "search-release" | "live-discovery" | "works-discovery" | "artist-places";
 export type ProviderSnapshotEntry<T> = {
   kind: ProviderSnapshotKind;
   key: string;

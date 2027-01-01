@@ -462,10 +462,13 @@ describe("HttpTransport web parity commands", () => {
     await expect(http.call("save_settings", { settings: { theme: "dark" } })).rejects.toMatchObject({ code: "NOT_ALLOWED_FOR_THIS_DEVICE" });
     expect(http.allows("update_settings")).toBe(false);
     expect(http.allows("get_settings")).toBe(true);
+    expect(http.advertises("update_settings")).toBe(false);
+    expect(http.advertises("get_settings")).toBe(true);
     // Only get_settings (readable) went out; update_settings was refused before any request.
     expect(bodies(fetchMock).map((body: { name: string }) => body.name)).toEqual(["get_settings"]);
     http.setVisibleTools(null);
     expect(http.allows("update_settings")).toBe(true);
+    expect(http.advertises("get_settings")).toBe(false);
   });
 
   it("runs the playlist file sync on the server", async () => {
