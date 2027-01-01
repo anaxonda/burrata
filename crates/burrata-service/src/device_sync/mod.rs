@@ -2011,7 +2011,10 @@ impl DeviceSyncService {
                     .map(|p| p.name)
                     .unwrap_or_else(|| "The other device".into());
                 let reason = format!("{who} stopped syncing with this device");
-                let stop = || self.stop_link(id, &reason, SyncPeerStop::Remote).map_err(fail);
+                let stop = || {
+                    self.stop_link(id, &reason, SyncPeerStop::Remote)
+                        .map_err(fail)
+                };
                 inline(&stop)?;
                 // Not confirmed while a step on this link still runs: the other device
                 // then says it again later.
@@ -3557,7 +3560,8 @@ impl DeviceSyncService {
                     .store
                     .sync_meta(&format!("stopped-by:{}", link.peer_id))
                     .map_err(fail)?
-                    .as_deref() == Some("removed"))
+                    .as_deref()
+                    == Some("removed"))
         {
             if named {
                 report = Some(json!({"peerId": link.peer_id, "ok": false,
