@@ -7218,6 +7218,8 @@ describe("saved recording navigation", () => {
     input.value = "party lyrics";
     input.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     document.querySelector<HTMLButtonElement>(".settings-search-results button")!.click();
+    // The sharing section is lazy. Start the focus deadline once it has mounted.
+    await waitFor(() => expect(document.getElementById("guest-permissions")).not.toBeNull());
     await vi.waitFor(() => expect(document.activeElement?.id).toBe("party-lyrics"));
     expect(document.querySelector<HTMLInputElement>("#party-lyrics")?.checked).toBe(false);
     expect(mocks.call.mock.calls.some(([command]) => command === "set_party_settings" || command === "set_guest_access")).toBe(false);
