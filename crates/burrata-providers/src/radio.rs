@@ -684,55 +684,179 @@ pub async fn search_radio_stations(
     tag: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<RadioDirectoryResult>, String> {
+    search_radio_stations_matching(query, country, tag, false, limit).await
+}
+
+/// Directory lookups one search may combine. Guests get no more than an
+/// ordinary search already spends on its spellings and mirrors.
+const MAX_RADIO_FILTER_LOOKUPS: usize = 8;
+const MAX_GUEST_RADIO_FILTER_LOOKUPS: usize = 3;
+const MAX_RADIO_FILTER_VALUES: usize = 5;
+
+type RadioFilterLookup = (Option<String>, Option<String>);
+
+/// The directory takes one country and one tag (or a `tagList` it requires in
+/// full) per request. Several countries, or "any" of several genres, are one
+/// request for each combination. A comma in `tag` therefore means "all of".
+fn radio_filter_lookups(
+    country: Option<&str>,
+    tag: Option<&str>,
+    all_tags: bool,
+    most: usize,
+) -> Result<Vec<RadioFilterLookup>, String> {
+    let list = |value: &str| {
+        let mut parts = Vec::<String>::new();
+        for part in value
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
+            if !parts.iter().any(|kept| kept.eq_ignore_ascii_case(part)) {
+                parts.push(part.to_owned());
+            }
+        }
+        parts
+    };
+    // A country name may itself hold a comma, so only a list of codes is split.
+    let countries = match country {
+        Some(value) if list(value).iter().all(|part| is_country_code(part)) => list(value),
+        Some(value) => vec![value.to_owned()],
+        None => Vec::new(),
+    };
+    let mut tags = tag.map(list).unwrap_or_default();
+    if countries.len() > MAX_RADIO_FILTER_VALUES || tags.len() > MAX_RADIO_FILTER_VALUES {
+        return Err("Choose at most five countries and five genres".into());
+    }
+    if all_tags && tags.len() > 1 {
+        tags = vec![tags.join(",")];
+    }
+    let each = |values: Vec<String>| -> Vec<Option<String>> {
+        if values.is_empty() {
+            vec![None]
+        } else {
+            values.into_iter().map(Some).collect()
+        }
+    };
+    let (countries, tags) = (each(countries), each(tags));
+    if countries.len() * tags.len() > most {
+        return Err("Choose fewer countries or genres".into());
+    }
+    Ok(countries
+        .iter()
+        .flat_map(|country| tags.iter().map(|tag| (country.clone(), tag.clone())))
+        .collect())
+}
+
+/// Take turns between the lookups so that each country and genre is represented.
+fn merge_radio_lookups(
+    lookups: Vec<Vec<RadioDirectoryResult>>,
+    limit: usize,
+) -> Vec<RadioDirectoryResult> {
+    let mut seen = HashSet::new();
+    let mut queues: Vec<_> = lookups.into_iter().map(Vec::into_iter).collect();
+    let mut merged = Vec::new();
+    loop {
+        let mut took = false;
+        for queue in &mut queues {
+            if merged.len() == limit {
+                return merged;
+            }
+            if let Some(row) = queue.find(|row| seen.insert(row.station.id.clone())) {
+                merged.push(row);
+                took = true;
+            }
+        }
+        if !took {
+            return merged;
+        }
+    }
+}
+
+async fn fetch_radio_search(
+    client: &reqwest::Client,
+    mirror_index: usize,
+    name: String,
+    country: Option<String>,
+    tag: Option<String>,
+) -> Result<Vec<RadioBrowserStation>, String> {
+    let server = RADIO_BROWSER_SERVERS[mirror_index];
+    let mut request = client
+        .get(format!("{server}/json/stations/search"))
+        .query(&[
+            ("hidebroken", "true"),
+            ("limit", "50"),
+            ("order", "votes"),
+            ("reverse", "true"),
+        ]);
+    if !name.is_empty() {
+        request = request.query(&[("name", name.as_str())]);
+    }
+    if let Some(value) = country.as_deref() {
+        let field = if is_country_code(value) {
+            "countrycode"
+        } else {
+            "country"
+        };
+        request = request.query(&[(field, value)]);
+    }
+    if let Some(value) = tag.as_deref() {
+        let field = if value.contains(',') {
+            "tagList"
+        } else {
+            "tag"
+        };
+        request = request.query(&[(field, value)]);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| format!("Radio Browser search failed: {error}"))?;
+    read_limited_json(response, MAX_RADIO_METADATA_BYTES * 16).await
+}
+
+/// [`search_radio_stations`] where `country` and `tag` may be comma separated lists.
+pub async fn search_radio_stations_matching(
+    query: String,
+    country: Option<String>,
+    tag: Option<String>,
+    all_tags: bool,
+    limit: Option<usize>,
+) -> Result<Vec<RadioDirectoryResult>, String> {
     let query = query.trim();
     if query.chars().count() > 100 || query.chars().any(char::is_control) {
         return Err("Search query must contain at most 100 characters".into());
     }
     let query = (!query.is_empty()).then_some(query);
     let country = normalize_radio_filter(country, "Country", 80)?;
-    let tag = normalize_radio_filter(tag, "Tag", 80)?;
+    let tag = normalize_radio_filter(tag, "Tag", 200)?;
     if country.is_none() && tag.is_none() && query.map_or(true, |value| value.chars().count() < 2) {
         return Err("Enter at least two search characters, or filter by country or tag".into());
     }
+    let most = if burrata_store::storage::is_guest_call() {
+        MAX_GUEST_RADIO_FILTER_LOOKUPS
+    } else {
+        MAX_RADIO_FILTER_LOOKUPS
+    };
+    let lookups = radio_filter_lookups(country.as_deref(), tag.as_deref(), all_tags, most)?;
     let limit = limit.unwrap_or(20).clamp(1, 50);
     let client = radio_http_client(Duration::from_secs(9))?;
-    let rows = search_directory_with(query, limit, |mirror_index, variant| {
-        let country = country.as_deref();
-        let tag = tag.as_deref();
-        let client = &client;
-        async move {
-            let server = RADIO_BROWSER_SERVERS[mirror_index];
-            let mut request = client
-                .get(format!("{server}/json/stations/search"))
-                .query(&[
-                    ("hidebroken", "true"),
-                    ("limit", "50"),
-                    ("order", "votes"),
-                    ("reverse", "true"),
-                ]);
-            if !variant.is_empty() {
-                request = request.query(&[("name", variant.as_str())]);
-            }
-            if let Some(value) = country {
-                let field = if is_country_code(value) {
-                    "countrycode"
-                } else {
-                    "country"
-                };
-                request = request.query(&[(field, value)]);
-            }
-            if let Some(value) = tag {
-                request = request.query(&[("tag", value)]);
-            }
-            let response = request
-                .send()
-                .await
-                .map_err(|error| format!("Radio Browser search failed: {error}"))?;
-            read_limited_json(response, MAX_RADIO_METADATA_BYTES * 16).await
+    let mut found = Vec::new();
+    let mut last_error = None;
+    for (country, tag) in lookups {
+        match search_directory_with(query, limit, |mirror_index, variant| {
+            fetch_radio_search(&client, mirror_index, variant, country.clone(), tag.clone())
+        })
+        .await
+        {
+            Ok(rows) => found.push(rows),
+            Err(error) => last_error = Some(error),
         }
-    })
-    .await?;
-    Ok(directory_rows_for_caller(rows))
+    }
+    // Part of an answer is still an answer. None at all is a failure.
+    if found.is_empty() {
+        return Err(last_error.unwrap_or_else(|| "Radio Browser servers are unavailable".into()));
+    }
+    Ok(directory_rows_for_caller(merge_radio_lookups(found, limit)))
 }
 
 const WORLDWIDE_SAMPLE: usize = 250;
@@ -1951,6 +2075,30 @@ fn valid_video_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_countries_and_genres_become_bounded_lookups() {
+        let text = |value: &str| Some(value.to_owned());
+        assert_eq!(
+            radio_filter_lookups(Some("CA,FR"), Some("jazz, Blues,JAZZ"), false, 8).unwrap(),
+            vec![
+                (text("CA"), text("jazz")),
+                (text("CA"), text("Blues")),
+                (text("FR"), text("jazz")),
+                (text("FR"), text("Blues")),
+            ]
+        );
+        assert_eq!(
+            radio_filter_lookups(None, Some("jazz,blues"), true, 3).unwrap(),
+            vec![(None, text("jazz,blues"))]
+        );
+        assert_eq!(
+            radio_filter_lookups(Some("Korea, Republic of"), None, false, 3).unwrap(),
+            vec![(text("Korea, Republic of"), None)]
+        );
+        assert!(radio_filter_lookups(Some("CA,FR"), Some("jazz,blues"), false, 3).is_err());
+        assert!(radio_filter_lookups(Some("CA,FR,DE,IT,ES,PT"), None, false, 8).is_err());
+    }
 
     fn worldwide_fixture(index: u32, country: &str) -> Value {
         json!({

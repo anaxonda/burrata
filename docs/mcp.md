@@ -185,7 +185,8 @@ listener shares. See the [discovery guide](discovery.md) for coverage.
 
 ## Radio station control
 
-Use `search_radio_stations` with a name, country or tag. Send
+Use `search_radio_stations` with a name, country or tag. `country` and `tag` may be
+comma-separated lists; `"tagMatch":"all"` requires every tag. Send
 `{"query":"","browse":true}` to discover up to 150 stations with coordinates
 worldwide. Pass one returned station object to `add_radio_station` to save it.
 For a known stream URL, use

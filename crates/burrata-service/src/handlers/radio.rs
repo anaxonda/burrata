@@ -84,7 +84,16 @@ pub(super) fn call<'a>(
                 } else {
                     let query = optional_str_arg(&a, "query", 120)?;
                     let country = optional_str_arg(&a, "country", 80)?;
-                    let tag = optional_str_arg(&a, "tag", 80)?;
+                    let tag = optional_str_arg(&a, "tag", 200)?;
+                    let all_tags = match optional_str_arg(&a, "tagMatch", 3)?.as_deref() {
+                        None | Some("any") => false,
+                        Some("all") => true,
+                        Some(_) => {
+                            return Err(CommandError::invalid_argument(
+                                "tagMatch must be any or all",
+                            ))
+                        }
+                    };
                     if [query.as_deref(), country.as_deref(), tag.as_deref()]
                         .into_iter()
                         .all(|value| value.map_or(true, |value| value.trim().is_empty()))
@@ -94,10 +103,11 @@ pub(super) fn call<'a>(
                         ));
                     }
                     let limit = usize_arg(&a, "limit", 50)?.unwrap_or(20).clamp(1, 50);
-                    burrata_providers::radio::search_radio_stations(
+                    burrata_providers::radio::search_radio_stations_matching(
                         query.unwrap_or_default(),
                         country,
                         tag,
+                        all_tags,
                         Some(limit),
                     )
                     .await
