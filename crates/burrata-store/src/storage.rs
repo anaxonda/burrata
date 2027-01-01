@@ -913,8 +913,21 @@ pub fn guest_spotify_projection(track: &Track) -> Option<Track> {
     let id = format!("spotify:{item}");
     let source_url = format!("https://open.spotify.com/track/{item}");
     let public_text = |text: &str| text.len() <= 2048 && !text.chars().any(char::is_control);
+    // Discovery embeds the provider's original metadata one level deeper
+    // than album and playlist rows. Never let a synthesized URL or ID hide a
+    // contradiction in that metadata.
+    let catalog = &track.provenance["remoteCatalog"];
     if track.id != id
         || track.source_url != source_url
+        || catalog
+            .get("available")
+            .is_some_and(|flag| flag.as_bool() != Some(true))
+        || catalog
+            .get("trackId")
+            .is_some_and(|id| id.as_str() != Some(item.as_str()))
+        || catalog
+            .get("url")
+            .is_some_and(|url| url.as_str() != Some(source_url.as_str()))
         || track.title.trim().is_empty()
         || !public_text(&track.title)
         || !public_text(&track.artist)
@@ -19023,6 +19036,17 @@ mod tests {
             duration_seconds: None,
             ..public.clone()
         };
+        for catalog in [
+            serde_json::json!({"available":false}),
+            serde_json::json!({"trackId":"A".repeat(22)}),
+            serde_json::json!({"url":"https://open.spotify.com/track/other"}),
+        ] {
+            let contradictory = Track {
+                provenance: serde_json::json!({"remoteCatalog":catalog}),
+                ..public.clone()
+            };
+            assert!(guest_spotify_projection(&contradictory).is_none());
+        }
         store
             .cache_guest_spotify_page([&wrong_id, &wrong_url, &unavailable, &incomplete])
             .unwrap();

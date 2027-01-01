@@ -1631,6 +1631,8 @@ struct FakeSpotify(
     std::sync::atomic::AtomicUsize,
     Mutex<Option<String>>,
     std::sync::atomic::AtomicUsize,
+    // Run once after dispatch and before the provider finishes a lookup.
+    Mutex<Option<Box<dyn FnOnce() + Send>>>,
 );
 
 /// Spotify's cooldown is one per process: tests that look songs up take turns.
@@ -1648,6 +1650,11 @@ impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
         args: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         use serde_json::json;
+        if matches!(operation, "getPlaylist" | "getTrack") {
+            if let Some(change_grant) = self.3.lock().unwrap().take() {
+                change_grant();
+            }
+        }
         match operation {
             "status" => Ok(json!({"accountId":"fixture","displayName":"Host account name"})),
             "getTrack" => {
@@ -1684,6 +1691,14 @@ impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
                     "id":id,"kind":"track","title":"Public search track","subtitle":"Fixture artist",
                     "url":format!("https://open.spotify.com/track/{id}"),
                     "data":{"artist":"Fixture artist","durationSeconds":230.}
+                }]}))
+            }
+            "search" if args["kind"] == "playlist" => {
+                let id = "V".repeat(22);
+                Ok(json!({"accountId":"fixture","items":[{
+                    "id":id,"kind":"playlist","title":"Catalog mix",
+                    "url":format!("https://open.spotify.com/playlist/{id}"),"canEdit":true,
+                    "data":{"id":id,"canEdit":true,"writeCapabilities":{"add":true}}
                 }]}))
             }
             "getPlaylist" => {
@@ -2007,6 +2022,108 @@ async fn spotify_call(
         crate::remote_http::call_response(remote, &headers, Ok(axum::Json(body.unwrap())), false)
             .await;
     reply.0.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spotify_public_search_excludes_playlist_bindings_and_edit_state() {
+    use crate::guest_access::SpotifyAccess;
+    use serde_json::json;
+
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (daemon, _, remote, device, token) =
+        spotify_guest(dir.path(), Arc::new(FakeSpotify::default())).await;
+    let args = json!({"provider":"spotify","kind":"playlist","query":"Fixture"});
+    let account = spotify_call(&remote, &token, "search_remote_playlists", args.clone()).await;
+    assert!(
+        account.contains("Catalog mix") && account.contains("canEdit"),
+        "{account}"
+    );
+    let mut perms = daemon.devices.guest_permissions(&device.id).unwrap();
+    perms.spotify = SpotifyAccess::Search;
+    daemon
+        .devices
+        .set_guest_permissions(&device.id, perms)
+        .unwrap();
+    for (tool, args) in [
+        ("search_remote_playlists", args),
+        (
+            "search_source",
+            json!({"query":"Fixture","sourceIds":["spotify"],"kinds":["playlist"]}),
+        ),
+    ] {
+        let public = spotify_call(&remote, &token, tool, args).await;
+        assert!(public.contains("Catalog mix"), "{public}");
+        for field in [
+            "accountId",
+            "canEdit",
+            "writeCapabilities",
+            "imported",
+            "bindingId",
+            "collectionId",
+        ] {
+            assert!(!public.contains(field), "{tool} retained {field}: {public}");
+        }
+    }
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spotify_reads_require_the_original_live_grant_through_completion() {
+    use crate::guest_access::SpotifyAccess;
+    use serde_json::json;
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let spotify = Arc::new(FakeSpotify::default());
+    let (daemon, ctx, remote, device, token) = spotify_guest(dir.path(), spotify.clone()).await;
+    let mut search = daemon.devices.guest_permissions(&device.id).unwrap();
+    search.spotify = SpotifyAccess::Search;
+    let account_only = json!({"provider":"spotify","playlistId":"U".repeat(22)});
+    let before = spotify_call(&remote, &token, "get_remote_playlist", account_only.clone()).await;
+    assert!(before.contains("Fixture mix"), "{before}");
+
+    let devices = daemon.devices.clone();
+    let id = device.id.clone();
+    let downgraded = search.clone();
+    *spotify.3.lock().unwrap() = Some(Box::new(move || {
+        devices.set_guest_permissions(&id, downgraded).unwrap();
+    }));
+    let denied = spotify_call(&remote, &token, "get_remote_playlist", account_only).await;
+    assert!(
+        denied.contains("TOKEN_SCOPE_DENIED") && !denied.contains("Fixture mix"),
+        "{denied}"
+    );
+
+    let devices = daemon.devices.clone();
+    let id = device.id.clone();
+    *spotify.3.lock().unwrap() = Some(Box::new(move || {
+        let mut off = search.clone();
+        off.spotify = SpotifyAccess::Off;
+        devices.set_guest_permissions(&id, off).unwrap();
+        devices.set_guest_permissions(&id, search).unwrap();
+    }));
+    let denied = spotify_call(
+        &remote,
+        &token,
+        "get_remote_playlist",
+        json!({"provider":"spotify","playlistId":"V".repeat(22)}),
+    )
+    .await;
+    assert!(
+        denied.contains("TOKEN_SCOPE_DENIED") && !denied.contains("Fixture mix"),
+        "{denied}"
+    );
+
+    let devices = daemon.devices.clone();
+    *spotify.3.lock().unwrap() = Some(Box::new(move || {
+        devices.set_guest_sharing(None, None, None, true).unwrap();
+    }));
+    let song = format!("spotify:{}", "X".repeat(22));
+    let grant =
+        authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &song, false, true).await;
+    assert!(daemon.devices.paused(&device.id));
+    assert!(matches!(grant, Err(Refused::NotAllowed)));
+    daemon.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

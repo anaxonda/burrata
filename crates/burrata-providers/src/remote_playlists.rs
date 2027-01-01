@@ -3865,7 +3865,15 @@ impl RemotePlaylistService {
             .get("items")
             .and_then(Value::as_array)
             .ok_or("Provider returned an invalid search page")?;
-        let bindings = self.load_state()?.bindings;
+        // Search-only guests must not consult the host's playlist bindings.
+        let public_search = provider == "spotify"
+            && crate::storage::guest_search_scope()
+                .is_some_and(|scope| scope.public_spotify_playlist);
+        let bindings = if public_search {
+            Vec::new()
+        } else {
+            self.load_state()?.bindings
+        };
         let mut items = Vec::new();
         for row in rows {
             let mapped = if row.get("kind").and_then(Value::as_str) == Some("playlist")

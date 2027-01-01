@@ -387,7 +387,7 @@ const EXPORT_TOOLS: &[&str] = &[
     "render_portable_playlist_export",
 ];
 /// Reads of the host's signed-in Spotify or YouTube account (the `provider` argument says which).
-const ACCOUNT_PLAYLIST_TOOLS: &[&str] = &[
+pub(crate) const ACCOUNT_PLAYLIST_TOOLS: &[&str] = &[
     "list_remote_playlists",
     "get_remote_playlist",
     "search_remote_playlists",
@@ -548,13 +548,14 @@ fn public_playlist_read(perms: &GuestPermissions, name: &str, args: &Value) -> b
         && perms.youtube < YoutubeAccess::Playlists
 }
 
-/// Spotify Search can read an exact playlist only through the public verifier.
+/// Spotify Search gets public search results without bindings, and exact pages
+/// only through the public verifier.
 pub(crate) fn public_spotify_playlist_read(
     perms: &GuestPermissions,
     name: &str,
     args: &Value,
 ) -> bool {
-    name == "get_remote_playlist"
+    matches!(name, "get_remote_playlist" | "search_remote_playlists")
         && args["provider"] == "spotify"
         && perms.spotify == SpotifyAccess::Search
 }

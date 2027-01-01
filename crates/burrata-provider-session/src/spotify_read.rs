@@ -231,25 +231,62 @@ fn recording_context(data: &Value, album: &Value) -> Result<Option<Value>, ReadE
     Ok((!context.is_empty()).then(|| Value::Object(context)))
 }
 
-/// One track row. `None` when it has no id (the caller shows it as unavailable).
+// A provider item can carry both a wrapper URI and an embedded identity.
+// Check them before synthesizing a canonical track URL for a catalog row.
+pub(crate) fn wrapped_spotify_track(
+    data: &Value,
+    uid: Option<&str>,
+    wrapper: &Value,
+) -> Result<Option<Value>, ReadError> {
+    let mut uri = None;
+    for field in ["uri", "_uri"] {
+        if let Some(value) = wrapper.get(field).filter(|value| !value.is_null()) {
+            if !value.is_string() || uri.is_some() && uri != value.as_str() {
+                return Ok(None);
+            }
+            uri = value.as_str();
+        }
+    }
+    spotify_track(data, uid, uri)
+}
+
+/// One track row. Unsupported or inconsistent items keep their unavailable position.
 pub fn spotify_track(
     data: &Value,
     uid: Option<&str>,
     uri_override: Option<&str>,
 ) -> Result<Option<Value>, ReadError> {
-    let uri = first(&[data.get("uri"), data.get("_uri")])
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| uri_override.map(str::to_owned));
-    let id = first(&[data.get("id")])
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| {
-            uri.as_deref()
-                .and_then(|u| u.split(':').next_back())
-                .map(str::to_owned)
-        });
-    let Some(id) = id.filter(|i| !i.is_empty()) else {
+    if data.get("__typename").is_some_and(|kind| kind != "Track")
+        || data.get("type").is_some_and(|kind| kind != "track")
+        || data["isLocal"] == true
+        || data["is_local"] == true
+    {
+        return Ok(None);
+    }
+    let mut id = match data.get("id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if is_id22(id) => Some(id.as_str()),
+        _ => return Ok(None),
+    };
+    for uri in [data.get("uri"), data.get("_uri")]
+        .into_iter()
+        .flatten()
+        .filter(|value| !value.is_null())
+        .map(Value::as_str)
+        .chain(uri_override.map(Some))
+    {
+        let Some(item) = uri
+            .and_then(|uri| uri.strip_prefix("spotify:track:"))
+            .filter(|item| is_id22(item))
+        else {
+            return Ok(None);
+        };
+        if id.is_some_and(|id| id != item) {
+            return Ok(None);
+        }
+        id = Some(item);
+    }
+    let Some(id) = id else {
         return Ok(None);
     };
     let artists: Vec<Value> = [
@@ -477,36 +514,96 @@ fn public_playlist_verified(raw: &Value, requested_id: &str) -> bool {
             confirmed |= public;
             public
         }
-        "collaborative" | "iscollaborative" | "unlisted" | "isunlisted" => {
-            value.as_bool() == Some(false)
-        }
+        "collaborative" | "iscollaborative" | "unlisted" | "isunlisted" | "private"
+        | "isprivate" => value.as_bool() == Some(false),
         _ => true,
     };
-    for object in [raw.as_object(), raw["attributes"].as_object()]
-        .into_iter()
-        .flatten()
+    if raw
+        .as_object()
+        .is_none_or(|object| object.iter().any(|(key, value)| !check(key, value)))
     {
-        if object.iter().any(|(key, value)| !check(key, value)) {
+        return false;
+    }
+    for attributes in [&raw["attributes"], &raw["playlistAttributes"]] {
+        if attributes
+            .as_object()
+            .is_some_and(|object| object.iter().any(|(key, value)| !check(key, value)))
+        {
             return false;
         }
-    }
-    let attributes = &raw["attributes"];
-    if let Some(items) = attributes
-        .as_array()
-        .or_else(|| attributes["items"].as_array())
-    {
-        for item in items {
-            for key in ["key", "name", "label"]
-                .into_iter()
-                .filter_map(|field| item[field].as_str())
-            {
-                if !check(key, &item["value"]) {
-                    return false;
+        if let Some(items) = attributes
+            .as_array()
+            .or_else(|| attributes["items"].as_array())
+        {
+            for item in items {
+                for key in ["key", "name", "label"]
+                    .into_iter()
+                    .filter_map(|field| item[field].as_str())
+                {
+                    if !check(key, &item["value"]) {
+                        return false;
+                    }
                 }
             }
         }
     }
     confirmed
+}
+
+// Do not replace an explicit provider position with our requested offset.
+fn matches_page_offset(content: &Value, offset: u64) -> bool {
+    [content.get("offset"), content.pointer("/pagingInfo/offset")]
+        .into_iter()
+        .flatten()
+        .all(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()) == Some(offset))
+}
+
+#[cfg(test)]
+#[test]
+fn playlist_page_rejects_conflicting_reported_offsets() {
+    assert!(matches_page_offset(&json!({}), 10));
+    assert!(matches_page_offset(
+        &json!({"pagingInfo":{"offset":10}}),
+        10
+    ));
+    assert!(!matches_page_offset(&json!({"offset":0}), 10));
+    assert!(!matches_page_offset(
+        &json!({"offset":10,"pagingInfo":{"offset":0}}),
+        10
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn spotify_tracks_require_consistent_track_evidence_before_projection() {
+    let id = "A".repeat(22);
+    let uri = format!("spotify:track:{id}");
+    let other = format!("spotify:track:{}", "B".repeat(22));
+    let wrapper = json!({"_uri":uri});
+    let track = json!({"__typename":"Track", "id":id, "uri":uri});
+    assert_eq!(
+        wrapped_spotify_track(&track, None, &wrapper)
+            .unwrap()
+            .unwrap()["trackId"],
+        id
+    );
+    for data in [
+        json!({"id":id,"uri":other}),
+        json!({"id":id,"uri":uri,"_uri":other}),
+        json!({"__typename":"Episode","id":id}),
+        json!({"uri":format!("spotify:episode:{id}")}),
+        json!({"id":id,"is_local":true}),
+        json!({"id":"invalid"}),
+    ] {
+        assert!(wrapped_spotify_track(&data, None, &wrapper)
+            .unwrap()
+            .is_none());
+    }
+    assert!(
+        wrapped_spotify_track(&track, None, &json!({"uri":other,"_uri":uri}))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[cfg(test)]
@@ -523,6 +620,15 @@ fn public_playlist_requires_consistent_raw_evidence() {
         (json!({"visibility":null,"public":true}), false),
         (json!({"visibility":"unlisted","public":true}), false),
         (json!({"public":false}), false),
+        (json!({"public":true,"private":true}), false),
+        (
+            json!({"public":true,"playlistAttributes":{"visibility":"private"}}),
+            false,
+        ),
+        (
+            json!({"public":true,"attributes":[{"key":"isPrivate","value":true}]}),
+            false,
+        ),
         (
             json!({"public":true,"attributes":{"items":[{"name":"isPublic","value":false}]}}),
             false,
@@ -704,14 +810,7 @@ impl SpotifyReader<'_> {
             let wrapper = item.get("itemV2").cloned().unwrap_or_else(|| json!({}));
             let data = wrapper.get("data").cloned().unwrap_or_else(|| json!({}));
             let uid = first(&[item.get("uid"), wrapper.get("uid")]).and_then(Value::as_str);
-            let uri = first(&[
-                wrapper.get("_uri"),
-                wrapper.get("uri"),
-                data.get("_uri"),
-                data.get("uri"),
-            ])
-            .and_then(Value::as_str);
-            match spotify_track(&data, uid, uri)? {
+            match wrapped_spotify_track(&data, uid, &wrapper)? {
                 Some(track) => entries.push(track),
                 None => entries.push(json!({
                     "entryId": uid, "trackId": null,
@@ -737,6 +836,7 @@ impl SpotifyReader<'_> {
             "accountId": account,
             "playlist": playlist,
             "publicPlaylistVerified": public_playlist_verified(raw, playlist_id)
+                && matches_page_offset(&raw["content"], offset)
                 && get(raw, &["content", "items"]).is_some_and(Value::is_array)
                 && public_page_count.is_some() && public_page_count == total,
             "entries": entries,
