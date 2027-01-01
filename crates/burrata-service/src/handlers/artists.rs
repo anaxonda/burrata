@@ -198,7 +198,11 @@ pub(super) fn call<'a>(
                 let artist = artist_arg(&a)?;
                 let credentials = credentials(ctx).await?;
                 let request_id = optional_str_arg(&a, "requestId", 64)?;
-                let read = || async { ctx.artists.browse_artist_profile(&artist, &credentials).await };
+                let read = || async {
+                    ctx.artists
+                        .browse_artist_profile(&artist, &credentials)
+                        .await
+                };
                 let mut profile = match (&ctx.provider_reads, request_id) {
                     (Some(reads), Some(id)) => reads.run(Some(id), read).await,
                     _ => read().await,

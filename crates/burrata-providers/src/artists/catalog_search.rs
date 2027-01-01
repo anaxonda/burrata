@@ -159,10 +159,7 @@ impl ArtistService {
             Some((data, rows))
         });
         if cold {
-            self.search_backoff
-                .lock()
-                .ok()?
-                .record(validated.is_some());
+            self.search_backoff.lock().ok()?.record(validated.is_some());
         }
         let (data, mut rows) = validated?;
         let more = rows.len() > size as usize;

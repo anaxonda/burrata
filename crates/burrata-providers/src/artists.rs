@@ -555,10 +555,7 @@ impl ArtistService {
         // Place lookups run inside a total time limit, so they wait less.
         let places = rate_target == Some("musicbrainz-places");
         let mut waited = 0u64;
-        let retry = !matches!(
-            rate_target,
-            Some("musicbrainz-search" | "discogs-history")
-        );
+        let retry = !matches!(rate_target, Some("musicbrainz-search" | "discogs-history"));
         let client = if matches!(rate_target, Some("musicbrainz-places" | "discogs-history")) {
             places::public_client().map_err(|_| (None, "Catalog temporarily unavailable".into()))?
         } else {

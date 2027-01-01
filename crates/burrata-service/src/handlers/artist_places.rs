@@ -50,9 +50,10 @@ fn provider_error(provider: &str, error: PlaceError) -> CommandError {
         PlaceError::Unavailable => {
             CommandError::failed(format!("{provider} is temporarily unavailable"))
         }
-        PlaceError::Busy => {
-            CommandError::new(ErrorCode::Busy, "MusicBrainz is busy. Try again in a moment.")
-        }
+        PlaceError::Busy => CommandError::new(
+            ErrorCode::Busy,
+            "MusicBrainz is busy. Try again in a moment.",
+        ),
         PlaceError::InvalidResponse => CommandError::new(
             ErrorCode::InvalidResponse,
             format!("{provider} returned incomplete artist discovery metadata"),

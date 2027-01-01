@@ -75,7 +75,9 @@ impl ArtistService {
     /// the copy lacks. Guests and previews make no requests of their own here.
     fn enrich(&self, path: String, inc: &'static str, cache: &'static str, key: String, ttl: u64) {
         if crate::storage::is_guest_call()
-            || burrata_store::storage::GUEST_CATALOG.try_with(|_| ()).is_ok()
+            || burrata_store::storage::GUEST_CATALOG
+                .try_with(|_| ())
+                .is_ok()
         {
             return;
         }
@@ -95,8 +97,7 @@ impl ArtistService {
         artist: Option<&ArtistRef>,
         credentials: &ArtistCredentials,
     ) -> Result<Vec<Track>, String> {
-        let official =
-            || self.get_release_tracks_with_artist_hint(release, artist, credentials);
+        let official = || self.get_release_tracks_with_artist_hint(release, artist, credentials);
         let id = release.release.id.as_str();
         if release.release.provider != "musicbrainz"
             || crate::storage::catalog_request_is_read_only()
@@ -108,15 +109,18 @@ impl ArtistService {
         {
             return official().await;
         }
-        let (group, edition) = match trusted_musicbrainz_release_entity(&release.source_url, id)
-            .as_deref()
-        {
-            Some("release-group") => (Some(id), self.known_edition(id)),
-            Some("release") => (None, Some(id.to_owned())),
-            _ => return official().await,
-        };
+        let (group, edition) =
+            match trusted_musicbrainz_release_entity(&release.source_url, id).as_deref() {
+                Some("release-group") => (Some(id), self.known_edition(id)),
+                Some("release") => (None, Some(id.to_owned())),
+                _ => return official().await,
+            };
         if let Some(edition) = &edition {
-            if self.store.get_provider_cache(OFFICIAL_TRACKS, edition)?.is_some() {
+            if self
+                .store
+                .get_provider_cache(OFFICIAL_TRACKS, edition)?
+                .is_some()
+            {
                 return official().await;
             }
         }
@@ -236,9 +240,7 @@ impl ArtistService {
             }
             let raw = self.copy_get(&format!("artist/{id}")).await?;
             let data = crate::lidarr_metadata::artist_page(&raw, id)?;
-            let _ = self
-                .store
-                .set_provider_cache(ARTIST, id, &data, COPY_TTL);
+            let _ = self.store.set_provider_cache(ARTIST, id, &data, COPY_TTL);
             Some(data)
         };
         let mut result = copy_first(copy(false), self.musicbrainz_artist_relations(id)).await;
@@ -270,7 +272,10 @@ impl ArtistService {
         offset: u32,
     ) -> Result<((Vec<ArtistReleaseRef>, bool, u32, bool), bool), String> {
         let official = async {
-            Ok::<_, String>((self.fetch_musicbrainz_album_index(mbid, offset).await?, false))
+            Ok::<_, String>((
+                self.fetch_musicbrainz_album_index(mbid, offset).await?,
+                false,
+            ))
         };
         if offset != 0
             || crate::storage::catalog_request_is_read_only()
@@ -305,9 +310,7 @@ impl ArtistService {
             None => {
                 let raw = self.copy_get(&format!("artist/{mbid}")).await?;
                 let data = crate::lidarr_metadata::release_groups(&raw, mbid, MAX_ALBUMS)?;
-                let _ = self
-                    .store
-                    .set_provider_cache(ALBUMS, mbid, &data, COPY_TTL);
+                let _ = self.store.set_provider_cache(ALBUMS, mbid, &data, COPY_TTL);
                 data
             }
         };
