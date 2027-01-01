@@ -10,11 +10,11 @@
   } = $props();
 
   const choices = {
-    radio: ["Radio", "Stations by country and genre"],
-    concerts: ["Concerts", "Live shows and setlists"],
-    venues: ["Venues", "Places an artist has played"],
-    works: ["Works", "Composers and recordings"],
-    places: ["By place", "Where artists began or are associated"],
+    radio: "Radio",
+    concerts: "Concerts",
+    venues: "Venues",
+    works: "Works",
+    places: "By place",
   } as const;
   const suggestion = $derived(discoveryShortcut(draft, destinations));
 </script>
@@ -22,7 +22,6 @@
 {#if idle}
   <section aria-label="Browse music" class="explore">
     {#each destinations as id (id)}
-      {@const [title, detail] = choices[id]}
       <button type="button" class={id} onclick={() => onOpen(id, "")}>
         <svg viewBox="0 0 96 56" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           {#if id === "radio"}
@@ -46,8 +45,7 @@
             <path d="M32 38V17m21 10V7l19 6v21M53 11l19 6"/>
           {/if}
         </svg>
-        <strong>{title}</strong>
-        <span>{detail}</span>
+        <strong>{choices[id]}</strong>
       </button>
     {/each}
   </section>
@@ -60,22 +58,23 @@
 
 <style>
   .explore {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    padding: 14px var(--search-inline-inset, 12px);
-    max-width: 68rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 6px;
+    padding: 4px 0;
+    min-width: 0;
   }
   .explore button {
     --tint: var(--accent);
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: flex-start;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
     min-width: 0;
-    text-align: left;
+    max-width: 100%;
+    text-align: start;
     white-space: normal;
-    padding: clamp(12px, 2.4cqi, 22px);
+    padding: 4px 9px;
     border: 1px solid var(--border);
     border-color: color-mix(in srgb, var(--tint) 28%, var(--border));
     background: var(--surface);
@@ -87,10 +86,10 @@
   .explore .concerts { --tint: color-mix(in srgb, #f09a5b 83%, var(--text)); }
   .explore .venues { --tint: color-mix(in srgb, #659ed3 83%, var(--text)); }
   .explore .works { --tint: color-mix(in srgb, #b087df 83%, var(--text)); }
-  .explore svg { width: 74px; height: 44px; margin: 0 0 8px -5px; color: var(--tint); }
-  .explore strong { font-size: 1.08rem; letter-spacing: -.015em; }
-  .explore button span { font-size: .86rem; font-weight: 400; line-height: 1.36; color: var(--muted); }
+  .explore svg { flex: none; width: 25px; height: 18px; color: var(--tint); }
+  .explore strong { font-size: .9rem; }
   .explore button:hover, .explore button:focus-visible { border-color: var(--tint); background: color-mix(in srgb, var(--tint) 13%, var(--surface)); }
+  .explore button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .intent {
     display: flex;
     gap: 12px;
@@ -102,11 +101,6 @@
     overflow-wrap: anywhere;
     white-space: normal;
     border-color: var(--accent);
-  }
-  @container search-pane (min-width: 780px) {
-    .explore { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; padding-top: 20px; }
-    .explore svg { width: 92px; height: 54px; margin-bottom: 20px; }
-    .explore strong { font-size: 1.25rem; }
   }
   @container search-pane (max-width: 599px) {
     .explore { padding-inline: 12px; }

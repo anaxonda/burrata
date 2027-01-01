@@ -9,6 +9,7 @@ vi.mock("./lib/api", () => ({ call: apiCall, desktop: () => true }));
 const layout = vi.hoisted(() => ({ phone: true }));
 vi.mock("./lib/phone.svelte", () => ({ isPhone: () => layout.phone, isSmallPhone: () => false, PHONE_MAX_WIDTH: 699, PHONE_QUERY: "(max-width: 699px)" }));
 import SearchPanel from "./SearchPanel.svelte";
+import { SEARCH_HISTORY_KEY } from "./lib/search-history";
 import { chooseSort, setDirection, sortRow } from "./test-list-controls";
 
 let destroy: (() => void) | undefined;
@@ -72,11 +73,11 @@ describe("SearchPanel on a phone", () => {
 
   it("keeps all allowed shortcuts reachable without horizontal tab scrolling or extra searches", async () => {
     const onOpenDiscovery = vi.fn();
-    const { target, searchSource } = render({ discoveryDestinations: ["radio", "works"], onOpenDiscovery });
+    const { target, searchSource } = render({ discoveryDestinations: ["radio", "concerts", "venues", "works", "places"], onOpenDiscovery });
     await settle();
     const actions = target.querySelectorAll<HTMLButtonElement>('[aria-label="Browse music"] button');
-    expect(Array.from(actions, action => action.querySelector("strong")?.textContent)).toEqual(["Radio", "Works"]);
-    actions[1]!.click();
+    expect(Array.from(actions, action => action.textContent?.trim())).toEqual(["Radio", "Concerts", "Venues", "Works", "By place"]);
+    actions[3]!.click();
     expect(onOpenDiscovery).toHaveBeenCalledWith("works", "");
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "Radio stations in Canada";
@@ -88,6 +89,19 @@ describe("SearchPanel on a phone", () => {
     expect(onOpenDiscovery).toHaveBeenCalledWith("radio", "", { country: "CA" });
     expect(input.value).toBe("Radio stations in Canada");
     expect(searchSource).not.toHaveBeenCalled();
+  });
+
+  it("shows saved recent searches on the idle desktop, without submitting or changing history", async () => {
+    layout.phone = false;
+    const history = JSON.stringify({ version: 1, entries: [
+      { query: "A recent search", kind: "all", mode: "online", sourceChoice: "all", customSourceIds: [], savedAt: 1 },
+    ] });
+    storage.set(SEARCH_HISTORY_KEY, history);
+    const { target, searchSource } = render({ discoveryDestinations: ["places"], onOpenDiscovery: vi.fn() });
+    await settle();
+    expect(target.querySelector('section[aria-label="Recent searches"] button')?.textContent).toBe("A recent search");
+    expect(searchSource).not.toHaveBeenCalled();
+    expect(storage.get(SEARCH_HISTORY_KEY)).toBe(history);
   });
 
   it("empties the box with its ✕ and keeps it ready for typing", async () => {
