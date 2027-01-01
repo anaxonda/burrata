@@ -39,6 +39,8 @@
     if (option.disabled) return;
     if (option.id === field && !option.fixed) onchange(field, dir === "asc" ? "desc" : "asc");
     else if (option.id !== field) onchange(option.id, option.defaultDir ?? sortDirectionLabels(option.id).defaultDir);
+    // A list of preset orders has no direction to adjust after making a choice.
+    if (option.fixed && enabled.every(item => item.fixed)) close();
   }
   function close() { open = false; trigger?.focus(); }
   // A click outside only closes this: it must not also play the song row underneath.

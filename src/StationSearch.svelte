@@ -31,6 +31,7 @@
   import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
   import { call } from "./lib/api";
   import { stationCountries } from "./lib/radio-countries";
+  import SortMenu from "./SortMenu.svelte";
   import { modalDialog } from "./lib/modal-dialog";
   import { preferredStationBrowseView, rememberStationBrowseView, sortStationResults, stationGenreSuggestions, type StationBrowseView } from "./lib/radio-browser-view";
   import { fitRadioMap, limitMapView, stationPoint, worldView } from "./lib/radio-map";
@@ -317,18 +318,17 @@
         <div class="station-results-heading">
           <h2>{shown.length} {shown.length === 1 ? "station" : "stations"}</h2>
           <div class="station-result-filters">
-          <label>Sort loaded stations
-            <select aria-label="Sort loaded stations" value={resultSort} onchange={event => {
-              const next = event.currentTarget.value;
-              if (next !== "match" && next !== "name" && next !== "popular") return;
-              resultSort = next;
+          <SortMenu label="Sort loaded stations" showOrder field={resultSort} dir="asc" defaultField="match"
+            options={[
+              { id: "match", label: "Best match", fixed: true, group: "Order" },
+              { id: "popular", label: "Popular", fixed: true, group: "Order" },
+              { id: "name", label: "A–Z", fixed: true, group: "Order" },
+            ]}
+            onchange={order => {
+              if (order !== "match" && order !== "name" && order !== "popular") return;
+              resultSort = order;
               announceDraft();
-            }}>
-              <option value="match">Best match</option>
-              <option value="popular">Popular</option>
-              <option value="name">A–Z</option>
-            </select>
-          </label>
+            }} />
           {#if canFilterRegion || regionFilter}
             <label>Region in results
               <select aria-label="Region in station results" value={regionFilter} onchange={event => changeRegion(event.currentTarget.value)}>
@@ -391,7 +391,7 @@
   .station-directory-content { display: grid; gap: 12px; margin-block-start: 9px; align-items: start; }
   .station-map-panel, .station-search-results { min-width: 0; }
   .station-results-heading { margin-block-end: 7px; }
-  .station-result-filters { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+  .station-result-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 12px; min-width: 0; }
   .station-result-filters label { flex: 1 1 auto; }
   h2 { margin: 0; font-size: 15px; color: var(--text); }
   .map-placeholder { display: grid; place-items: center; min-height: 11rem; border-radius: var(--button-radius, 8px); background: var(--raised); color: var(--muted); }

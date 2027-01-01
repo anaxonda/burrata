@@ -168,7 +168,7 @@
   .group-count { overflow-wrap: anywhere; }
   .decades small { grid-column: 2 / -1; }
   .activity-bar { height: .38rem; background: var(--raised); }
-  .activity-bar::before { content: ""; display: block; width: var(--bar-width); height: 100%; background: var(--accent); }
+  .activity-bar::before { content: ""; display: block; width: var(--bar-width); height: 100%; background: var(--accent); color: var(--accent-ink); }
   .versions { min-width: 0; max-width: 100%; margin: 0; }
   .versions summary { cursor: pointer; width: fit-content; padding-block: .3rem; }
   .versions ul { display: grid; gap: .5rem; padding: .25rem 0; list-style: none; }

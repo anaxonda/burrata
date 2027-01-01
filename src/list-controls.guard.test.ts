@@ -18,6 +18,7 @@ const ALLOWED: Record<string, string> = {
   "SearchPanel.svelte: Reset filters": "clears the shared search options and result filter",
   "StationSearch.svelte: Station country filter Country": "term of the online station directory query, sent with its search form",
   "StationSearch.svelte: Station genre filter Genre": "term of the online station directory query, sent with its search form",
+  "StationSearch.svelte: Station genre filter": "same online directory query term with a separate label and genre suggestions",
   "PlaybackQueuePanel.svelte: Sort upcoming tracks": "labelled wrapper around the shared SortMenu",
   "ArtistPage.svelte: Clear filters": "empty-result action that resets the shared state",
   "DirectoryBrowser.svelte: Hide filter and sort Filter and sort…": "phone menu row that shows the shared bar",

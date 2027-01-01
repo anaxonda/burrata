@@ -18,6 +18,7 @@
   import PageError from "./PageError.svelte";
   import Tabs from "./Tabs.svelte";
   import RegionalSongChart from "./RegionalSongChart.svelte";
+  import SortMenu from "./SortMenu.svelte";
   import { initialRegionalChart, type RegionalChartEntry } from "./lib/regional-song-chart-types";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import {
@@ -64,6 +65,7 @@
   const validGenre = $derived(/[\p{L}\p{N}]/u.test(trimmedGenre) && Array.from(trimmedGenre).length <= PLACE_GENRE_LIMIT);
   const rows = $derived(artistPlaceRows(browser, allowLibrary));
   const hasCatalog = $derived(browser.source === "all");
+  const sortAvailable = $derived((!progress || progress.kind === "popularity") && browser.places.some(place => place.catalog.items.length));
   const slots = $derived(PLACE_ROWS - loadedArtistPlaceRows(browser));
   const countries = $derived(browser.places.length > 0 && browser.places.every(place => isCountry(place.area)));
   const selectedIds = $derived(new Set(browser.places.map(place => place.area.mbid)));
@@ -254,7 +256,8 @@
   }
 
   function chooseSort(sort: PlaceSort) {
-    if (progress || sort === browser.sort) return;
+    if (!sortAvailable || sort === browser.sort) return;
+    if (progress?.kind === "popularity") clearProgress();
     browser = { ...browser, sort };
     if (sort === "popular") void loadPopularity();
   }
@@ -402,12 +405,10 @@
         </label>
         {@render artistSource()}
         {#if hasCatalog && allowPopularity}
-          <label>Sort
-            <select value={browser.sort} onchange={event => chooseSort(event.currentTarget.value as PlaceSort)}
-              disabled={Boolean(progress) || !browser.places.some(place => place.catalog.items.length)}>
-              <option value="name">A–Z</option><option value="popular">Popular</option>
-            </select>
-          </label>
+          <SortMenu label="Sort artists" showOrder field={browser.sort} dir="asc" defaultField="name"
+            options={[{ id: "name", label: "A–Z", fixed: true, group: "Order" }, { id: "popular", label: "Popular", fixed: true, group: "Order" }]}
+            disabled={!sortAvailable}
+            onchange={order => { if (order === "name" || order === "popular") chooseSort(order); }} />
         {/if}
         <form class="genre" aria-label="Filter artists by genre" onsubmit={event => { event.preventDefault(); if (validGenre) chooseGenre(trimmedGenre); }}>
           <label class="place-query">Genre tag

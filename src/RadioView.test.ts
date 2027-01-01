@@ -369,8 +369,15 @@ describe("RadioView for a guest", () => {
       await settle();
       const names = () => [...document.querySelectorAll(".station-result-copy strong")].map(row => row.textContent);
       const pins = () => [...document.querySelectorAll(".map-pin")].map(pin => pin.getAttribute("aria-label"));
-      const order = () => document.querySelector<HTMLSelectElement>('[aria-label="Sort loaded stations"]')!;
-      const setOrder = async (sort: string) => { order().value = sort; order().dispatchEvent(new Event("change", { bubbles: true })); await settle(); };
+      const order = () => document.querySelector<HTMLButtonElement>('.sort-menu-button[aria-label^="Sort loaded stations"]')!;
+      const setOrder = async (sort: string) => {
+        order().click();
+        await settle();
+        expect(order().getAttribute("aria-expanded")).toBe("true");
+        document.querySelector<HTMLButtonElement>(`[data-sort="${sort}"]`)!.click();
+        await settle();
+        expect(order().getAttribute("aria-expanded")).toBe("false");
+      };
       expect(names()).toEqual(["Echo", "Zulu", "Alpha", "Bravo", "Delta"]);
       document.querySelector<HTMLButtonElement>('[aria-label="Select Zulu on map"]')!.click();
       await settle();
@@ -386,7 +393,7 @@ describe("RadioView for a guest", () => {
       const restored = { ...onDraft.mock.lastCall![0], found: rows };
       cleanup?.();
       await show({ directory: { ...directory, search: restored } });
-      expect(order().value).toBe("name");
+      expect(order().textContent?.trim()).toBe("A–Z");
       expect(document.querySelector('[aria-label="Zulu"]')?.getAttribute("aria-current")).toBe("true");
       await setOrder("match");
       expect(names()).toEqual(["Echo", "Zulu", "Alpha", "Bravo", "Delta"]);

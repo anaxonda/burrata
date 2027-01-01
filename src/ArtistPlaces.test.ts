@@ -49,6 +49,15 @@ function setup(props: Record<string, unknown>) {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     },
     choose: (name: string) => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Matching places"] button')].find(node => node.textContent?.includes(name))!.click(),
+    sort: async (value: string) => {
+      const button = target.querySelector<HTMLButtonElement>('.sort-menu-button[aria-label^="Sort artists"]')!;
+      button.click();
+      await tick();
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      document.querySelector<HTMLButtonElement>(`[data-sort="${value}"]`)!.click();
+      await tick();
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+    },
     select: (label: string, value: string) => {
       const select = [...target.querySelectorAll<HTMLSelectElement>("select")].find(node => node.parentElement?.textContent?.trim().startsWith(label))!;
       select.value = value;
@@ -97,6 +106,35 @@ it("confirms the exact area, retains sparse continuation, and restores a guest p
   expect(call).toHaveBeenCalledTimes(3);
 });
 
+it("returns keyboard focus to Sort and allows A–Z while listener counts are pending", async () => {
+  let finish!: (value: unknown) => void;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const call = vi.fn().mockReturnValueOnce(pending);
+  const initialState = { ...initialArtistPlaces(), places: [
+    { ...emptyPlaceBrowse(place), catalog: { items: [artist(catalogA, "Alpha"), artist(catalogB, "Zulu")], nextOffset: null } },
+  ] };
+  const view = setup({ call, initialState, allowPopularity: true, allowLibrary: false });
+  await settle();
+  const trigger = view.target.querySelector<HTMLButtonElement>(".sort-menu-button")!;
+  trigger.focus();
+  trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  await settle();
+  const popular = document.querySelector<HTMLButtonElement>('[data-sort="popular"]')!;
+  popular.focus();
+  popular.click();
+  await settle();
+  expect(call).toHaveBeenCalledWith("get_artist_popularity", { artistMbids: [catalogA, catalogB] });
+  expect(trigger.disabled).toBe(false);
+  expect(document.activeElement).toBe(trigger);
+  await view.sort("name");
+  finish({ items: [{ mbid: catalogB, listeners: 5 }] });
+  await settle();
+  expect(view.api.captureNavigation()).toMatchObject({ sort: "name", popularity: {} });
+  expect(view.rows()[0]?.textContent).toContain("Alpha");
+  expect(view.target.textContent).not.toContain("Looking up listener counts");
+  expect(call).toHaveBeenCalledTimes(1);
+});
+
 it("merges exact local membership and sends only public artist IDs to optional popularity", async () => {
   const call = vi.fn(async (tool: string) => {
     if (tool === "search_artist_areas") return { items: [place], nextOffset: null };
@@ -114,11 +152,11 @@ it("merges exact local membership and sends only public artist IDs to optional p
   expect(call).toHaveBeenCalledTimes(3);
   expect(call).toHaveBeenLastCalledWith("library_artists_by_area", { areaMbid: place.mbid, relationship: "any", limit: 25, offset: 0, artistMbids: [catalogA, catalogB] });
   expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Alpha", "Private Row", "Zulu"]);
-  view.select("Sort", "popular");
+  await view.sort("popular");
   await settle();
   expect(call).toHaveBeenLastCalledWith("get_artist_popularity", { artistMbids: [catalogA, catalogB] });
   expect(view.rows()[0]!.textContent).toContain("Zulu");
-  view.select("Sort", "name");
+  await view.sort("name");
   view.select("Artist source", "library");
   await settle();
   expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Private Row", "Zulu"]);
@@ -188,7 +226,7 @@ it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide pop
   expect(call).toHaveBeenLastCalledWith("list_artists_by_area", {
     areaMbid: chile.mbid, relationship: "any", genre: "Folk", offset: 0, limit: 25,
   });
-  view.select("Sort", "popular");
+  await view.sort("popular");
   await settle();
   expect(call).toHaveBeenLastCalledWith("get_artist_popularity", { artistMbids: [catalogA] });
   view.button("Add country")!.click();
