@@ -155,6 +155,106 @@ fn slot(track: &Track) -> Option<String> {
     )))
 }
 
+pub const SPOTIFY_EDITION: &str =
+    "Reopen the complete Spotify album and check that its tracks belong to this edition.";
+
+// A track ID may have been cached by a different album, playlist or artist
+// page. Only an exact local album occurrence is a usable offline seed.
+fn spotify_position(row: &Track, album: &str) -> Option<usize> {
+    use burrata_core::spotify_catalog_identity::valid_spotify_id;
+    let p = &row.provenance;
+    let position = usize::try_from(p["position"].as_u64()?).ok()?;
+    if row.provider != "spotify"
+        || !valid_spotify_id(album)
+        || !valid_spotify_id(&row.provider_id)
+        || row.id != format!("spotify:{}", row.provider_id)
+        || row.source_url != format!("https://open.spotify.com/track/{}", row.provider_id)
+        || p["albumId"] != album
+        || p["positionScope"] != "album"
+        || p["remotePlaylist"] != true
+        || !(1..=MAX_TRACKS).contains(&position)
+        || p["remoteEntryId"] != format!("album_{album}_{}", position - 1)
+        || p.get("albumUri")
+            .is_some_and(|uri| uri != &format!("spotify:album:{album}"))
+        || p["manualFields"]
+            .as_object()
+            .is_some_and(|fields| fields.values().any(|v| v == true))
+        || row.title.trim().is_empty()
+        || row.artist.trim().is_empty()
+        || !row
+            .duration_seconds
+            .is_some_and(|n| n.is_finite() && n > 0.)
+    {
+        return None;
+    }
+    Some(position - 1)
+}
+
+pub fn matches_spotify_album(row: &Track, album: &str) -> bool {
+    spotify_position(row, album).is_some() && slot(row).is_some()
+}
+
+// Keep the recording fingerprint used by refusals. Bind the stronger source
+// occurrence to the ordered slots in the approved cache digest.
+fn spotify_slot(row: &Track, album: &str, index: usize) -> Option<String> {
+    if spotify_position(row, album)? != index {
+        return None;
+    }
+    let p = &row.provenance;
+    Some(hash(&(
+        slot(row)?,
+        index,
+        &row.title,
+        &row.artist,
+        &row.album,
+        &p["artistCredits"],
+        &p["recordingContext"],
+        &p["libraryAlbumSnapshot"],
+        row.disc_total,
+        row.track_total,
+    )))
+}
+
+fn spotify_facts(
+    store: &Store,
+    track: &Track,
+    album: &str,
+    page: crate::remote_playlists::RemoteAlbumTracksPage,
+) -> Result<AlbumFacts, String> {
+    let total = page.tracks.len();
+    let index = spotify_position(track, album).ok_or(SPOTIFY_EDITION)?;
+    if page.provider != "spotify"
+        || page.album.id != album
+        || page.next_cursor.is_some()
+        || !(1..=MAX_TRACKS).contains(&total)
+        || page.total != Some(total)
+        || page.album.total_tracks != Some(total)
+        || page.album.artists.is_empty()
+        || page.tracks.get(index).map(|row| &row.id) != Some(&track.id)
+    {
+        return Err(SPOTIFY_EDITION.into());
+    }
+    let ids: Vec<_> = page.tracks.iter().map(|row| row.id.clone()).collect();
+    let songs = store.get_tracks(&ids)?;
+    if songs.len() != total || ids.iter().collect::<HashSet<_>>().len() != total {
+        return Err(SPOTIFY_EDITION.into());
+    }
+    for (i, (remote, local)) in page.tracks.iter().zip(&songs).enumerate() {
+        let exact = spotify_slot(remote, album, i).ok_or(SPOTIFY_EDITION)?;
+        if remote.album.as_ref() != Some(&page.album.title)
+            || spotify_slot(local, album, i).as_ref() != Some(&exact)
+            || (i == index && spotify_slot(track, album, i).as_ref() != Some(&exact))
+        {
+            return Err(SPOTIFY_EDITION.into());
+        }
+    }
+    Ok(AlbumFacts {
+        title: page.album.title,
+        artists: page.album.artists,
+        songs,
+    })
+}
+
 fn current(store: &Store, track: &Track) -> Option<Binding> {
     let key = edition(track)?;
     let choice = decision_for_key(store, &key);
@@ -237,6 +337,7 @@ fn eligible_caption(track: &Track, video: &Track) -> bool {
 }
 
 struct Proposal {
+    spotify_album: Option<String>,
     mapping: Mapping,
     review: Value,
 }
@@ -333,6 +434,7 @@ fn propose(
     let review = json!({"id":id,"title":source.title,"owner":source.owner,"album":facts.title,
         "artist":facts.artists.first().unwrap_or(&track.artist),"songs":rows,"eligibleCount":source.songs.len(),"total":tracks.len(),"reviewId":null});
     Ok(Proposal {
+        spotify_album: None,
         mapping: Mapping {
             source,
             slots,
@@ -375,14 +477,36 @@ fn local_album(store: &Store, track: &Track) -> Option<AlbumFacts> {
     })
 }
 
+impl Proposal {
+    fn bind_spotify(&mut self, album: &str, facts: &AlbumFacts) -> Result<(), String> {
+        for (i, (_, proof)) in self.mapping.slots.iter_mut().enumerate() {
+            *proof = spotify_slot(&facts.songs[i], album, i).ok_or(SPOTIFY_EDITION)?;
+        }
+        self.spotify_album = Some(album.to_owned());
+        Ok(())
+    }
+}
+
 async fn load(
     store: &Store,
     lookup: &dyn AlbumLookup,
     track: &Track,
     id: &str,
+    spotify_album: Option<&str>,
 ) -> Result<Proposal, String> {
     let load = async {
-        let facts = if let Some(local) = local_album(store, track) {
+        let facts = if let Some(album) = spotify_album {
+            if !matches_spotify_album(track, album) {
+                return Err(SPOTIFY_EDITION.into());
+            }
+            let service = lookup.spotify().ok_or(SPOTIFY_EDITION)?;
+            let page = crate::storage::with_read_only_catalog_request(
+                service.spotify_link_album(album, MAX_TRACKS),
+            )
+            .await
+            .map_err(|_| SPOTIFY_EDITION)?;
+            spotify_facts(store, track, album, page)?
+        } else if let Some(local) = local_album(store, track) {
             local
         } else {
             crate::storage::with_read_only_catalog_request(lookup.album_of(track.clone()))
@@ -397,7 +521,11 @@ async fn load(
         let (text, videos) = read_playlist(id, &store.settings()?)
             .await
             .map_err(|_| NETWORK)?;
-        propose(store, track, id, &facts, text, &videos)
+        let mut proposal = propose(store, track, id, &facts, text, &videos)?;
+        if let Some(album) = spotify_album {
+            proposal.bind_spotify(album, &facts)?;
+        }
+        Ok(proposal)
     };
     tokio::time::timeout(BUDGET, load)
         .await
@@ -407,6 +535,8 @@ async fn load(
 // Opaque tokens cannot be replayed by another host or for another track.
 // Only the mapping lives here, never the submitted address or credentials.
 struct Review {
+    spotify_album: Option<String>,
+    epoch: u64,
     token: String,
     created: Instant,
     host: Weak<Store>,
@@ -427,8 +557,19 @@ fn invalidate(store: &Store, key: &str) {
     pending().retain(|r| r.key != key || !std::ptr::eq(r.host.as_ptr(), store));
 }
 
+#[cfg(test)]
 fn review(store: &Arc<Store>, track: &Track, proposal: Proposal) -> Result<Value, String> {
+    review_at(store, track, proposal, store.sync_restore_epoch())
+}
+
+fn review_at(
+    store: &Arc<Store>,
+    track: &Track,
+    proposal: Proposal,
+    epoch: u64,
+) -> Result<Value, String> {
     let Proposal {
+        spotify_album,
         mapping,
         mut review,
     } = proposal;
@@ -441,6 +582,8 @@ fn review(store: &Arc<Store>, track: &Track, proposal: Proposal) -> Result<Value
             reviews.remove(0);
         }
         reviews.push(Review {
+            spotify_album,
+            epoch,
             token,
             host: Arc::downgrade(store),
             key: edition(track).ok_or(EDITION)?,
@@ -459,13 +602,37 @@ pub async fn preview(
     track: &Track,
     url: &str,
 ) -> Result<Value, String> {
+    preview_for(store, lookup, track, url, None).await
+}
+
+pub async fn preview_for(
+    store: &Arc<Store>,
+    lookup: &dyn AlbumLookup,
+    track: &Track,
+    url: &str,
+    spotify_album: Option<&str>,
+) -> Result<Value, String> {
+    let epoch = store.sync_restore_epoch();
     let id = playlist_id(url)?;
     slot(track).ok_or(EDITION)?;
-    let proposal = load(store, lookup, track, &id).await?;
-    review(store, track, proposal)
+    let proposal = load(store, lookup, track, &id, spotify_album).await?;
+    if store.sync_restore_epoch() != epoch {
+        return Err(STALE.into());
+    }
+    review_at(store, track, proposal, epoch)
 }
 
 pub fn confirm(store: &Arc<Store>, track: &Track, id: &str, token: &str) -> Result<Value, String> {
+    confirm_for(store, track, id, token, None)
+}
+
+pub fn confirm_for(
+    store: &Arc<Store>,
+    track: &Track,
+    id: &str,
+    token: &str,
+    spotify_album: Option<&str>,
+) -> Result<Value, String> {
     let key = edition(track).ok_or(STALE)?;
     let seed = slot(track).ok_or(STALE)?;
     let review = {
@@ -474,6 +641,7 @@ pub fn confirm(store: &Arc<Store>, track: &Track, id: &str, token: &str) -> Resu
             .iter()
             .position(|r| {
                 r.token == token
+                    && r.spotify_album.as_deref() == spotify_album
                     && r.host.ptr_eq(&Arc::downgrade(store))
                     && r.mapping.source.id == id
                     && r.seed == seed
@@ -482,8 +650,10 @@ pub fn confirm(store: &Arc<Store>, track: &Track, id: &str, token: &str) -> Resu
         reviews.remove(pos)
     };
     let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let _write = store.try_library_write()?;
     let mut choice = decision_for_key(store, &key);
-    if choice.link != review.previous
+    if store.sync_restore_epoch() != review.epoch
+        || choice.link != review.previous
         || choice
             .refused
             .iter()
@@ -499,11 +669,18 @@ pub fn confirm(store: &Arc<Store>, track: &Track, id: &str, token: &str) -> Resu
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
     let current_rows = store.get_tracks(&ids)?;
+    if spotify_album.is_some() && current_rows.len() != ids.len() {
+        return Err(STALE.into());
+    }
     for (index, (id, expected)) in mapping.slots.iter().enumerate() {
         // A preview does not import the release. Rows absent locally can
         // only play if their exact catalog occurrence is requested later.
         if let Some(row) = current_rows.iter().find(|row| &row.id == id) {
-            if slot(row).as_ref() != Some(expected)
+            let proof = match spotify_album {
+                Some(album) => spotify_slot(row, album, index),
+                None => slot(row),
+            };
+            if proof.as_ref() != Some(expected)
                 || mapping
                     .source
                     .songs
@@ -556,10 +733,15 @@ pub(super) fn selected(
         .iter()
         .find(|s| {
             s.aligned_occurrence.as_ref() == Some(&wanted)
-                && mapping
-                    .slots
-                    .get(s.song)
-                    .is_some_and(|(id, s)| id == &track.id && s == &wanted)
+                && mapping.slots.get(s.song).is_some_and(|(id, proof)| {
+                    id == &track.id
+                        && (proof == &wanted
+                            || track.provenance["albumId"]
+                                .as_str()
+                                .and_then(|album| spotify_slot(track, album, s.song))
+                                .as_ref()
+                                == Some(proof))
+                })
         })?
         .clone();
     if rejected(store, track, &song.video_id) {
@@ -571,6 +753,7 @@ pub(super) fn selected(
 // A cache cleanup or restored backup may lose provider metadata. Re-read
 // once per edition in the background, accepting only the reviewed bytes.
 pub(crate) fn refresh_missing(store: &Arc<Store>, lookup: &Arc<dyn AlbumLookup>, track: &Track) {
+    let epoch = store.sync_restore_epoch();
     let Some(binding) = current(store, track) else {
         return;
     };
@@ -589,7 +772,37 @@ pub(crate) fn refresh_missing(store: &Arc<Store>, lookup: &Arc<dyn AlbumLookup>,
     let (store, track, lookup) = (store.clone(), track.clone(), lookup.clone());
     burrata_core::rt::spawn(async move {
         let _turn = turn;
-        if let Ok(proposal) = load(&store, lookup.as_ref(), &track, &binding.id).await {
+        if store.sync_restore_epoch() != epoch || current(&store, &track).as_ref() != Some(&binding)
+        {
+            return;
+        }
+        // A queued row can outlive an edit or a replaced catalog listing.
+        // Only a current, approved occurrence may trigger a Spotify refresh.
+        let album = if track.provider == "spotify" && track.provenance["remotePlaylist"] == true {
+            let Some(id) = track.provenance["albumId"].as_str() else {
+                return;
+            };
+            let Some(index) = spotify_position(&track, id) else {
+                return;
+            };
+            let Ok(Some(local)) = store.get_track(&track.id) else {
+                return;
+            };
+            if spotify_slot(&local, id, index) != spotify_slot(&track, id, index) {
+                return;
+            }
+            Some(id)
+        } else {
+            None
+        };
+        let result = load(&store, lookup.as_ref(), &track, &binding.id, album).await;
+        let Ok(_write) = store.try_library_write() else {
+            return;
+        };
+        if store.sync_restore_epoch() != epoch {
+            return;
+        }
+        if let Ok(proposal) = result {
             if restore(&store, &track, &binding, &proposal.mapping) {
                 return;
             }

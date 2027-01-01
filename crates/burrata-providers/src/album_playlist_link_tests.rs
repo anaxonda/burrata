@@ -419,3 +419,235 @@ fn a_cold_saved_link_can_be_rejected_without_an_in_memory_receipt() {
     assert!(status(&db, track).is_null());
     assert!(refused_videos(&db, &facts.songs[1]).contains(&"youtube:video-00001".into()));
 }
+
+const SPOTIFY: &str = "Abcdef0123456789ABCDEF";
+const OTHER: &str = "Zbcdef0123456789ABCDEF";
+
+fn spotify_response() -> Value {
+    let (facts, _, _) = release();
+    let items = facts
+        .songs
+        .iter()
+        .enumerate()
+        .map(|(i, song)| {
+            let id = format!("{:022}", i + 1);
+            json!({
+                "provider":"spotify","id":id,"trackId":id,
+                "albumId":SPOTIFY,"albumUri":format!("spotify:album:{SPOTIFY}"),
+                "position":i+1,"title":song.title,"artist":song.artist,
+                "durationSeconds":song.duration_seconds,"available":true,
+                "url":format!("https://open.spotify.com/track/{id}")
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "albumId":SPOTIFY,
+        "album":{"id":SPOTIFY,"kind":"album","title":facts.title,
+            "url":format!("https://open.spotify.com/album/{SPOTIFY}"),
+            "data":{"albumId":SPOTIFY, "uri":format!("spotify:album:{SPOTIFY}"),
+                "artists":facts.artists,"totalTracks":5}},
+        "items":items,"rawCount":5,"total":5,"unrecognizedCount":0,"nextCursor":null
+    })
+}
+
+fn spotify_page(
+    response: &Value,
+) -> Result<crate::remote_playlists::RemoteAlbumTracksPage, String> {
+    crate::remote_playlists::RemotePlaylistService::link_album_page(
+        SPOTIFY,
+        "fixture".into(),
+        response,
+        None,
+        MAX_TRACKS,
+    )
+}
+
+fn spotify_proposal(db: &Store, seed: &Track) -> Proposal {
+    let facts = spotify_facts(
+        db,
+        seed,
+        SPOTIFY,
+        spotify_page(&spotify_response()).unwrap(),
+    )
+    .unwrap();
+    let (_, text, videos) = release();
+    let mut proposal = propose(db, seed, LIST, &facts, text, &videos).unwrap();
+    proposal.bind_spotify(SPOTIFY, &facts).unwrap();
+    proposal
+}
+
+struct SpotifyPages;
+
+#[async_trait::async_trait]
+impl crate::provider_transport::ProviderTransport for SpotifyPages {
+    fn provider_operations_supported(&self) -> bool {
+        true
+    }
+
+    async fn provider_operation(
+        &self,
+        provider: &str,
+        operation: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        assert!(crate::storage::catalog_request_is_read_only());
+        assert_eq!(provider, "spotify");
+        if operation == "status" {
+            return Ok(json!({"accountId":"fixture"}));
+        }
+        assert_eq!(operation, "getAlbumTracks");
+        assert_eq!(args["albumId"], SPOTIFY);
+        let mut raw = spotify_response();
+        raw["accountId"] = json!("fixture");
+        let items = raw["items"].as_array_mut().unwrap();
+        match args["cursor"].as_str() {
+            None => {
+                items.truncate(2);
+                raw["rawCount"] = json!(2);
+                raw["nextCursor"] = json!("2");
+            }
+            Some("2") => {
+                items.drain(..2);
+                raw["rawCount"] = json!(3);
+            }
+            _ => panic!("unexpected album cursor"),
+        }
+        Ok(raw)
+    }
+
+    async fn provider_operation_cancellable(
+        &self,
+        provider: &str,
+        operation: &str,
+        args: Value,
+        _: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Value, String> {
+        self.provider_operation(provider, operation, args).await
+    }
+}
+
+#[tokio::test]
+async fn spotify_browse_rows_link_without_a_library_save_and_remain_manageable_offline() {
+    let (dir, db) = store(vec![]);
+    let service =
+        crate::remote_playlists::RemotePlaylistService::new(db.clone(), Arc::new(SpotifyPages));
+    let page = crate::storage::with_read_only_catalog_request(
+        service.spotify_link_album(SPOTIFY, MAX_TRACKS),
+    )
+    .await
+    .unwrap();
+    drop(service);
+    assert_eq!(page.tracks.len(), 5);
+    assert!(db.get_track(&page.tracks[0].id).unwrap().is_none());
+    db.cache_missing_tracks(&page.tracks).unwrap();
+    let seed = &page.tracks[1];
+    assert!(seed.track_number.is_none() && seed.track_total.is_none());
+    assert!(matches_spotify_album(seed, SPOTIFY));
+    assert!(!matches_spotify_album(seed, OTHER));
+    let before = db.get_json_preference(DECISIONS).unwrap();
+    let response = review(&db, seed, spotify_proposal(&db, seed)).unwrap();
+    assert_eq!(response["review"]["eligibleCount"], 5);
+    assert_eq!(db.get_json_preference(DECISIONS).unwrap(), before);
+    let token = response["review"]["reviewId"].as_str().unwrap();
+    assert!(confirm(&db, seed, LIST, token).is_err());
+    assert!(confirm_for(&db, seed, LIST, token, Some(OTHER)).is_err());
+    confirm_for(&db, seed, LIST, token, Some(SPOTIFY)).unwrap();
+    assert!(confirm_for(&db, seed, LIST, token, Some(SPOTIFY)).is_err());
+    let other = &page.tracks[2];
+    assert!(remembered(&db, other).is_none());
+    note_checked(&db, other);
+    let chosen = remembered(&db, other).unwrap();
+    assert_eq!(chosen.id, "youtube:video-00002");
+    let mut changed = other.clone();
+    changed.provenance["position"] = json!(4);
+    changed.provenance["remoteEntryId"] = json!(format!("album_{SPOTIFY}_3"));
+    assert!(!still_used(&db, &changed, &chosen));
+    let binding = current(&db, other).unwrap();
+    expire_mapping(&db, &binding);
+    assert!(remembered(&db, other).is_none());
+    let exact = spotify_proposal(&db, other).mapping;
+    assert!(restore(&db, other, &binding, &exact));
+    assert!(still_used(&db, other, &chosen));
+    expire_mapping(&db, &binding);
+    drop(db);
+    let db = crate::test_support::open_store(&dir.path().join("s.sqlite")).unwrap();
+    let local = db.get_track(&other.id).unwrap().unwrap();
+    assert!(matches_spotify_album(&local, SPOTIFY));
+    assert_eq!(status(&db, &local)["id"], LIST);
+    unlink(&db, &local, LIST).unwrap();
+    assert!(status(&db, &local).is_null());
+    assert!(!restore(&db, &local, &binding, &exact));
+}
+
+#[test]
+fn spotify_link_rejects_ambiguous_or_incomplete_source_positions_and_cached_collisions() {
+    for (path, value) in [
+        ("/total", json!(4)),
+        ("/rawCount", json!(4)),
+        ("/unrecognizedCount", json!(1)),
+        ("/nextCursor", json!("5")),
+        ("/albumId", json!(OTHER)),
+        ("/items/1/albumId", json!(OTHER)),
+        ("/items/1/position", json!(1)),
+        ("/items/1/position", Value::Null),
+        ("/items/1/id", json!(OTHER)),
+        ("/album/data/totalTracks", Value::Null),
+    ] {
+        let mut raw = spotify_response();
+        *raw.pointer_mut(path).unwrap() = value;
+        assert!(spotify_page(&raw).is_err(), "{path}");
+    }
+    let mut raw = spotify_response();
+    raw["items"][1].as_object_mut().unwrap().remove("position");
+    assert!(spotify_page(&raw).is_err());
+    let (_dir, db) = store(vec![]);
+    let page = spotify_page(&spotify_response()).unwrap();
+    let seed = &page.tracks[0];
+    db.cache_missing_tracks(&page.tracks[..4]).unwrap();
+    assert!(spotify_facts(&db, seed, SPOTIFY, page.clone()).is_err());
+    let mut conflict = page.tracks[4].clone();
+    conflict.provenance["albumId"] = json!(OTHER);
+    conflict.provenance["remoteEntryId"] = json!(format!("album_{OTHER}_4"));
+    db.cache_track(&conflict).unwrap();
+    db.cache_missing_tracks(&page.tracks).unwrap();
+    assert!(spotify_facts(&db, seed, SPOTIFY, page.clone()).is_err());
+    db.cache_track(&page.tracks[4]).unwrap();
+    let mut repeated = page.clone();
+    repeated.tracks[2] = repeated.tracks[1].clone();
+    assert!(spotify_facts(&db, seed, SPOTIFY, repeated).is_err());
+    let mut switched = page.clone();
+    switched.tracks.swap(1, 2);
+    assert!(spotify_facts(&db, seed, SPOTIFY, switched).is_err());
+    assert!(spotify_facts(&db, seed, OTHER, page.clone()).is_err());
+}
+
+#[test]
+fn spotify_review_expires_on_restore_and_metadata_only_changes_to_any_slot() {
+    let (_dir, db) = store(vec![]);
+    let page = spotify_page(&spotify_response()).unwrap();
+    db.cache_missing_tracks(&page.tracks).unwrap();
+    let seed = &page.tracks[1];
+    let preview = || {
+        review(&db, seed, spotify_proposal(&db, seed)).unwrap()["review"]["reviewId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let token = preview();
+    let permit = db.try_restore_permit().unwrap();
+    db.with_restore_connection(&permit, |_| Ok(())).unwrap();
+    drop(permit);
+    assert!(confirm_for(&db, seed, LIST, &token, Some(SPOTIFY)).is_err());
+    let token = preview();
+    let mut changed = page.tracks[4].clone();
+    changed.provenance["positionScope"] = json!("playlist");
+    db.cache_track(&changed).unwrap();
+    assert!(confirm_for(&db, seed, LIST, &token, Some(SPOTIFY)).is_err());
+    db.cache_track(&page.tracks[4]).unwrap();
+    let token = preview();
+    let mut changed = page.tracks[3].clone();
+    changed.title.push_str(" (live)");
+    db.cache_track(&changed).unwrap();
+    assert!(confirm_for(&db, seed, LIST, &token, Some(SPOTIFY)).is_err());
+    assert!(status(&db, seed).is_null());
+}
