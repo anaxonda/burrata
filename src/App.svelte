@@ -4443,7 +4443,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return {
       general: `Theme ${settings.theme ?? "system"}`,
       playback: [on(settings.crossfadeEnabled, "Crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
-      library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Favorites, playlists, backup",
+      library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Liked Songs, playlists, backup",
       // A server leaves host paths out of a remote device's settings: absent is not the same as unset.
       downloads: settings.musicDirectory === undefined ? `Music folder on ${hostName()}` : settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
       connections: [`Sharing ${sharing === "off" ? "off" : sharing === "party" ? "party" : "on"}`, settingsDeviceCount === null ? "" : `${settingsDeviceCount} ${settingsDeviceCount === 1 ? "device" : "devices"}`, soulseekConfigured ? "Soulseek connected" : ""].filter(Boolean).join(", "),
@@ -15774,7 +15774,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <SettingsDisclosure headingId="music-folders-settings-title" title="Music folders">
           <MusicFolders {call} onChange={() => { directoryRootsRevision++; }} />
         </SettingsDisclosure>
-        <SettingsDisclosure headingId="favorites-settings-title" title="Favorites">
+        <SettingsDisclosure headingId="favorites-settings-title" title="Liked Songs">
           <PlaylistSettings part="favorites" preferences={playlistPreferences} collections={visibleCollections.filter(item=>!latestImports.some(imported=>imported.collectionId===item.id))} {call} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} oncollections={()=>refreshCollections()}/>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="playlist-files-settings-title" title="Playlist files">

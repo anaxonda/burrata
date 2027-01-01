@@ -120,14 +120,14 @@ pub fn set_favorites_playlist(
         .iter()
         .any(|collection| collection.id == collection_id)
     {
-        return Err("Choose an active playlist for Favorites".into());
+        return Err("Choose an active playlist for Liked Songs".into());
     }
     if store
         .is_browser_source_collection(collection_id)
         .map_err(|e| e.to_string())?
     {
         return Err(
-            "Imported snapshots are read-only; choose a regular playlist for Favorites".into(),
+            "Imported snapshots are read-only; choose a regular playlist for Liked Songs".into(),
         );
     }
     let mut preferences = load(store)?;
@@ -275,7 +275,7 @@ pub fn set_observed_favorite(
     static FAVORITE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _write = FAVORITE_WRITES
         .lock()
-        .map_err(|_| "Favorites write lock is unavailable")?;
+        .map_err(|_| "Liked Songs cannot be changed right now")?;
     let preferences = load(store)?;
     if liked {
         return store.add_favorite(&preferences.favorites_playlist_id, track, observation);
