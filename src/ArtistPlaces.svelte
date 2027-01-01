@@ -464,7 +464,7 @@
   .result { display: grid; width: 100%; gap: .18rem; padding: .5rem .65rem; white-space: normal; text-align: start; }
   .country-chips { display: flex; flex-wrap: wrap; gap: .35rem; }
   .country-chips li { margin: 0; }
-  .country-chips button { display: inline-flex; align-items: center; gap: .5rem; border-radius: 1rem; }
+  .country-chips button { display: inline-flex; align-items: center; gap: .5rem; }
   .place-progress { display: grid; gap: .4rem; }
   .place-status:empty { display: none; }
   small { color: var(--muted); }

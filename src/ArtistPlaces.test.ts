@@ -307,7 +307,7 @@ it("compares one selected country only after a click and retains artists and cha
   expect(view.target.textContent).toContain("Genre filter · Folk");
   view.button("Chart songs")!.click();
   await settle();
-  expect(view.target.querySelector<HTMLSelectElement>('select')?.value).toBe("CL");
+  expect(view.target.querySelector<HTMLSelectElement>(".song-chart form select")?.value).toBe("CL");
   expect(call).not.toHaveBeenCalled();
   view.submit();
   await settle();
@@ -359,8 +359,10 @@ it("omits the chart tab without permission and discards a stale comparison after
   await settle();
   view.submit();
   await settle();
+  expect(view.button("Compare with world")?.disabled).toBe(true);
   view.select("Chart country", "AR");
   await settle();
+  expect(view.button("Compare with world")?.disabled).toBe(false);
   expect(call).toHaveBeenCalledTimes(1);
   view.submit();
   await settle();
