@@ -509,11 +509,6 @@ import { playingSourceNote } from "./lib/playing-source";
     <div tabindex="0" class="panel-resize" role="separator" aria-label="Resize information panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="420" aria-valuenow={Math.max(280, Math.min(420, panelWidth))} onpointerdown={resizePanel} onkeydown={(event) => { if (event.key === "ArrowLeft") { event.preventDefault(); onPanelWidthChange?.(Math.min(420, panelWidth + 10)); } else if (event.key === "ArrowRight") { event.preventDefault(); onPanelWidthChange?.(Math.max(280, panelWidth - 10)); } }}></div>{/if}
     <header>
       <div>{#if current}<span class="eyebrow">NOW PLAYING</span>{/if}<strong>Track info</strong></div>
-      {#if hasMore}
-        <button type="button" class="more-actions icon-button" aria-label="More track actions" title="More track actions"
-          aria-haspopup="dialog" aria-expanded={actionMenu?.trackId === track.id}
-          onclick={event => openActions(event.currentTarget)}><MenuIcon name="more" /></button>
-      {/if}
       <button class="close icon-button" aria-label="Close playing track information" onclick={onClose}>✕</button>
     </header>
     <div class="track-hero">
@@ -528,7 +523,17 @@ import { playingSourceNote } from "./lib/playing-source";
         <div class="cover-placeholder" role="img" aria-label="No artwork available"><ArtworkImage urls={[]} generated={track} /></div>
       {/if}
       <div class="hero-copy">
-      {#if candidate?.provider || track.provider}<p class="eyebrow">{candidate?.provider ?? track.provider} audio</p>{/if}
+        <!-- The docked desktop and phone Now Playing tabs replace the panel header. -->
+        {#if hasMore || candidate?.provider || track.provider}
+          <div class="track-source">
+            {#if candidate?.provider || track.provider}<p class="eyebrow">{candidate?.provider ?? track.provider} audio</p>{/if}
+            {#if hasMore}
+              <button type="button" class="more-actions icon-button" aria-label="More track actions" title="More track actions"
+                aria-haspopup="dialog" aria-expanded={actionMenu?.trackId === track.id}
+                onclick={event => openActions(event.currentTarget)}><MenuIcon name="more" /></button>
+            {/if}
+          </div>
+        {/if}
         <h2 title={track.title}>{activeChapter || classical?.movement || track.title}</h2>
         {#if !activeChapter && classical?.movement && classical.workTitle}<p class="track-version">{classical.workTitle}</p>{/if}
         {#if !activeChapter && displayVersion}<p class="track-version">{displayVersion}</p>{/if}
@@ -759,7 +764,9 @@ import { playingSourceNote } from "./lib/playing-source";
   .cover-placeholder { overflow: hidden; place-items: center; background: var(--raised); color: var(--muted); font-size: 54px; }
   .hero-copy { min-width: 0; }
   .info-origin { min-width: 0; margin-top: 8px; }
-  .hero-copy .eyebrow { margin-bottom: 6px; }
+  .track-source { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+  .track-source .eyebrow { min-width: 0; overflow-wrap: anywhere; }
+  .track-source .more-actions { margin-inline-start: auto; }
   h2 { margin: 0 0 6px; overflow-wrap: anywhere; font-size: clamp(19px, 2vw, 26px); line-height: 1.15; letter-spacing: -.025em; }
   .bookmarks-open { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--button-radius); background: transparent; color: var(--accent); font: inherit; white-space: nowrap; }
   .artist-link { display: block; width: 100%; min-width: 0; max-width: 100%; padding: 2px 0; overflow: visible; overflow-wrap: anywhere; white-space: normal; text-overflow: clip; background: transparent; color: var(--accent); text-align: left; font-size: 15px; }
