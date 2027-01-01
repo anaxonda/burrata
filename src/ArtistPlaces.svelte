@@ -351,7 +351,7 @@
 
     {#if !browser.places.length || browser.choosing}
       <form onsubmit={event => { event.preventDefault(); void searchPlaces(trimmed); }}>
-        <label class="place-query">{countries ? "Country name or code" : "Place name or country code"}
+        <label class="place-query"><span class="field-label">{countries ? "Country name or code" : "Place name or country code"}</span>
           <input type="search" maxlength={PLACE_QUERY_LIMIT} placeholder={countries ? "Country" : "City, region, or country"} bind:this={placeInput}
             value={browser.draft} oninput={event => editPlace(event.currentTarget.value)} />
         </label>
@@ -569,4 +569,6 @@
     summary { display: list-item; min-height: 44px; line-height: 32px; }
   }
   :global(html.page-scroll) .places { overflow: visible; }
+  /* On a phone the placeholder names the field; the label stays for screen readers. */
+  :global(.app-shell.phone) .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 </style>

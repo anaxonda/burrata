@@ -3,6 +3,7 @@
   import type { ConcertYoutubeRead } from "./lib/concert-youtube";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
+  import { isPhone } from "./lib/phone.svelte";
   import {
     initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
     rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
@@ -322,7 +323,7 @@
     {#if page.kind === "artists"}
       {@const current = page}
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchArtists(current); }}>
-        <label>Artist name<input type="search" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <label><span class="field-label">Artist name</span><input type="search" placeholder={isPhone() ? "Artist name" : undefined} maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
         <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Find artists</button>
       </form>
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
@@ -365,7 +366,7 @@
     {:else if page.kind === "venues"}
       {@const current = page}
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchVenues(current); }}>
-        <label>Venue or location<input type="search" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <label><span class="field-label">Venue or location</span><input type="search" placeholder={isPhone() ? "Venue or location" : undefined} maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
         <button type="submit" class="primary" disabled={!liveQueryFits(current.query) || Boolean(loading)}>Find venues</button>
       </form>
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
@@ -393,7 +394,7 @@
     {:else if page.kind === "songs"}
       {@const current = page}
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchSongs(current); }}>
-        <label>Song title<input type="search" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <label><span class="field-label">Song title</span><input type="search" placeholder={isPhone() ? "Song title" : undefined} maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
         <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Find live songs</button>
       </form>
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
@@ -530,4 +531,6 @@
     mask-image: none;
   }
   :global(.app-shell.phone) .section-switcher > button { white-space: normal; }
+  /* On a phone the placeholder names the field; the label stays for screen readers. */
+  :global(.app-shell.phone) .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 </style>

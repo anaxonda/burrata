@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import MusicBrainzWorks from "./MusicBrainzWorks.svelte";
   import PageError from "./PageError.svelte";
+  import { isPhone } from "./lib/phone.svelte";
   import { cachedClassicalLibrary, loadClassicalLibrary, type CallFn } from "./lib/classical-library";
   import type { ArtistRef, ArtistSearchResult } from "./lib/artist-types";
   import type { Track } from "./lib/types";
@@ -105,8 +106,9 @@
       <form onsubmit={event => { event.preventDefault(); void search(navigation.draft); }}>
         <input class="works-query" type="search" aria-label="Composer name" placeholder="Composer name" maxlength={MAX_WORKS_QUERY} value={navigation.draft}
           oninput={event => navigation = { ...navigation, draft: worksDraft(event.currentTarget.value) }} />
-        <button type="submit" disabled={busy || !validDraft || !allowPublic}>Search</button>
-        {#if allowLibrary && onOpenLibrary}<button type="button" onclick={() => onOpenLibrary?.()}>Library works</button>{/if}
+        <!-- On a phone the keyboard's search key submits; the button stays for screen readers. -->
+        <button type="submit" class:sr-only={isPhone()} disabled={busy || !validDraft || !allowPublic}>Search</button>
+        {#if allowLibrary && onOpenLibrary && !isPhone()}<button type="button" onclick={() => onOpenLibrary?.()}>Library works</button>{/if}
       </form>
       {#if busy}<p role="status">Searching MusicBrainz…</p>{/if}
       {#if navigation.error}
@@ -127,6 +129,9 @@
           </ul>
         {/if}
       {/if}
+      {#if isPhone() && allowLibrary && onOpenLibrary && !busy && !navigation.results?.length}
+        <button type="button" class="library-link" onclick={() => onOpenLibrary?.()}>Library works</button>
+      {/if}
     {/if}
   </div>
 </section>
@@ -137,6 +142,8 @@
   h1 { margin: .6rem 0 .9rem; font-size: 1.4rem; }
   form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
   .works-query { flex: 1 1 6rem; }
+  .sr-only { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }
+  .library-link { min-height: 44px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--accent); font-size: .85rem; text-decoration: underline; }
   input, button { min-width: 0; min-height: 2.4rem; max-width: 100%; }
   ul { list-style: none; padding: 0; margin: .6rem 0; }
   li + li { margin-top: .25rem; }
@@ -144,7 +151,7 @@
   small { color: var(--muted); }
   :is(button, input, h1):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 600px), (pointer: coarse) {
-    button, input { min-height: 44px; }
+    button:not(.sr-only), input { min-height: 44px; }
     input { font-size: 1rem; }
   }
   /* On a phone the top bar already names the page and holds Back. */

@@ -18304,6 +18304,15 @@ describe("narrow phone navigation", () => {
   const homeRow = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")]
     .find(button => button.querySelector(".phone-home-name")?.textContent?.startsWith(name))!;
   async function openHome(name: string) { homeRow(name).click(); await settle(); }
+  it.each(["#/concerts", "#/works", "#/places"])("gives %s the top bar with a Back arrow when it opens with nothing behind it", async address => {
+    bootAddress.hash = address;
+    await mountPhone();
+    await waitFor(() => expect(document.querySelector(".concert-view, .works-discovery, section.places")).not.toBeNull());
+    const back = document.querySelectorAll<HTMLButtonElement>('[aria-label="Go back"]');
+    expect(back).toHaveLength(1);
+    expect(back[0]!.disabled).toBe(false);
+    expect([...document.querySelectorAll("main button")].filter(button => button.textContent?.trim() === "Back")).toHaveLength(0);
+  });
   it("swipes from a concert recording to its filtered show list and restores its selected recording on Forward", async () => {
     bootAddress.hash = "#/concerts";
     const artist = { id: "artist_route", name: "Concert Artist", slug: "concert-artist", musicbrainzId: null, url: "https://relisten.net/concert-artist" };

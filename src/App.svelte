@@ -15469,7 +15469,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <h1 class="mobile-list-title">{sections.radio}</h1>
           {@render mobileListBack()}
           <ListHeader bind:value={phoneRadioFilter} ariaLabel="Filter stations" listName="stations" />
-          {#if hostTools}<button type="button" class="mobile-list-navigation discover-stations" aria-label="Discover stations" title="Discover stations" onclick={() => void openRadioDirectory(false, true)}>Discover</button>{/if}
+          {#if hostTools}<button type="button" class="icon-button mobile-list-navigation discover-stations" aria-label="Discover stations" title="Discover stations" onclick={() => void openRadioDirectory(false, true)}><MenuIcon name="search" /></button>{/if}
           <button type="button" class="icon-button mobile-list-navigation" aria-label="Add radio station" title="Add radio station" onclick={() => showAddRadio = true}>＋</button>
           {@render partyButton()}
         </header>

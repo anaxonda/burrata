@@ -8,6 +8,7 @@ const library = vi.hoisted(() => ({ snapshot: null as unknown }));
 vi.mock("./lib/classical-library", async original => ({ ...await original<typeof import("./lib/classical-library")>(),
   loadClassicalLibrary: async () => library.snapshot, cachedClassicalLibrary: () => null }));
 import WorksDiscovery from "./WorksDiscovery.svelte";
+import * as phoneLayout from "./lib/phone.svelte";
 import { initialWorksDiscovery } from "./lib/works-discovery";
 import type { Track } from "./lib/types";
 
@@ -16,6 +17,7 @@ const work = "22222222-2222-4222-8222-222222222222";
 let instance: ReturnType<typeof mount> | undefined;
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (instance) await unmount(instance);
   instance = undefined;
   document.body.innerHTML = "";
@@ -70,6 +72,19 @@ it("searches composers only, points to Library Works, and plays own recordings",
   await settle();
   expect(onPlayTrack).toHaveBeenCalledTimes(1);
   expect(onPlayTrack.mock.calls[0]![0].id).toBe(track.id);
+});
+
+it("on a phone keeps the field alone in its row and offers Library works only while there are no results", async () => {
+  vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+  const searchComposers = vi.fn().mockResolvedValue([{ artist: { provider: "musicbrainz", id: artist }, name: "J. S. Bach" }]);
+  const view = setup({ call: vi.fn(), allowLibrary: true, allowPublic: true, initialDraft: "Bach", searchComposers, onOpenLibrary: vi.fn() });
+  await settle();
+  expect(view.target.querySelector("form")!.textContent).not.toContain("Library works");
+  expect(view.target.querySelector('form button[type="submit"]')?.classList.contains("sr-only")).toBe(true);
+  expect(view.button("Library works")).toBeDefined();
+  view.submit();
+  await settle();
+  expect(view.button("Library works")).toBeUndefined();
 });
 
 it("keeps the guest search public, retries safely and restores the chosen work without refetching", async () => {
