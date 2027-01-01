@@ -30,6 +30,7 @@ type NativeCommandPayload =
   | { action: "sort_upcoming"; field: TrackSortField; direction: SortDirection }
   | { action: "remove_many"; indices: number[]; expectedQueueRevision?: number }
   | { action: "reorder"; from: number; to: number; expectedQueueRevision?: number }
+  | { action: "pause_after"; entryId: string | null }
   | { action: "pause" | "resume" | "stop"; expectedHandoffId?: string }
   | { action: "seek"; position: number; expectedEntryId?: string }
   | { action: "volume"; volume: number }

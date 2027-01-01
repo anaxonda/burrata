@@ -2,6 +2,7 @@
 use crate::{
     native_output::{
         BufferingDiagnostics, DecoderDiagnostics, NativeOutput, OutputCommand, OutputEvent,
+        PreloadHandoff,
     },
     playback_history::PlaybackHistory,
     playback_radio::RadioEvent,
@@ -729,6 +730,7 @@ struct PersistedSessionKey {
 type BufferedAudioLease = Arc<dyn crate::host::BufferedAudioLease>;
 
 struct Preloaded {
+    handoff: PreloadHandoff,
     buffered_audio: Option<BufferedAudioLease>,
     preparation_trace: Option<burrata_providers::playback_sources::SourceTrace>,
     generation: u64,
@@ -1397,7 +1399,9 @@ fn cancel_preload_state(state: &mut State) {
     if let Some(cancel) = state.preload_cancel.take() {
         cancel.send_replace(true);
     }
-    state.preload = None;
+    if let Some(preload) = state.preload.take() {
+        preload.handoff.withdraw();
+    }
     cancel_pending_manual_fade(state);
 }
 
@@ -1569,6 +1573,7 @@ struct State {
     generation_counter: u64,
     status: String,
     natural_queue_end: bool,
+    pause_after_entry_id: Option<String>,
     display_artists: HashMap<String, burrata_providers::youtube_display_resolver::Resolution>,
     queue: Vec<Track>,
     view_manifests: HashMap<String, String>,
@@ -1705,6 +1710,7 @@ impl Default for State {
             generation_counter: 0,
             status: "idle".into(),
             natural_queue_end: false,
+            pause_after_entry_id: None,
             view_manifests: HashMap::new(),
             view_leases: HashMap::new(),
             hydrated_view_entries: HashSet::new(),
@@ -1874,6 +1880,69 @@ impl State {
         )
     }
 
+    fn pause_after_current(&self) -> bool {
+        self.pause_after_entry_id
+            .as_ref()
+            .is_some_and(|entry| self.entries.get(self.index) == Some(entry))
+    }
+
+    fn clear_current_marker(&mut self) {
+        if self.pause_after_current() {
+            self.pause_after_entry_id = None;
+        }
+    }
+
+    // Called under the state and command locks. Withdraw a ready successor
+    // synchronously before acknowledging the marker, even when the output
+    // worker is still processing the preload command. The returned generation
+    // only needs off-thread cleanup.
+    fn set_pause_after(&mut self, command: &Value) -> Result<Option<u64>, String> {
+        let entry = match command.get("entryId") {
+            Some(Value::Null) => {
+                self.pause_after_entry_id = None;
+                return Ok(None);
+            }
+            Some(Value::String(id)) if !id.trim().is_empty() => id,
+            _ => return Err("Pause after requires a queue entry ID or null".into()),
+        };
+        let index = self
+            .entries
+            .iter()
+            .position(|e| e == entry)
+            .filter(|i| *i >= self.index)
+            .ok_or("Choose a current or upcoming queue entry")?;
+        let track = self.queue.get(index).ok_or("Queue entry is unavailable")?;
+        if matches!(
+            track.provider.as_str(),
+            "radio" | "radioparadise" | "internet-radio"
+        ) || (track.provider.is_empty() && track.id.starts_with("radio:"))
+            || (index == self.index && self.station.is_some())
+        {
+            return Err("Live stations have no track end".into());
+        }
+        let mut withdrawn = None;
+        if index == self.index {
+            if matches!(self.status.as_str(), "ended" | "failed")
+                || self.manual_fade.is_some()
+                || self
+                    .crossfade_transition
+                    .as_ref()
+                    .is_some_and(|fade| fade.from_generation == self.generation)
+            {
+                return Err("Playback has already moved on".into());
+            }
+            if let Some(preload) = &self.preload {
+                if !preload.handoff.withdraw() {
+                    return Err("Playback has already moved on".into());
+                }
+                withdrawn = Some(preload.generation);
+            }
+            cancel_preload_state(self);
+        }
+        self.pause_after_entry_id = Some(entry.clone());
+        Ok(withdrawn)
+    }
+
     fn resume_target(&self) -> (f64, bool, bool) {
         let finished = self.status == "ended";
         (
@@ -1964,6 +2033,7 @@ impl State {
         if let Some(generation) = self.startup_rescue_generation {
             value["diagnostics"]["startupRescueGeneration"] = json!(generation);
         }
+        value["pauseAfterEntryId"] = json!(self.pause_after_entry_id);
         value["transition"] = self.crossfade_transition.as_ref().filter(|transition| self.generation == transition.to_generation).map_or(Value::Null, |transition| json!({
             "fromEntryId":transition.from_entry,"toEntryId":transition.to_entry,"progress":transition.progress
         }));
@@ -2368,6 +2438,13 @@ fn unpin_failed_youtube_occurrence(state: &mut State, index: usize) -> Result<()
 fn mark_queue_changed(state: &mut State) {
     state.queue_revision = state.queue_revision.wrapping_add(1);
     let entries: HashSet<&str> = state.entries.iter().map(String::as_str).collect();
+    if state
+        .pause_after_entry_id
+        .as_deref()
+        .is_some_and(|id| !entries.contains(id))
+    {
+        state.pause_after_entry_id = None;
+    }
     state
         .view_manifests
         .retain(|entry, _| entries.contains(entry.as_str()));
@@ -2624,6 +2701,7 @@ fn apply_local_storage_failure(
     state.pending_seek_generation = None;
     state.steady_http_stream = false;
     state.seek_watchdog_epoch = state.seek_watchdog_epoch.wrapping_add(1);
+    state.clear_current_marker();
     state.status = "failed".into();
     state.natural_queue_end = false;
     state.last_local_storage_failure = Some(json!(fault));
@@ -6113,6 +6191,27 @@ impl PlaybackService {
                 return Ok(self.snapshot_without_queue());
             }
         }
+        if action == "pause_after" {
+            let (active, withdrawn, rearm) = {
+                let mut state = self.inner.state.lock().unwrap();
+                let was_current = state.pause_after_current();
+                let withdrawn = state.set_pause_after(&command)?;
+                state.revision += 1;
+                (
+                    state.generation,
+                    withdrawn,
+                    was_current && !state.pause_after_current(),
+                )
+            };
+            if withdrawn.is_some() {
+                self.clear_output_preload(active, withdrawn);
+            }
+            self.publish();
+            if rearm {
+                self.prepare_next();
+            }
+            return Ok(self.snapshot_without_queue());
+        }
         self.inner.state.lock().unwrap().handoff_id = None;
         let queued_operation_id = parse_operation_id(command.get("queuedOperationId"))?;
         let client_operation_id = parse_operation_id(command.get("operationId"))?;
@@ -6452,6 +6551,16 @@ impl PlaybackService {
                                 command_bytes,
                             );
                             s.failed_occurrence_ids.clear();
+                            if index != s.index {
+                                s.clear_current_marker();
+                                if index > s.index
+                                    && s.pause_after_entry_id.as_ref().is_some_and(|entry| {
+                                        s.entries[s.index..index].contains(entry)
+                                    })
+                                {
+                                    s.pause_after_entry_id = None;
+                                }
+                            }
                             Ok(())
                         },
                     )?;
@@ -6597,6 +6706,7 @@ impl PlaybackService {
             "stop" => {
                 self.cancel();
                 self.change(|s| {
+                    s.pause_after_entry_id = None;
                     s.status = "idle".into();
                     s.natural_queue_end = false;
                     s.position = 0.;
@@ -6820,6 +6930,7 @@ impl PlaybackService {
             }
             "next" | "previous" => {
                 self.change(|s| {
+                    s.clear_current_marker();
                     begin_operation(
                         s,
                         operation_id.as_deref(),
@@ -7131,6 +7242,7 @@ impl PlaybackService {
             let mut state = self.inner.state.lock().unwrap();
             let index = state.index;
             if let Err(error) = hydrate_view_positions(&mut state, &self.inner.store, &[index]) {
+                state.clear_current_marker();
                 state.status = "failed".into();
                 state.message = error;
                 drop(state);
@@ -7719,6 +7831,7 @@ impl PlaybackService {
                                     plan: loudness_plan,
                                 })
                         {
+                            s.clear_current_marker();
                             s.status = "failed".into();
                             s.opus_decoder_capability = None;
                             s.message = message;
@@ -8289,6 +8402,7 @@ impl PlaybackService {
                 None,
             );
             state.failure_skip_origin = origin;
+            state.clear_current_marker();
             state.index = next;
             state.recovery = 0;
             clear_current_source_failure(&mut state);
@@ -8350,6 +8464,7 @@ impl PlaybackService {
         s.steady_http_stream = false;
         s.seek_watchdog_epoch = s.seek_watchdog_epoch.wrapping_add(1);
         s.crossfade_transition = None;
+        s.clear_current_marker();
         s.status = "failed".into();
         s.natural_queue_end = false;
         s.message = clean_error(error);
@@ -8928,6 +9043,9 @@ impl PlaybackService {
         let active_generation = s.generation;
         cancel_preload_state(&mut s);
         drop(s);
+        self.clear_output_preload(active_generation, abandoned_generation);
+    }
+    fn clear_output_preload(&self, active_generation: u64, abandoned_generation: Option<u64>) {
         if let Some(generation) = abandoned_generation {
             self.inner.observed_analysis.cancel_generation(generation);
             self.inner.stream_loudness.cancel_generation(generation);
@@ -9065,6 +9183,7 @@ impl PlaybackService {
             if let Some(preload) = state.preload.as_ref() {
                 request.start_fade(&self.inner.output, state.generation, preload);
             }
+            state.clear_current_marker();
             state.manual_fade = Some(request);
         }
         self.prepare_next();
@@ -9134,6 +9253,7 @@ impl PlaybackService {
             let mut s = self.inner.state.lock().unwrap();
             if s.status != "playing"
                 || s.station.is_some()
+                || s.pause_after_current()
                 || s.preload_cancel.is_some()
                 || s.crossfade_transition.is_some()
             {
@@ -9731,7 +9851,9 @@ impl PlaybackService {
                 info.source = Some(source_info);
                 info.ready_at_ms = Some(chrono::Utc::now().timestamp_millis());
             }
+            let handoff = PreloadHandoff::default();
             s.preload = Some(Preloaded {
+                handoff: handoff.clone(),
                 buffered_audio,
                 preparation_trace: Some(trace.clone()),
                 generation,
@@ -9752,6 +9874,7 @@ impl PlaybackService {
                 .inner
                 .output
                 .send(OutputCommand::PreloadWithNormalizationPlan {
+                    handoff,
                     generation: owner.generation,
                     next_generation: generation,
                     source: resolved.source,
@@ -10039,9 +10162,25 @@ impl PlaybackService {
     }
     fn advance(&self, direction: i32, ended: bool) {
         if ended {
-            let request = self.inner.state.lock().unwrap().manual_fade.take();
-            if let Some(request) = request {
+            let mut state = self.inner.state.lock().unwrap();
+            if let Some(request) = state.manual_fade.take() {
+                drop(state);
                 self.start_manual_target(request);
+                return;
+            }
+            if let Some(index) = take_pause_successor(&mut state) {
+                self.cancel_locked(&mut state);
+                if let Err(error) = hydrate_view_positions(&mut state, &self.inner.store, &[index])
+                {
+                    let generation = state.generation;
+                    drop(state);
+                    self.fail(generation, &error);
+                    return;
+                }
+                select_paused_successor(&mut state, index);
+                state.revision += 1;
+                drop(state);
+                self.publish();
                 return;
             }
         }
@@ -11730,6 +11869,7 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
     state.view_manifests = manifests;
     state.view_leases.clear();
     state.hydrated_view_entries.clear();
+    state.pause_after_entry_id = None;
     state.entries = entries;
     state.unshuffled_entries = if saved["shuffle"] == true {
         serde_json::from_value::<Vec<String>>(saved["unshuffledEntryIds"].clone())
@@ -11815,6 +11955,29 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Only called after a clean, owned EOF. Use the normal queue order and
+/// wrap on repeat-all, skipping repeat-one once. With no successor leave
+/// the last entry ready to replay without signalling a radio continuation.
+fn take_pause_successor(state: &mut State) -> Option<usize> {
+    if !state.pause_after_current() {
+        return None;
+    }
+    state.pause_after_entry_id = None;
+    Some(queue_next(state.queue.len(), state.index, &state.repeat, 1, false).unwrap_or(state.index))
+}
+
+fn select_paused_successor(state: &mut State, index: usize) {
+    state.index = index;
+    state.position = 0.;
+    state.recorded = false;
+    state.preview_source_entry = None;
+    state.loudness_status = crate::loudness_manager::LoudnessStatus::off();
+    clear_current_source_failure(state);
+    reset_failed_resume_diagnostics(state);
+    restore_needs_no_resolution(state, true);
+}
+
 fn queue_next(
     len: usize,
     index: usize,
@@ -12698,6 +12861,7 @@ fn finish_clean_eof(state: &mut State, generation: u64, seek_without_audio: bool
         return false;
     }
     if seek_without_audio {
+        state.clear_current_marker();
         // A seek past EOF has no first frame. Complete the queue occurrence,
         // but do not extend duration or claim decoded/consumed coverage.
         if state.duration > 0.0 {
@@ -13254,6 +13418,7 @@ fn replace_queued_tracks(state: &mut State, tracks: Vec<Track>, preserve_current
         state.seek_click_to_ipc_ms = None;
         state.seek_command_bytes = None;
     }
+    state.pause_after_entry_id = None;
     state.queue = tracks;
     state.entries = state
         .queue
@@ -13313,6 +13478,7 @@ fn replace_play_queue_with_sources(
         })
         .collect();
     state.queue = queue;
+    state.pause_after_entry_id = None;
     state.entries = entries;
     state.index = index;
     state.user_queued_entries = kept_entries.into_iter().collect();
@@ -14780,6 +14946,7 @@ mod tests {
         state.position = 10.0;
         state.duration = 4.0;
         state.preload = Some(Preloaded {
+            handoff: PreloadHandoff::default(),
             buffered_audio: None,
             preparation_trace: None,
             generation: 8,
@@ -14874,6 +15041,7 @@ mod tests {
         );
 
         let preload = Preloaded {
+            handoff: PreloadHandoff::default(),
             buffered_audio: None,
             preparation_trace: None,
             generation: 8,
@@ -15229,6 +15397,7 @@ mod tests {
 
         state.entries.push("next-entry".into());
         state.preload = Some(Preloaded {
+            handoff: PreloadHandoff::default(),
             buffered_audio: None,
             preparation_trace: None,
             generation: 9,
@@ -16191,10 +16360,9 @@ mod tests {
             .same_channel(&replacement.cancel));
     }
 
-    #[test]
-    fn preload_active_device_loss_cancels_reader_and_releases_reconnect_preparation() {
-        let (mut state, old, receiver) = preparation_fixture();
+    fn attach_ready_preload(state: &mut State, old: &PreloadPreparationOwner) {
         state.preload = Some(Preloaded {
+            handoff: PreloadHandoff::default(),
             buffered_audio: None,
             preparation_trace: None,
             generation: 42,
@@ -16211,6 +16379,130 @@ mod tests {
             opus_decoder_capability: None,
             crossfade_seconds: None,
         });
+    }
+
+    #[test]
+    fn pause_after_entry_validation_reorder_and_removal_use_occurrence_identity() {
+        let (mut state, owner, receiver) = preparation_fixture();
+        for bad in [
+            json!({}),
+            json!({"entryId":42}),
+            json!({"entryId":""}),
+            json!({"entryId":"same-recording"}),
+        ] {
+            assert!(state.set_pause_after(&bad).is_err());
+        }
+        state.queue[1].provider = "radio".into();
+        let mark = json!({"entryId":owner.entry});
+        assert!(state.set_pause_after(&mark).is_err());
+        state.queue[1] = state.queue[0].clone();
+        state.queue.push(state.queue[0].clone());
+        state.entries.push("third-copy".into());
+        assert_eq!(state.set_pause_after(&mark), Ok(None));
+        assert!(!*receiver.borrow());
+        reorder_queue_state(&mut state, 1, 2, None).unwrap();
+        assert_eq!(state.entries[2], owner.entry);
+        assert_eq!(
+            state.snapshot_page(true, 1, 2)["pauseAfterEntryId"],
+            owner.entry
+        );
+        assert!(take_pause_successor(&mut state).is_none());
+        remove_queue_occurrences(&mut state, &[2], None).unwrap();
+        assert!(state.snapshot(true, false)["pauseAfterEntryId"].is_null());
+        state
+            .set_pause_after(&json!({"entryId":"third-copy"}))
+            .unwrap();
+        let copies = state.queue.clone();
+        replace_play_queue(&mut state, copies, 0);
+        assert!(state.pause_after_entry_id.is_none());
+        assert!(state.set_pause_after(&mark).is_err());
+    }
+
+    #[test]
+    fn pause_after_withdraws_ready_or_pending_without_reviving_a_late_reader() {
+        for ready in [false, true] {
+            let (mut state, owner, receiver) = preparation_fixture();
+            if ready {
+                attach_ready_preload(&mut state, &owner);
+            }
+            let mark = json!({"entryId":"current-occurrence"});
+            assert_eq!(state.set_pause_after(&mark), Ok(ready.then_some(42)));
+            assert!(*receiver.borrow());
+            assert!(state.preload.is_none());
+            assert!(state.output_ready && state.status == "playing");
+            assert!(finish_preload_resolution(&mut state, &owner, Ok("late")).is_none());
+            state.set_pause_after(&json!({"entryId":null})).unwrap();
+            assert!(!state.pause_after_current());
+            let replacement = replace_preparation(&mut state);
+            assert!(
+                finish_preload_resolution(&mut state, &owner, Err::<(), _>("failed".into()))
+                    .is_none()
+            );
+            assert!(preload_preparation_is_current(&state, &replacement));
+        }
+    }
+
+    #[test]
+    fn pause_after_clean_end_selects_once_without_resolution_or_radio_continuation() {
+        for (current, repeat, expected) in
+            [(0, "one", 1), (0, "off", 1), (1, "all", 0), (1, "off", 1)]
+        {
+            let (mut state, _, _) = preparation_fixture();
+            state.index = current;
+            state.repeat = repeat.into();
+            state.session = "outgoing".into();
+            state.recorded = true;
+            state.position = 100.;
+            let entry = state.entries[current].clone();
+            state.set_pause_after(&json!({"entryId":entry})).unwrap();
+            state.status = "paused".into();
+            assert!(!finish_clean_eof(&mut state, 41, false));
+            assert!(state.pause_after_current());
+            state.status = "playing".into();
+            assert!(!finish_clean_eof(&mut state, 40, false));
+            assert!(finish_clean_eof(&mut state, 41, false));
+            let index = take_pause_successor(&mut state).unwrap();
+            assert_eq!(index, expected);
+            select_paused_successor(&mut state, index);
+            assert_eq!(state.status, "paused");
+            assert_eq!(state.position, 0.);
+            assert!(!state.output_ready && !state.natural_queue_end && !state.recorded);
+            assert!(state.session.is_empty());
+            assert_eq!(state.queue.len(), 2);
+            assert_eq!(state.repeat, repeat);
+            assert!(take_pause_successor(&mut state).is_none());
+        }
+    }
+
+    #[test]
+    fn pause_after_rejects_outgoing_overlap_and_seek_without_audio_is_not_a_natural_end() {
+        let (mut state, owner, _) = preparation_fixture();
+        state.crossfade_transition = Some(NativeCrossfadeTransition {
+            from_generation: 41,
+            to_generation: 42,
+            from_entry: state.entries[0].clone(),
+            to_entry: owner.entry.clone(),
+            progress: 0.2,
+        });
+        let outgoing = json!({"entryId":"current-occurrence"});
+        assert!(state.set_pause_after(&outgoing).is_err());
+        state.index = 1;
+        state.generation = 42;
+        state
+            .set_pause_after(&json!({"entryId":owner.entry}))
+            .unwrap();
+        assert!(state.crossfade_transition.is_some());
+        assert!(state.set_pause_after(&outgoing).is_err());
+        state.status = "buffering".into();
+        state.pending_seek_generation = Some(42);
+        assert!(finish_clean_eof(&mut state, 42, true));
+        assert!(take_pause_successor(&mut state).is_none());
+    }
+
+    #[test]
+    fn preload_active_device_loss_cancels_reader_and_releases_reconnect_preparation() {
+        let (mut state, old, receiver) = preparation_fixture();
+        attach_ready_preload(&mut state, &old);
         let event = OutputEvent::DeviceLost {
             generation: 41,
             position: 17.,

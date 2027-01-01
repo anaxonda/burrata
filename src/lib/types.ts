@@ -124,6 +124,7 @@ export interface NativePlaybackSnapshot {
   engine: "native" | "webview";
   revision: number;
   naturalQueueEnd?: boolean;
+  pauseAfterEntryId?: string | null;
   diagnostics?: {
     firstAudioMs?: number | null;
     operationId?: string | null;

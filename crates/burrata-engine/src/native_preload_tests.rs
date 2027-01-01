@@ -431,6 +431,7 @@ fn real_preload_producer_publishes_failure_before_disconnecting_its_pcm_channel(
         None,
         Arc::new(std::sync::Mutex::new(None)),
         None,
+        None,
     );
     let deadline = Instant::now() + Duration::from_secs(3);
     while !player.empty() {
