@@ -6,6 +6,7 @@
   import type { Snippet } from "svelte";
   import ListRow, { type RowMenuPoint } from "./ListRow.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
+  import { raveLabelColor } from "./lib/print-theme";
   import { touchGestures } from "./lib/touch-gestures";
 
   let { title, subtitle = "", meta = "", detail = "", icon = "", art, layout = "grid", round = false, active = false, sourceBadge = "", label, menuLabel = "", playLabel = "",
@@ -37,6 +38,7 @@
     class?: string;
   } = $props();
   const shownMeta = $derived(gridCardPrefs.detailed && detail ? detail : meta);
+  const tapeLabel = $derived(raveLabelColor(`${title}:${subtitle}`));
   let moreButton = $state<HTMLButtonElement>();
   function openMenu(event: Event) {
     if (!onmenu) return;
@@ -49,13 +51,13 @@
 </script>
 
 {#if layout === "list"}
-  <div class={`entity-card ec-list ${className}`}>
+  <div class={`entity-card ec-list ${className}`} style:--rave-label={tapeLabel}>
   <ListRow class="ec-row" {title} subtitle={[subtitle, gridCardPrefs.detailed && detail ? detail : meta].filter(Boolean).join(" · ")} {round} {active} {icon} {art} {label}
     onclick={onOpen} {onmenu} {menuLabel} />
   {@render extra?.()}
   </div>
 {:else}
-  <article class={`entity-card ec-grid ${className}`} class:active use:touchGestures={onmenu ? { onLongPress: point => onmenu({ x: point.x, y: point.y, rect: point.rect }) } : {}} oncontextmenu={openMenu}>
+  <article class={`entity-card ec-grid ${className}`} style:--rave-label={tapeLabel} class:active use:touchGestures={onmenu ? { onLongPress: point => onmenu({ x: point.x, y: point.y, rect: point.rect }) } : {}} oncontextmenu={openMenu}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="ec-cover" onclick={event => { if (!(event.target as Element).closest("button")) onOpen(); }}>
       <div class="ec-art" class:round aria-hidden="true">{#if art}{@render art()}{:else}<span class="ec-icon">{icon}</span>{/if}</div>

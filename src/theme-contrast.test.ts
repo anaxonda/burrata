@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RAVE_PAPERS, ravePaperColor, type RavePaper } from "./lib/print-theme";
 
 // Vitest serves CSS imports as empty strings, so read the stylesheets from disk.
 // @ts-ignore node builtin without @types/node
@@ -78,6 +79,29 @@ describe("theme token contrast (WCAG AA text)", () => {
         // button tokens are computed from the others in each theme
         for (const key of ["--button-fill", "--button-hover", "--button-down"]) if (!resolved[key]) throw new Error(`missing ${key}`);
         expect(contrast(parse(fg, resolved), parse(bg, resolved))).toBeGreaterThanOrEqual(min);
+      });
+    }
+  }
+});
+
+describe("Rave inks, edges and keyboard focus", () => {
+  const rave = tokensFor('.app-shell:is([data-theme="rave"], [data-theme="rave-dark"])');
+  const surfaces = ["var(--base)", "var(--surface)", "var(--raised)"];
+  const checks: Array<[string, string, number]> = [
+    ...pairs,
+    ...surfaces.flatMap((background) => [
+      ...["muted", "accent", "danger", "warning", "success"].map(ink => [`var(--${ink})`, background, 4.5] as [string, string, number]),
+      ["var(--button-edge)", background, 3] as [string, string, number],
+    ]),
+  ];
+  for (const preset of ["rave", "rave-dark"] as const) {
+    for (const paper of Object.keys(RAVE_PAPERS) as RavePaper[]) {
+      it(`${preset} uses readable ${paper} ink and paper combinations`, () => {
+        const tokens = tokensFor(`.app-shell[data-theme="${preset}"]`, { ...rave, "--rave-paper": ravePaperColor(paper) });
+        for (const [foreground, background, minimum] of checks) {
+          expect(contrast(parse(foreground, tokens), parse(background, tokens)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
+        }
+        expect(contrast(parse(ravePaperColor(paper), tokens), [0, 0, 0])).toBeGreaterThanOrEqual(4.5);
       });
     }
   }

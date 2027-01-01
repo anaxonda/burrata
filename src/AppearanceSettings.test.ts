@@ -6,6 +6,10 @@ import { get, set, state } from "svelte/internal/client";
 import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+vi.mock("./lib/phone.svelte", async (original) => ({
+  ...await original<typeof import("./lib/phone.svelte")>(),
+  isPhone: () => window.innerWidth < 768,
+}));
 import AppearanceSettings from "./AppearanceSettings.svelte";
 import { installNativeDropdowns } from "./lib/native-dropdown";
 import { DEFAULT_PRINT_THEME, loadPrintTheme, PRINT_THEME_KEY, savePrintTheme, type PrintTheme } from "./lib/print-theme";
@@ -16,17 +20,22 @@ function press(target: HTMLElement, key: string): void {
   target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 }
 
-it.each([true, false])("keeps Print controls local and restores keyboard focus on reset (host tools %s)", async hostTools => {
+it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (host tools %s, width %s)", async (hostTools, width) => {
+  const previousWidth = window.innerWidth;
+  window.innerWidth = width;
   const target = document.createElement("div");
   target.className = "app-shell";
   document.body.append(target);
   const removeDropdowns = installNativeDropdowns(document.body);
+  const clientRects = vi.spyOn(HTMLElement.prototype, "getClientRects")
+    .mockReturnValue([new DOMRect(0, 0, 100, 30)] as unknown as DOMRectList);
   const preference = state(loadPrintTheme());
-  const onTheme = vi.fn();
+  const base = state("dark");
+  const onTheme = vi.fn((value: string) => set(base, value));
   const instance = mount(AppearanceSettings, {
     target,
     props: {
-      theme: "dark",
+      get theme() { return get(base); },
       hostTools,
       onTheme,
       get printTheme() { return get(preference); },
@@ -37,13 +46,30 @@ it.each([true, false])("keeps Print controls local and restores keyboard focus o
     },
   });
   try {
-    const toggle = target.querySelector<HTMLInputElement>("#appearance-print-theme")!;
+    target.querySelector("details")!.open = true;
+    const theme = target.querySelector<HTMLButtonElement>("#appearance-theme")!;
     const select = (name: string) => target.querySelector<HTMLSelectElement>(`select[aria-label="${name}"]`);
-    expect(toggle.checked).toBe(false);
+    const choose = async (preset: string) => {
+      theme.focus();
+      theme.click();
+      await tick();
+      const options = [...target.querySelectorAll<HTMLButtonElement>("dialog [data-action]")];
+      expect(options.map(option => option.dataset.action)).toEqual(["system", "dark", "light", "print", "rave", "rave-dark"]);
+      expect(options.filter(option => option.getAttribute("aria-pressed") === "true")).toHaveLength(1);
+      expect(target.querySelector(width === 320 ? "dialog.phone-sheet" : "dialog.action-menu")).not.toBeNull();
+      const option = options.find(option => option.dataset.action === preset)!;
+      if (preset === "rave-dark" && width > 320) {
+        press(options[0]!, "End");
+        expect(document.activeElement).toBe(option);
+      }
+      option.click();
+      await tick();
+      expect(document.activeElement).toBe(theme);
+    };
+    expect(theme.getAttribute("aria-label")).toBe("Theme: Dark");
     expect(select("Print palette")).toBeNull();
 
-    toggle.click();
-    await tick();
+    await choose("print");
     const palette = select("Print palette")!;
     palette.focus();
     press(palette, "ArrowDown");
@@ -59,12 +85,17 @@ it.each([true, false])("keeps Print controls local and restores keyboard focus o
     await tick();
     expect(loadPrintTheme()).toEqual({ enabled: true, palette: "rose", corners: "round" });
 
-    toggle.click();
-    await tick();
+    await choose("rave");
+    expect(theme.getAttribute("aria-label")).toBe("Theme: Rave");
+    expect(loadPrintTheme()).toEqual({ enabled: false, palette: "rose", corners: "round", rave: "rave" });
     expect(select("Print palette")).toBeNull();
-    expect(loadPrintTheme()).toEqual({ enabled: false, palette: "rose", corners: "round" });
-    toggle.click();
-    await tick();
+
+    await choose("rave-dark");
+    expect(theme.getAttribute("aria-label")).toBe("Theme: Rave Dark");
+    expect(loadPrintTheme().rave).toBe("rave-dark");
+    expect(localStorage.getItem("burrata.guest.theme")).toBeNull();
+
+    await choose("print");
     expect(select("Print palette")?.value).toBe("rose");
     expect(select("Button corners")?.value).toBe("round");
 
@@ -72,15 +103,24 @@ it.each([true, false])("keeps Print controls local and restores keyboard focus o
     reset.focus();
     reset.click();
     await tick();
-    expect(document.activeElement).toBe(toggle);
-    expect(toggle.checked).toBe(false);
+    expect(document.activeElement).toBe(theme);
+    expect(theme.getAttribute("aria-label")).toBe("Theme: Dark");
     expect(select("Print palette")).toBeNull();
     expect(loadPrintTheme()).toEqual(DEFAULT_PRINT_THEME);
     expect(localStorage.getItem(PRINT_THEME_KEY)).toBeNull();
     expect(onTheme).not.toHaveBeenCalled();
+
+    await choose("rave");
+    await choose("system");
+    expect(theme.getAttribute("aria-label")).toBe("Theme: System");
+    expect(localStorage.getItem(PRINT_THEME_KEY)).toBeNull();
+    expect(onTheme).toHaveBeenCalledExactlyOnceWith("system");
+    expect(localStorage.getItem("burrata.guest.theme")).toBe(hostTools ? null : "system");
   } finally {
     await unmount(instance);
     removeDropdowns();
+    clientRects.mockRestore();
     target.remove();
+    window.innerWidth = previousWidth;
   }
 });

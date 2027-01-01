@@ -7,6 +7,53 @@ export const PRINT_PALETTES = [
   { value: "blue", label: "Ice blue", page: [217, 237, 255] },
 ] as const;
 
+export const RAVE_PAPERS = {
+  yellow: [255, 233, 77],
+  orange: [255, 187, 116],
+  coral: [255, 160, 130],
+  pink: [253, 148, 211],
+  lilac: [213, 161, 251],
+  blue: [145, 193, 255],
+  green: [128, 243, 134],
+  turquoise: [109, 232, 231],
+} as const;
+
+export type RavePaper = keyof typeof RAVE_PAPERS;
+
+export const RAVE_PRESETS = [
+  { value: "rave", label: "Rave" },
+  { value: "rave-dark", label: "Rave Dark" },
+] as const;
+
+export function ravePaperForView(view: string): RavePaper {
+  switch (view) {
+    case "radio": return "turquoise";
+    case "search":
+    case "source-browser": return "blue";
+    case "collections": return "green";
+    case "artist":
+    case "works": return "lilac";
+    case "downloads":
+    case "charts": return "orange";
+    case "favorites": return "pink";
+    case "concerts":
+    case "venues":
+    case "history": return "coral";
+    default: return "yellow";
+  }
+}
+
+export const ravePaperColor = (paper: RavePaper): string =>
+  "#" + RAVE_PAPERS[paper].map(channel => channel.toString(16).padStart(2, "0")).join("");
+
+const ravePapers = Object.keys(RAVE_PAPERS) as RavePaper[];
+
+export function raveLabelColor(name: string): string {
+  let hash = 0;
+  for (const letter of name) hash = (Math.imul(31, hash) + letter.codePointAt(0)!) >>> 0;
+  return ravePaperColor(ravePapers[hash % ravePapers.length]!);
+}
+
 export const PRINT_CORNERS = [
   { value: "sharp", label: "Sharp" },
   { value: "soft", label: "Soft" },
@@ -14,10 +61,18 @@ export const PRINT_CORNERS = [
 ] as const;
 
 export type PrintPalette = typeof PRINT_PALETTES[number]["value"];
+export type RavePreset = typeof RAVE_PRESETS[number]["value"];
+export type AppearancePalette = PrintPalette | RavePreset;
+
+export function palettePrefersLight(palette: AppearancePalette): boolean {
+  return palette !== "rave-dark";
+}
+
 export type PrintTheme = {
   enabled: boolean;
   palette: PrintPalette;
   corners: typeof PRINT_CORNERS[number]["value"];
+  rave?: RavePreset;
 };
 
 export const DEFAULT_PRINT_THEME: Readonly<PrintTheme> = { enabled: false, palette: "lemon", corners: "soft" };
@@ -25,17 +80,20 @@ export const DEFAULT_PRINT_THEME: Readonly<PrintTheme> = { enabled: false, palet
 export function loadPrintTheme(): PrintTheme {
   try {
     const saved: Partial<PrintTheme> | null = JSON.parse(localStorage.getItem(PRINT_THEME_KEY) ?? "null");
+    const enabled = saved?.enabled === true;
+    const rave = !enabled && RAVE_PRESETS.find(option => option.value === saved?.rave);
     return {
-      enabled: saved?.enabled === true,
+      enabled,
       palette: PRINT_PALETTES.find(option => option.value === saved?.palette)?.value ?? DEFAULT_PRINT_THEME.palette,
       corners: PRINT_CORNERS.find(option => option.value === saved?.corners)?.value ?? DEFAULT_PRINT_THEME.corners,
+      ...(rave ? { rave: rave.value } : {}),
     };
   } catch { return { ...DEFAULT_PRINT_THEME }; }
 }
 
 export function savePrintTheme(theme: PrintTheme): void {
   try {
-    if (!theme.enabled && theme.palette === DEFAULT_PRINT_THEME.palette && theme.corners === DEFAULT_PRINT_THEME.corners) {
+    if (!theme.enabled && !theme.rave && theme.palette === DEFAULT_PRINT_THEME.palette && theme.corners === DEFAULT_PRINT_THEME.corners) {
       localStorage.removeItem(PRINT_THEME_KEY);
     } else {
       localStorage.setItem(PRINT_THEME_KEY, JSON.stringify(theme));

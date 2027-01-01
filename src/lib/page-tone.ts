@@ -3,7 +3,7 @@
  * floating buttons with it, not with what the app draws, so it follows the screen: the theme's base colour, and in full
  * Now Playing the colour the view ends in at the bottom. public/page-tone.js sets the first one before anything loads.
  */
-import { PRINT_PALETTES, type PrintPalette } from "./print-theme";
+import { palettePrefersLight, PRINT_PALETTES, RAVE_PAPERS, type AppearancePalette, type RavePaper } from "./print-theme";
 
 export type PageThemeChoice = "dark" | "light" | "system";
 type Theme = "dark" | "light";
@@ -36,9 +36,10 @@ function over(under: RGB, top: RGB, alpha: number): RGB {
 const hex = (rgb: RGB) => "#" + rgb.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
 
 /** The same layers, in the same order, that NowPlayingView.svelte paints along its bottom edge. */
-export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = true, palette: PrintPalette | null = null): string {
-  const base = PRINT_PALETTES.find(option => option.value === palette)?.page ?? PAGE_BASE[theme];
-  const light = theme === "light" || palette !== null;
+export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = true, palette: AppearancePalette | null = null, paper: RavePaper = "yellow"): string {
+  const base = palette === "rave" ? RAVE_PAPERS[paper] : palette === "rave-dark" ? [0, 0, 0] as const
+    : PRINT_PALETTES.find(option => option.value === palette)?.page ?? PAGE_BASE[theme];
+  const light = palette ? palettePrefersLight(palette) : theme === "light";
   if (!now) return hex(base);
   let colour = base;
   if (now.ambient) {
@@ -52,13 +53,15 @@ export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = 
 }
 
 let theme: Theme = "dark";
-let printPalette: PrintPalette | null = null;
+let appearancePalette: AppearancePalette | null = null;
+let ravePaper: RavePaper = "yellow";
 let nowPlaying: NowPlayingPage | null = null;
 let controlsShown = true;
 
 function paint() {
-  const colour = pageColour(theme, nowPlaying, controlsShown, printPalette);
+  const colour = pageColour(theme, nowPlaying, controlsShown, appearancePalette, ravePaper);
   document.documentElement.style.backgroundColor = colour;
+  document.documentElement.style.colorScheme = appearancePalette === "rave" ? "light" : appearancePalette === "rave-dark" ? "dark" : "";
   document.body.style.backgroundColor = colour;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", colour);
 }
@@ -73,10 +76,11 @@ export function cachedPageTheme(): PageThemeChoice | null {
   } catch { return null; }
 }
 
-export function setPageTheme(choice: string, systemLight: boolean, palette: PrintPalette | null = null) {
+export function setPageTheme(choice: string, systemLight: boolean, palette: AppearancePalette | null = null, paper: RavePaper = "yellow") {
   try { localStorage.setItem(PAGE_THEME_KEY, choice); } catch { /* storage unavailable */ }
   theme = choice === "light" || choice === "system" && systemLight ? "light" : "dark";
-  printPalette = palette;
+  appearancePalette = palette;
+  ravePaper = paper;
   paint();
 }
 
@@ -94,7 +98,7 @@ export function setPageControls(shown: boolean) {
 
 /** The pairing and party guest pages follow the system theme (guest-tokens.css), whatever the app last used here. */
 export function followSystemPageTone() {
-  printPalette = null;
+  appearancePalette = null;
   const query = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: light)") : null;
   const update = () => { theme = query?.matches ? "light" : "dark"; paint(); };
   update();
@@ -104,7 +108,7 @@ export function followSystemPageTone() {
 /** The plain start-up and failure messages are light text: they stay on the default dark page. */
 export function resetPageTone() {
   theme = "dark";
-  printPalette = null;
+  appearancePalette = null;
   nowPlaying = null;
   paint();
 }

@@ -3,7 +3,7 @@ import commands from "../../crates/burrata-service/data/commands.json";
 import { buildClassicalIndex, classicalEntries } from "./classical-library";
 import { initialLibraryBrowserState } from "./library";
 import { classicalLibraryState, classicalPageReceipt, resolveClassicalTarget } from "./library-ui-automation";
-import { findSettings, settingForTarget, settingsSearchTargets } from "./settings-search";
+import { findSettings, settingForTarget, settingsControlId, settingsSearchTargets } from "./settings-search";
 import type { Track } from "./types";
 
 function tagged(composer: string, work: string, part: number, album: string): Track {
@@ -68,11 +68,13 @@ describe("settings-search automation targets", () => {
     expect(navigate?.inputSchema.properties?.settingsTarget?.enum).toEqual(settingsSearchTargets.map(entry => entry.target));
   });
 
-  it("can navigate to the Print theme switch found by settings search", () => {
+  it("finds Print and Rave themes and resolves the existing Print target to the shared choice", () => {
     const target = { category: "general", target: "appearance-print-theme" };
     expect(findSettings("print theme", false, true)[0]).toMatchObject(target);
     expect(settingForTarget(target.target, false)).toEqual(target);
     expect(settingForTarget(target.target, true)).toEqual(target);
+    expect(settingsControlId(target.target)).toBe("appearance-theme");
+    expect(findSettings("rave dark", false, true)[0]?.target).toBe("appearance-theme");
   });
 
   it("names each target once, with its category, and respects desktop-only settings", () => {

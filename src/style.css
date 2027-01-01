@@ -3007,3 +3007,107 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .server-offline-notice > span:last-child { flex: none; }
 .app-shell.server-offline > :is(main, .sidebar, .library-sidebar, .player-panel-host:not(.fullscreen-panel)) { margin-bottom: var(--offline-height); }
 .app-shell.server-offline .notification-stack:not(.fullscreen) { margin-bottom: var(--offline-height); }
+
+/* Rave uses one paper per section. The lights-off preset uses that paper as ink. */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) {
+  --button-radius: 2px;
+  --button-round: 3px;
+  --button-edge: var(--line);
+  --button-fill: var(--surface);
+  --button-hover: var(--raised);
+  --button-down: var(--base);
+  --context-menu-surface: var(--surface);
+  --context-menu-hover: var(--raised);
+  --context-menu-primary: var(--raised);
+  --context-menu-border: var(--line);
+  --context-menu-text: var(--text);
+  --context-menu-muted: var(--muted);
+  --rave-paper: #ffe94d;
+  --rave-rule: var(--accent);
+  --rave-ticks: repeating-linear-gradient(to right, var(--muted) 0 1px, transparent 1px 8px);
+}
+.app-shell[data-theme="rave"] {
+  --base: var(--rave-paper);
+  --surface: color-mix(in srgb, var(--base) 48%, #fff);
+  --raised: color-mix(in srgb, var(--base) 78%, #fff);
+  --text: #000000;
+  --muted: #3b3022;
+  --line: #554628;
+  --accent: #000000;
+  --accent-ink: var(--base);
+  --danger: #650c18;
+  --warning: #4e2c00;
+  --success: #003615;
+  color-scheme: light;
+}
+.app-shell[data-theme="rave-dark"] {
+  --base: #000000;
+  --surface: #141411;
+  --raised: #27251d;
+  --text: #fff8dd;
+  --muted: #c1b9a2;
+  --line: #93866b;
+  --accent: var(--rave-paper);
+  --accent-ink: #000000;
+  --danger: #ffaba2;
+  --warning: #ffcc76;
+  --success: #aee999;
+  color-scheme: dark;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.brand, main > header h1, main .page-heading > h1, main .page-heading .station-copy h1) {
+  font-family: "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", "Aptos Narrow", system-ui, sans-serif;
+  font-weight: 900;
+  letter-spacing: -.025em;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > .sidebar {
+  border-inline-end-color: var(--rave-rule);
+  background: var(--raised);
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > :is(footer.player:not(.phone-np), .mobile-nav),
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > main > header {
+  border-block-color: var(--rave-rule);
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):not(:disabled) {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--accent-ink);
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav) > button.active .dot {
+  background: currentColor;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.section-switcher, .settings) button:disabled {
+  opacity: .65;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .entity-card :is(.ec-copy, .ec-row) {
+  border-inline-start: 3px solid var(--rave-label, var(--rave-paper));
+  padding-inline-start: .45rem;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .entity-card .ec-badge {
+  color: #000000;
+  background: var(--rave-label, var(--rave-paper));
+  border: 1px solid #000000;
+  border-radius: 2px;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .position-slot > .track-position {
+  border-radius: 2px;
+  box-shadow: inset 0 -1px var(--line);
+  font-variant-numeric: tabular-nums;
+}
+/* The static tuner scale adds no control, pointer target or layout height. */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) footer.player :is(.seek-control:has(> .seek:enabled), .waveform-seek:has(> .waveform-range:enabled))::after {
+  content: "";
+  position: absolute;
+  inset-inline: 4px;
+  inset-block-end: -5px;
+  height: 3px;
+  background: var(--rave-ticks);
+  opacity: .65;
+  pointer-events: none;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) footer.player .waveform-seek::after {
+  inset-block-end: 2px;
+}

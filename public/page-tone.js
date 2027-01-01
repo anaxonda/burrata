@@ -8,6 +8,10 @@
     var colour;
     if (printTheme && printTheme.enabled === true) {
       colour = printTheme.palette === "rose" ? "#ffdce6" : printTheme.palette === "blue" ? "#d9edff" : "#fff2ad";
+    } else if (printTheme && (printTheme.rave === "rave" || printTheme.rave === "rave-dark")) {
+      var dark = printTheme.rave === "rave-dark";
+      colour = dark ? "#000000" : "#ffe94d";
+      document.documentElement.style.colorScheme = dark ? "dark" : "light";
     } else if (theme === "light" || theme === "system" && matchMedia("(prefers-color-scheme: light)").matches) {
       colour = "#f6f8f4";
     }

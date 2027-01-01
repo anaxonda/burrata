@@ -5,7 +5,7 @@
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import type { Snippet } from "svelte";
   import { readName, saveName } from "./lib/device-name";
-  import { DEFAULT_PRINT_THEME, PRINT_CORNERS, PRINT_PALETTES, type PrintTheme } from "./lib/print-theme";
+  import { DEFAULT_PRINT_THEME, PRINT_CORNERS, PRINT_PALETTES, RAVE_PRESETS, type PrintTheme } from "./lib/print-theme";
 
   let { theme, onTheme, printTheme, onPrintTheme, display, hostTools, children }: {
     theme: string;
@@ -17,8 +17,23 @@
     children?: Snippet;
   } = $props();
 
-  let printSwitch: HTMLInputElement;
+  const themeOptions = [
+    { value: "system", label: "System" },
+    { value: "dark", label: "Dark" },
+    { value: "light", label: "Light" },
+    { value: "print", label: "Print" },
+    ...RAVE_PRESETS,
+  ];
+  const selectedTheme = $derived(printTheme.enabled ? "print" : printTheme.rave ?? theme);
+
   function choose(value: string) {
+    const rave = RAVE_PRESETS.find(option => option.value === value);
+    if (value === "print" || rave) {
+      onPrintTheme({ ...printTheme, enabled: value === "print", rave: rave?.value });
+      return;
+    }
+    if (printTheme.enabled || printTheme.rave) onPrintTheme({ ...printTheme, enabled: false, rave: undefined });
+    if (value === theme) return;
     if (!hostTools) {
       try { localStorage.setItem("burrata.guest.theme", value); } catch { /* storage unavailable */ }
     }
@@ -27,16 +42,14 @@
 
   function resetPrintTheme() {
     onPrintTheme({ ...DEFAULT_PRINT_THEME });
-    printSwitch?.focus();
+    document.getElementById("appearance-theme")?.focus();
   }
 </script>
 
 <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
   {@render display?.()}
-  <SettingRow label="Theme" hint={printTheme.enabled ? "Used when Print theme is off." : ""}><SettingChoice id="appearance-theme" label="Theme" value={theme} options={[{value:"dark",label:"Dark"},{value:"light",label:"Light"},{value:"system",label:"System"}]} onchange={choose} /></SettingRow>
-  <SettingRow label="Print theme" hint="High-contrast paper and ink colors on this device.">
-    <input bind:this={printSwitch} id="appearance-print-theme" type="checkbox" class="setting-switch" role="switch" aria-label="Print theme" checked={printTheme.enabled}
-      onchange={event => onPrintTheme({ ...printTheme, enabled: event.currentTarget.checked })} />
+  <SettingRow label="Theme" wrap={false}>
+    <SettingChoice id="appearance-theme" label="Theme" value={selectedTheme} options={themeOptions} onchange={choose} />
   </SettingRow>
   {#if printTheme.enabled}
     <SettingRow label="Print palette" indent>
