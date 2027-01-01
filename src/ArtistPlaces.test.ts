@@ -203,6 +203,8 @@ it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide pop
   expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Duo", "Fixture Ensemble"]);
   expect(view.rows()[1]?.textContent).toContain("Recorded country association · Chile");
   expect(view.rows()[1]?.textContent).toContain("Argentina · Formation");
+  expect(view.rows()[1]?.textContent).not.toContain("Formed in Argentina");
+  expect(view.rows()[1]?.textContent).toContain("Main association · Portland");
   expect(view.rows()[1]?.textContent).toContain("chilean folk, folk rock");
   expect(view.target.textContent).toContain("lifetime worldwide ListenBrainz listeners");
   expect(view.target.querySelector(".coverage > span:last-of-type")?.textContent).toContain("Worldwide listeners");
@@ -227,6 +229,7 @@ it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide pop
   await settle();
   expect(restored.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Ensemble"]);
   expect(restored.rows()[0]?.textContent).not.toContain("Argentina · Formation");
+  expect(restored.rows()[0]?.textContent).toContain("Formed in Argentina");
   expect(call).toHaveBeenCalledTimes(calls);
 });
 
@@ -331,8 +334,8 @@ it("compares one selected country only after a click and retains artists and cha
   await settle();
   expect(view.target.querySelectorAll('[aria-label="Chart songs"] li')).toHaveLength(1);
   expect(view.target.textContent).toContain("+11 places");
-  expect(view.target.querySelector('[aria-label="Chart songs"] li small')?.textContent)
-    .toContain("Chile #1 · World #12 · +11 places");
+  const descriptionId = view.action("Search for Fixture title 1 by Fixture Artist").getAttribute("aria-describedby");
+  expect(document.getElementById(descriptionId!)?.textContent).toBe("Chile #1 · World #12 · +11 places");
   view.action("Search for Fixture title 1 by Fixture Artist").click();
   expect(onOpenChartSong).toHaveBeenCalledExactlyOnceWith(testChart().entries[0]);
   view.select("Chart order", "unmatched");

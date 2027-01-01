@@ -13,6 +13,9 @@ import { virtualChapterTrack } from "./lib/chapters";
 import { filePresence } from "./lib/library-availability";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true, webPhone: false, http: undefined as HttpTransport | undefined }));
+// Keep the native transport identity until the session changes, as transport.ts does.
+// A fresh object on each read makes the places view discard its own active session.
+const nativeTransport = vi.hoisted(() => ({ call: mocks.call }));
 const bootAddress = vi.hoisted(() => ({ hash: "" }));
 vi.mock("./lib/boot-address", () => ({ takeBootAddress: () => { const hash = bootAddress.hash; bootAddress.hash = ""; return hash; } }));
 const nowPlayingImport = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined, started: false }));
@@ -23,7 +26,7 @@ vi.mock("./NowPlayingView.svelte", async importOriginal => {
 });
 vi.mock("./lib/api", () => ({
   call: mocks.call,
-  transport: () => mocks.http ?? { call: mocks.call },
+  transport: () => mocks.http ?? nativeTransport,
   listen: mocks.listen,
   desktop: () => mocks.isDesktop,
   capabilities: () => mocks.http?.capabilities() ?? ({ tauri: mocks.isDesktop && !mocks.webPhone, web: mocks.webPhone, webPlayback: mocks.webPhone, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
