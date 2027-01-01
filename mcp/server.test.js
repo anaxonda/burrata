@@ -546,7 +546,13 @@ test('timeouts and unavailable app errors stay distinct without waiting for the 
 
   const discovery = { baseUrl: 'http://127.0.0.1:1234', token };
   const fetchImpl = (_url, { signal }) => new Promise((_, reject) => {
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    // A real fetch keeps a socket open. AbortSignal.timeout alone does not
+    // keep Node alive when the mock is the only outstanding work.
+    const deadline = setTimeout(() => reject(new Error('Expected request timeout')), 1_000);
+    signal.addEventListener('abort', () => {
+      clearTimeout(deadline);
+      reject(signal.reason);
+    }, { once: true });
   });
   await assert.rejects(
     apiRequest(discovery, '/automation/call', {}, { timeoutMs: 2, fetchImpl }),
