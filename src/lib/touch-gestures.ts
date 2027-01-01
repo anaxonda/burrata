@@ -52,6 +52,46 @@ const MOVE_SLOP = 10;
 export const SWIPE_START = 24;
 import { EASING, MOTION_MS, prefersReducedMotion, resist } from "./phone-motion";
 
+const RELEASE_CLICK_MS = 450;
+// If a platform loses the release entirely, do not keep the document listeners forever.
+const LOST_RELEASE_MS = 30_000;
+const releaseGuards = new WeakMap<Document, () => void>();
+
+function guardReleaseClick(doc: Document, clearConsumed: () => void, pointerId?: number) {
+  releaseGuards.get(doc)?.();
+  let expiry = setTimeout(stop, pointerId === undefined ? RELEASE_CLICK_MS : LOST_RELEASE_MS);
+
+  function stop() {
+    clearTimeout(expiry);
+    doc.removeEventListener("click", block, true);
+    doc.removeEventListener("pointerdown", stop, true);
+    doc.removeEventListener("keydown", stop, true);
+    doc.removeEventListener("pointerup", released, true);
+    doc.removeEventListener("pointercancel", released, true);
+    releaseGuards.delete(doc);
+    clearConsumed();
+  }
+  function block(event: MouseEvent) {
+    stop();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  function released(event: PointerEvent) {
+    if (event.pointerId !== pointerId) return;
+    clearTimeout(expiry);
+    expiry = setTimeout(stop, RELEASE_CLICK_MS);
+  }
+
+  releaseGuards.set(doc, stop);
+  doc.addEventListener("click", block, true);
+  doc.addEventListener("pointerdown", stop, true);
+  doc.addEventListener("keydown", stop, true);
+  if (pointerId !== undefined) {
+    doc.addEventListener("pointerup", released, true);
+    doc.addEventListener("pointercancel", released, true);
+  }
+}
+
 export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
   let options = initial;
   let pointerId = -1;
@@ -114,7 +154,10 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
       timer = setTimeout(() => {
         if (mode !== "pending") return;
         consumed = true;
-        mode = "scroll";
+        // The callback may replace this node with a menu before pointerup.
+        // End local tracking now and guard the release on the document.
+        guardReleaseClick(node.ownerDocument, () => { consumed = false; }, pointerId);
+        reset();
         options.onLongPress?.({ x: startX, y: startY, rect: node.getBoundingClientRect() });
       }, options.longPressMs ?? LONG_PRESS_MS);
     }
@@ -157,8 +200,9 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
       consumed = true;
       (dx > 0 ? options.onSwipeRight : options.onSwipeLeft)?.();
     } else if (mode === "swipe") consumed = true;
-    // A long press opens a menu under the finger; the release must not tap through to it.
-    if (consumed && mode === "scroll" && options.onLongPress) swallowNextClick();
+    if (consumed && mode === "scroll" && options.onLongPress) {
+      guardReleaseClick(node.ownerDocument, () => { consumed = false; });
+    }
     if (pressIsTap && options.doubleTap) {
       if (mode === "pending" && Math.abs(dx) < SWIPE_START && Math.abs(dy) < SWIPE_START) tapped(tapZone(event.clientX, node.getBoundingClientRect()));
       else endTaps();
@@ -166,11 +210,6 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
     reset();
   }
 
-  function swallowNextClick() {
-    const block = (event: MouseEvent) => { consumed = false; event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation(); };
-    document.addEventListener("click", block, true);
-    setTimeout(() => document.removeEventListener("click", block, true), 450);
-  }
   function cancel(event: PointerEvent) { if (event.pointerId === pointerId) { if (pressIsTap) endTaps(); reset(); } }
   // A long press or swipe must not also fire the tap, nor the browser's own context menu.
   // A counted tap's own click is held back too: the single tap fires from the timer above.
