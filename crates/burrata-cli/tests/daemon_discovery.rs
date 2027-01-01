@@ -45,6 +45,9 @@ fn cli_refuses_playback_mutations_in_read_only_mode_before_discovery() {
         &["pause-after", "--clear"],
         &["play", "--playlist", "p1"],
         &["play", "--query", "Song"],
+        &["next"],
+        &["prev"],
+        &["call", "playback_command"],
         &["queue", "add", "local:track"],
         &["queue", "next", "local:track"],
     ] {
@@ -112,6 +115,16 @@ async fn cli_talks_to_the_daemon_through_its_discovery_file() {
         .unwrap();
     let path = dir.path().to_path_buf();
     let results = tokio::task::spawn_blocking(move || {
+        // An audio-disabled daemon still recognizes both skip requests.
+        for shortcut in ["next", "prev"] {
+            let output = cli(&path, &["--format", "json", shortcut]);
+            assert_eq!(output.status.code(), Some(4));
+            let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(result["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("UNSUPPORTED:")));
+        }
+
         // The attached terminal gets EOF and must leave this daemon running.
         let terminal = cli(&path, &["tui", "--line"]);
         assert!(terminal.status.success(), "{terminal:?}");
