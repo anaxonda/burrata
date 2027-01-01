@@ -151,6 +151,19 @@
   let stationFilter = $state("");
   let pageElement = $state<HTMLElement>();
   let searchRestoreRevision = $state(0);
+  let ownerResultsScroll: number | undefined;
+
+  function openOwnerResult(station: RadioStation, action: "open" | "play") {
+    if (pageElement) ownerResultsScroll = getScrollTop(pageElement);
+    if (action === "play") ownerDiscovery?.onPlay?.(station);
+    else ownerDiscovery?.onOpen(station);
+  }
+
+  async function returnToOwnerResults() {
+    ownerDiscovery?.onShow(true);
+    await tick();
+    if (pageElement?.isConnected && !selectedStation) setScrollTop(pageElement, ownerResultsScroll ?? 0);
+  }
   export function captureDiscoveryNavigation(): RadioNavigationState {
     const ownerDirectory = ownerDiscovery ? { show: ownerDiscovery.show, search: ownerDiscovery.search } : undefined;
     return { scrollTop: pageElement ? getScrollTop(pageElement) : 0, stationFilter, ownerDirectory };
@@ -262,6 +275,7 @@
     } finally { if (request === historyRequest) historyBusy = false; }
   }
   const selectedStationId = $derived(directory || ownerDiscovery?.show ? requestedStationId : activeStationId);
+  const browsingDirectory = $derived(Boolean((directory || ownerDiscovery?.show) && !selectedStation));
   const selectedSavedStation = $derived(stations.find(station => station.id === selectedStationId) ?? null);
   const selectedDirectoryStation = $derived(ownerDiscovery?.show
     ? ownerDiscovery.search.found?.find(station => station.id === selectedStationId) ?? null : null);
@@ -715,7 +729,7 @@
   });
 </script>
 
-<section bind:this={pageElement} class="radio-page" class:directory={Boolean((directory || ownerDiscovery?.show) && !selectedStation)} aria-label="Radio">
+<section bind:this={pageElement} class="radio-page" class:directory={browsingDirectory} aria-label="Radio">
   <header class="page-heading" class:station-hero={Boolean(mobileBack && selectedStation)}>
     {#if mobileBack && selectedStation}<div class="hero-back">{@render mobileBack()}</div>{/if}
     <div class="station-identity">
@@ -726,9 +740,17 @@
         <StationArtwork src={selectedStationFavicon} onImageError={() => stationFaviconFailed(identity)} alt="" fallbackLabel={`${selectedStation.name} station artwork`} imageClass="station-favicon" placeholderClass="station-art-placeholder" />
       {/key}
     {/if}
-    <div class="station-copy"><p class="eyebrow">LIVE RADIO</p><h1>{selectedStation?.name ?? "Radio"}</h1>{#if !directory || selectedStation}<p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p>{/if}</div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div><div class="heading-actions">{#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a>{/if}</div></header>
+    <div class="station-copy">
+      {#if !browsingDirectory}<p class="eyebrow">LIVE RADIO</p>{/if}
+      <h1>{selectedStation?.name ?? "Radio"}</h1>
+      {#if !browsingDirectory}
+        <p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p>
+      {/if}
+    </div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div>
+    {#if selectedStationWebsite}<div class="heading-actions"><a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a></div>{/if}
+  </header>
   {@render discoveryTabs?.()}
-  {#if ownerDiscovery}
+  {#if ownerDiscovery && (!ownerDiscovery.show || !selectedStation)}
     <div class="radio-directory-options" role="group" aria-label="Your stations and directory">
       <button type="button" aria-pressed={!ownerDiscovery.show} onclick={() => ownerDiscovery?.onShow(false)}>Saved stations</button>
       <button type="button" aria-pressed={ownerDiscovery.show} onclick={() => ownerDiscovery?.onShow(true)}>Discover stations</button>
@@ -759,12 +781,19 @@
           {@render stationCards(directory.favorites.stations)}
         {:else}<p class="radio-empty" role="status">No favorite stations available. Open a station to add it to Radio favorites.</p>{/if}
       {:else}
-        {#if shared.length}{@render stationCards(shared)}{/if}
         {#if directory.canSearch !== false}
           {#key searchRestoreRevision}
-            <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft} results={stationCards} map={{ onOpen: chooseStation, onPlay: playFromCard }} />
+            <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft} results={stationCards}
+              emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }} />
           {/key}
-          {#if !shared.length && !directory.search.found}<p class="radio-empty">Search for a station to start listening.</p>{/if}
+        {/if}
+        {#if shared.length}
+          <section class="shared-radio-stations" aria-label="Shared stations">
+            {#if directory.canSearch !== false}<h2>Shared stations</h2>{/if}
+            {@render stationCards(shared)}
+          </section>
+        {:else if directory.canSearch === false}
+          <p class="radio-empty" role="status">No stations are shared.</p>
         {/if}
       {/if}
     {/if}
@@ -772,7 +801,8 @@
     {#if !selectedStation}
       {#key searchRestoreRevision}
       <StationSearch initial={ownerDiscovery.search} onFound={ownerDiscovery.onSearch} onDraft={ownerDiscovery.onDraft}
-        map={{ onOpen: ownerDiscovery.onOpen, onPlay: ownerDiscovery.onPlay }}>
+        map={{ onOpen: station => openOwnerResult(station, "open"),
+          onPlay: ownerDiscovery.onPlay ? station => openOwnerResult(station, "play") : undefined }}>
         {#snippet results(found)}
           <nav class="stations" aria-label="Directory stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
             {#each found as station (station.id)}
@@ -780,8 +810,8 @@
               <div class="discovery-station">
                 <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name}
                   subtitle={[station.location?.region, station.country].filter(Boolean).join(", ")} icon="♫"
-                  onOpen={() => ownerDiscovery?.onOpen(station)}
-                  onPlay={ownerDiscovery?.onPlay ? () => ownerDiscovery?.onPlay?.(station) : undefined} playLabel={`Play ${station.name}`}>
+                  onOpen={() => openOwnerResult(station, "open")}
+                  onPlay={ownerDiscovery?.onPlay ? () => openOwnerResult(station, "play") : undefined} playLabel={`Play ${station.name}`}>
                   {#snippet art()}<StationLogo stationId={station.id} name={station.name} recover={false} />{/snippet}
                 </EntityCard>
                 {#if !saved}
@@ -797,7 +827,7 @@
     {:else}
       {@const station = selectedStation}
       <div class="radio-directory-options">
-        <button type="button" onclick={() => ownerDiscovery?.onShow(true)}>Back to station results</button>
+        <button type="button" onclick={returnToOwnerResults}>Back to station results</button>
         {#if ownerDiscovery.onPlay || selectedSavedStation}
           <button type="button" class="primary" onclick={() => selectedSavedStation ? onPlayStation(station) : ownerDiscovery?.onPlay?.(station)}>Play station</button>
         {/if}
@@ -891,9 +921,10 @@
   .station-favorite :global(svg) { width: 16px; height: 16px; }
   .radio-page{box-sizing:border-box;flex:1 1 auto;min-height:0;min-width:0;width:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-wrap:anywhere;margin:0;--radio-inset:clamp(16px,2%,32px);padding:var(--radio-inset);color:var(--text);container-type:inline-size}.page-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:24px}.page-heading h1{margin:3px 0;font-size:clamp(24px,4vw,34px)}.page-heading p:not(.eyebrow){margin:5px 0;color:var(--muted)}.heading-actions{display:flex;align-items:center;gap:12px}.heading-actions>a{color:var(--accent);font-size:13px}.eyebrow{margin:0;color:var(--muted);font-size:10px;font-weight:650;letter-spacing:.12em}.stations{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr));gap:1rem}
   :global(.app-shell.phone) .stations{grid-template-columns:minmax(0,1fr);gap:0}.radio-now-playing,.history{margin-top:26px;padding:18px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}.station-details{margin:7px 0;color:var(--muted);font-size:12px;line-height:1.5}.radio-now-playing :global(.station-actions){margin:10px 0}.radio-track-card{display:grid;grid-template-columns:128px minmax(0,1fr);gap:18px;align-items:center;margin-top:12px}.radio-track-card :global(img),:global(.art-placeholder){width:128px;aspect-ratio:1;object-fit:cover;border-radius:9px;background:var(--raised)}:global(.art-placeholder){display:grid;place-items:center;color:var(--muted);font-size:44px}.radio-track-copy{min-width:0}.radio-track-copy h2{margin:0 0 6px;font-size:22px}.radio-track-copy p{margin:8px 0;color:var(--muted);font-size:13px}.artist-link{border:0;padding:0;background:transparent;color:var(--accent);text-align:left;font-size:16px;text-decoration:underline}.radio-empty{color:var(--muted);font-size:12px;line-height:1.5}.history h2{margin:0 0 9px;font-size:15px}.history h2 small{color:var(--muted);font-weight:400}.error{padding:12px;border:1px solid #a44;border-radius:8px;color:#ff9c9c}@media(max-width:560px){.page-heading{display:block}.heading-actions{margin-top:10px;flex-wrap:wrap}.radio-track-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.radio-track-card :global(img),:global(.art-placeholder){width:88px}.radio-track-copy h2{font-size:18px}.radio-now-playing,.history{padding:13px}}
-  /* The guest's search on the page: as wide as in the Add station dialog. */
-  .directory > .page-heading{padding:0}.directory > :global(.station-search){max-width:620px}.directory > :global(.station-search label){margin:0}.directory .stations{margin-top:16px}
-  .directory > :global(.station-search .radio-filters){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .directory > .page-heading { padding: 0; margin-block-end: 12px; }
+  .directory .radio-directory-options { margin-block-end: 12px; }
+  .shared-radio-stations { margin-block-start: 16px; }
+  .shared-radio-stations h2 { margin: 0 0 8px; font-size: 15px; }
   .radio-page:not(.directory) { padding-block-start: 0; }
   .radio-page:not(.directory) > .page-heading:not(.station-hero) { padding-block-start: var(--radio-inset); }
   .history { --list-bar-bg: var(--surface); }
