@@ -281,6 +281,8 @@ async fn expand_service_view(ctx: &ServiceCtx, command: &mut Value) -> Result<()
                 "sortDirection",
                 "durationMin",
                 "durationMax",
+                "releaseFrom",
+                "releaseTo",
             ] {
                 if let Some(value) = view.get(key).filter(|value| !value.is_null()) {
                     arguments[key] = value.clone();

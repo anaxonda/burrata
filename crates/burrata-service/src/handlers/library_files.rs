@@ -921,6 +921,7 @@ pub(super) fn call<'a>(
                     sort_direction: optional_str_arg(&a, "sortDirection", 8)?,
                     duration_min: a.get("durationMin").and_then(Value::as_f64),
                     duration_max: a.get("durationMax").and_then(Value::as_f64),
+                    release: crate::args::release_window(&a)?,
                 };
                 if let Some(folder_id) = crate::saf_library::folder_id_of_root(&root_id) {
                     let (folder, audio) = saf_listing(folder_id).await?;
@@ -935,6 +936,7 @@ pub(super) fn call<'a>(
                             offset,
                             limit,
                             query.as_deref(),
+                            options.release,
                         )
                     })
                     .await;
@@ -1005,6 +1007,7 @@ pub(super) fn call<'a>(
                     query: optional_str_arg(&a, "query", 512)?,
                     duration_min: a.get("durationMin").and_then(Value::as_f64),
                     duration_max: a.get("durationMax").and_then(Value::as_f64),
+                    release: crate::args::release_window(&a)?,
                     ..Default::default()
                 };
                 // A granted folder is not a registry root: it has no per-file index to probe, so every

@@ -1715,10 +1715,12 @@ async fn start_directory_browser_sort_availability(
     root_id: String,
     relative_path: String,
     query: Option<String>,
+    release_from: Option<String>,
+    release_to: Option<String>,
     duration_min: Option<f64>,
     duration_max: Option<f64>,
 ) -> Result<serde_json::Value> {
-    service_tool(&state, "start_directory_sort_availability", serde_json::json!({"rootId": root_id, "relativePath": relative_path, "query": query, "durationMin": duration_min, "durationMax": duration_max})).await
+    service_tool(&state, "start_directory_sort_availability", serde_json::json!({"rootId": root_id, "relativePath": relative_path, "query": query, "releaseFrom": release_from, "releaseTo": release_to, "durationMin": duration_min, "durationMax": duration_max})).await
 }
 #[tauri::command]
 async fn get_directory_browser_sort_availability(
@@ -1755,6 +1757,8 @@ async fn browse_directory_browser(
     query: Option<String>,
     sort_field: Option<String>,
     sort_direction: Option<String>,
+    release_from: Option<String>,
+    release_to: Option<String>,
     duration_min: Option<f64>,
     duration_max: Option<f64>,
 ) -> Result<serde_json::Value> {
@@ -1764,7 +1768,7 @@ async fn browse_directory_browser(
         serde_json::json!({
             "rootId": root_id, "relativePath": relative_path, "offset": offset, "limit": limit,
             "query": query, "sortField": sort_field, "sortDirection": sort_direction,
-            "durationMin": duration_min, "durationMax": duration_max
+            "releaseFrom": release_from, "releaseTo": release_to, "durationMin": duration_min, "durationMax": duration_max
         }),
     )
     .await?;
