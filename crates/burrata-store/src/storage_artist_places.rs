@@ -393,6 +393,20 @@ mod tests {
         store
             .set_provider_cache(namespace, A, &json!({"id":A,"name":"Expired"}), 0)
             .unwrap();
+        let expires_at: String = store
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT expires_at FROM provider_cache WHERE namespace=?1 AND key=?2",
+                params![namespace, A],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(expires_at, "1970-01-01T00:00:00+00:00");
+        assert!(store
+            .cached_musicbrainz_artist_profiles_for_name("Expired")
+            .unwrap()
+            .is_empty());
         store
             .set_provider_cache(namespace, B, &json!({"id":A,"name":"Wrong key"}), 60)
             .unwrap();

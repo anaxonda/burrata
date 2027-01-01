@@ -3158,8 +3158,13 @@ impl Store {
         if encoded.len() > 1024 * 1024 {
             return Err("Cached provider data is limited to 1 MB".into());
         }
-        let ttl = ttl_seconds.min(315_576_000) as i64;
-        let expires_at = (chrono::Utc::now() + chrono::Duration::seconds(ttl)).to_rfc3339();
+        let expires_at = if ttl_seconds == 0 {
+            // SQLite and Chrono can disagree about the current instant.
+            "1970-01-01T00:00:00+00:00".to_owned()
+        } else {
+            let ttl = ttl_seconds.min(315_576_000) as i64;
+            (chrono::Utc::now() + chrono::Duration::seconds(ttl)).to_rfc3339()
+        };
         self.lock_connection()?
             .execute(
                 "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4) ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,expires_at=CASE WHEN provider_cache.expires_at='9999-12-31T23:59:59Z' AND ?5 THEN provider_cache.expires_at ELSE excluded.expires_at END",
