@@ -243,6 +243,9 @@ export interface ArtistPageProps {
   artistLinkingRevision?: number;
   /** Artist identities verified by the catalog result that opened this page. */
   linkedArtistRefs?: readonly ArtistRef[];
+  /** Listening guest scope. Omitted for owners and party pages. */
+  guestCatalogProviders?: readonly ArtistProvider[];
+  guestDiscogsInApp?: boolean;
   artistProviderOnly?: boolean;
   initialSection?: "overview" | "releases" | "tracks" | "collaborations" | "local" | "history";
   scrollRestore?: { top: number };

@@ -536,6 +536,16 @@ pub fn sanitize_guest_args(perms: &GuestPermissions, name: &str, args: &Value) -
     args
 }
 
+fn guest_artist_provider_granted(perms: &GuestPermissions, provider: &str) -> bool {
+    match provider {
+        "spotify" => perms.spotify >= SpotifyAccess::Search,
+        "musicbrainz" | "discogs" | "monochrome" | "youtube-music" | "bandcamp" => {
+            perms.search_online
+        }
+        _ => false,
+    }
+}
+
 /// Cut a reply down to what this guest may go on to use: the sources it may search, and no Spotify
 /// artist links without the host's Spotify choice (their pages would be refused).
 pub fn project_guest_sources(
@@ -544,15 +554,25 @@ pub fn project_guest_sources(
     name: &str,
     result: &mut Value,
 ) {
+    if name == "get_artist_profile" {
+        if let Some(links) = result["links"].as_array_mut() {
+            links.retain(|link| {
+                link["provider"] != "spotify" || guest_artist_provider_granted(perms, "spotify")
+            });
+        }
+        return;
+    }
     let Some(rows) = result.as_array_mut() else {
         return;
     };
     match name {
         "list_search_sources" => rows
             .retain(|row| gate(perms, search_source, &json!({"sourceIds": [row["id"]]})).is_ok()),
-        "catalog_artist_crosswalk" if perms.spotify < SpotifyAccess::Search => {
-            rows.retain(|row| row["provider"] != "spotify")
-        }
+        "catalog_artist_crosswalk" => rows.retain(|row| {
+            row["provider"]
+                .as_str()
+                .is_some_and(|provider| guest_artist_provider_granted(perms, provider))
+        }),
         _ => {}
     }
 }
@@ -1083,6 +1103,15 @@ pub fn gate(
         } else {
             Err(missing_artist(name, args).unwrap_or_else(|| not_shared(name)))
         };
+    }
+    if name == "catalog_artist_crosswalk" {
+        // Cross-provider identity lookups require the public catalog plus the anchor's own grant.
+        return (perms.search_online
+            && args["artist"]["provider"]
+                .as_str()
+                .is_some_and(|provider| guest_artist_provider_granted(perms, provider)))
+        .then_some(())
+        .ok_or_else(|| not_shared(name));
     }
     if CATALOG_PAGE_TOOLS.contains(&name) || CATALOG_MORE_TOOLS.contains(&name) {
         if name == "search_tracks" {
@@ -2149,7 +2178,7 @@ mod tests {
         };
         let sources = json!([{"id":"library"},{"id":"musicbrainz"},{"id":"discogs"},{"id":"youtube"},
             {"id":"spotify"},{"id":"soulseek"}]);
-        let links = json!([{"provider":"musicbrainz","id":"a"},{"provider":"spotify","id":"b"}]);
+        let links = json!([{"provider":"musicbrainz","id":"a"},{"provider":"spotify","id":"b"},{"provider":"discogs","id":"123"}]);
         assert!(ok(&p, "catalog_artist_crosswalk", artist.clone()));
         assert!(!ok(
             &p,
@@ -2162,14 +2191,21 @@ mod tests {
         );
         assert_eq!(
             rows(&p, "catalog_artist_crosswalk", links.clone()),
-            ["musicbrainz"]
+            ["musicbrainz", "discogs"]
         );
         p.spotify = SpotifyAccess::Search;
         assert_eq!(
             rows(&p, "list_search_sources", sources.clone()),
             ["musicbrainz", "discogs", "youtube", "spotify"]
         );
-        assert_eq!(rows(&p, "catalog_artist_crosswalk", links).len(), 2);
+        assert_eq!(rows(&p, "catalog_artist_crosswalk", links.clone()).len(), 3);
+        p.search_online = false;
+        assert_eq!(rows(&p, "catalog_artist_crosswalk", links), ["spotify"]);
+        assert!(!ok(
+            &p,
+            "catalog_artist_crosswalk",
+            json!({"artist":{"provider":"spotify","id":"b"}})
+        ));
         p.search_online = false;
         p.spotify = SpotifyAccess::Off;
         assert!(rows(&p, "list_search_sources", sources).is_empty());

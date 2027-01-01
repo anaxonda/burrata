@@ -2113,16 +2113,17 @@ pub async fn crosswalk(
     artist: artists::ArtistRef,
     name: String,
 ) -> Result<Vec<artists::ArtistRef>, String> {
-    let cached = if artist.provider == "spotify" {
-        artist_alias_discovery::cached_spotify_musicbrainz_artist(&state.store, &artist.id)
-    } else {
-        None
-    }
-    .map(|id| artists::ArtistRef {
-        provider: "musicbrainz".into(),
-        id,
-    })
-    .or_else(|| catalog_artist_crosswalk::cached_musicbrainz(&state.store, &artist));
+    let cached =
+        if artist.provider == "spotify" && !burrata_store::storage::is_listening_guest_call() {
+            artist_alias_discovery::cached_spotify_musicbrainz_artist(&state.store, &artist.id)
+        } else {
+            None
+        }
+        .map(|id| artists::ArtistRef {
+            provider: "musicbrainz".into(),
+            id,
+        })
+        .or_else(|| catalog_artist_crosswalk::cached_musicbrainz(&state.store, &artist));
     let mut refs = if artist.provider == "musicbrainz" {
         vec![artist.clone()]
     } else if let Some(cached) = cached {

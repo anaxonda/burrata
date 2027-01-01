@@ -326,6 +326,14 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   });
   // What the library pages offer this reader: a guest gets the same pages, with only what it was granted.
   const page = $derived(webDevice.partyPage ?? pageCapabilities(Boolean(webDevice.active?.guest || capabilities().guest), webDevice.me));
+  import { guestArtistProviders } from "./lib/guest-search";
+  const guestCatalogProviders = $derived((webDevice.active?.guest || capabilities().guest) && !remoteParty
+    ? guestArtistProviders(webDevice.me?.kind === "guest" ? webDevice.me.permissions : null) : undefined);
+  const guestArtistGrantKey = $derived(guestCatalogProviders?.join(","));
+  const guestDiscogsInApp = $derived.by(() => webDevice.me?.permissions?.connectedServices === true &&
+    availableSources.some(source => source.id === "discogs" && source.enabled !== false));
+  const canOpenGuestCatalogProvider = (provider: ArtistProvider) => guestCatalogProviders === undefined ||
+    (guestCatalogProviders.includes(provider) && (provider !== "discogs" || guestDiscogsInApp));
   const guestEmpty = $derived(remoteParty && !partyState?.connected ? "Connecting to the party…" : webDevice.me ? "The host has not shared any music with you." : "Checking shared library access…");
   const partyDetails = $derived(!remoteParty || page.catalogPages || page.library);
   const guestGrant = $derived(remoteParty ? JSON.stringify([partyView?.grantRevision, page.library, page.hostPlaylists, page.personal, page.sources, page.catalogPages, page.lyrics]) : webDevice.active?.guest && webDevice.me?.kind === "guest" ? JSON.stringify(webDevice.me.permissions) : "");
@@ -736,7 +744,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import type { HttpTransport } from "./lib/http-transport";
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
-  import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits } from "./lib/artist-catalog";
+  import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits, visibleArtistCrosswalk } from "./lib/artist-catalog";
   import type { ArtistProvider, ArtistRef, ArtistSearchResult, ArtistSearchPage, ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistTrackPage, ArtistCollaborationPage, ArtistLocalAssetsPage, ArtistLocalAssetsPageRequest, AlbumSearchPage, MetadataReview as MetadataReviewData, MetadataFieldKey } from "./lib/artist-types";
 
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
@@ -2616,6 +2624,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return result;
   }
   async function openSearchAlbum(release:ArtistReleaseRef, artistHint?:ArtistRef|null, trackAlbumRequest?:number) {
+    if (!canOpenGuestCatalogProvider(release.release.provider)) return;
     if (remoteParty && !page.catalogPages) return;
     rememberRoute();
     const isSearchView = () => view === "search";
@@ -2633,8 +2642,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }catch(failure){if(request===searchReleaseRequest)searchReleaseError=String(failure);}finally{if(request===searchReleaseRequest)searchReleaseBusy=false;}
   }
   async function loadSearchAlbumTracks(release: ArtistReleaseRef, artistHint?: ArtistRef | null) {
-    let artist = release.credits.find(credit => credit.artist)?.artist ?? artistHint;
-    if (!artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome"].includes(release.release.provider)) {
+    let artist = release.credits.find(credit => credit.artist && canOpenGuestCatalogProvider(credit.artist.provider))?.artist ?? artistHint;
+    if (artist && !canOpenGuestCatalogProvider(artist.provider)) artist = undefined;
+    if (hostTools && !artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome"].includes(release.release.provider)) {
       const name = release.credits.find(credit => credit.name.trim())?.name.trim();
       if (name && name.length <= 120) {
         const found = await searchArtists(name, 1);
@@ -2779,15 +2789,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return track.provider === "local" || track.provider !== "catalog" && track.assetId && filePresence(track) === "present" && !track.playbackRange;
   }
   function albumAction(track: Track) {
+    const target = trackAlbumTarget(track);
+    if (guestCatalogProviders?.includes("spotify") && target?.kind === "spotify") return target;
     if ((!hostTools && !page.catalogPages) || localAlbumTrack(track) || ["jellyfin", "subsonic"].includes(track.provider))
       return track.album?.trim() ? { kind: "server" as const } : null;
-    return trackAlbumTarget(track);
+    return target;
   }
   async function openTrackAlbum(track: Track, { allowExternal = true, preferLocal = true } = {}) {
     leaveNowPlaying();
     const isrc = isrcFromTrack(track);
     if (isrc && !track.isrc && (track.provenance as { manualFields?: { isrc?: boolean } } | null)?.manualFields?.isrc !== true) track = { ...track, isrc };
     let target = trackAlbumTarget(track);
+    if (target?.kind === "spotify" && guestCatalogProviders?.includes("spotify")) {
+      await openSpotifyAlbum(target.albumId, track.album?.trim() || "");
+      return;
+    }
     if (!hostTools) {
       if (!page.catalogPages || track.provider === "subsonic" || track.provider === "jellyfin"
           || preferLocal && localAlbumTrack(track)) return void await openGuestEntity(track, "album");
@@ -2866,7 +2882,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         target = { kind: "search", album, artist };
       }
 
-      const cached = await call<AlbumLookup | null>("get_cached_track_album", { track }).catch(() => null);
+      const cached = guestCatalogProviders === undefined
+        ? await call<AlbumLookup | null>("get_cached_track_album", { track }).catch(() => null) : null;
       if (!stillOnSourceRoute() || await showAlbumResult(cached)) return;
       let spotifyLookupError: string | null = null;
       if (hostTools && track.provider === "spotify") {
@@ -2941,6 +2958,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   async function openSpotifyAlbum(albumId: string, title: string) {
+    if (!canOpenGuestCatalogProvider("spotify")) return;
     rememberRoute();
     spotifyNavigationSnapshotKey = null;
     spotifyArtistId = ""; spotifyAlbumId = albumId; spotifyArtistSearchFallback = null;
@@ -8790,7 +8808,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return discoverArtistRef(artist, "overview", [], choice.name, false, choice.artworkUrl);
   }
   function canBrowseArtistCredit(provider: string | null | undefined): boolean {
-    return canBrowseArtistCreditForSources(provider, availableSources);
+    return (guestCatalogProviders === undefined || guestCatalogProviders.some(granted =>
+      granted === provider && canOpenGuestCatalogProvider(granted))) && canBrowseArtistCreditForSources(provider, availableSources);
   }
   function discoverRelatedArtist(artist: ArtistRef, name?: string) {
     if (canBrowseArtistCredit(artist.provider)) return discoverArtistRef(artist);
@@ -8798,7 +8817,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function browseArtistProvider(name: string, target: string) {
     const artistName = name.trim();
-    if (!artistName) return;
+    if (!artistName || (guestCatalogProviders && !guestCatalogProviders.some(provider => provider === target && canOpenGuestCatalogProvider(provider)))) return;
     const source = availableSources.find(item => item.id === target);
     if (availableSources.length && (!source || source.enabled === false)) {
       error = source?.detail || `${source?.name ?? target} artist search is unavailable. Check the connection in Settings.`;
@@ -8848,6 +8867,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const owner = navigationRequest;
     if (target === "musicbrainz") {
       if (ids.musicbrainz && canBrowseArtistCredit("musicbrainz")) return discoverArtistRef({ provider: "musicbrainz", id: ids.musicbrainz });
+      if (guestCatalogProviders) return browseArtistProvider(composer, "musicbrainz");
       if (canBrowseArtistCredit("musicbrainz")) {
         const page = await searchArtists(composer, 1, 10).catch(() => null);
         if (owner !== navigationRequest) return;
@@ -8859,6 +8879,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return browseArtistProvider(composer, "musicbrainz");
     }
     if (ids.spotify && /^[A-Za-z0-9]{22}$/.test(ids.spotify)) return openSpotifyTrackArtist({ provider: "spotify", id: ids.spotify, name: composer });
+    if (guestCatalogProviders) return browseArtistProvider(composer, "spotify");
     if (availableSources.find(source => source.id === "spotify")?.enabled !== false) {
       const page = await call<{complete?:boolean; nextCursor?:string|null; results?:SearchRow[]}>("search_source", {
         query: composer, sourceIds: ["spotify"], kinds: ["artist"], cursor: null,
@@ -8874,6 +8895,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (hostTools || page.catalogPages) void discoverArtistRef(artist);
   });
   async function discoverArtistRef(artist: ArtistRef, initialSection: typeof artistSection = "overview", linked: readonly ArtistRef[] = [], name = "", providerOnly = false, artworkUrl?: string | null, force = false) {
+    if (!canOpenGuestCatalogProvider(artist.provider)) return;
+    if (guestCatalogProviders) linked = visibleArtistCrosswalk(linked, guestCatalogProviders);
     leaveNowPlaying();
     // A proven-linked identity of the page already open is the same page: no new history entry.
     if (view === "artist" && !providerOnly && !artistProviderOnly && !spotifyArtistId && !spotifyAlbumId
@@ -8907,27 +8930,31 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   $effect(() => {
     const artist = activeArtistRef;
+    const grantKey = guestArtistGrantKey;
+    const granted = untrack(() => guestCatalogProviders);
     // The URL-relation lookup needs only the identity; the name merely feeds the verified fallback.
     const name = untrack(() => activeArtistName.trim());
     if (!desktop() || view !== "artist" || artistProviderOnly || !artist || artist.provider === "bandcamp") return;
+    if (granted && (!granted.includes("musicbrainz") || !granted.includes(artist.provider))) return;
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const lookup = (retryOnEmpty: boolean) => call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name: name || untrack(() => activeArtistName.trim()) }).then(links => {
-      if (!current) return;
+      if (!current || grantKey !== guestArtistGrantKey) return;
       // A transient provider error also yields an empty answer; ask once more shortly (proven misses are cached).
       if ((!Array.isArray(links) || !links.length) && retryOnEmpty && artist.provider !== "musicbrainz") { retry = setTimeout(() => void lookup(false), 6000); return; }
       if (!Array.isArray(links) || !links.length) return;
       const merged = new Map(linkedArtistRefs.map(ref => [`${ref.provider}:${ref.id}`, ref]));
       for (const ref of links) merged.set(`${ref.provider}:${ref.id}`, ref);
       // Proven links (MusicBrainz relations / verified crosswalk) resolve to one canonical page.
-      const canonical = canonicalArtist(artist, [...merged.values()]);
+      const visible = granted ? visibleArtistCrosswalk([...merged.values()], granted) : [...merged.values()];
+      const canonical = canonicalArtist(artist, visible);
       if (canonical.artist.provider === "musicbrainz" && artist.provider !== "musicbrainz" && !artistProviderOnly && !spotifyArtistId && !spotifyAlbumId) {
         backRoutes = dropDuplicateArtistRoute(backRoutes, canonical.artist, artistSection);
         linkedArtistRefs = canonical.linked;
         activeArtistRef = canonical.artist;
         return;
       }
-      linkedArtistRefs = [...merged.values()];
+      linkedArtistRefs = visible;
     }).catch(() => {});
     void lookup(true);
     return () => { current = false; if (retry) clearTimeout(retry); };
@@ -9209,7 +9236,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function loadArtistProfileArtwork(artist: ArtistRef) {
     // The linked catalog artist the person came from (Spotify first) backs up an artist with no image of its own.
-    const others = linkedArtistRefs.filter(ref => ref.provider !== artist.provider);
+    const others = linkedArtistRefs.filter(ref => ref.provider !== artist.provider && canOpenGuestCatalogProvider(ref.provider));
     const origin = others.find(ref => ref.provider === "spotify") ?? others[0];
     return call<{imageUrl?:string|null}>("get_artist_artwork", { artist, ...(origin ? { origin } : {}), ...(activeArtistName ? { name: activeArtistName } : {}) });
   }
@@ -13074,9 +13101,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     artistLinkingRevision,
     showProviderCounts,
     onTrackAlbum: (track: Track) => void openTrackAlbum(track), showSearchResultsButton: false,
-    activeTrack: activeArtistTrack, artistName: activeArtistName, initialArtistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly,
-    findNameOnlyArtist: (name: string, songTitle: string | null | undefined, signal: AbortSignal) => resolveNameOnlyArtist(name, songTitle, {
-      providers: NAME_FALLBACK_PROVIDERS.filter(provider => provider === "musicbrainz" || availableSources.some(source => source.id === provider && source.enabled !== false)),
+    activeTrack: activeArtistTrack, artistName: activeArtistName, initialArtistRef: activeArtistRef,
+    linkedArtistRefs: guestCatalogProviders ? visibleArtistCrosswalk(linkedArtistRefs, guestCatalogProviders) : linkedArtistRefs, artistProviderOnly,
+    guestCatalogProviders, guestDiscogsInApp,
+    findNameOnlyArtist: guestCatalogProviders && !guestCatalogProviders.includes("musicbrainz") ? undefined : (name: string, songTitle: string | null | undefined, signal: AbortSignal) => resolveNameOnlyArtist(name, songTitle, {
+      requireCorroboration: guestCatalogProviders !== undefined,
+      providers: NAME_FALLBACK_PROVIDERS.filter(provider => canOpenGuestCatalogProvider(provider) &&
+        (provider === "musicbrainz" || availableSources.some(source => source.id === provider && source.enabled !== false))),
       musicbrainz: async query => (await call<ArtistSearchPage>("search_artists", { query, page: 1, musicbrainzOnly: true })).results,
       suggest: (provider, query, lookupSignal) => artistNavigationReads.read<ArtistSearchResult[]>("catalog_artist_suggestions", { provider, query }, lookupSignal),
       titles: async artist => {
@@ -13142,11 +13173,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onTrackContext: (track: Track, event: MouseEvent) => { actionAnchor = { x: event.clientX, y: event.clientY }; actionTrack = track; },
     onDownloadTrack: (track: Track) => openDownloadChooser(track), onFavoriteTrack: (track: Track) => void favorite(track),
     onAddTrackToPlaylist: addArtistTrack, onAddSelectedToPlaylist: addTracksToPlaylist, onArtistNavigate: discoverRelatedArtist,
-    onOpenAlbumPage: !page.catalogPages ? undefined
-      : (release: ArtistReleaseRef, artist: ArtistRef) => release.release.provider === "spotify"
-        ? openSpotifyAlbum(release.release.id, release.title)
-        : openSearchAlbum(release, artist),
-    onOpenDiscogsRelease: (ref: { kind: "release" | "master"; id: string }, title: string) => void openSearchAlbum({ release: { provider: "discogs", id: ref.id }, title: title || "Release", sourceUrl: `https://www.discogs.com/${ref.kind}/${ref.id}`, tracks: [], credits: [] }, null),
+    onOpenAlbumPage: !page.catalogPages && !guestCatalogProviders?.includes("spotify") ? undefined
+      : (release: ArtistReleaseRef, artist: ArtistRef) => {
+        if (!canOpenGuestCatalogProvider(release.release.provider)) return;
+        return release.release.provider === "spotify" ? openSpotifyAlbum(release.release.id, release.title) : openSearchAlbum(release, artist);
+      },
+    onOpenDiscogsRelease: !canOpenGuestCatalogProvider("discogs") ? undefined : (ref: { kind: "release" | "master"; id: string }, title: string) => void openSearchAlbum({ release: { provider: "discogs", id: ref.id }, title: title || "Release", sourceUrl: `https://www.discogs.com/${ref.kind}/${ref.id}`, tracks: [], credits: [] }, null),
     onSearchCatalogByName: searchArtistCatalogByName,
   });
 
@@ -14638,7 +14670,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </section>
     {:else if view === "artist"}
       <section class="artist-page-host">
-        {#if spotifyAlbumId}<SpotifyArtist mobileListActions={phone ? mobileListActions : undefined} mobileBack={phone ? mobilePartyBack : undefined} onDownloadAlbum={queueAlbumWithOwnership} onSearchAlbumSoulseek={soulseekAlbumSearchAvailable ? (title, artist) => void openSoulseekAlbumSearchByTitle(title, artist).catch(failure => setNotice(String(failure))) : undefined} onSearchAlbumYouTube={(title, artists) => void openRegularYouTubeSearch(youtubeSearchText(title, artists.join(" ")))} showProviderCounts={!!spotifyArtistId && showProviderCounts} onSaveCompleteAlbum={async (entry, items, expected) => { await saveCompleteLibraryAlbum(call, entry, items, expected); requestLocalPrefixRefresh(undefined, true); }} onSaveToLibrary={saveTracksToLibrary} onTrackAlbum={(track) => void openTrackAlbum(track)} bind:this={spotifyArtistComponent} navigationSnapshotKey={spotifyNavigationSnapshotKey} artistId={spotifyArtistId || spotifyAlbumId} initialAlbumId={spotifyAlbumId || null} call={spotifyArtistCall} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} onPlay={playArtistTrack} onPlaylist={addArtistTrack} onAddSelectedToPlaylist={addTracksToPlaylist} onQueueSelected={items=>queueArtistTracks(items,"append")} onAddAlbumToPlaylist={addAlbumToPlaylist} onBrowseArtistProvider={browseArtistProvider} onFavorite={(track)=>void favorite(track)} onDownload={(track)=>void openDownloadChooser(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onArtist={(track)=>void discoverArtist(track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} onAlbumOpening={()=>rememberRoute()} initialScroll={artistScroll} onScroll={(value)=>artistScroll=value}/>{:else}
+        {#if spotifyAlbumId && !canOpenGuestCatalogProvider("spotify")}
+          <EmptyState title="This album is no longer available." />
+        {:else if spotifyAlbumId}<SpotifyArtist mobileListActions={phone ? mobileListActions : undefined} mobileBack={phone ? mobilePartyBack : undefined} onDownloadAlbum={queueAlbumWithOwnership} onSearchAlbumSoulseek={soulseekAlbumSearchAvailable ? (title, artist) => void openSoulseekAlbumSearchByTitle(title, artist).catch(failure => setNotice(String(failure))) : undefined} onSearchAlbumYouTube={(title, artists) => void openRegularYouTubeSearch(youtubeSearchText(title, artists.join(" ")))} showProviderCounts={!!spotifyArtistId && showProviderCounts} onSaveCompleteAlbum={async (entry, items, expected) => { await saveCompleteLibraryAlbum(call, entry, items, expected); requestLocalPrefixRefresh(undefined, true); }} onSaveToLibrary={saveTracksToLibrary} onTrackAlbum={(track) => void openTrackAlbum(track)} bind:this={spotifyArtistComponent} navigationSnapshotKey={spotifyNavigationSnapshotKey} artistId={spotifyArtistId || spotifyAlbumId} initialAlbumId={spotifyAlbumId || null} call={spotifyArtistCall} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} onPlay={playArtistTrack} onPlaylist={addArtistTrack} onAddSelectedToPlaylist={addTracksToPlaylist} onQueueSelected={items=>queueArtistTracks(items,"append")} onAddAlbumToPlaylist={addAlbumToPlaylist} onBrowseArtistProvider={browseArtistProvider} onFavorite={(track)=>void favorite(track)} onDownload={(track)=>void openDownloadChooser(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onArtist={(track)=>void discoverArtist(track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} onAlbumOpening={()=>rememberRoute()} initialScroll={artistScroll} onScroll={(value)=>artistScroll=value}/>{:else}
         {#if findingArtist}
           <div class="artist-page" aria-busy="true">
             {#if phone}{@render mobilePartyBack()}{/if}

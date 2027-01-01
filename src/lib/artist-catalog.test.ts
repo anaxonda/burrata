@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { artistCatalogUrl, linkedCatalogArtist, nativeBandcampArtist, spotifyArtistReleaseCredits } from "./artist-catalog";
+import { artistCatalogUrl, linkedCatalogArtist, nativeBandcampArtist, spotifyArtistReleaseCredits, visibleArtistCrosswalk } from "./artist-catalog";
 
 describe("native Bandcamp artist routes", () => {
   const artist = { provider: "bandcamp" as const, id: "https://fixture.bandcamp.com" };
@@ -39,5 +39,17 @@ describe("Spotify artist release credits", () => {
     expect(spotifyArtistReleaseCredits(artist, " Hermanos Gutiérrez ", [], sourceUrl))
       .toEqual([{ name: "Hermanos Gutiérrez", artist, role: "artist", creditedAs: "Hermanos Gutiérrez", joinPhrase: "", sourceUrl }]);
     expect(spotifyArtistReleaseCredits(artist, " ", [], sourceUrl)).toEqual([]);
+  });
+});
+
+describe("guest artist crosswalk", () => {
+  it("uses only granted links and leaves conflicting provider IDs unmerged", () => {
+    const discogs = { provider: "discogs", id: "731" } as const;
+    const spotify = { provider: "spotify", id: "0123456789012345678912" } as const;
+    const musicbrainz = { provider: "musicbrainz", id: "b10c81f8-2827-4f00-bc21-6a92f618358a" } as const;
+    expect(visibleArtistCrosswalk([discogs, spotify, musicbrainz], ["musicbrainz", "discogs"])).toEqual([discogs, musicbrainz]);
+    expect(visibleArtistCrosswalk([discogs, spotify, musicbrainz], ["spotify"])).toEqual([spotify]);
+    expect(visibleArtistCrosswalk([discogs, { ...discogs, id: "888" }, spotify], ["discogs", "spotify"])).toEqual([spotify]);
+    expect(visibleArtistCrosswalk([discogs, discogs], ["discogs"])).toEqual([discogs]);
   });
 });

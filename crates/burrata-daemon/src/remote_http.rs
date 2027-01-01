@@ -1287,6 +1287,7 @@ async fn gated_call(
     // Only public catalog operations receive a live credential grant.
     let guest_caller = if device.is_guest() || device.is_party_guest() {
         let mut scope = burrata_store::storage::GuestSearchScope {
+            listening_guest: !device.is_party_guest(),
             device_id: device.id.clone(),
             ..Default::default()
         };

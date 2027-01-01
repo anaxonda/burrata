@@ -595,6 +595,41 @@ describe("ArtistPage", () => {
     expect(document.activeElement).toBe(control);
   });
 
+  it("merges a guest's verified Discogs artist, then drops it when access changes", async () => {
+    const ref = artist("guest-linked", "Guest Linked");
+    const discogs = { provider: "discogs", id: "1234567" } as const;
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const artistAccess = writable(["musicbrainz", "discogs"]);
+    const grants = fromStore(artistAccess);
+    const corroborateArtist = vi.fn(), loadArtistOverrides = vi.fn();
+    const linkedRelease = { ...release("release-d", "Verified Discogs release", "https://www.discogs.com/release/3592", "Album"),
+      release: { provider: "discogs" as const, id: "3592" } };
+    let finish!: (page: ArtistReleasePage) => void;
+    const pending = new Promise<ArtistReleasePage>(resolve => { finish = resolve; });
+    const getArtistReleases = vi.fn(async (artistRef: ArtistSearchResult["artist"]) =>
+      artistRef.provider === "discogs" ? pending : emptyReleasePage(ref.artist.id));
+    const target = render({
+      initialArtistRef: ref.artist, initialSection: "releases", hostFeatures: false, guestDiscogsInApp: true,
+      get guestCatalogProviders() { return grants.current; },
+      linkedArtistRefs: [discogs, spotify], onOpenArtistProvider: vi.fn(),
+      getArtistProfile: async () => ({ ...profile(ref), links: [{ label: "Discogs", url: "https://www.discogs.com/artist/9999999" }] }),
+      getArtistReleases, corroborateArtist, loadArtistOverrides,
+    });
+    await settle();
+    expect(target.querySelector('[aria-label="Open Discogs"]')).not.toBeNull();
+    expect(target.querySelector('[aria-label="Open Spotify"]')).toBeNull();
+    expect(getArtistReleases).toHaveBeenCalledWith(discogs, null);
+    expect(getArtistReleases.mock.calls.every(([ref]) => ref.id !== "9999999")).toBe(true);
+    artistAccess.set(["musicbrainz"]);
+    await settle();
+    finish({ ...emptyReleasePage(discogs.id, [linkedRelease]), artist: discogs });
+    await settle();
+    expect(target.querySelector('[aria-label="Open Discogs"]')).toBeNull();
+    expect(target.textContent).not.toContain("Verified Discogs release");
+    expect(corroborateArtist).not.toHaveBeenCalled();
+    expect(loadArtistOverrides).not.toHaveBeenCalled();
+  });
+
   it("lists linked providers as one-line rows with in-app open, external arrow and a manage row", async () => {
     const ref = artist("menu-rows", "Menu Rows");
     ref.sourceUrl = "https://musicbrainz.org/artist/menu-rows";

@@ -16,6 +16,18 @@ const jellyfinOnly: GuestSwitches = {
   editPlaylists: { mode: "none" }, saveToDevice: true, downloadOnServer: false, canStartParty: true, spotify: "off", youtube: "off",
 };
 
+it("requires public search and the anchor provider for guest artist crosswalks", () => {
+  const publicArtist = { artist: { provider: "musicbrainz", id: "mb" }, name: "Spotify Tribute" };
+  const spotifyArtist = { artist: { provider: "spotify", id: "0123456789012345678901" } };
+  const spotifyOnly = { ...jellyfinOnly, searchOnline: false, spotify: "search" } as const;
+  expect(refusedLocally("catalog_artist_crosswalk", publicArtist, jellyfinOnly)).toBe(false);
+  expect(refusedLocally("catalog_artist_crosswalk", spotifyArtist, jellyfinOnly)).toBe(true);
+  expect(refusedLocally("catalog_artist_crosswalk", publicArtist, spotifyOnly)).toBe(true);
+  expect(refusedLocally("catalog_artist_crosswalk", spotifyArtist, spotifyOnly)).toBe(true);
+  expect(refusedLocally("catalog_artist_crosswalk", spotifyArtist, { ...spotifyOnly, searchOnline: true })).toBe(false);
+});
+
+
 it("only asks for permitted guest suggestions, including matching without Spotify search", async () => {
   let perms = jellyfinOnly;
   const seen: unknown[] = [];
