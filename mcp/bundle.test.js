@@ -39,21 +39,23 @@ test('packaged MCP CJS bridge registers and calls a tool through the SDK', async
     assert.equal(typeof createServer, 'function');
 
     await writeFile(discoveryPath, JSON.stringify({ url: 'http://127.0.0.1:43210/automation', token }));
-    globalThis.fetch = async (url, options = {}) => {
-      assert.equal(options.headers.authorization, `Bearer ${token}`);
-      callRequest = { url: String(url), body: JSON.parse(options.body) };
-      return new Response(JSON.stringify({
-        content: [{ type: 'text', text: 'received packaged' }],
-        structuredContent: { value: 'packaged' },
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    };
-
-    server = createServer([{
+    const tools = [{
       name: 'bundle_probe',
       description: 'Probe the bundled Burrata MCP bridge.',
       inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'], additionalProperties: false },
       scope: 'read',
-    }], discoveryPath);
+    }];
+    globalThis.fetch = async (url, options = {}) => {
+      assert.equal(options.headers.authorization, `Bearer ${token}`);
+      if (String(url).endsWith('/v1/commands')) return Response.json({ tools });
+      callRequest = { url: String(url), body: JSON.parse(options.body) };
+      return Response.json({
+        content: [{ type: 'text', text: 'received packaged' }],
+        structuredContent: { value: 'packaged' },
+      });
+    };
+
+    server = createServer(discoveryPath);
     const [clientTransport, serverTransport] = linkedTransports();
     await server.connect(serverTransport);
     client = new Client({ name: 'burrata-mcp-bundle-test', version: '1.0.0' });

@@ -6,7 +6,7 @@ The bridge uses the official TypeScript SDK stable v2 packages `@modelcontextpro
 
 ## Start and test
 
-Start Burrata first, then launch the bridge from the project root:
+Launch the bridge from the project root. Burrata can start before or after the bridge.
 
 ```sh
 npm install
@@ -15,11 +15,13 @@ npm run mcp:start
 
 The app writes `automation.json` into its Tauri app-data directory (`$XDG_DATA_HOME/org.burrata.discovery/automation.json` on Linux when `XDG_DATA_HOME` is set; otherwise `~/.local/share/org.burrata.discovery/automation.json`). The bridge reads the `url` and `token` properties from that file. `BURRATA_AUTOMATION_FILE` can point to another discovery file when running the bridge directly, mainly for tests.
 
-The stdio bridge loads Burrata's tool registry at startup, with a five-second timeout. The bridge always exposes `get_bridge_status`, including when Burrata is closed. MCP `ping` checks that the bridge responds. `get_bridge_status` also rereads discovery and checks whether Burrata's authenticated tool registry is reachable, with a five-second request timeout. The reply includes the connection and registry states and omits endpoints, credentials, file paths, and tool details.
+The bridge always exposes `get_bridge_status`, including when Burrata is closed. MCP `ping` checks that the bridge responds. `get_bridge_status` rereads discovery and refreshes the authenticated registry. A registry request has a five-second timeout. The status reply omits endpoints, credentials, file paths, and tool details.
 
-An `appConnection` of `connected` confirms the registry request succeeded. The `registry` state is `current` when it matches the bridge's startup snapshot and `restart_required` when it differs. If the bridge started while Burrata was closed, start Burrata and restart the MCP process to load its tools. When the app is unreachable, the registry state is `unverified` and `appConnection` describes the failure, such as `discovery_unavailable`, `connection_refused`, or `unauthorized`.
+An `appConnection` of `connected` and a `registry` of `current` mean the bridge loaded the current app tool list. When the app is unreachable or rejects discovery credentials, only `get_bridge_status` is available. It reports `registry: unverified` and a connection state such as `discovery_unavailable`, `connection_refused`, or `unauthorized`.
 
-Burrata's `get_app_status` reports app state and requires a connection. App tool calls allow up to 65 seconds for longer local operations. A refused connection returns `PLAYER_NOT_RUNNING`, while a timeout or other network failure returns `REQUEST_TIMEOUT` or `NETWORK_UNAVAILABLE`. For timed-out calls, check the operation's status before retrying because the app may still be processing it.
+The bridge refreshes on tool listings and calls. After the first such request it also checks for changes while idle. The checks run every 30 seconds while connected and back off from 5 seconds to 1 minute while disconnected. When the advertised list changes, the bridge sends the MCP tool-list change notification. Clients that support it can refresh automatically after Burrata starts or restarts, or when the authenticated registry adds, removes, or changes tools. If the client still shows stale tools after `get_bridge_status` reports `current`, use its tool refresh command or reconnect its Burrata MCP server.
+
+Burrata's `get_app_status` reports app state and requires a connection. App tool calls normally allow up to 65 seconds, with longer limits for tools that specify them in the registry. A refused connection returns `PLAYER_NOT_RUNNING`. A timeout or other network failure returns `REQUEST_TIMEOUT` or `NETWORK_UNAVAILABLE`. The bridge sends each call at most once. If a call may have reached the app before the connection failed, check the operation's status before trying it again.
 
 ## Available tools and permissions
 

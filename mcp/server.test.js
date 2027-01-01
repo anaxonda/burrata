@@ -4,12 +4,16 @@ import { createServer as createHttpServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve, win32 } from 'node:path';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { apiRequest, CALL_TIMEOUT_MS, defaultDiscoveryPath, MAX_RESULT_TEXT_CHARS, requestErrorCode, requestTimeoutFor } from './server.js';
 
-const token = 'a'.repeat(48);
+const token = 'fake-full-token-'.repeat(3);
+const readToken = 'fake-read-token-'.repeat(3);
+const postCount = (requests) => requests.filter(({ path }) => path === '/automation/call').length;
 const schema = {
   type: 'object',
   properties: { query: { type: 'string', minLength: 1 } },
@@ -85,10 +89,10 @@ test('stdio proxy registers app tools and forwards authenticated calls using the
     assert.deepEqual(listing.tools[0].inputSchema.required, ['query']);
     assert.equal(listing.tools[0].annotations.readOnlyHint, true);
 
-    const requestCount = requests.length;
+    const requestCount = postCount(requests);
     const invalid = await client.callTool({ name: 'library_search', arguments: {} });
     assert.equal(invalid.isError, true);
-    assert.equal(requests.length, requestCount);
+    assert.equal(postCount(requests), requestCount);
 
     const result = await client.callTool({ name: 'library_search', arguments: { query: 'ambient' } });
     assert.equal(result.isError, undefined);
@@ -101,7 +105,9 @@ test('stdio proxy registers app tools and forwards authenticated calls using the
     const bridgeStatus = () => client.callTool({ name: 'get_bridge_status', arguments: {} });
     assert.deepEqual((await bridgeStatus()).structuredContent, { bridge: 'running', appConnection: 'connected', registry: 'current' });
     mode = 'registry_changed';
-    assert.deepEqual((await bridgeStatus()).structuredContent, { bridge: 'running', appConnection: 'connected', registry: 'restart_required' });
+    assert.deepEqual((await bridgeStatus()).structuredContent, { bridge: 'running', appConnection: 'connected', registry: 'current' });
+
+    assert.equal((await client.listTools()).tools[0].description, 'Updated registry.');
 
     const redacted = await client.callTool({ name: 'library_search', arguments: { query: 'leaky' } });
     assert.ok(!JSON.stringify(redacted).includes(token));
@@ -176,15 +182,191 @@ test('bridge-local status stays available with absent and stale discovery and de
     const current = discoveryUrl();
     await writeFile(discoveryPath, JSON.stringify({ url: current, token }));
     const connected = await bridgeStatus();
-    assert.deepEqual(connected.structuredContent, { bridge: 'running', appConnection: 'connected', registry: 'restart_required' });
+    assert.deepEqual(connected.structuredContent, { bridge: 'running', appConnection: 'connected', registry: 'current' });
     for (const value of [current, discoveryPath, token, privateRegistryDetail, 'get_app_status']) {
       assert.ok(!JSON.stringify(connected).includes(value));
     }
     assert.deepEqual(requests.map((request) => request.path), ['/v1/commands', '/automation/tools']);
-    assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name), ['get_bridge_status']);
+    assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name), ['get_app_status', 'get_bridge_status']);
   } finally {
     await client.close().catch(() => {});
     if (app.listening) await new Promise((done) => app.close(done));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a connected MCP session refreshes on app start, scope shrink, revocation and restart', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'burrata-mcp-reconnect-'));
+  const discoveryPath = join(directory, 'automation.json');
+  const readTool = { name: 'search_library', description: 'Search library.', scope: 'read', inputSchema: schema };
+  const writeTool = { name: 'change_playlist', description: 'Change playlist.', scope: 'control' };
+  const events = new EventEmitter();
+  const notifications = [];
+  const requests = [];
+  let mode = 'full';
+  let dropWriteResponse = false;
+
+  function fakeApp(instance, activeToken, getTools) {
+    return createHttpServer(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+      requests.push({ instance, path: request.url, authorization: request.headers.authorization, body });
+      if (request.headers.authorization !== `Bearer ${activeToken()}`) {
+        response.writeHead(401).end(JSON.stringify({ code: 'UNAUTHORIZED', token, path: discoveryPath }));
+      } else if (request.method === 'GET' && request.url === '/v1/commands') {
+        if (mode === 'transient') {
+          response.writeHead(503).end(JSON.stringify({ code: 'BUSY', path: discoveryPath }));
+        } else {
+          response.end(JSON.stringify({ tools: getTools() }));
+        }
+      } else if (request.method === 'POST' && request.url === '/automation/call') {
+        if (dropWriteResponse) {
+          // The app received the mutation, but the response never reached the bridge.
+          response.destroy();
+        } else {
+          response.end(JSON.stringify({ content: [], structuredContent: { instance, ...body.arguments } }));
+        }
+      } else {
+        response.writeHead(404).end();
+      }
+    });
+  }
+
+  const firstApp = fakeApp('first', () => mode === 'full' ? token : readToken, () => mode === 'full' ? [readTool, writeTool] : [readTool]);
+  const secondApp = fakeApp('second', () => readToken, () => [{ ...readTool, description: 'Search by title.', inputSchema: {
+    type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false,
+  } }]);
+  const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
+  const transport = new StdioClientTransport({
+    command: process.execPath, args: [resolve('mcp/server.js')], cwd: process.cwd(),
+    env: { ...serverEnvironment, BURRATA_AUTOMATION_FILE: discoveryPath }, stderr: 'pipe',
+  });
+  const client = new Client({ name: 'burrata-mcp-reconnect-test', version: '1' }, { listChanged: { tools: {
+    debounceMs: 0,
+    onChanged(error, tools) {
+      notifications.push({ error, tools });
+      events.emit('changed');
+    },
+  } } });
+  const listedNames = async () => (await client.listTools()).tools.map(({ name }) => name);
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  const nextChange = () => once(events, 'changed', { signal: AbortSignal.timeout(8_000) });
+  const publish = async (app, bearer) => {
+    await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${app.address().port}/automation`, token: bearer }));
+  };
+
+  try {
+    await client.connect(transport);
+    assert.deepEqual(await listedNames(), ['get_bridge_status']);
+    assert.equal(client.getServerCapabilities().tools.listChanged, true);
+
+    const started = nextChange();
+    firstApp.listen(0, '127.0.0.1');
+    await once(firstApp, 'listening');
+    await publish(firstApp, token);
+    // No MCP command triggers this refresh. The SDK subscriber discovers the app.
+    await started;
+    assert.equal(notifications[0].error, null);
+    assert.deepEqual(notifications[0].tools.map(({ name }) => name), ['search_library', 'change_playlist', 'get_bridge_status']);
+
+    const repeatedLists = await Promise.all([listedNames(), listedNames(), listedNames()]);
+    assert.ok(repeatedLists.every((names) => names.length === 3));
+    await client.ping();
+    assert.equal(notifications.length, 1);
+
+    dropWriteResponse = true;
+    const writeResult = await call('change_playlist');
+    assert.equal(writeResult.structuredContent.code, 'NETWORK_UNAVAILABLE');
+    assert.equal(postCount(requests), 1);
+    dropWriteResponse = false;
+
+    mode = 'read';
+    await publish(firstApp, readToken);
+    assert.deepEqual(await listedNames(), ['search_library', 'get_bridge_status']);
+    const denied = await call('change_playlist');
+    assert.equal(denied.structuredContent.code, 'TOOL_UNAVAILABLE');
+    assert.match(denied.content[0].text, /refresh the Burrata tool list/i);
+    assert.equal(postCount(requests), 1);
+    const narrowedListing = await client.listTools();
+    assert.equal(narrowedListing.tools[0].annotations.readOnlyHint, true);
+
+    await publish(firstApp, token);
+    const revoked = await call('get_bridge_status');
+    assert.deepEqual(revoked.structuredContent, { bridge: 'running', appConnection: 'unauthorized', registry: 'unverified' });
+    assert.ok(!JSON.stringify(revoked).includes(token));
+    assert.ok(!JSON.stringify(revoked).includes(discoveryPath));
+    assert.deepEqual(await listedNames(), ['get_bridge_status']);
+    assert.ok(!requests.some(({ path }) => path === '/automation/tools'), 'auth failure must not fall back to the legacy route');
+
+    await publish(firstApp, readToken);
+    mode = 'transient';
+    assert.deepEqual(await listedNames(), ['get_bridge_status']);
+    assert.equal((await call('search_library', { query: 'outside' })).structuredContent.code, 'NETWORK_UNAVAILABLE');
+    assert.equal(postCount(requests), 1);
+    mode = 'read';
+    assert.deepEqual((await call('search_library', { query: 'inside' })).structuredContent, { instance: 'first', query: 'inside' });
+
+    await new Promise((done) => firstApp.close(done));
+    assert.equal((await call('search_library', { query: 'stale' })).structuredContent.code, 'PLAYER_NOT_RUNNING');
+    assert.deepEqual(await listedNames(), ['get_bridge_status']);
+
+    secondApp.listen(0, '127.0.0.1');
+    await once(secondApp, 'listening');
+    await publish(secondApp, readToken);
+    const outdated = await call('search_library', { query: 'old schema' });
+    assert.equal(outdated.structuredContent.code, 'INVALID_ARGUMENTS');
+    const current = await client.listTools();
+    assert.deepEqual(current.tools[0].inputSchema.required, ['title']);
+    assert.equal(current.tools[0].description, 'Search by title.');
+    assert.deepEqual((await call('search_library', { title: 'new schema' })).structuredContent, { instance: 'second', title: 'new schema' });
+    assert.deepEqual(requests.filter(({ instance, body }) => instance === 'second' && body).map(({ body }) => body), [
+      { name: 'search_library', arguments: { title: 'new schema' } },
+    ]);
+  } finally {
+    await client.close().catch(() => {});
+    for (const app of [firstApp, secondApp]) {
+      if (app.listening) await new Promise((done) => app.close(done));
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('closing stdio interrupts a registry request and exits without waiting for the poll or request timer', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'burrata-mcp-shutdown-'));
+  const discoveryPath = join(directory, 'automation.json');
+  const requests = new EventEmitter();
+  const app = createHttpServer((_request, response) => {
+    requests.emit('pending', response);
+  });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${app.address().port}/automation`, token }));
+  const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
+  const bridge = spawn(process.execPath, [resolve('mcp/server.js')], {
+    env: { ...serverEnvironment, BURRATA_AUTOMATION_FILE: discoveryPath },
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const stdout = createInterface({ input: bridge.stdout });
+  const send = (id, method, params) => bridge.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  try {
+    const initialize = once(stdout, 'line', { signal: AbortSignal.timeout(4_000) });
+    send(1, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'shutdown-test', version: '1' } });
+    assert.equal(JSON.parse((await initialize)[0]).result.capabilities.tools.listChanged, true);
+
+    const pending = once(requests, 'pending', { signal: AbortSignal.timeout(4_000) });
+    send(2, 'tools/list', {});
+    const [response] = await pending;
+    const disconnected = once(response, 'close', { signal: AbortSignal.timeout(2_000) });
+    const exit = once(bridge, 'exit', { signal: AbortSignal.timeout(2_000) });
+    bridge.stdin.end();
+    assert.deepEqual(await exit, [0, null]);
+    await disconnected;
+  } finally {
+    if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
+    stdout.close();
+    app.closeAllConnections();
+    await new Promise((done) => app.close(done));
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -239,10 +421,10 @@ test('identify/cancel MCP tools preserve no-argument compatibility and forward o
     await client.callTool({ name: 'identify_playing_track', arguments: {} });
     await client.callTool({ name: 'identify_playing_track', arguments: { captureId: uuid } });
     await client.callTool({ name: 'cancel_playing_track_identification', arguments: { captureId: uuid } });
-    const beforeInvalid = requests.length;
+    const beforeInvalid = postCount(requests);
     const invalid = await client.callTool({ name: 'cancel_playing_track_identification', arguments: { captureId: 'not-a-uuid' } });
     assert.equal(invalid.isError, true);
-    assert.equal(requests.length, beforeInvalid, 'invalid captureId must be rejected before app dispatch');
+    assert.equal(postCount(requests), beforeInvalid, 'invalid captureId must be rejected before app dispatch');
     assert.deepEqual(requests.filter((request) => request.path === '/automation/call').map((request) => request.body), [
       { name: 'identify_playing_track', arguments: {} },
       { name: 'identify_playing_track', arguments: { captureId: uuid } },
@@ -389,11 +571,11 @@ test('reviewed playlist MCP tools forward explicit tokens and reject raw candida
     await client.callTool({name:'search_remote_playlist_writeback_candidates',arguments:candidateArgs});
     await client.callTool({name:'get_playlist_sync_preview',arguments:{bindingId:'binding'}});
     await client.callTool({name:'get_playlist_sync_preview',arguments:reviewedArgs});
-    const beforeInvalid=requests.length;
+    const beforeInvalid=postCount(requests);
     for(const args of [{bindingId:'binding',reviewedMatches:[{localTrackId:'local',candidateToken:'bad'}]},{bindingId:'binding',reviewedMatches:[{localTrackId:'local',candidateToken:uuid,uri:'spotify:track:injected'}]},{bindingId:'binding',enableWrites:true}]) {
       const result=await client.callTool({name:'get_playlist_sync_preview',arguments:args});assert.equal(result.isError,true);
     }
-    assert.equal(requests.length,beforeInvalid,'invalid review payloads must not reach app');
+    assert.equal(postCount(requests),beforeInvalid,'invalid review payloads must not reach app');
     assert.deepEqual(requests.filter(request=>request.path==='/automation/call').map(request=>request.body),[
       {name:'search_remote_playlist_writeback_candidates',arguments:candidateArgs},
       {name:'get_playlist_sync_preview',arguments:{bindingId:'binding'}},
@@ -447,16 +629,16 @@ test('verification intent tools enforce approval schemas through the authenticat
       assert.equal(requests.filter(request=>request.path==='/automation/call').length,4);assert.ok(requests.every(request=>request.authorization===`Bearer ${token}`));
     });
     await t.test('preview rejects missing providers, wrong providers and arbitrary title/URL before dispatch',async()=>{
-      const before=requests.length;
+      const before=postCount(requests);
       for(const args of [{},{provider:'Spotify'},{provider:'soundcloud'},{provider:'spotify',title:'arbitrary'},{provider:'youtube',url:'https://example.invalid'},{provider:'youtube',reviewToken:approval.reviewToken}])assert.equal((await client.callTool({name:'preview_verification_playlist_intent',arguments:args})).isError,true);
-      assert.equal(requests.length,before);
+      assert.equal(postCount(requests),before);
     });
     await t.test('apply rejects missing approval artifacts, malformed bindings and arbitrary extras before dispatch',async()=>{
-      const before=requests.length,invalid=[];
+      const before=postCount(requests),invalid=[];
       for(const key of ['provider','intentId','reviewToken','contractHash']){const missing={...approval};delete missing[key];invalid.push(missing);}
       invalid.push({...approval,provider:'Spotify'},{...approval,intentId:'123e4567-e89b-12d3-a456-426614174000'},{...approval,intentId:approval.intentId.toUpperCase()},{...approval,reviewToken:'c'.repeat(63)},{...approval,reviewToken:'C'.repeat(64)},{...approval,contractHash:'g'.repeat(64)},{...approval,contractHash:'d'.repeat(65)},{...approval,title:'arbitrary'},{...approval,playlistId:'injected'},{...approval,approved:true});
       for(const args of invalid)assert.equal((await client.callTool({name:'apply_verification_playlist_intent',arguments:args})).isError,true);
-      assert.equal(requests.length,before,'invalid approval arguments must not dispatch to app');
+      assert.equal(postCount(requests),before,'invalid approval arguments must not dispatch to app');
     });
   }finally{await client.close().catch(()=>{});await new Promise(resolveClose=>app.close(resolveClose));await rm(directory,{recursive:true,force:true});}
 });
