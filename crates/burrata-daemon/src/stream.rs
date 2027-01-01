@@ -213,7 +213,9 @@ impl StreamLimits {
         &self,
         station_id: &str,
     ) -> Result<burrata_core::radio_types::RadioStation, PlanError> {
-        if !burrata_providers::radio::is_directory_station_id(station_id) || self.missing_stations().contains_key(station_id) {
+        if !burrata_providers::radio::is_directory_station_id(station_id)
+            || self.missing_stations().contains_key(station_id)
+        {
             return Err(unavailable());
         }
         #[cfg(not(test))]
@@ -224,7 +226,9 @@ impl StreamLimits {
             directory.1 += 1;
             Ok::<_, String>(directory.0.get(station_id).cloned())
         };
-        let found = found.map_err(|_| unavailable())?.filter(|station| station.id == station_id);
+        let found = found
+            .map_err(|_| unavailable())?
+            .filter(|station| station.id == station_id);
         if found.is_none() {
             let mut missing = self.missing_stations();
             if missing.len() >= MISSING_STATIONS_MAX {
@@ -1841,8 +1845,16 @@ async fn forget_outdated(service: &Arc<DaemonService>, key: &str, id: &str, publ
     }
 }
 
-fn owner_directory_station(id: &str, public_only: bool, guest: bool, purpose: Purpose) -> Option<&str> {
-    if public_only || guest || !matches!(purpose, Purpose::OwnerListens | Purpose::OwnerWithoutAsking) {
+fn owner_directory_station(
+    id: &str,
+    public_only: bool,
+    guest: bool,
+    purpose: Purpose,
+) -> Option<&str> {
+    if public_only
+        || guest
+        || !matches!(purpose, Purpose::OwnerListens | Purpose::OwnerWithoutAsking)
+    {
         return None;
     }
     crate::guest_access::directory_station(id)
@@ -1876,7 +1888,9 @@ async fn plan_for(
         // What only plays is looked up again for a download. A verified source found then takes
         // its place, for listening too.
         let temporary_station = hit.0.provenance["temporaryRadioDirectory"] == true;
-        if (!temporary_station || owner_directory.is_some()) && (purpose != Purpose::Download || !hit.1.playback_only()) {
+        if (!temporary_station || owner_directory.is_some())
+            && (purpose != Purpose::Download || !hit.1.playback_only())
+        {
             return Ok(hit);
         }
     }
@@ -4407,16 +4421,30 @@ mod tests {
     #[test]
     fn unsaved_directory_radio_requires_owner_playback_and_an_exact_public_id() {
         let id = "radio:rb:960e57c5-0601-11e8-ae97-52543be04c81";
-        assert_eq!(super::owner_directory_station(id, false, false, Purpose::OwnerListens), id.strip_prefix("radio:"));
-        assert!(super::owner_directory_station(id, false, false, Purpose::OwnerWithoutAsking).is_some());
+        assert_eq!(
+            super::owner_directory_station(id, false, false, Purpose::OwnerListens),
+            id.strip_prefix("radio:")
+        );
+        assert!(
+            super::owner_directory_station(id, false, false, Purpose::OwnerWithoutAsking).is_some()
+        );
         for (public_only, guest, purpose) in [
-            (true, true, Purpose::GuestListens), (false, true, Purpose::OwnerListens),
-            (false, false, Purpose::Other), (false, false, Purpose::Download),
+            (true, true, Purpose::GuestListens),
+            (false, true, Purpose::OwnerListens),
+            (false, false, Purpose::Other),
+            (false, false, Purpose::Download),
         ] {
             assert!(super::owner_directory_station(id, public_only, guest, purpose).is_none());
         }
-        for id in ["radio:custom:private", "radio:shared:main", "radio:rb:stale", "radio:https://radio.example/stream"] {
-            assert!(super::owner_directory_station(id, false, false, Purpose::OwnerListens).is_none());
+        for id in [
+            "radio:custom:private",
+            "radio:shared:main",
+            "radio:rb:stale",
+            "radio:https://radio.example/stream",
+        ] {
+            assert!(
+                super::owner_directory_station(id, false, false, Purpose::OwnerListens).is_none()
+            );
         }
     }
 

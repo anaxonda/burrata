@@ -24,9 +24,9 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 mod biography_links;
 mod catalog_search;
 mod works;
-pub use works::{WorksError, MAX_WORK_OFFSET, MAX_WORK_PAGE};
 pub use biography_links::BiographyArtistLink;
 use catalog_search::{Kind, Mode};
+pub use works::{WorksError, MAX_WORK_OFFSET, MAX_WORK_PAGE};
 
 const MUSICBRAINZ: &str = "https://musicbrainz.org/ws/2";
 const DISCOGS: &str = "https://api.discogs.com";
