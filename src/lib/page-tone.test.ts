@@ -2,6 +2,7 @@
 // @ts-expect-error The app's TypeScript config carries no Node types; this runs in Node.
 import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
+import { DEFAULT_PRINT_THEME, loadPrintTheme, PRINT_PALETTES, PRINT_THEME_KEY, savePrintTheme } from "./print-theme";
 import { darkBackdropVeil, cachedPageTheme, pageColour, PAGE_THEME_KEY, resetPageTone, setNowPlayingPage, setPageControls, setPageTheme } from "./page-tone";
 
 const meta = () => document.querySelector('meta[name="theme-color"]')!.getAttribute("content");
@@ -74,4 +75,69 @@ it("lifts the veil for a dark cover only, so its colour shows and white text kee
   expect(dark.opacity).toBeGreaterThan(0.7);
   expect(dark.bottom).toBeLessThan(0.65);
   expect(darkBackdropVeil(0.15).opacity).toBeLessThan(dark.opacity);
+});
+
+const printRule = (value: string) => (readFileSync("src/style.css", "utf8") as string)
+  .match(new RegExp(`\\[data-print-palette${value ? `="${value}"` : ""}\\] \\{([^}]+)\\}`))?.[1] ?? "";
+
+it.each(PRINT_PALETTES)("matches $label across the saved preference, before first paint, and after mount", ({ value, page }) => {
+  const expected = "#" + page.map(channel => channel.toString(16).padStart(2, "0")).join("");
+  const script = readFileSync("public/page-tone.js", "utf8") as string;
+  expect(printRule(value)).toContain(`--base: ${expected};`);
+
+  savePrintTheme({ enabled: true, palette: value, corners: "round" });
+  expect(loadPrintTheme()).toEqual({ enabled: true, palette: value, corners: "round" });
+  new Function(script)();
+  expect(document.documentElement.style.backgroundColor).toBe(rgb(expected));
+  expect(meta()).toBe(expected);
+
+  setPageTheme("dark", false, value);
+  expect(shown()).toEqual(all(expected));
+  expect(cachedPageTheme()).toBe("dark");
+  setNowPlayingPage(cover);
+  expect(shown()).toEqual(all(pageColour("light", cover, true, value)));
+  setNowPlayingPage(null);
+  expect(shown()).toEqual(all(expected));
+
+  savePrintTheme({ ...DEFAULT_PRINT_THEME });
+  expect(localStorage.getItem(PRINT_THEME_KEY)).toBeNull();
+  setPageTheme("dark", false);
+  expect(shown()).toEqual(all("#101412"));
+});
+
+it("falls back to safe default palette and corners when a saved choice is invalid", () => {
+  localStorage.setItem(PRINT_THEME_KEY, '{"enabled":true,"palette":"constructor","corners":"unknown"}');
+  expect(loadPrintTheme()).toEqual({ ...DEFAULT_PRINT_THEME, enabled: true });
+  new Function(readFileSync("public/page-tone.js", "utf8") as string)();
+  expect(meta()).toBe("#fff2ad");
+  localStorage.setItem(PRINT_THEME_KEY, "{");
+  expect(loadPrintTheme()).toEqual(DEFAULT_PRINT_THEME);
+});
+
+function tokens(rule: string) {
+  return Object.fromEntries([...rule.matchAll(/--([\w-]+):\s*(#[a-f\d]{3,6});/gi)].map(([, key, colour]) => [key, colour]));
+}
+
+function luminance(hex: string) {
+  const hexChannels = hex.length === 4 ? [...hex.slice(1)].map(channel => channel.repeat(2)) : hex.slice(1).match(/../g)!;
+  const channels = hexChannels.map(channel => parseInt(channel, 16) / 255);
+  const linear = channels.map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  return linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722;
+}
+
+function contrast(first: string, second: string) {
+  const a = luminance(first);
+  const b = luminance(second);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+it.each(PRINT_PALETTES)("keeps $label text, accent, focus and control edges readable on all paper colors", ({ value }) => {
+  const colours = { ...tokens(printRule("")), ...tokens(printRule(value)) };
+  for (const background of ["base", "surface", "raised"]) {
+    for (const foreground of ["text", "muted", "accent", "danger", "warning", "success"]) {
+      expect(contrast(colours[foreground]!, colours[background]!)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast(colours.line!, colours[background]!)).toBeGreaterThanOrEqual(3);
+  }
+  expect(contrast(colours["accent-ink"]!, colours.accent!)).toBeGreaterThanOrEqual(4.5);
 });

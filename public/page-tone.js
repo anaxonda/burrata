@@ -3,8 +3,16 @@
 (function () {
   try {
     var theme = localStorage.getItem("burrata.page-theme.v1");
-    if (theme !== "light" && !(theme === "system" && matchMedia("(prefers-color-scheme: light)").matches)) return;
-    document.documentElement.style.backgroundColor = "#f6f8f4";
-    document.querySelector('meta[name="theme-color"]').setAttribute("content", "#f6f8f4");
+    var printTheme;
+    try { printTheme = JSON.parse(localStorage.getItem("burrata.print-theme.v1")); } catch (error) { /* invalid preference */ }
+    var colour;
+    if (printTheme && printTheme.enabled === true) {
+      colour = printTheme.palette === "rose" ? "#ffdce6" : printTheme.palette === "blue" ? "#d9edff" : "#fff2ad";
+    } else if (theme === "light" || theme === "system" && matchMedia("(prefers-color-scheme: light)").matches) {
+      colour = "#f6f8f4";
+    }
+    if (!colour) return;
+    document.documentElement.style.backgroundColor = colour;
+    document.querySelector('meta[name="theme-color"]').setAttribute("content", colour);
   } catch (error) { /* no storage: the dark default stays */ }
 })();

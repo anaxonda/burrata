@@ -204,6 +204,56 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
   --button-edge: #98a993;
   color-scheme: light;
 }
+/* Print is a device-local light palette. Artwork, control sizes and navigation use their normal styles. */
+.app-shell[data-print-palette] {
+  --text: #201924;
+  --muted: #524358;
+  --accent-ink: #fff;
+  --danger: #92252f;
+  --warning: #64450f;
+  --success: #205537;
+  --context-menu-surface: var(--surface);
+  --context-menu-hover: var(--raised);
+  --context-menu-primary: var(--raised);
+  --context-menu-border: var(--line);
+  --context-menu-text: var(--text);
+  --context-menu-muted: var(--muted);
+  --button-edge: var(--line);
+  --button-fill: var(--surface);
+  --button-hover: var(--raised);
+  --button-down: var(--base);
+}
+.app-shell[data-print-palette="lemon"] {
+  --base: #fff2ad;
+  --surface: #fff9d9;
+  --raised: #f5df80;
+  --line: #827146;
+  --accent: #442962;
+}
+.app-shell[data-print-palette="rose"] {
+  --base: #ffdce6;
+  --surface: #fff0f4;
+  --raised: #f8bbcd;
+  --line: #865066;
+  --accent: #783048;
+}
+.app-shell[data-print-palette="blue"] {
+  --base: #d9edff;
+  --surface: #f0f8ff;
+  --raised: #bfddf6;
+  --line: #536c84;
+  --accent: #203d71;
+}
+.app-shell[data-print-corners="sharp"] { --button-radius: 2px; }
+.app-shell[data-print-corners="soft"] { --button-radius: 5px; }
+.app-shell[data-print-corners="round"] { --button-radius: 14px; }
+.app-shell[data-print-palette] > .sidebar { background: var(--raised); }
+.app-shell[data-print-palette] .sidebar nav button.active {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+.app-shell[data-print-palette] .sidebar nav button.active .dot { background: currentColor; }
+.app-shell[data-print-palette] :is(.brand, main h1) { font-weight: 850; }
 /* Light: the phone header, playlists header and mini-player share the page tint instead of reading as pure-white bands. */
 .app-shell.light.phone > main > header,
 .app-shell.light.phone > footer.player:not(.phone-np),

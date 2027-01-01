@@ -748,6 +748,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import CoverTintHost from "./CoverTintHost.svelte";
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
+  import { loadPrintTheme, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
   import { coverTintKey, loadCoverTintMode, parseCoverTintMode, type CoverTintMode } from "./lib/cover-tint";
@@ -1406,6 +1407,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return translateSongLyrics(sourceHash, lines, lyricsAIThenGoogle, request, progress, signal);
   }
   let systemLight = $state(systemPrefersLight());
+  let printTheme = $state(loadPrintTheme());
+  const printPalette = $derived(printTheme.enabled ? printTheme.palette : null);
+  const appearanceLight = $derived(printPalette !== null || settings.theme === "light" || settings.theme === "system" && systemLight);
+  function setPrintTheme(next: PrintTheme) {
+    printTheme = next;
+    savePrintTheme(next);
+  }
   // Follow the downloads running on the server (web UI and remote mode) so their import status is not missed while no panel is open.
   // Phone: fetch the other pages' code while idle, so the first visit to Search, Library or Radio does not wait on a chunk.
   onMount(() => {
@@ -1427,8 +1435,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     });
   }
   onMount(()=>{if(typeof window.matchMedia!=="function")return;const query=window.matchMedia("(prefers-color-scheme: light)");const update=()=>systemLight=query.matches;update();query.addEventListener("change",update);return()=>query.removeEventListener("change",update);});
-  $effect(() => { const light = settings.theme === "light" || settings.theme === "system" && systemLight; setAndroidDisplay("setBarsLight", light); });
-  $effect(() => { setPageTheme(settings.theme ?? "dark", systemLight); });
+  $effect(() => { setAndroidDisplay("setBarsLight", appearanceLight); });
+  $effect(() => { setPageTheme(settings.theme ?? "dark", systemLight, printPalette); });
   $effect(() => { setPageControls(!npControlsHidden); });
   function handleDesktopExternalAnchor(event: MouseEvent) {
     if (!desktop() || event.defaultPrevented) return;
@@ -14669,7 +14677,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={appearanceLight} data-print-palette={printPalette} data-print-corners={printPalette ? printTheme.corners : null} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if remoteParty && webDevice.ended}
     <section class="party-ended">
       <h1 role="status" data-testid="guest-ended">{webDevice.ended}</h1>
@@ -15103,7 +15111,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {:else}
           <ArtworkGestureSettings />
         {/if}
-        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} display={fullscreenAction} onTheme={value => {
+        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} {printTheme} onPrintTheme={setPrintTheme} display={fullscreenAction} onTheme={value => {
           settings.theme = value as Settings["theme"];
           if (hostTools) void saveSettingsFields(["theme"], "Appearance saved.");
         }}>
@@ -16283,7 +16291,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </dialog>
     </div>{/if}
   {#if showFullNowPlaying}{@render notifications(true)}{/if}
-  <CoverTintHost url={coverTintUrl} mode={npCoverTint} fullscreen={showFullNowPlaying} light={settings.theme === "light" || settings.theme === "system" && systemLight} />
+  <CoverTintHost url={coverTintUrl} mode={printPalette ? "off" : npCoverTint} fullscreen={showFullNowPlaying} light={appearanceLight} />
   {#snippet playerPanel()}
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->

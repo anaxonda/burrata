@@ -3,9 +3,11 @@
  * floating buttons with it, not with what the app draws, so it follows the screen: the theme's base colour, and in full
  * Now Playing the colour the view ends in at the bottom. public/page-tone.js sets the first one before anything loads.
  */
+import { PRINT_PALETTES, type PrintPalette } from "./print-theme";
+
 export type PageThemeChoice = "dark" | "light" | "system";
 type Theme = "dark" | "light";
-type RGB = [number, number, number];
+type RGB = readonly [number, number, number];
 export interface NowPlayingPage {
   /** The blurred cover behind the view (false: plain colour). */ ambient: boolean;
   /** Bottom colour of the baked backdrop (lib/soft-backdrop.ts), per theme; null while there is none. */ floor: { dark: RGB; light: RGB } | null;
@@ -31,14 +33,15 @@ const over = (under: RGB, top: RGB, alpha: number) => under.map((v, i) => v + (t
 const hex = (rgb: RGB) => "#" + rgb.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
 
 /** The same layers, in the same order, that NowPlayingView.svelte paints along its bottom edge. */
-export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = true): string {
-  const base = PAGE_BASE[theme], light = theme === "light";
+export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = true, palette: PrintPalette | null = null): string {
+  const base = PRINT_PALETTES.find(option => option.value === palette)?.page ?? PAGE_BASE[theme];
+  const light = theme === "light" || palette !== null;
   if (!now) return hex(base);
   let colour = base;
   if (now.ambient) {
     const veil = darkBackdropVeil(now.luma);
     if (light) colour = over(WHITE, base, 0.22); // .np-backdrop
-    if (now.floor) colour = over(colour, now.floor[theme], light ? Number(lightBackdropOpacity(now.luma)) : veil.opacity); // .np-backdrop-crop
+    if (now.floor) colour = over(colour, now.floor[light ? "light" : "dark"], light ? Number(lightBackdropOpacity(now.luma)) : veil.opacity); // .np-backdrop-crop
     colour = light ? over(colour, WHITE, 0.42) : over(colour, base, veil.bottom); // .np-backdrop::after
   }
   if (controls) colour = light ? over(colour, WHITE, 0.4) : over(colour, base, 0.4); // the Now Playing footer's scrim, gone with the controls
@@ -46,11 +49,12 @@ export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = 
 }
 
 let theme: Theme = "dark";
+let printPalette: PrintPalette | null = null;
 let nowPlaying: NowPlayingPage | null = null;
 let controlsShown = true;
 
 function paint() {
-  const colour = pageColour(theme, nowPlaying, controlsShown);
+  const colour = pageColour(theme, nowPlaying, controlsShown, printPalette);
   document.documentElement.style.backgroundColor = colour;
   document.body.style.backgroundColor = colour;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", colour);
@@ -66,9 +70,10 @@ export function cachedPageTheme(): PageThemeChoice | null {
   } catch { return null; }
 }
 
-export function setPageTheme(choice: string, systemLight: boolean) {
+export function setPageTheme(choice: string, systemLight: boolean, palette: PrintPalette | null = null) {
   try { localStorage.setItem(PAGE_THEME_KEY, choice); } catch { /* storage unavailable */ }
   theme = choice === "light" || choice === "system" && systemLight ? "light" : "dark";
+  printPalette = palette;
   paint();
 }
 
@@ -86,6 +91,7 @@ export function setPageControls(shown: boolean) {
 
 /** The pairing and party guest pages follow the system theme (guest-tokens.css), whatever the app last used here. */
 export function followSystemPageTone() {
+  printPalette = null;
   const query = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: light)") : null;
   const update = () => { theme = query?.matches ? "light" : "dark"; paint(); };
   update();
@@ -95,6 +101,7 @@ export function followSystemPageTone() {
 /** The plain start-up and failure messages are light text: they stay on the default dark page. */
 export function resetPageTone() {
   theme = "dark";
+  printPalette = null;
   nowPlaying = null;
   paint();
 }
