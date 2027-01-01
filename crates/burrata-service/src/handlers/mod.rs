@@ -14,6 +14,7 @@ mod beat_correction;
 pub use beat_correction::detect_again;
 mod bookmarks;
 pub mod catalog_enrichment;
+mod composed_works;
 mod connections;
 mod destructive;
 mod device_sync;
@@ -344,6 +345,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (downloads::NAMES, downloads::call),
     (discovery::NAMES, discovery::call),
     (live_concerts::NAMES, live_concerts::call),
+    (composed_works::NAMES, composed_works::call),
     (playlists::NAMES, playlists::call),
     (radio::NAMES, radio::call),
     (settings::NAMES, settings::call),

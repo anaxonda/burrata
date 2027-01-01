@@ -532,6 +532,10 @@
       "reason": "Release downloads is unavailable on this host",
       "status": "unsupported"
     },
+    "get_catalog_work": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_changes": {
       "reason": "",
       "status": "supported"
@@ -968,6 +972,10 @@
       "reason": "",
       "status": "supported"
     },
+    "list_composer_works": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_directory_children": {
       "reason": "",
       "status": "supported"
@@ -1113,6 +1121,10 @@
       "status": "supported"
     },
     "load_snapshot": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_work_recordings": {
       "reason": "",
       "status": "supported"
     },
