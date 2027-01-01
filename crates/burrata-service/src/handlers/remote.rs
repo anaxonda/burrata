@@ -460,20 +460,19 @@ pub(super) fn call<'a>(
                     && burrata_store::storage::guest_search_scope()
                         .is_some_and(|scope| scope.public_spotify_playlist)
                 {
-                    let denied = || {
-                        CommandError::new(
-                            ErrorCode::TokenScopeDenied,
+                    let unverified = || {
+                        CommandError::failed(
                             "Spotify did not confirm that this playlist page is public.",
                         )
                     };
-                    let service = remote_service(ctx).map_err(|_| denied())?;
+                    let service = remote_service(ctx).map_err(|_| unverified())?;
                     let browse =
                         || service.browse_public_spotify_playlist(&playlist_id, cursor.as_deref());
                     return match &ctx.provider_reads {
                         Some(reads) => reads.run(Some(read_id(&a)?), browse).await,
                         None => browse().await,
                     }
-                    .map_err(|_| denied());
+                    .map_err(|_| unverified());
                 }
                 // The daemon forces this for a guest without the host's account grant.
                 if a["publicOnly"] == json!(true) {
