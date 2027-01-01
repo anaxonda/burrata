@@ -15,6 +15,8 @@ use std::time::Duration;
 // client stays free of the core crate).
 #[path = "../../burrata-core/src/api_version.rs"]
 mod api_version;
+mod concerts;
+mod playback;
 
 fn client_info() -> api_version::ClientInfo {
     api_version::ClientInfo {
@@ -938,7 +940,9 @@ enum Action {
     Now,
     Events(Option<String>),
     Call(Call),
+    Concerts(concerts::Request),
     Query(Query),
+    ResolvePlayback(playback::Selection),
     Artist(ArtistReq),
     Release(ReleaseReq),
 }
@@ -986,6 +990,10 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
+  concerts artists QUERY | concerts venues ARTIST_ID [QUERY]
+  concerts shows ARTIST_ID [--year YYYY|--date YYYY-MM-DD] [--venue ID] [--cursor C]
+  concerts show ARTIST_ID YYYY-MM-DD SHOW_ID
+  concerts songs ARTIST_ID QUERY [--viewed-shows DATE=SHOW_ID,...]
   servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] [--replace-identity] | sync confirm <device> [code] [--replace-identity] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
@@ -1023,7 +1031,11 @@ data commands (read-only):
   search <q> [--source a,b] [--kind artist,album,...] [--cursor C] [--page N]
   queue | track <id> | status | now
 mutating or library-caching commands (refused with --read-only; release, artist overview/tracks, search --source write tracks to the library cache):
-  play | pause | next | prev | volume <0-100> | radio play <id>
+  play | resume | pause | next | prev | volume <0-100> | radio play <id>
+  play TRACK_ID...                            play exact IDs in order
+  play --playlist PLAYLIST_ID                play a saved playlist in order (up to 500 tracks)
+  play --query TITLE [--artist ARTIST]       play one unambiguous exact library match
+  queue add TRACK_ID... | queue next TRACK_ID...   add to the back or front of Next up
   playlist <id> move <from> <to> [--dry-run]     reorder (0-based positions)
   playlist <id> remove <trackId>... [--dry-run]  remove tracks (ids as listed by playlist <id>)
   note set <target> --body TEXT [--at SECONDS]   create or replace the note of a target
@@ -2633,6 +2645,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
     Ok(match cmd {
         "help" | "--help" | "-h" => Action::Help,
         "tools" => Action::Tools,
+        "concerts" => Action::Concerts(concerts::parse(rest, g)?),
         "now" => Action::Now,
         "events" => {
             let o = parse_opts(rest, &["--names"], &[])?;
@@ -2691,7 +2704,8 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             true,
             None,
         ),
-        "play" => mutating("resume_playback", json!({})),
+        "play" => playback::parse_play(rest)?,
+        "resume" => playback::parse_resume(rest)?,
         "pause" => mutating("pause_playback", json!({})),
         "next" => mutating("next_track", json!({})),
         "prev" => mutating("previous_track", json!({})),
@@ -2703,19 +2717,14 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                 .ok_or("volume needs a number from 0 to 100")?;
             mutating("set_volume", json!({"volume": n / 100.0}))
         }
-        "queue" => {
-            let o = parse_opts(rest, &[], &[])?;
-            if !o.pos.is_empty() {
-                return Err("queue takes no arguments".into());
-            }
-            query(
-                "playback_state",
-                page_args(g, 50, 200),
-                Shape::Tracks,
-                true,
-                None,
-            )
-        }
+        "queue" if rest.is_empty() => query(
+            "playback_state",
+            page_args(g, 50, 200),
+            Shape::Tracks,
+            true,
+            None,
+        ),
+        "queue" => playback::parse_queue(rest)?,
         "track" => {
             let o = parse_opts(rest, &[], &[])?;
             let id = o.pos.first().ok_or("track needs a track id")?;
@@ -3648,6 +3657,11 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_download_operation",
     "get_history_mirror_options",
     "get_library_entity",
+    "get_live_show",
+    "list_live_shows",
+    "list_live_venues",
+    "search_live_artists",
+    "search_live_songs",
     "get_jellyfin_status",
     "get_jellyfin_track_artwork",
     "get_library_track_membership",
@@ -3827,6 +3841,7 @@ fn is_mutating(action: &Action) -> bool {
             !PURE_READ_TOOLS.contains(&c.tool.as_str())
                 && !READ_ONLY_CACHE_OK.contains(&c.tool.as_str())
         }
+        Action::ResolvePlayback(_) => true,
         // release tracks and artist profile/recordings write tracks into the library cache
         Action::Release(_) => true,
         Action::Artist(a) => matches!(a.section, Section::Overview | Section::Tracks),
@@ -4584,6 +4599,23 @@ fn output(blocks: &[Block], raw_value: &Value, g: &Globals) {
     }
 }
 
+fn automation_endpoint(g: &Globals) -> Result<(Endpoint, String), CliError> {
+    if let Some(url) = &g.url {
+        return remote_endpoint(url, g);
+    }
+    if g.token_file.is_some() || g.fingerprint.is_some() {
+        return Err(CliError::Usage(
+            "--token-file and --fingerprint need --url".into(),
+        ));
+    }
+    let dir = g
+        .data_dir
+        .clone()
+        .or_else(default_data_dir)
+        .ok_or("cannot determine data directory; use --data-dir")?;
+    resolve_endpoint(&dir, g.read_only).map_err(CliError::Unreachable)
+}
+
 fn run() -> Result<(), CliError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let p = parse_args(&args, std::env::var("BURRATA_DATA_DIR").ok())?;
@@ -4600,22 +4632,7 @@ fn run() -> Result<(), CliError> {
         }
         _ => {}
     }
-    let (ep, token) = if let Some(url) = &g.url {
-        let (ep, token) = remote_endpoint(url, &g)?;
-        (ep, token)
-    } else {
-        if g.token_file.is_some() || g.fingerprint.is_some() {
-            return Err(CliError::Usage(
-                "--token-file and --fingerprint need --url".into(),
-            ));
-        }
-        let dir = g
-            .data_dir
-            .clone()
-            .or_else(default_data_dir)
-            .ok_or("cannot determine data directory; use --data-dir")?;
-        resolve_endpoint(&dir, g.read_only).map_err(CliError::Unreachable)?
-    };
+    let (ep, token) = automation_endpoint(&g)?;
     match p.action {
         Action::Help => {}
         Action::Tools => {
@@ -4681,6 +4698,21 @@ fn run() -> Result<(), CliError> {
                 let block = make_block(&q, &r, &g);
                 output(&[block], &r, &g);
             }
+        }
+        Action::Concerts(req) => {
+            let result = call_tool(&ep, &token, &req.call)?;
+            concerts::print(&req, result, &g);
+        }
+        Action::ResolvePlayback(selection) => {
+            let result = playback::play_selection(
+                &selection,
+                |call| call_tool(&ep, &token, &call),
+                || {
+                    automation_endpoint(&g)
+                        .is_ok_and(|current| current.0 == ep && current.1 == token)
+                },
+            )?;
+            print_value(&result, g.raw);
         }
         Action::Artist(req) => {
             let (blocks, r) = run_artist(&ep, &token, &req, &g)?;
@@ -5373,6 +5405,60 @@ mod tests {
     }
 
     #[test]
+    fn explicit_play_and_queue_preserve_exact_ids() {
+        assert_eq!(call_of(&["resume"]).tool, "resume_playback");
+        let play = call_of(&["play", "local:first", "local:first", "spotify:second"]);
+        assert_eq!(play.tool, "play_tracks");
+        assert_eq!(
+            play.args,
+            json!({"trackIds": ["local:first", "local:first", "spotify:second"]})
+        );
+        for (action, mode) in [("add", "append"), ("next", "next")] {
+            let queue = call_of(&["queue", action, "local:x", "local:x"]);
+            assert_eq!(queue.tool, "queue_tracks");
+            assert_eq!(
+                queue.args,
+                json!({"trackIds": ["local:x", "local:x"], "mode": mode})
+            );
+        }
+        assert_eq!(
+            action_of(&["play", "--query", "Song", "--artist", "Artist"]),
+            Action::ResolvePlayback(playback::Selection::Library {
+                title: "Song".into(),
+                artist: Some("Artist".into()),
+            }),
+        );
+        assert_eq!(
+            action_of(&["play", "--playlist", "p1"]),
+            Action::ResolvePlayback(playback::Selection::Playlist("p1".into())),
+        );
+    }
+
+    #[test]
+    fn playback_mutations_reject_incomplete_or_unknown_arguments() {
+        for args in [
+            &["play", "--query"][..],
+            &["play", "--query", "--typo"],
+            &["play", "--query", "Song", "--typo"],
+            &["play", "--query", "Song", "--query", "Other"],
+            &["play", "--query", "Song", "local:x"],
+            &["play", "--playlist", "p1", "--query", "Song"],
+            &["play", "local:x", "-q"],
+            &["play", ""],
+            &["resume", "--typo"],
+            &["queue", "add"],
+            &["queue", "next"],
+            &["queue", "add", "local:x", "--typo"],
+            &["queue", "clear"],
+        ] {
+            assert!(parse_args(&s(args), None).is_err(), "{args:?}");
+        }
+        let mut args = vec!["local:x".to_string(); 502];
+        args[0] = "play".to_string();
+        assert!(parse_args(&args, None).is_err());
+    }
+
+    #[test]
     fn global_flags_and_env() {
         let p = parse_args(
             &s(&["--read-only", "--raw", "--data-dir", "/x", "tools"]),
@@ -5887,6 +5973,12 @@ mod tests {
     fn read_only_refuses_mutations() {
         for a in [
             action_of(&["play"]),
+            action_of(&["play", "local:x"]),
+            action_of(&["play", "--query", "Song"]),
+            action_of(&["play", "--playlist", "p1"]),
+            action_of(&["queue", "add", "local:x"]),
+            action_of(&["queue", "next", "local:x"]),
+            action_of(&["resume"]),
             action_of(&["pause"]),
             action_of(&["next"]),
             action_of(&["volume", "10"]),

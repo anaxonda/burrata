@@ -762,3 +762,52 @@ it("looks up the cover of a phone queue song that carries none", async () => {
     expect(calls).toEqual([["lookup_recording_artwork", { artist: "Natalia Lafourcade", title: "Antes de huir" }]]);
   } finally { setTransport(previous); }
 });
+
+describe("queue pause marker", () => {
+  it("marks the keyboard-selected occurrence and moves the indicator with a duplicate through reorder", async () => {
+    const onPauseAfterEntry = vi.fn();
+    const props = proxy({
+      tracks: [track, track, track], entryIds: ["current", "copy-one", "copy-two"],
+      canMarkCurrentPause: true, pauseAfterEntryId: "copy-one", onPauseAfterEntry,
+      currentIndex: 0, position: 0, repeatMode: "off", shuffleEnabled: false,
+      onClose: vi.fn(), onPlay: vi.fn(), onMove: vi.fn(), onRemove: vi.fn(), onSeek: vi.fn(),
+      onToggleShuffle: vi.fn(), onCycleRepeat: vi.fn(),
+    });
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(PlaybackQueuePanel, { target, props });
+    cleanup = () => unmount(instance);
+    await tick();
+    const marker = '[aria-label="Pause after this track"]';
+    const row = (index: number) => target.querySelector<HTMLElement>(`article[data-queue-index="${index}"]`)!;
+    expect(row(1).querySelector(marker)).not.toBeNull();
+    expect(row(2).querySelector(marker)).toBeNull();
+    row(2).querySelector("button.track-select")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    await tick();
+    document.querySelector<HTMLButtonElement>('button[data-action="pauseAfter"]')!.click();
+    expect(onPauseAfterEntry).toHaveBeenCalledWith("copy-two");
+    props.pauseAfterEntryId = "copy-two";
+    props.entryIds = ["current", "copy-two", "copy-one"];
+    await tick();
+    expect(row(1).querySelector(marker)).not.toBeNull();
+    expect(row(2).querySelector(marker)).toBeNull();
+  });
+
+  it("offers cancellation outside the current queue page and hides marking an indefinite station", async () => {
+    const onPauseAfterEntry = vi.fn();
+    const station = { ...radioTrack, provenance: { sourceKind: "radio" } };
+    const target = render({ phone: true, hostActions: false, tracks: [station, track], entryIds: ["station", "song"],
+      pauseAfterEntryId: "off-page", onPauseAfterEntry });
+    await tick();
+    expect(target.querySelector(".queue-pause-marker")?.textContent).toContain("Pause after a queued track");
+    target.querySelector<HTMLButtonElement>('button[aria-label="Cancel pause marker"]')!.click();
+    expect(onPauseAfterEntry).toHaveBeenCalledWith(null);
+    target.querySelector<HTMLElement>('article[data-queue-index="0"] summary')!.click();
+    await tick();
+    expect(document.querySelector('button[data-action="pauseAfter"]')).toBeNull();
+    target.querySelector<HTMLElement>('article[data-queue-index="1"] summary')!.click();
+    await tick();
+    document.querySelector<HTMLButtonElement>('button[data-action="pauseAfter"]')!.click();
+    expect(onPauseAfterEntry).toHaveBeenLastCalledWith("song");
+  });
+});

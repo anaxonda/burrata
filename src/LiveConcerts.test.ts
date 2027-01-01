@@ -1,0 +1,170 @@
+// @vitest-environment jsdom
+// @ts-expect-error Use the browser runtime to mount the Svelte view in jsdom.
+import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { afterEach, expect, it, vi } from "vitest";
+// @ts-expect-error Match the browser runtime used by the component imports.
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import LiveConcerts from "./LiveConcerts.svelte";
+import type { LiveConcertCall, LiveConcertsEntry } from "./lib/live-concerts";
+
+const artist = { id: "a", name: "Example Artist", slug: "example-artist", musicbrainzId: null, url: "https://relisten.net/example-artist" };
+const venue = { id: "v", name: "Example Hall", location: "Example City", showCount: 1 };
+const show = { id: "s", date: "1977-05-08", venue, sourceCount: 2, url: `${artist.url}/1977/05/08` };
+const sparseShow = { id: "t", date: "2017-05-27", venue: null, sourceCount: null, url: `${artist.url}/2017/05/27` };
+const payload = (data: object) => ({ provider: "relisten", truncated: false, ...data });
+const tapeId = "a".repeat(26);
+let cleanup: (() => void) | undefined;
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = undefined;
+  document.body.replaceChildren();
+});
+
+async function view(request: unknown, entry: LiveConcertsEntry = {}, allowed = true) {
+  const main = document.createElement("main");
+  document.body.append(main);
+  const instance = mount(LiveConcerts, { target: main, props: { allowed, entry, request: request as LiveConcertCall } });
+  cleanup = () => { void unmount(instance); };
+  await tick();
+  return instance;
+}
+
+async function settle() { await tick(); await Promise.resolve(); await tick(); }
+
+async function press(label: string) {
+  const button = [...document.querySelectorAll("button")].find(element => element.textContent?.trim() === label);
+  expect(button, label).toBeDefined();
+  button!.click();
+  await settle();
+}
+
+async function type(query: string) {
+  const input = document.querySelector<HTMLInputElement>("input[type=search]")!;
+  input.value = query;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await tick();
+}
+
+async function chooseArtist() {
+  const row = [...document.querySelectorAll<HTMLButtonElement>("button.result")].find(button => button.textContent?.includes(artist.slug));
+  expect(row).toBeDefined();
+  row!.click();
+  await settle();
+}
+
+it("browses a selected artist by year, keeps tapes separate and restores the original list on Back", async () => {
+  const namesake = { ...artist, id: "namesake", slug: "another-artist", url: "https://relisten.net/another-artist?signature=hidden" };
+  const request = vi.fn(async (tool: string, args: Record<string, unknown>) => {
+    switch (tool) {
+      case "search_live_artists": return payload({ artists: [artist, namesake] });
+      case "list_live_shows": return payload({ shows: args.year === 2017 ? [sparseShow] : [show], years: [
+        { year: 2017, showCount: 1 }, { year: 1977, showCount: 1 },
+      ], nextCursor: null, nextOffset: null });
+      case "get_live_show": return payload({ show, sources: [
+        { id: `source_${tapeId}`, name: "Soundboard", url: `${show.url}?source=${tapeId}`, tracks: [{ id: "song", title: "First Song", durationSeconds: 131 }] },
+        { id: "different", name: "Audience", url: "https://example.invalid/recording", tracks: [] },
+      ] });
+      default: throw new Error(`Unexpected tool ${tool}`);
+    }
+  });
+  const instance = await view(request, { artist: { name: artist.name } });
+  expect(request).not.toHaveBeenCalled();
+  await press("Find artists");
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(document.querySelectorAll(".listing a")).toHaveLength(1);
+  await chooseArtist();
+
+  const year = document.querySelector<HTMLSelectElement>(".year-filter select")!;
+  year.value = "2017";
+  year.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", year: 2017, limit: 20 }, expect.any(AbortSignal));
+  expect(document.body.textContent).toContain("Venue unknown");
+  year.value = "1977";
+  year.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  document.querySelector<HTMLButtonElement>("button.result")!.click();
+  await settle();
+  expect(request).toHaveBeenLastCalledWith("get_live_show", { artistId: "a", date: "1977-05-08", showId: "s" }, expect.any(AbortSignal));
+  expect(document.querySelector(".tracklist")?.textContent).toContain("First Song");
+  expect(document.querySelector(".tracklist")?.textContent).toContain("2:11");
+  expect([...document.querySelectorAll<HTMLAnchorElement>("a")].map(link => link.href)).toContain(`${show.url}?source=${tapeId}`);
+
+  const source = document.querySelector<HTMLSelectElement>(".source-select select")!;
+  source.value = "different";
+  source.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(document.body.textContent).toContain("no published tracklist");
+  expect([...document.querySelectorAll<HTMLAnchorElement>("a")].map(link => link.href)).toEqual([show.url]);
+  const beforeBack = request.mock.calls.length;
+  expect(instance.back()).toBe(true);
+  await settle();
+  expect(document.querySelector<HTMLSelectElement>(".year-filter select")?.value).toBe("1977");
+  expect(document.body.textContent).toContain(venue.name);
+  expect(instance.forward()).toBe(true);
+  await settle();
+  expect(document.querySelector<HTMLSelectElement>(".source-select select")?.value).toBe("different");
+  expect(request).toHaveBeenCalledTimes(beforeBack);
+});
+
+it("uses artist-scoped venues and sends only opened show references with song lookup", async () => {
+  const request = vi.fn(async (tool: string) => {
+    switch (tool) {
+      case "search_live_artists": return payload({ artists: [artist] });
+      case "list_live_venues": return payload({ venues: [venue], nextOffset: null });
+      case "list_live_shows": return payload({ shows: [show], years: [], nextCursor: null, nextOffset: null });
+      case "get_live_show": return payload({ show, sources: [] });
+      case "search_live_songs": return payload({ coverage: "viewedShows", songs: [{ id: "song", title: "Song Title", performanceCount: null, shows: [show] }] });
+      default: throw new Error(`Unexpected tool ${tool}`);
+    }
+  });
+  await view(request, { mode: "venues", query: artist.name });
+  await press("Find artists");
+  await chooseArtist();
+  await type("Example City");
+  await press("Find venues");
+  expect(request).toHaveBeenLastCalledWith("list_live_venues", { artistId: "a", query: "Example City", limit: 20 }, expect.any(AbortSignal));
+  document.querySelector<HTMLButtonElement>("button.result")!.click();
+  await settle();
+  expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", venueId: "v", limit: 20 }, expect.any(AbortSignal));
+  document.querySelector<HTMLButtonElement>("button.result")!.click();
+  await settle();
+  await press("Live songs");
+  await type("Song Title");
+  await press("Find live songs");
+  expect(request).toHaveBeenLastCalledWith("search_live_songs", {
+    artistId: "a", query: "Song Title", viewedShows: [{ id: "s", date: "1977-05-08" }],
+  }, expect.any(AbortSignal));
+  expect(document.body.textContent).toContain("Partial results from the shows");
+});
+
+it("cancels a pending search, ignores a late answer and retries the current query", async () => {
+  let finish: ((result: unknown) => void) | undefined;
+  const request = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error("private provider details"))
+    .mockResolvedValueOnce(payload({ artists: [artist] }));
+  await view(request, { query: "Old artist" });
+  await press("Find artists");
+  await press("Cancel");
+  expect(request.mock.calls[0]![2].aborted).toBe(true);
+  finish?.(payload({ artists: [{ ...artist, name: "Late artist" }] }));
+  await settle();
+  expect(document.body.textContent).not.toContain("Late artist");
+  await type(artist.name);
+  await press("Find artists");
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Could not load artists.");
+  expect(document.body.textContent).not.toContain("private provider details");
+  await press("Retry");
+  expect(request).toHaveBeenLastCalledWith("search_live_artists", { query: artist.name, limit: 20 }, expect.any(AbortSignal));
+  expect(document.querySelector("button.result")?.textContent).toContain(artist.name);
+});
+
+it("omits search and makes no request when the grant is unavailable", async () => {
+  const request = vi.fn();
+  await view(request, { query: artist.name }, false);
+  expect(document.querySelector("input")).toBeNull();
+  expect(document.body.textContent).toContain("unavailable for this session");
+  expect(request).not.toHaveBeenCalled();
+});
