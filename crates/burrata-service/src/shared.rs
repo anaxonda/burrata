@@ -1185,6 +1185,7 @@ mod tests {
                     hydrate,
                     false,
                     false,
+                    None,
                 )
                 .unwrap()
                 .0
@@ -1246,6 +1247,7 @@ mod tests {
                     hydrate,
                     false,
                     false,
+                    None,
                 )
                 .unwrap()
                 .0

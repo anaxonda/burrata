@@ -126,6 +126,7 @@ fn guest_listing_page(
     direction: Option<&str>,
     min_duration: Option<u32>,
     max_duration: Option<u32>,
+    release: Option<burrata_core::release_date::ReleaseWindow>,
     provider: Option<&str>,
     offset: usize,
     limit: usize,
@@ -139,6 +140,7 @@ fn guest_listing_page(
         && direction != Some("desc")
         && min_duration.is_none()
         && max_duration.is_none()
+        && release.is_none()
         && provider.is_none_or(|p| p == "all");
     let rows = match rows {
         GuestPlaylistRows::SourceOrder(rows) if source_order => {
@@ -156,6 +158,7 @@ fn guest_listing_page(
         direction,
         min_duration,
         max_duration,
+        release,
         provider,
         offset,
         limit,
@@ -172,6 +175,7 @@ fn guest_page(
     direction: Option<&str>,
     min_duration: Option<u32>,
     max_duration: Option<u32>,
+    release: Option<burrata_core::release_date::ReleaseWindow>,
     provider: Option<&str>,
     offset: usize,
     limit: usize,
@@ -191,6 +195,7 @@ fn guest_page(
         (query.is_empty() || text(t).contains(&query))
             && min_duration.is_none_or(|min| seconds >= f64::from(min))
             && max_duration.is_none_or(|max| seconds <= f64::from(max))
+            && release.is_none_or(|window| window.matches(t.release_date.as_deref()))
             && provider.is_none_or(|p| p == "all" || t.provider == p)
     });
     match sort_field {
@@ -662,6 +667,7 @@ mod tests {
             // Row 3 is hidden from the guest and row 5 shows a public result.
             let mut public = stored[5].clone();
             public.title = "Public result".into();
+            public.release_date = Some("1985".into());
             let mut whole = stored.clone();
             whole[5] = public.clone();
             whole.remove(3);
@@ -674,6 +680,26 @@ mod tests {
                     _ => GuestRow::Stored(entry.clone()),
                 })
                 .collect();
+
+            let release =
+                burrata_core::release_date::ReleaseWindow::parse(Some("1985"), Some("1985"))
+                    .unwrap();
+            let (filtered, total) = guest_listing_page(
+                GuestPlaylistRows::SourceOrder(lazy.clone()),
+                |entries| store.collection_entry_tracks(entries),
+                None,
+                None,
+                None,
+                None,
+                None,
+                release,
+                None,
+                0,
+                1,
+            )
+            .unwrap();
+            assert_eq!(total, 1);
+            assert_eq!(filtered[0].title, "Public result");
 
             type Request<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
             let requests: [(Request, bool); 7] = [
@@ -698,6 +724,7 @@ mod tests {
                             query,
                             sort,
                             direction,
+                            None,
                             None,
                             None,
                             None,

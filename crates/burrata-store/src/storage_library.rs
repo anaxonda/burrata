@@ -2019,6 +2019,7 @@ impl Store {
         max_duration: Option<f64>,
         limit: usize,
         offset: usize,
+        release: Option<ReleaseWindow>,
     ) -> Result<LibraryTrackPage> {
         let play_stats = if is_listening_sort(sort) {
             self.play_stats_snapshot()?
@@ -2091,6 +2092,7 @@ impl Store {
                     || (availability == "local") == (track.local_availability == "available"))
                 && min_duration.is_none_or(|minimum| duration.is_some_and(|value| value >= minimum))
                 && max_duration.is_none_or(|maximum| duration.is_some_and(|value| value <= maximum))
+                && release.is_none_or(|window| window.matches(track.release_date.as_deref()))
         });
         let listening = listening_values(&conn, sort, &play_stats, &family_ids)?;
         let text_order = crate::track_sort_text::collator()?;
@@ -2410,6 +2412,7 @@ impl Store {
             limit,
             offset,
             false,
+            None,
         )
     }
 
@@ -2485,6 +2488,7 @@ impl Store {
         limit: usize,
         offset: usize,
         saved_only: bool,
+        release: Option<ReleaseWindow>,
     ) -> Result<LibraryTrackPage> {
         // Filesystem checks run before the connection lock is taken and are
         // shared between the pages of one query (see `entity_present_recordings`).
@@ -2531,7 +2535,11 @@ impl Store {
         } else {
             ""
         };
-        let filter = format!("t.entity_id=?1 AND instr(search_fold(json_extract({metadata},'$.title') || ' ' || json_extract({metadata},'$.artist') || ' ' || COALESCE(json_extract({metadata},'$.album'),'')),?2)>0 AND (?3='all' OR (?3='local')={local}) AND (?4 IS NULL OR {duration}>=?4) AND (?5 IS NULL OR {duration}<=?5){saved_filter}");
+        let mut filter = format!("t.entity_id=?1 AND instr(search_fold(json_extract({metadata},'$.title') || ' ' || json_extract({metadata},'$.artist') || ' ' || COALESCE(json_extract({metadata},'$.album'),'')),?2)>0 AND (?3='all' OR (?3='local')={local}) AND (?4 IS NULL OR {duration}>=?4) AND (?5 IS NULL OR {duration}<=?5){saved_filter}");
+        if let Some(window) = release {
+            filter.push_str(" AND ");
+            filter.push_str(&crate::track_sort_sql::release_filter(metadata, window));
+        }
         let from = "FROM library_entity_tracks t JOIN catalog_listings l ON l.id=t.listing_id JOIN recordings r ON r.id=l.recording_id";
         let q = search_normalized(query);
         let total = conn
@@ -2987,6 +2995,7 @@ mod tests {
                 None,
                 200,
                 0,
+                None,
             )
             .unwrap();
         assert_eq!(family.total, 5);
@@ -4439,6 +4448,43 @@ mod tests {
                 .total,
             1
         );
+    }
+
+    #[test]
+    fn release_window_uses_the_saved_track_date_before_entity_paging() {
+        let (_dir, store) = db();
+        let mut row = track("repeat");
+        row.release_date = Some("1985".into());
+        let album = entity(
+            "album",
+            "First edition",
+            &row,
+            Some("spotify"),
+            Some("first"),
+        );
+        let saved = store
+            .save_library_album(album, vec![row.clone(), row], 2)
+            .unwrap();
+        let page = |year: &str| {
+            store
+                .list_library_entity_tracks_with_scope(
+                    &saved.id,
+                    "",
+                    "sourceOrder",
+                    false,
+                    "all",
+                    None,
+                    None,
+                    1,
+                    1,
+                    true,
+                    ReleaseWindow::parse(Some(year), Some(year)).unwrap(),
+                )
+                .unwrap()
+        };
+        assert_eq!(page("1985-07").total, 2);
+        assert_eq!(page("1985-07").tracks.len(), 1);
+        assert_eq!(page("1986").total, 0);
     }
 
     #[test]

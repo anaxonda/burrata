@@ -620,6 +620,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 .get("maxDurationSeconds")
                 .and_then(Value::as_u64)
                 .map(|v| v as u32);
+            let release = crate::args::release_window(&a)?;
             let has_note = a.get("hasNote").and_then(Value::as_bool).unwrap_or(false);
             let (rows, total) = blocking(move || {
                 let (rows, total, _, _) = store.track_page_rows_filtered(
@@ -643,6 +644,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                     false,
                     false,
                     false,
+                    release,
                 )?;
                 let rows: Vec<Value> = rows.into_iter().map(|row| json!(row)).collect();
                 Ok((rows, total))

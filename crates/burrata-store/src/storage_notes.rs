@@ -1010,6 +1010,7 @@ mod tests {
         store
             .list_tracks_page_filtered(
                 view, collection, 50, 0, None, None, None, None, None, None, None, None, has_note,
+                None,
             )
             .unwrap()
             .0
@@ -1181,6 +1182,7 @@ mod tests {
                 None,
                 None,
                 true,
+                None,
             )
             .unwrap();
         assert_eq!(total, 2);
@@ -1198,6 +1200,7 @@ mod tests {
                 None,
                 None,
                 true,
+                None,
             )
             .unwrap();
         assert_eq!((prefix.len(), prefix_total), (2, 2));

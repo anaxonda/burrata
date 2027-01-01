@@ -1104,6 +1104,7 @@ data and browsing commands:
   library [QUERY] [--view library|favorites|shortlist|collections] [--collection ID]
           [--sort FIELD[:asc|desc]] [--availability all|local|not-local|missing]
           [--provider P] [--min-duration S] [--max-duration S] [--kind artist|album]
+          [--release-from DATE] [--release-to DATE]   songs only, inclusive YYYY, YYYY-MM or YYYY-MM-DD
   artist <name|provider:id> [--section overview|discography|tracks|collaborations|history]
           [--cursor C] [--type album|ep|single|...]
   album|release <provider:id> --artist <name|ref> [--editions] [--cursor C]
@@ -2924,6 +2925,8 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                     "--sort",
                     "--availability",
                     "--provider",
+                    "--release-from",
+                    "--release-to",
                     "--min-duration",
                     "--max-duration",
                     "--kind",
@@ -2936,6 +2939,9 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                 .map(str::to_string)
                 .or_else(|| o.pos_text());
             if let Some(kind) = o.val("--kind") {
+                if o.val("--release-from").is_some() || o.val("--release-to").is_some() {
+                    return Err("Release dates filter songs only. Omit --kind.".into());
+                }
                 if !matches!(kind, "artist" | "album") {
                     return Err("--kind must be artist or album".into());
                 }
@@ -2975,6 +2981,8 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                 "--max-duration",
                 o.val("--max-duration"),
             )?;
+            insert_opt(&mut m, "releaseFrom", o.val("--release-from"));
+            insert_opt(&mut m, "releaseTo", o.val("--release-to"));
             query("query_tracks", m, Shape::Tracks, true, None)
         }
         "history" => {
@@ -6027,6 +6035,28 @@ mod tests {
         assert!(parse_args(&s(&["library", "--fields", ","]), None).is_err());
         // limits are clamped to the tool maximum
         assert_eq!(call_of(&["history", "--limit", "999"]).args["limit"], 100);
+    }
+
+    #[test]
+    fn library_release_bounds_are_song_only_and_optional() {
+        let c = call_of(&[
+            "library",
+            "--release-from",
+            "1985",
+            "--release-to",
+            "1996-11",
+        ]);
+        assert_eq!(c.tool, "query_tracks");
+        assert_eq!(c.args["releaseFrom"], "1985");
+        assert_eq!(c.args["releaseTo"], "1996-11");
+        let single = call_of(&["library", "--release-to", "2014-01-20"]);
+        assert!(single.args.get("releaseFrom").is_none());
+        assert_eq!(single.args["releaseTo"], "2014-01-20");
+        assert!(parse_args(
+            &s(&["library", "--kind", "album", "--release-to", "1985"]),
+            None
+        )
+        .is_err());
     }
 
     #[test]

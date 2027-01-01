@@ -21,7 +21,7 @@ pub(super) fn serves(tool: &str, args: &Value) -> bool {
 }
 
 /// The request's paging, search and order. The two command families name these differently.
-fn request(args: &Value) -> GuestQuery {
+fn request(args: &Value) -> Result<GuestQuery, CommandError> {
     let text = |names: [&str; 2]| {
         names
             .iter()
@@ -34,7 +34,8 @@ fn request(args: &Value) -> GuestQuery {
             .find_map(|name| args[*name].as_f64())
             .map(|value| value.clamp(0.0, f64::from(u32::MAX)) as u32)
     };
-    GuestQuery {
+    Ok(GuestQuery {
+        release: crate::args::release_window(args)?,
         query: text(["query", "query"]),
         sort: text(["sortField", "sort"]),
         descending: args["direction"].as_str() == Some("desc")
@@ -44,7 +45,7 @@ fn request(args: &Value) -> GuestQuery {
         max_duration_seconds: seconds(["maxDurationSeconds", "maxDuration"]),
         limit: args["limit"].as_u64().unwrap_or(100) as usize,
         offset: args["offset"].as_u64().unwrap_or(0) as usize,
-    }
+    })
 }
 
 fn failed(error: String) -> CommandError {
@@ -61,7 +62,7 @@ pub(super) fn run(
     tool: &str,
     args: &Value,
 ) -> Result<Value, CommandError> {
-    let request = request(args);
+    let request = request(args)?;
     let (offset, limit) = (request.offset, request.limit.clamp(1, 1000));
     let text = |name: &str| args[name].as_str();
     match tool {

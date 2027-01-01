@@ -594,6 +594,7 @@ mod sort_backfill_tests {
                     None,
                     None,
                     false,
+                    None,
                 )
                 .unwrap()
         };

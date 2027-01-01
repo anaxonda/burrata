@@ -2961,13 +2961,15 @@ async fn list_library_entity_tracks(
     sort: Option<String>,
     descending: Option<bool>,
     availability: Option<String>,
+    release_from: Option<String>,
+    release_to: Option<String>,
     min_duration: Option<f64>,
     max_duration: Option<f64>,
     saved_only: Option<bool>,
     limit: usize,
     offset: usize,
 ) -> Result<serde_json::Value> {
-    service_tool(&state, "list_library_entity_tracks", serde_json::json!({"id": id, "familyListingId": family_listing_id, "query": query, "sort": sort, "descending": descending, "availability": availability, "minDuration": min_duration, "maxDuration": max_duration, "savedOnly": saved_only, "limit": limit, "offset": offset})).await
+    service_tool(&state, "list_library_entity_tracks", serde_json::json!({"id": id, "familyListingId": family_listing_id, "query": query, "sort": sort, "descending": descending, "availability": availability, "releaseFrom": release_from, "releaseTo": release_to, "minDuration": min_duration, "maxDuration": max_duration, "savedOnly": saved_only, "limit": limit, "offset": offset})).await
 }
 
 #[tauri::command]
@@ -6188,6 +6190,8 @@ async fn list_tracks_page(
     query: Option<String>,
     sort_field: Option<String>,
     direction: Option<String>,
+    release_from: Option<String>,
+    release_to: Option<String>,
     min_duration_seconds: Option<u32>,
     max_duration_seconds: Option<u32>,
     availability: Option<String>,
@@ -6211,7 +6215,7 @@ async fn list_tracks_page(
         serde_json::json!({
             "view": view, "collectionId": collection_id, "limit": limit, "offset": offset,
             "query": query, "sortField": sort_field, "direction": direction,
-            "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds,
+            "releaseFrom": release_from, "releaseTo": release_to, "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds,
             "availability": availability, "provider": provider, "addedFrom": added_from,
             "hasNote": has_note,
         }),
@@ -6227,6 +6231,8 @@ async fn list_track_prefix(
     query: Option<String>,
     sort_field: Option<String>,
     direction: Option<String>,
+    release_from: Option<String>,
+    release_to: Option<String>,
     min_duration_seconds: Option<u32>,
     max_duration_seconds: Option<u32>,
     availability: Option<String>,
@@ -6234,7 +6240,7 @@ async fn list_track_prefix(
     added_from: Option<String>,
     has_note: Option<bool>,
 ) -> Result<serde_json::Value> {
-    service_tool(&state, "list_track_prefix", serde_json::json!({"view": view, "collectionId": collection_id, "limit": limit, "query": query, "sortField": sort_field, "direction": direction, "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds, "availability": availability, "provider": provider, "addedFrom": added_from, "hasNote": has_note})).await
+    service_tool(&state, "list_track_prefix", serde_json::json!({"view": view, "collectionId": collection_id, "limit": limit, "query": query, "sortField": sort_field, "direction": direction, "releaseFrom": release_from, "releaseTo": release_to, "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds, "availability": availability, "provider": provider, "addedFrom": added_from, "hasNote": has_note})).await
 }
 #[tauri::command]
 async fn get_tracks(state: State<'_, AppState>, ids: Vec<String>) -> Result<serde_json::Value> {
