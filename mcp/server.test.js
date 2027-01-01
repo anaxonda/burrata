@@ -198,13 +198,15 @@ test('bridge-local status stays available with absent and stale discovery and de
 test('a connected MCP session refreshes on app start, scope shrink, revocation and restart', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'burrata-mcp-reconnect-'));
   const discoveryPath = join(directory, 'automation.json');
-  const readTool = { name: 'search_library', description: 'Search library.', scope: 'read', inputSchema: schema };
+  const schemaId = 'urn:burrata:test:search-library';
+  const readTool = { name: 'search_library', description: 'Search library.', scope: 'read', inputSchema: { ...schema, $id: schemaId } };
   const writeTool = { name: 'change_playlist', description: 'Change playlist.', scope: 'control' };
   const events = new EventEmitter();
   const notifications = [];
   const requests = [];
   let mode = 'full';
   let dropWriteResponse = false;
+  let blockNextRegistry = false;
 
   function fakeApp(instance, activeToken, getTools) {
     return createHttpServer(async (request, response) => {
@@ -215,6 +217,10 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
       if (request.headers.authorization !== `Bearer ${activeToken()}`) {
         response.writeHead(401).end(JSON.stringify({ code: 'UNAUTHORIZED', token, path: discoveryPath }));
       } else if (request.method === 'GET' && request.url === '/v1/commands') {
+        if (blockNextRegistry) {
+          blockNextRegistry = false;
+          await new Promise((release) => events.emit('registry-blocked', release));
+        }
         if (mode === 'transient') {
           response.writeHead(503).end(JSON.stringify({ code: 'BUSY', path: discoveryPath }));
         } else {
@@ -235,7 +241,7 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
 
   const firstApp = fakeApp('first', () => mode === 'full' ? token : readToken, () => mode === 'full' ? [readTool, writeTool] : [readTool]);
   const secondApp = fakeApp('second', () => readToken, () => [{ ...readTool, description: 'Search by title.', inputSchema: {
-    type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false,
+    $id: schemaId, type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false,
   } }]);
   const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
   const transport = new StdioClientTransport({
@@ -275,6 +281,24 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
     await client.ping();
     assert.equal(notifications.length, 1);
 
+    secondApp.listen(0, '127.0.0.1');
+    await once(secondApp, 'listening');
+    blockNextRegistry = true;
+    const blocked = once(events, 'registry-blocked', { signal: AbortSignal.timeout(4_000) });
+    const previousProfileWrite = call('change_playlist');
+    const [releaseRegistry] = await blocked;
+    try {
+      await publish(secondApp, readToken);
+    } finally {
+      releaseRegistry();
+    }
+    const switched = await previousProfileWrite;
+    assert.equal(switched.structuredContent.code, 'DISCOVERY_CHANGED');
+    assert.ok(!JSON.stringify(switched).includes(discoveryPath));
+    assert.equal(postCount(requests), 0, 'the call must not reach either profile after discovery changes');
+    assert.deepEqual(await listedNames(), ['search_library', 'get_bridge_status']);
+    await publish(firstApp, token);
+
     dropWriteResponse = true;
     const writeResult = await call('change_playlist');
     assert.equal(writeResult.structuredContent.code, 'NETWORK_UNAVAILABLE');
@@ -311,8 +335,6 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
     assert.equal((await call('search_library', { query: 'stale' })).structuredContent.code, 'PLAYER_NOT_RUNNING');
     assert.deepEqual(await listedNames(), ['get_bridge_status']);
 
-    secondApp.listen(0, '127.0.0.1');
-    await once(secondApp, 'listening');
     await publish(secondApp, readToken);
     const outdated = await call('search_library', { query: 'old schema' });
     assert.equal(outdated.structuredContent.code, 'INVALID_ARGUMENTS');

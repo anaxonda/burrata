@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import { Server, fromJsonSchema } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 
 const VERSION = '0.1.2';
 const DEFAULT_SCHEMA = { type: 'object', properties: {}, additionalProperties: false };
@@ -64,6 +65,7 @@ function appErrorResult(code) {
     PLAYER_NOT_RUNNING: 'Burrata is not running. Start Burrata and try again.',
     REQUEST_TIMEOUT: 'Burrata did not respond before the request timeout. Check the operation status before repeating it.',
     NETWORK_UNAVAILABLE: 'Check get_bridge_status for the local app connection, then refresh the Burrata tool list.',
+    DISCOVERY_CHANGED: 'The Burrata connection changed. Check get_bridge_status and refresh the tool list before trying again.',
     TOOL_UNAVAILABLE: 'Refresh the Burrata tool list. If your client caches tools, reconnect Burrata in the client.',
     INVALID_ARGUMENTS: 'Check your arguments against the current Burrata tool schema. Refresh the tool list if it changed.',
     RESULT_TOO_LARGE: 'The result exceeded the bridge size limit. Check operation status before repeating the request.',
@@ -174,6 +176,46 @@ function registryFailure(error) {
   return unavailableRegistry('unreachable');
 }
 
+async function discoveryStillCurrent(discoveryPath, verified) {
+  try {
+    const current = await readDiscovery(discoveryPath);
+    return current.baseUrl === verified.baseUrl && current.token === verified.token;
+  } catch {
+    return false;
+  }
+}
+
+function changedDiscovery() {
+  return unavailableRegistry('discovery_changed', 'DISCOVERY_CHANGED');
+}
+
+function compileRegistryTools(tools, previous) {
+  if (tools.size === previous.size && [...tools].every(([name, tool]) =>
+    isDeepStrictEqual(tool.inputSchema, previous.get(name)?.inputSchema))) {
+    for (const [name, tool] of tools) tool.validator = previous.get(name).validator;
+    return;
+  }
+
+  // AJV retains compiled schema objects. A fresh engine for a new schema set
+  // releases the old cache and prevents an unchanged $id from reusing old validation.
+  const validator = new AjvJsonSchemaValidator();
+  const schemasById = new Map();
+  try {
+    for (const tool of tools.values()) {
+      const id = tool.inputSchema.$id;
+      if (typeof id === 'string') {
+        if (schemasById.has(id) && !isDeepStrictEqual(schemasById.get(id), tool.inputSchema)) {
+          throw invalidRegistry();
+        }
+        schemasById.set(id, tool.inputSchema);
+      }
+      tool.validator = fromJsonSchema(tool.inputSchema, validator)['~standard'];
+    }
+  } catch {
+    throw invalidRegistry();
+  }
+}
+
 async function discoverRegistry(discoveryPath, previous, signal) {
   let discovery;
   try { discovery = await readDiscovery(discoveryPath); }
@@ -194,17 +236,11 @@ async function discoverRegistry(discoveryPath, previous, signal) {
       if (definition.inputSchema.type !== 'object' || JSON.stringify(definition).includes(discovery.token)) {
         throw invalidRegistry();
       }
-      const oldTool = previous.tools.get(tool.name);
-      let validator;
-      try {
-        validator = isDeepStrictEqual(oldTool?.inputSchema, definition.inputSchema)
-          ? oldTool.validator : fromJsonSchema(definition.inputSchema)['~standard'];
-      } catch {
-        throw invalidRegistry();
-      }
       listing.push(definition);
-      tools.set(tool.name, { inputSchema: definition.inputSchema, validator, timeoutMs: tool.timeoutMs });
+      tools.set(tool.name, { inputSchema: definition.inputSchema, timeoutMs: tool.timeoutMs });
     }
+    compileRegistryTools(tools, previous.tools);
+    if (!(await discoveryStillCurrent(discoveryPath, discovery))) return changedDiscovery();
     return { appConnection: 'connected', discovery, tools, listing: [...listing, BRIDGE_STATUS] };
   } catch (error) {
     return registryFailure(error);
@@ -306,13 +342,21 @@ export function createServer(discoveryPath = defaultDiscoveryPath()) {
 
     const verified = await refresh();
     if (verified.errorCode) return project(appErrorResult(verified.errorCode));
-    const tool = verified.tools.get(name);
+    if (!(await discoveryStillCurrent(discoveryPath, verified.discovery))) {
+      if (registry === verified) publish(changedDiscovery());
+      return project(appErrorResult('DISCOVERY_CHANGED'));
+    }
+    // Another request may have refreshed while the discovery read was in flight.
+    const latest = registry;
+    if (latest.errorCode) return project(appErrorResult(latest.errorCode));
+    if (!isDeepStrictEqual(latest.discovery, verified.discovery)) return project(appErrorResult('DISCOVERY_CHANGED'));
+    const tool = latest.tools.get(name);
     if (!tool) return project(appErrorResult('TOOL_UNAVAILABLE'));
     const parsed = tool.validator.validate(args);
     if (parsed.issues) return project(appErrorResult('INVALID_ARGUMENTS'));
-    return project(await callAppTool(name, parsed.value, verified.discovery, tool.timeoutMs, lifetime.signal, (failure) => {
+    return project(await callAppTool(name, parsed.value, latest.discovery, tool.timeoutMs, lifetime.signal, (failure) => {
       // A call may outlive its registry. Its failure cannot invalidate a newer observation.
-      if (registry === verified) publish(failure);
+      if (registry === latest) publish(failure);
     }));
   });
   server.onclose = () => {
