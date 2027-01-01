@@ -31,6 +31,26 @@ impl SpeakerInfo {
     }
 }
 
+/// A current-track request must still name the active occurrence when the
+/// engine holds the command lock. Explicit queue selections survive reorders.
+pub enum PauseAfterTarget {
+    Current(String),
+    Entry(String),
+    Clear,
+}
+
+impl PauseAfterTarget {
+    pub fn command(self) -> Value {
+        match self {
+            Self::Current(id) => serde_json::json!({
+                "action":"pause_after", "entryId":id, "expectedEntryId":id
+            }),
+            Self::Entry(id) => serde_json::json!({"action":"pause_after", "entryId":id}),
+            Self::Clear => serde_json::json!({"action":"pause_after", "entryId":null}),
+        }
+    }
+}
+
 pub trait PlaybackFrontend: Send + Sync {
     /// The speaker output target (default: not offered).
     fn speakers(&self) -> SpeakerInfo {
@@ -51,7 +71,7 @@ pub trait PlaybackFrontend: Send + Sync {
     /// Set a one-shot marker on a specific queue occurrence, or clear it.
     fn set_pause_after(
         &self,
-        entry_id: Option<String>,
+        target: PauseAfterTarget,
     ) -> BoxFuture<'_, Result<Value, CommandError>>;
     fn queued_play_tracks(
         &self,

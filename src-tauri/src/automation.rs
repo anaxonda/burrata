@@ -1913,10 +1913,10 @@ impl burrata_service::PlaybackFrontend for AutomationService {
     }
     fn set_pause_after(
         &self,
-        entry_id: Option<String>,
+        target: burrata_service::PauseAfterTarget,
     ) -> burrata_service::BoxFuture<'_, Result<Value, burrata_service::CommandError>> {
         Box::pin(async move {
-            let command = json!({"action":"pause_after", "entryId":entry_id});
+            let command = target.command();
             if let Some(player) = self.playback.get().filter(|p| p.native_enabled()) {
                 let mut state = player.execute(command).await.map_err(ToolError::failed)?;
                 strip_native_playback_fields(&mut state);

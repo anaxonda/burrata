@@ -6,7 +6,7 @@ use crate::{
     args::{require_no_arguments, str_arg, string_array},
     support::radio_station_track,
     tracks::required_track,
-    BoxFuture, CommandError, ErrorCode, PlaybackFrontend, ServiceCtx,
+    BoxFuture, CommandError, ErrorCode, PauseAfterTarget, PlaybackFrontend, ServiceCtx,
 };
 use serde_json::{json, Value};
 
@@ -281,7 +281,7 @@ fn compact_playback_summary(state: &Value) -> Value {
 fn pause_after_target(
     args: &Value,
     current: impl FnOnce() -> Value,
-) -> Result<Option<String>, CommandError> {
+) -> Result<PauseAfterTarget, CommandError> {
     let invalid = || {
         CommandError::invalid_argument(
             "Use target current, clear, or entry with a queueEntryIds value from playback_state",
@@ -289,7 +289,7 @@ fn pause_after_target(
     };
     let fields = args.as_object().ok_or_else(invalid)?;
     let entry = match (args["target"].as_str(), fields.len()) {
-        (Some("clear"), 1) => return Ok(None),
+        (Some("clear"), 1) => return Ok(PauseAfterTarget::Clear),
         (Some("current"), 1) => current()
             .get("entryId")
             .cloned()
@@ -300,7 +300,12 @@ fn pause_after_target(
     let id = entry.as_str().filter(|id| {
         !id.is_empty() && id.len() <= 256 && id.trim() == *id && !id.chars().any(char::is_control)
     });
-    id.map(|id| Some(id.to_owned())).ok_or_else(invalid)
+    let id = id.ok_or_else(invalid)?.to_owned();
+    Ok(if args["target"] == "current" {
+        PauseAfterTarget::Current(id)
+    } else {
+        PauseAfterTarget::Entry(id)
+    })
 }
 
 fn queue_mode(arguments: &Value) -> Result<Option<String>, CommandError> {
@@ -377,18 +382,20 @@ mod tests {
         assert_eq!(
             pause_after_target(&json!({"target":"current"}), current)
                 .unwrap()
-                .as_deref(),
-            Some("occ-2")
+                .command(),
+            json!({"action":"pause_after","entryId":"occ-2","expectedEntryId":"occ-2"})
         );
         assert_eq!(
             pause_after_target(&json!({"target":"entry","entryId":"occ-3"}), || panic!())
                 .unwrap()
-                .as_deref(),
-            Some("occ-3")
+                .command(),
+            json!({"action":"pause_after","entryId":"occ-3"})
         );
         assert_eq!(
-            pause_after_target(&json!({"target":"clear"}), || panic!()).unwrap(),
-            None
+            pause_after_target(&json!({"target":"clear"}), || panic!())
+                .unwrap()
+                .command(),
+            json!({"action":"pause_after","entryId":null})
         );
         assert!(
             pause_after_target(&json!({"target":"current"}), || json!({"entryId":null})).is_err()

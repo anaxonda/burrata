@@ -70,7 +70,7 @@ pub use error::{CommandError, ErrorCode};
 pub use events::{
     BusEvent, BusMessage, EventBus, NameFilter, Subscription, REPLAY_RING, SUBSCRIBER_BUFFER,
 };
-pub use frontend::{PlaybackFrontend, SpeakerInfo};
+pub use frontend::{PauseAfterTarget, PlaybackFrontend, SpeakerInfo};
 pub use hosts::{
     ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, LibraryBackfillHost,
     LocalPlaybackGuard, PlaylistEdit, PlaylistEditHost, PlaylistEnrichmentHost, PlaylistExportHost,
