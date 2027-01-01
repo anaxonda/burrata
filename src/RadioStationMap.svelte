@@ -25,17 +25,18 @@
   const clusters = $derived(clusterStations(withLocation, view, width, projection));
   const selected = $derived(clusters.find(cluster => cluster.stations.some(station => station.id === selectedId)));
   let drag: { id: number; x: number; y: number; view: MapView } | null = null;
+  let dragging = $state(false);
 
   $effect(() => {
-    const surface = canvas, current = view, mode = projection;
+    const surface = canvas, current = view, mode = projection, moving = dragging;
     if (!surface) return;
     const context = surface.getContext("2d");
     if (!context) return;
-    if (mode === "map") drawRadioMap(context, current);
-    else {
-      const frame = requestAnimationFrame(() => drawRadioGlobe(context, current));
-      return () => cancelAnimationFrame(frame);
-    }
+    const frame = requestAnimationFrame(() => {
+      if (mode === "map") drawRadioMap(context, current);
+      else drawRadioGlobe(context, current, moving);
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   function changeView(next: MapView) {
@@ -50,9 +51,14 @@
     changeView({ ...view, x: view.x + x / view.zoom, y: view.y + y / view.zoom });
   }
   function startDrag(event: PointerEvent) {
-    if (event.button !== 0 || !canPan) return;
+    if (drag || event.button !== 0 || !canPan) return;
     event.currentTarget instanceof HTMLCanvasElement && event.currentTarget.setPointerCapture?.(event.pointerId);
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, view };
+  }
+  function endDrag(event: PointerEvent) {
+    if (drag?.id !== event.pointerId) return;
+    drag = null;
+    dragging = false;
   }
   async function selectLocation(id: string, fromKeyboard: boolean) {
     selectedId = selected?.stations.some(station => station.id === id) ? "" : id;
@@ -65,6 +71,7 @@
     if (!drag || drag.id !== event.pointerId) return;
     const { clientWidth, clientHeight } = event.currentTarget;
     if (!clientWidth || !clientHeight) return;
+    dragging = true;
     changeView({
       ...drag.view,
       x: drag.view.x - (event.clientX - drag.x) / (clientWidth * drag.view.zoom),
@@ -76,7 +83,8 @@
 <div class="radio-station-map">
   <div class="map-viewport" bind:clientWidth={width}>
     <canvas bind:this={canvas} width="1200" height="600" class:can-drag={canPan} aria-hidden="true"
-      onpointerdown={startDrag} onpointermove={moveDrag} onpointerup={() => drag = null} onpointercancel={() => drag = null}></canvas>
+      onpointerdown={startDrag} onpointermove={moveDrag} onpointerup={endDrag}
+      onpointercancel={endDrag} onlostpointercapture={endDrag}></canvas>
     {#each clusters as cluster (cluster.stations[0]!.id)}
       {@const single = cluster.stations.length === 1 ? cluster.stations[0] : undefined}
       <button type="button" class="map-pin" class:pin-active={selected?.id === cluster.id}

@@ -49,16 +49,20 @@ export function globePosition(point: MapPoint, view: MapView): MapPoint | null {
   };
 }
 
-/** The public land texture coordinates visible at this pixel of the globe. */
-export function globeTexturePoint(x: number, y: number, center: MapPoint): MapPoint | null {
-  const square = x * x + y * y;
-  if (square > 1) return null;
-  const z = Math.sqrt(1 - square);
+/** Inverse orthographic projection. The centre is fixed for an entire
+ * frame. The rasterizer passes the same output point for every pixel. */
+export function globeTextureProjector(center: MapPoint) {
   const sinCenter = Math.sin(latitude(center.y)), cosCenter = Math.cos(latitude(center.y));
-  const phi = Math.asin(Math.min(1, Math.max(-1, z * sinCenter + y * cosCenter)));
-  const lambda = longitude(center.x) + Math.atan2(x, z * cosCenter - y * sinCenter);
-  const wrapped = ((lambda / (Math.PI * 2) + 1.5) % 1 + 1) % 1;
-  return { x: wrapped, y: 0.5 - phi / Math.PI };
+  return (x: number, y: number, output: MapPoint): boolean => {
+    const square = x * x + y * y;
+    if (square > 1) return false;
+    const z = Math.sqrt(1 - square);
+    const phi = Math.asin(Math.min(1, Math.max(-1, z * sinCenter + y * cosCenter)));
+    const u = center.x + Math.atan2(x, z * cosCenter - y * sinCenter) / (2 * Math.PI);
+    output.x = u - Math.floor(u);
+    output.y = 0.5 - phi / Math.PI;
+    return true;
+  };
 }
 
 export function fitRadioMap(positions: readonly MapPoint[], projection: MapProjection): MapView {
