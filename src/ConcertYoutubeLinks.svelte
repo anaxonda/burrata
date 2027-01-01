@@ -14,8 +14,8 @@
   } = $props();
 
   const inputId = $props.id();
-  let state = $state.raw(untrack(() => initialState ?? empty(initialSong)));
-  let { song, results, checked } = $derived(state);
+  let resultsState = $state.raw<ConcertYoutubeState>(untrack(() => initialState ?? empty(initialSong)));
+  let { song, results, checked } = $derived(resultsState);
   let busy = $state(false);
   let status = $state(untrack(() => initialState?.complete && !initialState.results.length
     ? "No concert videos matched in the available results." : ""));
@@ -26,7 +26,7 @@
   }
 
   function save(next: ConcertYoutubeState) {
-    state = next;
+    resultsState = next;
     onStateChange?.(next);
   }
 
@@ -63,13 +63,13 @@
       if (id) {
         const match = links.find(link => link.id === id && link.marks.length);
         save({
-          ...state,
+          ...resultsState,
           checked: [...checked, id],
           results: match ? results.map(link => link.id === id ? match : link) : results,
         });
         status = match ? "Published timestamp found." : "No matching timestamp in the available video metadata.";
       } else {
-        save({ ...state, results: links, complete: !incomplete });
+        save({ ...resultsState, results: links, complete: !incomplete });
         status = incomplete ? "Some YouTube results are unavailable." :
           links.length ? "" : "No concert videos matched in the available results.";
       }
