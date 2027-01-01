@@ -23,6 +23,7 @@ vi.mock("./NowPlayingView.svelte", async importOriginal => {
 });
 vi.mock("./lib/api", () => ({
   call: mocks.call,
+  transport: () => mocks.http ?? { call: mocks.call },
   listen: mocks.listen,
   desktop: () => mocks.isDesktop,
   capabilities: () => mocks.http?.capabilities() ?? ({ tauri: mocks.isDesktop && !mocks.webPhone, web: mocks.webPhone, webPlayback: mocks.webPhone, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
@@ -14418,6 +14419,49 @@ describe("native playback frontend", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();
     await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Route fixture"));
     expect(reads()).toBe(before);
+    providerNavigationSnapshots.clear();
+  });
+
+  it("opens Venues lazily and restores an artist's venues without a second Relisten request", async () => {
+    const { providerNavigationSnapshots } = await import("./lib/provider-navigation-snapshots");
+    providerNavigationSnapshots.clear();
+    const artist = { id: "artist_fixture", name: "Live Artist Fixture", slug: "live-artist", musicbrainzId: null, url: "https://relisten.net/live-artist" };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "search_live_artists") return { provider: "relisten", artists: [artist], truncated: false };
+      if (command === "list_live_venues") return {
+        provider: "relisten", venues: [{ id: "venue_fixture", name: "Fixture Hall", location: "Denver", showCount: 1 }],
+        truncated: false, nextOffset: null,
+      };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+    await waitFor(() => expect(document.querySelector('.search-panel [data-tab-id="venues"]')).not.toBeNull());
+    const query = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    query.value = artist.name;
+    query.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    const liveReads = () => mocks.call.mock.calls.filter(([command]) =>
+      command === "search_live_artists" || command === "list_live_venues").length;
+    expect(liveReads()).toBe(0);
+    document.querySelector<HTMLButtonElement>('.search-panel [data-tab-id="venues"]')!.click();
+    await waitFor(() => expect(document.querySelector(".concert-view input")?.getAttribute("type")).toBe("search"));
+    expect(document.querySelector(".concert-view")?.textContent).toContain("Find an artist to browse venues");
+    expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(artist.name);
+    expect(liveReads()).toBe(0);
+    document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(artist.name));
+    document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
+    await waitFor(() => expect(document.querySelector(".concert-view")?.textContent).toContain("Fixture Hall"));
+    expect(liveReads()).toBe(2);
+    document.querySelector<HTMLButtonElement>('.live-discovery-types [data-tab-id="all"]')!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe(artist.name));
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await waitFor(() => expect(document.querySelector(".concert-view")?.textContent).toContain("Fixture Hall"));
+    expect(liveReads()).toBe(2);
     providerNavigationSnapshots.clear();
   });
 

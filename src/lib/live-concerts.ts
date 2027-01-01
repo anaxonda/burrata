@@ -71,6 +71,18 @@ export type LiveConcertsState = {
   viewed: ViewedShow[];
 };
 
+export function liveConcertSnapshotRows(state: LiveConcertsState): number {
+  return [state.current, ...state.history, ...state.future].reduce((total, { page }) => {
+    switch (page.kind) {
+      case "artists": return total + (page.results?.artists.length ?? 0);
+      case "shows": return total + page.years.length + (page.results?.shows.length ?? 0);
+      case "venues": return total + (page.results?.venues.length ?? 0);
+      case "songs": return total + (page.results?.songs.reduce((count, song) => count + 1 + song.shows.length, 0) ?? 0);
+      case "show": return total + (page.details?.sources.reduce((count, source) => count + 1 + source.tracks.length, 0) ?? 0);
+    }
+  }, 0);
+}
+
 export function initialLiveConcertsState(entry: LiveConcertsEntry): LiveConcertsState {
   return {
     current: {

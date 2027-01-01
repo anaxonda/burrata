@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import {
     initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
     rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist,
@@ -56,15 +57,21 @@
   });
 
   onMount(() => {
-    viewport = element?.closest("main") ?? null;
+    viewport = element ?? null;
     if (!viewport) return;
-    viewport.scrollTop = state.current.scroll;
+    const scrollOwner = viewport;
+    setScrollTop(scrollOwner, state.current.scroll);
+    heading?.focus({ preventScroll: true });
     function recordScroll() {
-      if (!viewport || viewport.scrollTop === state.current.scroll) return;
-      save({ ...state, current: { ...state.current, scroll: viewport.scrollTop } });
+      const scroll = getScrollTop(scrollOwner);
+      if (scroll !== state.current.scroll) save({ ...state, current: { ...state.current, scroll } });
     }
-    viewport.addEventListener("scroll", recordScroll, { passive: true });
-    return () => viewport?.removeEventListener("scroll", recordScroll);
+    const pageScroll = onPageScroll(scrollOwner, recordScroll);
+    scrollOwner.addEventListener("scroll", recordScroll, { passive: true });
+    return () => {
+      pageScroll.destroy();
+      scrollOwner.removeEventListener("scroll", recordScroll);
+    };
   });
 
   onDestroy(() => { positionRevision++; controller?.abort(); });
@@ -74,7 +81,7 @@
     await tick();
     if (revision !== positionRevision || !allowed) return;
     heading?.focus({ preventScroll: true });
-    if (viewport) viewport.scrollTop = scroll;
+    if (viewport) setScrollTop(viewport, scroll);
   }
 
   function navigate(next: LivePage) {
@@ -289,6 +296,7 @@
 
     {#if page.kind === "artists"}
       {@const current = page}
+      {#if entry.mode === "venues"}<p class="hint">Find an artist to browse venues from their shows on Relisten.</p>{/if}
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchArtists(current); }}>
         <label>Artist name<input type="search" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
         <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Find artists</button>
@@ -424,9 +432,9 @@
 </section>
 
 <style>
-  .concert-view { display: grid; gap: 16px; max-width: 72rem; min-width: 0; margin: 0 auto; padding: clamp(12px, 3vw, 30px); overflow-wrap: anywhere; }
+  .concert-view { display: grid; align-content: start; gap: 16px; flex: 1 1 auto; width: 100%; box-sizing: border-box; max-width: 72rem; min-width: 0; min-height: 0; margin: 0 auto; padding: clamp(12px, 3vw, 30px); overflow: auto; overflow-wrap: anywhere; }
   .page-heading, .actions, .feedback, .filter-label, .listing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-  .page-heading { justify-content: space-between; }
+  .page-heading { justify-content: space-between; padding: 0; }
   .page-heading h1, .page-heading p, h2, h3, .hint, .detail, .feedback p, .filter-label { margin: 0; }
   .page-heading h1 { font-size: clamp(1.35rem, 4vw, 2rem); }
   h2 { font-size: 1rem; }

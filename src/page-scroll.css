@@ -64,7 +64,7 @@ html.page-scroll .app-shell.phone:not(.phone-np)::before {
 /* Every song list too: one with its own scroll box never notices the page moving and leaves the screen blank. */
 html.page-scroll .app-shell.phone > main :is(
   .track-scroll, .library-browser, .subsonic-library, .artist-page-host, .artist-page, .search-panel, .search-content, .remote-playlists,
-  .remote-playlist-detail, .spotify-artist, .radio-page, .history-page, .album-search, .release-view, .settings,
+  .remote-playlist-detail, .spotify-artist, .radio-page, .concert-view, .history-page, .album-search, .release-view, .settings,
   .settings-layout, .track-area, .phone-page-list, .phone-library-home, .phone-folder-scroll, .directory-browser,
   .track-list-viewport, div:has(> .directory-browser)) {
   flex: 0 0 auto; height: auto; max-height: none; min-height: 0; overflow: visible; overscroll-behavior: auto;

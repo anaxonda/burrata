@@ -32,7 +32,7 @@
   import { isPhone } from "./lib/phone.svelte";
   import ListRow from "./ListRow.svelte";
   import { UPLOADED_FILTERS, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
-  import { MUSIC_DISCOVERY_TYPES, currentKind, discoveryTypeItems, keepPlaces, orderResults, resultSections, resultType, searchDates, sourceKindsOf, type MusicDiscoveryType, type ResultType } from "./lib/search-results";
+  import { MUSIC_DISCOVERY_TYPES, currentKind, discoveryTypeItems, isDiscoveryDestination, keepPlaces, orderResults, resultSections, resultType, searchDates, sourceKindsOf, type DiscoveryDestination, type MusicDiscoveryType, type ResultType } from "./lib/search-results";
   import { filterTracks, normalizeTrackText, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { searchFold } from "./lib/search-fold";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
@@ -90,7 +90,7 @@
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
     onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
-    partyButton, onOpenRadio, guest = false,
+    partyButton, discoveryDestinations = [], onOpenDiscovery, guest = false,
     hideLibrary = false,
     playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true,
     automationSearch = null, automationSearchCancelled = null, onAutomationSearchComplete = () => {},
@@ -112,7 +112,8 @@
     onDownloadTracks?: (tracks: Track[]) => Promise<void> | void;
     onQueueTracks?: (tracks: Track[], mode: "append" | "next") => void;
     onQueryChange?: (query: string) => void;
-    onOpenRadio?: (draft: string) => void;
+    discoveryDestinations?: readonly DiscoveryDestination[];
+    onOpenDiscovery?: (destination: DiscoveryDestination, draft: string) => void;
     onPlay?: (track: Track, displayedTracks?: Track[], index?: number) => void; onDownload?: (track: Track) => void; onFavorite?: (track: Track) => void; onNext?: (track: Track) => void; onQueue?: (track: Track) => void; onContext?: (track: Track, event: MouseEvent, actions?: SearchTrackActions) => void;
     onPlayChapter?: (parent: Track, candidate: Candidate, chapter: Chapter) => void;
     onQueueChapter?: (parent: Track, candidate: Candidate, chapter: Chapter, mode: "next" | "append") => void;
@@ -671,7 +672,7 @@
       describedby: unsupported ? "unsupported-result-kinds" : undefined,
       title: unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined,
     };
-  }), !!onOpenRadio && !guest && !webDevice.partyPage));
+  }), onOpenDiscovery && !guest && !webDevice.partyPage ? discoveryDestinations : []));
   // On a phone the result types move into the results bar after submission.
   const phoneTypes = $derived(Boolean(phone && submitted && discoveryTypes.length > 1));
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
@@ -1751,7 +1752,7 @@
     searchElement?.querySelector<HTMLElement>(`.filters [data-tab-id="${next}"]`)?.focus({ preventScroll: true });
   }
   function selectType(id: string) {
-    if (id === "radio") onOpenRadio?.(text);
+    if (isDiscoveryDestination(id)) onOpenDiscovery?.(id, text);
     else chooseKind(id as SearchKind);
   }
   function chooseKind(next: SearchKind, expand = false) {

@@ -44,8 +44,8 @@ describe("SearchPanel on a phone", () => {
   });
 
   it("offers discovery types before a search and routes a Radio draft without submitting it", async () => {
-    const onOpenRadio = vi.fn();
-    const { target, searchSource } = render({ onOpenRadio });
+    const onOpenDiscovery = vi.fn();
+    const { target, searchSource } = render({ discoveryDestinations: ["radio"], onOpenDiscovery });
     await settle();
     const types = target.querySelector<HTMLElement>('.initial-type-tabs [aria-label="Result type"]')!;
     expect(types.querySelector('[data-tab-id="tracks"]')).not.toBeNull();
@@ -56,12 +56,12 @@ describe("SearchPanel on a phone", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     radio.click();
-    expect(onOpenRadio).toHaveBeenCalledWith("Evening jazz");
+    expect(onOpenDiscovery).toHaveBeenCalledWith("radio", "Evening jazz");
     expect(searchSource).not.toHaveBeenCalled();
   });
 
   it("leaves the Radio result type unavailable in restricted party Search", async () => {
-    const { target } = render({ guest: true, onOpenRadio: vi.fn() });
+    const { target } = render({ guest: true, discoveryDestinations: ["radio", "concerts"], onOpenDiscovery: vi.fn() });
     await settle();
     expect(target.querySelector('[data-tab-id="radio"]')).toBeNull();
   });

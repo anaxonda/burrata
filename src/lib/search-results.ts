@@ -55,11 +55,19 @@ export const RESULT_TYPES = [
 export type ResultType = (typeof RESULT_TYPES)[number]["id"];
 
 export const MUSIC_DISCOVERY_TYPES = [{ id: "all", label: "All" }, ...RESULT_TYPES] as const;
-export const RADIO_DISCOVERY_TYPE = { id: "radio", label: "Radio" } as const;
+const DISCOVERY_DESTINATIONS = [
+  { id: "radio", label: "Radio" }, { id: "concerts", label: "Concerts" }, { id: "venues", label: "Venues" },
+] as const;
+type DiscoveryDestinationItem = (typeof DISCOVERY_DESTINATIONS)[number];
+export type DiscoveryDestination = DiscoveryDestinationItem["id"];
 export type MusicDiscoveryType = (typeof MUSIC_DISCOVERY_TYPES)[number]["id"];
 
-export function discoveryTypeItems<T>(musicTypes: readonly T[], radioAvailable: boolean): readonly (T | typeof RADIO_DISCOVERY_TYPE)[] {
-  return radioAvailable ? [...musicTypes.slice(0, 1), RADIO_DISCOVERY_TYPE, ...musicTypes.slice(1)] : musicTypes;
+export function discoveryTypeItems<T>(musicTypes: readonly T[], destinations: readonly DiscoveryDestination[]): readonly (T | DiscoveryDestinationItem)[] {
+  return [...musicTypes.slice(0, 1), ...DISCOVERY_DESTINATIONS.filter(item => destinations.includes(item.id)), ...musicTypes.slice(1)];
+}
+
+export function isDiscoveryDestination(id: string): id is DiscoveryDestination {
+  return DISCOVERY_DESTINATIONS.some(item => item.id === id);
 }
 
 /** What the sources are asked for: concerts and DJ sets are videos, a profile is a channel. */
