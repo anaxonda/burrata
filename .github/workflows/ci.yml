@@ -446,7 +446,9 @@ jobs:
       - name: Run native test suite with the decode fixture
         if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         id: native_suite
-        timeout-minutes: 45
+        # Match the Windows workspace budget in release.yml. Individual
+        # fixture deadlines, including sync convergence, stay unchanged.
+        timeout-minutes: ${{ runner.os == 'Windows' && 150 || 45 }}
         shell: bash
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
@@ -467,6 +469,12 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             TMPDIR="$(cd "$runner_temp" && pwd -P)" || exit 1
             export TMPDIR
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            # Isolate the SQLite fixtures under the runner's job directory
+            # instead of the shared system profile on the OS drive.
+            test_tmp="$(mktemp -d "$runner_temp/bt.XXXXXXXX")"
+            test_tmp="$(cygpath -m "$test_tmp")"
+            export TMP="$test_tmp" TEMP="$test_tmp" TMPDIR="$test_tmp"
           fi
           # The daemon dependency test runs cargo tree --offline --target all.
           cargo fetch --locked
@@ -537,12 +545,22 @@ jobs:
         if: failure() && runner.os == 'Windows'
         shell: pwsh
         run: |
-          python -m pip install pefile
-          $testExe = Get-ChildItem src-tauri/target/debug/deps/burrata_lib-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          # Rust may place test executables in a per-unit build directory.
+          $patterns = @(
+            'src-tauri/target/debug/build/burrata/*/out/burrata_lib-*.exe',
+            'src-tauri/target/debug/deps/burrata_lib-*.exe'
+          )
+          $matchesFound = foreach ($pattern in $patterns) {
+            if (Test-Path -Path $pattern -PathType Leaf) { Get-ChildItem -Path $pattern -File }
+          }
+          $testExe = $matchesFound | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if ($testExe) {
+            python -m pip install pefile
             python scripts/release/diagnose-windows-loader.py $testExe.FullName > windows-loader-imports.json
             $report = Get-Content windows-loader-imports.json -Raw | ConvertFrom-Json
             $report.missing | ConvertTo-Json -Depth 8
+          } else {
+            Write-Host "No Burrata library test executable was produced for loader diagnosis."
           }
       - uses: actions/upload-artifact@v7
         if: failure() && runner.os == 'Windows'
