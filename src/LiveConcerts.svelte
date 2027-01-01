@@ -96,7 +96,7 @@
   }
 
   export function back(): boolean {
-    const previous = navigation.history.at(-1);
+    const previous = navigation.history[navigation.history.length - 1];
     if (!allowed || !previous) return false;
     stop();
     save({ ...navigation, current: previous, history: navigation.history.slice(0, -1), future: [navigation.current, ...navigation.future] });
