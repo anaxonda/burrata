@@ -411,6 +411,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   $effect(() => { if (error && isSilentRefusal(error)) error = ""; });
   // The one check for tools only the host's own app or a paired device can use: they are hidden from web guests.
   const hostTools = $derived(page.hostTools);
+  let availableSources = $state<{id:string;name:string;kinds?:string[];enabled?:boolean;detail?:string;playbackEnabled?:boolean}[]>([]);
   const discoveryOnlineAllowed = $derived.by(() => !remoteParty && (hostTools || guestRadioCanSearch));
   const discoveryRadioAllowed = $derived(discoveryOnlineAllowed && (hostTools || page.views?.includes("radio") === true));
   const liveDiscoveryAllowed = $derived(discoveryOnlineAllowed
@@ -2567,7 +2568,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     soulseekConfigured = isSoulseekConfigured(status);
     if (!soulseekConfigured) showSavedSoulseekSearches = false;
   }
-  let availableSources = $state<{id:string;name:string;kinds?:string[];enabled?:boolean;detail?:string;playbackEnabled?:boolean}[]>([]);
   const concertYoutubeAllowed = $derived(liveDiscoveryAllowed && supports("search_source")
     && availableSources.some(source => source.id === "youtube" && source.enabled === true && source.kinds?.includes("video")));
   let concertYoutubeRevision = 0;
@@ -2810,7 +2810,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let albumNavigationChoices = $state<AlbumChoice[]>([]);
   let albumChoiceTrack = $state<Track | null>(null);
   let albumLookupTimer: ReturnType<typeof setTimeout> | null = null;
-  let albumLookupRetry: (() => void) | null = null;
+  let albumLookupRetry = $state.raw<(() => void) | null>(null);
   const clearAlbumLookupTimer = () => { if (albumLookupTimer) { clearTimeout(albumLookupTimer); albumLookupTimer = null; } };
   function cancelAlbumLookup() {
     clearAlbumLookupTimer();
