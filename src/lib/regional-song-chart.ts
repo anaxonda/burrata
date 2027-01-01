@@ -17,9 +17,10 @@ export function chartSourceUrl(raw: string, countryCode: string): string | undef
   const slug = countryCode === "world" ? "world" : hasRegionalChart(countryCode) ? slugs[countryCode] : "";
   if (!slug) return;
   try {
-    const expected = new URL(`${source}${encodeURIComponent(slug)}`);
+    // The shared directory already stores canonical URL path segments.
+    const expected = `${source}${slug}`;
     const candidate = new URL(raw);
-    if (candidate.href === expected.href) return candidate.href;
+    if (candidate.href === expected) return candidate.href;
   } catch { /* Omit an invalid provider link. */ }
 }
 

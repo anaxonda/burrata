@@ -2735,7 +2735,7 @@
     </section>
   {/if}
   {#if kind === "artists" && availableDestinations.includes("places") && !filtersOpen}
-    <div class="search-active-filters"><button type="button" class="search-filter-chip" onclick={() => onOpenDiscovery?.("places", "")}>By place</button></div>
+    <div class="search-active-filters"><button type="button" onclick={() => onOpenDiscovery?.("places", "")}>By place</button></div>
   {/if}
   {#if submitted}
     <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone} role="group" aria-label="Refine results" inert={phone && filtersOpen}>

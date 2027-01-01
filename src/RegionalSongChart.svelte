@@ -7,7 +7,7 @@
   import { CHART_PAGE_SIZE, type RegionalChart, type RegionalChartEntry, type RegionalChartSort, type RegionalChartState } from "./lib/regional-song-chart-types";
   import { territoryLabel } from "./lib/territory-label";
 
-  let { call, selectedCountries, state = $bindable(), onOpenSong }: {
+  let { call, selectedCountries, state: chart = $bindable(), onOpenSong }: {
     call: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
     selectedCountries: readonly string[];
     state: RegionalChartState;
@@ -15,19 +15,19 @@
   } = $props();
 
   onMount(() => {
-    if (!hasRegionalChart(state.countryCode)) {
+    if (!hasRegionalChart(chart.countryCode)) {
       const countryCode = selectedCountries.find(hasRegionalChart) ?? "";
-      if (countryCode !== state.countryCode) state = { ...state, countryCode };
+      if (countryCode !== chart.countryCode) chart = { ...chart, countryCode };
     }
   });
 
   let busy = $state(false);
   let sequence = 0;
-  const result = $derived(state.result);
-  const country = $derived(territoryLabel(state.countryCode));
+  const result = $derived(chart.result);
+  const country = $derived(territoryLabel(chart.countryCode));
   const countryUrl = $derived(result ? chartSourceUrl(result.countryUrl, result.countryCode) : undefined);
   const worldUrl = $derived(result ? chartSourceUrl(result.worldUrl, "world") : undefined);
-  const rows = $derived(result ? sortRegionalChart(result.entries, state.sort) : []);
+  const rows = $derived(result ? sortRegionalChart(result.entries, chart.sort) : []);
   const coverage = $derived(result?.entries.reduce((counts, row) => {
     counts[row.comparison]++;
     return counts;
@@ -35,25 +35,25 @@
   onDestroy(() => { sequence++; });
 
   function selectCountry(countryCode: string) {
-    if (countryCode === state.countryCode || countryCode && !hasRegionalChart(countryCode)) return;
+    if (countryCode === chart.countryCode || countryCode && !hasRegionalChart(countryCode)) return;
     sequence++;
     busy = false;
-    state = { countryCode, result: null, sort: state.sort, visible: CHART_PAGE_SIZE };
+    chart = { countryCode, result: null, sort: chart.sort, visible: CHART_PAGE_SIZE };
   }
 
   async function compare() {
-    const { countryCode } = state;
+    const { countryCode } = chart;
     if (!hasRegionalChart(countryCode) || busy) return;
     const request = ++sequence;
-    state = { ...state, failed: false, evicted: false };
+    chart = { ...chart, failed: false, evicted: false };
     busy = true;
     try {
       const data = await call<RegionalChart>("get_regional_song_chart", { countryCode });
       if (request !== sequence) return;
       if (!isRegionalChart(data, countryCode)) throw new Error("Chart snapshot incomplete");
-      state = { ...state, result: data, visible: CHART_PAGE_SIZE };
+      chart = { ...chart, result: data, visible: CHART_PAGE_SIZE };
     } catch {
-      if (request === sequence) state = { ...state, failed: true };
+      if (request === sequence) chart = { ...chart, failed: true };
     } finally {
       if (request === sequence) busy = false;
     }
@@ -63,17 +63,17 @@
 <div class="song-chart">
   <form onsubmit={event => { event.preventDefault(); void compare(); }}>
     <label>Chart country
-      <select value={state.countryCode} onchange={event => selectCountry(event.currentTarget.value)}>
+      <select value={chart.countryCode} onchange={event => selectCountry(event.currentTarget.value)}>
         <option value="">Choose a country</option>
         {#each regionalChartCountries as option (option.code)}<option value={option.code}>{option.label}</option>{/each}
       </select>
     </label>
-    <button type="submit" class="primary" disabled={!state.countryCode || busy}>Compare with world</button>
+    <button type="submit" class="primary" disabled={!chart.countryCode || busy}>Compare with world</button>
   </form>
   {#if busy}<p role="status">Comparing Shazam charts for {country}…</p>{/if}
-  {#if state.failed}
+  {#if chart.failed}
     <PageError message="Could not compare complete Shazam charts from the same week." onRetry={() => void compare()} />
-  {:else if state.evicted}
+  {:else if chart.evicted}
     <p>Previous chart results were cleared from memory. Compare again to reload them.</p>
   {/if}
   {#if result && coverage}
@@ -87,17 +87,17 @@
       </div>
     {/if}
     <label>Chart order
-      <select value={state.sort} onchange={event => state = { ...state, sort: event.currentTarget.value as RegionalChartSort, visible: CHART_PAGE_SIZE }}>
+      <select value={chart.sort} onchange={event => chart = { ...chart, sort: event.currentTarget.value as RegionalChartSort, visible: CHART_PAGE_SIZE }}>
         <option value="country">Country rank</option>
         <option value="higher">Higher locally</option>
         <option value="unmatched">No global match</option>
       </select>
     </label>
     <p>Positions are compared within the same week. Matches use artist and full title text. An absent or ambiguous match has no verified worldwide rank.</p>
-    {#if state.sort === "higher"}<p>Ranked by how many places higher a matched song appears in the country chart.</p>{/if}
+    {#if chart.sort === "higher"}<p>Ranked by how many places higher a matched song appears in the country chart.</p>{/if}
     {#if rows.length}
       <ul aria-label="Chart songs">
-        {#each rows.slice(0, state.visible) as row (row.rank)}
+        {#each rows.slice(0, chart.visible) as row (row.rank)}
           {@const gap = regionalRankGap(row)}
           <li>
             <button type="button" class="song" aria-label={`Search for ${row.title} by ${row.artist}`} onclick={() => onOpenSong(row)}>
@@ -116,8 +116,8 @@
           </li>
         {/each}
       </ul>
-      {#if rows.length > state.visible}
-        <button type="button" onclick={() => state = { ...state, visible: state.visible + CHART_PAGE_SIZE }}>Show more songs</button>
+      {#if rows.length > chart.visible}
+        <button type="button" onclick={() => chart = { ...chart, visible: chart.visible + CHART_PAGE_SIZE }}>Show more songs</button>
       {/if}
     {:else}<p>No songs meet this comparison.</p>{/if}
   {/if}

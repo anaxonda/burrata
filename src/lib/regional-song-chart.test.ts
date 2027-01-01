@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import countrySlugs from "../../crates/burrata-service/data/regional-song-chart-countries.json";
 import { chartSourceUrl, isRegionalChart } from "./regional-song-chart";
 import type { RegionalChart } from "./regional-song-chart-types";
 
@@ -9,6 +10,16 @@ it("accepts only canonical Shazam sources for the selected country and world", (
   expect(chartSourceUrl(chile, "AR")).toBeUndefined();
   expect(chartSourceUrl(`${chile}?redirect=1`, "CL")).toBeUndefined();
   expect(chartSourceUrl("https://www.shazam.com@elsewhere.test/charts/top-200/chile", "CL")).toBeUndefined();
+});
+
+it("accepts every shared country chart URL and rejects double-encoded Türkiye", () => {
+  const source = "https://www.shazam.com/charts/top-200/";
+  expect(Object.keys(countrySlugs)).toHaveLength(70);
+  for (const [country, slug] of Object.entries(countrySlugs)) {
+    expect(chartSourceUrl(`${source}${slug}`, country), country).toBe(`${source}${slug}`);
+  }
+  expect(chartSourceUrl(`${source}t%C3%BCrkiye`, "TR")).toBe(`${source}t%C3%BCrkiye`);
+  expect(chartSourceUrl(`${source}t%25C3%25BCrkiye`, "TR")).toBeUndefined();
 });
 
 it("rejects incomplete charts and unsafe comparison claims", () => {
