@@ -485,7 +485,9 @@ fn resolve_endpoint(data_dir: &Path, read_only: bool) -> Result<(Endpoint, Strin
         std::io::ErrorKind::PermissionDenied => format!("Permission denied reading {name}"),
         kind => format!("Cannot read {name} ({kind})"),
     })?;
-    parse_discovery(&bytes)
+    let (mut endpoint, token) = parse_discovery(&bytes)?;
+    endpoint.read_only = read_only;
+    Ok((endpoint, token))
 }
 
 // ---------- HTTP ----------
