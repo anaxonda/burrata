@@ -67,3 +67,30 @@ If Relisten has no song index for the artist, pass up to four exact shows you
 have inspected using `--viewed-shows 1977-05-08=SHOW_ID,1977-05-09=OTHER_ID`.
 The result identifies whether matches came from the catalog, only those shows,
 or whether song lookup was unavailable.
+
+## Interactive terminal
+
+`burrata-cli tui` opens a read-only terminal session attached to the running
+local app. Attach to a running daemon by supplying its profile directory, or
+attach remotely with the usual HTTPS URL, pinned fingerprint and device token
+file. Use `tui --control` explicitly for playback, queue changes and pause
+markers. The session keeps its initial endpoint and credential. If either
+changes, quit and reopen it to attach again.
+
+```sh
+burrata-cli tui
+burrata-cli --data-dir /path/to/daemon-profile tui --control
+burrata-cli --url https://host:8787 --fingerprint SHA256:... --token-file device.token tui
+```
+
+On an interactive Unix terminal, use the arrow keys to select a row, Page Up
+and Page Down for more results, and Enter to open a playlist. Press `/` to
+search, `?` for help, or `q` to quit. `p` starts the selected track from Library,
+Search or a playlist. Space pauses or resumes the active queue. Press `m` to
+pause once after the current track, Shift+M for a selected queue entry, or `c`
+to clear the marker. Playback actions require Control mode.
+
+Use `tui --line` for the line interface, which is also the fallback if keyboard
+mode is unavailable. Type `help` for commands. `select 2`, `open 2` and `add 2`
+refer to row 2 on the visible page. `pause-after 2` uses the exact occurrence on
+the queue page. Use `quit` or close standard input to leave the session.
