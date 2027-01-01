@@ -1,4 +1,5 @@
 import type { ArtistRef } from "./artist-types";
+import type { RegionalChartState } from "./regional-song-chart-types";
 
 export const PLACE_PAGE = 25;
 export const PLACE_ROWS = 100;
@@ -67,6 +68,8 @@ export interface PlaceBrowse {
   membershipFailed: boolean;
 }
 export interface ArtistPlacesState {
+  mode?: "artists" | "charts";
+  chart?: RegionalChartState;
   draft: string;
   query: string;
   choices: LoadedPlaces<ArtistArea>;
@@ -111,6 +114,7 @@ export function stripArtistPlaces(state: ArtistPlacesState): ArtistPlacesState {
   return {
     ...state, choices: emptyPlacePage(), places: state.places.map(place => emptyPlaceBrowse(place.area)),
     popularity: {}, popularityFailed: false, evicted: Boolean(state.query || state.places.length),
+    chart: state.chart ? { ...state.chart, result: null, failed: false, evicted: Boolean(state.chart.result || state.chart.evicted) } : undefined,
   };
 }
 
@@ -119,7 +123,7 @@ export function loadedArtistPlaceRows(state: ArtistPlacesState): number {
 }
 
 export function artistPlacesSnapshotRows(state: ArtistPlacesState): number {
-  return state.choices.items.length + loadedArtistPlaceRows(state);
+  return state.choices.items.length + loadedArtistPlaceRows(state) + (state.chart?.result?.entries.length ?? 0);
 }
 
 export function placePage<T>(previous: LoadedPlaces<T>, page: PlacePage<T>, id: (item: T) => string, offset: number): LoadedPlaces<T> {
