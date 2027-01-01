@@ -20,6 +20,8 @@ type Setting = {
   target: string;
   keywords?: string;
   desktopOnly?: boolean;
+  /** This local preference is searchable inside the app only. */
+  uiOnly?: boolean;
   /** The control is not drawn in the phone layout, so search must not offer it there. */
   wideOnly?: boolean;
   /** Only drawn where the native engine plays (not for guests or the browser player). */
@@ -33,6 +35,7 @@ type Setting = {
 const settings: Setting[] = [
   { category: "general", label: "Theme", target: "appearance-theme", keywords: "appearance dark light system mode colors rave yellow music preset okabe ito monochrome grayscale greyscale color blind colour vision contrast interface font typeface serif condensed monospace" },
   { category: "general", label: "Print theme", target: "appearance-print-theme", keywords: "appearance high contrast paper ink colors colours palette button corners" },
+  { category: "general", label: "Hide sidebar", target: "appearance-hide-sidebar", keywords: "appearance desktop navigation panel show reveal layout", wideOnly: true, uiOnly: true },
   { category: "general", label: "Animations", target: "animations-setting", keywords: "appearance animation reduce motion movement transitions effects sliding" },
   { category: "general", label: "Show play and view counts", target: "provider-counts-setting", keywords: "appearance spotify plays youtube views provider counts popularity" },
   { category: "general", label: "Compact playback bar", target: "compact-playback-setting", keywords: "appearance mini player layout size", wideOnly: true },
@@ -143,6 +146,7 @@ function words(value: string): string[] {
 export function browserSettings(page: import("./page-capabilities").AppCapabilities, phone: boolean, fullscreen: boolean, touch: boolean): Setting[] | undefined {
   if (page.hostTools) return undefined;
   const rows = settings.filter(({ target }) => ["appearance-theme", "appearance-print-theme", "animations-setting"].includes(target)
+    || (target === "appearance-hide-sidebar" && !phone)
     || (page.beats && ["dual-tempo-setting", "np-pulse", "np-ring", "np-grid"].includes(target))
     || (target === "np-side-lyrics-setting" && page.lyrics && !phone))
     .map(row => row.target === "np-side-lyrics-setting" ? { ...row, category: "playback" as const } : row);
@@ -180,13 +184,13 @@ export function findSettings(query: string, desktop: boolean, phone = false, nat
   return matches.sort((a, b) => b.relevance - a.relevance).map(({ setting }) => setting);
 }
 
-/** Every settings-search target id with its category (automation navigation targets). */
+/** Settings targets exposed to automation, in their settings-search order. */
 export const settingsSearchTargets: readonly { target: string; category: SettingsCategory; desktopOnly: boolean }[] =
-  settings.map(({ target, category, desktopOnly }) => ({ target, category, desktopOnly: desktopOnly === true }));
+  settings.filter(({ uiOnly }) => !uiOnly).map(({ target, category, desktopOnly }) => ({ target, category, desktopOnly: desktopOnly === true }));
 
 /** The settings-search entry for one target id, if it is available here. */
 export function settingForTarget(target: string, desktop: boolean): { target: string; category: SettingsCategory } | null {
-  const setting = settings.find(entry => entry.target === target);
+  const setting = settings.find(entry => !entry.uiOnly && entry.target === target);
   return setting && (!setting.desktopOnly || desktop) ? { target: setting.target, category: setting.category } : null;
 }
 

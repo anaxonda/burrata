@@ -61,6 +61,7 @@ import { artworkStyleKey, gridPlacementKey, gridVerticalKey } from "./lib/np-app
 import { gridBarKey } from "./lib/beat-grid-seek";
 import { resetBackStackForTests } from "./lib/back-stack";
 import { SIDEBAR_COLLAPSED_KEY } from "./lib/backup-frontend-preferences";
+import { SIDEBAR_HIDDEN_KEY } from "./lib/sidebar-visibility";
 
 const nativeRadioSongHash = "a".repeat(64);
 const savedTrack: Track = {
@@ -1527,7 +1528,96 @@ describe("collapsible sidebar", () => {
     return instance;
   };
 
-  afterEach(() => localStorage.removeItem(SIDEBAR_COLLAPSED_KEY));
+  afterEach(() => {
+    localStorage.removeItem(SIDEBAR_COLLAPSED_KEY);
+    localStorage.removeItem(SIDEBAR_HIDDEN_KEY);
+  });
+
+  it("hides from Appearance, then restores the previous rail and width from the header after reload", async () => {
+    await resize(1280);
+    const widthKey = "burrata.layout.sidebar.v1";
+    localStorage.setItem(widthKey, "260");
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, "true");
+    const instance = await mountShell();
+    const show = () => document.querySelector<HTMLButtonElement>(".show-library-sidebar");
+    const width = () => document.querySelector<HTMLElement>(".app-shell")!.style.getPropertyValue("--library-sidebar-width");
+    try {
+      expect(width()).toBe("64px");
+      document.querySelector<HTMLButtonElement>(".library-sidebar .header-settings")!.click();
+      await waitFor(() => expect(document.getElementById("appearance-hide-sidebar")).not.toBeNull());
+      const hide = document.querySelector<HTMLInputElement>("#appearance-hide-sidebar")!;
+      expect(hide.checked).toBe(false);
+      const settingsWrites = () => mocks.call.mock.calls.filter(([command]) => command === "update_settings").length;
+      const writesBefore = settingsWrites();
+      hide.focus();
+      hide.click();
+      await waitFor(() => expect(document.activeElement).toBe(show()));
+      expect(show()?.textContent).toBe("Show sidebar");
+      expect(document.querySelector(".library-sidebar")).toBeNull();
+      expect(width()).toBe("0px");
+      expect(localStorage.getItem(SIDEBAR_HIDDEN_KEY)).toBe("true");
+      expect(settingsWrites()).toBe(writesBefore);
+
+      await unmount(instance);
+      unmountApp = undefined;
+      await mountShell();
+      expect(document.querySelector(".library-sidebar")).toBeNull();
+      show()!.focus();
+      show()!.click();
+      await waitFor(() => expect(document.activeElement).toBe(toggle()));
+      expect(show()).toBeNull();
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      expect(width()).toBe("64px");
+      expect(localStorage.getItem(SIDEBAR_HIDDEN_KEY)).toBeNull();
+      expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe("true");
+
+      toggle().click();
+      await settle();
+      expect(width()).toBe("260px");
+    } finally {
+      localStorage.removeItem(widthKey);
+    }
+  });
+
+  it("updates a separate browser tab and keeps one reveal control across workspaces", async () => {
+    await resize(800);
+    await mountShell();
+    document.querySelector<HTMLButtonElement>('button[aria-label="New tab"]')!.click();
+    const tabs = () => document.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Workspace tabs"] [role="tab"]');
+    const restore = () => document.querySelectorAll<HTMLButtonElement>(".show-library-sidebar");
+    await waitFor(() => expect(tabs()).toHaveLength(2));
+
+    toggle().focus();
+    localStorage.setItem(SIDEBAR_HIDDEN_KEY, "true");
+    window.dispatchEvent(new StorageEvent("storage", { key: SIDEBAR_HIDDEN_KEY, newValue: "true", storageArea: localStorage }));
+    await waitFor(() => expect(document.activeElement).toBe(restore()[0]));
+    expect(document.querySelector(".library-sidebar")).toBeNull();
+    expect(restore()).toHaveLength(1);
+
+    tabs()[0]!.click();
+    await waitFor(() => expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true"));
+    expect(restore()).toHaveLength(1);
+    expect(document.querySelector(".library-sidebar")).toBeNull();
+    const shortcut = new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true });
+    restore()[0]!.focus();
+    restore()[0]!.dispatchEvent(shortcut);
+    await waitFor(() => expect(document.activeElement).toBe(toggle()));
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBeNull();
+  });
+
+  it("retains phone navigation and the local desktop preference at a phone width", async () => {
+    localStorage.setItem(SIDEBAR_HIDDEN_KEY, "true");
+    await resize(390);
+    await mountShell();
+    expect(document.querySelector(".app-shell.phone")).not.toBeNull();
+    expect(document.querySelector(".library-sidebar")).not.toBeNull();
+    expect(document.querySelector(".mobile-nav")).not.toBeNull();
+    expect(document.querySelector(".show-library-sidebar")).toBeNull();
+    expect(document.getElementById("appearance-hide-sidebar")).toBeNull();
+    expect(localStorage.getItem(SIDEBAR_HIDDEN_KEY)).toBe("true");
+  });
 
   it.each([true, false])("uses cached layout before hydration and restored layout after it (collapsed cache %s)", async cachedCollapsed => {
     await resize(1280);

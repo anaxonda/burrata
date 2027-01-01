@@ -8,13 +8,14 @@
   import { readName, saveName } from "./lib/device-name";
   import { APPEARANCE_PRESETS, DEFAULT_PRINT_THEME, PRINT_CORNERS, PRINT_PALETTES, type PrintTheme } from "./lib/print-theme";
 
-  let { theme, onTheme, printTheme, onPrintTheme, interfaceFont = "theme", onInterfaceFont, display, hostTools, children }: {
+  let { theme, onTheme, printTheme, onPrintTheme, interfaceFont = "theme", onInterfaceFont, desktopSidebar, display, hostTools, children }: {
     theme: string;
     onTheme: (value: string) => void;
     printTheme: PrintTheme;
     onPrintTheme: (value: PrintTheme) => void;
     interfaceFont?: InterfaceFont;
     onInterfaceFont?: (value: InterfaceFont) => void;
+    desktopSidebar?: { hidden: boolean; setHidden: (hidden: boolean) => void };
     display?: Snippet;
     hostTools: boolean;
     children?: Snippet;
@@ -52,7 +53,7 @@
 <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
   {@render display?.()}
   <SettingRow label="Theme" hint={selectedTheme === "okabe-ito" ? "Follows your Dark, Light, or System setting." : ""} wrap={false}>
-    <SettingChoice id="appearance-theme" label="Theme" value={selectedTheme} options={themeOptions} onchange={choose} />
+    <SettingChoice id="appearance-theme" label="Theme" wrapValue value={selectedTheme} options={themeOptions} onchange={choose} />
   </SettingRow>
   {#if printTheme.enabled}
     <SettingRow label="Print palette" indent>
@@ -77,11 +78,17 @@
   {/if}
   {#if onInterfaceFont}
     <SettingRow label="Interface font" wrap={false}>
-      <SettingChoice id="appearance-font" label="Interface font" value={interfaceFont} options={INTERFACE_FONTS}
+      <SettingChoice id="appearance-font" label="Interface font" wrapValue value={interfaceFont} options={INTERFACE_FONTS}
         onchange={value => {
           const choice = INTERFACE_FONTS.find(option => option.value === value);
           if (choice) onInterfaceFont?.(choice.value);
         }} />
+    </SettingRow>
+  {/if}
+  {#if desktopSidebar}
+    <SettingRow label="Hide sidebar" hint="Show it again from the page toolbar.">
+      <input type="checkbox" role="switch" id="appearance-hide-sidebar" class="setting-switch" aria-label="Hide sidebar"
+        checked={desktopSidebar.hidden} onchange={event => desktopSidebar?.setHidden(event.currentTarget.checked)} />
     </SettingRow>
   {/if}
   <AnimationSetting />

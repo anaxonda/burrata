@@ -5,13 +5,14 @@
   import ActionSheet from "./ActionSheet.svelte";
   import type { ActionGroup } from "./lib/track-actions";
 
-  let { id = undefined, label, value, options, disabled = false, onchange }: {
+  let { id = undefined, label, value, options, disabled = false, wrapValue = false, onchange }: {
     id?: string;
     /** Accessible name of the setting ("Theme"); the button reads "Theme: Dark". */
     label: string;
     value: string | number;
     options: readonly { value: string | number; label: string; hint?: string }[];
     disabled?: boolean;
+    wrapValue?: boolean;
     onchange: (value: string) => void;
   } = $props();
   let open = $state(false);
@@ -38,7 +39,7 @@
     }
   }
 </script>
-<button type="button" class="setting-choice" {id} bind:this={button} aria-haspopup="dialog" aria-expanded={open} {disabled} aria-label={`${label}: ${current}`} onclick={show}>
+<button type="button" class="setting-choice" class:wrap-value={wrapValue} {id} bind:this={button} aria-haspopup="dialog" aria-expanded={open} {disabled} aria-label={`${label}: ${current}`} onclick={show}>
   <span>{current}</span><span class="setting-choice-caret" aria-hidden="true">▾</span>
 </button>
 {#if open}
@@ -48,4 +49,7 @@
   .setting-choice { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 7.5rem; max-width: 100%; }
   .setting-choice > span:first-child { overflow: hidden; text-overflow: ellipsis; }
   .setting-choice-caret { color: var(--muted); font-size: 11px; }
+  .setting-choice.wrap-value { min-width: min(7.5rem, 100%); }
+  .setting-choice.wrap-value > span:first-child { min-width: 0; overflow: visible; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+  .setting-choice.wrap-value > .setting-choice-caret { flex: none; }
 </style>
