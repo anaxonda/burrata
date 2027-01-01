@@ -132,6 +132,17 @@ async function browser(name) {
   return api;
 }
 const playButton = (title) => `document.querySelector('button[aria-label="Play ${title}"]')`;
+async function markCurrent(B) {
+  // Exercise the actual footer gesture and wait for the backend to acknowledge
+  // this occurrence before testing either a manual skip or a natural ending.
+  const button = 'button.play-button[aria-label="Pause"][aria-describedby="playback-pause-marker-description"]';
+  await B.waitFor(`!!document.querySelector('${button}')`, "playing track with a pause marker control");
+  await B.eval(`document.querySelector('${button}').dispatchEvent(new MouseEvent('contextmenu', {button:2, bubbles:true, cancelable:true}))`);
+  await B.waitFor(`(() => {
+    const s = window.__burrataWebPlayer.snapshot();
+    return s.entryId && s.pauseAfterEntryId === s.entryId && !s.paused && !!document.querySelector('.play-pause-marker');
+  })()`, "pause after the current entry");
+}
 const advancing = async (B, what) => {
   const d0 = await B.diag(); await sleep(2500); const d1 = await B.diag();
   check(`${what}: audio plays and currentTime advances`, !d1.paused && d1.currentTime > d0.currentTime + 1, `${d0.currentTime.toFixed(2)} -> ${d1.currentTime.toFixed(2)}`);
@@ -159,12 +170,33 @@ try {
   d = await A.diag();
   check("seek moves audio.currentTime", d.currentTime > 24 && d.currentTime < 31, `currentTime=${d.currentTime.toFixed(2)}`);
 
+  await markCurrent(A);
   await A.click(`document.querySelector('button[aria-label="Next recording"]')`);
   await A.waitFor("window.__burrataWebPlayer.snapshot().track && window.__burrataWebPlayer.snapshot().track.title!=='Third Tone'", "next track");
   await A.waitFor("window.__burrataWebPlayer.diagnostics().currentTime>1", "next track audio", 20000);
   const sn = await A.snap();
   check("Next advances the queue and plays", sn.title === "Second Tone" && !sn.paused, sn.title);
+  check("manual Next clears the skipped marker", await A.eval("window.__burrataWebPlayer.snapshot().pauseAfterEntryId === null"));
   await advancing(A, "after Next");
+
+  // A real ended event from the silent FLAC must leave the successor at its
+  // start, even if it was already preloaded. Resume from the footer.
+  await A.click(playButton("Third Tone"));
+  await A.waitFor("window.__burrataWebPlayer.snapshot().track?.title === 'Third Tone' && window.__burrataWebPlayer.diagnostics().currentTime > 0", "second FLAC start");
+  await markCurrent(A);
+  await A.seek(37);
+  await A.waitFor(`(() => {
+    const s = window.__burrataWebPlayer.snapshot();
+    return s.track?.title === "Second Tone" && s.paused && s.pauseAfterEntryId === null
+      && window.__burrataWebPlayer.diagnostics().paused
+      && !!document.querySelector('button.play-button[aria-label="Play"]');
+  })()`, "natural end pauses at the next recording");
+  await sleep(750);
+  const held = await A.snap();
+  check("pause after holds the exact successor at the start", held.title === "Second Tone" && held.paused && held.position < 0.1);
+  await A.click(`document.querySelector('button.play-button[aria-label="Play"]')`);
+  await A.waitFor("window.__burrataWebPlayer.diagnostics().currentTime > 1", "resume after marker");
+  check("Play resumes the selected successor", (await A.snap()).title === "Second Tone" && !(await A.diag()).paused);
 
   const speakers = await A.call("speakers_status", {});
   const res = speakers.structuredContent && speakers.structuredContent.result;
@@ -195,6 +227,9 @@ try {
   check("guest cannot write server state (session_save refused)", write.isError === true, JSON.stringify(write.structuredContent && write.structuredContent.error && write.structuredContent.error.code));
   const take = await G.call("speakers_take", { deviceId: "guest-smoke" });
   check("guest cannot use the server speakers", take.isError === true && take.structuredContent.error.code === "TOKEN_SCOPE_DENIED");
+  await markCurrent(G);
+  const hostMarker = await G.call("set_pause_after", { entryId: null });
+  check("a guest can mark its own browser queue but cannot change the host marker", hostMarker.isError === true && hostMarker.structuredContent?.error?.code === "TOKEN_SCOPE_DENIED");
   const unpaired = await fetch(BASE + "/v1/stream/local:t1");
   check("anonymous stream request is refused", unpaired.status === 401, String(unpaired.status));
 } catch (e) {
