@@ -2,6 +2,7 @@
   import { cleanErrorText } from "./lib/not-shared";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
+  import { releaseArguments } from "./lib/release-window";
   import { releaseYear } from "./lib/release-year";
   import { territoryLabel } from "./lib/territory-label";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -36,9 +37,10 @@
   } = $props();
 
   let releaseElement: HTMLElement | null = null;
-  export function captureNavigationState() { return {filter,sort,sortDirection,minDuration,maxDuration,scroll:releaseElement?getScrollTop(releaseElement):0}; }
+  export function captureNavigationState() { return {filter,sort,sortDirection,minDuration,maxDuration,...releaseArguments({ releaseFrom, releaseTo }),scroll:releaseElement?getScrollTop(releaseElement):0}; }
   export async function restoreNavigationState(state:ReturnType<typeof captureNavigationState>) {
     ({filter,sort,sortDirection,minDuration,maxDuration}=state);
+    ({ releaseFrom = "", releaseTo = "" } = releaseArguments(state));
     await tick();
     if(releaseElement)setScrollTop(releaseElement,state.scroll);
   }
@@ -47,6 +49,7 @@
   let sortDirection = $state<SortDirection>("asc");
   let minDuration = $state("");
   let maxDuration = $state("");
+  let releaseFrom = $state(""), releaseTo = $state("");
   let savingToLibrary = $state(false);
   let saveLibraryError = $state("");
   let saveLibraryNotice = $state("");
@@ -104,6 +107,7 @@
       availability: downloadAvailability,
       query: filter,
       ...range,
+      ...releaseArguments({ releaseFrom, releaseTo }),
     });
     return sortTracks(filtered, sort, sortDirection).map(row => bySortObject.get(row)!);
   });
@@ -218,11 +222,13 @@
     {sortDirection} onDirectionChange={value => sortDirection = value}
     availabilityValue={downloadAvailability} availabilityOptions={availabilityOptions} onAvailabilityChange={value => downloadAvailability = value as typeof downloadAvailability}
     {minDuration} {maxDuration} onDurationChange={(minimum, maximum) => { minDuration = minimum; maxDuration = maximum; }}
+    {releaseFrom} {releaseTo} onReleaseChange={(from, to) => { releaseFrom = from; releaseTo = to; }} {scopeHelp}
     visibleTrackCount={visibleTracks.length} actionStatus=""
     loadingMessage="Loading release tracks…" emptyMessage={tracks.length ? "No tracks match this filter." : "No track details available for this release."}
     {notices} {headerActions} {onChooseSources}
   />
 </section>
+{#snippet scopeHelp()}{#if releaseFrom || releaseTo}<span>Release range applies to these tracks. Album actions still use the album.</span>{/if}{/snippet}
 {#snippet headerActions()}{#if onOpenEdition}<OtherEditions {release} {getReleaseEditions} onOpen={onOpenEdition} />{/if}{/snippet}
 <style>
   .release-view{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:auto;border-radius:12px}.release-view .error{margin:0;padding:6px 8px;color:var(--danger)}.release-view .muted{color:var(--muted,#a3a8ae)}

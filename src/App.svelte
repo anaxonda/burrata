@@ -5179,6 +5179,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       query: request.query,
       ...(request.minDurationSeconds === undefined ? {} : { minDurationSeconds: request.minDurationSeconds }),
       ...(request.maxDurationSeconds === undefined ? {} : { maxDurationSeconds: request.maxDurationSeconds }),
+      ...releaseArguments(request),
     }).filter(track => request.availability === "all"
       || (request.availability === "on-device" ? track.localAvailability === "available" || Boolean(track.localPath) : track.localAvailability !== "available" && !track.localPath));
     const items = sortTracks(filtered, request.sortField, request.direction);
@@ -5196,6 +5197,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       names: request.names.slice(0, 200),
       query: request.query, sortField: request.sortField, direction: request.direction,
       minDurationSeconds: request.minDurationSeconds, maxDurationSeconds: request.maxDurationSeconds,
+      ...releaseArguments(request),
       availability: request.availability, provider: request.provider,
     };
   }

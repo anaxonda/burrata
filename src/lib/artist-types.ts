@@ -217,6 +217,8 @@ export interface ArtistLocalAssetsPageRequest {
   direction: SortDirection;
   minDurationSeconds?: number;
   maxDurationSeconds?: number;
+  releaseFrom?: string;
+  releaseTo?: string;
   availability: "all" | "on-device" | "not-on-device";
   /** Library source filter, the same values as Library -> Tracks ("all", "local", "saved", "jellyfin", ...). */
   provider?: string;
