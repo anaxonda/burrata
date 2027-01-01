@@ -345,29 +345,39 @@ fn guest_link(raw: &str, stream: bool) -> bool {
         })
 }
 
-pub fn shared_stations(store: &Store) -> Result<Vec<RadioStation>, String> {
-    let mut rows = get_radio_stations_saved(store)?;
+/// Classify the owner’s current station rows with the same rules as the guest listing.
+pub fn station_shareability(store: &Store) -> Result<Vec<(RadioStation, bool)>, String> {
     let builtins = get_radio_stations();
     let public = public_stations(store)?;
-    rows.retain_mut(|row| {
-        let verified = builtins
-            .iter()
-            .any(|s| s.id == row.id && s.stream_url == row.stream_url)
-            || (is_directory_station_id(&row.id) && public.contains(&station_fingerprint(row)));
-        if !verified
-            || !guest_url(&row.stream_url)
-            || !guest_link(&row.source_url, false)
-            || row.name.contains("://")
-        {
-            return false;
-        }
-        row.id = format!("shared:{}", row.id);
-        row.source_url.clear();
-        row.favicon_url = row.favicon_url.take().filter(|s| guest_link(s, false));
-        row.homepage_url = row.homepage_url.take().filter(|s| guest_link(s, false));
-        true
-    });
-    Ok(rows)
+    let rows = get_radio_stations_saved(store)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let verified = builtins
+                .iter()
+                .any(|s| s.id == row.id && s.stream_url == row.stream_url)
+                || (is_directory_station_id(&row.id) && public.contains(&station_fingerprint(&row)));
+            let shareable = verified
+                && guest_url(&row.stream_url)
+                && guest_link(&row.source_url, false)
+                && !row.name.contains("://");
+            (row, shareable)
+        })
+        .collect())
+}
+
+pub fn shared_stations(store: &Store) -> Result<Vec<RadioStation>, String> {
+    Ok(station_shareability(store)?
+        .into_iter()
+        .filter(|(_, shareable)| *shareable)
+        .map(|(mut row, _)| {
+            row.id = format!("shared:{}", row.id);
+            row.source_url.clear();
+            row.favicon_url = row.favicon_url.take().filter(|s| guest_link(s, false));
+            row.homepage_url = row.homepage_url.take().filter(|s| guest_link(s, false));
+            row
+        })
+        .collect())
 }
 
 pub async fn guest_station(id: &str, store: &Store) -> Result<RadioStation, String> {

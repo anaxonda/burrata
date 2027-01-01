@@ -11492,10 +11492,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const guestRadioCanSearch = $derived(Boolean(guestRadioHttp && webDevice.me?.permissions?.searchOnline));
   const guestRadioShare = $derived(guestRadioHttp ? webDevice.me?.permissions?.radioStations : undefined);
   const guestRadioShareKey = $derived(JSON.stringify(guestRadioShare ?? null));
-  let guestRadioShares = $state.raw<{ http: HttpTransport; key: string; rows: RadioStation[] } | null>(null);
-  const sharedGuestRadioStations = $derived(
+  let guestRadioShares = $state.raw<{
+    http: HttpTransport; key: string; rows: RadioStation[]; status: "ready" | "failed";
+  } | null>(null);
+  let guestRadioShareAttempt = $state(0);
+  const currentGuestRadioShares = $derived(
     guestRadioShares && guestRadioShares.http === guestRadioHttp && guestRadioShares.key === guestRadioShareKey
-      ? guestRadioShares.rows : [],
+      ? guestRadioShares : null,
+  );
+  const sharedGuestRadioStations = $derived(currentGuestRadioShares?.rows ?? []);
+  const sharedStationFeedback = $derived(
+    guestRadioShare && guestRadioShare.mode !== "none" ? {
+      status: currentGuestRadioShares?.status ?? ("loading" as const),
+      retry: () => guestRadioShareAttempt++,
+    } : undefined,
   );
   const sharedGuestRadioIds = $derived(new Set(sharedGuestRadioStations.map(station => station.id)));
   const guestMayTune = (id: string) => allowedGuestRadioStation(id, guestRadioCanSearch, sharedGuestRadioIds);
@@ -13716,15 +13726,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   $effect(() => {
     const http = guestRadioHttp, key = guestRadioShareKey, share = guestRadioShare;
+    guestRadioShareAttempt;
     guestRadioShares = null;
     if (!http || !share || share.mode === "none") return;
     let current = true;
+    const matchesGrant = () => current && key === guestRadioShareKey && http === guestRadioHttp;
     void call<RadioStation[]>("get_radio_stations").then(rows => {
-      if (current && key === guestRadioShareKey && http === guestRadioHttp) {
-        guestRadioShares = { http, key, rows: rows.filter(station => isSharedRadioStation(station.id) &&
-          (share.mode === "all" || share.stations.includes(station.id.slice(7)))) };
-      }
-    }).catch(() => {});
+      if (!matchesGrant()) return;
+      guestRadioShares = {
+        http, key, status: "ready",
+        rows: rows.filter(station => isSharedRadioStation(station.id) &&
+          (share.mode === "all" || share.stations.includes(station.id.slice(7)))),
+      };
+    }).catch(() => {
+      if (matchesGrant()) guestRadioShares = { http, key, status: "failed", rows: [] };
+    });
     return () => { current = false; };
   });
   $effect(() => {
@@ -13749,6 +13765,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } : undefined,
     directory: hostTools ? undefined : {
       canSearch: guestRadioCanSearch, search: stationSearch, onOpen: openRadioStation, resolveLogo: guestStationLogo,
+      shared: sharedStationFeedback,
       favorites: guestRadioHttp ? {
         stations: guestRadioFavorites, onToggle: toggleGuestRadioFavorite, show: showRadioFavorites, onShow: openGuestRadioFavorites,
       } : undefined,

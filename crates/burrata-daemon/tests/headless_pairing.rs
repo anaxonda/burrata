@@ -138,3 +138,77 @@ async fn library_pages_need_no_view_or_offset() {
     assert_ne!(gone["code"], "UNKNOWN_TOOL");
     daemon.shutdown().await;
 }
+
+#[tokio::test]
+async fn radio_shareability_is_an_opt_in_local_owner_projection() {
+    use burrata_daemon::tokens::Tier;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
+    config.start_playback = false;
+    config.remote_manage = true;
+    let daemon = start(config).await.unwrap();
+    let client = reqwest::Client::new();
+    let fixture_id = "rb:550e8400-e29b-41d4-a716-446655440000";
+    full(
+        &daemon,
+        &client,
+        "add_radio_station",
+        json!({"station":{
+            "id":fixture_id,"name":"Unverified station","provider":"radio_browser",
+            "streamUrl":"https://radio.example.org/live","sourceUrl":"https://radio.example.org/"
+        }}),
+    )
+    .await
+    .unwrap();
+    let query = json!({"includeShareability":true});
+    let normal = full(&daemon, &client, "list_radio_stations", json!({}))
+        .await
+        .unwrap();
+    let eligibility = full(&daemon, &client, "list_radio_stations", query.clone())
+        .await
+        .unwrap();
+    assert_eq!(eligibility["shareability"], true);
+    let rows = eligibility["stations"].as_array().unwrap();
+    assert!(rows
+        .iter()
+        .any(|row| row["id"] == "main" && row["shareable"] == true));
+    assert!(rows
+        .iter()
+        .any(|row| row["id"] == fixture_id && row["shareable"] == false));
+    assert!(rows.iter().all(|row| row.get("streamUrl").is_none()));
+    assert!(normal.get("shareability").is_none());
+    assert!(normal["stations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row.get("shareable").is_none()));
+
+    let (_, paired) = daemon
+        .devices
+        .create("Fixture paired owner", Tier::Manage)
+        .unwrap();
+    let (_, embedded) = daemon
+        .devices
+        .create_embedded("fixture", Tier::Manage, None)
+        .unwrap();
+    for (token, expected) in [
+        (daemon.tokens.read_only.clone(), &normal),
+        (paired, &normal),
+        (embedded, &eligibility),
+    ] {
+        let body: Value = client
+            .post(format!("http://{}/v1/call", daemon.addr))
+            .bearer_auth(token)
+            .json(&json!({"name":"list_radio_stations","arguments":query}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(&body["structuredContent"]["result"], expected);
+    }
+    daemon.shutdown().await;
+}

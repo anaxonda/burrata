@@ -43,6 +43,22 @@ pub(super) fn call<'a>(
                         .collect();
                     return Ok(json!({"stations":rows}));
                 }
+                if a["includeShareability"] == true
+                    && crate::dispatch::CALLER
+                        .try_with(|principal| *principal == crate::Principal::Full)
+                        .unwrap_or(false)
+                {
+                    let stations = burrata_providers::radio::station_shareability(&ctx.store)
+                        .map_err(|_| {
+                            CommandError::failed("Could not check which stations can be shared")
+                        })?
+                        .into_iter()
+                        .map(|(row, shareable)| {
+                            json!({"id":row.id,"name":row.name,"shareable":shareable})
+                        })
+                        .collect::<Vec<_>>();
+                    return Ok(json!({"stations":stations,"shareability":true}));
+                }
                 let stations = burrata_providers::radio::get_radio_stations_saved(&ctx.store)
                     .map_err(CommandError::failed)?;
                 json!({"stations":stations})

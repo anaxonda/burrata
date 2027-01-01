@@ -389,6 +389,20 @@ describe("RadioView for a guest", () => {
     expect(onPlayStation).toHaveBeenCalledWith(station);
   });
 
+  it.each(["ready", "failed"] as const)("keeps public directory search visible when the shared list is %s", async status => {
+    const retry = vi.fn();
+    await show({ directory: { canSearch: true, search: nothing, onSearch: vi.fn(), onOpen: vi.fn(), shared: { status, retry } } });
+    expect(document.querySelector('[aria-label="Search internet radio"]')).not.toBeNull();
+    if (status === "failed") {
+      expect(document.body.textContent).toContain("Could not load shared stations.");
+      expect(document.body.textContent).not.toContain("No stations are shared.");
+      document.querySelector<HTMLButtonElement>('[aria-label="Retry loading shared stations"]')!.click();
+      expect(retry).toHaveBeenCalledOnce();
+    } else {
+      expect(document.body.textContent).toContain("No stations are shared.");
+    }
+  });
+
   it("shows a playing station without the host's history, recognition, playlists or edits, and asks for none", async () => {
     vi.useFakeTimers();
     mocks.call.mockRejectedValue(new Error("not for a guest"));
