@@ -285,6 +285,10 @@ pub struct ArtistCollaborationPage {
 #[serde(rename_all = "camelCase")]
 pub struct ArtistProfile {
     pub artist: ArtistSearchResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub begin_area: Option<ArtistArea>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub associated_area: Option<ArtistArea>,
     pub biography: Option<String>,
     pub biography_source: Option<String>,
     /// Names for ID-only Discogs references in the biography (`a104680` ->
@@ -2180,6 +2184,7 @@ impl ArtistService {
         // A MusicBrainz page prefers Wikipedia text over the terser linked Discogs profile.
         let mut discogs_supplement_biography: Option<String> = None;
         let mut discogs_crosslink = (artist.provider == "discogs").then(|| artist.id.clone());
+        let (mut begin_area, mut associated_area) = (None, None);
         let mut base_artist = match artist.provider.as_str() {
             "monochrome" => {
                 let data = self
@@ -2243,6 +2248,10 @@ impl ArtistService {
                 }
                 let profile = parse_musicbrainz_artist(&data)
                     .ok_or("MusicBrainz artist response omitted its identity")?;
+                if valid_mbid(&artist.id) && profile.artist.id.eq_ignore_ascii_case(&artist.id) {
+                    begin_area = places::parse_area(&data["begin-area"]);
+                    associated_area = places::parse_area(&data["area"]);
+                }
                 for relation in data["relations"].as_array().into_iter().flatten() {
                     if let Some(resource) = relation["url"]["resource"].as_str() {
                         if let Some(url) = secure_url(resource) {
@@ -2589,6 +2598,8 @@ impl ArtistService {
         if artist.provider == "monochrome" {
             return Ok(ArtistProfile {
                 artist: base_artist,
+                begin_area: None,
+                associated_area: None,
                 biography,
                 biography_source,
                 biography_entities: BTreeMap::new(),
@@ -2694,6 +2705,8 @@ impl ArtistService {
         };
         Ok(ArtistProfile {
             artist: base_artist,
+            begin_area,
+            associated_area,
             biography,
             biography_source,
             biography_entities,
@@ -9922,6 +9935,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(profile.releases.items.len(), 1);
+        let profile_json = serde_json::to_value(profile).unwrap();
+        assert!(profile_json.get("beginArea").is_none());
+        assert!(profile_json.get("associatedArea").is_none());
         let discography = service
             .get_artist_releases(&artists.results[0].artist, None, &credentials)
             .await
@@ -9937,6 +9953,73 @@ mod tests {
         assert_eq!(tracks[0].provider, "catalog");
         assert_eq!(store.save_track(&tracks[0]).unwrap().id, tracks[0].id);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn cached_artist_profile_keeps_begin_and_associated_areas_as_exact_optional_fields() {
+        const ARTIST: &str = "00000000-0000-4000-8000-000000000041";
+        const CITY: &str = "00000000-0000-4000-8000-000000000042";
+        const COUNTRY: &str = "00000000-0000-4000-8000-000000000043";
+        const OTHER_ARTIST: &str = "00000000-0000-4000-8000-000000000044";
+        let store =
+            Arc::new(crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap());
+        let mut service = ArtistService::new(store.clone()).unwrap();
+        service.set_musicbrainz_endpoint_for_test("http://127.0.0.1:1/ws/2".into());
+        let artist = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: ARTIST.into(),
+        };
+        store
+            .set_provider_cache(
+                "artists.discography.musicbrainz.v2",
+                &format!("{ARTIST}:0"),
+                &json!({"release-group-count":0,"release-groups":[]}),
+                PROFILE_TTL,
+            )
+            .unwrap();
+        let fixture = json!({
+            "id":ARTIST,"name":"Fixture Artist","type":"Person","country":"PT",
+            "begin-area":{"id":CITY,"name":"Fixture City","type":"City"},
+            "area":{"id":COUNTRY,"name":"Fixture Country","type":"Country","iso-3166-1-codes":["PT"]},
+            "end-area":{"id":OTHER_ARTIST,"name":"Unrelated End Area"}
+        });
+        let credentials = ArtistCredentials::default();
+        for (artist_id, artist_type, begin_id, has_begin, has_association) in [
+            (ARTIST, "Person", CITY, true, true),
+            (ARTIST, "Group", "invalid-area-id", false, true),
+            (OTHER_ARTIST, "Person", CITY, false, false),
+            (ARTIST, "Group", "invalid-area-id", false, false),
+        ] {
+            let mut data = fixture.clone();
+            data["id"] = json!(artist_id);
+            data["type"] = json!(artist_type);
+            data["begin-area"]["id"] = json!(begin_id);
+            if artist_id == ARTIST && !has_association {
+                data["area"] = Value::Null;
+            }
+            store
+                .set_provider_cache("artists.profile.musicbrainz", ARTIST, &data, PROFILE_TTL)
+                .unwrap();
+            let profile = service
+                .get_artist_profile_read_only(&artist, &credentials)
+                .await
+                .unwrap();
+            let wire = serde_json::to_value(profile).unwrap();
+            assert_eq!(wire["artist"]["artistType"], artist_type);
+            assert_eq!(wire.get("beginArea").is_some(), has_begin);
+            assert_eq!(wire.get("associatedArea").is_some(), has_association);
+            if has_begin {
+                assert_eq!(wire["beginArea"]["mbid"], CITY);
+                assert_eq!(wire["beginArea"]["name"], "Fixture City");
+            }
+            if has_association {
+                assert_eq!(wire["associatedArea"]["mbid"], COUNTRY);
+                assert_eq!(wire["associatedArea"]["countryCode"], "PT");
+            }
+            let restored: ArtistProfile = serde_json::from_value(wire).unwrap();
+            assert_eq!(restored.begin_area.is_some(), has_begin);
+            assert_eq!(restored.associated_area.is_some(), has_association);
+        }
     }
 
     #[tokio::test]

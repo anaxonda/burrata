@@ -189,6 +189,8 @@ fn cache_listing(
             score: None,
             source_url: origin_id.clone(),
         },
+        begin_area: None,
+        associated_area: None,
         biography: None,
         biography_source: None,
         biography_entities: Default::default(),
