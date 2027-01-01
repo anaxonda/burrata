@@ -24,6 +24,8 @@ export const APPEARANCE_PRESETS = [
   { value: "rave", label: "Rave" },
   { value: "rave-dark", label: "Rave Dark" },
   { value: "okabe-ito", label: "Okabe–Ito", hint: "Follows your Dark, Light, or System setting" },
+  { value: "monochrome", label: "Monochrome" },
+  { value: "monochrome-dark", label: "Monochrome Dark" },
 ] as const;
 
 export function ravePaperForView(view: string): RavePaper {
@@ -69,9 +71,13 @@ export function isRavePreset(palette: AppearancePalette | null | undefined): boo
   return palette === "rave" || palette === "rave-dark";
 }
 
+export function isMonochromePreset(palette: AppearancePalette | null): boolean {
+  return palette === "monochrome" || palette === "monochrome-dark";
+}
+
 export function palettePrefersLight(palette: AppearancePalette | null, baseLight: boolean): boolean {
   if (palette === null || palette === "okabe-ito") return baseLight;
-  return palette !== "rave-dark";
+  return palette !== "rave-dark" && palette !== "monochrome-dark";
 }
 
 export type PrintTheme = {

@@ -134,6 +134,23 @@ describe("Okabe–Ito contrast", () => {
   }
 });
 
+describe("Monochrome contrast", () => {
+  const dark = tokensFor('.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"])');
+  const light = tokensFor('.app-shell.light[data-theme="monochrome"]', dark);
+  for (const [scheme, tokens] of [["dark", dark], ["light", light]] as const) {
+    it(`${scheme} uses neutral tones and keeps labels and edges readable`, () => {
+      for (const property of ["base", "surface", "raised", "text", "muted", "line", "accent", "accent-ink", "danger", "warning", "success"]) {
+        const [r, g, b] = parse(tokens[`--${property}`]!, tokens);
+        expect(r, property).toBe(g);
+        expect(g, property).toBe(b);
+      }
+      for (const [foreground, background, minimum] of [...pairs, ["var(--line)", "var(--raised)", 3] as const]) {
+        expect(contrast(parse(foreground, tokens), parse(background, tokens)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
+      }
+    });
+  }
+});
+
 describe("Library and Track Info status colours", () => {
   const checks: [string, string, number][] = [
     ["TrackList", ".library-saved-status", 4.5],

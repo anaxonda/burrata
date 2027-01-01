@@ -4,14 +4,17 @@
   import SettingRow from "./SettingRow.svelte";
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import type { Snippet } from "svelte";
+  import { INTERFACE_FONTS, type InterfaceFont } from "./lib/interface-font";
   import { readName, saveName } from "./lib/device-name";
   import { APPEARANCE_PRESETS, DEFAULT_PRINT_THEME, PRINT_CORNERS, PRINT_PALETTES, type PrintTheme } from "./lib/print-theme";
 
-  let { theme, onTheme, printTheme, onPrintTheme, display, hostTools, children }: {
+  let { theme, onTheme, printTheme, onPrintTheme, interfaceFont = "theme", onInterfaceFont, display, hostTools, children }: {
     theme: string;
     onTheme: (value: string) => void;
     printTheme: PrintTheme;
     onPrintTheme: (value: PrintTheme) => void;
+    interfaceFont?: InterfaceFont;
+    onInterfaceFont?: (value: InterfaceFont) => void;
     display?: Snippet;
     hostTools: boolean;
     children?: Snippet;
@@ -70,6 +73,15 @@
     </SettingRow>
     <SettingRow label="Print theme defaults" indent wrap={false}>
       <button type="button" aria-label="Reset print theme" onclick={resetPrintTheme}>Reset</button>
+    </SettingRow>
+  {/if}
+  {#if onInterfaceFont}
+    <SettingRow label="Interface font" wrap={false}>
+      <SettingChoice id="appearance-font" label="Interface font" value={interfaceFont} options={INTERFACE_FONTS}
+        onchange={value => {
+          const choice = INTERFACE_FONTS.find(option => option.value === value);
+          if (choice) onInterfaceFont?.(choice.value);
+        }} />
     </SettingRow>
   {/if}
   <AnimationSetting />
