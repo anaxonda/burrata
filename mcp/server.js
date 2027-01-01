@@ -220,6 +220,7 @@ async function discoverRegistry(discoveryPath, previous, signal) {
   let discovery;
   try { discovery = await readDiscovery(discoveryPath); }
   catch { return unavailableRegistry('discovery_unavailable', 'PLAYER_NOT_RUNNING'); }
+  let next;
   try {
     const appTools = await fetchAppToolRegistry(discovery, signal);
     const listing = [];
@@ -240,11 +241,11 @@ async function discoverRegistry(discoveryPath, previous, signal) {
       tools.set(tool.name, { inputSchema: definition.inputSchema, timeoutMs: tool.timeoutMs });
     }
     compileRegistryTools(tools, previous.tools);
-    if (!(await discoveryStillCurrent(discoveryPath, discovery))) return changedDiscovery();
-    return { appConnection: 'connected', discovery, tools, listing: [...listing, BRIDGE_STATUS] };
+    next = { appConnection: 'connected', discovery, tools, listing: [...listing, BRIDGE_STATUS] };
   } catch (error) {
-    return registryFailure(error);
+    next = registryFailure(error);
   }
+  return await discoveryStillCurrent(discoveryPath, discovery) ? next : changedDiscovery();
 }
 
 function bridgeStatusResult(appConnection) {
@@ -331,7 +332,12 @@ export function createServer(discoveryPath = defaultDiscoveryPath()) {
   }
 
   const bridgeStatusValidator = fromJsonSchema(DEFAULT_SCHEMA)['~standard'];
-  server.setRequestHandler('tools/list', async () => ({ tools: (await refresh()).listing }));
+  server.setRequestHandler('tools/list', async () => {
+    const observed = await refresh();
+    // A listing is safe to recheck once if it joined a superseded refresh.
+    const current = observed.errorCode === 'DISCOVERY_CHANGED' ? await refresh() : observed;
+    return { tools: current.listing };
+  });
   server.setRequestHandler('tools/call', async ({ params }) => {
     const { name, arguments: args = {} } = params;
     const project = (result) => server.projectCallToolResult(result);

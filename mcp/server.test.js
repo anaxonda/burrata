@@ -214,13 +214,13 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
       for await (const chunk of request) chunks.push(chunk);
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
       requests.push({ instance, path: request.url, authorization: request.headers.authorization, body });
+      if (blockNextRegistry && request.method === 'GET' && request.url === '/v1/commands') {
+        blockNextRegistry = false;
+        await new Promise((release) => events.emit('registry-blocked', release));
+      }
       if (request.headers.authorization !== `Bearer ${activeToken()}`) {
         response.writeHead(401).end(JSON.stringify({ code: 'UNAUTHORIZED', token, path: discoveryPath }));
       } else if (request.method === 'GET' && request.url === '/v1/commands') {
-        if (blockNextRegistry) {
-          blockNextRegistry = false;
-          await new Promise((release) => events.emit('registry-blocked', release));
-        }
         if (mode === 'transient') {
           response.writeHead(503).end(JSON.stringify({ code: 'BUSY', path: discoveryPath }));
         } else {
@@ -249,6 +249,7 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
     env: { ...serverEnvironment, BURRATA_AUTOMATION_FILE: discoveryPath }, stderr: 'pipe',
   });
   const client = new Client({ name: 'burrata-mcp-reconnect-test', version: '1' }, { listChanged: { tools: {
+    autoRefresh: false,
     debounceMs: 0,
     onChanged(error, tools) {
       notifications.push({ error, tools });
@@ -271,10 +272,11 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
     firstApp.listen(0, '127.0.0.1');
     await once(firstApp, 'listening');
     await publish(firstApp, token);
-    // No MCP command triggers this refresh. The SDK subscriber discovers the app.
+    // No MCP command triggers this refresh. Then a client that refreshes
+    // manually can fetch the advertised tools in the same session.
     await started;
-    assert.equal(notifications[0].error, null);
-    assert.deepEqual(notifications[0].tools.map(({ name }) => name), ['search_library', 'change_playlist', 'get_bridge_status']);
+    assert.deepEqual(notifications[0], { error: null, tools: null });
+    assert.deepEqual(await listedNames(), ['search_library', 'change_playlist', 'get_bridge_status']);
 
     const repeatedLists = await Promise.all([listedNames(), listedNames(), listedNames()]);
     assert.ok(repeatedLists.every((names) => names.length === 3));
@@ -298,6 +300,7 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
     assert.equal(postCount(requests), 0, 'the call must not reach either profile after discovery changes');
     assert.deepEqual(await listedNames(), ['search_library', 'get_bridge_status']);
     await publish(firstApp, token);
+    assert.deepEqual(await listedNames(), ['search_library', 'change_playlist', 'get_bridge_status']);
 
     dropWriteResponse = true;
     const writeResult = await call('change_playlist');
@@ -305,9 +308,17 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
     assert.equal(postCount(requests), 1);
     dropWriteResponse = false;
 
-    mode = 'read';
-    await publish(firstApp, readToken);
-    assert.deepEqual(await listedNames(), ['search_library', 'get_bridge_status']);
+    blockNextRegistry = true;
+    const checkingOldCredential = once(events, 'registry-blocked', { signal: AbortSignal.timeout(4_000) });
+    const shrinkingList = listedNames();
+    const [releaseOldCredential] = await checkingOldCredential;
+    try {
+      mode = 'read';
+      await publish(firstApp, readToken);
+    } finally {
+      releaseOldCredential();
+    }
+    assert.deepEqual(await shrinkingList, ['search_library', 'get_bridge_status']);
     const denied = await call('change_playlist');
     assert.equal(denied.structuredContent.code, 'TOOL_UNAVAILABLE');
     assert.match(denied.content[0].text, /refresh the Burrata tool list/i);
