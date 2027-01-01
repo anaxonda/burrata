@@ -276,6 +276,39 @@ describe("RadioView for a guest", () => {
     } finally { canvas.mockRestore(); }
   });
 
+  it("keeps the sorted results, including unlocated stations, available in the expanded map", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const station = { ...found, location: { latitude: 0, longitude: 0 } };
+    const unlocated = { ...found, id: "rb:158796ee-34db-4310-b9b0-d59cfb462136", name: "Dawn" };
+    const onOpen = vi.fn(), onSearch = vi.fn();
+    try {
+      await show({ directory: { search: { ...nothing, query: "Jazz", sort: "name", found: [station, unlocated], mapOpen: true },
+        onOpen, onSearch, resolveLogo: vi.fn().mockResolvedValue(null) } });
+      await import("./RadioStationMap.svelte");
+      await settle();
+      expect(document.querySelector(".map-stations")).toBeNull();
+      document.querySelector<HTMLButtonElement>(".expand-station-map")!.click();
+      await settle();
+      const names = () => [...document.querySelectorAll(".expanded-station-map .open-station strong")].map(el => el.textContent);
+      expect(names()).toEqual(["Dawn", "Jazz Harbour"]);
+      document.querySelector<HTMLButtonElement>('[aria-label="Select Jazz Harbour on map"]')!.click();
+      await settle();
+      expect(names()).toEqual(["Jazz Harbour"]);
+      const showAll = document.querySelector<HTMLButtonElement>(".expanded-station-map .map-results-heading button")!;
+      expect(showAll.textContent).toBe("Show all stations");
+      showAll.click();
+      await settle();
+      expect(names()).toEqual(["Dawn", "Jazz Harbour"]);
+      expect(document.activeElement).toBe(document.querySelector(".expanded-station-map .map-stations"));
+      document.querySelector<HTMLButtonElement>(".expanded-station-map .open-station")!.click();
+      await settle();
+      expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: unlocated.id }));
+      expect(document.querySelector(".expanded-station-map")).toBeNull();
+      expect(onSearch).not.toHaveBeenCalled();
+      expect(mocks.call).not.toHaveBeenCalled();
+    } finally { canvas.mockRestore(); }
+  });
+
   it("remembers only the explicit view and accepts suggested or custom genres without prefetch", async () => {
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     try {

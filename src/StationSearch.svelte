@@ -287,7 +287,7 @@
     {#await loadMap()}
       <div class="map-placeholder" role="status">Loading {mapName}…</div>
     {:then RadioStationMap}
-      <RadioStationMap stations={shown} view={mapView} projection={mapProjection} {expanded}
+      <RadioStationMap stations={shown} {sortedResults} view={mapView} projection={mapProjection} {expanded}
         selectedId={activeResultId} onSelect={selectResult}
         onView={view => { manualMapView = true; mapView = view; announceDraft(); }}
         onOpen={station => chooseFromMap(station, "open")}

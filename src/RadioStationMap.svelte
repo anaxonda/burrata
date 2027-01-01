@@ -4,8 +4,10 @@
   import { clusterStations, limitMapView, mapPinSize, maxMapZoom, stationPoint, worldView, type MapProjection, type MapView } from "./lib/radio-map";
   import { drawRadioGlobe, drawRadioMap } from "./lib/radio-map-render";
 
-  let { stations, view, projection, expanded = false, selectedId, onSelect, onView, onOpen, onPlay }: {
+  let { stations, sortedResults, view, projection, expanded = false, selectedId, onSelect, onView, onOpen, onPlay }: {
     stations: RadioStation[];
+    /** Sorting rows must not change the map's cluster positions or identities. */
+    sortedResults: RadioStation[];
     view: MapView;
     projection: MapProjection;
     expanded?: boolean;
@@ -26,6 +28,15 @@
   const withLocation = $derived(stations.filter(station => stationPoint(station.location)));
   const clusters = $derived(clusterStations(withLocation, view, width || 360, projection, (width || 360) / (globe ? 1 : 2)));
   const selected = $derived(clusters.find(cluster => cluster.stations.some(station => station.id === selectedId)));
+  // The modal makes the normal result rows inert. Keep all loaded stations reachable there,
+  // including stations without coordinates and those on the far side of the globe.
+  const listed = $derived.by(() => {
+    const group = selected;
+    if (!group) return expanded ? sortedResults : null;
+    if (sortedResults === stations || group.stations.length === 1) return group.stations;
+    const ids = new Set(group.stations.map(station => station.id));
+    return sortedResults.filter(station => ids.has(station.id));
+  });
   let drag: { id: number; x: number; y: number; view: MapView } | null = null;
   let dragging = $state(false);
 
@@ -67,6 +78,12 @@
     if (!next || !fromKeyboard) return;
     await tick();
     selectedStations?.focus();
+  }
+
+  async function showAllStations() {
+    onSelect("");
+    await tick();
+    selectedStations?.focus({ preventScroll: true });
   }
 
   function moveDrag(event: PointerEvent & { currentTarget: HTMLCanvasElement }) {
@@ -123,9 +140,15 @@
     {/if}
   </div>
   </div>
-  {#if selected}
-    <ul class="map-stations" id={selectedStationsId} aria-label="Stations at selected location" tabindex="-1" bind:this={selectedStations}>
-      {#each selected.stations as station (station.id)}
+  {#if listed?.length}
+    {#if expanded}
+      <div class="map-results-heading">
+        <h3>{selected ? "At this location" : "Station results"} <span>({listed.length})</span></h3>
+        {#if selected}<button type="button" onclick={showAllStations}>Show all stations</button>{/if}
+      </div>
+    {/if}
+    <ul class="map-stations" id={selectedStationsId} aria-label={selected ? "Stations at selected location" : "Station results"} tabindex="-1" bind:this={selectedStations}>
+      {#each listed as station (station.id)}
         <li>
           <button type="button" class="open-station" onclick={() => onOpen(station)}>
             <strong>{station.name}</strong>
@@ -157,13 +180,18 @@
   .map-pin.pin-active span { background: #e6f8f3; color: #184638; border-color: #184638; outline: 2px solid #e6f8f3; }
   .map-pin:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
   .map-status { margin: 0; color: var(--muted); font-size: 12px; }
+  .map-results-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+  .map-results-heading h3 { margin: 0; font-size: 14px; color: var(--text); }
+  .map-results-heading span { color: var(--muted); font-weight: 400; }
+  .map-results-heading button { min-height: 44px; font-size: 13px; }
   .map-stations { margin: 8px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+  .expanded .map-stations { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); column-gap: 20px; }
   .map-stations li { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
   .map-stations .open-station { display: grid; text-align: start; overflow-wrap: anywhere; background: transparent; min-width: 0; }
   .open-station small { color: var(--muted); }
   @media not (any-pointer: coarse) {
     @container radio-map (min-width: 521px) {
-      .map-controls button, .map-stations button { min-width: 30px; min-height: 30px; }
+      .map-controls button, .map-stations button, .map-results-heading button { min-width: 30px; min-height: 30px; }
     }
   }
   @media (forced-colors: active) {

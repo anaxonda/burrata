@@ -31,11 +31,12 @@ Search by name, country, genre, or a combination. Choose a suggested genre
 or type your own. **Region in results** narrows the loaded stations when
 they report regions. **Popular** sorts those stations by directory votes.
 
-- Choose **Expand** for a larger map or globe. **Restore size** or Escape
-  takes you back to the station rows.
-- Select a marker to see its stations. A number
-  shows how many stations share the marker. Use **+** after selecting one to
-  zoom in around that group.
+- Choose **Expand** for a larger map or globe. The station rows below it
+  keep your current sort, even for stations without a pin. Select a marker
+  to narrow the rows to that location and **Show all stations** to clear it.
+  **Restore size** or Escape returns to the directory.
+- A number shows how many stations share a marker. After selecting one,
+  use **+** to zoom in around that group.
 - Drag the globe to turn it. Zoom in to drag the flat map. The arrow buttons
   move the view using a keyboard or a tap. **Reset view** returns to the world
   view.
