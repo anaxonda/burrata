@@ -8,8 +8,9 @@ import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { apiRequest, CALL_TIMEOUT_MS, defaultDiscoveryPath, MAX_RESULT_TEXT_CHARS, requestErrorCode, requestTimeoutFor } from './server.js';
+import { apiRequest, CALL_TIMEOUT_MS, createServer as createBridge, defaultDiscoveryPath, MAX_RESULT_TEXT_CHARS, requestErrorCode, requestTimeoutFor } from './server.js';
 
 const token = 'fake-full-token-'.repeat(3);
 const readToken = 'fake-read-token-'.repeat(3);
@@ -365,6 +366,136 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
   }
 });
 
+test('conditional registry refresh avoids idle payloads and fails closed on invalid responses or changed authority', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'burrata-mcp-conditional-'));
+  const discoveryPath = join(directory, 'automation.json');
+  const events = new EventEmitter();
+  const requests = [];
+  const readTool = { name: 'search_library', description: 'Search library.', scope: 'read', inputSchema: schema };
+  const writeTool = { name: 'change_playlist', description: 'Change playlist.', scope: 'control' };
+  let credential = token;
+  let mode = 'full';
+  const app = createHttpServer((request, response) => {
+    const conditional = request.headers['if-none-match'];
+    const tag = mode === 'read' ? 'W/"read-view"' : 'W/"full-view"';
+    const observe = (status, body = '', headers = {}) => {
+      const receipt = { path: request.url, conditional, status, bodyBytes: Buffer.byteLength(body) };
+      requests.push(receipt);
+      response.writeHead(status, headers).end(body);
+      events.emit('response', receipt);
+    };
+    if (request.headers.authorization !== `Bearer ${credential}` || mode === 'revoked') {
+      observe(401);
+    } else if (request.method !== 'GET' || request.url !== '/v1/commands') {
+      observe(404);
+    } else if (mode === 'mismatched' || mode === 'missing' || mode === 'unsolicited') {
+      observe(304, '', mode === 'missing' ? {} : { etag: mode === 'mismatched' ? '"wrong-tag"' : tag });
+    } else if (conditional === tag && mode !== 'malformed') {
+      observe(304, '', { etag: tag });
+    } else {
+      const body = JSON.stringify({ tools: mode === 'read' ? [readTool] : [readTool, writeTool] });
+      observe(200, body, { etag: mode === 'malformed' ? 'broken tag' : tag });
+    }
+  });
+
+  let bridge;
+  let client;
+  let notifications = 0;
+  const start = async () => {
+    bridge = createBridge(discoveryPath);
+    client = new Client({ name: 'burrata-mcp-conditional-test', version: '1' }, {
+      listChanged: { tools: { autoRefresh: false, debounceMs: 0, onChanged: () => {
+        notifications++;
+        events.emit('changed');
+      } } },
+    });
+    const [clientTransport, bridgeTransport] = InMemoryTransport.createLinkedPair();
+    await bridge.connect(bridgeTransport);
+    await client.connect(clientTransport);
+  };
+  const close = async () => {
+    await client?.close();
+    await bridge?.close();
+    client = undefined;
+    bridge = undefined;
+  };
+  const publish = () => writeFile(discoveryPath, JSON.stringify({
+    url: `http://127.0.0.1:${app.address().port}/automation`, token: credential,
+  }));
+  const listed = async () => (await client.listTools()).tools.map(({ name }) => name);
+  const status = async () => (await client.callTool({ name: 'get_bridge_status' })).structuredContent.appConnection;
+  const expectFull = async () => assert.deepEqual(await listed(), ['search_library', 'change_playlist', 'get_bridge_status']);
+
+  try {
+    app.listen(0, '127.0.0.1');
+    await once(app, 'listening');
+    await publish();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await start();
+    await expectFull();
+    assert.equal(requests.at(-1).conditional, undefined);
+    assert.ok(requests.at(-1).bodyBytes > 0);
+
+    const idleReply = once(events, 'response', { signal: AbortSignal.timeout(4_000) });
+    t.mock.timers.tick(30_000);
+    const [idle] = await idleReply;
+    assert.deepEqual(idle, { path: '/v1/commands', conditional: 'W/"full-view"', status: 304, bodyBytes: 0 });
+    await expectFull();
+    assert.equal(notifications, 0);
+
+    const changed = once(events, 'changed', { signal: AbortSignal.timeout(4_000) });
+    mode = 'read';
+    t.mock.timers.tick(30_000);
+    await changed;
+    assert.equal(requests.at(-1).status, 200, 'changed scope is reloaded by the idle check');
+    assert.deepEqual(await listed(), ['search_library', 'get_bridge_status']);
+    const denied = await client.callTool({ name: 'change_playlist' });
+    assert.equal(denied.structuredContent.code, 'TOOL_UNAVAILABLE');
+
+    mode = 'revoked';
+    assert.equal(await status(), 'unauthorized');
+    mode = 'full';
+    await expectFull();
+    assert.equal(requests.at(-1).conditional, undefined, 'revocation drops the old tag');
+
+    for (const invalid of ['mismatched', 'missing']) {
+      mode = invalid;
+      assert.equal(await status(), 'invalid_registry');
+      assert.equal(requests.at(-1).conditional, 'W/"full-view"');
+      mode = 'full';
+      await expectFull();
+      assert.equal(requests.at(-1).conditional, undefined);
+    }
+    mode = 'malformed';
+    await expectFull();
+    await expectFull();
+    assert.equal(requests.at(-1).conditional, undefined, 'a malformed tag is never echoed');
+
+    mode = 'full';
+    await expectFull();
+    credential = readToken;
+    mode = 'read';
+    await publish();
+    assert.deepEqual(await listed(), ['search_library', 'get_bridge_status']);
+    assert.equal(requests.at(-1).conditional, undefined, 'a new token cannot inherit the previous tag');
+
+    await close();
+    await start();
+    mode = 'unsolicited';
+    assert.equal(await status(), 'invalid_registry');
+    assert.equal(requests.at(-1).conditional, undefined, 'a restarted transport begins with no registry');
+    mode = 'read';
+    assert.deepEqual(await listed(), ['search_library', 'get_bridge_status']);
+    assert.equal(requests.at(-1).status, 200);
+    assert.ok(requests.every(({ path }) => path === '/v1/commands'), 'no listing failure dispatches an app tool or falls back');
+  } finally {
+    await close();
+    t.mock.timers.reset();
+    if (app.listening) await new Promise((done) => app.close(done));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('closing stdio interrupts a registry request and exits without waiting for the poll or request timer', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'burrata-mcp-shutdown-'));
   const discoveryPath = join(directory, 'automation.json');
@@ -554,10 +685,16 @@ test('timeouts and unavailable app errors stay distinct without waiting for the 
       reject(signal.reason);
     }, { once: true });
   });
-  await assert.rejects(
-    apiRequest(discovery, '/automation/call', {}, { timeoutMs: 2, fetchImpl }),
-    (error) => requestErrorCode(error) === 'REQUEST_TIMEOUT',
-  );
+  // A real HTTP request keeps the event loop alive. The fake fetch has only an unref'ed timeout signal.
+  const pendingRequest = setTimeout(() => {}, 1_000);
+  try {
+    await assert.rejects(
+      apiRequest(discovery, '/automation/call', {}, { timeoutMs: 2, fetchImpl }),
+      (error) => requestErrorCode(error) === 'REQUEST_TIMEOUT',
+    );
+  } finally {
+    clearTimeout(pendingRequest);
+  }
 });
 
 test('reviewed playlist MCP tools forward explicit tokens and reject raw candidate payloads', async () => {

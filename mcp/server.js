@@ -133,10 +133,21 @@ function invalidRegistry() {
   return Object.assign(new Error('Invalid Burrata automation tool registry'), { code: 'INVALID_REGISTRY' });
 }
 
-async function fetchAppToolRegistry(discovery, signal) {
-  let { response, payload } = await apiRequest(discovery, REGISTRY_ENDPOINT, {}, { signal });
+function registryTag(response) {
+  const tag = response.headers.get('etag');
+  return tag && tag.length <= 128 && /^(?:W\/)?"[!#-~]*"$/.test(tag) ? tag : undefined;
+}
+
+async function fetchAppToolRegistry(discovery, signal, etag) {
+  const options = etag ? { headers: { 'if-none-match': etag } } : {};
+  let { response, payload } = await apiRequest(discovery, REGISTRY_ENDPOINT, options, { signal });
+  const detailed = response.status !== 404;
+  if (response.status === 304) {
+    if (!etag || registryTag(response) !== etag) throw invalidRegistry();
+    return null;
+  }
   // An app without the detailed listing answers 404; any other failure is real.
-  if (response.status === 404) ({ response, payload } = await apiRequest(discovery, LEGACY_REGISTRY_ENDPOINT, {}, { signal }));
+  if (!detailed) ({ response, payload } = await apiRequest(discovery, LEGACY_REGISTRY_ENDPOINT, {}, { signal }));
   if (!response.ok) {
     const code = payload?.code === 'PLAYER_NOT_RUNNING' || payload?.error?.code === 'PLAYER_NOT_RUNNING'
       ? 'PLAYER_NOT_RUNNING' : 'NETWORK_UNAVAILABLE';
@@ -155,11 +166,12 @@ async function fetchAppToolRegistry(discovery, signal) {
     if (tool.annotations != null && (typeof tool.annotations !== 'object' || Array.isArray(tool.annotations))) throw invalidRegistry();
     names.add(tool.name);
   }
-  return payload.tools;
+  return { tools: payload.tools, etag: detailed ? registryTag(response) : undefined };
 }
 
 export async function fetchToolRegistry(discoveryPath = defaultDiscoveryPath()) {
-  return fetchAppToolRegistry(await readDiscovery(discoveryPath));
+  const listing = await fetchAppToolRegistry(await readDiscovery(discoveryPath));
+  return listing.tools;
 }
 
 function unavailableRegistry(appConnection, errorCode = 'NETWORK_UNAVAILABLE') {
@@ -222,30 +234,35 @@ async function discoverRegistry(discoveryPath, previous, signal) {
   catch { return unavailableRegistry('discovery_unavailable', 'PLAYER_NOT_RUNNING'); }
   let next;
   try {
-    const appTools = await fetchAppToolRegistry(discovery, signal);
-    const listing = [];
-    const tools = new Map();
-    for (const tool of appTools) {
-      if (tool.name === BRIDGE_STATUS.name) continue;
-      const definition = {
-        name: tool.name,
-        ...(typeof tool.title === 'string' ? { title: tool.title } : {}),
-        description: tool.description,
-        inputSchema: tool.inputSchema ?? DEFAULT_SCHEMA,
-        ...(tool.annotations ? { annotations: tool.annotations } : tool.scope === 'read' ? { annotations: { readOnlyHint: true } } : {}),
-      };
-      if (definition.inputSchema.type !== 'object' || JSON.stringify(definition).includes(discovery.token)) {
-        throw invalidRegistry();
-      }
-      listing.push(definition);
-      tools.set(tool.name, { inputSchema: definition.inputSchema, timeoutMs: tool.timeoutMs });
-    }
-    compileRegistryTools(tools, previous.tools);
-    next = { appConnection: 'connected', discovery, tools, listing: [...listing, BRIDGE_STATUS] };
+    const etag = isDeepStrictEqual(previous.discovery, discovery) ? previous.etag : undefined;
+    const fetched = await fetchAppToolRegistry(discovery, signal, etag);
+    next = fetched === null ? { ...previous } : projectRegistry(discovery, fetched, previous.tools);
   } catch (error) {
     next = registryFailure(error);
   }
   return await discoveryStillCurrent(discoveryPath, discovery) ? next : changedDiscovery();
+}
+
+function projectRegistry(discovery, fetched, previousTools) {
+  const listing = [];
+  const tools = new Map();
+  for (const tool of fetched.tools) {
+    if (tool.name === BRIDGE_STATUS.name) continue;
+    const definition = {
+      name: tool.name,
+      ...(typeof tool.title === 'string' ? { title: tool.title } : {}),
+      description: tool.description,
+      inputSchema: tool.inputSchema ?? DEFAULT_SCHEMA,
+      ...(tool.annotations ? { annotations: tool.annotations } : tool.scope === 'read' ? { annotations: { readOnlyHint: true } } : {}),
+    };
+    if (definition.inputSchema.type !== 'object' || JSON.stringify(definition).includes(discovery.token)) {
+      throw invalidRegistry();
+    }
+    listing.push(definition);
+    tools.set(tool.name, { inputSchema: definition.inputSchema, timeoutMs: tool.timeoutMs });
+  }
+  compileRegistryTools(tools, previousTools);
+  return { appConnection: 'connected', discovery, etag: fetched.etag, tools, listing: [...listing, BRIDGE_STATUS] };
 }
 
 function bridgeStatusResult(appConnection) {
@@ -315,8 +332,10 @@ export function createServer(discoveryPath = defaultDiscoveryPath()) {
     if (pendingRefresh) return pendingRefresh;
     if (lifetime.signal.aborted) return Promise.resolve(registry);
     clearTimeout(pollTimer);
-    pendingRefresh = discoverRegistry(discoveryPath, registry, lifetime.signal).then((next) => {
-      publish(next);
+    const previous = registry;
+    pendingRefresh = discoverRegistry(discoveryPath, previous, lifetime.signal).then((next) => {
+      // An in-flight app call may have revoked this observation before the GET returned.
+      if (registry === previous) publish(next);
       registryObserved = true;
       return registry;
     }).finally(() => {

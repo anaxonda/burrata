@@ -89,6 +89,7 @@ fn tool_names(listing: &Value) -> Vec<String> {
 
 pub async fn run(target: &Target) {
     tools_listing_hides_ui_tools(target).await;
+    conditional_listing_rechecks_bearer_scope(target).await;
     reads_seeded_data(target).await;
     control_call_with_dry_run(target).await;
     ui_only_tool_is_unsupported(target).await;
@@ -144,6 +145,56 @@ async fn tools_listing_hides_ui_tools(target: &Target) {
     let read_names = tool_names(&read);
     assert!(read_names.iter().any(|name| name == "library_stats"));
     assert!(!read_names.iter().any(|name| name == "create_playlist"));
+}
+
+async fn conditional_listing_rechecks_bearer_scope(target: &Target) {
+    use reqwest::header::{ETAG, IF_NONE_MATCH};
+    use reqwest::StatusCode;
+
+    let client = Target::client();
+    let commands = || client.get(format!("{}/v1/commands", target.base));
+    let full = commands()
+        .bearer_auth(&target.full_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(full.status(), StatusCode::OK);
+    let tag = full.headers()[ETAG].clone();
+    let full_tools: Value = full.json().await.unwrap();
+    assert!(tool_names(&full_tools)
+        .iter()
+        .any(|name| name == "create_playlist"));
+
+    let current = commands()
+        .bearer_auth(&target.full_token)
+        .header(IF_NONE_MATCH, tag.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(current.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(current.headers()[ETAG], tag);
+    assert!(current.bytes().await.unwrap().is_empty());
+
+    let denied = commands()
+        .header(IF_NONE_MATCH, tag.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert!(!denied.headers().contains_key(ETAG));
+
+    let narrowed = commands()
+        .bearer_auth(&target.read_token)
+        .header(IF_NONE_MATCH, tag.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(narrowed.status(), StatusCode::OK);
+    assert_ne!(narrowed.headers()[ETAG], tag);
+    let read_tools: Value = narrowed.json().await.unwrap();
+    assert!(!tool_names(&read_tools)
+        .iter()
+        .any(|name| name == "create_playlist"));
 }
 
 async fn reads_seeded_data(target: &Target) {

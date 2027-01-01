@@ -15,8 +15,8 @@ use axum::{
     Json, Router,
 };
 use burrata_service::{
-    auth, catalog, envelope, envelope::ToolCall, events::EventBus, events_http, CommandError,
-    Principal, Request,
+    auth, catalog, catalog_http, envelope, envelope::ToolCall, events::EventBus, events_http,
+    CommandError, Principal, Request,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -161,17 +161,13 @@ async fn list_tools(State(state): State<HttpState>, headers: HeaderMap) -> impl 
 async fn list_commands(State(state): State<HttpState>, headers: HeaderMap) -> impl IntoResponse {
     let Some(principal) = credential_scope(&state.tokens, &headers) else {
         if device_credential(&state.remote, &headers) {
-            return remote_http::listing_response(&state.remote, &headers, true);
+            return remote_http::listing_response(&state.remote, &headers, true).into_response();
         }
-        return unauthorized_list();
+        return unauthorized_list().into_response();
     };
-    let commands: Vec<Value> = catalog::registry()
-        .list()
-        .iter()
-        .filter(|spec| principal.allows(Some(spec.scope)) && state.service.lists(spec, true))
-        .map(burrata_service::CommandSpec::command_definition)
-        .collect();
-    (StatusCode::OK, Json(json!({"tools":commands})))
+    catalog_http::detailed_listing(&headers, |spec| {
+        principal.allows(Some(spec.scope)) && state.service.lists(spec, true)
+    })
 }
 
 async fn call_tool(

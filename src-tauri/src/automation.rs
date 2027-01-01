@@ -7425,17 +7425,13 @@ async fn list_commands(
         return (
             StatusCode::UNAUTHORIZED,
             Json(burrata_service::envelope::unauthorized_list_body()),
-        );
+        )
+            .into_response();
     };
     let ui_control = s.ui_control_enabled();
-    let commands: Vec<Value> = burrata_service::catalog::registry()
-        .list()
-        .iter()
-        .filter(|spec| scope.principal().allows(Some(spec.scope)))
-        .filter(|spec| ui_control || !spec.drives_ui())
-        .map(burrata_service::CommandSpec::command_definition)
-        .collect();
-    (StatusCode::OK, Json(json!({"tools":commands})))
+    burrata_service::catalog_http::detailed_listing(&headers, |spec| {
+        scope.principal().allows(Some(spec.scope)) && (ui_control || !spec.drives_ui())
+    })
 }
 
 impl burrata_service::Handler for AutomationService {
