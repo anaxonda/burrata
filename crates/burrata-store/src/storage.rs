@@ -10636,6 +10636,28 @@ impl Store {
         rows.map(|row| hydrate_asset(self.hooks.as_ref(), &conn, decode(row.map_err(err)?)?))
             .collect()
     }
+    /// The stored content hash of each of these files that still exists.
+    pub fn asset_hashes(
+        &self,
+        asset_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT hash FROM local_assets WHERE id=?1")
+            .map_err(err)?;
+        let mut hashes = std::collections::HashMap::new();
+        for id in asset_ids {
+            if let Some(hash) = stmt
+                .query_row([id], |row| row.get(0))
+                .optional()
+                .map_err(err)?
+            {
+                hashes.insert(id.clone(), hash);
+            }
+        }
+        Ok(hashes)
+    }
+
     pub fn list_assets_by_ids(&self, asset_ids: &[String]) -> Result<Vec<LocalAsset>> {
         if asset_ids.len() > 200 {
             return Err("At most 200 asset IDs may be queried at once".into());

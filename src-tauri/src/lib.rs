@@ -1315,14 +1315,21 @@ fn ack_factory_reset(state: State<'_, AppState>, reset_id: uuid::Uuid) -> Result
     factory_reset::acknowledge(&state.profile_dir, reset_id)
 }
 
-// Async + blocking pool: counting pending source preparation reads the whole
-// library, and a synchronous command would run on (and freeze) the main thread.
+// Only the review panel asks for counts; they read many rows, so async + the
+// blocking pool: a synchronous command would run on (and freeze) the main thread.
 #[tauri::command]
 async fn get_restore_work_policy(
     state: State<'_, AppState>,
+    panel: Option<bool>,
 ) -> Result<restore_work_policy::RestoreWorkPolicyState> {
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || restore_work_policy::state(&store))
+    tokio::task::spawn_blocking(move || {
+        if panel == Some(true) {
+            restore_work_policy::panel(&store)
+        } else {
+            Ok(restore_work_policy::flags(&store))
+        }
+    })
         .await
         .map_err(|error| error.to_string())?
 }
