@@ -470,13 +470,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import AlternativeSourceNotice from "./AlternativeSourceNotice.svelte";
   import WaveformSeek from "./WaveformSeek.svelte";
   import StreamMediaAnalysisSettings from "./StreamMediaAnalysisSettings.svelte";
-  let nowPlayingViewLoad: Promise<typeof import("./NowPlayingView.svelte").default> | undefined;
-  function loadNowPlayingView() {
-    return nowPlayingViewLoad ??= import("./NowPlayingView.svelte").then(module => module.default).catch(error => {
-      nowPlayingViewLoad = undefined;
-      throw error;
-    });
-  }
+  import { onDemand, warmPhoneSearch } from "./lib/view-loading";
+  const loadNowPlayingView = onDemand(() => import("./NowPlayingView.svelte").then(module => module.default));
+  const loadLyricsPanel = onDemand(() => import("./LyricsPanel.svelte").then(module => module.default));
   import { artistCorroboratedByAlbum, artistFromSong, createTrackArtistInformationLoader } from "./lib/track-information";
   import { createRecordingInformationLoader, isrcFromTrack, type RecordingReleaseInfo } from "./lib/recording-information";
   import { requestSoulseekHelp } from "./lib/soulseek-help";
@@ -716,7 +712,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DownloadWatches from "./DownloadWatches.svelte";
   let activeDownloadWatchCount = $state(0);
   let showSavedSoulseekSearches = $state(false);
-  import LyricsPanel from "./LyricsPanel.svelte";
   import { songLanguage } from "./lib/lyrics-words";
   import LyricsLookupSettings from "./LyricsLookupSettings.svelte";
   import { translationModel, type TaskModels } from "./lib/ai-tasks";
@@ -1434,15 +1429,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     printTheme = next;
     savePrintTheme(next);
   }
+  // Keep the common Search tab quick without loading every secondary page at once.
+  onMount(() => isPhone() ? warmPhoneSearch(loadSearchPanel) : undefined);
   // Follow the downloads running on the server (web UI and remote mode) so their import status is not missed while no panel is open.
-  // Phone: fetch the other pages' code while idle, so the first visit to Search, Library or Radio does not wait on a chunk.
-  onMount(() => {
-    if (!isPhone()) return;
-    const warm = () => { for (const load of [loadSearchPanel, loadLibraryBrowser, loadRadioView, loadArtistPage, loadDirectoryBrowser, loadNowPlayingView]) void load().catch(() => undefined); };
-    const idle = (window as unknown as { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number }).requestIdleCallback;
-    const handle = idle ? idle(warm, { timeout: 4000 }) : window.setTimeout(warm, 2500);
-    return () => { if (!idle) clearTimeout(handle); };
-  });
   $effect(() => !startupPending && capabilities().tauri && !serverClient() ? downloadLink.start() : undefined);
   onMount(() => (serverClient() ? (void loadServerName(), serverDownloads.start()) : undefined));
   async function saveAutoPickDownloadSource(value: boolean) {
@@ -13295,7 +13284,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         else if (request.panel === "closed") { showFullNowPlaying = false; openPlayerPanel(null); }
         else if (request.panel !== "lyrics") openPlayerPanel(request.panel);
         void tick().then(async () => {
-          if (request.panel === "lyrics") await tick();
+          if (request.panel === "lyrics" && showFullscreenLyrics && playingTrack) {
+            await loadLyricsPanel().catch(() => undefined);
+            await tick();
+          }
           const expanded = request.panel === "now-playing" || request.panel === "now-playing-details";
           if (expanded && showFullNowPlaying && playingTrack) {
             await loadNowPlayingView().catch(() => undefined);
@@ -16542,9 +16534,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   {#snippet playerLyrics(inline: boolean)}
   {#if playingTrack}
+    {#await loadLyricsPanel()}
+      <div class="lazy-view-status" role="status">Loading lyrics…</div>
+    {:then LyricsPanel}
     <LyricsPanel outputDelayMs={visualDelayMs} onStation={stationPlaying} radio={radioLyrics} onRadioLyricsShown={radioLyricsShown} sample={visualSample} playing={!paused && !bufferingAudio} playbackIdentity={lyricsClockIdentity} transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={remoteParty ? undefined : seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={chapterAbsolutePosition(playingTrack, position)} fullscreenRequested={!inline} inlineRequested={inline} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
       loadLyrics={() => timingLyrics ? Promise.resolve(timingLyrics) : loadCurrentLyrics()} findLyrics={page.lyrics ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined}
       translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} {translationFallbackAvailable} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} wordLookup={remoteParty ? null : { manage: hostTools, translate: hostTools, explain: hostTools && wordExplanationAvailable, words: hostTools && !lyricsTranslationByModel, ai: hostTools ? lyricsTranslationModel : null, reload: async () => setLyricsTranslation(await call<LyricsTranslationStatus>("get_connections")) }} openTranslationSettings={hostTools ? openTranslationSettings : undefined} />
+    {:catch}
+      <Dialog title="Lyrics" size="sm" onClose={() => {
+        if (inline) selectPhonePanel(null);
+        else { showFullscreenLyrics = false; void tick().then(() => lyricsButton?.focus()); }
+      }}>
+        <p role="alert">Could not load the lyrics panel. Close and reopen it to retry.</p>
+      </Dialog>
+    {/await}
   {/if}
   {/snippet}
   {#if showFullscreenLyrics}{@render playerLyrics(false)}{/if}
