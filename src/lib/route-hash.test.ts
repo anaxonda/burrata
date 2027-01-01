@@ -13,6 +13,7 @@ describe("route hash codec", () => {
       [{ view: "settings", settingsCategory: "playback", settingsHome: false }, "#/settings/playback"],
       [{ view: "search", query: "a b" }, "#/search/a%20b"],
       [{ view: "history" }, "#/history"],
+      [{ view: "works", query: "private draft" }, "#/works"],
     ];
     for (const [source, hash] of cases) expect(encodeRouteHash(source)).toBe(hash);
     expect(parseRouteHash("#/artist/musicbrainz/db76f244-049f")).toEqual({ kind: "artist", provider: "musicbrainz", id: "db76f244-049f" });
@@ -21,6 +22,7 @@ describe("route hash codec", () => {
     expect(parseRouteHash("#/settings/playback")).toEqual({ kind: "settings", category: "playback" });
     expect(parseRouteHash("#/search/a%20b")).toEqual({ kind: "search", query: "a b" });
     expect(parseRouteHash("#/radio")).toEqual({ kind: "radio" });
+    expect(parseRouteHash("#/works")).toEqual({ kind: "works" });
   });
 
   it("sends unknown, malformed and incomplete addresses home", () => {

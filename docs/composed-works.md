@@ -1,5 +1,7 @@
 # Browse works and scores
 
+In **Search**, choose **Works**. **Saved works** accepts a composer, work or movement title, or catalogue number. Open a match to see its performances in **Library → Composers**. **MusicBrainz composers** searches public artist names. Select the matching composer to browse their credited compositions. Listening guests with **Search online** can use the MusicBrainz option.
+
 Open an artist with a confirmed MusicBrainz identity and choose **Browse MusicBrainz works** on Overview. The same control is available on a linked composer in **Library → Composers**. A saved work with an exact MusicBrainz identity offers **Explore on MusicBrainz**.
 
 Choose a work to see its composer credits, catalogue numbers, parent works and ordered parts. Open a part to browse it separately. **Show linked recordings** loads recording credits and relationships, including live and partial performance labels supplied by MusicBrainz. Use **Load more** to continue through the catalogue. MusicBrainz coverage varies by work. Burrata shows available local performances when it can relate the saved work to the same MusicBrainz work ID.

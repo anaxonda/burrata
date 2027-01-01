@@ -56,7 +56,7 @@ export type ResultType = (typeof RESULT_TYPES)[number]["id"];
 
 export const MUSIC_DISCOVERY_TYPES = [{ id: "all", label: "All" }, ...RESULT_TYPES] as const;
 const DISCOVERY_DESTINATIONS = [
-  { id: "radio", label: "Radio" }, { id: "concerts", label: "Concerts" }, { id: "venues", label: "Venues" },
+  { id: "radio", label: "Radio" }, { id: "concerts", label: "Concerts" }, { id: "venues", label: "Venues" }, { id: "works", label: "Works" },
 ] as const;
 type DiscoveryDestinationItem = (typeof DISCOVERY_DESTINATIONS)[number];
 export type DiscoveryDestination = DiscoveryDestinationItem["id"];

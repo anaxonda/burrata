@@ -1,16 +1,16 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import PageError from "./PageError.svelte";
   import { webDevice } from "./lib/web-device.svelte";
   import {
     canonicalMusicBrainzId, imslpSearchUrl, musicBrainzPage,
-    type WorkCredit, type WorkDetails, type WorkPage, type WorkPerformerRole, type WorkRecording, type WorkRef, type WorkSummary,
+    type WorkBrowserSnapshot, type WorkCredit, type WorkDetails, type WorkPage, type WorkPerformerRole, type WorkRecording, type WorkRef, type WorkSummary,
   } from "./lib/composed-works";
   import { classicalTextMatches, isLocalTrack, type CallFn, type ClassicalRecording, type LibraryWork } from "./lib/classical-library";
 
   let {
     call, composerName, artistMbid = null, initialWork = null, localWorks = [], showComposerScores = true,
-    loadLocalWorks, onOpenLocalWork, onPlayLocalRecording, onOpenArtist,
+    loadLocalWorks, onOpenLocalWork, onPlayLocalRecording, onOpenArtist, initialState, beforeWorkNavigation, onWorkBack,
   }: {
     call: CallFn;
     composerName: string;
@@ -22,6 +22,9 @@
     onOpenLocalWork?: (work: LibraryWork) => void;
     onPlayLocalRecording?: (recording: ClassicalRecording) => void | Promise<void>;
     onOpenArtist?: (credit: WorkCredit) => void | Promise<void>;
+    initialState?: WorkBrowserSnapshot | null;
+    beforeWorkNavigation?: () => void;
+    onWorkBack?: () => void;
   } = $props();
 
   const pageSize = 25;
@@ -31,20 +34,21 @@
   const canBrowse = $derived(!webDevice.party && (webDevice.active?.guest
     ? webDevice.allowed.search
     : webDevice.hostTool("list_composer_works")));
-  let opened = $state(false);
-  let works = $state.raw<WorkSummary[]>([]);
-  let worksOffset = $state<number | null>(0);
+  const restored = untrack(() => canBrowse ? initialState : null);
+  let opened = $state(restored?.opened ?? false);
+  let works = $state.raw<WorkSummary[]>(restored?.works ?? []);
+  let worksOffset = $state<number | null>(restored?.worksOffset === undefined ? 0 : restored.worksOffset);
   let worksBusy = $state(false);
-  let worksError = $state(false);
-  let openedWork = $state.raw<Pick<WorkRef, "mbid" | "title"> | null>(null);
-  let history = $state.raw<Pick<WorkRef, "mbid" | "title">[]>([]);
-  let detail = $state.raw<WorkDetails | null>(null);
+  let worksError = $state(restored?.worksError ?? false);
+  let openedWork = $state.raw<Pick<WorkRef, "mbid" | "title"> | null>(restored?.openedWork ?? null);
+  let history = $state.raw<Pick<WorkRef, "mbid" | "title">[]>(restored?.history ?? []);
+  let detail = $state.raw<WorkDetails | null>(restored?.detail ?? null);
   let detailBusy = $state(false);
-  let detailError = $state(false);
-  let recordings = $state.raw<WorkRecording[]>([]);
-  let recordingOffset = $state<number | null>(0);
-  let performerQuery = $state("");
-  let performerRole = $state<WorkPerformerRole | "any">("any");
+  let detailError = $state(restored?.detailError ?? false);
+  let recordings = $state.raw<WorkRecording[]>(restored?.recordings ?? []);
+  let recordingOffset = $state<number | null>(restored?.recordingOffset === undefined ? 0 : restored.recordingOffset);
+  let performerQuery = $state(restored?.performerQuery ?? "");
+  let performerRole = $state<WorkPerformerRole | "any">(restored?.performerRole ?? "any");
   const roleLabel = { ensemble: "Ensemble", conductor: "Conductor", performer: "Performer" };
   const visibleRecordings = $derived(recordings.filter(recording => {
     const performers = recording.performers ?? [];
@@ -56,8 +60,8 @@
     return matching.length > 0 && classicalTextMatches(performerQuery, ...matching.map(performer => performer.artist.name));
   }));
   let recordingsBusy = $state(false);
-  let recordingsError = $state(false);
-  let recordingsOpened = $state(false);
+  let recordingsError = $state(restored?.recordingsError ?? false);
+  let recordingsOpened = $state(restored?.recordingsOpened ?? false);
   let localResult = $state.raw<readonly LibraryWork[]>([]);
   let localBusy = $state(false);
   let localError = $state(false);
@@ -130,7 +134,13 @@
     return page.hasMore && typeof next === "number" && Number.isInteger(next) && next > offset ? next : null;
   }
 
-  async function openPanel() {
+  export function captureNavigation(): WorkBrowserSnapshot {
+    return { opened, works, worksOffset, worksError: worksError || worksBusy,
+      openedWork, history, detail, detailError: detailError || detailBusy, recordings, recordingOffset, recordingsOpened,
+      recordingsError: recordingsError || recordingsBusy, performerQuery, performerRole };
+  }
+
+  export async function openPanel() {
     if (opened) return close();
     if (!canBrowse || (!composerId && !initialId)) return;
     opened = true;
@@ -173,7 +183,10 @@
   async function openWork(work: Pick<WorkRef, "mbid" | "title">, remember = true) {
     const mbid = canonicalMusicBrainzId(work.mbid);
     if (!mbid || (remember && openedWork?.mbid === mbid)) return;
-    if (remember && openedWork) history = [...history, openedWork];
+    if (remember) {
+      beforeWorkNavigation?.();
+      if (openedWork) history = [...history, openedWork].slice(-24);
+    }
     resetDetail();
     const generation = detailGeneration;
     openedWork = { mbid, title: work.title };
@@ -262,7 +275,7 @@
   <div class:work-panel={opened} id={region} hidden={!opened} aria-busy={worksBusy || detailBusy}>
     {#if opened}
       {#if openedWork}
-        <button type="button" onclick={() => void backToWorks()}>{history.length ? "Back to previous work" : initialId ? "Close work" : "Back to works"}</button>
+        <button type="button" onclick={() => onWorkBack ? onWorkBack() : void backToWorks()}>{history.length ? "Back to previous work" : initialId ? "Close work" : "Back to works"}</button>
         <h2 bind:this={workHeading} tabindex="-1">{detail?.title ?? openedWork.title}</h2>
         {#if detailBusy}<p role="status">Loading work…</p>{/if}
         {#if detailError}
