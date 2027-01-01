@@ -1,5 +1,7 @@
 //! Exact MusicBrainz place evidence and optional public ListenBrainz popularity.
 use super::{lucene_escape, valid_mbid, ArtistRef, ArtistService, PROFILE_TTL, SEARCH_TTL};
+use burrata_core::matching;
+use icu_normalizer::ComposingNormalizerBorrowed;
 use reqwest::{header, redirect, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,6 +17,8 @@ const ARTIST_SEARCH: &str = "artists.places.musicbrainz.artist-search.v1";
 const POPULARITY_URL: &str = "https://api.listenbrainz.org/1/popularity/artist";
 const POPULARITY_CACHE: &str = "artists.places.listenbrainz.popularity.v1";
 const MAX_POPULARITY_BYTES: usize = 32 * 1024;
+const MAX_GENRE_QUERY: usize = 80;
+const MAX_REPORTED_GENRES: usize = 32;
 pub const MAX_PLACE_PAGE: u32 = 25;
 pub const MAX_PLACE_OFFSET: u32 = 1_000;
 pub const MAX_POPULARITY_ARTISTS: usize = 50;
@@ -33,6 +37,37 @@ pub enum PlaceRelationship {
     Any,
     Begin,
     Associated,
+}
+
+/// One literal tag search and its normalized word boundaries for verification.
+pub struct PlaceGenre {
+    label: String,
+    words: String,
+}
+
+impl PlaceGenre {
+    pub fn parse(value: &str) -> Result<Self, PlaceError> {
+        let value = value.trim();
+        if !(1..=MAX_GENRE_QUERY).contains(&value.chars().count())
+            || value.chars().any(char::is_control)
+        {
+            return Err(PlaceError::Invalid);
+        }
+        let words = matching::normalize(value);
+        if words.is_empty() {
+            return Err(PlaceError::Invalid);
+        }
+        Ok(Self {
+            label: ComposingNormalizerBorrowed::new_nfc()
+                .normalize(&value.to_lowercase())
+                .into_owned(),
+            words: format!(" {words} "),
+        })
+    }
+
+    fn matches(&self, tag_words: &str) -> bool {
+        format!(" {tag_words} ").contains(&self.words)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -66,6 +101,7 @@ pub struct ArtistPlace {
     pub begin_area: Option<ArtistArea>,
     pub associated_area: Option<ArtistArea>,
     pub associated_country_code: Option<String>,
+    pub genres: Vec<String>,
     pub matched_begin: bool,
     pub matched_associated: bool,
 }
@@ -138,11 +174,13 @@ impl ArtistService {
         &self,
         area_mbid: &str,
         relationship: PlaceRelationship,
+        genre: Option<&str>,
         offset: u32,
         limit: u32,
     ) -> Result<(ArtistArea, PlacePage<ArtistPlace>), PlaceError> {
         validate_page(offset, limit)?;
         let id = normalized_mbid(area_mbid).ok_or(PlaceError::Invalid)?;
+        let genre = genre.map(PlaceGenre::parse).transpose()?;
         let payload = self
             .musicbrainz_json(
                 &format!("area/{id}"),
@@ -154,13 +192,18 @@ impl ArtistService {
             .await
             .map_err(|_| PlaceError::Unavailable)?;
         let area = matches_area(&payload, &id).ok_or(PlaceError::InvalidResponse)?;
-        let query = artist_place_term(&area, relationship);
+        let query = artist_place_term(&area, relationship, genre.as_ref());
         let payload = self
             .place_search("artist", &query, ARTIST_SEARCH, offset, limit)
             .await?;
         let page = parse_page(&payload, "artists", offset, limit, |row| {
-            let mut artist =
-                parse_artist_place(row, &id, area.association_country_code(), relationship)?;
+            let mut artist = parse_artist_place(
+                row,
+                &id,
+                area.association_country_code(),
+                relationship,
+                genre.as_ref(),
+            )?;
             for place in [&mut artist.begin_area, &mut artist.associated_area] {
                 if place.as_ref().is_some_and(|place| place.mbid == id) {
                     *place = Some(area.clone());
@@ -262,7 +305,11 @@ fn area_search_term(query: &str) -> Result<String, PlaceError> {
     })
 }
 
-fn artist_place_term(area: &ArtistArea, relationship: PlaceRelationship) -> String {
+fn artist_place_term(
+    area: &ArtistArea,
+    relationship: PlaceRelationship,
+    genre: Option<&PlaceGenre>,
+) -> String {
     let name = lucene_escape(&area.name);
     let begin = format!("beginarea:\"{name}\"");
     let associated = format!("area:\"{name}\"");
@@ -270,10 +317,15 @@ fn artist_place_term(area: &ArtistArea, relationship: PlaceRelationship) -> Stri
         Some(code) => format!("{associated} OR country:{code}"),
         None => associated,
     };
-    match relationship {
-        PlaceRelationship::Any => format!("({begin} OR {associated})"),
+    let location = match relationship {
+        PlaceRelationship::Any => format!("{begin} OR {associated}"),
         PlaceRelationship::Begin => begin,
-        PlaceRelationship::Associated => format!("({associated})"),
+        PlaceRelationship::Associated => associated,
+    };
+    match genre {
+        Some(genre) => format!("({location}) AND tag:\"{}\"", lucene_escape(&genre.label)),
+        None if matches!(relationship, PlaceRelationship::Begin) => location,
+        None => format!("({location})"),
     }
 }
 
@@ -315,12 +367,51 @@ fn parse_area(value: &Value) -> Option<ArtistArea> {
     })
 }
 
-/// Match only the recorded origin or association for the exact selected place.
+fn reported_genres(value: &Value, genre: Option<&PlaceGenre>) -> Vec<String> {
+    let genres = value["genres"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            // The explicit MusicBrainz genre list can carry a name without a score.
+            if row
+                .get("count")
+                .is_some_and(|count| count.as_i64().unwrap_or_default() <= 0)
+            {
+                return None;
+            }
+            display_text(row).or_else(|| display_text(&row["name"]))
+        });
+    let tags = value["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            if row["count"].as_i64()? <= 0 {
+                return None;
+            }
+            display_text(&row["name"])
+        });
+    let mut seen = HashSet::new();
+    genres
+        .chain(tags)
+        .filter(|label| {
+            let words = matching::normalize(label);
+            !words.is_empty()
+                && genre.is_none_or(|genre| genre.matches(&words))
+                && seen.insert(words)
+        })
+        .take(MAX_REPORTED_GENRES)
+        .collect()
+}
+
+/// Match only the reported place evidence and, when requested, an explicit genre.
 pub fn parse_artist_place(
     value: &Value,
     area_mbid: &str,
     country_code: Option<&str>,
     relationship: PlaceRelationship,
+    genre: Option<&PlaceGenre>,
 ) -> Option<ArtistPlace> {
     let begin_area = parse_area(&value["begin-area"]);
     let associated_area = parse_area(&value["area"]);
@@ -341,6 +432,10 @@ pub fn parse_artist_place(
     if !matches {
         return None;
     }
+    let genres = reported_genres(value, genre);
+    if genre.is_some() && genres.is_empty() {
+        return None;
+    }
     Some(ArtistPlace {
         artist: ArtistRef {
             provider: "musicbrainz".into(),
@@ -352,6 +447,7 @@ pub fn parse_artist_place(
         begin_area,
         associated_area,
         associated_country_code,
+        genres,
         matched_begin,
         matched_associated,
     })
@@ -495,32 +591,136 @@ mod tests {
             "begin-area":{"id":CITY,"name":"Springfield","type":"City"},
             "area":{"id":SAME_NAME_CITY,"name":"Springfield","type":"City"}
         });
-        let origin = parse_artist_place(&row, CITY, None, PlaceRelationship::Begin).unwrap();
+        let origin = parse_artist_place(&row, CITY, None, PlaceRelationship::Begin, None).unwrap();
         assert!(origin.matched_begin);
         assert!(!origin.matched_associated);
         assert_eq!(origin.begin_area.unwrap().mbid, CITY);
         assert_eq!(origin.associated_area.unwrap().mbid, SAME_NAME_CITY);
-        assert!(parse_artist_place(&row, CITY, None, PlaceRelationship::Associated).is_none());
-        let association =
-            parse_artist_place(&row, SAME_NAME_CITY, None, PlaceRelationship::Associated).unwrap();
+        assert!(
+            parse_artist_place(&row, CITY, None, PlaceRelationship::Associated, None).is_none()
+        );
+        let association = parse_artist_place(
+            &row,
+            SAME_NAME_CITY,
+            None,
+            PlaceRelationship::Associated,
+            None,
+        )
+        .unwrap();
         assert!(!association.matched_begin);
         assert!(association.matched_associated);
 
         let country = parse_area(&json!({"id":COUNTRY, "name":"United States", "type":"Country", "iso-3166-1-codes":["US"]})).unwrap();
         let country_code = country.association_country_code();
         assert!(
-            parse_artist_place(&row, COUNTRY, country_code, PlaceRelationship::Begin).is_none()
+            parse_artist_place(&row, COUNTRY, country_code, PlaceRelationship::Begin, None)
+                .is_none()
         );
-        let row =
-            parse_artist_place(&row, COUNTRY, country_code, PlaceRelationship::Associated).unwrap();
+        let row = parse_artist_place(
+            &row,
+            COUNTRY,
+            country_code,
+            PlaceRelationship::Associated,
+            None,
+        )
+        .unwrap();
         assert!(!row.matched_begin);
         assert!(row.matched_associated);
         assert_eq!(row.associated_area.unwrap().mbid, SAME_NAME_CITY);
         assert_eq!(row.associated_country_code.as_deref(), Some("US"));
         assert_eq!(
-            artist_place_term(&country, PlaceRelationship::Any),
+            artist_place_term(&country, PlaceRelationship::Any, None),
             "(beginarea:\"United States\" OR area:\"United States\" OR country:US)"
         );
+    }
+
+    #[test]
+    fn country_and_genre_must_both_have_positive_musicbrainz_evidence() {
+        let country = parse_area(
+            &json!({"id":COUNTRY,"name":"Chile","type":"Country","iso-3166-1-codes":["CL"]}),
+        )
+        .unwrap();
+        let genre = PlaceGenre::parse(" Folk ").unwrap();
+        assert_eq!(
+            artist_place_term(&country, PlaceRelationship::Any, Some(&genre)),
+            "(beginarea:\"Chile\" OR area:\"Chile\" OR country:CL) AND tag:\"folk\""
+        );
+        let mut row = json!({
+            "id":BAND,"name":"Fixture artist","type":"Group","country":"CL",
+            "begin-area":{"id":CITY,"name":"Fixture city","type":"City"},
+            "area":{"id":SAME_NAME_CITY,"name":"Fixture associated area","type":"City"},
+            "tags":[{"name":"contemporary folk","count":2},{"name":"folk rock","count":1},
+                {"name":"chilean folk","count":1},{"name":"Folk Rock","count":1},
+                {"name":"folk punk","count":0},{"name":"progressive folk","count":-1},
+                {"name":"folkre","count":4},{"name":"folklore","count":3}]
+        });
+        let parse = |row: &Value| {
+            parse_artist_place(
+                row,
+                COUNTRY,
+                country.association_country_code(),
+                PlaceRelationship::Any,
+                Some(&genre),
+            )
+        };
+        let matched = parse(&row).unwrap();
+        assert!(matched.matched_associated && !matched.matched_begin);
+        assert_eq!(matched.associated_country_code.as_deref(), Some("CL"));
+        assert_eq!(matched.begin_area.unwrap().mbid, CITY);
+        assert_eq!(matched.associated_area.unwrap().mbid, SAME_NAME_CITY);
+        assert_eq!(
+            matched.genres,
+            ["contemporary folk", "folk rock", "chilean folk"]
+        );
+
+        row["begin-area"] = Value::Null;
+        assert!(parse(&row).unwrap().begin_area.is_none());
+        row["country"] = json!("AR");
+        assert!(parse(&row).is_none());
+        row["country"] = json!("CL");
+        row["tags"] = json!([{"name":"folklore","count":3},{"name":"folkre","count":2},
+            {"name":"folk","count":0},{"name":"folk rock","count":-1},{"name":"chilean folk"}]);
+        assert!(parse(&row).is_none());
+        assert_eq!(
+            parse_artist_place(&row, COUNTRY, Some("CL"), PlaceRelationship::Any, None)
+                .unwrap()
+                .genres,
+            ["folklore", "folkre"]
+        );
+    }
+
+    #[test]
+    fn genre_query_handles_unicode_and_metacharacters_as_one_phrase() {
+        let genre = PlaceGenre::parse("  CANCIO\u{301}N \"R&B\"  ").unwrap();
+        let area = parse_area(&json!({"id":CITY,"name":"Montréal / Est"})).unwrap();
+        let query = artist_place_term(&area, PlaceRelationship::Begin, Some(&genre));
+        assert_eq!(
+            query,
+            r#"(beginarea:"Montréal \/ Est") AND tag:"canción \"r\&b\"""#
+        );
+        let store = std::sync::Arc::new(
+            crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap(),
+        );
+        let url = ArtistService::new(store)
+            .unwrap()
+            .musicbrainz_url("artist", &[("query", query.clone())])
+            .unwrap();
+        assert!(url.query().unwrap().contains("%26"));
+        assert_eq!(url.query_pairs().count(), 2);
+        assert_eq!(
+            url.query_pairs().find(|(key, _)| key == "query").unwrap().1,
+            query
+        );
+        let result = reported_genres(
+            &json!({"genres":[{"name":"nueva canción R&B"}],
+            "tags":[{"name":"R&B canción","count":2}]}),
+            Some(&genre),
+        );
+        assert_eq!(result, ["nueva canción R&B"]);
+        assert!(PlaceGenre::parse("  ").is_err());
+        assert!(PlaceGenre::parse("++").is_err());
+        assert!(PlaceGenre::parse("folk\nrock").is_err());
+        assert!(PlaceGenre::parse(&"é".repeat(81)).is_err());
     }
 
     #[test]
@@ -532,7 +732,7 @@ mod tests {
             ]
         });
         let page = parse_page(&payload, "artists", 25, 25, |row| {
-            parse_artist_place(row, CITY, None, PlaceRelationship::Any)
+            parse_artist_place(row, CITY, None, PlaceRelationship::Any, None)
         })
         .unwrap();
         assert!(page.items.is_empty());

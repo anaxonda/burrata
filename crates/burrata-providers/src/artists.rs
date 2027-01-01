@@ -28,8 +28,8 @@ mod works;
 pub use biography_links::BiographyArtistLink;
 use catalog_search::{Kind, Mode};
 pub use places::{
-    parse_artist_place, ArtistArea, ArtistPlace, PlaceError, PlaceRelationship, MAX_PLACE_OFFSET,
-    MAX_PLACE_PAGE, MAX_POPULARITY_ARTISTS,
+    parse_artist_place, ArtistArea, ArtistPlace, PlaceError, PlaceGenre, PlaceRelationship,
+    MAX_PLACE_OFFSET, MAX_PLACE_PAGE, MAX_POPULARITY_ARTISTS,
 };
 pub use works::{WorksError, MAX_WORK_OFFSET, MAX_WORK_PAGE};
 

@@ -1,6 +1,6 @@
 //! Owner-only Places membership and cached location evidence.
 use crate::{CommandError, ErrorCode, ServiceCtx};
-use burrata_providers::artists::{parse_artist_place, ArtistPlace, PlaceRelationship};
+use burrata_providers::artists::{parse_artist_place, ArtistPlace, PlaceGenre, PlaceRelationship};
 use burrata_store::storage::Store;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,6 +17,7 @@ struct Arguments {
     country_code: Option<String>,
     #[serde(default)]
     relationship: PlaceRelationship,
+    genre: Option<String>,
     #[serde(default)]
     artist_mbids: Vec<String>,
     offset: Option<usize>,
@@ -75,12 +76,24 @@ pub(super) fn list(ctx: &ServiceCtx, args: &Value) -> Result<Value, CommandError
         .country_code
         .as_deref()
         .and_then(|code| available_country_code(ctx, code, &area_mbid));
+    let genre = args
+        .genre
+        .as_deref()
+        .map(PlaceGenre::parse)
+        .transpose()
+        .map_err(|_| CommandError::invalid_argument("Use one genre tag of up to 80 characters"))?;
 
     read_page(
         &ctx.store,
-        &area_mbid,
-        country_code.as_deref(),
-        args.relationship,
+        |value| {
+            parse_artist_place(
+                value,
+                &area_mbid,
+                country_code.as_deref(),
+                args.relationship,
+                genre.as_ref(),
+            )
+        },
         requested,
         offset,
         limit,
@@ -89,9 +102,7 @@ pub(super) fn list(ctx: &ServiceCtx, args: &Value) -> Result<Value, CommandError
 
 fn read_page(
     store: &Store,
-    area_mbid: &str,
-    country_code: Option<&str>,
-    relationship: PlaceRelationship,
+    mut parse: impl FnMut(&Value) -> Option<ArtistPlace>,
     requested: BTreeSet<String>,
     offset: usize,
     limit: usize,
@@ -109,7 +120,7 @@ fn read_page(
         .take(window)
         .enumerate()
         .filter_map(|(index, value)| {
-            let item = parse_artist_place(&value?, area_mbid, country_code, relationship)?;
+            let item = parse(&value?)?;
             Some((index, item))
         })
         .collect::<Vec<_>>();
@@ -203,9 +214,7 @@ mod tests {
 
         let page = read_page(
             &store,
-            CITY,
-            None,
-            PlaceRelationship::Begin,
+            |value| parse_artist_place(value, CITY, None, PlaceRelationship::Begin, None),
             BTreeSet::from([FIRST.to_owned(), DIFFERENT_CITY.to_owned()]),
             0,
             25,
@@ -221,9 +230,54 @@ mod tests {
     }
 
     #[test]
+    fn places_library_filters_cached_genres_and_keeps_requested_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &dir.path().join("library.sqlite"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        for (id, genres, tags) in [
+            (FIRST, json!([{"name":"folk rock","count":1}]), json!([])),
+            (
+                SECOND,
+                json!([]),
+                json!([{"name":"folklore","count":3},{"name":"folk","count":0}]),
+            ),
+        ] {
+            store.save_library_artist(serde_json::from_value(json!({
+                "kind":"artist","name":"Fixture artist","provider":"musicbrainz","providerId":id
+            })).unwrap()).unwrap();
+            let mut raw = profile(id, CITY);
+            raw["genres"] = genres;
+            raw["tags"] = tags;
+            store
+                .set_provider_cache("artists.profile.musicbrainz", id, &raw, 60)
+                .unwrap();
+        }
+        let folk = PlaceGenre::parse(" Folk ").unwrap();
+        let page = read_page(
+            &store,
+            |value| parse_artist_place(value, CITY, None, PlaceRelationship::Begin, Some(&folk)),
+            BTreeSet::from([SECOND.to_owned()]),
+            0,
+            25,
+        )
+        .unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["artist"]["id"], FIRST);
+        assert_eq!(page["items"][0]["genres"], json!(["folk rock"]));
+        assert_eq!(
+            page["members"],
+            json!([{"mbid":FIRST,"plays":null},{"mbid":SECOND,"plays":null}])
+        );
+    }
+
+    #[test]
     fn places_library_pages_keep_exact_evidence_and_unconsumed_candidates() {
-        let place =
-            |profile: &Value| parse_artist_place(profile, CITY, None, PlaceRelationship::Begin);
+        let place = |profile: &Value| {
+            parse_artist_place(profile, CITY, None, PlaceRelationship::Begin, None)
+        };
         assert!(place(&profile(FIRST, DIFFERENT_CITY)).is_none());
         let first = place(&profile(FIRST, CITY)).unwrap();
         let second = place(&profile(SECOND, CITY)).unwrap();

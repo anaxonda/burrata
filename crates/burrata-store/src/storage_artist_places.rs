@@ -43,7 +43,13 @@ impl Store {
                         'disambiguation', json_extract(payload,'$.disambiguation'),
                         'begin-area', json_extract(payload,'$."begin-area"'),
                         'area', json_extract(payload,'$.area'),
-                        'country', json_extract(payload,'$.country')
+                        'country', json_extract(payload,'$.country'),
+                        'genres', json(CASE WHEN json_type(payload,'$.genres')='array'
+                            AND length(CAST(json_extract(payload,'$.genres') AS BLOB)) <= 8192
+                            THEN json_extract(payload,'$.genres') END),
+                        'tags', json(CASE WHEN json_type(payload,'$.tags')='array'
+                            AND length(CAST(json_extract(payload,'$.tags') AS BLOB)) <= 8192
+                            THEN json_extract(payload,'$.tags') END)
                     ) END
                 FROM provider_cache WHERE namespace='artists.profile.musicbrainz'
                 ORDER BY key LIMIT ?1 OFFSET ?2"#,
@@ -325,7 +331,8 @@ mod tests {
             .unwrap();
         let profile = json!({
             "id":C,"name":"Independent", "begin-area":{"id":B,"name":"Place"},
-            "area":{"id":A,"name":"Other place"},"biography":"Not a Places field"
+            "area":{"id":A,"name":"Other place"},"biography":"Not a Places field",
+            "tags":[{"name":"folk rock","count":2}], "genres":[{"name":"folk","count":1}]
         });
         store
             .set_provider_cache(namespace, C, &profile, 60)
@@ -343,6 +350,8 @@ mod tests {
         assert_eq!(page.len(), 1);
         assert_eq!(row["begin-area"], profile["begin-area"]);
         assert_eq!(row["area"], profile["area"]);
+        assert_eq!(row["tags"], profile["tags"]);
+        assert_eq!(row["genres"], profile["genres"]);
         assert!(row.get("biography").is_none());
     }
 }
