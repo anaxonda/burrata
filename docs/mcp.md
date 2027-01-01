@@ -157,6 +157,32 @@ with stable IDs for `play_tracks`, `queue_tracks` and playlist batches. Release 
 and Discogs masters resolve to a representative/main edition, recorded in provenance.
 Actual ten-track MusicBrainz and Discogs album lookups have been verified through the SDK client.
 
+Use `get_discogs_master_versions` for the release history of a Discogs
+master. Pass its decimal string `masterId` and matching canonical
+`sourceUrl` in the form `https://www.discogs.com/master/ID`. Use the
+returned `nextCursor` as `cursor` for the same master. Honor `partial`
+and report coverage as loaded until the last page. A market describes a
+release. It cannot establish the location of listeners.
+
+## Artists and chart songs by place
+
+1. Call `search_artist_areas` with `query` and confirm the right area and
+   country. Use the returned MBID to distinguish places with the same name.
+2. Call `list_artists_by_area` with `areaMbid`, an optional `genre`, and
+   `relationship` set to `any`, `begin` or `associated`. Follow
+   `nextOffset` even on an empty filtered page. For more than one country,
+   keep the evidence per area and merge identical artist MBIDs.
+3. For a library view, use `library_artists_by_area` to check local matches.
+   Only send public catalog IDs to `get_artist_popularity`, in batches
+   of up to 50 in `artistMbids`. This returns worldwide ListenBrainz
+   counts. Preserve missing counts as unknown.
+
+`get_regional_song_chart` accepts a supported two-letter `countryCode`
+such as `CL`. The result pairs country and worldwide Shazam ranks for
+the same seven-day period. A missing or ambiguous match has no worldwide
+rank. A difference in chart positions cannot be turned into a ratio of
+listener shares. See the [discovery guide](discovery.md) for coverage.
+
 ## Radio station control
 
 Use `search_radio_stations` with a name, country or tag, then pass one returned
@@ -344,7 +370,10 @@ and `before.maximized` values. Omission preserves the prior maximized state.
 through the same database query as the UI. Filtering and sorting run before
 pagination; `limit` is bounded to 200 and the response includes `total` and
 `hasMore`. It accepts the shared sort fields, duration bounds, availability,
-provider and text query. It does not change collection membership or order.
+provider and text query. Optional `releaseFrom` and `releaseTo` accept
+`YYYY`, `YYYY-MM` or `YYYY-MM-DD`. The bounds are inclusive. A song's
+known release period must overlap the requested range. These fields do
+not change collection membership or order.
 
 The `preview_verification_playlist_intent({provider})` and `apply_verification_playlist_intent({provider,intentId,reviewToken,contractHash})` tools support reviewed creation of an additional private empty verification playlist with a UUID title. Preview uses control scope and local persistence; apply uses manage scope. Approval expires after ten minutes and on process/account/revision/generation changes. The contract includes bounded prior-creation counts and warnings, including unresolved outcomes; changed history requires a fresh preview. Dispatch is one-shot, failures are never retried automatically, and a returned ID is durably retained before readback. The reviewed-intent native build passed its verification suite. Two explicitly approved exact creations were each dispatched once: Spotify returned HTTP 429 with an unknown outcome; YouTube returned `PLJHq5kM_QbX8` with a matching title, but readback reported null owner, privacy, and total, with `complete: false`. Do not retry either attempt. Successful track writeback remains unqualified.
 
