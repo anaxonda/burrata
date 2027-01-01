@@ -138,6 +138,7 @@ struct State_ {
     privacy: Privacy,
     revocation: Option<Revocation>,
     scoper: Option<Scoper>,
+    album_source_access: Authenticator,
 }
 
 fn guest_streams() -> Arc<tokio::sync::Semaphore> {
@@ -200,6 +201,26 @@ pub fn router_scoped(
     revocation: Option<Revocation>,
     scoper: Option<Scoper>,
 ) -> Router {
+    router_with_album_source_access(
+        bus,
+        auth,
+        heartbeat,
+        privacy,
+        revocation,
+        scoper,
+        Arc::new(|_| false),
+    )
+}
+
+pub fn router_with_album_source_access(
+    bus: Arc<EventBus>,
+    auth: Authenticator,
+    heartbeat: Duration,
+    privacy: Privacy,
+    revocation: Option<Revocation>,
+    scoper: Option<Scoper>,
+    album_source_access: Authenticator,
+) -> Router {
     Router::new()
         .route("/v1/events", get(sse))
         .route("/v1/events/ws", get(ws))
@@ -224,6 +245,7 @@ pub fn router_scoped(
             privacy,
             revocation,
             scoper,
+            album_source_access,
         })
 }
 
@@ -270,13 +292,13 @@ async fn sse(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let subscription = subscribe(&state, &headers, &query, scope.is_some());
-    let privacy = state.privacy;
+    let projection = EventProjection::new(&state, &headers);
     let revoked = revoked_future(&state, &headers);
     let mut ticker = tokio::time::interval(SCOPE_POLL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let stream = futures_util::stream::unfold(
-        (subscription, revoked, scope, ticker, false),
-        move |(mut sub, mut revoked, scope, mut ticker, finished)| async move {
+        (subscription, revoked, scope, ticker, projection, false),
+        move |(mut sub, mut revoked, scope, mut ticker, projection, finished)| async move {
             if finished {
                 return None;
             }
@@ -288,7 +310,7 @@ async fn sse(
                         let last = scope.as_ref().map(|scope| scope.ended.clone())?;
                         return Some((
                             Ok::<Event, Infallible>(Event::default().data(last.to_string())),
-                            (sub, revoked, scope, ticker, true),
+                            (sub, revoked, scope, ticker, projection, true),
                         ));
                     }
                     message = sub.next() => message?,
@@ -297,7 +319,7 @@ async fn sse(
                         if let Some(note) = note {
                             return Some((
                                 Ok(Event::default().data(note.to_string())),
-                                (sub, revoked, scope, ticker, false),
+                                (sub, revoked, scope, ticker, projection, false),
                             ));
                         }
                         continue;
@@ -307,18 +329,11 @@ async fn sse(
                     continue;
                 }
                 return Some((
-                    Ok(match &scope {
-                        Some(scope) => {
-                            let wire = scope.narrow(privacy.wire(&message));
-                            let event = Event::default().data(wire.to_string());
-                            match message.seq() {
-                                Some(seq) => event.id(seq.to_string()),
-                                None => event,
-                            }
-                        }
-                        None => sse_event(&message, privacy),
-                    }),
-                    (sub, revoked, scope, ticker, false),
+                    Ok(sse_event(
+                        &message,
+                        projection.wire(&message, scope.as_ref()),
+                    )),
+                    (sub, revoked, scope, ticker, projection, false),
                 ));
             }
         },
@@ -337,9 +352,47 @@ async fn sse(
     response
 }
 
+#[derive(Clone)]
+struct EventProjection {
+    privacy: Privacy,
+    album_source_access: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl EventProjection {
+    fn new(state: &State_, headers: &HeaderMap) -> Self {
+        let album_source_access = (state.album_source_access)(headers).then(|| {
+            let access = state.album_source_access.clone();
+            let headers = headers.clone();
+            // A paired device can lose Manage access while this connection is open.
+            Arc::new(move || access(&headers)) as Arc<dyn Fn() -> bool + Send + Sync>
+        });
+        Self {
+            privacy: state.privacy,
+            album_source_access,
+        }
+    }
+
+    fn wire(&self, message: &BusMessage, scope: Option<&EventScope>) -> serde_json::Value {
+        let mut wire = self.privacy.wire(message);
+        if !self
+            .album_source_access
+            .as_ref()
+            .is_some_and(|access| access())
+        {
+            if let Some(payload) = wire.get_mut("payload") {
+                crate::tracks::strip_linked_album_source(payload);
+            }
+        }
+        match scope {
+            Some(scope) => scope.narrow(wire),
+            None => wire,
+        }
+    }
+}
+
 /// `id: <seq>` (events only) + `data: <json>`.
-fn sse_event(message: &BusMessage, privacy: Privacy) -> Event {
-    let event = Event::default().data(privacy.wire(message).to_string());
+fn sse_event(message: &BusMessage, wire: serde_json::Value) -> Event {
+    let event = Event::default().data(wire.to_string());
     match message.seq() {
         Some(seq) => event.id(seq.to_string()),
         None => event,
@@ -372,7 +425,7 @@ async fn ws(
     };
     let subscription = subscribe(&state, &headers, &query, scope.is_some());
     let heartbeat = state.heartbeat;
-    let privacy = state.privacy;
+    let projection = EventProjection::new(&state, &headers);
     let revoked = revoked_future(&state, &headers);
     // The subscription is one-way. Clients only need small control messages.
     upgrade
@@ -380,7 +433,7 @@ async fn ws(
         .max_message_size(16 * 1024)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            ws_loop(socket, subscription, heartbeat, privacy, revoked, scope).await
+            ws_loop(socket, subscription, heartbeat, projection, revoked, scope).await
         })
 }
 
@@ -388,7 +441,7 @@ async fn ws_loop(
     mut socket: WebSocket,
     mut sub: Subscription,
     heartbeat: Duration,
-    privacy: Privacy,
+    projection: EventProjection,
     mut revoked: RevokedFuture,
     scope: Option<EventScope>,
 ) {
@@ -419,11 +472,7 @@ async fn ws_loop(
                 if scope.as_ref().is_some_and(|scope| !(scope.allow)(&message)) {
                     continue;
                 }
-                let mut wire = privacy.wire(&message);
-                if let Some(scope) = &scope {
-                    wire = scope.narrow(wire);
-                }
-                let text = wire.to_string();
+                let text = projection.wire(&message, scope.as_ref()).to_string();
                 if socket.send(Message::Text(text.into())).await.is_err() {
                     break;
                 }
@@ -469,6 +518,7 @@ mod tests {
                     ended: json!({}),
                 })
             })),
+            album_source_access: Arc::new(|_| false),
         };
         let open = || {
             sse(
@@ -677,6 +727,49 @@ mod tests {
         let remote = Privacy::Remote.wire(&library);
         assert!(!remote.to_string().contains("/home/me"));
         assert_eq!(remote["payload"]["n"], 1);
+    }
+
+    #[tokio::test]
+    async fn linked_album_source_requires_full_access_on_sse_and_websocket() {
+        let bus = EventBus::new(None);
+        bus.emit_json(
+            "native-playback-state",
+            json!({"candidate":{"id":"youtube:publicvideo","sourceMetadata":{
+                "playbackOnly":true,
+                "albumSongSource":{"linked":true,"id":"PLsynthetic-unlisted","title":"Synthetic playlist","owner":"Synthetic owner"}
+            }}}),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = router_with_album_source_access(
+            bus,
+            auth(),
+            HEARTBEAT,
+            Privacy::Remote,
+            None,
+            None,
+            Arc::new(|headers| headers[header::AUTHORIZATION] == "Bearer full-token"),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        for token in [FULL, READ] {
+            let sse = get_request("/v1/events?since=0", Some(token), "");
+            let ws = format!("GET /v1/events/ws?since=0 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\n{upgrade}\r\n");
+            for request in [sse, ws] {
+                let mut stream = open(address, &request).await;
+                let text = read_until(&mut stream, "\"seq\":1}").await;
+                assert!(text.contains("youtube:publicvideo") && text.contains("playbackOnly"));
+                for value in [
+                    "PLsynthetic-unlisted",
+                    "Synthetic playlist",
+                    "Synthetic owner",
+                ] {
+                    assert_eq!(text.contains(value), token == FULL, "{text}");
+                }
+            }
+        }
     }
 
     #[tokio::test]

@@ -385,7 +385,10 @@ impl Registry {
         // never cancelled, so a call whose client gave up still completes and
         // cannot leave a half-applied download, import or database write.
         let call = handler.call(spec, request.arguments, &ctx);
-        let result = CALLER.scope(request.principal, call).await?;
+        let mut result = CALLER.scope(request.principal, call).await?;
+        if request.principal == Principal::ReadOnly {
+            crate::tracks::strip_linked_album_source(&mut result);
+        }
         if let Some(claim) = &mut claim {
             claim.result = Some(result.clone());
         }
@@ -488,6 +491,26 @@ mod tests {
         catalog::registry()
             .dispatch(mock, &IdempotencyCache::new(), req)
             .await
+    }
+
+    #[tokio::test]
+    async fn read_token_cannot_see_linked_album_playlist_provenance() {
+        let payload = json!({"queue":[{"candidate":{"id":"youtube:fixture-song","sourceMetadata":{
+            "playbackOnly": true,
+            "albumSongSource":{"linked":true,"id":"PLsynthetic-unlisted","title":"Synthetic playlist","owner":"Synthetic owner"}
+        }}}],"automatic":{"albumSongSource":{"kind":"playlist","id":"PLordinary-fallback"}}});
+        for principal in [Principal::Full, Principal::ReadOnly] {
+            let mut req = request("playback_state", principal);
+            req.arguments = payload.clone();
+            let result = run(&Mock::default(), req).await.unwrap();
+            let source = &result["echo"]["queue"][0]["candidate"]["sourceMetadata"];
+            assert_eq!(source["playbackOnly"], true);
+            assert_eq!(
+                source.get("albumSongSource").is_some(),
+                principal == Principal::Full
+            );
+            assert_eq!(result["echo"]["automatic"], payload["automatic"]);
+        }
     }
 
     #[tokio::test]

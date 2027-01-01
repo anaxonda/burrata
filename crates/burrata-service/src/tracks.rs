@@ -483,6 +483,30 @@ pub fn strip_native_playback_fields(value: &mut Value) {
     strip_private_playback_urls(value);
 }
 
+/// Remove owner-linked playlist provenance, retaining the video and other source metadata.
+pub fn strip_linked_album_source(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            let key = burrata_providers::album_fallback::METADATA;
+            if object
+                .get(key)
+                .is_some_and(|source| source["linked"] == true)
+            {
+                object.remove(key);
+            }
+            for child in object.values_mut() {
+                strip_linked_album_source(child);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                strip_linked_album_source(child);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn strip_private_playback_urls(value: &mut Value) {
     match value {
         Value::Object(object) => {

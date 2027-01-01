@@ -2492,6 +2492,31 @@ struct StreamSignBody {
     preload: bool,
 }
 
+fn add_stream_source_details(
+    answer: &mut Value,
+    upload: Option<Value>,
+    mut source_tag: Option<&str>,
+    guest: bool,
+    linked_album_allowed: bool,
+) {
+    if let Some(mut upload) = upload.filter(|upload| {
+        source_tag.is_some() || (guest && upload["sourceMetadata"]["aiMatched"] == true)
+    }) {
+        if !linked_album_allowed
+            && upload["sourceMetadata"][burrata_providers::album_fallback::METADATA]["linked"]
+                == true
+        {
+            source_tag = None;
+            burrata_service::tracks::strip_linked_album_source(&mut upload);
+        }
+        answer["info"]["unverified"] = upload;
+    }
+    if let Some(source_tag) = source_tag {
+        let url = answer["url"].as_str().unwrap_or_default();
+        answer["url"] = json!(format!("{url}&src={source_tag}"));
+    }
+}
+
 /// Mint 1-hour signed stream and download links for one track, bound to the
 /// caller's device, so `<audio src>` and a plain download link work without
 /// custom headers. Only include a download link when the device can save the song.
@@ -2651,15 +2676,21 @@ async fn sign_stream(
                 if let Some(id) = info.analysis_source_id {
                     answer["info"]["analysisSourceId"] = json!(id);
                 }
-                if let Some(upload) = info.unverified {
-                    if owner || (guest && upload["sourceMetadata"]["aiMatched"] == true) {
-                        answer["info"]["unverified"] = upload;
-                    }
-                }
-                if owner {
-                    let url = answer["url"].as_str().unwrap_or_default();
-                    answer["url"] = json!(format!("{url}&src={}", info.source_tag));
-                }
+                let linked_album_allowed =
+                    session_device(&state, &headers)
+                        .as_ref()
+                        .is_some_and(|device| {
+                            state
+                                .remote
+                                .may_view_linked_album_source(device, state.loopback.is_some())
+                        });
+                add_stream_source_details(
+                    &mut answer,
+                    info.unverified,
+                    owner.then_some(info.source_tag.as_str()),
+                    guest,
+                    linked_album_allowed,
+                );
             }
             // Report the refusal with the signature so the client does not repeat the
             // resolution with a HEAD (older clients ignore the field and still fall back).
@@ -3364,6 +3395,41 @@ pub fn advertised_urls(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn signed_probe_only_reveals_linked_playlist_to_management_clients() {
+        let linked = json!({"id":"youtube:fixture-song","sourceMetadata":{
+            "playbackOnly":true,
+            "albumSongSource":{"linked":true,"id":"PLsynthetic-unlisted","title":"Synthetic playlist","owner":"Synthetic owner"}
+        }});
+        for (owner_diagnostics, guest, allowed) in [
+            (true, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let mut answer = json!({"url":"/track?fixture","info":{}});
+            add_stream_source_details(
+                &mut answer,
+                Some(linked.clone()),
+                owner_diagnostics.then_some("album-tag"),
+                guest,
+                allowed,
+            );
+            let upload = &answer["info"]["unverified"];
+            assert_eq!(
+                upload["id"].as_str(),
+                owner_diagnostics.then_some("youtube:fixture-song")
+            );
+            assert_eq!(
+                upload["sourceMetadata"].get("albumSongSource").is_some(),
+                allowed
+            );
+            assert_eq!(
+                answer["url"].as_str().unwrap().contains("src=album-tag"),
+                allowed
+            );
+        }
+    }
+
     #[test]
     fn browsers_are_named_by_their_label_and_numbered_only_when_names_collide() {
         let dir = tempfile::tempdir().unwrap();
