@@ -1283,10 +1283,12 @@ async fn lookup_with_search(
             return search_fallback(&client, search_url, request).await;
         }
     };
-    if http_response.status() == reqwest::StatusCode::NOT_FOUND
-        || http_response.status().is_server_error()
-    {
+    // A busy service gets the plain search alone.
+    if http_response.status().is_server_error() {
         return search_fallback(&client, search_url, request).await;
+    }
+    if http_response.status() == reqwest::StatusCode::NOT_FOUND {
+        return search_all_spellings(&client, search_url, request).await;
     }
     if http_response.status() != reqwest::StatusCode::OK
         || http_response
@@ -1317,7 +1319,7 @@ async fn lookup_with_search(
     };
     let classified = classify_record(request, record);
     if classified.status == "unmatched" {
-        search_fallback(&client, search_url, request).await
+        search_all_spellings(&client, search_url, request).await
     } else if classified.status == "unsynced" {
         // Leave time to return the exact text before the caller's deadline.
         let remaining = deadline
@@ -1337,6 +1339,26 @@ async fn lookup_with_search(
         }
     } else {
         classified
+    }
+}
+
+/// The names as written and their other spellings, asked at the same time.
+async fn search_all_spellings(
+    client: &reqwest::Client,
+    endpoint: &Url,
+    request: &LyricsRequest,
+) -> LyricsResponse {
+    let (primary, other) = tokio::join!(
+        search_fallback(client, endpoint, request),
+        crate::lyrics_forms::search(client, endpoint, request)
+    );
+    match other {
+        Some(other)
+            if missing(&primary) || (primary.status == "unsynced" && other.status == "synced") =>
+        {
+            other
+        }
+        _ => primary,
     }
 }
 
@@ -1492,7 +1514,7 @@ async fn read_bounded_body(response: &mut reqwest::Response) -> Option<Vec<u8>> 
     read_bounded_body_limit(response, MAX_RESPONSE_BYTES).await
 }
 
-async fn read_bounded_body_limit(
+pub(crate) async fn read_bounded_body_limit(
     response: &mut reqwest::Response,
     limit: usize,
 ) -> Option<Vec<u8>> {
