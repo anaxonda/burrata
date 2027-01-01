@@ -613,6 +613,13 @@
       finishTiming();
     }
   });
+  /** The usual place of the sung line: 40% down; tall wrapped rows are centred or show their start. */
+  const cueInset = (height: number, line: HTMLElement) => Math.max(0, Math.min(height * 0.4, (height - line.offsetHeight) / 2));
+  function showCue(container: HTMLElement, line: HTMLElement) {
+    container.scrollTo?.({ top: Math.max(0, line.offsetTop - container.offsetTop - cueInset(container.clientHeight, line)), behavior: "smooth" });
+  }
+  /** The listener moved the text since the song last did: a resize leaves it there. */
+  let scrolledByHand = false;
   $effect(() => {
     void $lyricsSize; // Re-measure the active row after wrapping changes.
     const active = activeLine, content = lyrics, container = lyricScroll;
@@ -621,8 +628,7 @@
     void tick().then(() => {
       const line = lineNodes[active];
       if (!line || lyricScroll !== container) return;
-      // Keep the usual cue position for short lines. Centre tall wrapped rows or show their start.
-      const inset = (height: number) => Math.max(0, Math.min(height * 0.4, (height - line.offsetHeight) / 2));
+      scrolledByHand = false;
       const tab = inTab && container.closest<HTMLElement>('[role="tabpanel"]');
       if (tab) {
         const top = tab.scrollTop + line.getBoundingClientRect().top - tab.getBoundingClientRect().top;
@@ -631,11 +637,29 @@
         const toolbar = panel?.querySelector<HTMLElement>(".lyrics-heading")?.offsetHeight ?? 0;
         const above = (parseFloat(style.scrollPaddingTop) || 0) + toolbar;
         const below = parseFloat(style.scrollPaddingBottom) || 0;
-        scrollByApp(tab, { top: Math.max(0, top - above - inset(tab.clientHeight - above - below)), behavior: "smooth" });
+        scrollByApp(tab, { top: Math.max(0, top - above - cueInset(tab.clientHeight - above - below, line)), behavior: "smooth" });
         return;
       }
-      if (typeof container.scrollTo === "function") container.scrollTo({ top: Math.max(0, line.offsetTop - container.offsetTop - inset(container.clientHeight)), behavior: "smooth" });
+      showCue(container, line);
     });
+  });
+  // The playback bar coming and going, or full screen opening, changes the height: the sung line goes back to its place.
+  $effect(() => {
+    const container = lyricScroll;
+    if (!container || typeof ResizeObserver !== "function") return;
+    const byHand = () => { scrolledByHand = true; };
+    const inputs = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+    for (const name of inputs) container.addEventListener(name, byHand, { passive: true });
+    let height = 0;
+    const observer = new ResizeObserver(() => {
+      const before = height;
+      height = container.clientHeight;
+      const line = lineNodes[activeLine];
+      if (height === before || !line || scrolledByHand || lyricsSearchQuery.trim() || lookup || phrase) return;
+      showCue(container, line);
+    });
+    observer.observe(container);
+    return () => { observer.disconnect(); for (const name of inputs) container.removeEventListener(name, byHand); };
   });
 
   async function showLyrics() {
@@ -1258,10 +1282,13 @@
 
   .lyrics-panel{min-width:0}
   .lyrics-search{display:flex;align-items:center;gap:.4rem;flex:none;padding:.1rem 0}.lyrics-search input{min-width:0;flex:1;padding:.45rem .6rem;border:1px solid var(--line,#454a50);border-radius:6px;background:var(--surface,#18221d);color:var(--text,#e5ebe7)}.lyrics-search-count{min-width:4.2rem;text-align:center;color:var(--muted,#9ca69f);font-size:.78rem;font-variant-numeric:tabular-nums}.lyrics-search button{min-width:32px;padding:.35rem}.lyrics-panel :global(mark){background:#a4dc72;color:#172019;border-radius:2px}.lyrics-panel :global(mark.current-search-match){background:#ffcf58;color:#17130b;outline:2px solid #fff2a8;outline-offset:1px}
-  .lyrics-panel.fullscreen{position:fixed;inset:0;z-index:2000;box-sizing:border-box;padding:12px clamp(20px,4vw,60px) 20px;background:var(--surface,#18221d);color:var(--text,#e5ebe7);display:flex;flex-direction:column;gap:6px;overflow:hidden;border-radius:0}
+  .lyrics-panel.fullscreen{position:fixed;inset:0;z-index:2000;box-sizing:border-box;padding:12px clamp(20px,4vw,60px) 0;background:var(--surface,#18221d);color:var(--text,#e5ebe7);display:flex;flex-direction:column;gap:6px;overflow:hidden;border-radius:0}
   .fullscreen .lyrics-heading{position:relative;z-index:4;align-items:center;min-height:34px}.fullscreen .lyrics-heading h2{margin:0;font-size:18px}
   .fullscreen .lyrics-scroll,.fullscreen .lyrics-unsynced{flex:1;min-height:0;max-height:none;font-size:calc(clamp(18px,2.5vw,32px) * var(--lyrics-scale))}
   .fullscreen .lyrics-scroll p{font-size:inherit}
+  /* The text runs to the panel's edge; the room below the last line is part of what scrolls. */
+  .fullscreen .lyrics-scroll,.fullscreen .lyrics-unsynced{margin-block-end:0;padding-block-end:20px}
+  .fullscreen > :last-child:not(.lyrics-scroll,.lyrics-unsynced){margin-block-end:20px}
   .lyrics-actions{display:flex;align-items:center;gap:.5rem;flex-shrink:0}.lyrics-actions .lyrics-translation-controls{padding:0}
 .lyrics-heading{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:0 1rem}.lyrics-heading > h2{flex:1 1 0;min-width:0}.translation-ask{display:grid;gap:4px;font-size:13px;color:var(--muted)}.lyrics-heading > :is(.translation-ask,.translation-notice,.lyrics-timing-notice){flex:1 0 100%;box-sizing:border-box;padding-block:.2rem}
   /* The toolbar (search, translation, options) stays in view while the lyrics scroll or auto-scroll: sticky to the top of whatever scrolls. */

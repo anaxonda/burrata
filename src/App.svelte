@@ -16862,7 +16862,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkFailed={Boolean(artworkTrack.artworkUrl && failedArtwork[artworkTrack.artworkUrl])}
       onArtworkError={url => void recoverDisplayArtwork(artworkTrack, url)}
-      artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight}
+      artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight} lyricsInset={playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={tapArtwork} onArtworkTouchSettled={artworkTouchSettled} artworkClickTaps={phone && immersedNowPlaying}
       artworkTransport={{ togglePlay: toggleCurrentPlayback, previous: () => void advanceQueue(-1), next: () => void advanceQueue(1), seek: (value) => void seekPlayer(value), position: () => heldSeekSeconds ?? playerPosition, duration: () => liveRadioPlayback ? 0 : playerDuration, canSeek: () => Boolean(nativeSnapshot?.canSeek), identity: () => seekIdentity }}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex - queueOffset + 1] ?? (repeatMode === "all" && queueOffset === 0 ? queueTracks[0] : null) ?? null}
@@ -17231,9 +17231,26 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   .np-slim-title .np-slim-loading { max-width: none; font-size: 12px; opacity: .85; }
   /* Live radio has no seek line, so its loading line hangs below the title without moving anything. */
   .np-slim-line.floating { position: absolute; left: 0; right: 0; top: 100%; }
+  /* The lyrics end above the immersive bar; the cover behind them must not show through it. */
+  :global(.app-shell:has(.lyrics-panel.fullscreen) .now-playing-view .artwork-stage) { visibility: hidden; }
+  /* Over full-screen lyrics only the seek line stays, where it was; it lies on the text and takes none of its height. */
+  :global(.app-shell:has(.lyrics-panel.fullscreen)) .np-slim-keep { z-index: 2001; }
+  :global(.app-shell:has(.lyrics-panel.fullscreen)) .np-slim-keep :is(.np-slim-title), :global(.app-shell:has(.lyrics-panel.fullscreen)) .np-slim-keep::before { display: none; }
+  @media (min-width: 1100px) {
+    /* Side by side the song's name is above the lyrics already. */
+    :global(.app-shell:has(.now-playing-view.side-by-side .lyrics-panel)) .np-slim-keep { z-index: 2001; }
+    :global(.app-shell:has(.now-playing-view.side-by-side .lyrics-panel)) .np-slim-keep :is(.np-slim-title) { display: none; }
+  }
   @keyframes np-slim-in { from { opacity: 0; } to { opacity: 1; } }
   :global(.app-shell.np-idle:not(.phone)) footer.player:not(:focus-within), :global(.app-shell.np-idle.phone) footer.player, :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
   footer.player, :global(.phone-np-handle), :global(.phone-player-tabs) { transition: opacity .3s ease, transform .3s ease; }
+  /* Lyrics get the bar's room exactly while the bar is out of sight. The condition repeats the footer's hide rules above: change them together. */
+  :global(.app-shell:is(.np-gridbar:not(.np-reveal), .np-idle.phone, .np-idle:not(.phone):not(:has(footer.player:focus-within)), :has(footer.player.immersive-hidden:not(:focus-within))) .lyrics-panel.fullscreen) { bottom: 0 !important; }
+  @media (min-width: 1100px) {
+    /* Side by side: only the lyrics column grows; the artwork keeps its place. */
+    :global(.app-shell:is(.np-gridbar:not(.np-reveal), .np-idle.phone, .np-idle:not(.phone):not(:has(footer.player:focus-within)), :has(footer.player.immersive-hidden:not(:focus-within))) .now-playing-view.side-by-side) { bottom: 0 !important; }
+    :global(.app-shell:is(.np-gridbar:not(.np-reveal), .np-idle.phone, .np-idle:not(.phone):not(:has(footer.player:focus-within)), :has(footer.player.immersive-hidden:not(:focus-within))) .now-playing-view.side-by-side .content) { height: 100dvh; padding-bottom: 0; }
+  }
   /* Phone lyrics: the panel's buttons share the song row. */
   .np-lyrics-actions { display: flex; flex: none; align-items: center; padding-inline-end: 4px; --button-min-height: 40px; }
   .guest-nothing { padding: 16px; }

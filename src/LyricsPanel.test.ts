@@ -964,6 +964,49 @@ describe("LyricsPanel", () => {
     expect(onSeek).toHaveBeenCalledTimes(2);
     expect(onSeek).toHaveBeenLastCalledWith(40);
   });
+  it("gives full-screen lyrics the playback bar's room only while the bar is out of sight",async()=>{
+    // jsdom applies no component styles, so the rule's own selector is matched against the states the footer rules hide.
+    // @ts-expect-error Node types are outside the app tsconfig.
+    const { readFileSync } = await import("node:fs");
+    const app=readFileSync("src/App.svelte","utf8");
+    const rule=app.match(/:global\((\.app-shell:is\(.*\)) \.lyrics-panel\.fullscreen\) \{ bottom: 0 !important; \}/);
+    expect(rule).not.toBeNull();
+    const shell=document.createElement("div");shell.innerHTML='<footer class="player"><button type="button">Play</button></footer><article class="lyrics-panel fullscreen"></article>';
+    document.body.append(shell);
+    const panel=shell.querySelector("article")!,footer=shell.querySelector("footer")!,button=shell.querySelector("button")!;
+    const full=(classes:string,bar="")=>{shell.className=`app-shell ${classes}`;footer.className=`player ${bar}`;return panel.matches(`${rule![1]} .lyrics-panel.fullscreen`);};
+    expect(full("")).toBe(false);
+    expect(full("np-idle")).toBe(true);
+    expect(full("np-idle phone")).toBe(true);
+    expect(full("np-gridbar")).toBe(true);
+    expect(full("np-gridbar np-reveal")).toBe(false);
+    expect(full("","immersive-hidden")).toBe(true);
+    button.focus();
+    expect(full("np-idle")).toBe(false);
+    expect(full("","immersive-hidden")).toBe(false);
+    shell.remove();
+  });
+  it("puts the sung line back at 30-50% of the height when the panel grows or shrinks, unless scrolled by hand",async()=>{
+    let resized=()=>{};
+    vi.stubGlobal("ResizeObserver",class{constructor(callback:()=>void){resized=callback;} observe(){} unobserve(){} disconnect(){}});
+    const lines=Array.from({length:40},(_,i)=>({id:`l${i}`,timeSeconds:i,text:`Line ${i}`}));
+    render({status:"synced",provider:"lrclib",lines},20.5,{fullscreenRequested:true});
+    await settle();
+    const container=document.body.querySelector<HTMLElement>(".lyrics-scroll")!,line=container.querySelector<HTMLElement>('[data-lyric-index="20"]')!;
+    let height=900;
+    Object.defineProperty(container,"clientHeight",{get:()=>height});
+    Object.defineProperty(line,"offsetTop",{get:()=>1200});
+    Object.defineProperty(line,"offsetHeight",{get:()=>60});
+    container.scrollTo=((to:ScrollToOptions)=>{container.scrollTop=to.top!;}) as typeof container.scrollTo;
+    const place=()=>(line.offsetTop-container.offsetTop-container.scrollTop)/height;
+    for(const next of [900,1080,972,1080]){
+      height=next;container.scrollTop=0;resized();
+      expect(place()).toBeGreaterThanOrEqual(.3);expect(place()).toBeLessThanOrEqual(.5);
+    }
+    container.dispatchEvent(new Event("wheel"));container.scrollTop=5;height=900;resized();
+    expect(container.scrollTop).toBe(5);
+    vi.unstubAllGlobals();
+  });
   it("keeps fullscreen tab focus within lyrics and the owned playback footer",async()=>{
     const target=document.createElement("div");document.body.append(target);
     const footer=document.createElement("footer");footer.id="lyrics-test-playback-controls";footer.innerHTML='<button type="button">Play</button><button type="button">Volume</button>';document.body.append(footer);
