@@ -513,12 +513,18 @@ async function automationAction(requestId: string, action: string, fields: Recor
   if (!completion) throw new Error(`Automation request '${requestId}' was not acknowledged`);
   return completion[1] as { error: string | null; playback: Record<string, unknown> };
 }
+async function moreTrackActions() {
+  document.querySelector<HTMLButtonElement>('.playing-info [aria-label="More track actions"]')!.click();
+  await settle();
+  return [...document.querySelectorAll<HTMLButtonElement>('dialog.track-info-menu > button')];
+}
+
 async function startWebviewIdentify(track = savedTrack) {
   document.querySelector<HTMLButtonElement>(`[aria-label="Play ${track.title}"]`)!.click();
   await settle();
   document.querySelector<HTMLButtonElement>('[aria-label="Show playing track information"]')!.click();
   await settle();
-  const identify = [...document.querySelectorAll<HTMLButtonElement>(".playing-info button")]
+  const identify = (await moreTrackActions())
     .find((button) => button.textContent?.trim() === "Identify song");
   if (!identify) throw new Error("Identify action is not available for the current WebView playback");
   return identify;
@@ -10716,15 +10722,14 @@ describe("saved recording navigation", () => {
     const menu = await trackActions("Saved Recording");
     [...menu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button) === "Track information")!.click();
     await settle();
-    expect(document.querySelector(".playing-info")?.textContent).toContain("Open in mpv");
-    [...document.querySelectorAll<HTMLButtonElement>(".playing-info .actions button")].find((button) => button.textContent?.trim() === "Open in mpv")!.click();
+    (await moreTrackActions()).find((button) => button.textContent?.trim() === "Open in mpv")!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("open_in_mpv", { source: "/music/saved.flac", startSeconds: null, endSeconds: null, video: true });
 
     const candidateMenu = await trackActions("Candidate Song");
     [...candidateMenu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button) === "Track information")!.click();
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>(".playing-info .actions button")].find((button) => button.textContent?.trim() === "Open in mpv")!.click();
+    (await moreTrackActions()).find((button) => button.textContent?.trim() === "Open in mpv")!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("open_in_mpv", { source: "https://youtube.com/watch?v=abcdefghi12", startSeconds: null, endSeconds: null, video: true });
   });
@@ -10738,7 +10743,7 @@ describe("saved recording navigation", () => {
     const menu = await trackActions();
     [...menu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button) === "Track information")!.click();
     await settle();
-    expect([...document.querySelectorAll<HTMLButtonElement>(".playing-info .actions button")].some((button) => button.textContent?.trim() === "Open in mpv")).toBe(false);
+    expect((await moreTrackActions()).some((button) => button.textContent?.trim() === "Open in mpv")).toBe(false);
   });
 
   it("opens a recording's catalog page without starting preview playback", async () => {
@@ -12964,7 +12969,7 @@ describe("native playback frontend", () => {
     await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Show playing track information"]')!.click();
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>(".playing-info button")].find(button => button.textContent?.includes("Search for more info"))!.click();
+    (await moreTrackActions()).find(button => button.textContent?.includes("Search for more info"))!.click();
     await settle();
     document.querySelector<HTMLButtonElement>("dialog.info-search .source")!.click();
     await settle();
@@ -13062,7 +13067,7 @@ describe("native playback frontend", () => {
     await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Show playing track information"]')!.click();
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>(".playing-info button")].find((button) => button.textContent?.trim() === "Identify song")?.click();
+    (await moreTrackActions()).find((button) => button.textContent?.trim() === "Identify song")?.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("identify_playing_track", { captureId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i) });
     expect(mocks.call.mock.calls.some(([command]) => ["update_track", "save_audio_match", "apply_autotag_review"].includes(String(command)))).toBe(false);
@@ -15004,7 +15009,7 @@ describe("native playback frontend", () => {
     mocks.call.mockClear();
     document.querySelector<HTMLButtonElement>('[aria-label="Show playing track information"]')!.click();
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent?.trim()==="Start song radio")!.click();
+    (await moreTrackActions()).find(button => button.textContent?.trim() === "Start song radio")!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:{action:"queue",tracks:[savedTrack,secondTrack],mode:"replace",preserveCurrent:true,contextName:`${savedTrack.title} radio`}});
     expect(mocks.call.mock.calls.some(([command,args])=>command==="playback_command"&&(args as {command:{action?:string}}).command.action==="play")).toBe(false);

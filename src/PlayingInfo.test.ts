@@ -30,6 +30,14 @@ function render(track: Track, extra: Record<string, unknown> = {}) {
   return target;
 }
 async function settle() { for (let i = 0; i < 6; i++) await Promise.resolve(); await tick(); }
+async function moreTrackActions(target: HTMLElement) {
+  const trigger = target.querySelector<HTMLButtonElement>('.playing-info [aria-label="More track actions"]')!;
+  trigger.focus();
+  trigger.click();
+  await settle();
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  return target.querySelector<HTMLDialogElement>("dialog.track-info-menu")!;
+}
 
 it.each([
   ["Jingo (Extended Version)", "(4:58)", 298, undefined],
@@ -529,9 +537,18 @@ describe("PlayingInfo compact metadata", () => {
   });
 
   it("keeps one download action and removes the duplicate quality-upgrade action", async () => {
-    const target = render(radioTrack); await settle();
-    expect(target.querySelectorAll(".actions .download")).toHaveLength(1);
+    const onDownload = vi.fn();
+    const target = render(radioTrack, { onDownload }); await settle();
+    const menu = await moreTrackActions(target);
+    expect(target.querySelectorAll(".download")).toHaveLength(1);
     expect(target.textContent).not.toContain("Find higher-quality download");
+    const download = menu.querySelector<HTMLButtonElement>(".download")!;
+    download.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    download.click();
+    await settle();
+    expect(onDownload).toHaveBeenCalledOnce();
+    expect(menu.isConnected).toBe(false);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("More track actions");
   });
 
   it("keeps the chapter origin alongside a real album in Track info", async () => {
@@ -984,14 +1001,56 @@ describe("PlayingInfo for a browser guest", () => {
   it("offers only what the host allows, as the song's menu does", async () => {
     webDevice.active = { player: {} as never, http: {} as never, guest: true };
     // Nothing is known about the guest's permissions yet: nothing is offered.
-    const target = render(radioTrack, { onPlay: vi.fn(), onRadio: vi.fn(), onFavorite: vi.fn() });
+    const target = render({ ...radioTrack, localPath: "owner.file" }, { onPlay: vi.fn(), onRadio: vi.fn(),
+      onFavorite: vi.fn(), onLiveVersions: vi.fn(), onIdentifyRadio: vi.fn(), onOpenMpv: vi.fn() });
     await settle();
     expect(buttons(target)).toEqual([]);
+    expect(target.querySelector('[aria-label="More track actions"]')).toBeNull();
   });
-  it("offers the owner everything", async () => {
-    const target = render(radioTrack, { onPlay: vi.fn() });
+  it("keeps frequent owner actions at hand and opens secondary actions on demand", async () => {
+    const onLiveVersions = vi.fn(), onFavorite = vi.fn();
+    const target = render(radioTrack, { onPlay: vi.fn(), onFavorite, onLiveVersions, onRadio: vi.fn(),
+      onIdentifyRadio: vi.fn(), onMoreInfo: vi.fn(), onOpenMpv: vi.fn() });
     await settle();
-    expect(buttons(target)).toEqual(expect.arrayContaining(["Play", "Add to playlist", "Download"]));
+    expect(buttons(target)).toEqual(["Play", "", "Add to playlist"]);
+    target.querySelector<HTMLButtonElement>('[aria-label="Add to favorites"]')!.click();
+    expect(onFavorite).toHaveBeenCalledOnce();
+    expect(target.querySelector("dialog.track-info-menu")).toBeNull();
+    const menu = await moreTrackActions(target);
+    const actions = Array.from(menu.querySelectorAll<HTMLButtonElement>(":scope > button"));
+    expect(actions.map(button => button.textContent?.trim())).toEqual([
+      "Start song radio", "Find live versions", "Identify song", "Search for more info", "Open in mpv", "Download",
+    ]);
+    actions[1].click();
+    await settle();
+    expect(onLiveVersions).toHaveBeenCalledOnce();
+    expect(menu.isConnected).toBe(false);
+  });
+  it("keeps cancellation visible while identifying a song", async () => {
+    const cancel = vi.fn();
+    const target = render(radioTrack, { identifyingRadio: true, onIdentifyRadio: vi.fn(),
+      onCancelIdentifyRadio: cancel, identifyProgress: 2.7 });
+    await settle();
+    const progress = target.querySelector<HTMLButtonElement>(".identify-progress")!;
+    expect(progress.textContent).toContain("Cancel capture · 2 / 8 s");
+    progress.click();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect((await moreTrackActions(target)).textContent).not.toContain("Identify song");
+  });
+  it("closes an open menu when its track changes or sharing permission disappears", async () => {
+    const props = proxy({ track: radioTrack, onClose: vi.fn(), onArtist: vi.fn(), onDownload: vi.fn(), onPlaylist: vi.fn() });
+    const instance = mount(PlayingInfo, { target: document.body, props: props as never });
+    destroy = () => unmount(instance);
+    await settle();
+    const first = await moreTrackActions(document.body);
+    props.track = { ...radioTrack, id: "different-station" };
+    await settle();
+    expect(first.isConnected).toBe(false);
+    const next = await moreTrackActions(document.body);
+    webDevice.active = { player: {} as never, http: {} as never, guest: true };
+    await settle();
+    expect(next.isConnected).toBe(false);
+    expect(props.onDownload).not.toHaveBeenCalled();
   });
 });
 

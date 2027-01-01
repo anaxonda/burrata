@@ -32,6 +32,8 @@
 import { trackSource } from "./lib/source-link";
 import { playingSourceNote } from "./lib/playing-source";
   import MenuIcon from "./MenuIcon.svelte";
+  import ActionMenu from "./ActionMenu.svelte";
+  import type { MenuAnchorRect } from "./lib/menu-geometry";
   import { albumSource as albumSourceOf, albumSourceOrigin, albumSourceText } from "./lib/album-source";
   import PlaylistOriginLine from "./PlaylistOriginLine.svelte";
   import type { PlaylistOrigin, PlaylistOriginTarget } from "./lib/playlist-origin";
@@ -97,6 +99,7 @@ import { playingSourceNote } from "./lib/playing-source";
     activeChapter = "",
     onPlay,
     onMoreInfo,
+    onLiveVersions,
     onOpenMpv, onIdentifyRadio, onCancelIdentifyRadio, identifyingRadio = false, identifyProgress = 0,
     onFavorite,
     favorite = track.favorite,
@@ -174,6 +177,7 @@ import { playingSourceNote } from "./lib/playing-source";
     activeChapter?: string;
     onPlay?: () => void;
     onMoreInfo?: () => void;
+    onLiveVersions?: () => void;
     onOpenMpv?: () => void; onIdentifyRadio?: () => void; onCancelIdentifyRadio?: () => void; identifyingRadio?: boolean; identifyProgress?: number;
     onFavorite?: () => void;
     favorite?: boolean;
@@ -229,6 +233,23 @@ import { playingSourceNote } from "./lib/playing-source";
     const all = { like: () => {}, play: () => {}, mpv: () => {}, moreInfo: () => {}, playlist: () => {}, radio: () => {}, download: () => {} };
     return webDevice.active?.guest ? limitToGuest(all, webDevice.allowed) : all;
   });
+  const showFile = $derived(Boolean(track.localPath && !webDevice.active?.guest && supports("open_in_file_manager")));
+  const canIdentify = $derived(Boolean(onIdentifyRadio && !webDevice.active?.guest));
+  const hasMore = $derived(Boolean((onOpenMpv && offered.mpv) || (canIdentify && !identifyingRadio)
+    || (onMoreInfo && offered.moreInfo) || (onLiveVersions && offered.moreInfo) || showFile
+    || (onRadio && offered.radio) || offered.download));
+  let actionMenu = $state.raw<{ trackId: string; anchor: MenuAnchorRect | null } | null>(null);
+  $effect(() => {
+    if (actionMenu && (actionMenu.trackId !== track.id || !hasMore)) actionMenu = null;
+  });
+  function openActions(button: HTMLButtonElement) {
+    actionMenu = { trackId: track.id, anchor: window.innerWidth < 600 ? null : button.getBoundingClientRect() };
+  }
+  function runAction(action?: () => void) {
+    if (actionMenu?.trackId !== track.id) return;
+    actionMenu = null;
+    action?.();
+  }
   const bookmarksContext = getContext<TrackBookmarksContext | undefined>(TRACK_BOOKMARKS);
   let bookmarkCount = $state(0);
   $effect(() => {
@@ -488,6 +509,11 @@ import { playingSourceNote } from "./lib/playing-source";
     <div tabindex="0" class="panel-resize" role="separator" aria-label="Resize information panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="420" aria-valuenow={Math.max(280, Math.min(420, panelWidth))} onpointerdown={resizePanel} onkeydown={(event) => { if (event.key === "ArrowLeft") { event.preventDefault(); onPanelWidthChange?.(Math.min(420, panelWidth + 10)); } else if (event.key === "ArrowRight") { event.preventDefault(); onPanelWidthChange?.(Math.max(280, panelWidth - 10)); } }}></div>{/if}
     <header>
       <div>{#if current}<span class="eyebrow">NOW PLAYING</span>{/if}<strong>Track info</strong></div>
+      {#if hasMore}
+        <button type="button" class="more-actions icon-button" aria-label="More track actions" title="More track actions"
+          aria-haspopup="dialog" aria-expanded={actionMenu?.trackId === track.id}
+          onclick={event => openActions(event.currentTarget)}><MenuIcon name="more" /></button>
+      {/if}
       <button class="close icon-button" aria-label="Close playing track information" onclick={onClose}>✕</button>
     </header>
     <div class="track-hero">
@@ -512,6 +538,22 @@ import { playingSourceNote } from "./lib/playing-source";
       {#if origin}<ChapterLink {origin} />{:else if activeChapter && !albumSource}<p class="chapter"><span>From</span><strong>{track.playbackRange?.parentTitle || track.title}</strong></p>{/if}
       </div>
     </div>
+    {#if (onPlay && offered.play) || (onFavorite && offered.like) || offered.playlist}
+      <div class="actions" role="group" aria-label="Track actions">
+        {#if onPlay && offered.play}<button type="button" class="primary" onclick={onPlay}><MenuIcon name="play" />Play</button>{/if}
+        {#if onFavorite && offered.like}
+          <button type="button" class="favorite" aria-label={favorite ? "Remove from favorites" : "Add to favorites"}
+            title={favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={favorite}
+            onclick={onFavorite}><HeartIcon filled={favorite} /></button>
+        {/if}
+        {#if offered.playlist}<button type="button" class="playlist" onclick={onPlaylist}><MenuIcon name="playlist-add" />Add to playlist</button>{/if}
+      </div>
+    {/if}
+    {#if canIdentify && identifyingRadio}
+      <button type="button" class="identify-progress" disabled={!onCancelIdentifyRadio} onclick={onCancelIdentifyRadio}>
+        {onCancelIdentifyRadio ? `Cancel capture · ${Math.floor(identifyProgress)} / 8 s` : "Identifying…"}
+      </button>
+    {/if}
     {#if playlistOrigin}<div class="info-origin"><PlaylistOriginLine origin={playlistOrigin} onOpen={onOpenPlaylistOrigin ? () => onOpenPlaylistOrigin(playlistOrigin.target) : undefined} /></div>{/if}
 
     {#if bookmarksContext && bookmarkCount}
@@ -669,19 +711,35 @@ import { playingSourceNote } from "./lib/playing-source";
 
     {#if loadArtist && track.artist && !artistIsOnlyChannel(track) && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<ArtistInformation {track} {loadArtist} {onArtist} {onArtistRef} {onArtistName} {onAiTextSetting} compact />{/if}
     {#if loadRecording && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<RecordingInformation catalogEnrichment {onChooseSource} {track} {loadRecording} {contextLookupConfigured} {contextLookupRevision} {contextTargets} onRelease={onRecordingRelease} onArtist={onArtistRef} showSourceDetails={!docked} compact />{/if}
-    <div class="actions">
-      {#if onFavorite && offered.like}<button aria-label={favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={favorite} onclick={onFavorite}><HeartIcon filled={favorite} /> {favorite ? "Favorited" : "Add to favorites"}</button>{/if}
-      {#if onPlay && offered.play}<button class="primary" onclick={onPlay}>Play</button>{/if}
-      {#if onOpenMpv && offered.mpv}<button onclick={onOpenMpv}>Open in mpv</button>{/if}
-      {#if onIdentifyRadio}<button disabled={identifyingRadio && !onCancelIdentifyRadio} onclick={identifyingRadio ? onCancelIdentifyRadio ?? onIdentifyRadio : onIdentifyRadio}>{identifyingRadio?onCancelIdentifyRadio?`Cancel capture · ${Math.floor(identifyProgress)} / 8 s`:"Identifying…":"Identify song"}</button>{/if}
-      {#if onMoreInfo && offered.moreInfo}<button onclick={onMoreInfo}>Search for more info</button>{/if}
-      {#if track.localPath && supports("open_in_file_manager")}<button onclick={() => void call("open_in_file_manager", { path: track.localPath })}>Show local file</button>{/if}
-      {#if offered.playlist}<button onclick={onPlaylist}>Add to playlist</button>{/if}
-      {#if onRadio && offered.radio}<button disabled={radioBusy} onclick={onRadio}>{radioBusy ? "Finding radio…" : "Start song radio"}</button>{/if}
-      {#if offered.download}<button class="download" onclick={onDownload}>Download</button>{/if}
-    </div>
   </aside>
 </div>
+
+{#if hasMore && actionMenu?.trackId === track.id}
+  <ActionMenu class="track-info-menu" label="More track actions" title={track.title} subtitle={track.artist}
+    anchorRect={actionMenu.anchor} onClose={() => { actionMenu = null; }}>
+    {#if onRadio && offered.radio}
+      <button type="button" disabled={radioBusy} onclick={() => runAction(onRadio)}><MenuIcon name="radio" />{radioBusy ? "Finding radio…" : "Start song radio"}</button>
+    {/if}
+    {#if onLiveVersions && offered.moreInfo}
+      <button type="button" onclick={() => runAction(onLiveVersions)}><MenuIcon name="album" />Find live versions</button>
+    {/if}
+    {#if canIdentify && !identifyingRadio}
+      <button type="button" onclick={() => runAction(onIdentifyRadio)}><MenuIcon name="search" />Identify song</button>
+    {/if}
+    {#if onMoreInfo && offered.moreInfo}
+      <button type="button" onclick={() => runAction(onMoreInfo)}><MenuIcon name="info" />Search for more info</button>
+    {/if}
+    {#if onOpenMpv && offered.mpv}
+      <button type="button" onclick={() => runAction(onOpenMpv)}><MenuIcon name="external" />Open in mpv</button>
+    {/if}
+    {#if showFile}
+      <button type="button" onclick={() => runAction(() => void call("open_in_file_manager", { path: track.localPath }))}><MenuIcon name="folder-open" />Show local file</button>
+    {/if}
+    {#if offered.download}
+      <button type="button" class="download" onclick={() => runAction(onDownload)}><MenuIcon name="download" />Download</button>
+    {/if}
+  </ActionMenu>
+{/if}
 
 <style>
   .playing-info-backdrop { position: fixed; z-index: 41; inset: 0; display: flex; justify-content: flex-end; padding: 12px 12px calc(var(--player-height, 92px) + 12px + var(--sai-bottom)); pointer-events: none; }
@@ -692,10 +750,10 @@ import { playingSourceNote } from "./lib/playing-source";
   .panel-resize:hover,.panel-resize:focus-visible { background:color-mix(in srgb,var(--accent) 35%,transparent); outline:0; }
   .resizing { user-select:none; }
   header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; }
-  header > div { display: grid; gap: 4px; }
+  header > div { flex: 1; display: grid; gap: 4px; min-width: 0; }
   header strong { font-size: 13px; font-weight: 580; }
   .eyebrow { margin: 0; color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .12em; }
-  .close { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; padding: 0; color: var(--muted); touch-action: manipulation; }
+  .close, .more-actions { display: grid; place-items: center; width: 44px; height: 44px; flex: 0 0 44px; padding: 0; color: var(--muted); touch-action: manipulation; }
   .track-hero { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; gap: 16px; }
   img, .cover-placeholder { display: grid; width: 132px; aspect-ratio: 1; object-fit: cover; border-radius: 11px; box-shadow: 0 8px 24px #0004; }
   .cover-placeholder { overflow: hidden; place-items: center; background: var(--raised); color: var(--muted); font-size: 54px; }
@@ -748,8 +806,17 @@ import { playingSourceNote } from "./lib/playing-source";
   .radio-source dd,.radio-source dd a { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
   .copy-source{display:inline-grid;place-items:center;color:var(--muted);vertical-align:middle;cursor:pointer}.copy-source:hover{color:var(--accent);border-color:var(--accent)}.copy-source :global(svg){width:15px;height:15px}.source-copy-status{display:block;margin-top:3px;color:var(--muted);font-size:10px}
   .last-measurement { display:block; color:var(--muted); font-size:9px; font-weight:400; white-space:normal; }
-  .actions { display: flex; flex-wrap: wrap; align-self: stretch; width: 100%; min-width: 0; max-width: 100%; gap: 8px; margin-top: auto; padding-top: 17px; }
-  .actions button { min-width: 0; max-width: 100%; min-height: 40px; padding: 8px 12px; overflow-wrap: anywhere; white-space: normal; touch-action:manipulation; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; container-type: inline-size; }
+  .actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 0; max-width: 100%; padding: 8px 12px; touch-action: manipulation; white-space: normal; }
+  .actions .favorite { flex: none; width: 44px; padding: 0; }
+  .actions .favorite[aria-pressed="true"] { color: var(--accent); }
+  .actions .playlist { flex: 1 1 auto; }
+  .actions :global(svg) { flex-shrink: 0; }
+  .identify-progress { min-height: 44px; margin-top: 8px; }
+  @container (max-width: 290px) {
+    .actions .playlist :global(svg), .actions .primary :global(svg) { display: none; }
+    .actions button:not(.favorite) { padding-inline: 9px; }
+  }
   .playing-info button:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
   @media (max-width: 1199px) {
     .playing-info-backdrop { padding: 8px 8px calc(var(--player-height, 100px) + 8px + var(--sai-bottom)); }
