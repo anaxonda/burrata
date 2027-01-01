@@ -8,6 +8,7 @@ use tokio::sync::{watch, Notify, Semaphore};
 pub(super) struct Queue {
     pub turn: tokio::sync::Mutex<()>,
     pub next: tokio::sync::Mutex<()>,
+    pub stop_delivery: tokio::sync::Mutex<()>,
     pub accepted: std::sync::atomic::AtomicBool,
     last_page: Mutex<Option<tokio::time::Instant>>,
     retry: Mutex<Option<(Duration, Instant)>>,

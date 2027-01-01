@@ -17,8 +17,8 @@ pub use burrata_store::android_sync_io::enable_android_sync_io;
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
-    ShownChange, SyncOp, SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS, CATEGORY_LIBRARY,
-    KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_ENABLED,
+    ShownChange, SyncOp, SyncPeer, SyncPeerStop, ALL_CATEGORIES, CATEGORY_CONNECTIONS,
+    CATEGORY_LIBRARY, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_ENABLED,
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
@@ -1625,28 +1625,103 @@ impl DeviceSyncService {
             .unwrap_or_else(|| "us".into())
     }
 
+    fn pending_stop_notice(&self, id: &str, key: &str) -> Option<(String, String)> {
+        let notice = self.store.sync_meta(key).ok()??;
+        let link = self.store.sync_peer(id).ok()??;
+        if link.state != "stopped" || self.store.sync_device_removed(id).ok()? {
+            return None;
+        }
+        let owner = self.store.sync_meta(&format!("stopped-by:{id}")).ok()?;
+        if owner.as_deref().is_some_and(|owner| owner != "us") {
+            return None;
+        }
+        let dir = self.store.sync_meta(&format!("peer_ref:{id}")).ok()??;
+        Some((notice, dir))
+    }
+
     /// Tell each device whose link this device stopped, until it has heard.
     async fn send_stop_notices(&self) {
-        let Ok(me) = self.device_id() else { return };
-        for key in self
-            .store
-            .sync_meta_keys("stop-notice:")
-            .unwrap_or_default()
-        {
-            let id = key.trim_start_matches("stop-notice:").to_owned();
-            let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{id}")) else {
-                continue;
-            };
-            let Ok((client, _)) = self.dial_sync(&id, &dir).await else {
-                continue;
-            };
-            let sent = client
-                .call_tool("device_sync_peer", json!({"op":"unlink","deviceId": me}))
-                .await;
-            // A device that already dropped us (removed, unknown) has also heard enough.
-            if sent.is_ok() {
-                let _ = self.store.sync_delete_meta(&key);
+        let pending = inline(|| self.store.sync_meta_keys("stop-notice:")).unwrap_or_default();
+        stream::iter(pending)
+            .for_each_concurrent(2, |key| async move {
+                let id = key.trim_start_matches("stop-notice:");
+                let queue = self.fast.queue(id);
+                let Ok(delivery) = queue.stop_delivery.try_lock() else {
+                    return;
+                };
+                self.send_stop_notice(id, &queue, delivery, false).await;
+            })
+            .await;
+    }
+
+    async fn send_stop_notice(
+        &self,
+        id: &str,
+        queue: &fast::Queue,
+        delivery: tokio::sync::MutexGuard<'_, ()>,
+        direct: bool,
+    ) {
+        let running = self.stops.admit(id);
+        let turn = if direct {
+            // Stop has already cancelled the previous exchange. Wait for its
+            // local cleanup, unless another Stop supersedes this request.
+            let mut count = running.count.clone();
+            tokio::select! {
+                biased;
+                _ = count.wait_for(|n| *n != running.admitted) => {
+                    drop(delivery);
+                    self.wake.notify_one();
+                    return;
+                }
+                turn = queue.turn.lock() => turn,
             }
+        } else {
+            let Ok(turn) = queue.turn.try_lock() else {
+                return;
+            };
+            turn
+        };
+        let key = format!("stop-notice:{id}");
+        let epoch = self.store.sync_restore_epoch();
+        let Some((notice, dir)) = inline(|| self.pending_stop_notice(id, &key)) else {
+            return;
+        };
+        let sent = async {
+            let (Some(connection), Ok(me)) = (self.peers.connection(&dir), self.device_id()) else {
+                return false;
+            };
+            let Ok((client, _)) = self.dial_sync(id, &dir).await else {
+                return false;
+            };
+            // Route verification can await the network. Recheck the exact notice
+            // and pairing before dispatch; a new Stop or removal may have won.
+            if self.store.sync_restore_epoch() != epoch
+                || !inline(|| self.pending_stop_notice(id, &key))
+                    .is_some_and(|(current, target)| current == notice && target == dir)
+                || !self.peers.connection(&dir).is_some_and(|current| {
+                    current.address == connection.address
+                        && current.fingerprint == connection.fingerprint
+                        && current.token == connection.token
+                })
+                || running.check().is_err()
+            {
+                return false;
+            }
+            client
+                .call_tool("device_sync_peer", json!({"op":"unlink","deviceId": me}))
+                .await
+                .is_ok_and(|reply| reply["ok"] == true)
+        }
+        .await;
+        if sent && self.store.sync_restore_epoch() == epoch {
+            let _ = inline(|| self.store.sync_delete_meta_if(&key, &notice));
+        }
+        drop(turn);
+        drop(delivery);
+        if inline(|| self.pending_stop_notice(id, &key))
+            .is_some_and(|(current, _)| current != notice)
+        {
+            self.wake.notify_one();
         }
     }
 
@@ -1852,10 +1927,11 @@ impl DeviceSyncService {
                 }
             }
             let _ = self.store.sync_set_meta(&format!("removed:{id}"), "1");
-            self.stop_link(&id, "this device was removed from the sync group");
-            let _ = self
-                .store
-                .sync_set_meta(&format!("stopped-by:{id}"), "removed");
+            let _ = self.stop_link(
+                &id,
+                "this device was removed from the sync group",
+                SyncPeerStop::Removed,
+            );
             for meta in [
                 format!("member:{id}"),
                 format!("approved:{id}"),
@@ -1934,17 +2010,14 @@ impl DeviceSyncService {
                     .flatten()
                     .map(|p| p.name)
                     .unwrap_or_else(|| "The other device".into());
-                let stop = || {
-                    let _ = self
-                        .store
-                        .sync_set_meta(&format!("stopped-by:{id}"), "them");
-                    self.stop_link(id, &format!("{who} stopped syncing with this device"));
-                };
-                inline(&stop);
+                let reason = format!("{who} stopped syncing with this device");
+                let stop = || self.stop_link(id, &reason, SyncPeerStop::Remote).map_err(fail);
+                inline(&stop)?;
                 // Not confirmed while a step on this link still runs: the other device
                 // then says it again later.
                 let _gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
-                inline(stop);
+                self.require_link_owner(&caller, id)?;
+                inline(stop)?;
                 inline(|| self.finish_pages(Some(id)));
                 Ok(json!({"ok": true}))
             }
@@ -2516,15 +2589,21 @@ impl DeviceSyncService {
             running.check().map_err(fail)?;
             self.require_link_owner(caller, &id)?;
             if self.store.sync_device_removed(&id).map_err(fail)? {
-                self.stop_link(&id, "this device was removed from the sync group");
+                self.stop_link(
+                    &id,
+                    "this device was removed from the sync group",
+                    SyncPeerStop::Removed,
+                )
+                .map_err(fail)?;
                 return Err(fail(
                     "device sync link is not active: this device was removed from the group",
                 ));
             }
             // A device that stopped the link on its own side and now calls again has resumed it.
             if self.stopped_by(&id) == "them" {
-                self.resume_link(&running).map_err(fail)?;
-                let _ = self.store.sync_delete_meta(&format!("stopped-by:{id}"));
+                self.store
+                    .sync_peer_resume(&id, true, || running.check())
+                    .map_err(fail)?;
             }
             self.link(&id)
         })?;
@@ -3291,24 +3370,11 @@ impl DeviceSyncService {
         }
     }
 
-    /// Make a stopped link active again, unless it was stopped once more meanwhile.
-    fn resume_link(&self, running: &Running) -> Result<(), String> {
-        self.store.sync_peer_resume(&running.peer)?;
-        // A stop raises the count before it writes, so one of the two is seen here or
-        // written after this.
-        running.check().inspect_err(|_| {
-            let _ = self.store.sync_peer_stop(&running.peer);
-        })
-    }
-
     /// Stop a link and keep the reason, so the status can say why it is stopped.
     /// An exchange that is still running ends at its next step.
-    fn stop_link(&self, peer_id: &str, reason: &str) {
+    fn stop_link(&self, peer_id: &str, reason: &str, stop: SyncPeerStop<'_>) -> Result<(), String> {
         self.stops.raise(peer_id);
-        let _ = self.store.sync_peer_stop(peer_id);
-        let _ = self
-            .store
-            .sync_peer_progress(peer_id, None, 0, Some(reason));
+        self.store.sync_record_peer_stop(peer_id, reason, stop)
     }
 
     /// Exchange with the links this device holds. A link that was stopped is taken up again when
@@ -3370,6 +3436,11 @@ impl DeviceSyncService {
             }
         }
         self.after_exchange().await;
+        if !named {
+            // Broad/manual and scheduled exchanges can retry offline stops.
+            // A named exchange never waits for another peer's notice.
+            self.send_stop_notices().await;
+        }
         if unfinished {
             self.wake.notify_one();
         }
@@ -3481,7 +3552,12 @@ impl DeviceSyncService {
                 || self
                     .store
                     .sync_device_removed(&link.peer_id)
-                    .map_err(fail)?)
+                    .map_err(fail)?
+                || self
+                    .store
+                    .sync_meta(&format!("stopped-by:{}", link.peer_id))
+                    .map_err(fail)?
+                    .as_deref() == Some("removed"))
         {
             if named {
                 report = Some(json!({"peerId": link.peer_id, "ok": false,
@@ -3491,6 +3567,12 @@ impl DeviceSyncService {
         }
         // For a stopped link the other end must still hold it: its "exchange" answers
         // "link is not active" when it does not.
+        let notice_key = format!("stop-notice:{}", link.peer_id);
+        let pending_notice = if stopped {
+            self.store.sync_meta(&notice_key).map_err(fail)?
+        } else {
+            None
+        };
         queue.start();
         let mut cleanup = fast::Finish::new(&self.fast, &link.peer_id);
         let result = tokio::select! {
@@ -3545,14 +3627,11 @@ impl DeviceSyncService {
                 let why = if message.contains("removed from the group")
                     || message.contains("no longer accepts this device")
                 {
-                    "removed"
+                    SyncPeerStop::Removed
                 } else {
-                    "them"
+                    SyncPeerStop::Remote
                 };
-                let _ = self
-                    .store
-                    .sync_set_meta(&format!("stopped-by:{}", p.peer_id), why);
-                self.stop_link(&p.peer_id, message);
+                self.stop_link(&p.peer_id, message, why).map_err(fail)?;
             } else if stopped {
                 let reason = if message.contains("link is not active") {
                     format!("{} no longer has this link; link the devices again", p.name)
@@ -3561,18 +3640,25 @@ impl DeviceSyncService {
                 };
                 let _ = self
                     .store
-                    .sync_peer_progress(&p.peer_id, None, 0, Some(&reason));
+                    .sync_peer_resume_error(&p.peer_id, &reason, || running.check());
             } else {
                 self.store
                     .sync_peer_progress(&p.peer_id, None, 0, Some(message))
                     .map_err(fail)?;
             }
         } else if stopped {
-            self.resume_link(&running).map_err(fail)?;
-            // A stop it has not heard of yet is no longer true.
-            let _ = self
+            if !self
                 .store
-                .sync_delete_meta(&format!("stop-notice:{}", p.peer_id));
+                .sync_peer_resume(&running.peer, false, || running.check())
+                .map_err(fail)?
+            {
+                return Err(fail(STOPPED));
+            }
+            // A stop it has not heard of yet is no longer true. A new
+            // Stop may already have published its own pending notice.
+            if let Some(notice) = pending_notice {
+                let _ = self.store.sync_delete_meta_if(&notice_key, &notice);
+            }
         }
         let (turn, left) = result.unwrap_or((None, Left::Nothing));
         let beat = turn.filter(|_| !gone).map(|mut turn| {
@@ -3951,8 +4037,8 @@ impl DeviceSyncService {
     /// Publish this device, seal secrets for new devices, open ones sealed for
     /// this device, and compact acknowledged tombstones.
     async fn after_exchange(&self) {
-        // Local materialization shares the exchange gate, but network and host
-        // calls below (stop notices, resealing, sealed import) stay outside it.
+        // Local materialization shares the exchange gate, but resealing and
+        // sealed import stay outside it.
         {
             let _gate = Arc::clone(&self.gate).lock_owned().await;
             inline(|| {
@@ -3963,7 +4049,6 @@ impl DeviceSyncService {
                 let _ = self.publish_device();
             });
         }
-        self.send_stop_notices().await;
         // Every exchange re-checks the group's Liked Songs playlist, so a member that already
         // held the record (an older build, a record that came first) adopts it too.
         {
@@ -4354,15 +4439,23 @@ impl DeviceSyncService {
         let link = pick(&link, peer, |p| p.peer_id == peer, |p| &p.name)?.ok_or_else(|| {
             CommandError::new(ErrorCode::NotFound, "no sync link with that device")
         })?;
-        let _ = self
-            .store
-            .sync_set_meta(&format!("stopped-by:{}", link.peer_id), "us");
+        let queue = self.fast.queue(&link.peer_id);
+        // Reserve immediate delivery before publishing the pending row.
+        // Never wait on an older delivery before recording this Stop.
+        let delivery = queue.stop_delivery.try_lock().ok();
         let reason = "Sync with this device was stopped here";
-        self.stop_link(&link.peer_id, reason);
         // The other device is told now, or at the next contact if it cannot be reached.
-        let _ = self
-            .store
-            .sync_set_meta(&format!("stop-notice:{}", link.peer_id), "1");
+        let notice = uuid::Uuid::new_v4().to_string();
+        inline(|| {
+            self.stop_link(
+                &link.peer_id,
+                reason,
+                SyncPeerStop::Local {
+                    notice: Some(&notice),
+                },
+            )
+        })
+        .map_err(fail)?;
         // A running exchange may be in the middle of a store step, which ends with a new
         // receipt on the link. Its next step sees the stop.
         let Ok(gate) = exchange_slot(&self.gate, self.stop_wait()).await else {
@@ -4371,15 +4464,16 @@ impl DeviceSyncService {
                 link.name
             )));
         };
-        inline(|| {
-            let _ = self
-                .store
-                .sync_set_meta(&format!("stopped-by:{}", link.peer_id), "us");
-            self.stop_link(&link.peer_id, reason);
-        });
+        inline(|| self.stop_link(&link.peer_id, reason, SyncPeerStop::Local { notice: None }))
+            .map_err(fail)?;
         inline(|| self.finish_pages(Some(&link.peer_id)));
         drop(gate);
-        self.send_stop_notices().await;
+        if let Some(delivery) = delivery {
+            self.send_stop_notice(&link.peer_id, &queue, delivery, true)
+                .await;
+        } else {
+            self.wake.notify_one();
+        }
         Ok(json!({"state": "stopped", "peerId": link.peer_id, "deleted": 0}))
     }
 
