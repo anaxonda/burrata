@@ -70,6 +70,19 @@ describe("quiet grid card", () => {
     target.querySelector<HTMLElement>(".album-copy")!.click();
     expect(onTitle).toHaveBeenCalledOnce();
   });
+  it("shows the named preview on quiet grid cards with its own expanded state", async () => {
+    const onTitle = vi.fn(), onTracks = vi.fn();
+    const target = render({ tracksLabel: "Preview tracks", onTitle, onTracks });
+    await tick();
+    const button = target.querySelector<HTMLButtonElement>(".album-actions .secondary")!;
+    expect(button.textContent).toBe("Preview tracks");
+    expect(button.closest(".quiet-actions")).toBeNull();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(target.querySelector(`#${button.getAttribute("aria-controls")}`)).not.toBeNull();
+    button.click();
+    expect(onTracks).toHaveBeenCalledOnce();
+    expect(onTitle).not.toHaveBeenCalled();
+  });
   it("the list layout keeps its buttons", async () => {
     const target = render({ layout: "list" });
     await tick();

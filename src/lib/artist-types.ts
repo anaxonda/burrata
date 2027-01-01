@@ -282,7 +282,9 @@ export interface ArtistPageProps {
   onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>;
   onArtistNavigate?: (artist: ArtistRef, name?: string) => void | Promise<void>;
   /** Opens a release on its own album page instead of expanding it in place. */
-  onOpenAlbumPage?: (release: ArtistReleaseRef, artist: ArtistRef) => void | Promise<void>;
+  canOpenAlbumPage?: (provider: ArtistProvider) => boolean;
+  /** The optional read belongs to this exact edition and has already started. */
+  onOpenAlbumPage?: (release: ArtistReleaseRef, artist: ArtistRef, preview?: Promise<Track[]>) => void | Promise<void>;
   /** Opens a Discogs release or master named in a biography on the in-app release page. */
   onOpenDiscogsRelease?: (release: { kind: "release" | "master"; id: string }, title: string) => void | Promise<void>;
   playingTrack?: Track | null;
