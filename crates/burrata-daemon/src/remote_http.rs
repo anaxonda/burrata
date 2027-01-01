@@ -1183,7 +1183,15 @@ async fn gated_call(
                 }
                 args
             }
-            None => call.arguments.clone(),
+            None => {
+                let mut args = call.arguments.clone();
+                if call.name == "list_radio_stations" && !own_credential {
+                    if let Some(args) = args.as_object_mut() {
+                        args.remove("includeShareability");
+                    }
+                }
+                args
+            }
         },
         principal: match (&guest_perms, spec) {
             (Some(_), Some(spec)) if crate::guest_access::needs_full_principal(spec) => {

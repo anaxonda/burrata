@@ -18,6 +18,8 @@ let resumeAfterRestart: boolean | undefined;
 let denial: { code: string; message: string } | null = null;
 let slowFirstRead = false;
 let refusedTool = "";
+let stationEligibilityAvailable = true;
+let legacyStationSchema = false;
 let collections: { id: string; name: string }[] = [{ id: "p1", name: "Road" }];
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
@@ -33,7 +35,15 @@ vi.mock("./lib/api", () => ({
       if (args?.admission === "start") admission = { expiresAt: null, code: null };
       if (args?.admission === "stop") admission = null;
     }
-    if (command === "get_radio_stations") return [{id:"main",name:"Main Mix"}];
+    if (command === "list_radio_stations" && legacyStationSchema) throw Object.assign(new Error("Unknown argument"), { code: "INVALID_ARGUMENT" });
+    if (command === "get_radio_stations") return [{ id: "main", name: "Main Mix" }];
+    if (command === "list_radio_stations") return stationEligibilityAvailable
+      ? { shareability: true, stations: [
+        { id: "main", name: "Main Mix", shareable: true },
+        { id: "private", name: "Private station", shareable: false },
+        { id: "unverified", name: "Unverified station", shareable: false },
+      ] }
+      : { stations: [{ id: "main", name: "Main Mix" }] };
     if (command === "list_collections") return collections;
     return {};
   },
@@ -41,7 +51,7 @@ vi.mock("./lib/api", () => ({
 import GuestAccessSection from "./GuestAccessSection.svelte";
 
 let instance: unknown;
-afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; denial = null; refusedTool = ""; slowFirstRead = false; collections = [{ id: "p1", name: "Road" }]; });
+afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; denial = null; refusedTool = ""; stationEligibilityAvailable = true; legacyStationSchema = false; slowFirstRead = false; collections = [{ id: "p1", name: "Road" }]; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render(props: Record<string, unknown>) {
   const target = document.createElement("div");
@@ -321,6 +331,54 @@ describe("GuestAccessSection", () => {
     await settle();
     expect(writes()[0]).toMatchObject({ guestId: "g1", permissions: { aiMatching: false } });
     expect(toggle("guest-defaults").checked).toBe(true);
+  });
+
+  it("preserves existing unavailable station grants and blocks new unverified choices", async () => {
+    policy = { radioStations: { mode: "selected", stations: ["private"] } };
+    refusedTool = "list_radio_stations";
+    await render({ running: false });
+    expect(calls.some(call => call.command === "list_radio_stations")).toBe(false);
+    byId("guest-permissions")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Choose stations: Your radio stations"]')!.click();
+    await settle();
+    expect(document.body.textContent).toContain("Could not check which stations can be shared.");
+    expect(document.querySelectorAll(".playlist-options input")).toHaveLength(0);
+    expect(writes()).toEqual([]);
+
+    refusedTool = "";
+    [...document.querySelectorAll<HTMLButtonElement>("button")]
+      .find(button => button.textContent?.trim() === "Try again")!.click();
+    await settle();
+    const station = (name: string) => [...document.querySelectorAll(".playlist-options label")]
+      .find(label => label.textContent?.includes(name))!.querySelector("input")!;
+    expect(station("Private station").checked).toBe(true);
+    expect(station("Unverified station").disabled).toBe(true);
+    expect(writes()).toEqual([]);
+    station("Main Mix").click();
+    await settle();
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(writes()[0]?.permissions).toMatchObject({
+      radioStations: { mode: "selected", stations: ["private", "main"] },
+    });
+  });
+
+  it.each([false, true])("offers unverified station choices to paired managers and older hosts (legacy schema: %s)", async legacy => {
+    stationEligibilityAvailable = false;
+    legacyStationSchema = legacy;
+    policy = { radioStations: { mode: "selected", stations: ["private"] } };
+    await render({ running: false });
+    byId("guest-permissions")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Choose stations: Your radio stations"]')!.click();
+    await settle();
+    const row = document.querySelector(".playlist-options label")!;
+    expect(row.textContent).toContain("Main Mix");
+    expect(row.textContent).toContain("Guest availability unverified");
+    expect(row.querySelector("input")?.disabled).toBe(false);
+    expect(writes()).toEqual([]);
+    expect(calls.some(call => call.command === "get_radio_stations")).toBe(legacy);
   });
 
   it("saves the chosen station, removal grant and server conversion limit", async () => {

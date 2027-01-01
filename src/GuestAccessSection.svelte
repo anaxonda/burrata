@@ -63,7 +63,10 @@
   let guests = $state<Guest[]>([]);
   let playlists = $state<{ id: string; name: string }[]>([]);
   let favorites = $state<string[]>([]);
-  let stations = $state<{id:string;name:string}[]>();
+  type StationChoice = { id: string; name: string; shareable?: boolean };
+  let stations = $state<StationChoice[]>();
+  let stationLoadError = $state("");
+  let stationLoadAttempt = $state(0);
   let playlistsLoaded = $state(false);
   let open = $state<string | null>(null);
   let error = $state("");
@@ -196,12 +199,36 @@
   $effect(() => {
     if (!active || (!permissionsOpen && !(loaded && selectedScope))) return;
     let cancelled = false;
-    if (loaded) void call<{id:string;name:string}[]>("get_radio_stations").then(rows => { if (!cancelled) stations = rows; }).catch(() => {});
     void shareablePlaylists(call, (ids) => { if (!cancelled) favorites = ids; }).then((all) => {
       if (cancelled || !all) return;
       playlists = all;
       playlistsLoaded = true;
     }).catch(() => {});
+    return () => { cancelled = true; };
+  });
+  $effect(() => {
+    if (!active || !loaded || !permissionsOpen || editingParty || notAllowed !== null) return;
+    stationLoadAttempt;
+    stations = undefined;
+    stationLoadError = "";
+    let cancelled = false;
+    void call<{ stations?: StationChoice[]; shareability?: boolean }>("list_radio_stations", { includeShareability: true })
+      .catch(async (failure: unknown) => {
+        // Older hosts may reject the optional argument. Use the same list the picker used before.
+        const code = (failure as { code?: string } | null)?.code;
+        if (cancelled || (code !== "INVALID_ARGUMENT" && !String(failure).startsWith("INVALID_ARGUMENT"))) throw failure;
+        return { stations: await call<StationChoice[]>("get_radio_stations"), shareability: false };
+      })
+      .then(reply => {
+        if (cancelled) return;
+        if (!Array.isArray(reply?.stations)) throw new Error("Invalid station list");
+        stations = reply.stations.map(({ id, name, shareable }) => ({
+          id, name, shareable: reply.shareability === true ? shareable : undefined,
+        }));
+      })
+      .catch(() => {
+        if (!cancelled) stationLoadError = "Could not check which stations can be shared.";
+      });
     return () => { cancelled = true; };
   });
   let defaultsDraft = $state(minimal());
@@ -351,6 +378,7 @@
         <button type="button" class="danger" onclick={() => put({ playback: "none" })}>Remove host playback access</button>
       {/if}
     <PlaylistReach id={guestId ? undefined : "guest-radio-stations"} stations label="Your radio stations" scope={{ mode:radio.mode, playlists:radio.stations }} playlists={stations ?? []} loaded={!!stations}
+      loadError={stationLoadError} onRetry={() => stationLoadAttempt++}
       onUpdate={({mode, playlists}) => put({radioStations:{mode,stations:playlists}})} />
     <p class="settings-group-hint">Guests can play verified built-in and Radio Browser streams. Custom, changed, private and signed links are hidden. Redirects won’t play.</p>
     <details class="permission-group">

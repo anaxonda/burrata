@@ -5,14 +5,15 @@
   import ListHeader from "./ListHeader.svelte";
   import { matchesListFilter } from "./lib/list-filter";
 
-  let { stations = false, label, verb, playlists, loaded, selected, onToggle }: {
+  let { stations = false, label, verb, playlists, loaded, loadError, onRetry, selected, onToggle }: {
     /** The permission this list belongs to, e.g. "Share playlists". */
     stations?: boolean; label: string;
     /** "shared" or "editable": completes "3 of 120 …". */
     verb: string;
-    playlists: { id: string; name: string }[];
+    playlists: { id: string; name: string; shareable?: boolean }[];
     /** False until the playlists have been read: unknown ids are then not yet "missing". */
     loaded: boolean;
+    loadError?: string; onRetry?: () => void;
     selected: string[];
     /** Add or remove one id. Nothing else changes the selection. */
     onToggle: (id: string) => void;
@@ -22,11 +23,13 @@
   let open = $state(false);
   let query = $state("");
   const picked = $derived(new Set(selected));
-  const names = $derived(new Map(playlists.map((list) => [list.id, list.name])));
-  const chosen = $derived(selected.map((id) => ({ id, name: names.get(id) ?? (loaded ? `Deleted ${noun}` : stations ? "Station" : "Playlist") })));
+  const byId = $derived(new Map(playlists.map((list) => [list.id, list])));
+  const chosen = $derived(selected.map((id) => byId.get(id) ?? {
+    id, name: stations ? (loaded ? "Unavailable station" : "Station") : loaded ? "Deleted playlist" : "Playlist",
+  }));
   const shown = $derived(playlists.filter((list) => matchesListFilter(query, list.name)));
-  const available = $derived(playlists.filter((list) => picked.has(list.id)));
-  const summary = $derived(!loaded ? `${selected.length} ${verb}` : `${available.length} of ${playlists.length} ${verb}`);
+  const available = $derived(playlists.filter((list) => list.shareable !== false));
+  const summary = $derived(!loaded ? `${selected.length} ${verb}` : `${available.filter((list) => picked.has(list.id)).length} of ${available.length} ${verb}`);
 </script>
 
 <div class="playlist-reach">
@@ -51,11 +54,16 @@
         <ListHeader bind:value={query} listName={noun + "s"} {noun} resultCount={shown.length} totalCount={playlists.length} />
         <div class="playlist-options">
           {#each shown as list (list.id)}
-            <label><input type="checkbox" checked={picked.has(list.id)} onchange={() => onToggle(list.id)} /> <span>{list.name}</span></label>
+            <label><input type="checkbox" checked={picked.has(list.id)} disabled={list.shareable === false && !picked.has(list.id)}
+                onchange={() => onToggle(list.id)} />
+              <span>{list.name}{#if list.shareable === false}<small> · Unavailable to guests</small>{:else if stations && list.shareable === undefined}<small> · Guest availability unverified</small>{/if}</span></label>
           {:else}
             <p class="settings-group-hint">No {noun}s match.</p>
           {/each}
         </div>
+      {:else if loadError}
+        <p class="settings-group-hint" role="status">{loadError}</p>
+        {#if onRetry}<button type="button" class="secondary" onclick={onRetry}>Try again</button>{/if}
       {:else}
         <p class="settings-group-hint">{loaded ? `No ${noun}s yet.` : `Loading ${noun}s…`}</p>
       {/if}
