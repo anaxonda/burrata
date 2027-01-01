@@ -7,11 +7,20 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 // @ts-expect-error Node types are not part of the app config.
 import { readFileSync } from "node:fs";
 import AlbumSourceDialog from "./AlbumSourceDialog.svelte";
-import type { AlbumSourceRow } from "./lib/album-source";
+import type { AlbumLinkReview, AlbumSourceRow } from "./lib/album-source";
+import { webDevice } from "./lib/web-device.svelte";
 
 const playlist: AlbumSourceRow = { kind: "playlist", id: "PLabcdefghijkl", title: "green lp", owner: "someone", sure: false, matched: 6, songVideo: "A3" };
 const video: AlbumSourceRow = { kind: "video", id: "abcdefghijk", title: "Green (full album)", owner: "someone", sure: true, matched: 8 };
 const found = (...sources: AlbumSourceRow[]) => ({ title: "Green", artist: "x", songs: 8, sources });
+const reviewed: AlbumLinkReview = {
+  id: "PLfixtureReview", reviewId: "fixture-review", title: "Fixture playlist", owner: "Fixture uploader",
+  album: "Green", artist: "x", eligibleCount: 1, total: 2,
+  songs: [
+    { index: 1, title: "First song", videoTitle: "Fixture first video", position: 3, usable: true, reason: null },
+    { index: 2, title: "Second song", videoTitle: "Fixture alternate", position: 4, usable: false, reason: "Different version" },
+  ],
+};
 let destroy: (() => void) | undefined;
 beforeEach(() => { Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); } }); });
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; });
@@ -24,6 +33,11 @@ function render(answer: (name: string, args: Record<string, unknown>) => unknown
   return { target, call, onChosen, onClose };
 }
 const button = (root: HTMLElement, name: string) => [...root.querySelectorAll<HTMLButtonElement>("button")].find(node => (node.getAttribute("aria-label") ?? node.textContent?.trim()) === name)!;
+function enterPlaylist(target: HTMLElement, value: string) {
+  const input = target.querySelector<HTMLInputElement>(".linked-playlist input")!;
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
 
 describe("AlbumSourceDialog", () => {
   it("lists sources, says which are unsure, and takes a choice back", async () => {
@@ -59,6 +73,99 @@ describe("AlbumSourceDialog", () => {
     const { target } = render(() => found());
     await settle();
     expect(target.textContent).toContain("No playlist or video of this album was found.");
+  });
+
+  it("reviews usable and unsupported songs, then links without starting playback", async () => {
+    const linked = { id: reviewed.id, eligibleCount: reviewed.eligibleCount, total: reviewed.total };
+    const { target, call, onChosen, onClose } = render((name, args) => {
+      if (name !== "find_album_sources") return { ok: true, linked };
+      if (args.linkedOnly) return { linked: null };
+      if (args.playlistUrl) return { review: reviewed, linked: null };
+      return found(playlist);
+    }, true);
+    await settle();
+    enterPlaylist(target, "https://music.youtube.com/playlist?list=PLfixtureReview&si=ignored");
+    await settle();
+    expect(call.mock.calls.some(([, args]) => args?.playlistUrl)).toBe(false);
+    button(target, "Review playlist").click();
+    await settle();
+    expect(call).toHaveBeenCalledWith("find_album_sources", { trackId: "song", playlistUrl: "https://www.youtube.com/playlist?list=PLfixtureReview" });
+    expect(target.textContent).toContain("Fixture playlist · Fixture uploader");
+    expect(target.textContent).toContain("1 of 2 tracks matched");
+    expect(target.textContent).toContain("Playlist position 3 · Fixture first video");
+    expect(target.textContent).toContain("Second song");
+    expect(target.textContent).toContain("Different version");
+    expect(call.mock.calls.some(([name]) => name === "set_album_source")).toBe(false);
+    button(target, "Link playlist").click();
+    await settle();
+    expect(call.mock.lastCall).toEqual(["set_album_source", { trackId: "song", id: reviewed.id, decision: "link", reviewId: reviewed.reviewId }]);
+    expect(target.textContent).toContain("Linked playlist · 1 of 2 tracks");
+    expect(onChosen).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("can unlink an existing playlist after automatic lookup fails", async () => {
+    const { target, call } = render((name, args) => {
+      if (name === "set_album_source") return { ok: true, linked: null };
+      if (args.linkedOnly) return { linked: { id: reviewed.id, eligibleCount: 1, total: 2 } };
+      throw new Error("Automatic lookup failed.");
+    });
+    await settle();
+    expect(target.textContent).toContain("Automatic lookup failed.");
+    expect(target.textContent).toContain("Linked playlist");
+    button(target, "Unlink playlist").click();
+    await settle();
+    expect(call.mock.lastCall).toEqual(["set_album_source", { trackId: "song", id: reviewed.id, decision: "unlink" }]);
+    expect(target.textContent).toContain("Playlist unlinked");
+  });
+
+  it("ignores an in-flight review when the URL changes and lets a review be discarded", async () => {
+    let resolvePreview!: (result: unknown) => void;
+    const { target, call } = render((name, args) => {
+      if (args.linkedOnly) return { linked: null };
+      if (args.playlistUrl === reviewed.id) return new Promise(resolve => { resolvePreview = resolve; });
+      if (args.playlistUrl) return { review: { ...reviewed, reviewId: null, eligibleCount: 0 }, linked: null };
+      if (name === "find_album_sources") return found();
+      throw new Error("Unexpected write");
+    });
+    await settle();
+    enterPlaylist(target, reviewed.id); await settle();
+    button(target, "Review playlist").click(); await settle();
+    enterPlaylist(target, "PLfixtureSecond"); await settle();
+    resolvePreview({ review: reviewed, linked: null }); await settle();
+    expect(target.querySelector(".playlist-review")).toBeNull();
+    button(target, "Review playlist").click(); await settle();
+    expect(button(target, "Link playlist").disabled).toBe(true);
+    button(target, "Cancel review").click(); await settle();
+    expect(target.querySelector(".playlist-review")).toBeNull();
+    expect(call.mock.calls.some(([name]) => name === "set_album_source")).toBe(false);
+  });
+
+  it("requires a fresh review after the server rejects a confirmation", async () => {
+    const { target, call } = render((name, args) => {
+      if (name === "set_album_source") throw new Error("The review expired.");
+      if (args.linkedOnly) return { linked: null };
+      if (args.playlistUrl) return { review: reviewed, linked: null };
+      return found();
+    });
+    await settle();
+    enterPlaylist(target, reviewed.id); await settle();
+    button(target, "Review playlist").click(); await settle();
+    button(target, "Link playlist").click(); await settle();
+    expect(target.textContent).toContain("Review the playlist again before saving.");
+    expect(target.querySelector(".playlist-review")).toBeNull();
+    expect(button(target, "Review playlist").disabled).toBe(false);
+    expect(call.mock.calls.filter(([name]) => name === "set_album_source")).toHaveLength(1);
+  });
+
+  it("does not show or query owner album sources for a guest", async () => {
+    webDevice.active = { guest: true, http: {} as never };
+    try {
+      const { target, call } = render(() => found());
+      await settle();
+      expect(target.querySelector(".linked-playlist")).toBeNull();
+      expect(call).not.toHaveBeenCalled();
+    } finally { webDevice.active = null; }
   });
   // jsdom does not lay out, but it does apply the real rules of the phone sheet and of this list.
   it("keeps the row text readable beside its actions on a phone sheet", async () => {
