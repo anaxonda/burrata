@@ -9,6 +9,7 @@
   import ChapterLink from "./ChapterLink.svelte";
   import { chapterOrigin } from "./lib/chapter-origin";
   import { topModal } from "./lib/modal-stack";
+  import { stepMotion } from "./lib/step-motion";
   import { reducedMotionPref } from "./lib/reduced-motion.svelte";
   import HeartIcon from "./HeartIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
@@ -313,7 +314,7 @@
       {/if}
     </div>
   {/if}
-  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-light-op={lightBackdropOpacity(backdropLuma)} style:--np-dark-op={darkVeil.opacity} style:--np-veil-top={`${darkVeil.top * 100}%`} style:--np-veil-bottom={`${darkVeil.bottom * 100}%`} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0 && Boolean(backdropBlur)} class:drift-paused={pageHidden || !playing}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}{#if softCover}<i class="np-backdrop-tiny" style:--np-soft={`url(${softCover.dark})`} style:--np-soft-light={`url(${softCover.light})`}></i>{/if}{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
+  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-light-op={lightBackdropOpacity(backdropLuma)} style:--np-dark-op={darkVeil.opacity} style:--np-veil-top={`${darkVeil.top * 100}%`} style:--np-veil-bottom={`${darkVeil.bottom * 100}%`} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0 && Boolean(backdropBlur)} class:drift-paused={pageHidden || !playing}>{#if backdropUrl}<span class="np-backdrop-crop" use:stepMotion={{ moving: driftCycle > 0 && playing && !pageHidden }}>{#if backdropBlur}{#if softCover}<i class="np-backdrop-tiny" style:--np-soft={`url(${softCover.dark})`} style:--np-soft-light={`url(${softCover.light})`}></i>{/if}{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
   <div class="artwork-stage" class:double-tap={doubleTapOn} role="presentation" onpointerdown={(event) => { pressedBy = event.pointerType; }} onclick={() => { if (artworkClickTaps || pressedBy === "touch") onArtworkTap?.(); }} use:touchGestures={stageGestures}>
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
@@ -424,6 +425,8 @@
   .np-backdrop.drifting .np-backdrop-crop { will-change: transform; animation: np-drift var(--np-drift, 70s) steps(var(--np-drift-steps, 560), end) infinite alternate; }
   /* 8 steps a second: the drift moves a fraction of a pixel per step (invisible), but a screen-sized layer is re-composited 8x, not 60x, a second (software compositing: ~62% -> ~12% of a core). */
   .np-backdrop.drift-paused .np-backdrop-crop { animation-play-state: paused; }
+  /* In WebKitGTK even these steps would redraw 60x a second: lib/step-motion moves them on instead. */
+  :global(html.stepped-motion) .np-backdrop.drifting .np-backdrop-crop { animation-play-state: paused; animation-delay: calc(0s - var(--motion-at, 0s)); }
   @keyframes np-drift { from { transform: translate(-50%, -50%) scale(1.12) translate(-3%, -2%) rotate(-2deg); } to { transform: translate(-50%, -50%) scale(1.22) translate(3%, 2%) rotate(2deg); } }
   /* The blur is part of the bitmap (lib/soft-backdrop.ts): the drift only moves a finished picture, no filter runs per frame. */
   .np-backdrop-tiny { display: block; position: absolute; inset: -6%; background: var(--np-soft) 0 0 / 100% 100%; }
