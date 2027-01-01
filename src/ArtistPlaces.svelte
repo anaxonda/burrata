@@ -19,6 +19,7 @@
   import Tabs from "./Tabs.svelte";
   import RegionalSongChart from "./RegionalSongChart.svelte";
   import SortMenu from "./SortMenu.svelte";
+  import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import { initialRegionalChart, type RegionalChartEntry } from "./lib/regional-song-chart-types";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import {
@@ -31,7 +32,9 @@
     isBusyError, MUSICBRAINZ_BUSY, savedAgo,
   } from "./lib/artist-places";
 
-  let { call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, onOpenArtist, onOpenChartSong }: {
+  let { phoneNav, call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, onOpenArtist, onOpenChartSong }: {
+    /** Phone: this page draws the one top row, with the place field in it. */
+    phoneNav?: PhoneSearchNav;
     call: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
     entry?: ArtistPlacesEntry;
     initialState?: ArtistPlacesState;
@@ -54,6 +57,7 @@
   const activeMode = $derived(allowChart && browser.mode === "charts" ? "charts" : "artists");
   const countryCodes = $derived(browser.places.flatMap(({ area }) => isCountry(area) && area.countryCode ? [area.countryCode.toUpperCase()] : []));
   let progress = $state.raw<SearchProgress | null>(null);
+  let filtersOpen = $state(false);
   let section: HTMLElement | undefined = $state();
   let heading: HTMLElement | undefined = $state();
   let selectedHeading: HTMLElement | undefined = $state();
@@ -295,69 +299,150 @@
 </script>
 
 
+{#snippet artistSource()}
+  {#if allowLibrary}
+    <label>Artist source
+      <select value={browser.source} onchange={event => chooseSource(event.currentTarget.value as PlaceSource)}>
+        <option value="all">All matches</option><option value="library">In my library</option>
+      </select>
+    </label>
+  {/if}
+{/snippet}
+
+{#snippet modeTabs()}
+  <Tabs label="By place mode" value={activeMode} onchange={mode => { filtersOpen = false; chooseMode(mode); }}
+    items={[{ id: "artists", label: "Artists" }, { id: "charts", label: "Chart songs" }]} />
+{/snippet}
+
+{#snippet draftControls()}
+  <div class="controls">
+    {@render artistSource()}
+    {#if browser.genre}
+      <button type="button" class="draft-genre" aria-label={`Remove genre ${browser.genre}`}
+        onclick={() => browser = { ...browser, genre: "", genreDraft: "" }}>
+        Genre · {browser.genre} <span aria-hidden="true">×</span>
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet countryButtons()}
+  <ul class="country-chips" aria-label="Selected countries">
+    {#each browser.places as place (place.area.mbid)}
+      <li><button type="button" aria-label={`Remove ${place.area.name}`} onclick={() => void removePlace(place.area)}>{place.area.name}<span aria-hidden="true">×</span></button></li>
+    {/each}
+  </ul>
+  {#if !browser.choosing && browser.places.length < MAX_COUNTRIES}
+    <button type="button" aria-label="Add country" onclick={() => void addCountry()} disabled={!slots}>{phoneNav ? "+" : "Add country"}</button>
+  {:else if browser.choosing}
+    <button type="button" aria-label="Close country search" onclick={closeCountrySearch}>{phoneNav ? "Done" : "Close country search"}</button>
+  {/if}
+{/snippet}
+
+{#snippet placeForm()}
+  <form class:phone-field={Boolean(phoneNav)} onsubmit={event => { event.preventDefault(); void searchPlaces(trimmed); }}>
+    <label class="place-query"><span class="field-label" class:sr-only={Boolean(phoneNav)}>{countries ? "Country name or code" : "Place name or country code"}</span>
+      <input type="search" maxlength={PLACE_QUERY_LIMIT} placeholder={countries ? "Country" : "City, region, or country"} bind:this={placeInput}
+        value={browser.draft} oninput={event => editPlace(event.currentTarget.value)} />
+    </label>
+    <button type="submit" class="primary" class:sr-only={Boolean(phoneNav)} disabled={Boolean(progress) || Array.from(trimmed).length < 2}>Find places</button>
+  </form>
+{/snippet}
+
+{#snippet phoneField()}
+  {#if activeMode === "artists" && (!browser.places.length || browser.choosing)}
+    {@render placeForm()}
+    {#if browser.choosing}<button type="button" aria-label="Close country search" onclick={closeCountrySearch}>Done</button>{/if}
+  {:else if activeMode === "artists" && countries}
+    <div class="phone-places">{@render countryButtons()}</div>
+  {:else if activeMode === "artists"}
+    <button type="button" class="phone-place" aria-label="Change place" onclick={() => void removePlace(browser.places[0]!.area)}><span>{browser.places[0]!.area.name}</span><span aria-hidden="true">×</span></button>
+  {/if}
+{/snippet}
+
+{#snippet placeFilters()}
+  <div class="controls">
+    <label>Place relationship
+      <select value={browser.relationship} onchange={event => applyFilters({ relationship: event.currentTarget.value as PlaceRelationship })}>
+        <option value="any">Any relationship</option>
+        <option value="begin">Birth or formation</option>
+        <option value="associated">Main association</option>
+      </select>
+    </label>
+    {@render artistSource()}
+    {#if hasCatalog && allowPopularity}
+      <SortMenu label="Sort artists" showOrder field={browser.sort} dir="asc" defaultField="name"
+        options={[{ id: "name", label: "A–Z", fixed: true, group: "Order" }, { id: "popular", label: "Popular", fixed: true, group: "Order" }]}
+        disabled={!sortAvailable}
+        onchange={order => { if (order === "name" || order === "popular") chooseSort(order); }} />
+    {/if}
+    <form class="genre" aria-label="Filter artists by genre" onsubmit={event => { event.preventDefault(); if (validGenre) chooseGenre(trimmedGenre); }}>
+      <label class="place-query">Genre tag
+        <input type="search" maxlength={PLACE_GENRE_LIMIT * 2} value={browser.genreDraft} placeholder="Enter a genre"
+          oninput={event => browser = { ...browser, genreDraft: Array.from(event.currentTarget.value).slice(0, PLACE_GENRE_LIMIT).join("") }} />
+      </label>
+      <button type="submit" aria-label="Apply genre" disabled={!validGenre || trimmedGenre.toLowerCase() === browser.genre.toLowerCase()}>Apply</button>
+      {#if browser.genre.toLowerCase() !== "folk"}
+        <button type="button" onclick={() => chooseGenre("Folk")}>Folk</button>
+      {/if}
+      {#if browser.genre}
+        <button type="button" aria-label="Clear genre" onclick={() => chooseGenre("")}>Clear</button>
+      {/if}
+    </form>
+  </div>
+{/snippet}
+
+{#snippet coverage()}
+  <div class="coverage">
+    {#if rows.length}<strong>{rows.length} {rows.length === 1 ? "artist" : "artists"} loaded</strong>{/if}
+    {#if browser.genre}<span>Genre filter · {browser.genre}</span>{/if}
+    {#if browser.sort === "popular"}<span>Worldwide listeners · ListenBrainz</span>{/if}
+    <details>
+      <summary>About matches</summary>
+      <p>Matches use exact MusicBrainz places and country associations. Birth or formation can miss artists listed under a city within the selected country.</p>
+      {#if allowLibrary}<p>Your library results cover artists with known locations or exact matches among the loaded MusicBrainz artists.</p>{/if}
+      {#if browser.genre}<p>Genre tags can include narrower styles. Choosing Folk also finds folk rock.</p>{/if}
+      {#if browser.sort === "popular"}<p>Popular ranks the loaded catalog matches by their lifetime worldwide ListenBrainz listeners. Artists without counts appear last.</p>{/if}
+    </details>
+  </div>
+{/snippet}
+
+{#snippet phoneChoices()}
+  {#if allowChart}{@render modeTabs()}{/if}
+  {#if activeMode === "artists"}
+    {#if browser.places.length}{@render placeFilters()}{@render coverage()}{:else}{@render draftControls()}{/if}
+  {/if}
+{/snippet}
+
 <section class="places" aria-label={activeMode === "charts" ? "Chart songs by place" : "Artists by place"} bind:this={section}>
   <div class="content">
-    <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1></div>
-    {#if allowChart}
-      <Tabs label="By place mode" value={activeMode} onchange={chooseMode}
-        items={[{ id: "artists", label: "Artists" }, { id: "charts", label: "Chart songs" }]} />
+    {#if phoneNav}
+      <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen
+        filters={allowChart || activeMode === "artists" && (allowLibrary || browser.places.length || browser.genre) ? phoneChoices : undefined}
+        badge={activeMode === "artists" ? [browser.source !== "all", browser.relationship !== "any", Boolean(browser.genre), browser.sort === "popular"].filter(Boolean).length : 0} />
     {/if}
+    <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1></div>
+    {#if allowChart && !phoneNav}{@render modeTabs()}{/if}
     {#if activeMode === "charts"}
       <RegionalSongChart {call} selectedCountries={countryCodes} bind:state={regionalChart} onOpenSong={song => onOpenChartSong?.(song)} />
     {:else}
 
-    {#snippet artistSource()}
-      {#if allowLibrary}
-        <label>Artist source
-          <select value={browser.source} onchange={event => chooseSource(event.currentTarget.value as PlaceSource)}>
-            <option value="all">All matches</option><option value="library">In my library</option>
-          </select>
-        </label>
-      {/if}
-    {/snippet}
-
-    {#if !browser.places.length}
-      <div class="controls">
-        {@render artistSource()}
-        {#if browser.genre}
-          <button type="button" class="draft-genre" aria-label={`Remove genre ${browser.genre}`}
-            onclick={() => browser = { ...browser, genre: "", genreDraft: "" }}>
-            Genre · {browser.genre} <span aria-hidden="true">×</span>
-          </button>
-        {/if}
-      </div>
-    {/if}
+    {#if !browser.places.length && !phoneNav}{@render draftControls()}{/if}
     {#if browser.places.length}
-      <div class="selection">
+      <div class="selection" class:sr-only={Boolean(phoneNav)}>
         <h2 class:country-heading={countries} tabindex="-1" bind:this={selectedHeading}>{countries ? "Countries" : browser.places[0]!.area.name}
           {#if !countries && areaQualifier(browser.places[0]!.area)}<small>{areaQualifier(browser.places[0]!.area)}</small>{/if}
         </h2>
-        {#if countries}
-          <ul class="country-chips" aria-label="Selected countries">
-            {#each browser.places as place (place.area.mbid)}
-              <li><button type="button" aria-label={`Remove ${place.area.name}`} onclick={() => void removePlace(place.area)}>{place.area.name}<span aria-hidden="true">×</span></button></li>
-            {/each}
-          </ul>
-          {#if !browser.choosing && browser.places.length < MAX_COUNTRIES}
-            <button type="button" onclick={() => void addCountry()} disabled={!slots}>Add country</button>
-          {:else if browser.choosing}
-            <button type="button" onclick={closeCountrySearch}>Close country search</button>
-          {/if}
-        {:else}
-          <button type="button" onclick={() => void removePlace(browser.places[0]!.area)}>Change place</button>
+        {#if !phoneNav}
+          {#if countries}{@render countryButtons()}
+          {:else}<button type="button" onclick={() => void removePlace(browser.places[0]!.area)}>Change place</button>{/if}
         {/if}
       </div>
       {#if countries && browser.places.length === MAX_COUNTRIES}<p>Up to {MAX_COUNTRIES} countries can be selected.</p>{/if}
     {/if}
 
     {#if !browser.places.length || browser.choosing}
-      <form onsubmit={event => { event.preventDefault(); void searchPlaces(trimmed); }}>
-        <label class="place-query"><span class="field-label">{countries ? "Country name or code" : "Place name or country code"}</span>
-          <input type="search" maxlength={PLACE_QUERY_LIMIT} placeholder={countries ? "Country" : "City, region, or country"} bind:this={placeInput}
-            value={browser.draft} oninput={event => editPlace(event.currentTarget.value)} />
-        </label>
-        <button type="submit" class="primary" disabled={Boolean(progress) || Array.from(trimmed).length < 2}>Find places</button>
-      </form>
+      {#if !phoneNav}{@render placeForm()}{/if}
       {#if directCountry}
         {@const country = directCountry}
         <button type="button" class="country-shortcut" disabled={Boolean(progress) || !slots} onclick={() => void selectArea(country)}>
@@ -392,47 +477,7 @@
     {/if}
 
     {#if browser.places.length}
-      <div class="controls">
-        <label>Place relationship
-          <select value={browser.relationship} onchange={event => applyFilters({ relationship: event.currentTarget.value as PlaceRelationship })}>
-            <option value="any">Any relationship</option>
-            <option value="begin">Birth or formation</option>
-            <option value="associated">Main association</option>
-          </select>
-        </label>
-        {@render artistSource()}
-        {#if hasCatalog && allowPopularity}
-          <SortMenu label="Sort artists" showOrder field={browser.sort} dir="asc" defaultField="name"
-            options={[{ id: "name", label: "A–Z", fixed: true, group: "Order" }, { id: "popular", label: "Popular", fixed: true, group: "Order" }]}
-            disabled={!sortAvailable}
-            onchange={order => { if (order === "name" || order === "popular") chooseSort(order); }} />
-        {/if}
-        <form class="genre" aria-label="Filter artists by genre" onsubmit={event => { event.preventDefault(); if (validGenre) chooseGenre(trimmedGenre); }}>
-          <label class="place-query">Genre tag
-            <input type="search" maxlength={PLACE_GENRE_LIMIT * 2} value={browser.genreDraft} placeholder="Enter a genre"
-              oninput={event => browser = { ...browser, genreDraft: Array.from(event.currentTarget.value).slice(0, PLACE_GENRE_LIMIT).join("") }} />
-          </label>
-          <button type="submit" aria-label="Apply genre" disabled={!validGenre || trimmedGenre.toLowerCase() === browser.genre.toLowerCase()}>Apply</button>
-          {#if browser.genre.toLowerCase() !== "folk"}
-            <button type="button" onclick={() => chooseGenre("Folk")}>Folk</button>
-          {/if}
-          {#if browser.genre}
-            <button type="button" aria-label="Clear genre" onclick={() => chooseGenre("")}>Clear</button>
-          {/if}
-        </form>
-      </div>
-      <div class="coverage">
-        {#if rows.length}<strong>{rows.length} {rows.length === 1 ? "artist" : "artists"} loaded</strong>{/if}
-        {#if browser.genre}<span>Genre filter · {browser.genre}</span>{/if}
-        {#if browser.sort === "popular"}<span>Worldwide listeners · ListenBrainz</span>{/if}
-        <details>
-          <summary>About matches</summary>
-          <p>Matches use exact MusicBrainz places and country associations. Birth or formation can miss artists listed under a city within the selected country.</p>
-          {#if allowLibrary}<p>Your library results cover artists with known locations or exact matches among the loaded MusicBrainz artists.</p>{/if}
-          {#if browser.genre}<p>Genre tags can include narrower styles. Choosing Folk also finds folk rock.</p>{/if}
-          {#if browser.sort === "popular"}<p>Popular ranks the loaded catalog matches by their lifetime worldwide ListenBrainz listeners. Artists without counts appear last.</p>{/if}
-        </details>
-      </div>
+      {#if !phoneNav}{@render placeFilters()}{@render coverage()}{/if}
       {#if progress?.kind === "popularity"}<p role="status">Looking up listener counts…</p>{/if}
       {#if browser.popularityFailed && browser.sort === "popular"}
         <PageError message="Some listener counts are unavailable." onRetry={() => void loadPopularity()} />
@@ -509,6 +554,14 @@
   </div>
 </section>
 <style>
+  form.phone-field { display: flex; flex: 1; flex-wrap: nowrap; min-width: 0; margin: 0; }
+  .phone-field .place-query { flex: 1; width: 100%; }
+  .phone-places { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; }
+  .phone-places :global(.country-chips) { flex-wrap: nowrap; margin: 0; }
+  .phone-places button, .phone-place { flex: none; min-height: 44px; white-space: nowrap; }
+  .phone-place { display: flex; gap: 6px; align-items: center; max-width: 100%; }
+  .phone-place span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .sr-only { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }
   .places { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; padding: .8rem 1rem 1.5rem; }
   .content { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; container-type: inline-size; }
   .heading, .selection, form, .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }

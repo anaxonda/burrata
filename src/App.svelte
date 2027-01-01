@@ -943,6 +943,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     restoreNavigationSnapshot:(key:string)=>Promise<void>;
     searchAddress:(value:string)=>void;
     selectDiscoveryKind:(kind:SearchKind)=>Promise<void>;
+    setDiscoveryDraft?:(value:string)=>void;
     discoveryKinds:()=>SearchKind[];
     inspectAutomationSearchUi:(offset?:number,limit?:number,expiresAtMs?:number)=>unknown;
     inspectAutomationSearchCards:(offset?:number,limit?:number,expiresAtMs?:number)=>unknown;
@@ -11957,6 +11958,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const adjacentDiscoveryTypes = $derived(discoveryTypeItems(
     MUSIC_DISCOVERY_TYPES.filter(item => previousDiscoverySearch?.searchKinds?.includes(item.id) ?? true), discoveryDestinations,
   ));
+  function chooseAdjacentType(id: string) {
+    if (isDiscoveryDestination(id)) chooseDiscoveryDestination(id, adjacentDiscoveryDraft());
+    else void openSearchFromDiscovery(id as SearchKind, adjacentDiscoveryDraft());
+  }
   function adjacentDiscoveryDraft() {
     if (isLiveDiscovery(view) && liveDiscoveryAllowed && liveDiscovery?.scope === liveDiscoveryScope) {
       return liveArtistDraft(liveDiscovery.state, liveDiscovery.entry);
@@ -12096,7 +12101,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       action.run();
     };
   }
-  async function openSearchFromDiscovery(kind: SearchKind) {
+  async function openSearchFromDiscovery(kind: SearchKind, draft = "") {
     if (!discoveryDestinations.length || restoringRoute) return;
     const searchRoute = previousDiscoverySearch;
     if (searchRoute) {
@@ -12104,13 +12109,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       rememberRoute();
       if (!(await restoreRoute(searchRoute))) return;
     } else {
-      query = "";
+      query = draft;
       if (phone) phoneHome = false;
       await navigate("search");
     }
     if (view !== "search" || searchRelease) return;
     const panel = await waitForSearchPanelInstance();
     if (panel && panel === searchComponent && view === "search" && !searchRelease) await panel.selectDiscoveryKind(kind);
+    if (phone) panel?.setDiscoveryDraft?.(draft);
   }
   function openRadioStation(station: RadioStation) {
     if (!hostTools && !guestMayTune(station.id)) return;
@@ -13971,7 +13977,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     loadArtistProfile: loadArtistProfileArtwork,
     onTrackAlbum: (track: Track, fromLibrary?: boolean) => void openTrackAlbum(track),
     navigationSnapshotKey: searchNavigationSnapshotKey,
-    discoveryDestinations, onOpenDiscovery: chooseDiscoveryDestination,
+    discoveryDestinations, onOpenDiscovery: chooseDiscoveryDestination, onNavigate: rememberRoute,
     automationSearch, automationSearchCancelled,
     onAutomationSearchComplete: completeAutomationSearch,
     playingTrack, bufferingTrack: loadingPlaybackTrack,
@@ -15156,12 +15162,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if hasPageOptions}<button type="button" class="icon-button mobile-list-navigation mobile-list-options" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>{/if}
     {/snippet}
     {#snippet discoveryTabs(active: DiscoveryDestination)}
-      {#if discoveryDestinations.includes(active)}
+      <!-- A phone has no type bar: each page's one top row carries the type button (PhoneSearchHeader). -->
+      {#if !phone && discoveryDestinations.includes(active)}
         <Tabs class={active === "radio" ? "radio-discovery-types" : "live-discovery-types"} label="Result type" value={active}
-          items={adjacentDiscoveryTypes} onchange={id => {
-            if (isDiscoveryDestination(id)) chooseDiscoveryDestination(id, adjacentDiscoveryDraft());
-            else void openSearchFromDiscovery(id as SearchKind);
-          }} />
+          items={adjacentDiscoveryTypes} onchange={chooseAdjacentType} />
       {/if}
     {/snippet}
     {#snippet radioDiscoveryTabs()}{@render discoveryTabs("radio")}{/snippet}
@@ -15963,7 +15967,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if searchRelease}<ReleaseView mobileBack={phone ? mobilePartyBack : undefined} {getReleaseEditions} loadDiscogsHistory={discogsHistoryAllowed ? loadDiscogsHistory : undefined} {discogsHistoryScope} onOpenEdition={edition => void openSearchAlbum(edition)} onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={webDevice.canAddToPlaylist ? addAlbumToPlaylist : undefined} onPlayAlbum={playReleaseAlbum} onChooseSources={canManageAlbumSources && searchReleaseTracks.length ? () => openAlbumSources({ trackId: searchReleaseTracks[0]!.id }) : undefined} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
 <LazyView loader={loadSearchPanel} label="search" componentProps={{ ...searchPanelProps, partyButton: phone ? partyButton : undefined }} onInstance={captureSearchPanelInstance} />{/if}
     {:else if view === "radio"}
-      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioFromSearch && (!hostTools || ownerRadioDiscoveryOpen) ? radioDiscoveryTabs : undefined, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioFromSearch && (!hostTools || ownerRadioDiscoveryOpen) ? radioDiscoveryTabs : undefined, phoneNav: phone && radioFromSearch && (!hostTools || ownerRadioDiscoveryOpen) && discoveryDestinations.includes("radio") ? { back: mobileListBack, party: mobileRadioOptions, types: adjacentDiscoveryTypes, type: "radio", onType: chooseAdjacentType } : undefined, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
     {:else if view === "places" && artistPlaces && currentArtistPlaces(artistPlaces)}
       {@const active = artistPlaces}
       {#if active.entry.source !== "library"}{@render discoveryTabs("places")}{/if}
@@ -15974,6 +15978,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           }}
           componentProps={{
             call: (command: string, args: Record<string, unknown>) => callArtistPlaces(active, command, args),
+            phoneNav: phone && active.entry.source !== "library" && discoveryDestinations.includes("places") ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: "places", onType: chooseAdjacentType } : undefined,
             entry: active.entry, initialState: active.state, allowLibrary: artistPlacesLibraryAllowed,
             allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true,
             onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name, true),
@@ -15988,7 +15993,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onInstance={instance => {
             if (worksDiscovery?.key === active.key) worksViewInstance = (instance ?? undefined) as typeof worksViewInstance;
           }}
-          componentProps={{ call, initialDraft: active.draft, initialState: active.state, allowLibrary: worksLibraryAllowed,
+          componentProps={{ call, phoneNav: phone && discoveryDestinations.includes("works") ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: "works", onType: chooseAdjacentType } : undefined, initialDraft: active.draft, initialState: active.state, allowLibrary: worksLibraryAllowed,
             onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name, true),
             allowPublic: worksPublicAllowed, searchComposers: searchWorksComposers, onNavigate: rememberRoute,
             onBack: backFromWorks, onOpenLibrary: openLibraryWorks }} />
@@ -15998,6 +16003,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@render discoveryTabs(view)}
       {#key active.key}
         <LazyView loader={loadLiveConcerts} label={view} pendingActions={phone ? mobileListPrelude : undefined} componentProps={{
+          phoneNav: phone && discoveryDestinations.includes(view) ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: view, onType: chooseAdjacentType } : undefined,
           entry: active.entry, allowed: true, initialState: active.state, youtubeAllowed: concertYoutubeAllowed,
           onStateChange: (state: LiveConcertsState) => {
             if (liveDiscovery?.key === active.key) liveDiscovery = { ...liveDiscovery, state };
