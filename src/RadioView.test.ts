@@ -241,7 +241,8 @@ describe("RadioView for a guest", () => {
     };
     setCountry("FR");
     await settle();
-    expect(document.body.textContent).not.toContain("Jazz Harbour");
+    // The last answer stays on screen until a new one arrives.
+    expect(document.body.textContent).toContain("Jazz Harbour");
     expect(onDraft).toHaveBeenLastCalledWith({
       query: "", country: "FR", tag: "", mapOpen: true, resultFilters: { query: "", country: "CA", tag: "" },
     });
@@ -254,14 +255,14 @@ describe("RadioView for a guest", () => {
     await settle();
     expect(onSearch).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain("Old France result");
-    expect(document.body.textContent).toContain("Search to update station results.");
+    expect(document.body.textContent).toContain("Jazz Harbour");
 
     setCountry("DE");
     const restored = { ...onDraft.mock.lastCall![0], found: [found] };
     cleanup?.();
     await show({ directory: { ...directory, search: restored } });
     expect(document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!.value).toBe("DE");
-    expect(document.body.textContent).not.toContain("Jazz Harbour");
+    expect(document.body.textContent).toContain("Jazz Harbour");
   });
 
   it("distinguishes a genuine empty radio search from an unavailable directory", async () => {

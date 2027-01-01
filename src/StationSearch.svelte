@@ -102,7 +102,8 @@
   const worldDraft = $derived(sameFilters(filters, worldFilters));
   const searched = $derived(sameFilters(resultFilters, filters) && (!resultFromWorldwide || browseWorldwide));
   const unavailable = $derived(sameFilters(failedFilters, filters));
-  const currentResults = $derived(searched ? searchResults : []);
+  // The last answer stays listed and pinned while the fields are edited, until a new one arrives.
+  const currentResults = $derived(resultFilters && (!resultFromWorldwide || browseWorldwide) ? searchResults : []);
   const regions = $derived([...new Set(currentResults.flatMap(row => row.location?.region ? [row.location.region] : []))]
     .sort((a, b) => a.localeCompare(b)));
   const shown = $derived(regionFilter ? currentResults.filter(station => station.location?.region === regionFilter) : currentResults);
@@ -431,7 +432,7 @@
     {/if}
     <div class="station-search-results" aria-busy={searching && !loadingWorldwide}>
       {#if !mapOpen && worldStatus}{@render worldwideStatus()}{/if}
-      {#if map && searched && (currentResults.length || regionFilter)}
+      {#if map && (currentResults.length || regionFilter)}
         <div class="station-results-heading">
           <h2>{shown.length} {shown.length === 1 ? "station" : "stations"}</h2>
           <div class="station-result-filters">
