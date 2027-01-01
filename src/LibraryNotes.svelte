@@ -7,6 +7,7 @@
   import { openNoteEditor } from "./lib/note-editor";
   import ListHeader from "./ListHeader.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
+  import { isRemoved, removeWithUndo } from "./lib/undo-removal.svelte";
   import { loadState, type ListFilterSpec } from "./lib/list-filters";
   import { LEVEL_LABEL, NOTES_CHANGED_EVENT, listNotes, removeNote, type Note, type NoteKind } from "./lib/notes";
 
@@ -31,7 +32,6 @@
   let nextCursor = $state<string | null>(null);
   let loading = $state(false);
   let error = $state("");
-  let confirmDelete = $state("");
   let generation = 0;
 
   async function load(append = false) {
@@ -61,12 +61,11 @@
     return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
   });
   const edit = (note: Note) => openNoteEditor({ target: { kind: note.targetKind, label: note.targetLabel || LEVEL_LABEL[note.targetKind], args: { targetKey: note.targetKey } } });
-  async function remove(note: Note) {
-    if (confirmDelete !== note.id) { confirmDelete = note.id; return; }
-    confirmDelete = "";
-    try { await removeNote({ kind: note.targetKind, targetKey: note.targetKey }); }
-    catch (reason) { error = reason instanceof Error ? reason.message : String(reason); }
-  }
+  const removalKey = (note: Note) => `note:${JSON.stringify({ kind: note.targetKind, targetKey: note.targetKey })}`;
+  const shown = $derived(items.filter(note => !isRemoved(removalKey(note))));
+  const remove = (note: Note) => removeWithUndo({ key: removalKey(note), message: "Deleted note.", tools: ["delete_note"],
+    commit: () => removeNote({ kind: note.targetKind, targetKey: note.targetKey }),
+    onError: reason => { error = reason instanceof Error ? reason.message : String(reason); } });
 </script>
 
 <section class="library-notes" aria-label="Notes">
@@ -81,14 +80,14 @@
     {#if query.trim() || kind}<EmptyState icon="search" title="No notes match this filter" />{:else}<EmptyState icon="note" title="No notes yet" hint="Use a track's ⋯ menu and choose Add note…" />{/if}
   {/if}
   <ul>
-    {#each items as note (note.id)}
+    {#each shown as note (note.id)}
       <li>
         <header>
           <span class={`kind kind-${note.targetKind}`}>{LEVEL_LABEL[note.targetKind]}</span>
           <strong title={note.targetLabel}>{note.targetLabel || "Untitled target"}</strong>
           <span class="actions">
             <button type="button" onclick={() => edit(note)}>Edit</button>
-            <button type="button" class="danger" onclick={() => void remove(note)}>{confirmDelete === note.id ? "Confirm delete" : "Delete"}</button>
+            <button type="button" class="danger" onclick={() => remove(note)}>Delete</button>
           </span>
         </header>
         <NoteBody body={note.body} />

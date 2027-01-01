@@ -4950,7 +4950,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(offsets).toEqual([0]);
     if (change === "insertion") historyEntries.push(play(400));
-    else await chooseTrackAction("Remove from history", "Played 399");
+    else { await chooseTrackAction("Remove from history", "Played 399"); answerConfirm(true); }
     release();
     await settle(); await settle();
     const page = document.querySelector(".history-page")!;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { approveDeletion } from "./lib/undo-removal.svelte";
   import { errorText } from "./lib/party";
   import { copyText } from "./lib/copy-text";
   import InvitationQr from "./InvitationQr.svelte";
@@ -565,7 +566,11 @@
                     void act("give_guest_lasting_access", { guestId: guest.id, name: `Guest device ${guest.id.slice(0, 8)}` }, "Could not give lasting access.");
                   }
                 }}>Give lasting access</button>{/if}
-                <button type="button" class="danger" data-testid="guest-remove" disabled={busy} onclick={() => void act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest.")}>Remove</button>
+                <button type="button" class="danger" data-testid="guest-remove" disabled={busy} onclick={async () => {
+                  if (await confirmDialog("Their access stops at once. To let them back in, share a new link.", { title: `Remove ${guest.name}?`, confirmLabel: "Remove", danger: true })) {
+                    void approveDeletion(["revoke_paired_device"], () => act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest."));
+                  }
+                }}>Remove</button>
               </span>
             </div>
             {#if open === guest.id}{@render editor({ ...minimal(), ...guest.permissions }, guest.id)}{/if}

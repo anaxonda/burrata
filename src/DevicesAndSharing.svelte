@@ -45,7 +45,6 @@
   let custom = $state(8787);
   let menu = $state<string | null>(null);
   let renaming = $state<{ key: string; value: string } | null>(null);
-  let removing = $state<string | null>(null);
   let codes = $state<Record<string, string>>({});
   /** Devices known when the Add panel opened: a new one afterwards gets the short question. */
   let known = $state<Set<string> | null>(null);
@@ -331,7 +330,7 @@
   }
 
   async function remove(row: DeviceRow): Promise<void> {
-    removing = null;
+    if (!await confirmDialog("It stops working at once and must be added again.", { title: `Remove ${row.name}?`, confirmLabel: "Remove", danger: true })) return;
     menu = null;
     if (row.server) {
       const wasEnabled = row.server.enabled;
@@ -341,7 +340,7 @@
       } else if (await run("remote_forget", {}, "Could not remove the server.") && wasEnabled) location.reload();
       return;
     }
-    if (row.client && !(await run("revoke_paired_device", { deviceId: row.client.id }, "Could not remove the device."))) return;
+    if (row.client && !(await approveDeletion(["revoke_paired_device"], () => run("revoke_paired_device", { deviceId: row.client!.id }, "Could not remove the device.")))) return;
     if (row.peer) await run("start_device_sync", { action: "removeDevice", peer: row.peer.peerId });
   }
 
@@ -669,7 +668,7 @@
             {#if syncFailure?.key === row.key}<span class="settings-error" role="alert">{syncFailure.message}</span>{/if}
           </div>
           <div class="devices-menu" use:dismissWhile={{ open: menu === row.key, onDismiss: () => { if (menu === row.key) menu = null; } }}>
-            <button type="button" class="manage-button" aria-label={`Manage ${row.name}`} aria-expanded={menu === row.key} onclick={() => { removing = null; menu = menu === row.key ? null : row.key; }}>Manage</button>
+            <button type="button" class="manage-button" aria-label={`Manage ${row.name}`} aria-expanded={menu === row.key} onclick={() => { menu = menu === row.key ? null : row.key; }}>Manage</button>
             {#if menu === row.key}
               <div class="devices-menu-list" role="group" aria-label={`Actions for ${row.name}`}>
                 {#if row.server}
@@ -736,13 +735,7 @@
                   <button type="button" class="secondary" onclick={() => { renaming = { key: row.key, value: row.name }; menu = null; }}>Rename</button>
                 {/if}
                 {/if}
-                {#if removing === row.key}
-                  <span class="devices-confirm">Remove {row.name}? It stops working at once and must be added again.</span>
-                  <button type="button" class="danger" disabled={busy} onclick={() => void remove(row)}>Remove</button>
-                  <button type="button" class="secondary" onclick={() => (removing = null)}>Cancel</button>
-                {:else}
-                  <button type="button" class="danger" onclick={() => (removing = row.key)}>Remove</button>
-                {/if}
+                <button type="button" class="danger" disabled={busy} onclick={() => void remove(row)}>Remove</button>
               </div>
             {/if}
           </div>
@@ -879,5 +872,4 @@
   .devices-menu { position: relative; }
   .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; width: min(22rem, calc(100vw - 4rem)); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--raised); border: 1px solid var(--border, #444); border-radius: 8px; }
   .devices-menu-list label { display: flex; gap: 0.5rem; align-items: center; }
-  .devices-confirm { font-size: 0.85em; }
 </style>

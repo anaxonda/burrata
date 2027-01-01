@@ -1,4 +1,6 @@
 <script lang="ts">
+  import UndoNotice from "./UndoNotice.svelte";
+  import { isRemoved, removeWithUndo } from "./lib/undo-removal.svelte";
   import Dialog from "./Dialog.svelte";
   import { onMount } from "svelte";
   import { call, desktop } from "./lib/api";
@@ -24,14 +26,15 @@
   <label>Search to watch<input aria-label="Soulseek wishlist query" type="text" maxlength="500" bind:value={query} placeholder="Artist and track or album" /></label>
   <button disabled={!query.trim() || !manager} onclick={()=>act(()=>manager!.add(query))}>Save search to wishlist</button>
   {#if message}<p role="status">{message}</p>{/if}
-  {#each entries as entry (entry.id)}
+  {#each entries.filter(entry=>!isRemoved(`wish:${entry.id}`)) as entry (entry.id)}
     <div class="entry">
       <label><input type="checkbox" checked={entry.enabled} onchange={(event)=>act(()=>manager!.enable(entry.id,event.currentTarget.checked))} />{entry.query}</label>
       <small>{entry.outcome==="unchecked" ? "Not checked yet" : entry.outcome==="unavailable" ? "Search unavailable; will retry" : `${entry.resultCount ?? 0} candidates at last check`}{!entry.enabled ? " · Paused" : ""}</small>
       <button onclick={()=>onReview(entry.query)}>Search now</button>
-      <button class="danger" aria-label={`Remove wishlist search ${entry.query}`} onclick={()=>act(()=>manager!.remove(entry.id))}>Remove</button>
+      <button class="danger" aria-label={`Remove wishlist search ${entry.query}`} onclick={()=>removeWithUndo({key:`wish:${entry.id}`,message:`Removed “${entry.query}” from the wishlist.`,commit:()=>act(()=>manager!.remove(entry.id))})}>Remove</button>
     </div>
   {/each}
+  <UndoNotice local />
 </Dialog>
 {/if}
 <style>

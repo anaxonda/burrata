@@ -290,6 +290,7 @@ describe("ConnectionsSetup Soulseek shares", () => {
     expect(callMock).toHaveBeenCalledWith("add_managed_slskd_share", { directoryPath: "/music/new" });
     expect(target.textContent).toContain("new");
     target.querySelector<HTMLButtonElement>(".remove-share")!.click(); await settle();
+    answerConfirm(true); await settle();
     expect(callMock).toHaveBeenCalledWith("remove_managed_slskd_share", { shareId: "0123456789abcdef" });
   });
 

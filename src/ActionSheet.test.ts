@@ -44,8 +44,8 @@ describe("ActionSheet", () => {
   });
   it("asks before an irreversible removal and only runs it after confirmation", async () => {
     const remove = vi.fn(), onClose = vi.fn();
-    open({ groups: buildActionGroups("station", { remove: remove as never }), forcePhone: false, onClose }); await tick();
-    document.querySelector<HTMLButtonElement>('[data-action="remove"]')!.click(); await tick();
+    open({ groups: buildActionGroups("file", { removeRecord: remove as never }), forcePhone: false, onClose }); await tick();
+    document.querySelector<HTMLButtonElement>('[data-action="removeRecord"]')!.click(); await tick();
     expect(remove).not.toHaveBeenCalled();
     expect(document.querySelector(".confirm-action")).not.toBeNull();
     document.querySelector<HTMLButtonElement>(".confirm-action")!.click();

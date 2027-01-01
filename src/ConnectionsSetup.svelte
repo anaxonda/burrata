@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { confirmDialog } from "./lib/confirm.svelte";
+  import { approveDeletion } from "./lib/undo-removal.svelte";
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import LanguagePicker from "./LanguagePicker.svelte";
   import { languageName } from "./lib/languages";
@@ -118,9 +120,10 @@
     finally { sharesBusy = false; }
   }
   async function removeManagedShare(shareId: string) {
+    if (!await confirmDialog("Other Soulseek users can no longer download from it. No files are deleted.", { title: "Stop sharing this folder?", confirmLabel: "Stop sharing", danger: true })) return;
     sharesBusy = true; sharesMessage = "";
     try {
-      slskdSharesStatus = await call<SlskdSharesStatus>("remove_managed_slskd_share", { shareId });
+      slskdSharesStatus = await approveDeletion(["remove_managed_slskd_share"], () => call<SlskdSharesStatus>("remove_managed_slskd_share", { shareId }));
       sharesMessage = "Folder removed from the managed slskd shares.";
     } catch (error) { sharesMessage = `Could not remove folder: ${String(error)}`; }
     finally { sharesBusy = false; }

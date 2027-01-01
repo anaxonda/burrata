@@ -110,6 +110,7 @@ describe("GuestAccessSection", () => {
     await render({ running: true });
     byId("guest-permissions")!.click();
     await settle();
+    confirmMock.mockResolvedValueOnce(true);
     byId("guest-remove")!.click();
     await settle();
     expect(document.querySelector("dialog [role=alert]")?.textContent).toBe("Restore in progress.");
@@ -665,6 +666,7 @@ describe("GuestAccessSection", () => {
     } finally { confirm.mockReset(); }
     await settle();
     expect(calls.some((c) => c.command === "give_guest_lasting_access")).toBe(true);
+    confirmMock.mockResolvedValueOnce(true);
     byId("guest-remove")!.click();
     await settle();
     expect(calls.some((c) => c.command === "revoke_paired_device" && c.args?.deviceId === "g1")).toBe(true);

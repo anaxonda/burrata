@@ -1,4 +1,6 @@
 <script lang="ts">
+  import UndoNotice from "./UndoNotice.svelte";
+  import { isRemoved } from "./lib/undo-removal.svelte";
   import { onMount } from "svelte";
   import { modalDialog } from "./lib/modal-dialog";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
@@ -27,7 +29,13 @@
     } catch (error) { failure = error instanceof Error ? error.message : String(error); }
     loading = false;
   }
-  onMount(() => { void load(); });
+  onMount(() => {
+    void load();
+    const reload = () => void load();
+    window.addEventListener("track-bookmarks-changed", reload);
+    return () => window.removeEventListener("track-bookmarks-changed", reload);
+  });
+  const shown = $derived(items.filter(bookmark => !isRemoved(`bookmark:${bookmark.id}`)));
   async function remove(bookmark: TrackBookmark) {
     await onDelete(bookmark);
     // Re-read the list: a refused delete must not look like it worked.
@@ -45,10 +53,10 @@
   <header><h2 id={titleId}>Bookmarks · {track.title}</h2><button type="button" class="close" aria-label="Close bookmarks" onclick={onClose}>×</button></header>
   {#if loading}<p class="muted">Loading…</p>
   {:else if failure}<p role="alert">{failure}</p>
-  {:else if !items.length}<p class="muted">No bookmarks on this track yet.</p>
+  {:else if !shown.length}<p class="muted">No bookmarks on this track yet.</p>
   {:else}
     <ul>
-      {#each items as bookmark (bookmark.id)}
+      {#each shown as bookmark (bookmark.id)}
         <li>
           <button type="button" class="play" onclick={() => { void onPlay(bookmark); onClose(); }} title="Play from here">
             <strong>{formatSeekTime(bookmark.positionSeconds)}</strong>
@@ -60,6 +68,7 @@
       {/each}
     </ul>
   {/if}
+  <UndoNotice local />
 </dialog>
 {/if}
 <style>
