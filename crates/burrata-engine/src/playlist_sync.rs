@@ -3703,6 +3703,12 @@ fn exchange_dj_xml(staged: &Path, target: &Path) -> std::io::Result<PathBuf> {
 fn exchange_dj_xml(staged: &Path, target: &Path) -> std::io::Result<PathBuf> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    // Windows can refuse to replace a destination still open for reading.
+    // Race the exchange after the final digest handle has closed.
+    #[cfg(test)]
+    if let Some(save) = DJ_EXTERNAL_SAVE.with(|hook| hook.take()) {
+        save(target).map_err(std::io::Error::other)?;
+    }
     let backup = target.with_file_name(format!("Burrata recovery {}.xml", uuid::Uuid::new_v4()));
     let wide = |path: &Path| {
         path.as_os_str()
@@ -3743,14 +3749,14 @@ fn exchange_dj_xml(_: &Path, _: &Path) -> std::io::Result<PathBuf> {
 thread_local! {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     static DJ_EXCHANGE_UNAVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static DJ_DIGEST_OPEN: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    static DJ_EXTERNAL_SAVE: std::cell::Cell<Option<fn(&Path) -> std::io::Result<()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn dj_file_digest(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
-    #[cfg(test)]
-    if let Some(hook) = DJ_DIGEST_OPEN.with(|hook| hook.take()) {
-        hook(path);
+    #[cfg(all(test, not(windows)))]
+    if let Some(save) = DJ_EXTERNAL_SAVE.with(|hook| hook.take()) {
+        save(path).map_err(std::io::Error::other)?;
     }
     let mut hash = Sha256::new();
     let mut buffer = [0; 16384];
@@ -13395,15 +13401,25 @@ mod tests {
         set_playlist_mirror_options(&store, &collection.id, PlaylistMirrorOptions::default())
             .unwrap();
         assert!(automatic_mirrors_enabled(&store, &settings).unwrap());
-        // First open reads the receipt candidate. Race the final open during automatic clearing.
-        fn external_save(path: &Path) {
-            let mut replacement = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
-            replacement.write_all(b"external save").unwrap();
-            replacement.persist(path).unwrap();
+        // Report fixture I/O failures after sync has released the shared playlist lock.
+        fn external_save(path: &Path) -> std::io::Result<()> {
+            let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+            let mut replacement = tempfile::NamedTempFile::new_in(parent)?;
+            replacement.write_all(b"external save")?;
+            replacement
+                .into_temp_path()
+                .persist(path)
+                .map_err(|e| e.error)
         }
-        DJ_DIGEST_OPEN.with(|hook| {
+        #[cfg(windows)]
+        DJ_EXTERNAL_SAVE.with(|hook| hook.set(Some(external_save)));
+        // The first open reads the receipt candidate. On Unix swap the
+        // pathname while the final digest still reads the original inode.
+        #[cfg(not(windows))]
+        DJ_EXTERNAL_SAVE.with(|hook| {
             hook.set(Some(|_| {
-                DJ_DIGEST_OPEN.with(|hook| hook.set(Some(external_save)))
+                DJ_EXTERNAL_SAVE.with(|hook| hook.set(Some(external_save)));
+                Ok(())
             }))
         });
         let raced = sync_playlists(&store, &settings).unwrap();
@@ -13415,14 +13431,19 @@ mod tests {
                     .strip_prefix("Previous DJ XML kept as ")?
                     .strip_suffix('.')
             })
-            .unwrap();
+            .unwrap_or_else(|| panic!("Missing DJ XML recovery warning ({:?})", raced.warnings));
         assert_eq!(
             fs::read(target.with_file_name(recovery)).unwrap(),
             b"external save"
         );
-        assert!(fs::read_to_string(&alternate)
+        let cleared = fs::read_to_string(&alternate).unwrap();
+        assert!(cleared.contains("<key>Playlists</key><array>\n</array>"));
+        let receipt = store
+            .get_json_preference(&dj_receipt_key(&target))
             .unwrap()
-            .contains("<key>Playlists</key><array>\n</array>"));
+            .unwrap();
+        assert_eq!(receipt["index"], 2);
+        assert_eq!(receipt["hash"], digest(cleared.as_bytes()));
         assert!(!target.exists());
     }
 
