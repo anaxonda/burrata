@@ -756,6 +756,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const loadQueuePanel = onDemand(() => import("./PlaybackQueuePanel.svelte").then(module => module.default));
   import CoverTintHost from "./CoverTintHost.svelte";
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
+  import { loadSidebarHidden, saveSidebarHidden, sidebarStorageChange } from "./lib/sidebar-visibility";
   import { loadInterfaceFont, saveInterfaceFont, type InterfaceFont } from "./lib/interface-font";
   import { isRavePreset, loadPrintTheme, palettePrefersLight, ravePaperColor, ravePaperForView, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
@@ -2600,8 +2601,38 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let autotagSettings = $state({enabled:true,shazamFallback:true,fpcalcAvailable:false,songrecAvailable:false,acoustidConfigured:false});
 
   let sidebarCollapsed = $state(readSidebarCollapsed(false));
+  let sidebarHidden = $state(loadSidebarHidden());
+  let showSidebarButton = $state<HTMLButtonElement>();
+  const desktopSidebarHidden = $derived(!phone && sidebarHidden);
   const sidebarNarrow = $derived(screenWidth <= 900);
   const sidebarCompact = $derived(sidebarNarrow || sidebarCollapsed);
+
+  async function setSidebarHidden(hidden: boolean, source: "settings" | "toolbar" | "storage") {
+    if (sidebarHidden === hidden) return;
+    const previousFocus = document.activeElement;
+    const moveFocus = hidden
+      ? source === "settings" || Boolean(previousFocus?.closest(".library-sidebar"))
+      : source === "toolbar" || previousFocus === showSidebarButton;
+    sidebarHidden = hidden;
+    if (source !== "storage") saveSidebarHidden(hidden);
+    if (phone || !moveFocus) return;
+
+    await tick();
+    if (phone || showFullNowPlaying || topModal() || sidebarHidden !== hidden) return;
+    if (document.activeElement !== previousFocus && document.activeElement !== document.body) return;
+    if (hidden) showSidebarButton?.focus({ preventScroll: true });
+    else {
+      const sidebar = document.querySelector(".library-sidebar");
+      const target = sidebar?.querySelector<HTMLButtonElement>(".rail-toggle")
+        ?? sidebar?.querySelector<HTMLButtonElement>(".header-settings");
+      target?.focus({ preventScroll: true });
+    }
+  }
+
+  function syncSidebarVisibility(event: StorageEvent) {
+    const hidden = sidebarStorageChange(event);
+    if (hidden !== undefined) void setSidebarHidden(hidden, "storage");
+  }
 
   function toggleSidebarCollapsed() {
     sidebarCollapsed = !sidebarCollapsed;
@@ -3213,7 +3244,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   let searchRelease = $state<ArtistReleaseRef | null>(null), searchReleaseTracks = $state<Track[]>([]), searchReleaseBusy = $state(false), searchReleaseError = $state("");
   let librarySource = $state("all"), libraryAddedFrom = $state(""), searchCategory = $state("tracks"), showQueue = $state(false);
-  const sidebarLayoutWidth = $derived(sidebarCompact ? 64 :
+  const sidebarLayoutWidth = $derived(desktopSidebarHidden ? 0 : sidebarCompact ? 64 :
     Math.min(sidebarWidth, Math.max(160, screenWidth - ((showPlayingInfo || showQueue) ? 280 : 0) - 320)));
   let historyQuery = $state(""), historyProvider = $state(""), historyStationId = $state(""), historyFrom = $state(""), historyTo = $state(""), historyOrder = $state("newest"), historyBusy = $state(false), historyError = $state(""), historyHasMore = $state(false), historyTotal = $state(0);
   let historyAppliedOptions = $state("");
@@ -8779,6 +8810,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const target = e.target instanceof Element ? e.target : null;
     // Every key belongs to the modal dialog on top, also when nothing in it has the focus.
     if (topModal()) return;
+    if (desktopSidebarHidden && !showFullNowPlaying && !startupPending && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+      e.preventDefault();
+      if (!e.repeat) void setSidebarHidden(false, "toolbar");
+      return;
+    }
     if (desktop() && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       if (!e.repeat && !restoringRoute) void openSearchFromShortcut();
@@ -14693,7 +14729,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 </script>
 
 <svelte:document onvisibilitychange={() => { pageHidden = document.hidden; }} />
-<svelte:window onpointerdowncapture={() => { artworkPressWoke = npControlsHidden; }} onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
+<svelte:window onpointerdowncapture={() => { artworkPressWoke = npControlsHidden; }} onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onstorage={syncSidebarVisibility} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
 {#if startupPending}
   <div class="backup-hydration-gate" role={startupError ? "alert" : "status"}>
     {#if backupHydrationError}
@@ -14851,6 +14887,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         aria-label={label} title={label} aria-haspopup="dialog" onclick={() => partySpeaker?.show()}><PartyHat size={22} /></button>
     {/if}
   {/snippet}
+  {#if !desktopSidebarHidden}
   <LibrarySidebar onSearchIntent={() => warmSearch(loadSearchPanel)}
     partyButton={!phone && !sidebarCompact ? partyTrigger : undefined} bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={!hostTools} personalEntries={!hostTools && page.personal} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} showRadio={!hostTools && page.views!.includes("radio")} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={!hostTools || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
@@ -14860,6 +14897,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("settings", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={runningDownloads} />
+  {/if}
   <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} style:--party-bar-height={guestPartyBar || remoteParty ? `${partySpeaker ? partyBarHeight : 0}px` : null} tabindex="-1" inert={showFullNowPlaying}>
     {#snippet partyButton()}
       {#if !phoneHomeShown}{@render partyTrigger()}{/if}
@@ -14947,7 +14985,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/snippet}
     {#if !phoneListOwnsNavigation}
     <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && hasPageOptions, }}>
-      <div class="navigation-controls"><button aria-label="Go back" title="Back (right-click for history)" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" title="Forward (right-click for history)" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>
+      <div class="navigation-controls">
+        {#if desktopSidebarHidden}
+          <button type="button" class="show-library-sidebar" bind:this={showSidebarButton} onclick={() => void setSidebarHidden(false, "toolbar")}>Show sidebar</button>
+        {/if}
+        <button aria-label="Go back" title="Back (right-click for history)" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" title="Forward (right-click for history)" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot && (!playlistHeroVisible || phoneHomeShown)}
@@ -14990,7 +15032,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if phone && hasPageOptions && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>
       {/if}
-      {#if phone ? view !== "search" && !phoneHomeShown : sidebarCompact}{@render partyTrigger()}{/if}
+      {#if phone ? view !== "search" && !phoneHomeShown : sidebarCompact || desktopSidebarHidden}{@render partyTrigger()}{/if}
       {#if !phone}<div class="header-search-slot" data-testid="header-search-slot">
         <!-- A page's bar can read its own page state for one flush after that page goes away: contain that, and start fresh for the next owner. -->
         {#key headerDock.owner}<svelte:boundary onerror={() => {}}>{@render headerDock.content?.()}{#snippet failed()}{/snippet}</svelte:boundary>{/key}
@@ -15265,7 +15307,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {:else}
           <ArtworkGestureSettings />
         {/if}
-        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} {printTheme} onPrintTheme={setPrintTheme} {interfaceFont} onInterfaceFont={setInterfaceFont} display={fullscreenAction} onTheme={value => {
+        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} {printTheme} onPrintTheme={setPrintTheme} {interfaceFont} onInterfaceFont={setInterfaceFont} desktopSidebar={phone ? undefined : { hidden: sidebarHidden, setHidden: hidden => void setSidebarHidden(hidden, "settings") }} display={fullscreenAction} onTheme={value => {
           settings.theme = value as Settings["theme"];
           if (hostTools) void saveSettingsFields(["theme"], "Appearance saved.");
         }}>

@@ -3,7 +3,8 @@ import commands from "../../crates/burrata-service/data/commands.json";
 import { buildClassicalIndex, classicalEntries } from "./classical-library";
 import { initialLibraryBrowserState } from "./library";
 import { classicalLibraryState, classicalPageReceipt, resolveClassicalTarget } from "./library-ui-automation";
-import { findSettings, settingForTarget, settingsControlId, settingsSearchTargets } from "./settings-search";
+import { browserSettings, findSettings, settingForTarget, settingsControlId, settingsSearchTargets } from "./settings-search";
+import { pageCapabilities } from "./page-capabilities";
 import type { Track } from "./types";
 
 function tagged(composer: string, work: string, part: number, album: string): Track {
@@ -61,6 +62,16 @@ describe("settings-search automation targets", () => {
     expect(findSettings("artwork background", false, true)).toContainEqual(expect.objectContaining({ target: "np-background-setting" }));
     expect(findSettings("hide controls", false, true)).toContainEqual(expect.objectContaining({ target: "np-hide-controls-setting" }));
     expect(findSettings("side by side", false, true)).toHaveLength(0);
+  });
+
+  it("finds the local sidebar setting in desktop settings and leaves the automation catalog unchanged", () => {
+    const target = "appearance-hide-sidebar";
+    expect(findSettings("hide sidebar", false)[0]?.target).toBe(target);
+    expect(findSettings("hide sidebar", false, true)).toHaveLength(0);
+    const guest = pageCapabilities(true, null);
+    expect(browserSettings(guest, false, false, false)?.some(row => row.target === target)).toBe(true);
+    expect(browserSettings(guest, true, false, true)?.some(row => row.target === target)).toBe(false);
+    expect(settingForTarget(target, true)).toBeNull();
   });
 
   it("lists navigate_ui targets in settings search order", () => {
