@@ -1844,6 +1844,65 @@ async fn three_searches_in_either_direction_and_corrected_album_breaks_refusal()
 }
 
 #[test]
+fn bilingual_caption_is_never_promoted_by_an_ai_pick_or_retried_after_refusal() {
+    let (_dir, store) = store();
+    let mut track = song();
+    track.artist = "Le Choeur des Enfants du Theatre de Nantes".into();
+    let candidate = upload(
+        "aaaaaaaaaaa",
+        "Un autre morceau: Le Choeur des Enfants du Theatre de Nantes, 1978 (Blue Paper Boat)",
+        &track.artist,
+        229.,
+    );
+    assert!(matches!(
+        fitness(&track).check(&store, &track, &candidate),
+        Err(Refusal::Title)
+    ));
+    let mut known = fitness(&track);
+    known.titles.push("종이배".into());
+    let mut ordinary = candidate.clone();
+    for annotation in [
+        "Blue Paper Boat from the archive",
+        "종이배",
+        "종이배 from the archive",
+    ] {
+        ordinary.title = format!("Another song: {}, 1978 ({annotation})", track.artist);
+        assert!(matches!(
+            known.check(&store, &track, &ordinary),
+            Err(Refusal::Title)
+        ));
+    }
+    for (primary, note) in [
+        ("Blue Paper Boat", "Archive"),
+        ("종이배", "Blue Paper Boat"),
+        ("Another song", "Archive"),
+    ] {
+        ordinary.title = format!("{primary}: {}, 1978 ({note})", track.artist);
+        assert!(!policy_matching::secondary_title_only(
+            &track,
+            &ordinary,
+            |text| names_song(text, &known.titles)
+        ));
+    }
+    ordinary.title = format!("Blue Paper Boat: {}, 1978 (Remix)", track.artist);
+    assert!(matches!(
+        fitness(&track).check(&store, &track, &ordinary),
+        Err(Refusal::Version)
+    ));
+    reject(&store, &track.id, &candidate.id).unwrap();
+    assert!(candidate_failed(
+        &candidate,
+        &without_rejected(&store, &track, &[])
+    ));
+    let record = store.ai_match_record(&track.id).unwrap();
+    let (rules, _, _) = playback_fitness(&store, &store, &track, &record, &Settings::default());
+    assert!(matches!(
+        rules.check(&store, &track, &candidate),
+        Err(Refusal::Rejected)
+    ));
+}
+
+#[test]
 fn search_words_are_not_aliases_and_listener_rejections_do_not_rotate() {
     let (_dir, store) = store();
     let mut track = song();

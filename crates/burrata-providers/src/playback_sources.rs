@@ -30,6 +30,7 @@ use crate::playback_purpose::Purpose;
 pub mod ai_match;
 #[path = "playback_match.rs"]
 mod policy_matching;
+pub(crate) use policy_matching::{album_extraction_matches, dated_album_caption};
 #[path = "youtube_link.rs"]
 pub mod youtube_link;
 pub use crate::spotify_role_diagnostics;
@@ -3451,6 +3452,9 @@ async fn resolve_with_album(
             ))
             .await;
             if let Ok(source) = result.as_mut() {
+                if !album_extraction_matches(store, track, &candidate, source.candidate.as_ref()) {
+                    return Err(SOURCE_IDENTITY_REJECTED.to_owned());
+                }
                 album_fallback::mark(source.candidate.as_mut(), &candidate);
             }
             result
@@ -3476,6 +3480,9 @@ async fn resolve_with_album(
             if let Some(source) = own.await {
                 return Ok(source);
             }
+            trace.event("album_wait", "other", json!({
+                "albumOutcome":album_fallback::LookupOutcome::Matched, "cacheHit":true, "ok":true
+            }));
             match from_album(candidate).await {
                 Ok(source) => {
                     if let Some((shared, _)) = acquisition.album_lookup() {
@@ -3507,27 +3514,52 @@ async fn resolve_with_album(
     let speculative = trace.native_operation_id.as_deref().is_some_and(|id| {
         id.starts_with("preparation:search-result") || id.starts_with("preparation:radio-source")
     });
+    use album_fallback::LookupOutcome;
     if !eligible
         || tried
         || speculative
         || *cancel.borrow()
         || !matches!(&result, Err(error) if album_fallback::refused(error))
     {
+        if !tried {
+            trace.event(
+                "album_wait",
+                "other",
+                json!({"albumOutcome":LookupOutcome::NotAttempted}),
+            );
+        }
         return result;
     }
     let Some((shared, lookup)) = acquisition.album_lookup() else {
+        trace.event(
+            "album_wait",
+            "other",
+            json!({"albumOutcome":LookupOutcome::Unavailable}),
+        );
         return result;
     };
     let started = tokio::time::Instant::now();
-    let cached = album_fallback::known_album(&shared, track).is_some();
-    let found = album_fallback::find(&shared, lookup, track, deadline.remaining()).await;
+    let (found, mut outcome, cached) =
+        album_fallback::find_traced(&shared, lookup, track, deadline.remaining(), Some(trace))
+            .await;
+    let found = found.filter(|candidate| {
+        if untried(candidate) {
+            return true;
+        }
+        outcome = if candidate_failed(candidate, failed) {
+            LookupOutcome::Failed
+        } else {
+            LookupOutcome::Refused
+        };
+        false
+    });
     trace.event(
         "album_wait",
         "other",
-        json!({"cacheHit": cached, "ok":found.is_some(),
+        json!({"cacheHit": cached, "ok":found.is_some(), "albumOutcome":outcome,
         "durationMs": started.elapsed().as_millis()}),
     );
-    match found.filter(&untried) {
+    match found {
         // The refusal is the better explanation when the album's source fails too.
         Some(candidate) => from_album(candidate).await.or(result),
         None => result,

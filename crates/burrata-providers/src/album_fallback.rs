@@ -77,6 +77,10 @@ pub struct SongSource {
     /// Place on the album, from 0.
     pub song: usize,
     pub sure: bool,
+    /// A dated bilingual entry was aligned for this exact catalog occurrence.
+    /// Older cache rows have no such evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aligned_occurrence: Option<String>,
     pub video_id: String,
     pub video_title: String,
     pub video_owner: Option<String>,
@@ -106,6 +110,10 @@ pub struct Album {
     pub songs: Vec<(String, String, Option<f64>)>,
     /// Best first.
     pub sources: Vec<AlbumSource>,
+    /// At least one discovery failed. Keep any usable mappings during the
+    /// short retry delay without treating missing songs as negative hits.
+    #[serde(default)]
+    incomplete: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -273,7 +281,22 @@ fn chosen_source(store: &Store, track: &Track) -> Option<(AlbumSource, SongSourc
             .sources
             .iter()
             .filter(|source| !decided.refused.contains(&source.id))
-            .find_map(|source| Some((source.clone(), song(source).filter(|song| song.sure)?)))
+            .find_map(|source| {
+                let song = song(source).filter(|song| song.sure)?;
+                if source.kind == "playlist" {
+                    if let Some(compatible) =
+                        crate::playback_sources::dated_album_caption(track, &song.video_title)
+                    {
+                        if !compatible
+                            || album.songs[place].0 != track.id
+                            || song.aligned_occurrence.as_ref()? != &occurrence(track)?
+                        {
+                            return None;
+                        }
+                    }
+                }
+                Some((source.clone(), song))
+            })
     })
 }
 
@@ -477,33 +500,104 @@ pub(crate) fn refused(error: &str) -> bool {
     )
 }
 
-/// The source to play a refused song from. The look goes on after the song has given up, so that
-/// the next try and the other songs of the album find the answer.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LookupOutcome {
+    NotAttempted,
+    Unavailable,
+    Paused,
+    Pending,
+    Failed,
+    NoMatch,
+    Ambiguous,
+    Refused,
+    Matched,
+}
+
+#[cfg(test)]
 pub(crate) async fn find(
     store: &Arc<Store>,
     lookup: Arc<dyn AlbumLookup>,
     track: &Track,
     remaining: Duration,
 ) -> Option<Candidate> {
+    find_traced(store, lookup, track, remaining, None).await.0
+}
+
+fn lookup_result(
+    store: &Store,
+    track: &Track,
+    album: &Album,
+) -> (Option<Candidate>, LookupOutcome) {
+    let Some(slot) = place(album, track) else {
+        return (None, LookupOutcome::Unavailable);
+    };
+    if let Some(source) = remembered(store, track) {
+        return (Some(source), LookupOutcome::Matched);
+    }
+    if unsure(store, track) {
+        return (None, LookupOutcome::Ambiguous);
+    }
+    let refused = decided(store, track).refused;
+    if album
+        .sources
+        .iter()
+        .any(|s| refused.contains(&s.id) && s.songs.iter().any(|row| row.song == slot))
+    {
+        return (None, LookupOutcome::Refused);
+    }
+    if album.incomplete {
+        return (None, LookupOutcome::Failed);
+    }
+    (None, LookupOutcome::NoMatch)
+}
+
+/// The look goes on after the song has given up. A pending wait is not a
+/// failed discovery. Its eventual result has the same resolution ID.
+pub(crate) async fn find_traced(
+    store: &Arc<Store>,
+    lookup: Arc<dyn AlbumLookup>,
+    track: &Track,
+    remaining: Duration,
+    trace: Option<&crate::playback_sources::SourceTrace>,
+) -> (Option<Candidate>, LookupOutcome, bool) {
     note_checked(store, track);
-    if known_album(store, track).is_none() {
-        if paused(store, &found_key(store, track)?) {
-            return None;
+    let Some(key) = found_key(store, track) else {
+        return (None, LookupOutcome::Unavailable, false);
+    };
+    let (candidate, outcome, cached) = if let Some(album) = known_album(store, track) {
+        let (candidate, outcome) = lookup_result(store, track, &album);
+        (candidate, outcome, true)
+    } else {
+        if paused(store, &key) {
+            return (None, LookupOutcome::Paused, false);
         }
-        let (store, track) = (store.clone(), track.clone());
-        let look =
-            burrata_core::rt::spawn(async move { look(&store, lookup, &track, false).await });
+        let (store, track, trace) = (store.clone(), track.clone(), trace.cloned());
+        let task = burrata_core::rt::spawn(async move {
+            let (candidate, outcome) = match look(&store, lookup, &track, false).await {
+                Ok(album) => lookup_result(&store, &track, &album),
+                Err(_) => (None, LookupOutcome::Failed),
+            };
+            if let Some(trace) = trace {
+                trace.event(
+                    "album_lookup_complete",
+                    "other",
+                    json!({"albumOutcome":outcome}),
+                );
+            }
+            (candidate, outcome)
+        });
         let patience = remaining
             .saturating_sub(EXTRACTION_RESERVE)
             .min(Duration::from_millis(500));
-        tokio::time::timeout(patience, look)
-            .await
-            .ok()?
-            .ok()?
-            .ok()?;
-    }
-    note_unsure(&track.id, unsure(store, track));
-    remembered(store, track)
+        match tokio::time::timeout(patience, task).await {
+            Ok(Ok((candidate, outcome))) => (candidate, outcome, false),
+            Ok(Err(_)) => (None, LookupOutcome::Failed, false),
+            Err(_) => (None, LookupOutcome::Pending, false),
+        }
+    };
+    note_unsure(&track.id, outcome == LookupOutcome::Ambiguous);
+    (candidate, outcome, cached)
 }
 
 fn unsure_songs() -> &'static Mutex<HashSet<String>> {
@@ -669,14 +763,16 @@ async fn look_now(
                 .map(|(track, song)| (track.id.clone(), song.title.clone(), song.seconds))
                 .collect(),
             sources: Vec::new(),
+            incomplete: false,
         };
         if names.artists.is_empty() || place(&album, track).is_none() {
             return Ok((album, true));
         }
         // The certain playlist comes first; the video is only needed for songs it does not have.
-        let playlists = playlists(store, &names, &songs).await;
-        let mut complete = playlists.is_ok();
-        album.sources = playlists.unwrap_or_default();
+        let (sources, mut complete) = playlists(store, &names, &songs, &facts.songs)
+            .await
+            .unwrap_or_default();
+        album.sources = sources;
         let certain = |song| {
             let mut all = album.sources.iter().flat_map(|source| &source.songs);
             all.any(|found: &SongSource| found.sure && found.song == song)
@@ -697,6 +793,7 @@ async fn look_now(
                 }
             }
         }
+        album.incomplete = !complete;
         Ok::<_, String>((album, complete))
     };
     let (album, complete) = tokio::time::timeout(BUDGET, look)
@@ -705,7 +802,9 @@ async fn look_now(
     if album.sources.is_empty() && !complete {
         return Err("YouTube could not be searched for the album".into());
     }
-    let keep = if album.sources.is_empty() || !complete {
+    let keep = if !complete {
+        PAUSE_TTL
+    } else if album.sources.is_empty() {
         NOTHING_TTL
     } else {
         FOUND_TTL
@@ -775,39 +874,51 @@ async fn playlists(
     store: &Store,
     names: &Names,
     songs: &[AlbumSong],
-) -> Result<Vec<AlbumSource>, String> {
+    tracks: &[Track],
+) -> Result<(Vec<AlbumSource>, bool), String> {
     let found = crate::youtube_public_catalog::search(&query(names), "playlist").await?;
     let settings = store.settings()?;
-    let mut sources: Vec<(f64, AlbumSource)> = Vec::new();
-    let named = found["items"]
+    let mut reads = Vec::new();
+    let mut named = found["items"]
         .as_array()
         .into_iter()
         .flatten()
+        .take(MAX_VIDEOS)
         .filter_map(|item| {
             let (id, title) = (item["id"].as_str()?, item["title"].as_str()?);
             let caption = format!("{title} {}", item["subtitle"].as_str().unwrap_or_default());
-            let named = names.artists.iter().chain(&names.albums);
-            (named.into_iter().any(|name| mentions(&caption, name))
+            let artist = names.artists.iter().any(|name| mentions(&caption, name));
+            let album = names.albums.iter().any(|name| mentions(title, name));
+            ((artist || album || names.albums.iter().any(|name| mentions(&caption, name)))
                 && !names_other_version(title, "", &names.albums[0]))
-            .then_some(id)
+            .then_some((!album, !artist, id))
+        })
+        .collect::<Vec<_>>();
+    // Spend the same three reads on album titles before artist-only hits.
+    named.sort_by_key(|(missing_album, missing_artist, _)| (*missing_album, *missing_artist));
+    for (_, _, id) in named.into_iter().take(MAX_PLAYLISTS) {
+        let read = read_playlist(id, &settings).await.map(|(text, videos)| {
+            playlist_source(id, &text, &videos, names, songs, tracks, &settings)
         });
-    for id in named.take(MAX_PLAYLISTS) {
-        // A playlist that cannot be read is passed over.
-        let Ok((text, videos)) = read_playlist(id, &settings).await else {
-            continue;
-        };
-        let Some((bits, source)) = playlist_source(id, &text, &videos, names, songs, &settings)
-        else {
-            continue;
-        };
-        let whole = source.songs.iter().filter(|song| song.sure).count() == songs.len();
-        sources.push((bits, source));
+        let whole = matches!(&read, Ok(Some((_, source))) if source.songs.iter().filter(|song| song.sure).count() == songs.len());
+        reads.push(read);
         if whole {
             break;
         }
     }
+    Ok(playlist_results(reads))
+}
+
+fn playlist_results(
+    reads: Vec<Result<Option<(f64, AlbumSource)>, String>>,
+) -> (Vec<AlbumSource>, bool) {
+    let complete = reads.iter().all(Result::is_ok);
+    let mut sources = reads.into_iter().flatten().flatten().collect::<Vec<_>>();
     sources.sort_by(|left, right| right.0.total_cmp(&left.0));
-    Ok(sources.into_iter().map(|(_, source)| source).collect())
+    (
+        sources.into_iter().map(|(_, source)| source).collect(),
+        complete,
+    )
 }
 
 /// The first [`MAX_VIDEOS`] entries of a playlist.
@@ -848,14 +959,111 @@ where
     Ok((text, videos))
 }
 
+fn edition_heading(text: &str, names: &Names) -> bool {
+    let key = |name: &str| crate::matching::normalize(&burrata_core::text_fold::search_fold(name));
+    let heading = key(text);
+    names.albums.iter().any(|album| {
+        let album = key(album);
+        !album.is_empty()
+            && (heading == album
+                || names.artists.iter().any(|artist| {
+                    let artist = key(artist);
+                    heading == format!("{artist} {album}") || heading == format!("{album} {artist}")
+                }))
+    })
+}
+
+fn occurrence(track: &Track) -> Option<String> {
+    let identity = burrata_core::track_fingerprint::recording_identity_fingerprint(track)?;
+    Some(format!(
+        "{identity}:{:?}:{:?}:{:?}",
+        track.disc_number, track.track_number, track.release_date
+    ))
+}
+
+fn tight_runtime(track: &Track, video: &Track) -> bool {
+    track
+        .duration_seconds
+        .zip(video.duration_seconds)
+        .is_some_and(|(a, b)| a.is_finite() && a > 30. && (a - b).abs() <= 2.)
+}
+
+/// A translated caption is never an anchor for another translated caption.
+/// Require two independently titled and timed neighbors of the same run.
+/// Playlist offsets survive filtering of deleted/private uploads. A gap
+/// cannot be closed by the order in a queue or by the filtered vector.
+fn anchored_slot(
+    pair: &burrata_core::album_alignment::SongVideo,
+    run: &[burrata_core::album_alignment::SongVideo],
+    tracks: &[Track],
+    videos: &[Track],
+) -> bool {
+    let position = |row: &Track| {
+        (row.provenance["positionScope"] == "playlist")
+            .then(|| row.provenance["position"].as_i64())
+            .flatten()
+            .filter(|p| (1..=10_000).contains(p))
+    };
+    let row = &videos[pair.video];
+    let Some(at) = position(row) else {
+        return false;
+    };
+    let intervals = if pair.song == 0 {
+        [1, 2]
+    } else if pair.song + 1 == tracks.len() {
+        [-2, -1]
+    } else {
+        [-1, 1]
+    };
+    let title = burrata_core::recording_identity::title_search_fold;
+    let anchor = |offset: i64, direction: i64| {
+        let other = run.iter().find(|other| {
+            other.sure
+                && other.run_index == pair.run_index
+                && other.song as i64 == pair.song as i64 + offset
+                && other.video as i64 == pair.video as i64 + direction * offset
+        })?;
+        let song = tracks.get(other.song)?;
+        let video = videos.get(other.video)?;
+        let name = title(&song.title);
+        let caption = title(&video.title);
+        // Public playlist rows label an unrelated uploader explicitly.
+        // Otherwise a supplied artist is a performer credit (e.g. Topic).
+        let artist = burrata_core::recording_identity::artist_search_fold;
+        let credit = artist(&video.artist);
+        let compatible = video.provenance["artistSource"] == "uploader"
+            || credit.is_empty()
+            || credit == artist(&song.artist);
+        (compatible
+            && position(video)? == at + direction * offset
+            && video.provider_id != row.provider_id
+            && crate::playback_sources::valid_youtube_video_id(&video.provider_id)
+            && song.disc_number == tracks[pair.song].disc_number
+            && tight_runtime(song, video)
+            && name.chars().count() >= 5
+            && tracks.iter().filter(|s| title(&s.title) == name).count() == 1
+            && (caption == name || caption == title(&format!("{} - {}", song.artist, song.title))))
+        .then_some(&video.provider_id)
+    };
+    [-1, 1].into_iter().any(|direction| {
+        anchor(intervals[0], direction)
+            .zip(anchor(intervals[1], direction))
+            .is_some_and(|(a, b)| a != b)
+    })
+}
+
 fn playlist_source(
     id: &str,
     text: &PlaylistText,
     videos: &[Track],
     names: &Names,
     songs: &[AlbumSong],
+    tracks: &[Track],
     settings: &crate::models::Settings,
 ) -> Option<(f64, AlbumSource)> {
+    if tracks.len() != songs.len() {
+        return None;
+    }
     let listed: Vec<ListedVideo> = videos
         .iter()
         .map(|video| ListedVideo {
@@ -878,14 +1086,45 @@ fn playlist_source(
     let bits = found.iter().map(|pair| pair.bits).fold(0.0, f64::max);
     let songs = found
         .iter()
-        .map(|pair| SongSource {
-            song: pair.song,
-            sure: pair.sure,
-            video_id: videos[pair.video].provider_id.clone(),
-            video_title: listed[pair.video].title.clone(),
-            video_owner: Some(listed[pair.video].channel.clone()),
-            video_seconds: listed[pair.video].seconds,
-            section: None,
+        .filter_map(|pair| {
+            let video = &videos[pair.video];
+            let track = &tracks[pair.song];
+            let (sure, aligned_occurrence) =
+                match crate::playback_sources::dated_album_caption(track, &video.title) {
+                    Some(false) => return None,
+                    Some(true) => {
+                        if !tight_runtime(track, video) {
+                            return None;
+                        }
+                        let aligned = edition_heading(&text.title, names)
+                            && anchored_slot(pair, &found, tracks, videos);
+                        let key = aligned.then(|| occurrence(track)).flatten();
+                        (key.is_some(), key)
+                    }
+                    None => {
+                        // Explicit artist-first titles on a different song cannot
+                        // ride on the rest of an otherwise excellent alignment.
+                        let contradicted = [" - ", " – ", " — "]
+                            .into_iter()
+                            .filter_map(|separator| video.title.split_once(separator))
+                            .any(|(artist, title)| {
+                                let fold = burrata_core::recording_identity::artist_search_fold;
+                                fold(artist) == fold(&track.artist)
+                                    && !same_song(title, &track.title)
+                            });
+                        (pair.sure && !contradicted, None)
+                    }
+                };
+            Some(SongSource {
+                song: pair.song,
+                sure,
+                aligned_occurrence,
+                video_id: videos[pair.video].provider_id.clone(),
+                video_title: listed[pair.video].title.clone(),
+                video_owner: Some(listed[pair.video].channel.clone()),
+                video_seconds: listed[pair.video].seconds,
+                section: None,
+            })
         })
         .filter(|song| crate::playback_sources::valid_youtube_video_id(&song.video_id))
         .collect::<Vec<_>>();
@@ -961,6 +1200,7 @@ fn video_source(id: &str, video: &Candidate, songs: &[AlbumSong]) -> Option<Albu
             .map(|(song, section)| SongSource {
                 song,
                 sure: true,
+                aligned_occurrence: None,
                 video_id: id.to_owned(),
                 video_title: video.title.clone(),
                 video_owner: video.uploader.clone(),
@@ -982,6 +1222,7 @@ pub fn remember_for_test(store: &Store, track: &Track, video_id: &str) -> Candid
         songs: vec![SongSource {
             song: 0,
             sure: true,
+            aligned_occurrence: None,
             video_id: video_id.into(),
             video_title: "A video".into(),
             video_owner: None,

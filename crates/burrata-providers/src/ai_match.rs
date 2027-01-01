@@ -931,8 +931,8 @@ fn names_artist(candidate: &Candidate, names: &[String]) -> bool {
 }
 
 /// Only titles supplied by the catalog.
-fn names_song(candidate: &Candidate, titles: &[String]) -> bool {
-    let words = format!(" {} ", search_fold(&candidate.title));
+fn names_song(caption: &str, titles: &[String]) -> bool {
+    let words = format!(" {} ", search_fold(caption));
     titles.iter().any(|title| {
         let title = search_fold(title.split(['(', '[']).next().unwrap_or_default());
         title.chars().filter(|c| c.is_alphanumeric()).count() >= 2
@@ -1179,6 +1179,14 @@ impl Fitness {
         if !crate::recording_match::runtime_close(wanted, seconds) {
             return Err(Refusal::Length);
         }
+        // The ordinary verifier must establish what the primary title
+        // means. A mention of the song in parentheses cannot do that for
+        // an AI pick, even with an exact artist or uploader substring.
+        if policy_matching::secondary_title_only(track, candidate, |text| {
+            names_song(text, &self.titles)
+        }) {
+            return Err(Refusal::Title);
+        }
         let version = track.version.as_deref().unwrap_or_default();
         let named = version_kinds(&format!("{} {version}", track.title));
         let mut allowed = version_kinds(track.album.as_deref().unwrap_or_default());
@@ -1256,7 +1264,7 @@ impl Fitness {
                 (crate::search_names::latin_only(&track.title),crate::search_names::latin_only(&candidate.title)),
                 (Some(a),Some(b)) if a!=b
             );
-            if !names_song(candidate, &self.titles)
+            if !names_song(&candidate.title, &self.titles)
                 && !different_script
                 && !missing_label(track, candidate, names)
             {

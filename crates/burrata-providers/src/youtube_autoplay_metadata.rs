@@ -137,6 +137,22 @@ pub fn extractor_music_fields(info: &Value) -> Option<Value> {
         .filter(|id| !id.is_empty() && id.len() <= 64)?;
     let mut fields = serde_json::Map::new();
     fields.insert("videoId".into(), json!(video_id));
+    // Keep the independent track name for caption validation. This is
+    // not the display title and must never be filled from the flat row.
+    if let Some(track) = clean(&info["track"], 512) {
+        fields.insert("track".into(), json!(track));
+    } else if !info["track"].is_null() {
+        fields.insert("invalidTrack".into(), json!(true));
+    }
+    if info["is_live"] == true
+        || info["was_live"] == true
+        || matches!(
+            info["live_status"].as_str(),
+            Some("is_live" | "was_live" | "post_live" | "is_upcoming")
+        )
+    {
+        fields.insert("live".into(), json!(true));
+    }
     let artists = info["artists"].as_array().and_then(|values| {
         if values.is_empty() || values.len() > 16 {
             return None;

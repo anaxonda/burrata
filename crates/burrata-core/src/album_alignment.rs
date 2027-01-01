@@ -291,6 +291,8 @@ pub struct SongVideo {
     pub bits: f64,
     /// Songs in the same run.
     pub run: usize,
+    /// Distinguish equally long, equally scored runs within this result.
+    pub run_index: usize,
 }
 
 struct Grid<'a> {
@@ -408,7 +410,7 @@ pub fn songs_in_playlist(
     let album_named = says(&head[0], albums);
     let artist_named = head.iter().any(|text| says(text, artists));
     let mut found: Vec<SongVideo> = Vec::new();
-    for _ in 0..MAX_RUNS {
+    for run_index in 0..MAX_RUNS {
         let mut best: (f64, Vec<(usize, usize)>) = (f64::MIN, Vec::new());
         for reversed in [false, true] {
             let mut grid = Grid {
@@ -461,6 +463,7 @@ pub fn songs_in_playlist(
                 sure: sure && (!credited || credits(video) || named[video][song]),
                 bits,
                 run: pairs.len(),
+                run_index,
             });
             base[song].fill(None);
             base.iter_mut().for_each(|row| row[video] = None);

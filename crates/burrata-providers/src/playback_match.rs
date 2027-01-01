@@ -7,6 +7,8 @@ use crate::recording_match::{
     self, Comparison, MatchAction, MatchAssessment, MatchLevel, MatchRelationship, MatchStage,
     ProofStrength,
 };
+pub(super) use caption::secondary_title_only;
+pub(crate) use caption::{album_extraction_matches, dated_album_caption};
 use std::collections::HashSet;
 pub const VERSION: &str = crate::recording_match::EVALUATOR_VERSION;
 
@@ -225,7 +227,7 @@ fn assessment_with_options(
         return result;
     }
     if level != MatchLevel::Exact && result.action != MatchAction::Accept {
-        if let Some((mut request, comparison)) =
+        if let Some((mut request, comparison, needs_review)) =
             caption::comparison(store, track, candidate, stage, &result)
         {
             if request.isrc.is_none() && track.provenance["manualFields"]["isrc"] != true {
@@ -238,6 +240,15 @@ fn assessment_with_options(
                 && matches!(found.action, MatchAction::Accept | MatchAction::Inspect)
                 && found.relationship != MatchRelationship::Alternative
             {
+                if needs_review {
+                    // A complete secondary title is useful for inspection and
+                    // Play anyway. It cannot explain the first title by itself.
+                    found.action = MatchAction::Inspect;
+                    found.relationship = MatchRelationship::Unresolved;
+                    found
+                        .reasons
+                        .push(recording_match::MatchReason::UnresolvedAnnotation);
+                }
                 found.playback_only = true;
                 result = crate::recording_match_context::cap_playback_only(track, level, found);
             }
@@ -635,7 +646,11 @@ fn assessment_with_trace_and_options(
         options,
         trace,
     );
-    if stage == MatchStage::Search {
+    // Flat dated captions are scored before refused candidates are
+    // removed. Only the later, extracted row may be offered for review.
+    if stage == MatchStage::Search
+        && !(a.playback_only && caption::dated_credit(candidate).is_some())
+    {
         if let Some(trace) = trace {
             trace.remember_search_near_miss(candidate, &a);
         }
@@ -2450,6 +2465,215 @@ mod tests {
                 Default::default(),
             )?;
             Some(row)
+        }
+
+        fn bilingual_fixture() -> (Track, Value) {
+            let song = Track {
+                id: "deezer:101".into(),
+                provider: "deezer".into(),
+                provider_id: "101".into(),
+                artist: "Le Choeur des Enfants du Theatre de Nantes".into(),
+                title: "The Lanterns of the Harbor".into(),
+                duration_seconds: Some(153.),
+                recording_date: Some("1978".into()),
+                // A later compilation date does not identify a different recording.
+                release_date: Some("2012-03-01".into()),
+                ..Track::default()
+            };
+            let info = upload(
+                "Les lampes du port: Le Chœur des Enfants du Théâtre Nantes, 1978 (Lanterns of the Harbor)",
+                "Archive",
+                152.,
+            );
+            (song, info)
+        }
+
+        #[test]
+        fn bilingual_caption_is_inspected_then_requires_independent_fresh_evidence() {
+            let (_dir, store) = store();
+            let (song, info) = bilingual_fixture();
+            let mut flat = acquisition::flat_search_candidate(&info, "youtube");
+            let trace = SourceTrace::new(None, None, None);
+            let level = MatchLevel::Balanced;
+            let (gate, diagnostic) = evaluate_with_diagnostics_trace_and_options(
+                &song,
+                &[],
+                &[],
+                None,
+                &flat,
+                level,
+                &store,
+                Default::default(),
+                &trace,
+            );
+            assert_eq!(
+                gate.path,
+                CandidateGatePath::PolicyInspect,
+                "{diagnostic:?}"
+            );
+            assert!(trace.play_anyway_candidate().is_none());
+            let fresh = acquisition::extractor_identity_fields(&flat, &info);
+            let mut extracted = audio("", Value::Null);
+            extracted.duration_seconds = fresh.duration_seconds;
+            extracted.source_metadata = fresh.source_metadata;
+            extracted.resolved_title = fresh.resolved_title;
+            extracted.resolved_provider_id = fresh.resolved_provider_id;
+            assert!(verify_with_discogs_credit_variant_and_options_traced(
+                &song,
+                &[],
+                &[],
+                None,
+                &mut flat,
+                &extracted,
+                true,
+                level,
+                &store,
+                None,
+                Default::default(),
+                Some(&trace)
+            )
+            .is_none());
+            let review = trace.play_anyway_candidate().expect("reviewable caption");
+            assert_eq!(review.resolved.title, flat.title);
+            assert_eq!(review.assessment.action, MatchAction::Inspect);
+            assert!(review.assessment.playback_only);
+
+            // Independent album neighbors can explain an ambiguous title,
+            // but not a contradiction returned by the extractor.
+            assert!(album_extraction_matches(
+                &store,
+                &song,
+                &flat,
+                Some(&review.resolved)
+            ));
+            let mut wrong = review.resolved.clone();
+            wrong.source_metadata.as_mut().unwrap()["version"] = json!("Live");
+            assert!(!album_extraction_matches(
+                &store,
+                &song,
+                &flat,
+                Some(&wrong)
+            ));
+            let mut wrong = review.resolved.clone();
+            wrong.title.push_str(" (Cover)");
+            assert!(!album_extraction_matches(
+                &store,
+                &song,
+                &flat,
+                Some(&wrong)
+            ));
+
+            let mut full = info.clone();
+            full["track"] = json!(song.title);
+            let found =
+                resolve(&store, &song, &flat, &full, level).expect("separate extractor title");
+            assert_eq!(found.title, flat.title);
+            assert!(crate::radio_song::is_playback_only(&found));
+            assert_ne!(
+                crate::download_verification::assess_with_saved_matching_settings(
+                    &store, &song, &found
+                )
+                .unwrap()
+                .action,
+                MatchAction::Accept
+            );
+            assert!(resolve(&store, &song, &flat, &full, MatchLevel::Exact).is_none());
+
+            let mut identified = song;
+            identified.isrc = Some("USABC7800001".into());
+            let mut full = info.clone();
+            full["isrc"] = json!("USABC7800001");
+            let with_code = acquisition::flat_search_candidate(&full, "youtube");
+            assert!(resolve(&store, &identified, &with_code, &full, level).is_some());
+            // The matching search identifier vanishes at extraction.
+            assert!(resolve(&store, &identified, &with_code, &info, level).is_none());
+        }
+
+        #[test]
+        fn bilingual_public_title_through_flat_and_extractor_fields() {
+            let (_dir, store) = store();
+            let (mut song, _) = bilingual_fixture();
+            song.title = "The Windmills Of Your Mind".into();
+            song.artist = "La Chorale Des Enfants de l'Opera de Paris".into();
+            song.recording_date = None;
+            let mut info = upload(
+                "Les Moulins de mon Cœur: La Chorale Des Enfants de l'Opera Paris, 1970 (Windmills of Your Mind)",
+                "Archive", 152.,
+            );
+            let flat = acquisition::flat_search_candidate(&info, "youtube");
+            let level = MatchLevel::Balanced;
+            let (gate, diagnostic) =
+                evaluate_with_diagnostics(&song, &[], &[], None, &flat, level, &store);
+            assert_eq!(
+                gate.path,
+                CandidateGatePath::PolicyInspect,
+                "{diagnostic:?}"
+            );
+            assert!(resolve(&store, &song, &flat, &info, level).is_none());
+            info["track"] = json!(song.title);
+            assert!(resolve(&store, &song, &flat, &info, level).is_some());
+        }
+
+        #[test]
+        fn bilingual_caption_never_overrides_performer_version_or_extractor_conflicts() {
+            let (_dir, store) = store();
+            let (mut song, mut full) = bilingual_fixture();
+            song.isrc = Some("USABC7800001".into());
+            let flat = acquisition::flat_search_candidate(&full, "youtube");
+            full["track"] = json!(song.title);
+            for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+                let rejects = |changed: &Value| {
+                    assert!(
+                        resolve(&store, &song, &flat, changed, level).is_none(),
+                        "{level:?}: {changed}"
+                    );
+                };
+                for (field, value) in [
+                    ("id", json!("bbbbbbbbbbb")),
+                    ("track", json!("Some Other Song")),
+                    ("artist", json!("Other Ensemble")),
+                    ("artists", json!([song.artist, "New Soloist"])),
+                    ("isrc", json!("USABC7800002")),
+                    ("mix", json!("Radio Edit")),
+                    ("duration", Value::Null),
+                    ("duration", json!(150.)),
+                    ("isPreview", json!(true)),
+                    ("was_live", json!(true)),
+                    ("channel", json!("Namesake - Topic")),
+                ] {
+                    let mut changed = full.clone();
+                    changed[field] = value;
+                    rejects(&changed);
+                }
+                for (before, after) in [
+                    ("Nantes", "Nancy"),
+                    ("Nantes", "Nantes Junior"),
+                    ("Enfants du Théâtre", "Théâtre du Enfants"),
+                    ("Enfants", "Parents"),
+                    ("Chœur", "C H"),
+                    ("1978", "1979"),
+                    ("Lanterns of the Harbor", "Lanterns"),
+                    ("Les lampes", "Suite II"),
+                    ("Les lampes", "Suite 2"),
+                    ("Les lampes", "Advertisement"),
+                    ("Les lampes", "Live"),
+                    ("Les lampes", "Remix"),
+                    ("Les lampes", "Instrumental"),
+                ] {
+                    let mut changed = full.clone();
+                    changed["title"] = json!(flat.title.replace(before, after));
+                    rejects(&changed);
+                }
+                let mut misleading = full.clone();
+                misleading["title"] = json!(flat
+                    .title
+                    .replace("Les lampes du port", "Another Song Entirely"));
+                misleading["track"] = Value::Null;
+                rejects(&misleading);
+                let mut missing = song.clone();
+                missing.duration_seconds = None;
+                assert!(resolve(&store, &missing, &flat, &full, level).is_none());
+            }
         }
 
         #[test]
