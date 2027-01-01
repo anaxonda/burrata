@@ -2658,6 +2658,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let autotagJobs = $state<AutotagJob[]>([]), autotagReviewId = $state<string | null>(null);
   let autotagSettings = $state({enabled:true,shazamFallback:true,fpcalcAvailable:false,songrecAvailable:false,acoustidConfigured:false});
 
+  const phone = $derived(isPhone());
   let sidebarCollapsed = $state(readSidebarCollapsed(false));
   let sidebarHidden = $state(loadSidebarHidden());
   let showSidebarButton = $state<HTMLButtonElement>();
@@ -4834,7 +4835,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     viewportHeight = $state(600),
     playlistIntroHeight = $state(0),
     playlistSearchHeight = $state(0);
-  const phone = $derived(isPhone());
   const rowHeight = $derived(phone ? 56 : 60),
     overscan = 8;
 

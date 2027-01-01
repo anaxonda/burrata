@@ -1589,7 +1589,10 @@ describe("collapsible sidebar", () => {
 
     toggle().focus();
     localStorage.setItem(SIDEBAR_HIDDEN_KEY, "true");
-    window.dispatchEvent(new StorageEvent("storage", { key: SIDEBAR_HIDDEN_KEY, newValue: "true", storageArea: localStorage }));
+    // jsdom requires a native Storage in the constructor. This suite uses a per-test Map.
+    const change = new StorageEvent("storage", { key: SIDEBAR_HIDDEN_KEY, newValue: "true" });
+    Object.defineProperty(change, "storageArea", { value: localStorage });
+    window.dispatchEvent(change);
     await waitFor(() => expect(document.activeElement).toBe(restore()[0]));
     expect(document.querySelector(".library-sidebar")).toBeNull();
     expect(restore()).toHaveLength(1);
@@ -1608,12 +1611,14 @@ describe("collapsible sidebar", () => {
   });
 
   it("retains phone navigation and the local desktop preference at a phone width", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
     localStorage.setItem(SIDEBAR_HIDDEN_KEY, "true");
     await resize(390);
     await mountShell();
     expect(document.querySelector(".app-shell.phone")).not.toBeNull();
     expect(document.querySelector(".library-sidebar")).not.toBeNull();
-    expect(document.querySelector(".mobile-nav")).not.toBeNull();
+    expect(document.querySelector('.phone-tabs [aria-label="Library"]')).not.toBeNull();
+    expect(document.querySelector('.phone-tabs [aria-label="Search"]')).not.toBeNull();
     expect(document.querySelector(".show-library-sidebar")).toBeNull();
     expect(document.getElementById("appearance-hide-sidebar")).toBeNull();
     expect(localStorage.getItem(SIDEBAR_HIDDEN_KEY)).toBe("true");
