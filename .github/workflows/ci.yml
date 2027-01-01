@@ -451,6 +451,7 @@ jobs:
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
         env:
+          FIXTURE_QUALIFICATION: ${{ github.event_name == 'workflow_dispatch' && inputs.fixture_qualification }}
           # Debug resolver fixtures exceed the default Tokio worker stack.
           # Release builds and live qualification keep their default stack.
           RUST_MIN_STACK: '16777216'
@@ -479,6 +480,13 @@ jobs:
             python3 scripts/produce_crate_qualification.py native "$evidence" --expected-sha "$GITHUB_SHA" || status=$?
             if [[ -f "$evidence/captures/engine-tests.log" ]]; then
               cp "$evidence/captures/engine-tests.log" "$fixture_dir/suite.log"
+            fi
+            # The four separately captured commands cover only the app, core,
+            # store and engine. Exercise the other workspace members on Linux
+            # too, including Linux-only CLI, daemon and provider tests.
+            if [[ "$FIXTURE_QUALIFICATION" == true ]]; then
+              cargo test --workspace --locked --no-fail-fast --color never \
+                --exclude burrata --exclude burrata-core --exclude burrata-store --exclude burrata-engine || status=$?
             fi
             exit "$status"
           fi

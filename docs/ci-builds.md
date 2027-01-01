@@ -79,6 +79,31 @@ Don't wait idle for a CI run. Watch it in the background (`gh run watch <id> --e
 - **Order queued work so that independent items are always available.** Stack dependent commits locally; push them in batches.
 - **This doesn't relax the push rules.** Every push still needs its review and approval, and each SHA gets one CI trigger.
 
+## Development checks with generated playback fixtures
+
+To check the Linux packages, daemon, CLI and browser player without the
+optional public playback observations, use one manual run on a reviewed
+development branch.
+
+```bash
+gh workflow run ci.yml --ref <branch> -f full_matrix=true -f fixture_qualification=true -f android=true
+```
+
+Keep the bundle jobs enabled and leave the platform and test filters unset.
+The run checks all workspace members on Linux, preserving the four separate
+crate receipts. It also runs the macOS and Windows checks and builds an
+Android debug APK. The installed Linux playback tests use generated media.
+The report marks the four optional public cases as unrun.
+
+Verify the run's commit before using its artifacts. The short-lived
+`fixture-daemon-linux-x64-<full-commit-sha>` artifact contains a Linux x64
+daemon, the CLI, web assets and tools in a tarball with a SHA-256 checksum.
+Follow the [daemon installation guide](daemon.md#install) to check the
+checksum and unpack the tarball in a new directory. For a smoke test run
+`bash scripts/release/smoke-daemon-cli.sh <unpacked-directory>` on Linux x64
+with Bubblewrap. The test uses a temporary profile and private loopback.
+This run leaves publication and release checks separate.
+
 ## Installed live qualification in CI
 
 Full-tier runs that build Linux bundles qualify the checksum-verified DEB in a separate 15-minute Ubuntu job. It launches private headless Weston and PulseAudio, then checks interactive startup, local decoded PCM, and Queue Undo during a local crossfade. The startup limit is five seconds or twice the median of the last five available nightly receipts, whichever is lower. Gojira exact playback, the Bandcamp album, the injected Strict fallback and remote pending Queue Undo are informational. Their receipts distinguish observations, unexpected results, provider unavailability and inconclusive runs.
