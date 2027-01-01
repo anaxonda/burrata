@@ -79,6 +79,17 @@ pub(super) fn install(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS local_match_dependencies_asset ON local_match_dependencies(asset_id);
         CREATE TABLE IF NOT EXISTS local_asset_match_keys(asset_id TEXT PRIMARY KEY,artist_key TEXT,title_key TEXT,duration REAL,revision INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS local_asset_match_keys_title_runtime ON local_asset_match_keys(title_key,duration);
+        -- The files still to be keyed, noted by the triggers, so a read need
+        -- not look through every file to learn that none is. The state row
+        -- says a whole pass was made for this key revision.
+        CREATE TABLE IF NOT EXISTS local_asset_match_keys_pending(asset_id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS local_asset_match_keys_state(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS local_asset_match_keys_pending_insert AFTER INSERT ON local_assets
+            BEGIN INSERT INTO local_asset_match_keys_pending(asset_id) SELECT NEW.id WHERE NOT EXISTS(SELECT 1 FROM local_asset_match_keys_pending WHERE asset_id=NEW.id); END;
+        CREATE TRIGGER IF NOT EXISTS local_asset_match_keys_pending_update AFTER UPDATE OF id,recording_id,payload ON local_assets
+            BEGIN INSERT INTO local_asset_match_keys_pending(asset_id) SELECT NEW.id WHERE NOT EXISTS(SELECT 1 FROM local_asset_match_keys_pending WHERE asset_id=NEW.id); END;
+        CREATE TRIGGER IF NOT EXISTS local_asset_match_keys_pending_key_delete AFTER DELETE ON local_asset_match_keys
+            BEGIN INSERT INTO local_asset_match_keys_pending(asset_id) SELECT OLD.asset_id WHERE NOT EXISTS(SELECT 1 FROM local_asset_match_keys_pending WHERE asset_id=OLD.asset_id); END;
         CREATE TRIGGER IF NOT EXISTS local_asset_match_keys_asset_update AFTER UPDATE OF id,recording_id,payload ON local_assets
             BEGIN DELETE FROM local_asset_match_keys WHERE asset_id=OLD.id; END;
         CREATE TRIGGER IF NOT EXISTS local_asset_match_keys_asset_delete AFTER DELETE ON local_assets
@@ -319,6 +330,8 @@ const KEY_REVISION: i64 = 1;
 
 /// Brings the persisted match keys up to date: one row per asset holding the normalized
 /// artist and title keys and the runtime that [`CANDIDATE_SQL`] derives from its payload.
+/// Whether any row is missing is remembered in the database: looking through
+/// every file on each read cost gigabytes of reading per song in a big library.
 /// Triggers (built-in SQL only, so older executables keep them valid) delete a row when
 /// the asset's payload or recording, or the recording's manual metadata, changes; this
 /// recomputes only the missing or outdated rows, so it is cheap when nothing changed.
@@ -326,19 +339,45 @@ const KEY_REVISION: i64 = 1;
 pub(super) fn ensure_asset_keys(conn: &Connection) -> Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     history_counts::checked_keys();
-    let stale: bool = conn
+    let (whole, waiting): (bool, bool) = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM local_assets a JOIN recordings r ON r.id=a.recording_id
-             WHERE NOT EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=a.id AND k.revision=?1))",
+            "SELECT NOT EXISTS(SELECT 1 FROM local_asset_match_keys_state WHERE revision=?1),
+                EXISTS(SELECT 1 FROM local_asset_match_keys_pending)",
             [KEY_REVISION],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(err)?;
-    if !stale {
+    if !whole && !waiting {
         return Ok(());
     }
+    // One transaction: a file saved in between must not be counted as keyed.
+    conn.execute_batch("SAVEPOINT match_keys").map_err(err)?;
+    let filled = fill_asset_keys(conn, whole);
+    conn.execute_batch(if filled.is_ok() {
+        "RELEASE match_keys"
+    } else {
+        "ROLLBACK TO match_keys; RELEASE match_keys"
+    })
+    .map_err(err)?;
+    filled
+}
+
+/// Keys the noted files, or on `whole` every file without a current key.
+fn fill_asset_keys(conn: &Connection, whole: bool) -> Result<()> {
+    let which = if whole {
+        "NOT EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=a.id AND k.revision=?1)
+            OR a.id IN (SELECT asset_id FROM local_asset_match_keys_pending)"
+    } else {
+        "a.id IN (SELECT asset_id FROM local_asset_match_keys_pending)"
+    };
+    // The noted files are looked up by id; only a whole pass reads them all.
+    let files = if whole {
+        "SELECT * FROM local_assets"
+    } else {
+        "SELECT * FROM local_assets WHERE id IN (SELECT asset_id FROM local_asset_match_keys_pending)"
+    };
     conn.execute(
-        "INSERT OR REPLACE INTO local_asset_match_keys(asset_id,artist_key,title_key,duration,revision)
+        &format!("INSERT OR REPLACE INTO local_asset_match_keys(asset_id,artist_key,title_key,duration,revision)
          SELECT a.id,
             CASE WHEN eligible THEN artist_match_key(COALESCE(json_extract(r.manual_metadata,'$.artist'),
                 json_extract(a.payload,'$.track.artist'))) END,
@@ -346,9 +385,22 @@ pub(super) fn ensure_asset_keys(conn: &Connection) -> Result<()> {
                 json_extract(a.payload,'$.track.title'))) END,
             CASE WHEN eligible THEN CAST(json_extract(a.payload,'$.durationSeconds') AS REAL) END,
             ?1
-         FROM (SELECT a.*, (json_valid(a.payload) AND length(a.payload)<=262144) AS eligible FROM local_assets a) a
+         FROM (SELECT f.*, (json_valid(f.payload) AND length(f.payload)<=262144) AS eligible FROM ({files}) f) a
          JOIN recordings r ON r.id=a.recording_id
-         WHERE NOT EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=a.id AND k.revision=?1)",
+         WHERE {which}"),
+        [KEY_REVISION],
+    )
+    .map_err(err)?;
+    // A file whose recording is not there yet stays noted.
+    conn.execute(
+        "DELETE FROM local_asset_match_keys_pending WHERE
+            NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.id=local_asset_match_keys_pending.asset_id)
+            OR EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=local_asset_match_keys_pending.asset_id AND k.revision=?1)",
+        [KEY_REVISION],
+    )
+    .map_err(err)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO local_asset_match_keys_state(id,revision) VALUES(1,?1)",
         [KEY_REVISION],
     )
     .map_err(err)?;
