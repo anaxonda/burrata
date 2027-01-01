@@ -3034,7 +3034,6 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   --context-menu-muted: var(--muted);
   --rave-paper: #ffe94d;
   --rave-rule: var(--accent);
-  --rave-ticks: repeating-linear-gradient(to right, var(--muted) 0 1px, transparent 1px 8px);
 }
 .app-shell[data-theme="rave"] {
   --base: var(--rave-paper);
@@ -3107,21 +3106,6 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   box-shadow: inset 0 -1px var(--line);
   font-variant-numeric: tabular-nums;
 }
-/* The static tuner scale adds no control, pointer target or layout height. */
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) footer.player :is(.seek-control:has(> .seek:enabled), .waveform-seek:has(> .waveform-range:enabled))::after {
-  content: "";
-  position: absolute;
-  inset-inline: 4px;
-  inset-block-end: -5px;
-  height: 3px;
-  background: var(--rave-ticks);
-  opacity: .65;
-  pointer-events: none;
-}
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) footer.player .waveform-seek::after {
-  inset-block-end: 2px;
-}
-
 /* Okabe–Ito follows the base light/dark choice. Keep the original colors available for accents. */
 .app-shell[data-theme="okabe-ito"] {
   --okabe-black: #000000;
