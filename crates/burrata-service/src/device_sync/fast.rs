@@ -6,7 +6,8 @@ use tokio::sync::{watch, Notify, Semaphore};
 
 #[derive(Default)]
 pub(super) struct Queue {
-    pub turn: tokio::sync::Mutex<()>,
+    turn: tokio::sync::Mutex<()>,
+    released: Notify,
     pub next: tokio::sync::Mutex<()>,
     pub stop_delivery: tokio::sync::Mutex<()>,
     pub accepted: std::sync::atomic::AtomicBool,
@@ -15,7 +16,55 @@ pub(super) struct Queue {
     empty: Mutex<(usize, Option<Instant>)>,
 }
 
+// Drop the mutex guard before waking an exchange that will try to acquire it.
+pub(super) struct Turn<'a> {
+    _guard: tokio::sync::MutexGuard<'a, ()>,
+    _wake: WakeExchange<'a>,
+}
+
+struct WakeExchange<'a>(&'a Notify);
+
+impl Drop for WakeExchange<'_> {
+    fn drop(&mut self) {
+        self.0.notify_waiters();
+    }
+}
+
 impl Queue {
+    pub fn try_turn(&self) -> Option<Turn<'_>> {
+        Some(Turn {
+            _guard: self.turn.try_lock().ok()?,
+            _wake: WakeExchange(&self.released),
+        })
+    }
+
+    // Only the head of the FIFO `next` queue reaches here. A cancelled
+    // request might not be polled again until Stop has returned. Never let
+    // the mutex reserve its next permit for that suspended request.
+    pub async fn exchange_turn(&self) -> Turn<'_> {
+        loop {
+            // notify_waiters reaches futures created before the release,
+            // even when the first poll comes after the failed try_lock.
+            let released = self.released.notified();
+            if let Some(turn) = self.try_turn() {
+                return turn;
+            }
+            released.await;
+        }
+    }
+
+    // Direct Stop has priority when the current exchange finishes. If it
+    // is cancelled while queued, wake the exchange after the lock future
+    // has dropped any reservation it already received.
+    pub async fn stop_turn(&self) -> Turn<'_> {
+        let wake = WakeExchange(&self.released);
+        let guard = self.turn.lock().await;
+        Turn {
+            _guard: guard,
+            _wake: wake,
+        }
+    }
+
     pub fn cooling(&self) -> bool {
         self.retry
             .lock()
@@ -774,6 +823,73 @@ fn mobile_requires_visible_and_recent_unmetered_network() {
     assert!(!allowed(true, None, Duration::ZERO));
     assert!(!allowed(true, Some(false), Duration::ZERO));
     assert!(!allowed(true, Some(true), Duration::from_secs(15)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parked_exchange_does_not_reserve_the_stop_turn() {
+    use futures_util::poll;
+    use std::task::Poll;
+
+    let queue = Queue::default();
+    let active = queue.exchange_turn().await;
+    let mut parked = Box::pin(queue.exchange_turn());
+    assert!(poll!(&mut parked).is_pending());
+    let mut stop = Box::pin(queue.stop_turn());
+    assert!(poll!(&mut stop).is_pending());
+    drop(active);
+    // A caller can be awaiting Stop before it polls its cancelled request
+    // again. Even a single reserved permit for that request would deadlock.
+    let Poll::Ready(delivery) = poll!(&mut stop) else {
+        panic!("Stop waited for a parked exchange");
+    };
+    assert!(queue.try_turn().is_none());
+    drop(parked);
+    let mut resume = Box::pin(queue.exchange_turn());
+    assert!(poll!(&mut resume).is_pending());
+    drop(delivery);
+    assert!(poll!(&mut resume).is_ready());
+    assert!(queue.try_turn().is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_reserved_stop_wakes_the_waiting_exchange() {
+    use futures_util::poll;
+    use std::future::Future;
+    use std::task::{Context, Wake, Waker};
+
+    struct ObserveRelease {
+        queue: Arc<Queue>,
+        wakes: AtomicUsize,
+    }
+    impl Wake for ObserveRelease {
+        fn wake(self: Arc<Self>) {
+            // On the second wake a task on another thread must already
+            // be able to claim the cancelled reservation.
+            if self.wakes.fetch_add(1, Ordering::Relaxed) == 1 {
+                assert!(self.queue.turn.try_lock().is_ok());
+            }
+        }
+    }
+
+    let queue = Arc::new(Queue::default());
+    let active = queue.try_turn().unwrap();
+    let mut stop = Box::pin(queue.stop_turn());
+    assert!(poll!(&mut stop).is_pending());
+    let mut resume = Box::pin(queue.exchange_turn());
+    let count = Arc::new(ObserveRelease {
+        queue: queue.clone(),
+        wakes: AtomicUsize::new(0),
+    });
+    let waker = Waker::from(count.clone());
+    let cx = &mut Context::from_waker(&waker);
+    assert!(resume.as_mut().poll(cx).is_pending());
+    drop(active);
+    assert_eq!(count.wakes.load(Ordering::Relaxed), 1);
+    // The mutex has handed its permit to Stop, which has not run yet.
+    assert!(resume.as_mut().poll(cx).is_pending());
+    drop(stop);
+    assert_eq!(count.wakes.load(Ordering::Relaxed), 2);
+    assert!(resume.as_mut().poll(cx).is_ready());
 }
 
 #[tokio::test(start_paused = true)]

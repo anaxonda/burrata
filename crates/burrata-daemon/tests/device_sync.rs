@@ -5942,6 +5942,7 @@ async fn within<T>(seconds: u64, work: impl std::future::Future<Output = T>) -> 
 struct Relay {
     address: String,
     hold: tokio::sync::watch::Sender<bool>,
+    hold_continuations_only: Arc<std::sync::atomic::AtomicBool>,
     holding: tokio::sync::watch::Receiver<usize>,
     more: Arc<std::sync::atomic::AtomicUsize>,
     asked: Arc<Mutex<Vec<String>>>,
@@ -5955,6 +5956,8 @@ async fn relay_version(server: &Node, token: &str, old: bool, hold_op: &'static 
     use std::sync::atomic::{AtomicUsize, Ordering};
     let client = Arc::new(remote_client(server, token));
     let (hold, held) = tokio::sync::watch::channel(false);
+    let hold_continuations_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let continuations = hold_continuations_only.clone();
     let (holding_tx, holding) = tokio::sync::watch::channel(0);
     let holding_tx = Arc::new(holding_tx);
     let more = Arc::new(AtomicUsize::new(0));
@@ -5962,6 +5965,7 @@ async fn relay_version(server: &Node, token: &str, old: bool, hold_op: &'static 
     let (pages, seen) = (more.clone(), asked.clone());
     let router = axum::Router::new().fallback(move |body: axum::body::Bytes| {
         let (client, mut held) = (client.clone(), held.clone());
+        let continuations = continuations.clone();
         let (holding, pages, seen) = (holding_tx.clone(), pages.clone(), seen.clone());
         async move {
             let mut request: Value = serde_json::from_slice(&body).unwrap();
@@ -5987,7 +5991,11 @@ async fn relay_version(server: &Node, token: &str, old: bool, hold_op: &'static 
             };
             let reply = client.fetch("POST", "/v1/call", Some(body)).await.unwrap();
             let mut value: Value = serde_json::from_slice(&reply.body).unwrap();
-            if op == hold_op && *held.borrow() {
+            if op == hold_op
+                && *held.borrow()
+                && (!continuations.load(Ordering::SeqCst)
+                    || request["arguments"]["continue"] == true)
+            {
                 holding.send_modify(|n| *n += 1);
                 let _ = held.wait_for(|hold| !*hold).await;
             }
@@ -6021,6 +6029,7 @@ async fn relay_version(server: &Node, token: &str, old: bool, hold_op: &'static 
     Relay {
         address,
         hold,
+        hold_continuations_only,
         holding,
         more,
         asked,
@@ -6121,6 +6130,17 @@ async fn more_than_two_hundred_pages_go_on_in_the_next_exchange() {
 /// changes nothing, and nothing more is asked of the other device.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_during_a_resume_is_final() {
+    async fn step<T>(
+        resume: bool,
+        page: usize,
+        stage: &str,
+        work: impl std::future::Future<Output = T>,
+    ) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(60), work)
+            .await
+            .unwrap_or_else(|_| panic!("timed out at {stage}, resume {resume}, page {page}"))
+    }
+
     within(300, async {
         let (phone, desktop) = (node("Phone", false).await, node("Desktop", false).await);
         let (dir, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
@@ -6137,29 +6157,33 @@ async fn a_stop_during_a_resume_is_final() {
             }
             let mut holding = relay.holding.clone();
             let already = *holding.borrow_and_update();
-            relay.hold.send_replace(skip == 0);
+            // Arm before dispatch. Seeing a request arrive does not mean
+            // the first reply has already made it through the relay.
+            relay
+                .hold_continuations_only
+                .store(skip > 0, std::sync::atomic::Ordering::SeqCst);
+            relay.hold.send_replace(true);
             let sync = phone.sync();
             let named = id.clone();
             let running = tokio::spawn(async move { sync.sync_now(Some(&named)).await.unwrap() });
-            if skip > 0 {
-                let asked = relay.asked.clone();
-                let before = asked.lock().unwrap().len();
-                while asked.lock().unwrap().len() <= before {
-                    tokio::task::yield_now().await;
-                }
-                relay.hold.send_replace(true);
-            }
-            within(60, holding.wait_for(|n| *n > already))
-                .await
-                .unwrap();
+            step(
+                resume,
+                skip,
+                "held reply",
+                holding.wait_for(|n| *n > already),
+            )
+            .await
+            .unwrap();
             // Poll a named request into the queue before stopping. Even a
             // request capable of resuming the link must keep its original count.
             let service = phone.sync();
             let queued = service.sync_now(Some(&id));
             tokio::pin!(queued);
             assert!(futures_util::poll!(&mut queued).is_pending());
-            within(60, phone.sync().stop(&id)).await.unwrap();
-            let cancelled = within(60, queued).await.unwrap();
+            step(resume, skip, "stop", phone.sync().stop(&id))
+                .await
+                .unwrap();
+            let cancelled = step(resume, skip, "queued request", queued).await.unwrap();
             assert_eq!(cancelled["peers"][0]["peerId"], id);
             assert_eq!(cancelled["peers"][0]["ok"], false, "{cancelled}");
             assert_eq!(
@@ -6181,7 +6205,9 @@ async fn a_stop_during_a_resume_is_final() {
             assert_eq!(before.0 .0.state, "stopped");
             assert_eq!(before.1 .0.state, "stopped");
             relay.hold.send_replace(false);
-            let report = within(60, running).await.unwrap();
+            let report = step(resume, skip, "running exchange", running)
+                .await
+                .unwrap();
             assert_eq!(report["peers"][0]["ok"], false, "{report}");
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             assert_eq!(state(), before, "resume {resume}, page {skip}");
