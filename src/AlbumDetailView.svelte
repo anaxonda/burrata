@@ -55,7 +55,7 @@
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
   let {
     metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
-    onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶︎ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false,
+    onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶︎ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, onChooseSources, soulseekSearchAvailable = false,
     onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", saving = false,
     trackListProps,
     filterValue = "", onFilterChange, sortValue = "sourceOrder", sortOptions = [], onSortChange, mobileListActions, mobileBack,
@@ -70,6 +70,7 @@
     onQueueAlbum: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>;
     playAlbumLabel?: string; queueAlbumLabel?: string; onDownloadAlbum?: (tracks: Track[]) => unknown | Promise<unknown>; downloadAlbumLabel?: string;
     onSearchAlbumSoulseek?: () => unknown | Promise<unknown>; onSearchAlbumYouTube?: () => void; soulseekSearchAvailable?: boolean;
+    onChooseSources?: () => void;
     onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>;
     onSaveAlbum?: (tracks: Track[]) => void | Promise<void>; saveAlbumLabel?: string;
     saving?: boolean;
@@ -91,6 +92,8 @@
   // A guest listens: saving, notes and Soulseek act on the host, so its album page has none of them.
   const hostTools = $derived(!webDevice.active?.guest);
   const saveAlbum = $derived(hostTools ? onSaveAlbum : undefined);
+  const chooseSources = $derived(hostTools && !transport().capabilities().guest && !webDevice.party && webDevice.me?.kind !== "guest" && webDevice.me?.kind !== "party"
+    && !loading && albumTracks.length > 0 ? onChooseSources : undefined);
   const soulseekSearch = $derived(hostTools && soulseekSearchAvailable ? onSearchAlbumSoulseek : undefined);
   const youtubeSearch = $derived(webDevice.allowed.search ? onSearchAlbumYouTube : undefined);
   const serverAlbum = destinationAvailability().server;
@@ -315,6 +318,7 @@
       {#snippet extra()}
         {#if hostTools && albumTracks[0]?.album}<button type="button" class="sheet-row" data-testid="album-note-action" onclick={() => { albumMenuOpen = false; editAlbumNote(); }}><MenuIcon name="note" /><span>{albumHasNote ? "Edit album note" : "Add album note"}</span></button>{/if}
         {#if mobileListActions && hasPageOptions()}<button type="button" class="sheet-row" data-testid="album-page-options" onclick={() => { albumMenuOpen = false; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
+        {#if chooseSources}<button type="button" class="sheet-row" data-testid="album-choose-sources" onclick={() => { albumMenuOpen = false; chooseSources?.(); }}><MenuIcon name="video" /><span>Choose a source for missing songs…</span></button>{/if}
         {@render moreActions?.(() => albumMenuOpen = false)}
       {/snippet}
     </ActionSheet>

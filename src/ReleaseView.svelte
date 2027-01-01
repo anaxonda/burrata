@@ -14,7 +14,6 @@
   import type { Track } from "./lib/types";
   import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
   import TrackList from "./TrackList.svelte";
-  import MenuIcon from "./MenuIcon.svelte";
   import OtherEditions from "./OtherEditions.svelte";
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
@@ -221,10 +220,9 @@
     {minDuration} {maxDuration} onDurationChange={(minimum, maximum) => { minDuration = minimum; maxDuration = maximum; }}
     visibleTrackCount={visibleTracks.length} actionStatus=""
     loadingMessage="Loading release tracks…" emptyMessage={tracks.length ? "No tracks match this filter." : "No track details available for this release."}
-    {notices} {headerActions} moreActions={onChooseSources ? sourceAction : undefined}
+    {notices} {headerActions} {onChooseSources}
   />
 </section>
-{#snippet sourceAction(close: () => void)}<button type="button" class="sheet-row" onclick={() => { close(); onChooseSources?.(); }}><MenuIcon name="video" /><span>Choose a source for missing songs…</span></button>{/snippet}
 {#snippet headerActions()}{#if onOpenEdition}<OtherEditions {release} {getReleaseEditions} onOpen={onOpenEdition} />{/if}{/snippet}
 <style>
   .release-view{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:auto;border-radius:12px}.release-view .error{margin:0;padding:6px 8px;color:var(--danger)}.release-view .muted{color:var(--muted,#a3a8ae)}

@@ -131,6 +131,56 @@ describe("SpotifyArtist album page (shared AlbumDetailView)", () => {
     expect(restored.querySelector<HTMLElement>(".spotify-artist")?.scrollTop).toBe(41);
   });
 
+  it("chooses a genuine track from the restored Spotify edition without reading the album again", async () => {
+    const albumId = "A".repeat(22), listedId = "B".repeat(22), alternateId = "C".repeat(22);
+    const release = album(albumId, "Exact edition");
+    const genuineTrack = (id: string, title: string, position: number) => ({
+      ...track(`spotify:${id}`, title), provider: "spotify", providerId: id, sourceUrl: `https://open.spotify.com/track/${id}`,
+      provenance: { albumId, position, positionScope: "album" },
+    });
+    const rows = [
+      { ...track("local:first", "Local row"), provider: "local", provenance: { albumId, position: 1, positionScope: "album" } },
+      genuineTrack(listedId, "Zulu", 2), genuineTrack(alternateId, "Alpha", 3),
+    ];
+    const status = { accountRevisions: { spotify: 2 }, spotifyAccountId: "fixture" };
+    const call = vi.fn(async (name: string) => {
+      if (name === "get_managed_provider_session_status") return status;
+      if (name === "browse_remote_album_tracks") return { album: release, tracks: rows, total: rows.length };
+      throw new Error(`Unexpected ${name}`);
+    });
+    const onChooseSources = vi.fn();
+    const props = { initialAlbumId: albumId, onChooseSources };
+    render(call, undefined, albumId, props);
+    await settle();
+    expect(onChooseSources).not.toHaveBeenCalled();
+    destroy?.(); destroy = undefined;
+
+    const restored = render(call, undefined, albumId, props);
+    await settle();
+    pickSort(restored, ".album-filter-bar", "title");
+    await settle();
+    await openAlbumMenu(restored);
+    expect(onChooseSources).not.toHaveBeenCalled();
+    restored.querySelector<HTMLButtonElement>('[data-testid="album-choose-sources"]')!.click();
+    await settle();
+    expect(onChooseSources).toHaveBeenCalledExactlyOnceWith({ trackId: `spotify:${listedId}`, spotifyAlbumId: albumId });
+    expect(restored.querySelector("dialog.album-menu")).toBeNull();
+    expect(call.mock.calls.filter(([name]) => name === "browse_remote_album_tracks")).toHaveLength(1);
+  });
+
+  it("omits edition source management when the Spotify tracklist is incomplete", async () => {
+    const albumId = "A".repeat(22), trackId = "B".repeat(22);
+    const row = { ...track(`spotify:${trackId}`, "First"), provider: "spotify", providerId: trackId,
+      sourceUrl: `https://open.spotify.com/track/${trackId}`, provenance: { albumId, position: 1, positionScope: "album" } };
+    const call = vi.fn(async () => ({ album: album(albumId, "Incomplete album"), tracks: [row], total: 2, complete: false }));
+    const onChooseSources = vi.fn();
+    const target = render(call, undefined, albumId, { initialAlbumId: albumId, onChooseSources });
+    await settle();
+    await openAlbumMenu(target);
+    expect(target.querySelector('[data-testid="album-choose-sources"]')).toBeNull();
+    expect(onChooseSources).not.toHaveBeenCalled();
+  });
+
   it("deduplicates overlapping album occurrences and plays the selected index after sorting", async () => {
     const occurrence = (title: string, position: number) => ({
       ...track("same-recording", title),
