@@ -45,6 +45,12 @@ pub struct Document {
     pub candidates: Vec<Candidate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection_notice: Option<String>,
+    /// Shazam or AI matching can still be tried for this song.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    /// The person may ask Shazam to name this song.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_identify: bool,
 }
 struct Entry {
     inserted: Instant,
@@ -209,6 +215,8 @@ pub fn remembered(
             .as_str()
             .filter(|t| Store::valid_pasted_lyrics(t))?;
         return Some(Document {
+            more: false,
+            can_identify: false,
             document: lyrics::pasted(text),
             pasted_text: Some(text.to_owned()),
             scope_id: pasted_scope(&key, text),
@@ -518,6 +526,8 @@ fn chosen_document(
         lyrics::untimed_record(request, record)
     };
     Ok(Document {
+        more: false,
+        can_identify: false,
         document,
         scope_id: page.scope_id.clone(),
         candidates: page.candidates.clone(),
@@ -708,6 +718,57 @@ async fn search_records(
     };
     (page, records)
 }
+/// Words found by a later step are what every lyrics tool sees for this song.
+pub(crate) fn keep_shown(document: &Document) {
+    if let Ok(mut entries) = cache().lock() {
+        let entry = kept_entry(&mut entries, &document.scope_id, &document.candidates);
+        entry.selected = Some(document.clone());
+    }
+}
+
+/// A later step's find that only the person may choose.
+pub(crate) fn keep_offered(document: &mut Document, candidate: Candidate, record: ApiRecord) {
+    document.candidates.retain(|old| old.id != candidate.id);
+    document.candidates.insert(0, candidate.clone());
+    if let Ok(mut entries) = cache().lock() {
+        let entry = kept_entry(&mut entries, &document.scope_id, &document.candidates);
+        entry.records.insert(candidate.id, record);
+        entry.page.candidates = document.candidates.clone();
+        entry.page.status = "ok".into();
+    }
+}
+
+fn kept_entry<'a>(
+    entries: &'a mut HashMap<String, Entry>,
+    key: &str,
+    candidates: &[Candidate],
+) -> &'a mut Entry {
+    prune_entries(entries, key);
+    entries.entry(key.to_owned()).or_insert_with(|| Entry {
+        inserted: Instant::now(),
+        page: Page {
+            scope_id: key.to_owned(),
+            status: "ok".into(),
+            candidates: candidates.to_vec(),
+        },
+        records: HashMap::new(),
+        selected: None,
+    })
+}
+
+/// The records behind the choices on this song's page.
+pub(crate) fn kept_records(key: &str) -> Vec<ApiRecord> {
+    cache()
+        .lock()
+        .ok()
+        .and_then(|entries| {
+            entries
+                .get(key)
+                .map(|entry| entry.records.values().cloned().collect())
+        })
+        .unwrap_or_default()
+}
+
 fn choose(
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
@@ -803,6 +864,8 @@ pub async fn current(
         "synced" | "unsynced" | "instrumental"
     ) {
         return Document {
+            more: false,
+            can_identify: false,
             pasted_text: None,
             selection_notice: (primary.status == "unsynced"
                 && primary
@@ -834,6 +897,8 @@ pub async fn current(
     }
     if let Some(found) = last_source(snapshot, visible, &primary).await {
         return Document {
+            more: false,
+            can_identify: false,
             pasted_text: None,
             selection_notice: (found.status == "unsynced"
                 && found
@@ -849,6 +914,8 @@ pub async fn current(
         };
     }
     Document {
+        more: false,
+        can_identify: false,
         document: primary,
         scope_id: key,
         candidates: page.candidates,

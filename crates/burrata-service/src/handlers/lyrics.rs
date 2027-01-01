@@ -9,7 +9,9 @@ use crate::{
     support::{dry_run_requested, planned_change},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
-use burrata_providers::{lyrics, lyrics_autoplay_metadata, lyrics_discovery, lyrics_translation};
+use burrata_providers::{
+    lyrics, lyrics_autoplay_metadata, lyrics_discovery, lyrics_further, lyrics_translation,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -87,6 +89,31 @@ fn scope_with_guard(
         .authorize_lyrics(&snapshot, input)
         .map_err(CommandError::failed)?;
     Ok((snapshot, input))
+}
+
+/// One recognition of the playing song, through the recognizer, queue and pause that
+/// radio and "Identify" use. Nothing is written to the song or its history.
+async fn listen(
+    ctx: &ServiceCtx,
+    ask: lyrics_further::Ask,
+    snapshot: &Value,
+) -> Result<Option<lyrics_further::Heard>, String> {
+    let playback = ctx.playback.as_ref().filter(|p| p.native_enabled());
+    let playback = playback.ok_or("Nothing plays here")?;
+    // By itself it waits out a pause the service asked for.
+    if ask != lyrics_further::Ask::Identify
+        && burrata_providers::recognition_pause::automatic_pause().is_some()
+    {
+        return Err("Shazam is busy".into());
+    }
+    let found = playback.identify_playing_track_for(None).await?;
+    if snapshot["track"]["id"].as_str() != Some(found.track_id.as_str()) {
+        return Err("Playback changed".into());
+    }
+    Ok(found
+        .title
+        .zip(found.artist)
+        .map(|(title, artist)| lyrics_further::Heard { title, artist }))
 }
 
 fn encode<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
@@ -199,8 +226,23 @@ pub(super) fn call<'a>(
             }
             "get_lyrics" => {
                 let (snapshot, visible) = lyric_scope(ctx, &a)?;
+                let ask = match a.get("search").and_then(Value::as_str) {
+                    Some("further") => lyrics_further::Ask::Further,
+                    Some("shazam") => lyrics_further::Ask::Identify,
+                    _ => lyrics_further::Ask::Nothing,
+                };
+                let listen = listen(ctx, ask, &snapshot);
                 encode(
-                    &lyrics_discovery::current(&snapshot, visible, &ctx.store, &ctx.artists).await,
+                    &lyrics_further::lyrics_for(
+                        ask,
+                        &snapshot,
+                        visible,
+                        &ctx.store,
+                        &ctx.artists,
+                        &ctx.connections,
+                        listen,
+                    )
+                    .await,
                 )
             }
             "search_lyric_candidates" => {

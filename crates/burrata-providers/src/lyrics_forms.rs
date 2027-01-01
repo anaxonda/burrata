@@ -135,6 +135,71 @@ fn readings(request: &LyricsRequest) -> Vec<(String, String)> {
     readings
 }
 
+/// The performer asked for, also one written into the title.
+pub(crate) fn performed_by(request: &LyricsRequest, artist: &str) -> bool {
+    readings(request)
+        .iter()
+        .any(|(_, asked)| same_performer(asked, artist))
+}
+
+/// Letters added, left out or changed, counted up to three.
+fn letters_apart(a: &str, b: &str) -> usize {
+    let a = a.chars().collect::<Vec<_>>();
+    let b = b.chars().collect::<Vec<_>>();
+    if a.len().abs_diff(b.len()) > 2 {
+        return 3;
+    }
+    let mut row = (0..=b.len()).collect::<Vec<_>>();
+    for (i, x) in a.iter().enumerate() {
+        let mut next = vec![i + 1];
+        for (j, y) in b.iter().enumerate() {
+            let changed = row[j] + usize::from(x != y);
+            next.push(changed.min(next[j] + 1).min(row[j + 1] + 1));
+        }
+        row = next;
+    }
+    row[b.len()].min(3)
+}
+
+/// Numbers, also roman ones: "Part I" and "Part II" are one letter apart and two songs.
+fn numbers(title: &str) -> Vec<String> {
+    words(title)
+        .into_iter()
+        .flat_map(|word| {
+            if word.chars().all(|c| "ivx".contains(c)) {
+                return vec![word];
+            }
+            word.split(|c: char| !c.is_numeric())
+                .filter(|digits| !digits.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+/// A typing mistake: the same performer and length, and a title one or two letters off.
+fn tolerant(request: &LyricsRequest, records: &[ApiRecord]) -> Option<LyricsResponse> {
+    let close = |record: &&ApiRecord| {
+        (record.duration - request.duration_seconds).abs() <= 2.
+            && performed_by(request, &record.artist_name)
+            && versions(&record.track_name) == versions(&request.track_name)
+            && readings(request).iter().any(|(title, _)| {
+                let ours = compact(&clean_title(title));
+                let theirs = compact(&clean_title(&record.track_name));
+                ours.chars().count().min(theirs.chars().count()) >= 6
+                    && letters_apart(&ours, &theirs) <= 2
+                    && numbers(&clean_title(title)) == numbers(&clean_title(&record.track_name))
+            })
+    };
+    records.iter().filter(close).find_map(|record| {
+        let renamed = LyricsRequest {
+            track_name: record.track_name.clone(),
+            ..request.clone()
+        };
+        accept(&renamed, vec![record.clone()])
+    })
+}
+
 /// The first two words of a longer title find it when a later word is split differently.
 pub(crate) fn leading_words(title: &str) -> Option<String> {
     let title = clean_title(title);
@@ -171,7 +236,7 @@ fn queries(request: &LyricsRequest) -> Vec<Query> {
     queries
 }
 
-fn versions(text: &str) -> BTreeSet<String> {
+pub(crate) fn versions(text: &str) -> BTreeSet<String> {
     VERSIONS
         .find_iter(text)
         .map(|found| found.as_str().to_lowercase())
@@ -242,13 +307,8 @@ pub(crate) fn accept(request: &LyricsRequest, records: Vec<ApiRecord>) -> Option
     matches!(result.status.as_str(), "synced" | "unsynced").then_some(result)
 }
 
-/// The other spellings, asked together. `None` when none of them found this song.
-pub(crate) async fn search(
-    client: &reqwest::Client,
-    endpoint: &Url,
-    request: &LyricsRequest,
-) -> Option<LyricsResponse> {
-    let pages = futures_util::future::join_all(queries(request).into_iter().map(|query| {
+async fn ask(client: &reqwest::Client, endpoint: &Url, queries: Vec<Query>) -> Vec<ApiRecord> {
+    let pages = futures_util::future::join_all(queries.into_iter().map(|query| {
         let mut url = endpoint.clone();
         for (field, value) in &query {
             url.query_pairs_mut().append_pair(field, value.trim());
@@ -272,10 +332,38 @@ pub(crate) async fn search(
     }
     let mut records = records.into_iter().collect::<Vec<_>>();
     records.sort_by_key(|(id, _)| *id);
-    accept(
-        request,
-        records.into_iter().map(|(_, record)| record).collect(),
-    )
+    records.into_iter().map(|(_, record)| record).collect()
+}
+
+/// The other spellings, asked together: what they found for this song, and every record seen.
+pub(crate) async fn search(
+    client: &reqwest::Client,
+    endpoint: &Url,
+    request: &LyricsRequest,
+) -> (Option<LyricsResponse>, Vec<ApiRecord>) {
+    let records = ask(client, endpoint, queries(request)).await;
+    (accept(request, records.clone()), records)
+}
+
+/// For a song nothing else found: a title with a typing mistake, asking once more by its
+/// first words and the performer.
+pub(crate) async fn search_tolerant(
+    client: &reqwest::Client,
+    endpoint: &Url,
+    request: &LyricsRequest,
+    seen: &[ApiRecord],
+) -> Option<LyricsResponse> {
+    if let Some(found) = tolerant(request, seen) {
+        return Some(found);
+    }
+    let (title, artist) = readings(request).swap_remove(0);
+    let words = title.split_whitespace().collect::<Vec<_>>();
+    if words.len() < 2 || artist.is_empty() {
+        return None;
+    }
+    let first = words[..(words.len() - 1).min(2)].join(" ");
+    let query = vec![("q", format!("{first} {artist}"))];
+    tolerant(request, &ask(client, endpoint, vec![query]).await)
 }
 
 #[cfg(test)]
@@ -358,6 +446,25 @@ mod tests {
         assert!(accept(&asked, vec![silent, record("Song", "Performer", 150.)]).is_none());
         let karaoke = request("Song (Karaoke)", "Performer", 200.);
         assert!(found(&karaoke, record("Song", "Performer", 200.)).is_none());
+    }
+
+    #[test]
+    fn a_typing_mistake_needs_the_same_performer_and_length() {
+        let typed = request("Rain Must fal", "Queen", 262.);
+        let near = |title: &str, artist: &str, seconds| {
+            tolerant(&typed, &[record(title, artist, seconds)]).map(|found| found.status)
+        };
+        assert_eq!(
+            near("Rain Must Fall", "Queen", 263.).as_deref(),
+            Some("synced")
+        );
+        assert!(near("Rain Must Fall", "Somebody", 263.).is_none());
+        assert!(near("Rain Must Fall", "Queen", 280.).is_none());
+        assert!(near("Train Must Call", "Queen", 262.).is_none());
+        let part = request("Interlude Part I", "Queen", 262.);
+        assert!(tolerant(&part, &[record("Interlude Part II", "Queen", 262.)]).is_none());
+        let numbered = request("Symphony 1", "Queen", 262.);
+        assert!(tolerant(&numbered, &[record("Symphony 2", "Queen", 262.)]).is_none());
     }
 
     #[test]

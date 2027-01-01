@@ -1453,9 +1453,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return makeVisibleLyricsTrack(currentLyricsTrack,detection);
   }
   // A guest sends only public candidate IDs. Pasted text stays in this browser.
-  async function loadCurrentLyrics(): Promise<CurrentTrackLyrics> {
+  async function loadCurrentLyrics(search?: "further" | "shazam"): Promise<CurrentTrackLyrics> {
     const visibleTrack = currentVisibleLyricsTrack();
-    if (hostTools) return call<CurrentTrackLyrics>("get_current_track_lyrics", { visibleTrack });
+    if (hostTools) return call<CurrentTrackLyrics>("get_current_track_lyrics", search ? { visibleTrack, search } : { visibleTrack });
     const pasted = guestPaste(localStorage, visibleTrack);
     if (pasted) return pasted;
     if (!page.lyrics) return { status:"unavailable", provider:"lrclib", scopeId:"guest" };
@@ -15599,8 +15599,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
           {/if}
           {#if hostTools && desktop() && !capabilities().browserAudio}
-          <SettingRow label="Sync radio lyrics with Shazam" hint="While lyrics are open, sends a short radio sample to Shazam about every 40 seconds." infoLabel="About timed radio lyrics" info="Needs song recognition on radio (Playback). Songs without fitting synced lyrics keep plain text.">
-            <input type="checkbox" class="setting-switch" role="switch" id="radio-lyrics-timing-setting" aria-label="Sync radio lyrics with Shazam" bind:checked={settings.radioLyricsTiming} onchange={()=>void saveSettingsFields(["radioLyricsTiming"],"Lyrics preference saved.")} />
+          <SettingRow label="Use Shazam for lyrics" hint="While lyrics are open, sends a short audio sample to Shazam to time radio lyrics and to name songs without lyrics." infoLabel="About Shazam for lyrics" info="Radio: about every 40 seconds; needs song recognition on radio (Playback). Other songs: once, when no lyrics are found. It listens by itself only when the name looks wrong; otherwise use Identify with Shazam in the lyrics menu.">
+            <input type="checkbox" class="setting-switch" role="switch" id="radio-lyrics-timing-setting" aria-label="Use Shazam for lyrics" bind:checked={settings.radioLyricsTiming} onchange={()=>void saveSettingsFields(["radioLyricsTiming"],"Lyrics preference saved.")} />
           </SettingRow>
           {/if}
           {#if page.wordLookup}<LyricsLookupSettings manage={hostTools} ai={hostTools ? lyricsTranslationModel : null} />{/if}

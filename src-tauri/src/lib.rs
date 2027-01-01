@@ -8535,13 +8535,13 @@ async fn get_current_youtube_transcript(
 async fn get_current_track_lyrics(
     state: State<'_, AppState>,
     visible_track: Option<serde_json::Value>,
+    search: Option<String>,
 ) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "get_lyrics",
-        serde_json::json!({"visibleTrack": visible_track}),
-    )
-    .await
+    let mut arguments = serde_json::json!({"visibleTrack": visible_track});
+    if let Some(search) = search {
+        arguments["search"] = search.into();
+    }
+    service_tool(&state, "get_lyrics", arguments).await
 }
 #[tauri::command]
 async fn search_current_track_lyric_candidates(

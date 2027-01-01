@@ -46,7 +46,7 @@ const settings: Setting[] = [
   { category: "general", label: "Hide controls in artwork view", target: "np-hide-controls-setting", keywords: "now playing display fade playback controls idle" },
   { category: "general", label: "Keep a slim seek bar when controls hide", target: "np-slim-keep-setting", keywords: "now playing display seek line bookmarks" },
   { category: "general", label: "Artwork and lyrics side by side", target: "np-side-lyrics-setting", keywords: "now playing display wide window synced lyrics", wideOnly: true },
-  { category: "playback", label: "Sync radio lyrics with Shazam", target: "radio-lyrics-timing-setting", keywords: "Time lyrics on radio synced lyrics radio station follow song shazam recognition karaoke", engineOnly: true },
+  { category: "playback", label: "Use Shazam for lyrics", target: "radio-lyrics-timing-setting", keywords: "Sync radio lyrics with Shazam identify song missing Time lyrics on radio synced lyrics radio station follow song shazam recognition karaoke", engineOnly: true },
   { category: "playback", label: "Look up words in lyrics", target: "lyrics-lookup-setting", keywords: "Translate with AI Allow AI for selected lyrics Translate selected lyrics with AI Explain with AI now playing display dictionary dictionaries wiktionary word meaning translate phrase conjugation download language ai selected" },
   { category: "general", label: "Online artist suggestions", target: "search-suggestions-setting", keywords: "Search suggestions artist autocomplete typeahead completion" },
   { category: "playback", label: "Play from", target: "preferred-streaming-source", keywords: "primary preferred streaming source fallback order priority alternatives audio provider youtube soundcloud bandcamp monochrome" },
