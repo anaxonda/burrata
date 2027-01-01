@@ -1486,6 +1486,38 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* The field is drawn lower than its touch area, so it does not touch the edge of the screen. */
 .app-shell.phone > main .phone-playlists-header.phone-playlists-header .list-header-filter,
 .app-shell.phone.phone-small :is(.phone-list-filter-with-actions, .list-header, .library-filter-bar, .album-filter-bar, .controls, .history-filters):has(> .mobile-list-back):has(input) .list-header-filter { height: 36px; min-height: 0; box-sizing: border-box; align-self: center; }
+/* The Tracks and History headers share a row with up to three 44px actions.
+   Fit the field to the space that remains, keeping both the query and Clear usable. */
+.app-shell.phone :is(.phone-list-filter-with-actions, .history-filters) > .list-header:has(> .mobile-list-options) > .list-header-filter {
+  min-width: 0; padding-inline: 6px; container: list-query / inline-size;
+}
+/* Sort and Page options are supplied by other components. Navigation stays outside this row. */
+.app-shell.phone :is(.phone-list-filter-with-actions, .history-filters) > .list-header:has(> .mobile-list-options):has(> .list-header-filter.focused) > :not(.list-header-filter) {
+  display: none;
+}
+@container list-query (max-width: 200px) {
+  .app-shell.phone .filter-funnel { display: none; }
+}
+@container list-query (max-width: 180px) {
+  .app-shell.phone .filter-count { gap: 0; padding-inline-end: 0; }
+  .app-shell.phone .filter-count-sep { display: none; }
+  .app-shell.phone .filter-count-label {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+}
+/* Keep optional navigation beside the title, leaving a full second row for filtering. */
+@media (orientation: portrait) {
+  .app-shell.phone :is(.phone-list-filter-with-actions, .history-filters):has(> :is(.mobile-list-forward, .party-button)):has(> .mobile-list-title):has(> .list-header > .mobile-list-options) {
+    flex-wrap: wrap; row-gap: 0;
+  }
+  .app-shell.phone :is(.phone-list-filter-with-actions, .history-filters):has(> :is(.mobile-list-forward, .party-button)):has(> .mobile-list-title):has(> .list-header > .mobile-list-options) > .mobile-list-title {
+    flex: 1 1 0; position: static; width: auto; height: auto; clip-path: none;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .app-shell.phone :is(.phone-list-filter-with-actions, .history-filters):has(> :is(.mobile-list-forward, .party-button)) > .list-header:has(> .mobile-list-options) {
+    flex-basis: 100%; order: 5;
+  }
+}
 .app-shell.phone.phone-small .library-browser > .list-count { padding-block: 0; margin-block: -8px; }
 /* An artist in the library: less air above the list, and the count is said once, so the first songs are on the first screen. */
 .app-shell.phone.phone-small .library-browser:has(> .entity-header) { gap: 4px; }

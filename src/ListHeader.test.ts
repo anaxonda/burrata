@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount, createRawSnippet } from "../node_modules/svelte/src/index-client.js";
+// @ts-expect-error Use the same client runtime for the component's flushSync and the test's mount.
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import ListHeader from "./ListHeader.svelte";
 import * as phoneLayout from "./lib/phone.svelte";
 import { TRACK_ACTIONS, PRIMARY_ACTIONS, OVERFLOW_ACTIONS } from "./lib/track-actions";
@@ -14,6 +16,25 @@ const options = createRawSnippet(() => ({ render: () => `<label>Sort<select aria
 
 describe("ListHeader", () => {
   afterEach(() => { document.body.innerHTML = ""; });
+  it("restores phone toolbar actions before the browser handles Tab from the filter", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", value: "" } });
+    try {
+      const input = document.querySelector<HTMLInputElement>(".list-header-search")!;
+      const field = input.closest(".list-header-filter")!;
+      input.focus();
+      await tick();
+      expect(field.classList.contains("focused")).toBe(true);
+      const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+      input.dispatchEvent(tab);
+      expect(tab.defaultPrevented).toBe(false);
+      expect(field.classList.contains("focused")).toBe(false);
+    } finally {
+      await unmount(instance);
+      vi.restoreAllMocks();
+    }
+  });
+
   it("reserves room for a wrapping desktop filter footer when scrolling to Apply", async () => {
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(false);
     const observers = new Map<Element, () => void>();

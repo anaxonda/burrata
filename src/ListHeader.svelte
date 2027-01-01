@@ -2,7 +2,7 @@
   // The one top bar for every track list: a full-width "Search in <list>" field (filters as you type) and one icon
   // button that opens sort & filter options: a bottom sheet at phone width, a popover on wide screens. The sheet never
   // holds the text query. Layout follows width only.
-  import { type Snippet } from "svelte";
+  import { flushSync, type Snippet } from "svelte";
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import { claimHeaderDock, headerDock } from "./lib/header-dock.svelte";
@@ -243,8 +243,17 @@
     </span>
     <input class="list-header-search" type="search" bind:this={inputEl} bind:value placeholder={narrow ? "Filter…" : placeholder} aria-label={shownAria ?? (narrow ? placeholder.slice(0, -1) : label)} autocomplete="off" oninput={() => oninput?.()}
       onfocus={() => { focused = true; }} onblur={() => { focused = false; }}
-      onkeydown={event => { if (event.key === "Escape" && value) { event.preventDefault(); value = ""; event.stopPropagation(); oninput?.(); } }} />
-    {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel}<span class="filter-count-sep" aria-hidden="true">·</span>{/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
+      onkeydown={event => {
+        // Restore the toolbar before the browser chooses the next tab stop.
+        if (phone && event.key === "Tab") flushSync(() => { focused = false; });
+        if (event.key === "Escape" && value) { event.preventDefault(); value = ""; event.stopPropagation(); oninput?.(); }
+      }} />
+    {#if active}
+      <span class="filter-count" aria-live="polite">
+        {#if countLabel}<span class="filter-count-label">{countLabel}</span><span class="filter-count-sep" aria-hidden="true">·</span>{/if}
+        <button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button>
+      </span>
+    {/if}
   </div>
 {/snippet}
 
