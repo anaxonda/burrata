@@ -375,29 +375,11 @@ impl SpotifyReader<'_> {
                 unrecognized += 1;
                 continue;
             };
-            let uri = first(&[data.get("uri"), data.get("_uri")]).and_then(Value::as_str);
-            let id = uri
-                .and_then(|u| u.strip_prefix("spotify:track:"))
-                .filter(|i| is_id22(i))
-                .map(str::to_owned)
-                .or_else(|| s(data.get("id")).map(str::to_owned));
-            let Some(id) = id.filter(|i| is_id22(i)) else {
+            let Some(mut track) = spotify_track(data, None, None)? else {
                 unrecognized += 1;
                 continue;
             };
-            let mut with_id = data.clone();
-            with_id["id"] = json!(id);
-            let track_uri = uri
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("spotify:track:{id}"));
-            let Some(mut track) = spotify_track(&with_id, None, Some(&track_uri))? else {
-                unrecognized += 1;
-                continue;
-            };
-            if track["trackId"] != json!(id) {
-                unrecognized += 1;
-                continue;
-            }
+            let id = track["trackId"].clone();
             if let Some(v) = s(data.get("version"))
                 .map(str::trim)
                 .filter(|v| !v.is_empty() && v.len() <= 256)
@@ -950,8 +932,7 @@ impl SpotifyReader<'_> {
             let data = item.get("data").unwrap_or(item);
             let row = match kind {
                 "track" => {
-                    let uri = first(&[item.get("_uri"), item.get("uri")]).and_then(Value::as_str);
-                    spotify_track(data, None, uri)?.map(|t| json!({"id": t["trackId"], "kind": kind, "title": t["title"], "subtitle": t["artist"], "url": t["url"], "artworkUrl": t["artworkUrl"], "data": merge(&t, json!({"id": t["trackId"], "provider": "spotify"}))}))
+                    crate::spotify_read::wrapped_spotify_track(data, None, item)?.map(|t| json!({"id": t["trackId"], "kind": kind, "title": t["title"], "subtitle": t["artist"], "url": t["url"], "artworkUrl": t["artworkUrl"], "data": merge(&t, json!({"id": t["trackId"], "provider": "spotify"}))}))
                 }
                 "artist" => spotify_artist(data),
                 "album" => spotify_album(data),
