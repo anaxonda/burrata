@@ -88,6 +88,19 @@ describe("a web guest's own history and likes", () => {
     expect(personal.handles("list_tracks_page", { view: "library" })).toBe(false);
   });
 
+  it("uses the same guest release range on paged Liked Songs and whole-list playback", async () => {
+    const { store, personal } = setup(memory(), async ids => ({ visible: ids.filter(id => id !== "hidden"), tracks: [] }));
+    store.setLiked(song("visible", { releaseDate: "1985-06" }), true);
+    store.setLiked(song("hidden", { releaseDate: "1985-06" }), true);
+    store.setLiked(song("undated", { recordingDate: "1985", provenance: { uploadDateIso: "1985-06-01" } }), true);
+    store.setLiked(song("outside", { releaseDate: "1986" }), true);
+    const options = { view: "favorites", releaseFrom: "1985", releaseTo: "1985" };
+    const page = await personal.run("list_tracks_page", { ...options, limit: 1 });
+    expect(page).toMatchObject({ total: 1, tracks: [{ id: "visible" }] });
+    expect(await personal.run("list_tracks", options)).toEqual((page as { tracks: Track[] }).tracks);
+    expect(await personal.run("list_tracks", { view: "favorites" })).toHaveLength(3);
+  });
+
   it("keeps no signed links, logins or file paths", () => {
     const kept = storedTrack(song("x", {
       artworkUrl: "/v1/assets/artwork?key=a&sig=s", sourceUrl: "https://user:pw@example.test/a",

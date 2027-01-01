@@ -8175,8 +8175,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** A guest's Liked Songs is not a playlist on the host: play it from the browser's list. */
   async function playGuestLikes(shuffle: boolean) {
     const revision = guestPermissionRevision;
-    const list = await call<Track[]>("list_tracks", { view: "favorites" });
-    if (revision !== guestPermissionRevision) return;
+    const options = hasReleaseRange ? localPageOptions() : null;
+    const list = await call<Track[]>("list_tracks", options ?? { view: "favorites" });
+    if (revision !== guestPermissionRevision || view !== "favorites" || Boolean(options) !== hasReleaseRange
+        || (options && JSON.stringify(options) !== JSON.stringify(localPageOptions()))) return;
     void playTrackList(list, shuffle);
   }
   function playHistoryList(shuffle: boolean) {
@@ -15924,7 +15926,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" aria-expanded={playlistMenuOpen} onclick={event => { if (!hostTools || !phone) { openCurrentPlaylistMenu(event); return; } const box = event.currentTarget.getBoundingClientRect(); playlistMenuAnchor = { left: box.left, top: box.top, right: box.right, bottom: box.bottom }; playlistMenuOpen = true; }}><MenuIcon name="more" /></button>
           </CollectionActions>
         {:else if !hostTools && view === "favorites"}
-          <CollectionActions name={pageHeading} disabled={!favoriteTrackIds.length} playTitle="Play Liked Songs"
+          <CollectionActions name={pageHeading} disabled={!favoriteTrackIds.length || (hasReleaseRange && localPageTotal === 0)} playTitle={hasReleaseRange ? "Play matching Liked Songs" : "Play Liked Songs"}
             onPlay={() => void playGuestLikes(false)} onShuffle={() => void playGuestLikes(true)} />
         {:else if playlistOneRow}
           <div class="collection-actions"><button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" onclick={openCurrentPlaylistMenu}><MenuIcon name="more" /></button></div>
