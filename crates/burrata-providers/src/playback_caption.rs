@@ -69,7 +69,7 @@ fn same_topic_name(artist: &str, channel: &str) -> bool {
 
 /// An entire caption of the form "Local title: Performer, YYYY (Other title)".
 /// Recognizing the shape is not a claim that either title is an alias.
-pub(in super::super) fn dated_credit(row: &Candidate) -> Option<(&str, &str, &str, &str)> {
+pub(super) fn dated_credit(row: &Candidate) -> Option<(&str, &str, &str, &str)> {
     if row.provider != "youtube" || row.title.len() > 512 {
         return None;
     }
@@ -89,6 +89,19 @@ fn folded(text: &str) -> String {
     burrata_core::recording_identity::search_fold(text)
         .replace('œ', "oe")
         .replace('æ', "ae")
+}
+
+// Only the secondary title purports to match. Other parentheticals
+// (including versions on the actual song) follow the ordinary AI guards.
+pub(in super::super) fn secondary_title_only(track: &Track, row: &Candidate) -> bool {
+    let Some((local, _, _, other)) = dated_credit(row) else {
+        return false;
+    };
+    let title = folded(&track.title);
+    let other = folded(other);
+    !title.is_empty()
+        && folded(local) != title
+        && (title == other || title.strip_prefix("the ") == Some(other.as_str()))
 }
 
 // Compare every token in order. Allow one missing linking "de" immediately

@@ -1858,6 +1858,14 @@ fn bilingual_caption_is_never_promoted_by_an_ai_pick_or_retried_after_refusal() 
         fitness(&track).check(&store, &track, &candidate),
         Err(Refusal::Title)
     ));
+    let mut ordinary = candidate.clone();
+    ordinary.title = format!("Blue Paper Boat: {}, 1978 (Archive)", track.artist);
+    assert!(!policy_matching::secondary_title_only(&track, &ordinary));
+    ordinary.title = format!("Blue Paper Boat: {}, 1978 (Remix)", track.artist);
+    assert!(matches!(
+        fitness(&track).check(&store, &track, &ordinary),
+        Err(Refusal::Version)
+    ));
     reject(&store, &track.id, &candidate.id).unwrap();
     assert!(candidate_failed(
         &candidate,

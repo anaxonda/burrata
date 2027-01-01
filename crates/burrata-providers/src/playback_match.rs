@@ -7,7 +7,7 @@ use crate::recording_match::{
     self, Comparison, MatchAction, MatchAssessment, MatchLevel, MatchRelationship, MatchStage,
     ProofStrength,
 };
-pub(super) use caption::dated_credit;
+pub(super) use caption::secondary_title_only;
 use std::collections::HashSet;
 pub const VERSION: &str = crate::recording_match::EVALUATOR_VERSION;
 
@@ -647,7 +647,9 @@ fn assessment_with_trace_and_options(
     );
     // Flat dated captions are scored before refused candidates are
     // removed. Only the later, extracted row may be offered for review.
-    if stage == MatchStage::Search && !(a.playback_only && dated_credit(candidate).is_some()) {
+    if stage == MatchStage::Search
+        && !(a.playback_only && caption::dated_credit(candidate).is_some())
+    {
         if let Some(trace) = trace {
             trace.remember_search_near_miss(candidate, &a);
         }

@@ -1182,7 +1182,7 @@ impl Fitness {
         // The ordinary verifier must establish what the primary title
         // means. A mention of the song in parentheses cannot do that for
         // an AI pick, even with an exact artist or uploader substring.
-        if policy_matching::dated_credit(candidate).is_some() {
+        if policy_matching::secondary_title_only(track, candidate) {
             return Err(Refusal::Title);
         }
         let version = track.version.as_deref().unwrap_or_default();
