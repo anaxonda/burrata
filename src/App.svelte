@@ -2677,6 +2677,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (source !== "storage") saveSidebarHidden(hidden);
     if (phone || !moveFocus) return;
 
+    // The focused control is about to leave the DOM. Claim the handoff before the render.
+    workspaceAutofocusRevision++;
     await tick();
     if (phone || showFullNowPlaying || topModal() || sidebarHidden !== hidden) return;
     if (document.activeElement !== previousFocus && document.activeElement !== document.body) return;
@@ -3863,6 +3865,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let workspaceTabs = $state([{ id: 0, label: "Library" }]);
   let activeWorkspaceTab = $state(0);
   let workspaceTabSequence = 0;
+  let workspaceAutofocusRevision = 0;
   const inactiveWorkspaceTabs = new Map<number, WorkspaceTabState>();
   let backRoutes = $state<Route[]>([]), forwardRoutes = $state<Route[]>([]);
   let restoringRoute = $state(false);
@@ -5992,8 +5995,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
 
+  function noteWorkspaceFocus(event: FocusEvent) {
+    if (event.target !== document.body && event.target !== document.documentElement) workspaceAutofocusRevision++;
+  }
+
   async function createWorkspaceTab() {
     if (restoringRoute) return;
+    const focusRevision = workspaceAutofocusRevision;
     const id = ++workspaceTabSequence;
     const route: Route = {
       view: "search", query: "", filter: "", collectionId: "", provider: "traxsource", genreUrl: "",
@@ -6004,10 +6012,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     inactiveWorkspaceTabs.set(id, { route, back: [], forward: [], viewContexts: new Map() });
     workspaceTabs = [...workspaceTabs, { id, label: "Search" }];
     await switchWorkspaceTab(id);
-    if (activeWorkspaceTab === id && view === "search") {
-      await waitForSearchPanelInstance();
-      if (activeWorkspaceTab === id && view === "search") document.querySelector<HTMLInputElement>('main [aria-label="Search music"]')?.focus();
-    }
+    if (activeWorkspaceTab !== id || view !== "search") return;
+    const panel = await waitForSearchPanelInstance();
+    if (!panel || panel !== searchComponent || activeWorkspaceTab !== id || view !== "search" || searchRelease
+      || focusRevision !== workspaceAutofocusRevision || topModal() || showFullNowPlaying) return;
+    document.querySelector<HTMLInputElement>('main [aria-label="Search music"]')?.focus();
   }
 
   async function closeWorkspaceTab(id: number) {
@@ -14927,7 +14936,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 </script>
 
 <svelte:document onvisibilitychange={() => { pageHidden = document.hidden; }} />
-<svelte:window onpointerdowncapture={() => { artworkPressWoke = npControlsHidden; }} onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onstorage={syncSidebarVisibility} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
+<svelte:window onpointerdowncapture={() => { artworkPressWoke = npControlsHidden; }} onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onfocusincapture={noteWorkspaceFocus} onstorage={syncSidebarVisibility} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
 {#if startupPending}
   <div class="backup-hydration-gate" role={startupError ? "alert" : "status"}>
     {#if backupHydrationError}

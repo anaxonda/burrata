@@ -1585,10 +1585,25 @@ describe("collapsible sidebar", () => {
   it("updates a separate browser tab and keeps one reveal control across workspaces", async () => {
     await resize(800);
     await mountShell();
+    const originalCall = mocks.call.getMockImplementation()!;
+    let resolveSources!: () => void;
+    const sources = new Promise<void>(resolve => { resolveSources = resolve; });
+    onTestFinished(() => resolveSources());
+    let waitingForSources = false;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_search_sources") {
+        waitingForSources = true;
+        await sources;
+      }
+      return originalCall(command, args);
+    });
     document.querySelector<HTMLButtonElement>('button[aria-label="New tab"]')!.click();
     const tabs = () => document.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Workspace tabs"] [role="tab"]');
     const restore = () => document.querySelectorAll<HTMLButtonElement>(".show-library-sidebar");
-    await waitFor(() => expect(tabs()).toHaveLength(2));
+    await waitFor(() => {
+      expect(tabs()).toHaveLength(2);
+      expect(waitingForSources).toBe(true);
+    });
 
     toggle().focus();
     localStorage.setItem(SIDEBAR_HIDDEN_KEY, "true");
@@ -1599,6 +1614,13 @@ describe("collapsible sidebar", () => {
     await waitFor(() => expect(document.activeElement).toBe(restore()[0]));
     expect(document.querySelector(".library-sidebar")).toBeNull();
     expect(restore()).toHaveLength(1);
+    resolveSources();
+    await waitFor(() => {
+      expect(tabs()[1]?.getAttribute("aria-disabled")).toBe("false");
+      expect(document.querySelector('main [aria-label="Search music"]')).not.toBeNull();
+    });
+    await tick();
+    expect(document.activeElement).toBe(restore()[0]);
 
     tabs()[0]!.click();
     await waitFor(() => expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true"));
@@ -5381,6 +5403,7 @@ describe("saved recording navigation", () => {
       await waitFor(() => {
         expect(selectedIndex()).toBe(index);
         expect(tabButtons()[index]?.getAttribute("aria-disabled")).toBe("false");
+        if (index === 1) expect(document.activeElement).toBe(document.querySelector('main [aria-label="Search music"]'));
       });
     }
     const input = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
