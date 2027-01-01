@@ -124,16 +124,17 @@
 </section>
 
 <style>
-  section { display: grid; gap: 8px; min-width: 0; border-top: 1px solid var(--line); padding-top: 12px; }
+  section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; border-top: 1px solid var(--line); padding-top: 12px; overflow-wrap: anywhere; }
   h2, p, ul { margin: 0; }
   h2 { font-size: 1rem; }
   p, label, span { color: var(--muted); font-size: .85rem; }
-  form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
-  label { display: grid; flex: 1 1 12em; max-width: 24em; min-width: 0; gap: 6px; }
-  input { min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; }
-  button, input { min-height: 34px; }
+  form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; width: min(100%, 35rem); }
+  label { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 12rem; min-width: 0; gap: 6px; margin: 0; }
+  input { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; font-size: var(--concert-field-size, inherit); }
+  button, input { min-height: var(--concert-control-height, 34px); }
+  button { max-width: 100%; white-space: normal; }
   ul { list-style: none; padding: 0; }
   li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 7px 0; border-top: 1px solid var(--line); }
   strong { flex-basis: 100%; }
-  a { color: var(--text); text-underline-offset: .18em; }
+  a { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; min-height: var(--concert-control-height, 24px); color: var(--text); text-underline-offset: .18em; }
 </style>

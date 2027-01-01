@@ -463,7 +463,24 @@
 </section>
 
 <style>
-  .concert-view { display: grid; align-content: start; gap: 16px; flex: 1 1 auto; width: 100%; box-sizing: border-box; max-width: 72rem; min-width: 0; min-height: 0; margin: 0 auto; padding: clamp(12px, 3vw, 30px); overflow: auto; overflow-wrap: anywhere; }
+  .concert-view {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    /* Keep the controls at their natural height when the tracklist makes the page scroll. */
+    grid-auto-rows: max-content;
+    align-content: start;
+    gap: 16px;
+    flex: 1 1 auto;
+    width: 100%;
+    box-sizing: border-box;
+    max-width: 72rem;
+    min-width: 0;
+    min-height: 0;
+    margin: 0 auto;
+    padding: clamp(12px, 3vw, 30px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
   .page-heading, .actions, .feedback, .filter-label, .listing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
   .page-heading { justify-content: space-between; padding: 0; }
   .page-heading h1, .page-heading p, h2, h3, .hint, .detail, .feedback p, .filter-label { margin: 0; }
@@ -473,13 +490,15 @@
   .page-heading p, .detail, .hint { font-size: .85rem; color: var(--muted); }
   .section-switcher { display: flex; flex-wrap: wrap; gap: 6px; }
   .section-switcher button[aria-pressed="true"] { border-color: var(--accent); }
-  .search-form { display: flex; gap: 8px; align-items: flex-end; max-width: 35rem; }
-  label { display: grid; gap: 6px; color: var(--muted); font-size: .85rem; min-width: 0; }
-  .search-form label { flex: 1; }
+  .search-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; width: min(100%, 35rem); }
+  label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; color: var(--muted); font-size: .85rem; min-width: 0; }
+  .search-form label { flex: 1 1 12rem; }
   .source-select, .year-filter { width: fit-content; max-width: 100%; }
-  input, select { min-width: 0; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; }
-  button, input, select { min-height: 34px; }
-  a { width: fit-content; color: var(--text); text-underline-offset: .18em; }
+  input, select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; font-size: var(--concert-field-size, inherit); }
+  select { text-overflow: ellipsis; }
+  button, input, select { min-height: var(--concert-control-height, 34px); }
+  button { max-width: 100%; white-space: normal; }
+  a { display: inline-flex; align-items: center; width: fit-content; max-width: 100%; min-height: var(--concert-control-height, 24px); color: var(--text); text-underline-offset: .18em; }
   .results, .tracklist { margin: 0; border-block: 1px solid var(--line); }
   .results { list-style: none; padding: 0; }
   .tracklist { padding-inline-start: 2.5em; }
@@ -489,13 +508,23 @@
   button.result:hover, button.result:focus-visible { background: var(--raised); border-color: var(--line); }
   .result-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
   time, .tracklist > li .detail { font-variant-numeric: tabular-nums; }
-  .listing { flex-wrap: nowrap; padding-inline-end: 10px; }
-  .listing .result { flex: 1; min-width: 0; }
-  .listing a { flex-shrink: 0; }
+  .listing { padding-inline-end: 10px; }
+  .listing .result { flex: 1 1 10rem; min-width: 0; }
   .tracklist > li { padding: 6px 10px 6px 0; }
   .tracklist > li .detail { margin-inline-start: 8px; }
-  .show-details, .song { display: grid; gap: 8px; }
+  .show-details, .song { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .feedback { border-inline-start: 2px solid var(--line); padding-inline-start: 10px; }
   .feedback [role="alert"] { color: var(--danger); }
-  @media (max-width: 390px) { .search-form { align-items: stretch; flex-direction: column; } }
+  :global(.app-shell.phone) .concert-view {
+    --concert-control-height: 44px;
+    --concert-field-size: 1rem;
+  }
+  :global(.app-shell.phone) .section-switcher {
+    flex-wrap: wrap;
+    overflow: visible;
+    padding: 0;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  :global(.app-shell.phone) .section-switcher > button { white-space: normal; }
 </style>

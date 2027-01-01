@@ -1,6 +1,6 @@
 .dropdown-trigger,
 [data-burrata-selects] :is(#app, .duration-inputs) select:where(:not([multiple], [data-native-picker], [size]:not([size="1"]), :has(optgroup), :empty)) {
-  min-height: 34px;
+  min-height: var(--dropdown-min-height, 34px);
   color: var(--text);
   background-color: var(--surface);
   border: 1px solid var(--button-edge, var(--line));

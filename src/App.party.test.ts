@@ -281,7 +281,7 @@ it("restores a party search on hard reload after a slow first grant", async () =
   expect(document.body.textContent).not.toContain("has not shared");
   expect(sources).toEqual([]);
   const smoke = import.meta.glob("../scripts/dev/party-plain-http-check.mjs", { query: "?raw", import: "default", eager: true });
-  const selector = String(Object.values(smoke)[0]).match(/party-join.*?\n  await waitFor\("!!document.querySelector\('([^']+)'\)/)?.[1];
+  const selector = String(Object.values(smoke)[0]).match(/party-join.*?\r?\n  await waitFor\("!!document.querySelector\('([^']+)'\)/)?.[1];
   expect(selector).toBeTruthy();
   expect(document.querySelector(".party-button")).toBeTruthy();
   expect(document.querySelector(selector!)).toBeNull();

@@ -7377,6 +7377,26 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("focuses Print theme without changing it on an automation navigation request", async () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 30, 200, 44));
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      const requestId = "focus-print-theme";
+      const target = { kind: "view", view: "settings", settingsCategory: "general", settingsTarget: "appearance-print-theme" };
+      eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId, target } });
+      await settle();
+      const control = document.querySelector<HTMLInputElement>("#appearance-print-theme");
+      expect(control?.checked).toBe(false);
+      expect(document.activeElement).toBe(control);
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",
+        expect.objectContaining({ requestId, destination: "settings", status: "complete" }));
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it.each([
     {kind:"view",view:"settings",settingsCategory:"arbitrary"},
     {kind:"view",view:"library",settingsCategory:"playback"},
