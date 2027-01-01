@@ -419,6 +419,11 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             TMPDIR="$(cd "$runner_temp" && pwd -P)" || exit 1
             export TMPDIR
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            # Use the same job-local SQLite test directory as the CI matrix.
+            test_tmp="$(mktemp -d "$runner_temp/bt.XXXXXXXX")"
+            test_tmp="$(cygpath -m "$test_tmp")"
+            export TMP="$test_tmp" TEMP="$test_tmp" TMPDIR="$test_tmp"
           fi
           # The daemon dependency test runs cargo tree --offline --target all.
           cargo fetch --locked
