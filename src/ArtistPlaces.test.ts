@@ -203,6 +203,8 @@ it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide pop
   expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Duo", "Fixture Ensemble"]);
   expect(view.rows()[1]?.textContent).toContain("Recorded country association · Chile");
   expect(view.rows()[1]?.textContent).toContain("Argentina · Formation");
+  expect(view.rows()[1]?.textContent).not.toContain("Formed in Argentina");
+  expect(view.rows()[1]?.textContent).toContain("Main association · Portland");
   expect(view.rows()[1]?.textContent).toContain("chilean folk, folk rock");
   expect(view.target.textContent).toContain("lifetime worldwide ListenBrainz listeners");
   expect(view.target.querySelector(".coverage > span:last-of-type")?.textContent).toContain("Worldwide listeners");
@@ -227,6 +229,7 @@ it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide pop
   await settle();
   expect(restored.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Ensemble"]);
   expect(restored.rows()[0]?.textContent).not.toContain("Argentina · Formation");
+  expect(restored.rows()[0]?.textContent).toContain("Formed in Argentina");
   expect(call).toHaveBeenCalledTimes(calls);
 });
 

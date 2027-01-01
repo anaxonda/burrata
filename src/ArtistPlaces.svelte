@@ -434,15 +434,18 @@
         <ul class="artists" aria-label="Artists matching the selected place">
           {#each rows as row (row.item.artist.id)}
             {@const item = row.item}
+            {@const byCountry = browser.places.length > 1}
+            {@const groupedOrigin = byCountry && row.matches.some(m => m.evidence.exactBegin && m.area.mbid === item.beginArea?.mbid)}
+            {@const groupedAssociation = byCountry && row.matches.some(m => m.evidence.exactAssociation && m.area.mbid === item.associatedArea?.mbid)}
             <li><button type="button" class="result" onclick={() => onOpenArtist(item)}>
               <strong>{item.name}</strong>
               <span class="facts">
                 {#if item.disambiguation}<small>{item.disambiguation}</small>{/if}
-                {#if item.beginArea}<small>{beginPlaceLabel(item.artistType)} {item.beginArea.name}</small>{/if}
-                {#if item.associatedArea}<small>Main association · {item.associatedArea.name}</small>{/if}
+                {#if item.beginArea && !groupedOrigin}<small>{beginPlaceLabel(item.artistType)} {item.beginArea.name}</small>{/if}
+                {#if item.associatedArea && !groupedAssociation}<small>Main association · {item.associatedArea.name}</small>{/if}
                 {#each row.matches as match (match.area.mbid)}
                   {@const { evidence, area } = match}
-                  {#if browser.places.length > 1 && (evidence.exactBegin || evidence.exactAssociation)}
+                  {#if byCountry && (evidence.exactBegin || evidence.exactAssociation)}
                     <small>{area.name} · {[
                       evidence.exactBegin && relationshipLabel(item), evidence.exactAssociation && "Main association",
                     ].filter(Boolean).join(" · ")}</small>
