@@ -9481,6 +9481,78 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("reports guest shared radio lookup states and discards revocation-stale results", async () => {
+    const { webDevice } = await import("./lib/web-device.svelte");
+    const http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    mocks.http = http;
+    webDevice.active = { player: {} as never, http, guest: true };
+    const permissions = {
+      library: { mode: "none" }, searchOnline: false, playback: "none", browserPlaylists: true,
+      savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" },
+      saveToDevice: false, downloadOnServer: false, spotify: "off", youtube: "off", beats: false,
+    } as const;
+    const setRadio = (mode: "selected" | "none", stations: string[]) => {
+      webDevice.me = { kind: "guest", permissions: { ...permissions, radioStations: { mode, stations } } };
+    };
+    setRadio("selected", ["main"]);
+    const requests: { resolve: (rows: MockRadioStation[]) => void; reject: (error: Error) => void }[] = [];
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation((command, args) => command === "get_radio_stations"
+      ? new Promise<MockRadioStation[]>((resolve, reject) => requests.push({ resolve, reject }))
+      : originalCall(command, args));
+    const radioButton = () => document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Radio"]');
+    const radio = () => document.querySelector(".radio-page");
+    const radioText = () => radio()?.textContent ?? "";
+    const press = (label: string) => [...radio()!.querySelectorAll("button")]
+      .find(button => button.textContent?.trim() === label)!.click();
+
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await waitFor(() => expect(radioButton()).not.toBeNull());
+      radioButton()!.click();
+      await waitFor(() => expect(radioText()).toContain("Loading shared stations"));
+      expect(requests).toHaveLength(1);
+      expect(radioText()).not.toContain("No stations are shared");
+      requests[0].reject(new Error("fixture error should not be displayed"));
+      await waitFor(() => expect(radioText()).toContain("Could not load shared stations."));
+      expect(radioText()).not.toContain("fixture error");
+      press("Radio favorites");
+      await waitFor(() => expect(radioText()).toContain("Could not load shared stations."));
+      expect(radioText()).not.toContain("No favorite stations available");
+      press("Try again");
+      await waitFor(() => expect(radioText()).toContain("Loading shared stations"));
+      expect(requests).toHaveLength(2);
+      requests[1].resolve([]);
+      await waitFor(() => expect(radioText()).toContain("No favorite stations available"));
+      press("Browse stations");
+      await waitFor(() => expect(radioText()).toContain("No stations are shared."));
+
+      // A response started before withdrawal cannot be used after the exact same grant returns.
+      setRadio("selected", ["rock"]);
+      await waitFor(() => expect(requests).toHaveLength(3));
+      setRadio("none", []);
+      await waitFor(() => expect(radioButton()).toBeNull());
+      await waitFor(() => expect(radio()).toBeNull());
+      setRadio("selected", ["rock"]);
+      await waitFor(() => expect(requests).toHaveLength(4));
+      radioButton()!.click();
+      await waitFor(() => expect(radioText()).toContain("Loading shared stations"));
+      const station = (id: string, name: string) => ({ id, name, streamUrl: "", sourceUrl: "" });
+      requests[2].resolve([station("shared:rock", "Stale fixture station")]);
+      await settle();
+      expect(radioText()).toContain("Loading shared stations");
+      expect(radioText()).not.toContain("Stale fixture station");
+      requests[3].resolve([station("shared:rock", "Fresh station"), station("shared:main", "Outside grant")]);
+      await waitFor(() => expect(radioText()).toContain("Fresh station"));
+      expect(radioText()).not.toContain("Outside grant");
+    } finally {
+      mocks.http = undefined;
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
   it("filters listening guest settings, keyboard search and deep links without host settings calls", async () => {
     const { webDevice } = await import("./lib/web-device.svelte");
     mocks.http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });

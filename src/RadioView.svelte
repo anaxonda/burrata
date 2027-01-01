@@ -71,6 +71,7 @@
       directory?: {
         canSearch?: boolean; search: StationSearchState; onSearch: (search: StationSearchState) => void; onDraft?: (draft: StationSearchDraft) => void;
         onOpen: (station: RadioStation) => void; resolveLogo?: StationLogoLookup;
+        shared?: { status: "loading" | "ready" | "failed"; retry: () => void };
         favorites?: { stations: RadioStation[]; show: boolean; onShow: (show: boolean) => void; onToggle: (station: RadioStation) => void };
       };
       ownerDiscovery?: {
@@ -756,7 +757,7 @@
       <button type="button" aria-pressed={ownerDiscovery.show} onclick={() => ownerDiscovery?.onShow(true)}>Discover stations</button>
     </div>
   {/if}
-  {#if loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
+  {#if !directory && loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
   {#snippet stationCards(shown: RadioStation[])}<nav class="stations" aria-label="Radio stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
     {#each shown as station (station.id)}
       <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name} subtitle={station.country || ""} icon="♫"
@@ -767,9 +768,20 @@
       {#if !directory && removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
   </nav>{/snippet}
+  {#snippet sharedStationStatus()}
+    {#if directory?.shared?.status === "loading"}
+      <p class="radio-empty" role="status">Loading shared stations…</p>
+    {:else if directory?.shared?.status === "failed"}
+      <div class="shared-radio-status">
+        <p class="radio-empty" role="status">Could not load shared stations.</p>
+        <button type="button" class="secondary" aria-label="Retry loading shared stations" onclick={directory.shared.retry}>Try again</button>
+      </div>
+    {/if}
+  {/snippet}
   {#if directory}
     {#if !selectedStation}
       {@const shared = stations.filter(s => s.id.startsWith("shared:"))}
+      {@const sharedPending = directory.shared && directory.shared.status !== "ready"}
       {#if directory.favorites}
         <div class="radio-directory-options" role="group" aria-label="Radio station views">
           <button type="button" aria-pressed={!directory.favorites.show} onclick={() => directory?.favorites?.onShow(false)}>Browse stations</button>
@@ -779,7 +791,8 @@
       {#if directory.favorites?.show}
         {#if directory.favorites.stations.length}
           {@render stationCards(directory.favorites.stations)}
-        {:else}<p class="radio-empty" role="status">No favorite stations available. Open a station to add it to Radio favorites.</p>{/if}
+        {:else if !sharedPending}<p class="radio-empty" role="status">No favorite stations available. Open a station to add it to Radio favorites.</p>{/if}
+        {@render sharedStationStatus()}
       {:else}
         {#if directory.canSearch !== false}
           {#key searchRestoreRevision}
@@ -792,7 +805,9 @@
             {#if directory.canSearch !== false}<h2>Shared stations</h2>{/if}
             {@render stationCards(shared)}
           </section>
-        {:else if directory.canSearch === false}
+        {:else if sharedPending}
+          {@render sharedStationStatus()}
+        {:else if directory.shared?.status === "ready" || directory.canSearch === false}
           <p class="radio-empty" role="status">No stations are shared.</p>
         {/if}
       {/if}
@@ -924,6 +939,8 @@
   .directory > .page-heading { padding: 0; margin-block-end: 12px; }
   .directory .radio-directory-options { margin-block-end: 12px; }
   .shared-radio-stations { margin-block-start: 16px; }
+  .shared-radio-status { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .shared-radio-status button { min-height: 44px; }
   .shared-radio-stations h2 { margin: 0 0 8px; font-size: 15px; }
   .radio-page:not(.directory) { padding-block-start: 0; }
   .radio-page:not(.directory) > .page-heading:not(.station-hero) { padding-block-start: var(--radio-inset); }
