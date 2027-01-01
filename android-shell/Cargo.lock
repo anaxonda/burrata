@@ -755,6 +755,7 @@ dependencies = [
  "chrono",
  "csv",
  "dirs",
+ "flate2",
  "futures-util",
  "icu_normalizer",
  "keyring",
