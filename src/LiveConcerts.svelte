@@ -5,7 +5,7 @@
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import {
     initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
-    rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist,
+    rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
     type LiveArtist, type LiveConcertCall, type LiveConcertsEntry, type LiveConcertsState,
     type LivePage, type LiveShow, type LiveVenue,
   } from "./lib/live-concerts";
@@ -63,15 +63,8 @@
   $effect(() => {
     if (youtubeAllowed || !allowed) return;
     untrack(() => {
-      function clearYoutube(position: LiveConcertsState["current"]) {
-        const { page } = position;
-        return page.kind === "show" && page.youtube ? { ...position, page: { ...page, youtube: undefined } } : position;
-      }
-      const current = clearYoutube(navigation.current);
-      const history = navigation.history.map(clearYoutube);
-      const future = navigation.future.map(clearYoutube);
-      if (current !== navigation.current || history.some((row, index) => row !== navigation.history[index]) ||
-          future.some((row, index) => row !== navigation.future[index])) save({ ...navigation, current, history, future });
+      const clean = withoutConcertYoutube(navigation);
+      if (clean !== navigation) save(clean);
     });
   });
 

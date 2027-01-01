@@ -14465,6 +14465,14 @@ describe("native playback frontend", () => {
     await waitFor(() => expect(document.querySelector(".radio-page")).not.toBeNull());
     expect(document.querySelector(".search-panel")).toBeNull();
     expect(type("radio").getAttribute("aria-selected")).toBe("true");
+    const directory = document.querySelector<HTMLInputElement>('.radio-page [aria-label="Search internet radio"]')!;
+    expect(directory.value).toBe("Route fixture");
+    directory.value = "Station draft";
+    directory.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".radio-directory-options button")]
+      .find(button => button.textContent?.trim() === "Saved stations")!.click();
+    await settle();
     const radioFilter = document.querySelector<HTMLInputElement>('.radio-page [aria-label="Filter stations"]')!;
     radioFilter.value = "Mix";
     radioFilter.dispatchEvent(new Event("input", { bubbles: true }));
@@ -14480,6 +14488,10 @@ describe("native playback frontend", () => {
     expect(mocks.call).not.toHaveBeenCalledWith("search_radio_stations", expect.anything());
 
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('.radio-page [aria-label="Filter stations"]')?.value).toBe("Mix"));
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('.radio-page [aria-label="Search internet radio"]')?.value).toBe("Station draft"));
+    document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();
     await waitFor(() => expect(document.querySelector<HTMLInputElement>('.radio-page [aria-label="Filter stations"]')?.value).toBe("Mix"));
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();
     await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Route fixture"));
@@ -14505,6 +14517,9 @@ describe("native playback frontend", () => {
     const live = (await moreTrackActions()).find(button => button.textContent?.trim() === "Find live versions")!;
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_artists")).toBe(false);
     live.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(savedTrack.artist));
+    expect(mocks.call.mock.calls.some(([name]) => name === "search_live_artists")).toBe(false);
+    document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(savedTrack.artist));
     expect(document.querySelector(".playing-info")).toBeNull();
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_songs")).toBe(false);

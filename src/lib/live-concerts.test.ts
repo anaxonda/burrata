@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { relistenLink, rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist, type LiveArtist } from "./live-concerts";
+import {
+  liveConcertSnapshotRows, relistenLink, rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist,
+  withoutConcertYoutube, type LiveArtist, type LiveConcertsState,
+} from "./live-concerts";
 
 const mbid = "93b7c1d3-842f-4eb4-ae02-2481984c8804";
 const artist = { id: "artist_example", name: "Example Artist", slug: "example-artist", url: "https://relisten.net/example-artist", musicbrainzId: mbid } satisfies LiveArtist;
@@ -10,6 +13,25 @@ it("requires a unique exact MusicBrainz ID to select a concert artist automatica
   expect(verifiedLiveArtist([artist], artist.name)).toBeNull();
   expect(verifiedLiveArtist([namesake], mbid)).toBeNull();
   expect(verifiedLiveArtist([artist, { ...artist, id: "artist_duplicate" }], mbid)).toBeNull();
+});
+
+it("counts video links and timestamps and drops them across the navigation stack when access changes", () => {
+  const position: LiveConcertsState["current"] = {
+    scroll: 27,
+    page: { kind: "show", artist, sourceId: null, details: null,
+      show: { id: "show-1", date: "1978-10-03", venue: null, sourceCount: null, url: "" },
+      youtube: { song: "Song", checked: [], complete: true, results: [
+        { id: "fixture", url: "", title: "Show", marks: [{ kind: "chapter", seconds: 81 }] },
+      ] } },
+  };
+  const state: LiveConcertsState = { current: position, history: [position], future: [position], viewed: [] };
+  expect(liveConcertSnapshotRows(state)).toBe(6);
+  const cleaned = withoutConcertYoutube(state);
+  expect(liveConcertSnapshotRows(cleaned)).toBe(0);
+  for (const page of [cleaned.current, ...cleaned.history, ...cleaned.future]) {
+    expect(page).toMatchObject({ scroll: 27, page: { artist, kind: "show", youtube: undefined } });
+  }
+  expect(withoutConcertYoutube(cleaned)).toBe(cleaned);
 });
 
 it("sends at most four viewed show references and only for the selected artist", () => {

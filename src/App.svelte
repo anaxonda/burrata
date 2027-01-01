@@ -10,7 +10,7 @@
   import Notice from "./Notice.svelte";
   import Tabs from "./Tabs.svelte";
   import { discoveryTypeItems, isDiscoveryDestination, MUSIC_DISCOVERY_TYPES, type DiscoveryDestination } from "./lib/search-results";
-  import { initialLiveConcertsState, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
+  import { initialLiveConcertsState, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { createStationLogoResolver, directStationLogo, radioCover, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
   import { randomUuid } from "./lib/uuid";
@@ -948,7 +948,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
 
   type LiveDiscoveryMode = NonNullable<LiveConcertsEntry["mode"]>;
-  type LiveDiscoveryRoute = { entry: LiveConcertsEntry; scope: number; snapshotKey?: string };
+  type LiveDiscoveryRoute = { entry: LiveConcertsEntry; scope: number; snapshotKey?: string; youtubeRevision?: number };
   let liveDiscovery = $state.raw<{
     key: number; scope: number; entry: LiveConcertsEntry; state?: LiveConcertsState;
   }>();
@@ -2550,6 +2550,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!soulseekConfigured) showSavedSoulseekSearches = false;
   }
   let availableSources = $state<{id:string;name:string;kinds?:string[];enabled?:boolean;detail?:string;playbackEnabled?:boolean}[]>([]);
+  const concertYoutubeAllowed = $derived(liveDiscoveryAllowed && supports("search_source")
+    && availableSources.some(source => source.id === "youtube" && source.enabled === true && source.kinds?.includes("video")));
+  let concertYoutubeRevision = 0;
+  $effect(() => {
+    if (!concertYoutubeAllowed) concertYoutubeRevision++;
+  });
   const bandcampDownloadsAvailable = $derived.by(() => {
     const bandcamp = availableSources.find(source => source.id === "bandcamp");
     return bandcamp?.enabled !== false && bandcamp?.playbackEnabled !== false;
@@ -5775,7 +5781,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         return initialLiveConcertsState({ query: page.kind === "artists" ? page.query : page.artist.name });
       },
     });
-    return { entry, scope, snapshotKey };
+    return { entry, scope, snapshotKey, youtubeRevision: concertYoutubeRevision };
   }
   function captureRoute(): Route {
     const radioDiscovery = view === "radio" ? {
@@ -5933,11 +5939,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       showRadioFavorites = route.radioFavorites === true;
       if (isLiveDiscovery(route.view)) {
         const saved = route.liveDiscovery?.scope === liveDiscoveryScope ? route.liveDiscovery : undefined;
+        const snapshot = saved?.snapshotKey
+          ? providerNavigationSnapshots.get<LiveConcertsState>("live-discovery", saved.snapshotKey, String(liveDiscoveryScope)) ?? undefined
+          : undefined;
         liveDiscovery = {
           key: ++navigationSnapshotSequence, scope: liveDiscoveryScope, entry: saved?.entry ?? { mode: route.view },
-          state: saved?.snapshotKey
-            ? providerNavigationSnapshots.get<LiveConcertsState>("live-discovery", saved.snapshotKey, String(liveDiscoveryScope)) ?? undefined
-            : undefined,
+          state: snapshot && (!concertYoutubeAllowed || saved?.youtubeRevision !== concertYoutubeRevision)
+            ? withoutConcertYoutube(snapshot) : snapshot,
         };
       }
       if (route.settingsCategory && allowsSetting(browserRows, route.settingsCategory)) { settingsCategory = route.settingsCategory; settingsHome = route.settingsHome ?? false; }
@@ -15539,7 +15547,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@render discoveryTabs(view)}
       {#key active.key}
         <LazyView loader={loadLiveConcerts} label={view} componentProps={{
-          entry: active.entry, allowed: true, initialState: active.state,
+          entry: active.entry, allowed: true, initialState: active.state, youtubeAllowed: concertYoutubeAllowed,
           onStateChange: (state: LiveConcertsState) => {
             if (liveDiscovery?.key === active.key) liveDiscovery = { ...liveDiscovery, state };
           },

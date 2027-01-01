@@ -79,9 +79,21 @@ export function liveConcertSnapshotRows(state: LiveConcertsState): number {
       case "shows": return total + page.years.length + (page.results?.shows.length ?? 0);
       case "venues": return total + (page.results?.venues.length ?? 0);
       case "songs": return total + (page.results?.songs.reduce((count, song) => count + 1 + song.shows.length, 0) ?? 0);
-      case "show": return total + (page.details?.sources.reduce((count, source) => count + 1 + source.tracks.length, 0) ?? 0);
+      case "show": return total + (page.details?.sources.reduce((count, source) => count + 1 + source.tracks.length, 0) ?? 0)
+        + (page.youtube?.results.reduce((count, result) => count + 1 + result.marks.length, 0) ?? 0);
     }
   }, 0);
+}
+
+/** A source grant can change while the concert page is in Back or Forward history. */
+export function withoutConcertYoutube(state: LiveConcertsState): LiveConcertsState {
+  function clear(position: PositionedPage): PositionedPage {
+    const { page } = position;
+    return page.kind === "show" && page.youtube ? { ...position, page: { ...page, youtube: undefined } } : position;
+  }
+  const current = clear(state.current), history = state.history.map(clear), future = state.future.map(clear);
+  if (current === state.current && history.every((item, i) => item === state.history[i]) && future.every((item, i) => item === state.future[i])) return state;
+  return { ...state, current, history, future };
 }
 
 export function initialLiveConcertsState(entry: LiveConcertsEntry): LiveConcertsState {
