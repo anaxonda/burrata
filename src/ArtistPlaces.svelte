@@ -3,11 +3,12 @@
   import PageError from "./PageError.svelte";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import {
-    areaQualifier, artistPlaceRows, beginPlaceLabel, confirmsArtistPlace, emptyPlacePage, initialArtistPlaces,
-    placeEvidence, placePage, PLACE_PAGE, PLACE_QUERY_LIMIT, PLACE_ROWS,
+    areaQualifier, artistPlaceRows, beginPlaceLabel, confirmsArtistPlace, emptyPlaceBrowse, emptyPlacePage,
+    initialArtistPlaces, isCountry, loadedArtistPlaceRows, placePage,
+    MAX_COUNTRIES, PLACE_GENRE_LIMIT, PLACE_PAGE, PLACE_QUERY_LIMIT, PLACE_ROWS,
     type ArtistArea, type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState,
-    type CatalogArtistPlacePage, type LibraryArtistPlacePage, type PlacePage, type PlacePopularity,
-    type PlaceRelationship, type PlaceSource, type PlaceSort,
+    type CatalogArtistPlacePage, type LibraryArtistPlacePage, type LoadedPlaces, type PlaceBrowse, type PlacePage,
+    type PlacePopularity, type PlaceRelationship, type PlaceSource, type PlaceSort,
   } from "./lib/artist-places";
 
   let { call, entry, initialState, allowLibrary, allowPopularity, onBack, onNavigate, onOpenArtist }: {
@@ -21,36 +22,33 @@
     onOpenArtist: (artist: ArtistPlace) => void;
   } = $props();
 
+  type BrowseMode = "initial" | "more" | "retry";
+  type SearchProgress = { kind: "places" | "popularity" } | { kind: "artists"; areaId: string };
   let browser = $state.raw(untrack(() => {
     if (!initialState || initialState.source === "library" && !allowLibrary) return initialArtistPlaces(entry, allowLibrary);
-    return allowLibrary ? initialState : { ...initialState, library: emptyPlacePage<ArtistPlace>(),
-      members: {}, pendingMembership: [], membershipFailed: false };
+    return allowLibrary ? initialState : { ...initialState, places: initialState.places.map(place => ({
+      ...emptyPlaceBrowse(place.area), catalog: place.catalog,
+    })) };
   }));
-  let busy = $state<"" | "areas" | "artists" | "popularity">("");
+  let progress = $state.raw<SearchProgress | null>(null);
   let section: HTMLElement | undefined = $state();
   let heading: HTMLElement | undefined = $state();
-  let resultHeading: HTMLElement | undefined = $state();
+  let selectedHeading: HTMLElement | undefined = $state();
   let placeInput: HTMLInputElement | undefined = $state();
   let sequence = 0;
   const trimmed = $derived(browser.draft.trim());
+  const trimmedGenre = $derived(browser.genreDraft.trim());
+  const validGenre = $derived(/[\p{L}\p{N}]/u.test(trimmedGenre) && Array.from(trimmedGenre).length <= PLACE_GENRE_LIMIT);
   const rows = $derived(artistPlaceRows(browser, allowLibrary));
-  const hasLibrary = $derived(allowLibrary);
   const hasCatalog = $derived(browser.source === "all");
-  const canBrowse = $derived(
-    (hasCatalog && browser.catalog.nextOffset !== null) || (hasLibrary && browser.library.nextOffset !== null),
-  );
-  const moreArtists = $derived(
-    (hasCatalog && typeof browser.catalog.nextOffset === "number") || (hasLibrary && typeof browser.library.nextOffset === "number"),
-  );
-  const artistError = $derived(hasCatalog && browser.catalog.failed || hasLibrary && (browser.library.failed || browser.membershipFailed));
-  const libraryArtistIds = $derived(new Set(browser.library.items.map(item => item.artist.id)));
-  const startedArtists = $derived(
-    (hasCatalog && browser.catalog.nextOffset !== undefined) || (hasLibrary && browser.library.nextOffset !== undefined),
-  );
+  const slots = $derived(PLACE_ROWS - loadedArtistPlaceRows(browser));
+  const countries = $derived(browser.places.length > 0 && browser.places.every(place => isCountry(place.area)));
+  const selectedIds = $derived(new Set(browser.places.map(place => place.area.mbid)));
+  const placeChoices = $derived(browser.choices.items.filter(area => !selectedIds.has(area.mbid) && (!countries || isCountry(area))));
 
   onMount(() => {
     if (section) setScrollTop(section, browser.scroll);
-    (browser.area ? resultHeading : heading)?.focus({ preventScroll: true });
+    (browser.places.length ? selectedHeading : heading)?.focus({ preventScroll: true });
   });
   onDestroy(() => { sequence++; });
 
@@ -58,191 +56,264 @@
     return { ...browser, scroll: section ? getScrollTop(section) : 0 };
   }
 
+  function clearProgress() {
+    sequence++;
+    progress = null;
+  }
+
   async function searchPlaces(query: string, more = false) {
-    if (busy || Array.from(query).length < 2) return;
+    if (progress || Array.from(query).length < 2) return;
     const request = ++sequence;
     const offset = more ? browser.choices.nextOffset ?? 0 : 0;
-    browser = {
-      ...browser, query, choices: more ? browser.choices : emptyPlacePage(),
-      evicted: false,
-    };
-    busy = "areas";
+    browser = { ...browser, query, choices: more ? browser.choices : emptyPlacePage(), evicted: false };
+    progress = { kind: "places" };
     try {
       const page = await call<PlacePage<ArtistArea>>("search_artist_areas", { query, offset, limit: PLACE_PAGE });
       if (request === sequence) browser = { ...browser, choices: placePage(browser.choices, page, item => item.mbid, offset) };
     } catch {
       if (request === sequence) browser = { ...browser, choices: { ...browser.choices, failed: true } };
     } finally {
-      if (request === sequence) busy = "";
+      if (request === sequence) progress = null;
     }
   }
 
   async function selectArea(area: ArtistArea) {
-    if (busy) return;
+    if (progress || !slots || selectedIds.has(area.mbid)
+      || browser.places.length && (!countries || !isCountry(area) || browser.places.length >= MAX_COUNTRIES)) return;
     onNavigate();
-    browser = { ...browser, area, catalog: emptyPlacePage(), library: emptyPlacePage(),
-      members: {}, pendingMembership: [], membershipFailed: false,
-      popularity: {}, popularityFailed: false, evicted: false, scroll: 0 };
-    void browseArtists();
+    browser = { ...browser, places: [...browser.places, emptyPlaceBrowse(area)], choosing: false, evicted: false };
+    void browseArtists([area.mbid]);
     await tick();
-    if (section) setScrollTop(section, 0);
-    resultHeading?.focus({ preventScroll: true });
+    selectedHeading?.focus();
   }
 
-  async function changeArea() {
-    onNavigate();
-    sequence++;
-    busy = "";
-    browser = { ...browser, area: null, catalog: emptyPlacePage(), library: emptyPlacePage(),
-      members: {}, pendingMembership: [], membershipFailed: false,
-      popularity: {}, popularityFailed: false, scroll: 0 };
+  async function addCountry() {
+    if (!countries || browser.places.length >= MAX_COUNTRIES || !slots) return;
+    browser = { ...browser, choosing: true, draft: "", query: "", choices: emptyPlacePage() };
     await tick();
-    if (section) setScrollTop(section, 0);
     placeInput?.focus({ preventScroll: true });
   }
 
-  function nextPage(page: { nextOffset?: number | null; failed?: boolean }, mode: "initial" | "more" | "retry"): boolean {
+  function closeCountrySearch() {
+    if (progress?.kind === "places") clearProgress();
+    browser = { ...browser, choosing: false };
+    selectedHeading?.focus({ preventScroll: true });
+  }
+
+  async function removePlace(area: ArtistArea) {
+    onNavigate();
+    const places = browser.places.filter(place => place.area.mbid !== area.mbid);
+    if (!places.length) clearProgress();
+    browser = { ...browser, places, choosing: places.length > 0 && browser.choosing };
+    await tick();
+    if (places.length) selectedHeading?.focus({ preventScroll: true });
+    else placeInput?.focus({ preventScroll: true });
+  }
+
+  function updatePlace(areaId: string, patch: Partial<PlaceBrowse>) {
+    browser = { ...browser, places: browser.places.map(place => place.area.mbid === areaId ? { ...place, ...patch } : place) };
+  }
+
+  function nextPage(page: LoadedPlaces<ArtistPlace>, mode: BrowseMode): boolean {
     if (mode === "retry") return Boolean(page.failed);
     return page.nextOffset === undefined || (mode === "more" && page.nextOffset !== null);
   }
 
-  async function browseArtists(mode: "initial" | "more" | "retry" = "initial") {
-    const { area, relationship } = browser;
-    if (!area || busy) return;
-    const request = ++sequence;
-    const catalogDue = browser.source === "all" && nextPage(browser.catalog, mode);
-    const libraryDue = allowLibrary && nextPage(browser.library, mode);
-    const current = () => request === sequence;
-    const match = (item: ArtistPlace) => confirmsArtistPlace(item, area, relationship);
-    busy = "artists";
-    browser = { ...browser, evicted: false };
-    try {
-      if (catalogDue) {
-        const offset = browser.catalog.nextOffset ?? 0;
-        try {
-          const result = await call<CatalogArtistPlacePage>("list_artists_by_area",
-            { areaMbid: area.mbid, relationship, offset, limit: PLACE_PAGE });
-          if (!current()) return;
-          if (result.area.mbid !== area.mbid) throw new Error("Unexpected artist area");
-          const page = { ...result, items: result.items.filter(match) };
-          const catalog = placePage(browser.catalog, page, item => item.artist.id, offset);
-          const newIds = allowLibrary ? catalog.items.slice(browser.catalog.items.length).map(item => item.artist.id) : [];
-          browser = { ...browser, catalog, pendingMembership: [...browser.pendingMembership, ...newIds] };
-        } catch {
-          if (current()) browser = { ...browser, catalog: { ...browser.catalog, failed: true } };
-        }
+  async function loadArtistPage(areaId: string, request: number, mode: BrowseMode) {
+    const place = browser.places.find(place => place.area.mbid === areaId);
+    if (!place) return;
+    const { relationship, genre } = browser;
+    const { area } = place;
+    const filters = { areaMbid: areaId, relationship, ...(genre ? { genre } : {}) };
+    const current = () => request === sequence && browser.places.some(item => item.area.mbid === areaId);
+    const matches = (item: ArtistPlace) => confirmsArtistPlace(item, area, relationship);
+    let pendingMembership = place.pendingMembership;
+    let limit = Math.min(PLACE_PAGE, slots);
+    if (limit && hasCatalog && nextPage(place.catalog, mode)) {
+      const offset = place.catalog.nextOffset ?? 0;
+      try {
+        const result = await call<CatalogArtistPlacePage>("list_artists_by_area", { ...filters, offset, limit });
+        if (!current()) return;
+        if (result.area.mbid !== areaId) throw new Error("Unexpected artist area");
+        const page = { ...result, items: result.items.filter(matches) };
+        const catalog = placePage(place.catalog, page, item => item.artist.id, offset);
+        if (allowLibrary) pendingMembership = [...pendingMembership, ...catalog.items.slice(place.catalog.items.length).map(item => item.artist.id)];
+        updatePlace(areaId, { catalog, pendingMembership });
+      } catch {
+        if (current()) updatePlace(areaId, { catalog: { ...place.catalog, failed: true } });
       }
-      if (current() && allowLibrary && (libraryDue || browser.pendingMembership.length)) {
-        const ids = browser.pendingMembership.slice(0, 50);
-        const offset = libraryDue ? browser.library.nextOffset ?? 0 : 0;
-        try {
-          const result = await call<LibraryArtistPlacePage>("library_artists_by_area", {
-            areaMbid: area.mbid, ...(area.countryCode && area.type?.toLowerCase() === "country" ? { countryCode: area.countryCode } : {}),
-            relationship, offset, limit: libraryDue ? PLACE_PAGE : 1,
-            ...(ids.length ? { artistMbids: ids } : {}),
-          });
-          if (!current() || !allowLibrary) return;
-          const page = { ...result, items: result.items.filter(match) };
-          const library = libraryDue ? placePage(browser.library, page, item => item.artist.id, offset) : browser.library;
-          const members = { ...browser.members };
-          const requested = new Set([...ids, ...page.items.map(item => item.artist.id)]);
-          for (const member of result.members) {
-            if (requested.has(member.mbid)) members[member.mbid] = member.plays ?? null;
-          }
-          const pendingMembership = browser.pendingMembership.slice(ids.length);
-          browser = { ...browser, library, members, pendingMembership, membershipFailed: pendingMembership.length > 0 };
-        } catch {
-          if (current()) browser = {
-            ...browser, library: libraryDue ? { ...browser.library, failed: true } : browser.library,
-            membershipFailed: ids.length > 0,
-          };
-        }
-      }
-    } finally {
-      if (current()) busy = "";
     }
-    if (current() && browser.sort === "popular") void loadPopularity();
+
+    if (!current() || !allowLibrary) return;
+    limit = Math.min(PLACE_PAGE, slots);
+    const libraryDue = limit > 0 && nextPage(place.library, mode);
+    if (!libraryDue && !pendingMembership.length) return;
+    const ids = pendingMembership.slice(0, 50);
+    const offset = libraryDue ? place.library.nextOffset ?? 0 : 0;
+    try {
+      const result = await call<LibraryArtistPlacePage>("library_artists_by_area", {
+        ...filters,
+        ...(area.countryCode && isCountry(area) ? { countryCode: area.countryCode } : {}),
+        offset, limit: libraryDue ? limit : 1, ...(ids.length ? { artistMbids: ids } : {}),
+      });
+      if (!current() || !allowLibrary) return;
+      const page = { ...result, items: result.items.filter(matches) };
+      const library = libraryDue ? placePage(place.library, page, item => item.artist.id, offset) : place.library;
+      const members = { ...place.members };
+      const requested = new Set([...ids, ...page.items.map(item => item.artist.id)]);
+      for (const member of result.members) {
+        if (requested.has(member.mbid)) members[member.mbid] = member.plays ?? null;
+      }
+      pendingMembership = pendingMembership.slice(ids.length);
+      updatePlace(areaId, { library, members, pendingMembership, membershipFailed: pendingMembership.length > 0 });
+    } catch {
+      if (current()) updatePlace(areaId, {
+        library: libraryDue ? { ...place.library, failed: true } : place.library,
+        membershipFailed: ids.length > 0,
+      });
+    }
   }
 
-  function chooseRelationship(relationship: PlaceRelationship) {
-    if (busy || relationship === browser.relationship) return;
+  async function browseArtists(areaIds: readonly string[], mode: BrowseMode = "initial") {
+    if (progress || !areaIds.length) return;
+    const request = ++sequence;
+    browser = { ...browser, evicted: false };
+    try {
+      for (const areaId of areaIds) {
+        if (request !== sequence) return;
+        progress = { kind: "artists", areaId };
+        await loadArtistPage(areaId, request, mode);
+      }
+    } finally {
+      if (request === sequence) progress = null;
+    }
+    if (request === sequence && browser.sort === "popular") void loadPopularity();
+  }
+
+  function applyFilters(filters: Partial<Pick<ArtistPlacesState, "genre" | "genreDraft" | "relationship">>) {
     onNavigate();
-    browser = { ...browser, relationship, catalog: emptyPlacePage(), library: emptyPlacePage(),
-      members: {}, pendingMembership: [], membershipFailed: false,
-      popularity: {}, popularityFailed: false, sort: "name" };
-    void browseArtists();
+    clearProgress();
+    browser = { ...browser, ...filters, places: browser.places.map(place => emptyPlaceBrowse(place.area)) };
+    void browseArtists(browser.places.map(place => place.area.mbid));
+  }
+
+  function chooseGenre(genre: string) {
+    if (genre.toLowerCase() === browser.genre.toLowerCase()) return;
+    applyFilters({ genre, genreDraft: genre });
   }
 
   function chooseSource(source: PlaceSource) {
-    if (!allowLibrary || busy || source === browser.source) return;
+    if (!allowLibrary || source === browser.source) return;
+    clearProgress();
     browser = { ...browser, source, sort: source === "library" ? "name" : browser.sort };
-    void browseArtists();
+    void browseArtists(browser.places.map(place => place.area.mbid));
   }
 
   function chooseSort(sort: PlaceSort) {
-    if (busy || sort === browser.sort) return;
+    if (progress || sort === browser.sort) return;
     browser = { ...browser, sort };
     if (sort === "popular") void loadPopularity();
   }
 
   async function loadPopularity() {
-    if (!allowPopularity || busy || browser.source !== "all") return;
-    const ids = browser.catalog.items.map(item => item.artist.id)
-      .filter(id => !Object.prototype.hasOwnProperty.call(browser.popularity, id));
+    if (!allowPopularity || progress || !hasCatalog) return;
+    const publicIds = () => new Set(browser.places.flatMap(place => place.catalog.items.map(item => item.artist.id)));
+    const ids = [...publicIds()].filter(id => !Object.prototype.hasOwnProperty.call(browser.popularity, id));
     if (!ids.length) return;
     const request = ++sequence;
-    busy = "popularity";
+    progress = { kind: "popularity" };
     browser = { ...browser, popularityFailed: false };
     try {
       for (let i = 0; i < ids.length; i += 50) {
-        const batch = ids.slice(i, i + 50);
+        const loaded = publicIds();
+        const batch = ids.slice(i, i + 50).filter(id => loaded.has(id));
+        if (!batch.length) continue;
         const page = await call<{ items: PlacePopularity[] }>("get_artist_popularity", { artistMbids: batch });
         if (request !== sequence) return;
         const popularity = { ...browser.popularity };
         for (const id of batch) popularity[id] = null;
         for (const item of page.items) if (batch.includes(item.mbid)) popularity[item.mbid] = item.listeners;
-        browser = { ...browser, popularity };
+        const current = Object.entries(popularity).filter(([id]) => loaded.has(id));
+        const previous = Object.entries(popularity).filter(([id]) => !loaded.has(id));
+        const spare = PLACE_ROWS - current.length;
+        browser = { ...browser, popularity: Object.fromEntries([...previous.slice(Math.max(0, previous.length - spare)), ...current]) };
       }
     } catch {
       if (request === sequence) browser = { ...browser, popularityFailed: true };
     } finally {
-      if (request === sequence) busy = "";
+      if (request === sequence) progress = null;
     }
   }
+
+  function relationshipLabel(item: ArtistPlace) {
+    const label = beginPlaceLabel(item.artistType);
+    return label === "Born in" ? "Birth" : label === "Formed in" ? "Formation" : "Begin area";
+  }
 </script>
+
 
 <section class="places" aria-label="Artists by place" bind:this={section}>
   <div class="content">
     <div class="heading"><h1 tabindex="-1" bind:this={heading}>Artists by place</h1><button type="button" onclick={onBack}>Back</button></div>
-    {#if allowLibrary && !browser.area}
-      <label>Artist source
-        <select value={browser.source} onchange={event => chooseSource(event.currentTarget.value as PlaceSource)} disabled={Boolean(busy)}>
-          <option value="all">All matches</option><option value="library">In my library</option>
-        </select>
-      </label>
+
+    {#snippet artistSource()}
+      {#if allowLibrary}
+        <label>Artist source
+          <select value={browser.source} onchange={event => chooseSource(event.currentTarget.value as PlaceSource)}>
+            <option value="all">All matches</option><option value="library">In my library</option>
+          </select>
+        </label>
+      {/if}
+    {/snippet}
+
+    {#if !browser.places.length}{@render artistSource()}{/if}
+    {#if browser.places.length}
+      <div class="heading">
+        <h2 tabindex="-1" bind:this={selectedHeading}>{countries ? "Selected countries" : browser.places[0]!.area.name}
+          {#if !countries && areaQualifier(browser.places[0]!.area)}<small>{areaQualifier(browser.places[0]!.area)}</small>{/if}
+        </h2>
+        {#if countries}
+          {#if !browser.choosing && browser.places.length < MAX_COUNTRIES}
+            <button type="button" onclick={() => void addCountry()} disabled={!slots}>Add country</button>
+          {:else if browser.choosing}
+            <button type="button" onclick={closeCountrySearch}>Close country search</button>
+          {/if}
+        {:else}
+          <button type="button" onclick={() => void removePlace(browser.places[0]!.area)}>Change place</button>
+        {/if}
+      </div>
+      {#if countries}
+        <ul class="country-chips" aria-label="Selected countries">
+          {#each browser.places as place (place.area.mbid)}
+            <li><button type="button" aria-label={`Remove ${place.area.name}`} onclick={() => void removePlace(place.area)}>{place.area.name}<span aria-hidden="true">×</span></button></li>
+          {/each}
+        </ul>
+        {#if browser.places.length === MAX_COUNTRIES}<p>Up to {MAX_COUNTRIES} countries can be selected.</p>{/if}
+      {/if}
     {/if}
-    {#if !browser.area}
+
+    {#if !browser.places.length || browser.choosing}
       <form onsubmit={event => { event.preventDefault(); void searchPlaces(trimmed); }}>
-        <label class="place-query">Place name or country code
-          <input type="search" maxlength={PLACE_QUERY_LIMIT} placeholder="City, region, or country" bind:this={placeInput}
+        <label class="place-query">{countries ? "Country name or code" : "Place name or country code"}
+          <input type="search" maxlength={PLACE_QUERY_LIMIT} placeholder={countries ? "Country" : "City, region, or country"} bind:this={placeInput}
             value={browser.draft} oninput={event => browser = { ...browser, draft: event.currentTarget.value }} />
         </label>
-        <button type="submit" class="primary" disabled={Boolean(busy) || Array.from(trimmed).length < 2}>Find places</button>
+        <button type="submit" class="primary" disabled={Boolean(progress) || Array.from(trimmed).length < 2}>Find places</button>
       </form>
-      {#if busy === "areas"}<p role="status">Finding places on MusicBrainz…</p>{/if}
+      {#if progress?.kind === "places"}<p role="status">Finding places on MusicBrainz…</p>{/if}
       {#if browser.choices.failed}
         <PageError message="Could not find places on MusicBrainz." onRetry={() => void searchPlaces(browser.query, browser.choices.nextOffset !== undefined)} />
-      {:else if browser.evicted}
+      {:else if browser.evicted && !browser.places.length}
         <p>Previous results were cleared from memory. Search again to reload them.</p>
-      {:else if browser.query && !busy && !browser.choices.items.length}
-        <p role="status">{browser.choices.nextOffset === undefined ? "Find places to resume this search." : `No places found for “${browser.query}” on this page.`}</p>
+      {:else if browser.query && !progress && !placeChoices.length}
+        <p role="status">{browser.choices.nextOffset === undefined ? "Find places to resume this search." : `No available ${countries ? "countries" : "places"} found for “${browser.query}” on this page.`}</p>
       {/if}
-      {#if browser.choices.items.length}
+      {#if placeChoices.length}
         <ul aria-label="Matching places">
-          {#each browser.choices.items as area (area.mbid)}
+          {#each placeChoices as area (area.mbid)}
             {@const qualifier = areaQualifier(area)}
-            {@const collides = browser.choices.items.some(other => other.mbid !== area.mbid && other.name === area.name && areaQualifier(other) === qualifier)}
-            <li><button type="button" class="result" disabled={Boolean(busy)} onclick={() => void selectArea(area)}>
+            {@const collides = placeChoices.some(other => other.mbid !== area.mbid && other.name === area.name && areaQualifier(other) === qualifier)}
+            <li><button type="button" class="result" disabled={Boolean(progress) || !slots} onclick={() => void selectArea(area)}>
               <strong>{area.name}</strong>
               {#if qualifier || collides}<small>{qualifier}{collides ? `${qualifier ? " · " : ""}MusicBrainz ${area.mbid}` : ""}</small>{/if}
             </button></li>
@@ -250,87 +321,111 @@
         </ul>
       {/if}
       {#if !browser.choices.failed && typeof browser.choices.nextOffset === "number"}
-        <button type="button" disabled={Boolean(busy)} onclick={() => void searchPlaces(browser.query, true)}>Show more places</button>
+        <button type="button" disabled={Boolean(progress)} onclick={() => void searchPlaces(browser.query, true)}>Show more places</button>
       {:else if browser.choices.items.length === PLACE_ROWS}<p>Refine the place name to see other matches.</p>{/if}
-    {:else}
-      {@const area = browser.area}
-      <div class="heading">
-        <h2 tabindex="-1" bind:this={resultHeading}>{area.name}{#if areaQualifier(area)}<small>{areaQualifier(area)}</small>{/if}</h2>
-        <button type="button" onclick={() => void changeArea()}>Change place</button>
-      </div>
+    {/if}
+
+    {#if browser.places.length}
       <div class="controls">
         <label>Place relationship
-          <select value={browser.relationship} onchange={event => chooseRelationship(event.currentTarget.value as PlaceRelationship)} disabled={Boolean(busy)}>
+          <select value={browser.relationship} onchange={event => applyFilters({ relationship: event.currentTarget.value as PlaceRelationship })}>
             <option value="any">Any relationship</option>
             <option value="begin">Birth or formation</option>
             <option value="associated">Main association</option>
           </select>
         </label>
-        {#if allowLibrary}
-          <label>Artist source
-            <select value={browser.source} onchange={event => chooseSource(event.currentTarget.value as PlaceSource)} disabled={Boolean(busy)}>
-              <option value="all">All matches</option><option value="library">In my library</option>
-            </select>
-          </label>
-        {/if}
+        {@render artistSource()}
         {#if hasCatalog && allowPopularity}
           <label>Sort
-            <select value={browser.sort} onchange={event => chooseSort(event.currentTarget.value as PlaceSort)} disabled={Boolean(busy) || !browser.catalog.items.length}>
+            <select value={browser.sort} onchange={event => chooseSort(event.currentTarget.value as PlaceSort)}
+              disabled={Boolean(progress) || !browser.places.some(place => place.catalog.items.length)}>
               <option value="name">A–Z</option><option value="popular">Popular</option>
             </select>
           </label>
         {/if}
       </div>
+      <form aria-label="Filter artists by genre" onsubmit={event => { event.preventDefault(); if (validGenre) chooseGenre(trimmedGenre); }}>
+        <label class="place-query">Genre tag
+          <input type="search" maxlength={PLACE_GENRE_LIMIT * 2} value={browser.genreDraft} placeholder="Enter a genre"
+            oninput={event => browser = { ...browser, genreDraft: Array.from(event.currentTarget.value).slice(0, PLACE_GENRE_LIMIT).join("") }} />
+        </label>
+        <button type="submit" disabled={!validGenre || trimmedGenre.toLowerCase() === browser.genre.toLowerCase()}>Apply genre</button>
+        <button type="button" aria-pressed={browser.genre.toLowerCase() === "folk"}
+          onclick={() => chooseGenre("Folk")}>Folk</button>
+        {#if browser.genre}<button type="button" onclick={() => chooseGenre("")}>Clear genre</button>{/if}
+      </form>
+      {#if browser.genre}<p>Genre filter · {browser.genre}</p>{/if}
       <p>Matches use exact MusicBrainz areas and recorded country associations. Artists linked to nearby or subordinate places may be missing.</p>
       {#if allowLibrary}<p>Your library results cover artists with known locations or exact matches among the loaded MusicBrainz artists.</p>{/if}
-      {#if browser.sort === "popular"}<p>Popularity sorts loaded MusicBrainz matches by ListenBrainz listeners.</p>{/if}
-      {#if busy === "artists"}<p role="status">Looking up artists…</p>{/if}
-      {#if busy === "popularity"}<p role="status">Looking up listener counts…</p>{/if}
-      {#if artistError}
-        <PageError message={hasCatalog && browser.catalog.failed ? "MusicBrainz artist matches are unavailable." : "Library artist matches are unavailable."}
-          onRetry={() => void browseArtists("retry")} />
-      {/if}
+      {#if browser.sort === "popular"}<p>Popularity ranks the loaded catalog matches by their lifetime worldwide ListenBrainz listeners.</p>{/if}
+      {#if progress?.kind === "popularity"}<p role="status">Looking up listener counts…</p>{/if}
       {#if browser.popularityFailed && browser.sort === "popular"}
         <PageError message="Some listener counts are unavailable." onRetry={() => void loadPopularity()} />
       {/if}
-      {#if browser.evicted}
-        <p>Previous results were cleared from memory.</p>
-      {:else if startedArtists && !busy}
-        <p role="status">{rows.length ? `${rows.length} ${rows.length === 1 ? "artist" : "artists"} loaded` : "No exact artist matches on the loaded pages."}</p>
-      {/if}
+      {#if browser.evicted}<p>Previous results were cleared from memory.</p>{/if}
+
+      <div class="place-progress">
+        {#each browser.places as place (place.area.mbid)}
+          {@const loading = progress?.kind === "artists" && progress.areaId === place.area.mbid}
+          {@const failed = hasCatalog && place.catalog.failed || allowLibrary && (place.library.failed || place.membershipFailed)}
+          {@const started = hasCatalog && place.catalog.nextOffset !== undefined || allowLibrary && place.library.nextOffset !== undefined}
+          {@const more = hasCatalog && typeof place.catalog.nextOffset === "number" || allowLibrary && typeof place.library.nextOffset === "number"}
+          {@const artistsHere = rows.some(row => row.matches.some(match => match.area.mbid === place.area.mbid))}
+          <div class="place-status">
+            {#if loading}
+              <p role="status">Looking up artists for {place.area.name}…</p>
+            {:else if failed}
+              <PageError message={hasCatalog && place.catalog.failed ? `MusicBrainz artist matches are unavailable for ${place.area.name}.` : `Library artist matches are unavailable for ${place.area.name}.`}
+                onRetry={() => void browseArtists([place.area.mbid], "retry")} />
+            {:else if started && !artistsHere}
+              <p role="status">No exact artist matches on the loaded pages for {place.area.name}.</p>
+            {/if}
+            {#if !failed && slots && (!started || more)}
+              <button type="button" disabled={Boolean(progress)} onclick={() => void browseArtists([place.area.mbid], more ? "more" : "initial")}>
+                {more ? "Show more artists" : "Show artists"}{browser.places.length > 1 ? ` · ${place.area.name}` : ""}
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+      {#if !slots}<p>The {PLACE_ROWS}-match loading limit was reached. Remove a place or narrow the filters to load other matches.</p>{/if}
+
       {#if rows.length}
         <ul aria-label="Artists matching the selected place">
-          {#each rows as item (item.artist.id)}
-            {@const countryMatch = placeEvidence(item, area).countryAssociation}
-            {@const membership = allowLibrary && (Object.prototype.hasOwnProperty.call(browser.members, item.artist.id) || libraryArtistIds.has(item.artist.id))}
+          {#each rows as row (row.item.artist.id)}
+            {@const item = row.item}
             <li><button type="button" class="result" onclick={() => onOpenArtist(item)}>
               <strong>{item.name}</strong>
               {#if item.disambiguation}<small>{item.disambiguation}</small>{/if}
               {#if item.beginArea}<small>{beginPlaceLabel(item.artistType)} {item.beginArea.name}</small>{/if}
               {#if item.associatedArea}<small>Main association · {item.associatedArea.name}</small>{/if}
-              {#if item.associatedCountryCode && (countryMatch && item.associatedArea?.mbid !== area.mbid || !item.associatedArea)}
-                <small>Recorded country association · {countryMatch ? area.name : item.associatedCountryCode}</small>
+              {#each row.matches as match (match.area.mbid)}
+                {@const { evidence, area } = match}
+                {#if browser.places.length > 1 && (evidence.exactBegin || evidence.exactAssociation)}
+                  <small>{area.name} · {[
+                    evidence.exactBegin && relationshipLabel(item), evidence.exactAssociation && "Main association",
+                  ].filter(Boolean).join(" · ")}</small>
+                {/if}
+                {#if evidence.countryAssociation && !evidence.exactAssociation}
+                  <small>Recorded country association · {area.name}</small>
+                {/if}
+              {/each}
+              {#if item.associatedCountryCode && !item.associatedArea && !row.matches.some(match => match.evidence.countryAssociation)}
+                <small>Recorded country association · {item.associatedCountryCode}</small>
               {/if}
-              {#if membership}<small>In my library{browser.members[item.artist.id] != null ? ` · ${browser.members[item.artist.id]} plays` : ""}</small>{/if}
+              {#if row.genres.length}<small>Genres · {(browser.genre ? row.genres : row.genres.slice(0, 5)).join(", ")}</small>{/if}
+              {#if row.member}<small>In my library{row.plays != null ? ` · ${row.plays} plays` : ""}</small>{/if}
               {#if browser.sort === "popular" && browser.popularity[item.artist.id] != null}
-                <small>{browser.popularity[item.artist.id]?.toLocaleString()} listeners</small>
+                <small>{browser.popularity[item.artist.id]?.toLocaleString()} worldwide listeners</small>
               {/if}
             </button></li>
           {/each}
         </ul>
       {/if}
-      {#if !startedArtists && !artistError && canBrowse && !busy}
-        <button type="button" onclick={() => void browseArtists()}>Show artists</button>
-      {:else if moreArtists}
-        <button type="button" disabled={Boolean(busy)} onclick={() => void browseArtists("more")}>Show more artists</button>
-      {/if}
-      {#if browser.catalog.items.length === PLACE_ROWS || browser.library.items.length === PLACE_ROWS}
-        <p>Showing up to {PLACE_ROWS} matches per source. Choose another relationship or place to narrow the results.</p>
-      {/if}
+
     {/if}
   </div>
 </section>
-
 <style>
   .places { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; padding: .8rem 1rem 1.5rem; }
   .content { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; }
@@ -345,6 +440,11 @@
   ul { margin: .6rem 0; padding: 0; list-style: none; }
   li + li { margin-top: .25rem; }
   .result { display: grid; width: 100%; gap: .18rem; padding: .5rem .65rem; white-space: normal; text-align: start; }
+  .country-chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+  .country-chips li { margin: 0; }
+  .country-chips button { display: inline-flex; align-items: center; gap: .5rem; border-radius: 1rem; }
+  .place-progress { display: grid; gap: .4rem; }
+  .place-status:empty { display: none; }
   small { color: var(--muted); }
   :is(button, input, select, h1, h2):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 600px), (pointer: coarse) {

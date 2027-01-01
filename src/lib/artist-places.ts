@@ -3,6 +3,8 @@ import type { ArtistRef } from "./artist-types";
 export const PLACE_PAGE = 25;
 export const PLACE_ROWS = 100;
 export const PLACE_QUERY_LIMIT = 100;
+export const PLACE_GENRE_LIMIT = 80;
+export const MAX_COUNTRIES = 5;
 
 export interface ArtistArea {
   mbid: string;
@@ -22,6 +24,7 @@ export interface ArtistPlace {
   beginArea?: ArtistArea | null;
   associatedArea?: ArtistArea | null;
   associatedCountryCode?: string | null;
+  genres?: string[];
   matchedBegin: boolean;
   matchedAssociated: boolean;
 }
@@ -54,19 +57,25 @@ export interface ArtistPlacesEntry {
   draft?: string;
   source?: PlaceSource;
 }
-export interface ArtistPlacesState {
-  draft: string;
-  query: string;
-  choices: LoadedPlaces<ArtistArea>;
-  area: ArtistArea | null;
-  source: PlaceSource;
-  relationship: PlaceRelationship;
-  sort: PlaceSort;
+export interface PlaceBrowse {
+  area: ArtistArea;
   catalog: LoadedPlaces<ArtistPlace>;
   library: LoadedPlaces<ArtistPlace>;
   members: Record<string, number | null>;
   pendingMembership: string[];
   membershipFailed: boolean;
+}
+export interface ArtistPlacesState {
+  draft: string;
+  query: string;
+  choices: LoadedPlaces<ArtistArea>;
+  places: PlaceBrowse[];
+  choosing: boolean;
+  source: PlaceSource;
+  relationship: PlaceRelationship;
+  sort: PlaceSort;
+  genre: string;
+  genreDraft: string;
   popularity: Record<string, number | null>;
   popularityFailed: boolean;
   scroll: number;
@@ -77,27 +86,39 @@ export function emptyPlacePage<T>(): LoadedPlaces<T> {
   return { items: [] };
 }
 
+export function emptyPlaceBrowse(area: ArtistArea): PlaceBrowse {
+  return {
+    area, catalog: emptyPlacePage(), library: emptyPlacePage(), members: {},
+    pendingMembership: [], membershipFailed: false,
+  };
+}
+
+export function isCountry(area: ArtistArea): boolean {
+  return area.type?.toLowerCase() === "country";
+}
+
 export function initialArtistPlaces(entry: ArtistPlacesEntry = {}, allowLibrary = false): ArtistPlacesState {
   return {
     draft: Array.from(entry.draft ?? "").slice(0, PLACE_QUERY_LIMIT).join(""),
-    query: "", choices: emptyPlacePage(), area: null, source: allowLibrary ? entry.source ?? "all" : "all",
-    relationship: "any", sort: "name", catalog: emptyPlacePage(), library: emptyPlacePage(),
-    members: {}, pendingMembership: [], membershipFailed: false,
+    query: "", choices: emptyPlacePage(), places: [], choosing: false, source: allowLibrary ? entry.source ?? "all" : "all",
+    relationship: "any", sort: "name", genre: "", genreDraft: "",
     popularity: {}, popularityFailed: false, scroll: 0,
   };
 }
 
 export function stripArtistPlaces(state: ArtistPlacesState): ArtistPlacesState {
   return {
-    ...state, choices: emptyPlacePage(), catalog: emptyPlacePage(), library: emptyPlacePage(),
-    members: {}, pendingMembership: [], membershipFailed: false,
-    popularity: {}, popularityFailed: false,
-    evicted: Boolean(state.query || state.area),
+    ...state, choices: emptyPlacePage(), places: state.places.map(place => emptyPlaceBrowse(place.area)),
+    popularity: {}, popularityFailed: false, evicted: Boolean(state.query || state.places.length),
   };
 }
 
+export function loadedArtistPlaceRows(state: ArtistPlacesState): number {
+  return state.places.reduce((total, place) => total + place.catalog.items.length + place.library.items.length, 0);
+}
+
 export function artistPlacesSnapshotRows(state: ArtistPlacesState): number {
-  return state.choices.items.length + state.catalog.items.length + state.library.items.length;
+  return state.choices.items.length + loadedArtistPlaceRows(state);
 }
 
 export function placePage<T>(previous: LoadedPlaces<T>, page: PlacePage<T>, id: (item: T) => string, offset: number): LoadedPlaces<T> {
@@ -120,8 +141,8 @@ export function areaQualifier(area: ArtistArea): string {
 export function placeEvidence(item: ArtistPlace, area: ArtistArea) {
   const exactBegin = item.matchedBegin && item.beginArea?.mbid === area.mbid;
   const exactAssociation = item.matchedAssociated && item.associatedArea?.mbid === area.mbid;
-  const countryAssociation = item.matchedAssociated && area.type?.toLowerCase() === "country"
-    && Boolean(area.countryCode && area.countryCode === item.associatedCountryCode);
+  const countryAssociation = item.matchedAssociated && isCountry(area)
+    && Boolean(area.countryCode && area.countryCode.toUpperCase() === item.associatedCountryCode?.toUpperCase());
   return { exactBegin, exactAssociation, countryAssociation };
 }
 
@@ -137,25 +158,46 @@ export function beginPlaceLabel(type?: string | null): string {
   return "Began in";
 }
 
-export function artistPlaceRows(state: ArtistPlacesState, allowLibrary: boolean): ArtistPlace[] {
-  const rows = new Map<string, ArtistPlace>();
-  if (state.source === "all") {
-    for (const item of state.catalog.items) rows.set(item.artist.id, item);
-  }
-  if (allowLibrary) {
-    for (const item of state.library.items) {
-      if (!rows.has(item.artist.id)) rows.set(item.artist.id, item);
+export interface ArtistPlaceRow {
+  item: ArtistPlace;
+  matches: { area: ArtistArea; evidence: ReturnType<typeof placeEvidence> }[];
+  genres: string[];
+  member: boolean;
+  plays: number | null;
+}
+
+export function artistPlaceRows(state: ArtistPlacesState, allowLibrary: boolean): ArtistPlaceRow[] {
+  const rows = new Map<string, ArtistPlaceRow>();
+  for (const place of state.places) {
+    const local = allowLibrary ? new Set(place.library.items.map(item => item.artist.id)) : new Set<string>();
+    const isMember = (id: string) => allowLibrary && (local.has(id) || Object.prototype.hasOwnProperty.call(place.members, id));
+    const visible = new Map<string, ArtistPlace>();
+    for (const item of place.catalog.items) {
+      if (state.source === "all" || isMember(item.artist.id)) visible.set(item.artist.id, item);
     }
-    if (state.source === "library") {
-      for (const item of state.catalog.items) {
-        if (!rows.has(item.artist.id) && Object.prototype.hasOwnProperty.call(state.members, item.artist.id)) rows.set(item.artist.id, item);
+    if (allowLibrary) {
+      for (const item of place.library.items) if (!visible.has(item.artist.id)) visible.set(item.artist.id, item);
+    }
+
+    for (const [id, item] of visible) {
+      const evidence = placeEvidence(item, place.area);
+      const member = isMember(id);
+      const current = rows.get(id);
+      if (current) {
+        current.matches.push({ area: place.area, evidence });
+        current.genres = [...new Set([...current.genres, ...(item.genres ?? [])])];
+        current.member ||= member;
+        if (member) current.plays ??= place.members[id] ?? null;
+      } else {
+        rows.set(id, { item, matches: [{ area: place.area, evidence }], genres: item.genres ?? [],
+          member, plays: member ? place.members[id] ?? null : null });
       }
     }
   }
   return [...rows.values()].sort((a, b) => {
-    const aListeners = state.popularity[a.artist.id] ?? -1;
-    const bListeners = state.popularity[b.artist.id] ?? -1;
+    const aListeners = state.popularity[a.item.artist.id] ?? -1;
+    const bListeners = state.popularity[b.item.artist.id] ?? -1;
     return (state.sort === "popular" ? bListeners - aListeners : 0)
-      || a.name.localeCompare(b.name) || a.artist.id.localeCompare(b.artist.id);
+      || a.item.name.localeCompare(b.item.name) || a.item.artist.id.localeCompare(b.item.artist.id);
   });
 }
