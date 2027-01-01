@@ -334,6 +334,14 @@ pub struct TrashItem {
     pub deleted_at_ms: i64,
 }
 
+/// Which device owns a stopped link, independent of notice delivery.
+#[derive(Clone, Copy)]
+pub enum SyncPeerStop<'a> {
+    Local { notice: Option<&'a str> },
+    Remote,
+    Removed,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPeer {
@@ -3451,16 +3459,111 @@ impl Store {
             > 0)
     }
 
-    /// Take a stopped link up again (its other end accepted an exchange); clears the reason.
-    pub fn sync_peer_resume(&self, peer_id: &str) -> Result<bool> {
-        Ok(self
-            .lock_connection()?
-            .execute(
-                "UPDATE sync_peers SET state='active',last_error=NULL WHERE peer_id=?1 AND state='stopped'",
+    /// Record the stopped row, its owner and a new local notice together.
+    pub fn sync_record_peer_stop(
+        &self,
+        peer_id: &str,
+        reason: &str,
+        stop: SyncPeerStop<'_>,
+    ) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let state: String = tx
+            .query_row(
+                "SELECT state FROM sync_peers WHERE peer_id=?1",
                 [peer_id],
+                |row| row.get(0),
             )
-            .map_err(err)?
-            > 0)
+            .map_err(err)?;
+        let owner_key = format!("stopped-by:{peer_id}");
+        let owner = meta_get(&tx, &owner_key)?;
+        let removed = meta_get(&tx, &format!("removed:{peer_id}"))?.is_some()
+            || (state == "stopped" && owner.as_deref() == Some("removed"));
+        if !matches!(stop, SyncPeerStop::Removed) && removed {
+            return Ok(());
+        }
+        // Legacy stopped rows with no owner are local stops. Provenance
+        // on an active row, however, may be from a previous stop.
+        if matches!(stop, SyncPeerStop::Remote)
+            && state == "stopped"
+            && owner.as_deref() != Some("them")
+        {
+            return Ok(());
+        }
+        let owner = match stop {
+            SyncPeerStop::Local { .. } => "us",
+            SyncPeerStop::Remote => "them",
+            SyncPeerStop::Removed => "removed",
+        };
+        tx.execute(
+            "UPDATE sync_peers SET state='stopped',last_error=?2 WHERE peer_id=?1",
+            params![peer_id, reason],
+        )
+        .map_err(err)?;
+        meta_set(&tx, &owner_key, owner)?;
+        if let SyncPeerStop::Local {
+            notice: Some(notice),
+        } = stop
+        {
+            meta_set(&tx, &format!("stop-notice:{peer_id}"), notice)?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    /// Resume only a current stop. An incoming exchange may resume a stop
+    /// attributed to its caller, never an independent local stop or removal.
+    pub fn sync_peer_resume(
+        &self,
+        peer_id: &str,
+        remote: bool,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<bool> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        check()?;
+        let owner_key = format!("stopped-by:{peer_id}");
+        let owner = meta_get(&tx, &owner_key)?;
+        if meta_get(&tx, &format!("removed:{peer_id}"))?.is_some()
+            || owner.as_deref() == Some("removed")
+            || (remote && owner.as_deref() != Some("them"))
+        {
+            return Ok(false);
+        }
+        let changed = tx.execute(
+            "UPDATE sync_peers SET state='active',last_error=NULL WHERE peer_id=?1 AND state='stopped'",
+            [peer_id],
+        ).map_err(err)? > 0;
+        if changed {
+            tx.execute("DELETE FROM sync_meta WHERE key=?1", [&owner_key])
+                .map_err(err)?;
+        }
+        // Stop raises its generation before it tries to write the row.
+        // A concurrent Stop either aborts this transaction or writes after it.
+        check()?;
+        tx.commit().map_err(err)?;
+        Ok(changed)
+    }
+
+    /// A rejected resume may explain itself while its original stop still owns the row.
+    pub fn sync_peer_resume_error(
+        &self,
+        peer_id: &str,
+        reason: &str,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        check()?;
+        if meta_get(&tx, &format!("removed:{peer_id}"))?.is_none()
+            && meta_get(&tx, &format!("stopped-by:{peer_id}"))?.as_deref() != Some("removed")
+        {
+            tx.execute(
+                "UPDATE sync_peers SET last_error=?2 WHERE peer_id=?1 AND state='stopped'",
+                params![peer_id, reason],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
     }
 
     pub fn sync_peer_progress(
@@ -11508,6 +11611,96 @@ mod tests {
         let out = a.sync_apply(&[future, unknown], &all()).unwrap();
         assert_eq!(out.rejected, 2);
         assert_eq!(out.applied, 0);
+    }
+
+    #[test]
+    fn remote_stop_checks_current_state_and_preserves_removal() {
+        let (_d, store) = open();
+        let peer = "peer";
+        store
+            .sync_peer_activate(peer, "Phone", &["library".into()], "responder")
+            .unwrap();
+        store.sync_set_meta("stopped-by:peer", "us").unwrap();
+        // Old versions could leave owner metadata on a successfully resumed row.
+        store
+            .sync_record_peer_stop(peer, "Remote stopped", SyncPeerStop::Remote)
+            .unwrap();
+        assert_eq!(
+            store.sync_meta("stopped-by:peer").unwrap().as_deref(),
+            Some("them")
+        );
+        let stopped = store.sync_peer(peer).unwrap();
+        let checked = std::cell::Cell::new(false);
+        let error = store
+            .sync_peer_resume(peer, true, || {
+                if checked.replace(true) {
+                    Err("new stop".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+        assert_eq!(error, "new stop");
+        assert_eq!(store.sync_peer(peer).unwrap(), stopped);
+        assert_eq!(
+            store.sync_meta("stopped-by:peer").unwrap().as_deref(),
+            Some("them")
+        );
+
+        assert!(store.sync_peer_resume(peer, true, || Ok(())).unwrap());
+        assert_eq!(store.sync_peer(peer).unwrap().unwrap().state, "active");
+        assert!(store.sync_meta("stopped-by:peer").unwrap().is_none());
+
+        store
+            .sync_record_peer_stop(peer, "Removed", SyncPeerStop::Removed)
+            .unwrap();
+        let removed = store.sync_peer(peer).unwrap();
+        store
+            .sync_record_peer_stop(peer, "Remote stopped again", SyncPeerStop::Remote)
+            .unwrap();
+        store
+            .sync_record_peer_stop(
+                peer,
+                "Local stopped again",
+                SyncPeerStop::Local {
+                    notice: Some("new"),
+                },
+            )
+            .unwrap();
+        assert!(!store.sync_peer_resume(peer, true, || Ok(())).unwrap());
+        assert!(!store.sync_peer_resume(peer, false, || Ok(())).unwrap());
+        assert_eq!(store.sync_peer(peer).unwrap(), removed);
+        assert_eq!(
+            store.sync_meta("stopped-by:peer").unwrap().as_deref(),
+            Some("removed")
+        );
+        assert!(store.sync_meta("stop-notice:peer").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_stop_notice_failure_rolls_back_the_peer_state_and_reason() {
+        let (_d, store) = open();
+        store
+            .sync_peer_activate("peer", "Phone", &["library".into()], "initiator")
+            .unwrap();
+        store.lock_connection().unwrap().execute_batch(
+            "CREATE TRIGGER fail_notice BEFORE INSERT ON sync_meta
+             WHEN NEW.key='stop-notice:peer' BEGIN SELECT RAISE(ABORT, 'test notice failure'); END;"
+        ).unwrap();
+        let before = store.sync_peer("peer").unwrap();
+        let error = store
+            .sync_record_peer_stop(
+                "peer",
+                "Local stopped",
+                SyncPeerStop::Local {
+                    notice: Some("new"),
+                },
+            )
+            .unwrap_err();
+        assert!(error.contains("test notice failure"), "{error}");
+        assert_eq!(store.sync_peer("peer").unwrap(), before);
+        assert!(store.sync_meta("stopped-by:peer").unwrap().is_none());
+        assert!(store.sync_meta("stop-notice:peer").unwrap().is_none());
     }
 
     #[test]

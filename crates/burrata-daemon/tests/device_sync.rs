@@ -5387,6 +5387,117 @@ async fn a_legacy_pending_stop_is_delivered_after_the_peer_reconnects() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crossed_stops_preserve_an_independent_local_stop_after_restart() {
+    within(60, async {
+        for (phone_first, restart) in [(true, false), (false, false), (true, true)] {
+            let (directory, open) = manual_initiator();
+            let (store, desktop) = open();
+            let phone = node("Phone", false).await;
+            let (_, token) = phone.daemon.devices.create("Local", Tier::Manage).unwrap();
+            let desktop_dir = phone.add_to(&directory, &token);
+            join_service(&desktop, &phone, json!(["library"])).await;
+            let desktop_id = desktop.device_id().unwrap();
+            let phone_id = phone.sync().device_id().unwrap();
+
+            // The passive local initiator has no listener. Give the phone an
+            // unreachable return route while Local -> Phone stays online.
+            let phone_directory = StoredPeerDirectory::new(phone.dir.path(), phone.keyring.clone());
+            let address = vacated_address().replacen("https:", "http:", 1);
+            let phone_dir = phone_directory
+                .add("Local", &address, None, &token)
+                .unwrap();
+            phone
+                .store()
+                .sync_set_meta(&format!("peer_ref:{desktop_id}"), &phone_dir)
+                .unwrap();
+            let owner_key = format!("stopped-by:{desktop_id}");
+            let notice_key = format!("stop-notice:{desktop_id}");
+
+            if !phone_first {
+                desktop.stop(&phone_id).await.unwrap();
+                assert_eq!(peer_field(&phone, "Local", "stoppedBy"), json!("them"));
+            }
+            phone.sync().stop(&desktop_id).await.unwrap();
+            assert_eq!(peer_field(&phone, "Local", "stoppedBy"), json!("us"));
+            let phone_before = phone.store().sync_peer(&desktop_id).unwrap().unwrap();
+            assert_eq!(
+                phone_before.last_error.as_deref(),
+                Some("Sync with this device was stopped here")
+            );
+            assert!(phone.store().sync_meta(&notice_key).unwrap().is_some());
+
+            let phone = if restart {
+                // An acknowledged or lost outbox item does not erase ownership.
+                phone.store().sync_delete_meta(&notice_key).unwrap();
+                let Node {
+                    daemon,
+                    keyring,
+                    dir,
+                    ..
+                } = phone;
+                daemon.shutdown().await;
+                let reopened = node_at("Phone", false, dir, keyring).await;
+                let address = format!(
+                    "https://127.0.0.1:{}",
+                    reopened.daemon.network_addr.unwrap().port()
+                );
+                directory.set_address(&desktop_dir, &address).unwrap();
+                reopened
+            } else {
+                phone
+            };
+            let notice_before = phone.store().sync_meta(&notice_key).unwrap();
+            if phone_first {
+                assert_eq!(store.sync_peer(&phone_id).unwrap().unwrap().state, "active");
+                desktop.stop(&phone_id).await.unwrap();
+            } else {
+                // A repeated delivery of the earlier authenticated unlink can
+                // arrive after the phone recorded its own Stop.
+                let ack = remote_client(&phone, &token)
+                    .call_tool(
+                        "device_sync_peer",
+                        json!({"op":"unlink","deviceId":desktop_id}),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(ack["ok"], true, "{ack}");
+            }
+            assert_eq!(
+                phone.store().sync_meta(&owner_key).unwrap().as_deref(),
+                Some("us")
+            );
+            assert_eq!(phone.store().sync_meta(&notice_key).unwrap(), notice_before);
+            assert_eq!(
+                phone.store().sync_peer(&desktop_id).unwrap().unwrap(),
+                phone_before
+            );
+            assert_eq!(
+                store
+                    .sync_meta(&format!("stopped-by:{phone_id}"))
+                    .unwrap()
+                    .as_deref(),
+                Some("us")
+            );
+
+            let report = desktop.sync_now(Some(&phone_id)).await.unwrap();
+            assert_eq!(report["peers"][0]["ok"], false, "{report}");
+            assert_eq!(report["peers"][0]["resumed"], false, "{report}");
+            assert_eq!(
+                store.sync_peer(&phone_id).unwrap().unwrap().state,
+                "stopped"
+            );
+            assert_eq!(peer_field(&phone, "Local", "stoppedBy"), json!("us"));
+            assert_eq!(
+                phone.store().sync_peer(&desktop_id).unwrap().unwrap(),
+                phone_before
+            );
+            phone.daemon.shutdown().await;
+        }
+    })
+    .await;
+}
+
 /// A damaged pairing list is reported, not shown as nothing paired.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_pairing_list_shows_in_status_and_linked_devices() {
