@@ -3,6 +3,7 @@
 import type { PlaylistOrigin } from "./playlist-origin";
 import type { Candidate, NativePlaybackFailure, Track } from "./types";
 import { parseYoutubePlaylistLink } from "./youtube-playlist-link";
+import { parseSpotifyLink } from "./spotify-link";
 
 type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -16,7 +17,25 @@ export interface AlbumSourceRow {
 export interface AlbumSources { title: string; artist: string; songs: number; sources: AlbumSourceRow[]; used?: string | null; /** The user's own choice. */ chosen?: string | null; linked?: AlbumLink | null }
 
 /** Any song of the album; `failed` when it just could not be played. */
-export interface AlbumSourceRequest { trackId: string; failed?: boolean }
+export interface AlbumSourceRequest { trackId: string; spotifyAlbumId?: string; failed?: boolean }
+
+/** The opened Spotify edition supplies the context even when the listing ID is cached elsewhere. */
+export function spotifyAlbumSourceRequest(albumId: string, tracks: readonly Track[]): AlbumSourceRequest | undefined {
+  if (!/^[A-Za-z0-9]{22}$/.test(albumId)) return undefined;
+  const track = tracks.find(row => {
+    if (row.provider !== "spotify" || row.id !== `spotify:${row.providerId}` || row.playbackRange) return false;
+    const link = typeof row.sourceUrl === "string" ? parseSpotifyLink(row.sourceUrl) : null;
+    if (link?.kind !== "track" || link.id !== row.providerId) return false;
+    const provenance = row.provenance as Record<string, unknown> | null | undefined;
+    return provenance?.albumId === albumId && provenance.positionScope === "album"
+      && typeof provenance.position === "number" && Number.isSafeInteger(provenance.position) && provenance.position > 0;
+  });
+  return track ? { trackId: track.id, spotifyAlbumId: albumId } : undefined;
+}
+
+const albumSourceArgs = (trackId: string, spotifyAlbumId?: string) =>
+  spotifyAlbumId === undefined ? { trackId } : { trackId, spotifyAlbumId };
+
 export const findAlbumSources = (call: Call, trackId: string) => call<AlbumSources>("find_album_sources", { trackId });
 export const setAlbumSource = (call: Call, trackId: string, id: string, decision: "choose" | "refuse" | "clear") =>
   call("set_album_source", { trackId, id, decision });
@@ -44,14 +63,14 @@ export function albumPlaylistReference(value: string): string | null {
   return /^[A-Za-z0-9_-]{10,80}$/.test(id) ? id : parseYoutubePlaylistLink(id);
 }
 
-export const getLinkedAlbumPlaylist = (call: Call, trackId: string) =>
-  call<{ linked?: AlbumLink | null }>("find_album_sources", { trackId, linkedOnly: true });
-export const reviewAlbumPlaylist = (call: Call, trackId: string, playlistUrl: string) =>
-  call<{ review: AlbumLinkReview; linked: AlbumLink | null }>("find_album_sources", { trackId, playlistUrl });
-export const linkAlbumPlaylist = (call: Call, trackId: string, id: string, reviewId: string) =>
-  call<{ ok: true; linked: AlbumLink }>("set_album_source", { trackId, id, decision: "link", reviewId });
-export const unlinkAlbumPlaylist = (call: Call, trackId: string, id: string) =>
-  call<{ ok: true; linked: null }>("set_album_source", { trackId, id, decision: "unlink" });
+export const getLinkedAlbumPlaylist = (call: Call, trackId: string, spotifyAlbumId?: string) =>
+  call<{ linked?: AlbumLink | null }>("find_album_sources", { ...albumSourceArgs(trackId, spotifyAlbumId), linkedOnly: true });
+export const reviewAlbumPlaylist = (call: Call, trackId: string, playlistUrl: string, spotifyAlbumId?: string) =>
+  call<{ review: AlbumLinkReview; linked: AlbumLink | null }>("find_album_sources", { ...albumSourceArgs(trackId, spotifyAlbumId), playlistUrl });
+export const linkAlbumPlaylist = (call: Call, trackId: string, id: string, reviewId: string, spotifyAlbumId?: string) =>
+  call<{ ok: true; linked: AlbumLink }>("set_album_source", { ...albumSourceArgs(trackId, spotifyAlbumId), id, decision: "link", reviewId });
+export const unlinkAlbumPlaylist = (call: Call, trackId: string, id: string, spotifyAlbumId?: string) =>
+  call<{ ok: true; linked: null }>("set_album_source", { ...albumSourceArgs(trackId, spotifyAlbumId), id, decision: "unlink" });
 
 /** What the playing candidate says about the playlist or video it came from. */
 export interface PlayingAlbumSource { kind: "playlist" | "video"; id: string; title: string; owner?: string | null; section?: [number, number] | null }

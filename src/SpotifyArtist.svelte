@@ -4,6 +4,7 @@
   import { durationRange } from "./lib/list-filters";
   import { autoPage } from "./lib/auto-page";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
+  import { spotifyAlbumSourceRequest, type AlbumSourceRequest } from "./lib/album-source";
   import { trackSortChoices } from "./lib/list-filter-bridge";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import type { LibraryEntity } from "./lib/library";
@@ -22,7 +23,7 @@
   type Album = { id: string; title: string; url: string; artworkUrl?: string | null; releaseDate?: string | null; albumType?: string | null; totalTracks?: number | null; artists: string[] };
   type AlbumPage = { album: Album; tracks: Track[]; nextCursor?: string | null; total?: number | null; complete?: boolean };
   type AlbumSnapshot = { albumPage: AlbumPage | null; albumId: string | null; tracks: Track[]; trackCursor: string | null; seenTrackCursors: string[]; sort: TrackSortField; sortDirection: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedTrackCount: number; needsRefetch: boolean };
-  let { artistId, mobileListActions, mobileBack, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {} }: {
+  let { artistId, mobileListActions, mobileBack, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onSearchAlbumYouTube, onChooseSources, onDownloadAlbum, onSearchAlbumSoulseek, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {} }: {
     artistId: string;
     initialAlbumId?: string | null;
     navigationSnapshotKey?: string | null;
@@ -42,6 +43,7 @@
     onBrowseArtistProvider?: (name: string, provider: "spotify" | "musicbrainz") => void | Promise<void>;
     onDownloadAlbum?: (tracks: Track[]) => void | Promise<unknown>;
     onSearchAlbumSoulseek?: (title: string, artist: string) => void;
+    onChooseSources?: (request: AlbumSourceRequest) => void;
     onSearchAlbumYouTube?: (title: string, artists: string[]) => void;
     playingTrack?: Track | null; bufferingTrack?: Track | null; playingTrackId?: string; bufferingTrackId?: string; paused?: boolean; showProviderCounts?: boolean;
     initialScroll?: number; onScroll?: (scrollTop: number) => void;
@@ -84,6 +86,11 @@
   const currentTrackIndex = $derived(currentAlbumIndex(playingTrack, tracks));
   const visibleTracks = $derived(visibleTrackOccurrences.map(row => row.track));
   const albumTracksComplete = $derived(Boolean(albumPage && albumPage.complete !== false && albumPage.total !== null && albumPage.total !== undefined && tracks.length === albumPage.total && !trackCursor));
+  const sourceRequest = $derived(onChooseSources && albumPage && albumPage.album.id === initialAlbumId && albumTracksComplete
+    ? spotifyAlbumSourceRequest(albumPage.album.id, tracks) : undefined);
+  function chooseSources() {
+    if (sourceRequest) onChooseSources?.(sourceRequest);
+  }
   const sortAvailability = $derived(trackSortAvailabilityForSources(
     tracks, ["spotify"], Boolean(trackCursor || (albumPage?.total != null && tracks.length < albumPage.total)),
   ));
@@ -382,6 +389,7 @@
       onDownloadAlbum={onDownloadAlbum ? (items => onDownloadAlbum?.(items)) : undefined}
       onSearchAlbumSoulseek={onSearchAlbumSoulseek ? () => onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")) : undefined} soulseekSearchAvailable={Boolean(onSearchAlbumSoulseek)}
       onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album.title, album.artists) : undefined}
+      onChooseSources={sourceRequest ? chooseSources : undefined}
       onAddAlbumToPlaylist={onAddAlbumToPlaylist}
       onSaveAlbum={onSaveCompleteAlbum ? (items => void saveCompleteAlbum(items)) : undefined}
       saveAlbumLabel="Save album"

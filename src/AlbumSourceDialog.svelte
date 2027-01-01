@@ -14,7 +14,12 @@
   let found = $state.raw<AlbumSources | null>(null), used = $state<string | null>(null), chosen = $state<string | null>(null);
   let busy = $state(false), error = $state("");
   const text = (reason: unknown) => cleanErrorText(reason instanceof Error ? reason.message : String(reason));
-  const mayLink = $derived(!capabilities().guest && !webDevice.active?.guest && !webDevice.party && webDevice.me?.kind !== "party");
+  const mayLink = $derived(!capabilities().guest && !webDevice.active?.guest && !webDevice.party
+    && webDevice.me?.kind !== "guest" && webDevice.me?.kind !== "party");
+  const spotifyScoped = $derived(request.spotifyAlbumId !== undefined);
+  const updateRequired = "Update Burrata on the host to link a playlist to this Spotify edition.";
+  let linkStatusError = $state<{ message: string; retry: boolean } | null>(null);
+  let linkStatusAttempt = $state(0);
   let linked = $state.raw<AlbumLink | null>(null), linkSupported = $state(false);
   let playlist = $state(""), review = $state.raw<AlbumLinkReview | null>(null);
   let linkPending = $state<"preview" | "link" | "unlink" | null>(null);
@@ -24,35 +29,47 @@
   const playlistInputId = $props.id();
 
   $effect(() => {
-    const { trackId } = request;
+    const { trackId, spotifyAlbumId } = request;
+    void linkStatusAttempt;
     const epoch = ++requestEpoch;
     found = null; error = ""; busy = false; used = null; chosen = null;
-    linked = null; linkSupported = false; playlist = "";
+    linked = null; linkSupported = false; linkStatusError = null; playlist = "";
     resetReview(); linkPending = null;
     if (!mayLink) return;
     const readLink = (answer: { linked?: AlbumLink | null }) => {
-      if (epoch === requestEpoch && !linkSupported && Object.prototype.hasOwnProperty.call(answer, "linked")) {
+      if (epoch !== requestEpoch || linkSupported) return;
+      if (answer && Object.prototype.hasOwnProperty.call(answer, "linked")) {
         linked = answer.linked ?? null;
         linkSupported = true;
+      } else if (spotifyAlbumId !== undefined) {
+        linkStatusError = { message: updateRequired, retry: false };
       }
     };
-    findAlbumSources(call, trackId)
-      .then(answer => {
-        if (epoch === requestEpoch) {
-          found = answer; chosen = answer.chosen ?? null; used = chosen ?? answer.used ?? null;
-          readLink(answer);
-        }
-      })
-      .catch(reason => { if (epoch === requestEpoch) error = text(reason); });
-    // The saved link has no dependency on the automatic provider search.
-    void getLinkedAlbumPlaylist(call, trackId).then(readLink).catch(() => {
-      /* Older servers may not support linked playlist requests. */
+    if (spotifyAlbumId === undefined) {
+      findAlbumSources(call, trackId)
+        .then(answer => {
+          if (epoch === requestEpoch) {
+            found = answer; chosen = answer.chosen ?? null; used = chosen ?? answer.used ?? null;
+            readLink(answer);
+          }
+        })
+        .catch(reason => { if (epoch === requestEpoch) error = text(reason); });
+    }
+    // Checking the link neither searches YouTube nor resolves the automatic album source.
+    void getLinkedAlbumPlaylist(call, trackId, spotifyAlbumId).then(readLink).catch(reason => {
+      if (epoch !== requestEpoch || spotifyAlbumId === undefined) return;
+      const code = (reason as { code?: string } | null)?.code;
+      const oldHost = code === "UNKNOWN_TOOL" || code === "UNSUPPORTED_ON_WEB"
+        || /unknown album source field|(?:unknown|unexpected|unrecognized).*spotifyAlbumId/i.test(text(reason));
+      linkStatusError = oldHost
+        ? { message: updateRequired, retry: false }
+        : { message: "Could not check the playlist link for this Spotify edition. Reopen the album or try again.", retry: true };
     });
     return () => { requestEpoch++; };
   });
 
   async function decide(source: AlbumSourceRow, decision: "choose" | "clear") {
-    if (!mayLink || mutating) return;
+    if (!mayLink || spotifyScoped || mutating) return;
     const epoch = requestEpoch, { trackId } = request;
     busy = true; error = "";
     try {
@@ -89,7 +106,7 @@
     const isCurrent = () => epoch === requestEpoch && preview === reviewEpoch;
     linkPending = "preview";
     try {
-      const answer = await reviewAlbumPlaylist(call, request.trackId, ref);
+      const answer = await reviewAlbumPlaylist(call, request.trackId, ref, request.spotifyAlbumId);
       if (isCurrent()) { review = answer.review; linked = answer.linked; }
     } catch (reason) { if (isCurrent()) linkError = text(reason); }
     finally { if (isCurrent()) linkPending = null; }
@@ -101,7 +118,7 @@
     const epoch = requestEpoch;
     linkPending = "link"; resetReview();
     try {
-      const answer = await linkAlbumPlaylist(call, request.trackId, approved.id, approved.reviewId);
+      const answer = await linkAlbumPlaylist(call, request.trackId, approved.id, approved.reviewId, request.spotifyAlbumId);
       if (epoch === requestEpoch) {
         linked = answer.linked;
         playlist = "";
@@ -117,7 +134,7 @@
     const epoch = requestEpoch, { id } = linked;
     linkPending = "unlink"; resetReview();
     try {
-      const answer = await unlinkAlbumPlaylist(call, request.trackId, id);
+      const answer = await unlinkAlbumPlaylist(call, request.trackId, id, request.spotifyAlbumId);
       if (epoch === requestEpoch) {
         linked = answer.linked;
         linkMessage = "Playlist unlinked from this edition.";
@@ -132,9 +149,14 @@
 </script>
 
 <Dialog title="Choose a source" subtitle={found?.title ? `Album: ${found.title}` : ""} class="album-source-dialog" onClose={close} outside>
-  {#if mayLink && !found && !error}<p class="state" role="status">Looking on YouTube…</p>
-  {:else if found && !found.sources.length}<p class="state" role="status">No playlist or video of this album was found.</p>
-  {:else if found}<ul class="sources">
+  {#if mayLink && spotifyScoped && !linkSupported}
+    {#if linkStatusError}
+      <p class="state error" role="alert">{linkStatusError.message}</p>
+      {#if linkStatusError.retry}<button type="button" onclick={() => linkStatusAttempt++}>Retry</button>{/if}
+    {:else}<p class="state" role="status">Checking the playlist link…</p>{/if}
+  {:else if mayLink && !spotifyScoped && !found && !error}<p class="state" role="status">Looking on YouTube…</p>
+  {:else if mayLink && !spotifyScoped && found && !found.sources.length}<p class="state" role="status">No playlist or video of this album was found.</p>
+  {:else if mayLink && !spotifyScoped && found}<ul class="sources">
     {#each found.sources as source (source.id)}
       <li>
         <div class="about"><strong>{source.title}</strong><small>{detail(source)}</small></div>
@@ -147,7 +169,7 @@
   </ul>{/if}
   {#if error}<p class="state error" role="alert">{error}</p>{/if}
   {#if mayLink && linkSupported}
-    <section class="linked-playlist" aria-label="Link a YouTube playlist">
+    <section class="linked-playlist" class:edition-playlist={spotifyScoped} aria-label="Link a YouTube playlist">
       <form onsubmit={event => { event.preventDefault(); void previewPlaylist(); }}>
         <label for={playlistInputId}>YouTube playlist URL or ID</label>
         <div class="playlist-actions">
@@ -211,8 +233,11 @@
   .error { color: var(--danger); }
   .linked-playlist { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
   .linked-playlist label { display: block; margin-bottom: 6px; }
+  .edition-playlist { margin: 0; padding: 0; border: 0; }
   .playlist-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .playlist-actions input { flex: 1 1 14rem; min-width: min(14rem, 100%); }
+  .playlist-actions input { flex: 1 1 14rem; min-width: min(14rem, 100%); max-width: 100%; box-sizing: border-box; }
+  .playlist-actions button { max-width: 100%; white-space: normal; }
+  :global(.phone-dialog) .linked-playlist input { min-height: 44px; font-size: 1rem; }
   .playlist-review { margin: 12px 0; }
   :global(.phone .phone-actions) .playlist-actions button { width: auto; margin-top: 0; }
   /* A phone sheet makes its buttons as wide as the sheet; these stand beside text. */

@@ -25,10 +25,10 @@ let destroy: (() => void) | undefined;
 beforeEach(() => { Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); } }); });
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; });
 async function settle() { for (let i = 0; i < 12; i++) await Promise.resolve(); await tick(); }
-function render(answer: (name: string, args: Record<string, unknown>) => unknown, failed = false) {
+function render(answer: (name: string, args: Record<string, unknown>) => unknown, failed = false, spotifyAlbumId?: string) {
   const call = vi.fn(async (name: string, args: Record<string, unknown> = {}) => answer(name, args)), onChosen = vi.fn(), onClose = vi.fn();
   const target = document.createElement("div"); document.body.append(target);
-  const instance = mount(AlbumSourceDialog, { target, props: { request: { trackId: "song", failed }, call, onChosen, onClose } as never });
+  const instance = mount(AlbumSourceDialog, { target, props: { request: { trackId: "song", failed, spotifyAlbumId }, call, onChosen, onClose } as never });
   destroy = () => unmount(instance);
   return { target, call, onChosen, onClose };
 }
@@ -156,6 +156,49 @@ describe("AlbumSourceDialog", () => {
     expect(target.querySelector(".playlist-review")).toBeNull();
     expect(button(target, "Review playlist").disabled).toBe(false);
     expect(call.mock.calls.filter(([name]) => name === "set_album_source")).toHaveLength(1);
+  });
+
+  it("checks, previews, links and unlinks only for the requested Spotify edition", async () => {
+    const spotifyAlbumId = "A".repeat(22);
+    const { target, call, onChosen } = render((name, args) => {
+      if (args.linkedOnly) return { linked: null };
+      if (args.playlistUrl) return { review: reviewed, linked: null };
+      if (name === "set_album_source") return { ok: true, linked: args.decision === "link" ? reviewed : null };
+      throw new Error("Automatic album search must not run for this edition");
+    }, false, spotifyAlbumId);
+    await settle();
+    expect(call).toHaveBeenCalledExactlyOnceWith("find_album_sources", { trackId: "song", spotifyAlbumId, linkedOnly: true });
+    expect(target.querySelector(".sources")).toBeNull();
+    enterPlaylist(target, reviewed.id);
+    await settle();
+    button(target, "Review playlist").click();
+    await settle();
+    expect(call).toHaveBeenLastCalledWith("find_album_sources", { trackId: "song", spotifyAlbumId, playlistUrl: reviewed.id });
+    button(target, "Link playlist").click();
+    await settle();
+    expect(call).toHaveBeenLastCalledWith("set_album_source", { trackId: "song", spotifyAlbumId, id: reviewed.id, decision: "link", reviewId: reviewed.reviewId });
+    button(target, "Unlink playlist").click();
+    await settle();
+    expect(call).toHaveBeenLastCalledWith("set_album_source", { trackId: "song", spotifyAlbumId, id: reviewed.id, decision: "unlink" });
+    expect(onChosen).not.toHaveBeenCalled();
+  });
+
+  it("offers retry for a failed edition status and withholds linking on an older host", async () => {
+    const spotifyAlbumId = "A".repeat(22);
+    let attempts = 0;
+    const { target, call } = render(() => {
+      if (++attempts === 1) throw new Error("Could not check Spotify");
+      throw new Error("Unknown album source field");
+    }, false, spotifyAlbumId);
+    await settle();
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain("Reopen the album or try again");
+    expect(target.querySelector(".linked-playlist")).toBeNull();
+    button(target, "Retry").click();
+    await settle();
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain("Update Burrata on the host");
+    expect(target.querySelector(".linked-playlist")).toBeNull();
+    expect(call.mock.calls).toEqual(Array.from({ length: 2 }, () =>
+      ["find_album_sources", { trackId: "song", spotifyAlbumId, linkedOnly: true }]));
   });
 
   it("does not show or query owner album sources for a guest", async () => {

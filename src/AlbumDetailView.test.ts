@@ -181,6 +181,32 @@ describe("AlbumDetailView", () => {
     expect(target.querySelector("dialog.album-menu")?.textContent).toContain("Open album source");
   });
 
+  it.each(["owner", "guest", "party", "empty"] as const)("limits source management to a loaded owner album (%s)", async scope => {
+    const onChooseSources = vi.fn();
+    if (scope === "guest") webDevice.active = { guest: true, http: {} as never };
+    if (scope === "party") webDevice.me = { kind: "party", permissions: null };
+    try {
+      const target = render({ albumTracks: scope === "empty" ? [] : [trackA], onChooseSources });
+      await settle();
+      target.querySelector<HTMLButtonElement>(".more-trigger")!.click();
+      await settle();
+      const action = target.querySelector<HTMLButtonElement>('[data-testid="album-choose-sources"]');
+      if (scope === "owner") {
+        expect(action?.textContent).toContain("Choose a source for missing songs…");
+        action!.click();
+        await settle();
+        expect(onChooseSources).toHaveBeenCalledOnce();
+        expect(target.querySelector("dialog.album-menu")).toBeNull();
+      } else {
+        expect(action).toBeNull();
+        expect(onChooseSources).not.toHaveBeenCalled();
+      }
+    } finally {
+      webDevice.active = null;
+      webDevice.me = null;
+    }
+  });
+
   it("keeps saved-track download in Download and both searches in More", async () => {
     const onDownloadAlbum = vi.fn();
     const onSearchAlbumYouTube = vi.fn();
