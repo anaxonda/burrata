@@ -205,6 +205,9 @@ it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide pop
   expect(view.rows()[1]?.textContent).toContain("Argentina · Formation");
   expect(view.rows()[1]?.textContent).toContain("chilean folk, folk rock");
   expect(view.target.textContent).toContain("lifetime worldwide ListenBrainz listeners");
+  expect(view.target.querySelector(".coverage > span:last-of-type")?.textContent).toContain("Worldwide listeners");
+  expect(view.target.querySelector(".coverage details")?.hasAttribute("open")).toBe(false);
+  expect(view.rows()[0]!.closest("details")).toBeNull();
   expect(call.mock.calls.filter(([tool, args]) => tool === "list_artists_by_area" && args.areaMbid === chile.mbid)).toHaveLength(2);
   view.button("Show more artists · Argentina")!.click();
   await settle();
@@ -314,6 +317,10 @@ it("compares one selected country only after a click and retains artists and cha
   expect(call).toHaveBeenCalledExactlyOnceWith("get_regional_song_chart", { countryCode: "CL" });
   expect(view.target.textContent).toContain("2026-12-30");
   expect(view.target.textContent).toContain("200 rank positions in each chart");
+  const method = view.target.querySelector<HTMLDetailsElement>(".song-chart details")!;
+  expect(method.open).toBe(false);
+  expect(method.textContent).toContain("share of listeners");
+  expect(view.target.querySelector('[aria-label="Chart songs"] li')!.closest("details")).toBeNull();
   expect(view.target.textContent).toContain("Ambiguous global match");
   expect(view.target.querySelector(".sources a")?.getAttribute("href")).toBe(testChart().countryUrl);
   expect(view.target.querySelectorAll('[aria-label="Chart songs"] li')).toHaveLength(25);
