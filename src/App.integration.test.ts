@@ -9484,6 +9484,7 @@ describe("saved recording navigation", () => {
   it("reports guest shared radio lookup states and discards revocation-stale results", async () => {
     const { webDevice } = await import("./lib/web-device.svelte");
     const http = new HttpTransport({ guest: true, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    http.setPlayback({ usesDaemonPlayback: false } as never);
     mocks.http = http;
     webDevice.active = { player: {} as never, http, guest: true };
     const permissions = {
@@ -9501,6 +9502,14 @@ describe("saved recording navigation", () => {
       ? new Promise<MockRadioStation[]>((resolve, reject) => requests.push({ resolve, reject }))
       : originalCall(command, args));
     const radioButton = () => document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Radio"]');
+    const openRadio = async () => {
+      await waitFor(() => {
+        expect(document.querySelector<HTMLElement>(".app-shell")?.inert).toBe(false);
+        expect(radioButton()).not.toBeNull();
+      });
+      radioButton()!.click();
+      await waitFor(() => expect(document.querySelector("#main-content")?.getAttribute("data-view")).toBe("radio"));
+    };
     const radio = () => document.querySelector(".radio-page");
     const radioText = () => radio()?.textContent ?? "";
     const press = (label: string) => [...radio()!.querySelectorAll("button")]
@@ -9509,8 +9518,8 @@ describe("saved recording navigation", () => {
     try {
       const instance = mount(App, { target: document.body });
       unmountApp = () => { void unmount(instance); };
-      await waitFor(() => expect(radioButton()).not.toBeNull());
-      radioButton()!.click();
+      await settle();
+      await openRadio();
       await waitFor(() => expect(radioText()).toContain("Loading shared stations"));
       expect(requests).toHaveLength(1);
       expect(radioText()).not.toContain("No stations are shared");
@@ -9536,7 +9545,7 @@ describe("saved recording navigation", () => {
       await waitFor(() => expect(radio()).toBeNull());
       setRadio("selected", ["rock"]);
       await waitFor(() => expect(requests).toHaveLength(4));
-      radioButton()!.click();
+      await openRadio();
       await waitFor(() => expect(radioText()).toContain("Loading shared stations"));
       const station = (id: string, name: string) => ({ id, name, streamUrl: "", sourceUrl: "" });
       requests[2].resolve([station("shared:rock", "Stale fixture station")]);
