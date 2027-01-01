@@ -293,14 +293,44 @@ export function restWebAudio(closeAfterMs = 30_000): void {
   }, closeAfterMs);
 }
 
-const READ_WAIT_MS = 2000, READ_STEP_MS = 50, READ_KEEP_MS = 5 * 60_000;
-let reading: { key: string; at: number; value: Promise<number | null> } | null = null;
-/** The browser's system-reported delay for the output `key`, kept for a few minutes. */
+const READ_WAIT_MS = 2000, READ_STEP_MS = 50, RETRY_UNREPORTED_MS = 60_000;
+const systemStoreKey = "burrata.system-delay.v1";
+let reading: { key: string; value: Promise<number | null>; unreportedAt?: number } | null = null;
+const readDelays = new Map<string, number>();
+
+/** The last delay the browser reported for this output, now or in an earlier session. */
+export function knownSystemDelayMs(key: string): number | null {
+  const now = readDelays.get(key);
+  if (now !== undefined) return now;
+  try {
+    const stored = JSON.parse(localStorage.getItem(systemStoreKey) ?? "{}")?.[key];
+    return typeof stored === "number" ? stored : null;
+  } catch { return null; }
+}
+function rememberSystemDelay(key: string, ms: number): void {
+  readDelays.set(key, ms);
+  try {
+    const all = Object.entries({ ...JSON.parse(localStorage.getItem(systemStoreKey) ?? "{}"), [key]: ms });
+    localStorage.setItem(systemStoreKey, JSON.stringify(Object.fromEntries(all.slice(-32))));
+  } catch { /* storage full or blocked */ }
+}
+/** Asks a context of its own for the delay of output `key`: once, until the output changes or `forgetSystemDelay`.
+ *  An output that reports nothing yet is asked again after a minute. In a browser call it only inside a click:
+ *  starting a context can stop a playing song on a phone. */
 export function readSystemDelayMs(key: string): Promise<number | null> {
-  if (!reading || reading.key !== key || Date.now() - reading.at > READ_KEEP_MS) reading = { key, at: Date.now(), value: probeSystemDelayMs() };
+  if (!reading || reading.key !== key || reading.unreportedAt !== undefined && Date.now() - reading.unreportedAt >= RETRY_UNREPORTED_MS) {
+    const mine: NonNullable<typeof reading> = reading = { key, value: probeSystemDelayMs() };
+    void mine.value.then(ms => { if (ms == null) mine.unreportedAt = Date.now(); else rememberSystemDelay(key, ms); });
+  }
   return reading.value;
 }
-/** Read afresh next time (inside a click, where a browser lets a new context start). */
+/** What to show for output `key` now, without waiting. The apps also read it (a browser page never does here) and
+ *  pass a differing reading to `onReading` when it arrives. */
+export function systemDelayMs(key: string, isApp: boolean, onReading: (ms: number) => void): number | null {
+  const known = knownSystemDelayMs(key);
+  if (isApp) void readSystemDelayMs(key).then(ms => { if (ms != null && ms !== known) onReading(ms); });
+  return known;
+}
 export function forgetSystemDelay(): void { reading = null; }
 async function probeSystemDelayMs(): Promise<number | null> {
   let ctx: AudioContext;

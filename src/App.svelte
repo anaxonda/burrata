@@ -711,7 +711,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { artworkGesturePrefs } from "./lib/artwork-gesture-prefs.svelte";
   import { measureIdleGroup, type IdleLayout } from "./lib/np-idle-center";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
-  import { acceptBlockReason, clicksReachOutput, REMOTE_CLICKS_MESSAGE, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, readSystemDelayMs, forgetSystemDelay, restWebAudio, webAudioContext, formatSeconds, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, heardPosition, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
+  import { acceptBlockReason, clicksReachOutput, REMOTE_CLICKS_MESSAGE, nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, knownSystemDelayMs, readSystemDelayMs, systemDelayMs, forgetSystemDelay, restWebAudio, webAudioContext, formatSeconds, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, heardPosition, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
   import { humanMessage } from "./lib/user-error";
   import { activeWebAudio, webBeatKey, watchWebBeats, type BeatReply } from "./lib/web-playback";
   import { setAndroidDisplay } from "./lib/android-bridge";
@@ -1802,6 +1802,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (location.protocol !== "https:") return INSECURE_MESSAGE;
     return outputDelay?.kind !== "web" || canMeasureWithMic() ? "" : INSECURE_MESSAGE;
   });
+  function applySystemDelay(key: string, ms: number, previous: number | null): void {
+    if (outputDelay?.deviceKey === key && (outputDelay.systemDelayMs == null || outputDelay.systemDelayMs === previous)) outputDelay = { ...outputDelay, systemDelayMs: ms };
+  }
+  /** Never waits: the beat display and the first song must not hang on an audio context. */
+  function appSystemDelay(key: string): number | null {
+    const known = knownSystemDelayMs(key);
+    return systemDelayMs(key, Boolean(capabilities().tauri || capabilities().embedded), ms => applySystemDelay(key, ms, known));
+  }
   /** Returns whether the current route was read; with `surface` a failure is shown to the user. */
   async function refreshOutputDelay(surface = false): Promise<boolean> {
     let record: OutputDelayRecord;
@@ -1812,10 +1820,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         // Android: the system names the route (speaker, wired, Bluetooth) and reports its delay.
         if (route) { record.deviceKey = route.key; record.label = route.label; record.kind = route.kind; record.systemDelayMs = route.latencyMs; }
         // The host cannot always see the output (Android, Windows, macOS): the webview's own audio stack can.
-        if (record.systemDelayMs == null && (capabilities().tauri || capabilities().embedded || capabilities().remoteServer && capabilities().browserAudio)) record.systemDelayMs = await readSystemDelayMs(record.deviceKey);
+        if (record.systemDelayMs == null && (capabilities().tauri || capabilities().embedded || capabilities().remoteServer && capabilities().browserAudio)) record.systemDelayMs = appSystemDelay(record.deviceKey);
       } else {
         const key = webDeviceKey(activeWebAudio()?.sinkId);
-        record = loadWebRecord(localStorage, key, "This browser", await readSystemDelayMs(key));
+        record = loadWebRecord(localStorage, key, "This browser", appSystemDelay(key));
       }
     } catch (error) {
       if (!outputDelay) outputDelayError = "Couldn’t read the speaker delay. Trying again shortly.";
@@ -2134,7 +2142,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (tapBeatNote) return;
     // Inside the click: a browser's audio context may start and tell its own delay. Not for guests, whose correction is not
     // saved: starting one can disturb the song on a phone.
-    if (!capabilities().guest) forgetSystemDelay();
+    if (!capabilities().guest) {
+      forgetSystemDelay();
+      const key = outputDelay?.deviceKey ?? webDeviceKey(activeWebAudio()?.sinkId), known = knownSystemDelayMs(key);
+      void readSystemDelayMs(key).then(ms => { if (ms != null) applySystemDelay(key, ms, known); });
+    }
     outputDelayError = ""; outputDelayPending = null;
     const song = tapOwner;
     if (!(await refreshOutputDelay(true)) || song !== tapOwner) return;

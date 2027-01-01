@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { forgetSystemDelay, readSystemDelayMs, restWebAudio, webAudioContext } from "./output-delay";
+import { forgetSystemDelay, knownSystemDelayMs, readSystemDelayMs, restWebAudio, systemDelayMs, webAudioContext } from "./output-delay";
 
 const made: Context[] = [];
 class Context {
@@ -10,7 +11,7 @@ class Context {
   suspend = vi.fn(async () => { this.state = "suspended"; });
   close = vi.fn(async () => { this.state = "closed"; });
 }
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); made.length = 0; forgetSystemDelay(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); made.length = 0; forgetSystemDelay(); localStorage.clear(); });
 
 // A context left running keeps a silent stream open for as long as the app runs.
 it("reads the system delay from a context of its own, closes it, and does not reopen it at every poll", async () => {
@@ -24,6 +25,51 @@ it("reads the system delay from a context of its own, closes it, and does not re
   const other = readSystemDelayMs("headphones");
   await vi.advanceTimersByTimeAsync(500);
   expect(await other).toBe(60);
+  expect(made).toHaveLength(2);
+});
+
+// Opening a running context can stop the song on an iPhone, so a browser page never does it on its own.
+it("opens no context in a browser at start, during playback or after five minutes, and shows the stored value", async () => {
+  vi.useFakeTimers(); vi.stubGlobal("AudioContext", Context);
+  const onReading = vi.fn();
+  expect(systemDelayMs("web:default", false, onReading)).toBeNull();
+  localStorage.setItem("burrata.system-delay.v1", JSON.stringify({ "web:default": 80 }));
+  for (let poll = 0; poll < 25; poll++) {
+    expect(systemDelayMs("web:default", false, onReading)).toBe(80);
+    await vi.advanceTimersByTimeAsync(15_000);
+  }
+  expect(made).toHaveLength(0);
+  expect(onReading).not.toHaveBeenCalled();
+});
+
+it("in an app reads once, without making the caller wait, and shares a reading in flight", async () => {
+  vi.useFakeTimers(); vi.stubGlobal("AudioContext", Context);
+  const onReading = vi.fn();
+  expect(systemDelayMs("desk", true, onReading)).toBeNull();
+  const both = [readSystemDelayMs("desk"), readSystemDelayMs("desk")];
+  expect(made).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(await Promise.all(both)).toEqual([60, 60]);
+  expect(onReading).toHaveBeenCalledWith(60);
+  expect(made.map(context => context.state)).toEqual(["closed"]);
+  await vi.advanceTimersByTimeAsync(20 * 60_000);
+  expect(systemDelayMs("desk", true, onReading)).toBe(60);
+  expect(made).toHaveLength(1);
+  expect(knownSystemDelayMs("desk")).toBe(60);
+});
+
+it("asks an output again that reported nothing", async () => {
+  vi.useFakeTimers();
+  let latency = 0;
+  vi.stubGlobal("AudioContext", class extends Context { get outputLatency() { return latency; } });
+  const silent = readSystemDelayMs("desk");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await silent).toBeNull();
+  latency = 0.04;
+  await vi.advanceTimersByTimeAsync(60_000);
+  const again = readSystemDelayMs("desk");
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await again).toBe(50);
   expect(made).toHaveLength(2);
 });
 
