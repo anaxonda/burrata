@@ -3756,17 +3756,20 @@ const CACHING_TOOLS: &[&str] = &[
     "catalog_search_release_links",
     "discover_music",
     "get_artist_ai_text",
+    "get_artist_popularity",
     "get_artist_profile",
     "get_artist_top_tracks",
     "get_artist_tracks",
     "get_catalog_work",
     "get_chart",
+    "get_discogs_master_versions",
     "get_lastfm_top_track_artwork",
     "get_lyrics",
     "get_release_tracks",
     "get_song_radio",
     "get_track_details",
     "inspect_source_chapters",
+    "list_artists_by_area",
     "list_composer_works",
     "list_work_recordings",
     "lookup_recording_artwork",
@@ -3785,6 +3788,7 @@ const CACHING_TOOLS: &[&str] = &[
     "resolve_recording_metadata",
     "resolve_track_album",
     "resolve_youtube_link",
+    "search_artist_areas",
     "search_audio_sources",
     "search_source",
     "search_tracks",
@@ -3883,6 +3887,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_radio_history_setting",
     "get_radio_playlist_option",
     "get_radio_song_track",
+    "get_regional_song_chart",
     "get_release_editions",
     "get_release_setup",
     "get_subsonic_status",
@@ -3924,6 +3929,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "inspect_playback_layout",
     "inspect_search_cards",
     "inspect_search_ui",
+    "library_artists_by_area",
     "library_stats",
     "lidarr_album_status",
     "list_artist_local_assets_page",
@@ -4018,6 +4024,10 @@ const READ_ONLY_CACHE_OK: &[&str] = &[
 ];
 
 fn read_only_tool_allowed(tool: &str) -> bool {
+    // Artist membership is a read-scoped operation reserved for the library owner.
+    if tool == "library_artists_by_area" {
+        return false;
+    }
     if CACHING_TOOLS.contains(&tool) {
         READ_ONLY_CACHE_OK.contains(&tool)
     } else {
@@ -4899,9 +4909,7 @@ fn run() -> Result<(), CliError> {
         }
         Action::Terminal(options) => return terminal::run(options, &g),
         a if g.read_only && is_mutating(a) => {
-            return Err(CliError::Usage(
-                "refused: this command changes app state and --read-only was given".into(),
-            ))
+            return Err(CliError::Usage(READ_ONLY_REFUSAL.into()));
         }
         _ => {}
     }
@@ -6374,7 +6382,9 @@ mod tests {
                 .iter()
                 .any(|effect| effect == "CacheWrite");
             let read = tool["scope"] == "read";
-            let allowed = read && (!caches || READ_ONLY_CACHE_OK.contains(&name));
+            let allowed = read
+                && (!caches || READ_ONLY_CACHE_OK.contains(&name))
+                && name != "library_artists_by_area";
             assert_eq!(PURE_READ_TOOLS.contains(&name), read && !caches, "{name}");
             assert_eq!(CACHING_TOOLS.contains(&name), read && caches, "{name}");
             assert_eq!(
@@ -6430,6 +6440,7 @@ mod tests {
                 "queue_tracks",
                 "get_catalog_work",
                 "get_device_sync_status",
+                "library_artists_by_area",
                 "future_tool",
             ] {
                 assert!(matches!(
@@ -6445,6 +6456,7 @@ mod tests {
             "list_playlists",
             "get_playlist",
             "get_artist_profile",
+            "get_regional_song_chart",
         ] {
             assert!(read_only_tool_allowed(tool), "{tool}");
         }
