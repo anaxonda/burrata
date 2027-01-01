@@ -93,18 +93,6 @@
     {:else if stations.length}These stations have not reported map locations.
     {:else}Search a country or station to see reported locations.{/if}
   </p>
-  {#if selected}
-    <ul class="map-stations" id={selectedStationsId} aria-label="Stations at selected location" tabindex="-1" bind:this={selectedStations}>
-      {#each selected.stations as station (station.id)}
-        <li>
-          <button type="button" class="open-station" onclick={() => onOpen(station)}>
-            {station.name}{#if station.location?.region || station.country}<small>{[station.location?.region, station.country].filter(Boolean).join(", ")}</small>{/if}
-          </button>
-          {#if onPlay}<button type="button" aria-label={`Play ${station.name} from map`} onclick={() => onPlay?.(station)}>Play</button>{/if}
-        </li>
-      {/each}
-    </ul>
-  {/if}
   <div class="map-controls" role="group" aria-label="Station map controls">
     <div class="map-control-group" role="group" aria-label="Map view">
       <button type="button" aria-pressed={projection === "map"} onclick={() => { selectedId = ""; onProjection("map"); }}>Map</button>
@@ -126,6 +114,18 @@
       <button type="button" onclick={() => changeView(worldView)}>Reset view</button>
     {/if}
   </div>
+  {#if selected}
+    <ul class="map-stations" id={selectedStationsId} aria-label="Stations at selected location" tabindex="-1" bind:this={selectedStations}>
+      {#each selected.stations as station (station.id)}
+        <li>
+          <button type="button" class="open-station" onclick={() => onOpen(station)}>
+            {station.name}{#if station.location?.region || station.country}<small>{[station.location?.region, station.country].filter(Boolean).join(", ")}</small>{/if}
+          </button>
+          {#if onPlay}<button type="button" aria-label={`Play ${station.name} from map`} onclick={() => onPlay?.(station)}>Play</button>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
 </div>
 
 <style>
@@ -144,7 +144,7 @@
   .map-pin.pin-active { background: #e6f8f3; color: #184638; }
   .map-pin:focus-visible { z-index: 1; outline: 2px solid #fff; outline-offset: 2px; }
   .map-status { margin: 8px 0; color: var(--muted); font-size: 12px; }
-  .map-stations { margin: 0; padding: 0; list-style: none; }
+  .map-stations { margin: 8px 0 0; padding: 0; list-style: none; }
   .map-stations li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
   .map-stations button { min-height: 44px; }
   .open-station { display: grid; text-align: start; overflow-wrap: anywhere; }

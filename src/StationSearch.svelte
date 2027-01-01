@@ -1,7 +1,16 @@
 <script lang="ts" module>
   import type { RadioStation } from "./RadioView.svelte";
   import type { MapProjection, MapView } from "./lib/radio-map";
-  export type StationSearchDraft = { query: string; country: string; tag: string; region?: string; mapOpen?: boolean; mapView?: MapView; mapProjection?: MapProjection };
+  type StationSearchFilters = { query: string; country: string; tag: string };
+  export type StationSearchDraft = StationSearchFilters & {
+    region?: string; mapOpen?: boolean; mapView?: MapView; mapProjection?: MapProjection;
+    /** The completed result's filters, when the editable draft has changed. */
+    resultFilters?: StationSearchFilters;
+  };
+
+  function sameFilters(a: StationSearchFilters | undefined, b: StationSearchFilters): boolean {
+    return a !== undefined && a.query === b.query && a.country === b.country && a.tag === b.tag;
+  }
   export type StationSearchState = StationSearchDraft & { /** Null until a search has answered. */ found: RadioStation[] | null };
 
   type RadioMapComponent = typeof import("./RadioStationMap.svelte").default;
@@ -42,8 +51,10 @@
   let mapProjection = $state<MapProjection>(kept?.mapProjection ?? "map");
   let searchResults = $state<RadioStation[]>(kept?.found ?? []);
   let searching = $state(false);
-  let searched = $state(Boolean(kept?.found));
-  let error = $state("");
+  let resultFilters = $state.raw<StationSearchFilters | undefined>(kept?.found
+    ? kept.resultFilters ?? { query: kept.query, country: kept.country, tag: kept.tag }
+    : undefined);
+  let failedFilters = $state.raw<StationSearchFilters>();
   let disposed = false;
   let searchRequest = 0;
   let searchLayout: HTMLElement;
@@ -53,17 +64,22 @@
   const mapId = `${queryId}-map`;
   const mapHeadingId = `${mapId}-title`;
 
-  const regions = $derived([...new Set(searchResults.flatMap(row => row.location?.region ? [row.location.region] : []))]
+  const filters = $derived({ query: searchQuery.trim(), country: countryFilter.trim(), tag: tagFilter.trim() });
+  const searched = $derived(sameFilters(resultFilters, filters));
+  const unavailable = $derived(sameFilters(failedFilters, filters));
+  const currentResults = $derived(searched ? searchResults : []);
+  const regions = $derived([...new Set(currentResults.flatMap(row => row.location?.region ? [row.location.region] : []))]
     .sort((a, b) => a.localeCompare(b)));
-  const shown = $derived(regionFilter ? searchResults.filter(station => station.location?.region === regionFilter) : searchResults);
+  const shown = $derived(regionFilter ? currentResults.filter(station => station.location?.region === regionFilter) : currentResults);
   const canFilterRegion = $derived(regions.length > 1 ||
-    (regions.length === 1 && searchResults.some(station => !station.location?.region)));
-  const canSearch = $derived(Boolean(searchQuery.trim() || countryFilter.trim() || tagFilter.trim()));
+    (regions.length === 1 && currentResults.some(station => !station.location?.region)));
+  const canSearch = $derived(Boolean([...filters.query].length >= 2 || filters.country || filters.tag));
 
   onDestroy(() => { disposed = true; searchRequest++; });
   function draft(): StationSearchDraft {
     return {
-      query: searchQuery.trim(), country: countryFilter.trim(), tag: tagFilter.trim(),
+      ...filters,
+      ...(resultFilters && !searched ? { resultFilters } : {}),
       ...(regionFilter ? { region: regionFilter } : {}), ...(mapOpen ? { mapOpen: true } : {}),
       ...(mapView !== worldView ? { mapView } : {}),
       ...(mapProjection !== "map" ? { mapProjection } : {}),
@@ -72,23 +88,24 @@
   function announceDraft() { onDraft?.(draft()); }
 
   async function searchStations() {
-    if (!canSearch) return;
-    const { query, country, tag } = draft();
+    if (!canSearch || searching) return;
+    const submitted = filters;
+    const { query, country, tag } = submitted;
     const request = ++searchRequest;
+    const current = () => !disposed && request === searchRequest && sameFilters(submitted, filters);
     searching = true;
-    searched = false;
-    error = "";
+    failedFilters = undefined;
     try {
       const found = await call<RadioStation[]>("search_radio_stations", { query, country: country || null, tag: tag || null, limit: 20 });
-      if (!disposed && request === searchRequest) {
+      if (current()) {
         searchResults = found;
+        resultFilters = submitted;
         regionFilter = "";
         mapView = mapOpen && country ? defaultLocationView(found) : worldView;
-        searched = true;
         onFound?.({ ...draft(), found });
       }
-    } catch (failure) {
-      if (!disposed && request === searchRequest) error = String(failure);
+    } catch {
+      if (current()) failedFilters = submitted;
     } finally {
       if (!disposed && request === searchRequest) searching = false;
     }
@@ -178,7 +195,7 @@
       </section>
     {/if}
     <div class="station-search-results" aria-busy={searching}>
-      {#if map && (searchResults.length || regionFilter)}
+      {#if map && searched && (currentResults.length || regionFilter)}
         <div class="station-results-heading">
           <h2>Stations</h2>
           {#if canFilterRegion || regionFilter}
@@ -192,15 +209,21 @@
           {/if}
         </div>
       {/if}
-      {#if error}<p role="alert" class="error">{error}</p>{/if}
+      {#if unavailable}<p role="alert" class="error">The station directory is unavailable. Try again.</p>{/if}
       {#if shown.length}
         {@render results(shown)}
       {:else if searching}
         <p class="radio-empty" role="status">Searching for stations…</p>
-      {:else if searched}
-        <p class="radio-empty" role="status">No matching stations. Try another country, genre, or name.</p>
-      {:else if map && !error && !mapOpen && emptyHint}
-        <p class="radio-empty">{emptyHint}</p>
+      {:else if !unavailable}
+        {#if searched}
+          <p class="radio-empty" role="status">No matching stations. Try another country, genre, or name.</p>
+        {:else if !canSearch && filters.query}
+          <p class="radio-empty">Enter at least two characters, or choose a country or genre.</p>
+        {:else if resultFilters}
+          <p class="radio-empty">Search to update station results.</p>
+        {:else if map && !mapOpen && emptyHint}
+          <p class="radio-empty">{emptyHint}</p>
+        {/if}
       {/if}
     </div>
   </div>

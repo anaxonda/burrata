@@ -64,6 +64,86 @@ describe("RadioView for a guest", () => {
     expect(mocks.call.mock.calls.map(([command]) => command)).toEqual(["search_radio_stations","resolve_radio_station_artwork"]);
   });
 
+  it("keeps radio results with their submitted filters through edits and restoration", async () => {
+    const onSearch = vi.fn(), onDraft = vi.fn(), onOpen = vi.fn();
+    let finishSearch!: (rows: RadioStation[]) => void;
+    mocks.call.mockImplementationOnce(() => new Promise<RadioStation[]>(resolve => { finishSearch = resolve; }));
+    const directory = { search: { ...nothing, country: "CA", found: [found] }, onSearch, onDraft, onOpen,
+      resolveLogo: vi.fn().mockResolvedValue(null) };
+    await show({ directory });
+    const country = document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!;
+    const setCountry = (code: string) => {
+      country.value = code;
+      country.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    setCountry("FR");
+    await settle();
+    expect(document.body.textContent).not.toContain("Jazz Harbour");
+    expect(onDraft).toHaveBeenLastCalledWith({
+      query: "", country: "FR", tag: "", resultFilters: { query: "", country: "CA", tag: "" },
+    });
+    document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(mocks.call).toHaveBeenCalledWith("search_radio_stations", { query: "", country: "FR", tag: null, limit: 20 });
+
+    setCountry("DE");
+    finishSearch([{ ...found, name: "Old France result" }]);
+    await settle();
+    expect(onSearch).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("Old France result");
+    expect(document.body.textContent).toContain("Search to update station results.");
+
+    const restored = { ...onDraft.mock.lastCall![0], found: [found] };
+    cleanup?.();
+    await show({ directory: { ...directory, search: restored } });
+    expect(document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!.value).toBe("DE");
+    expect(document.body.textContent).not.toContain("Jazz Harbour");
+  });
+
+  it("distinguishes a genuine empty radio search from an unavailable directory", async () => {
+    mocks.call.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("Synthetic directory outage"));
+    const onSearch = vi.fn();
+    await show({ directory: { search: { ...nothing, query: "jazz" }, onSearch, onOpen: vi.fn() } });
+    const form = document.querySelector<HTMLFormElement>(".station-search")!;
+    const submit = () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    submit();
+    await settle();
+    expect(document.body.textContent).toContain("No matching stations.");
+    expect(onSearch).toHaveBeenCalledOnce();
+
+    submit();
+    await settle();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("The station directory is unavailable.");
+    expect(document.body.textContent).not.toContain("No matching stations.");
+    expect(onSearch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps map zoom reachable before the stations in a dense cluster", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const onDraft = vi.fn();
+    try {
+      const clustered = Array.from({ length: 20 }, (_, index) => ({
+        ...found, id: `rb:550e8400-e29b-41d4-a716-${String(index).padStart(12, "0")}`, name: `Harbour ${index}`,
+        location: { latitude: 44, longitude: -72 },
+      }));
+      await show({ directory: {
+        search: { ...nothing, query: "Harbour", found: clustered, mapOpen: true },
+        onOpen: vi.fn(), onSearch: vi.fn(), onDraft, resolveLogo: vi.fn().mockResolvedValue(null),
+      } });
+      await import("./RadioStationMap.svelte");
+      await settle();
+      document.querySelector<HTMLButtonElement>('[aria-label="20 stations near this location"]')!.click();
+      await settle();
+      const zoom = document.querySelector<HTMLButtonElement>('[aria-label="Zoom in"]')!;
+      const selected = document.querySelector('[aria-label="Stations at selected location"]')!;
+      expect(selected.querySelectorAll("li")).toHaveLength(20);
+      expect(zoom.compareDocumentPosition(selected) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      zoom.click();
+      await settle();
+      expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ mapView: expect.objectContaining({ zoom: 2 }) }));
+      expect(document.querySelector('[aria-label="Pan west"]')).not.toBeNull();
+    } finally { canvas.mockRestore(); }
+  });
+
   it("browses a country without a station name and narrows its results by reported region", async () => {
     const quebec = { ...found, location: { region: "Québec", latitude: 46.8, longitude: -71.2 } };
     const ontario = { ...found, id: "rb:158796ee-34db-4310-b9b0-d59cfb462135", name: "Lake City", location: { region: "Ontario" } };

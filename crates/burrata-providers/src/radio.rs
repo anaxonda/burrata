@@ -672,102 +672,120 @@ pub async fn search_radio_stations(
         return Err("Enter at least two search characters, or filter by country or tag".into());
     }
     let limit = limit.unwrap_or(20).clamp(1, 50);
-    let mut query_variants = query
-        .map(radio_query_variants)
-        .unwrap_or_else(|| vec![String::new()]);
-    while query_variants.len() < 3 {
-        query_variants.push(query_variants.last().cloned().unwrap_or_default());
-    }
-    let request_count = query_variants.len().min(3);
     let client = radio_http_client(Duration::from_secs(9))?;
-    let mut last_error = None;
-    let mut succeeded = false;
-    let mut stations = Vec::<(i32, usize, RadioDirectoryResult)>::new();
-    let mut station_indexes = std::collections::HashMap::<String, usize>::new();
-    let mut order = 0usize;
-    let mut working_mirror = None;
-    for attempt in 0..request_count {
-        // Mirrors can be briefly out of sync. Once one mirror returns valid
-        // JSON, run every candidate query against that same index rather than
-        // mixing result sets from replicas with different availability.
-        let mirror_index = radio_mirror_for_attempt(attempt, working_mirror);
-        let server = RADIO_BROWSER_SERVERS[mirror_index];
-        let mut request = client
-            .get(format!("{server}/json/stations/search"))
-            .query(&[
-                ("hidebroken", "true"),
-                ("limit", "50"),
-                ("order", "votes"),
-                ("reverse", "true"),
-            ]);
-        if !query_variants[attempt].is_empty() {
-            request = request.query(&[("name", query_variants[attempt].as_str())]);
+    let rows = search_directory_with(query, limit, |mirror_index, variant| {
+        let country = country.as_deref();
+        let tag = tag.as_deref();
+        let client = &client;
+        async move {
+            let server = RADIO_BROWSER_SERVERS[mirror_index];
+            let mut request = client
+                .get(format!("{server}/json/stations/search"))
+                .query(&[
+                    ("hidebroken", "true"),
+                    ("limit", "50"),
+                    ("order", "votes"),
+                    ("reverse", "true"),
+                ]);
+            if !variant.is_empty() {
+                request = request.query(&[("name", variant.as_str())]);
+            }
+            if let Some(value) = country {
+                let field = if is_country_code(value) {
+                    "countrycode"
+                } else {
+                    "country"
+                };
+                request = request.query(&[(field, value)]);
+            }
+            if let Some(value) = tag {
+                request = request.query(&[("tag", value)]);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|error| format!("Radio Browser search failed: {error}"))?;
+            read_limited_json(response, MAX_RADIO_METADATA_BYTES * 16).await
         }
-        if let Some(value) = country.as_deref() {
-            let field = if is_country_code(value) {
-                "countrycode"
-            } else {
-                "country"
-            };
-            request = request.query(&[(field, value)]);
-        }
-        if let Some(value) = tag.as_deref() {
-            request = request.query(&[("tag", value)]);
-        }
-        match request.send().await {
-            Ok(response) => match read_limited_json::<Vec<RadioBrowserStation>>(
-                response,
-                MAX_RADIO_METADATA_BYTES * 16,
-            )
-            .await
-            {
-                Ok(entries) => {
-                    succeeded = true;
-                    working_mirror = Some(mirror_index);
-                    for entry in entries.into_iter().take(RADIO_NAME_CANDIDATES) {
-                        let row = RadioDirectoryResult::from(entry);
-                        let station = &row.station;
-                        if !is_directory_station_id(&station.id)
-                            || validate_stream_url(&station.stream_url).is_err()
-                        {
-                            continue;
-                        }
-                        let score = radio_station_match_score(query.unwrap_or_default(), station);
-                        if score < 0 {
-                            continue;
-                        }
-                        if let Some(index) = station_indexes.get(&station.id).copied() {
-                            if score > stations[index].0 {
-                                stations[index].0 = score;
-                            }
-                        } else {
-                            station_indexes.insert(station.id.clone(), stations.len());
-                            stations.push((score, order, row));
-                            order += 1;
-                        }
-                    }
-                    if query.is_none() {
-                        break;
-                    }
-                }
-                Err(error) => last_error = Some(error),
-            },
-            Err(error) => last_error = Some(format!("Radio Browser search failed: {error}")),
-        }
-    }
-    if !succeeded {
-        return Err(last_error.unwrap_or_else(|| "Radio Browser servers are unavailable".into()));
-    }
-    stations.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-    let rows: Vec<_> = stations
-        .into_iter()
-        .take(limit)
-        .map(|(_, _, station)| station)
-        .collect();
+    })
+    .await?;
     if !burrata_store::storage::is_guest_call() {
         remember_directory_results(rows.iter().map(|row| &row.station));
     }
     Ok(rows)
+}
+
+const MAX_RADIO_SEARCH_REQUESTS: usize = 3;
+
+async fn search_directory_with<F, Fut>(
+    query: Option<&str>,
+    limit: usize,
+    mut fetch: F,
+) -> Result<Vec<RadioDirectoryResult>, String>
+where
+    F: FnMut(usize, String) -> Fut,
+    Fut: Future<Output = Result<Vec<RadioBrowserStation>, String>>,
+{
+    let mut variants = query
+        .map(radio_query_variants)
+        .unwrap_or_else(|| vec![String::new()]);
+    // Keep the spare attempts for a failed lookup, including searches with one variant.
+    while variants.len() < MAX_RADIO_SEARCH_REQUESTS {
+        variants.push(variants.last().cloned().unwrap_or_default());
+    }
+    let mut completed = HashSet::new();
+    let mut last_error = None;
+    let mut stations = Vec::<(i32, usize, RadioDirectoryResult)>::new();
+    let mut station_indexes = std::collections::HashMap::<String, usize>::new();
+    let mut working_mirror = None;
+    for (attempt, variant) in variants.iter().take(MAX_RADIO_SEARCH_REQUESTS).enumerate() {
+        if completed.contains(variant) {
+            continue;
+        }
+        // Once a mirror answers, use the same index for the remaining spellings.
+        let mirror_index = radio_mirror_for_attempt(attempt, working_mirror);
+        let entries = match fetch(mirror_index, variant.clone()).await {
+            Ok(entries) => entries,
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        };
+        completed.insert(variant.clone());
+        working_mirror = Some(mirror_index);
+        for entry in entries.into_iter().take(RADIO_NAME_CANDIDATES) {
+            let row = RadioDirectoryResult::from(entry);
+            let station = &row.station;
+            if !is_directory_station_id(&station.id)
+                || validate_stream_url(&station.stream_url).is_err()
+            {
+                continue;
+            }
+            let score = radio_station_match_score(query.unwrap_or_default(), station);
+            if score < 0 {
+                continue;
+            }
+            if let Some(index) = station_indexes.get(&station.id).copied() {
+                if score > stations[index].0 {
+                    stations[index].0 = score;
+                }
+            } else {
+                let index = stations.len();
+                station_indexes.insert(station.id.clone(), index);
+                stations.push((score, index, row));
+            }
+        }
+    }
+    // An empty result is conclusive only when every intended query answered.
+    if stations.is_empty() && variants.iter().any(|variant| !completed.contains(variant)) {
+        return Err(last_error.unwrap_or_else(|| "Radio Browser servers are unavailable".into()));
+    }
+    stations.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    Ok(stations
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, station)| station)
+        .collect())
 }
 
 /// Whether `station_id` names an entry of the public directory (`rb:<uuid>`), in the one spelling
@@ -2087,6 +2105,72 @@ mod tests {
         // next replica once; then keep all remaining queries on that replica.
         assert_eq!(radio_mirror_for_attempt(1, None), 1);
         assert_eq!(radio_mirror_for_attempt(2, Some(1)), 1);
+    }
+
+    #[tokio::test]
+    async fn radio_search_skips_successful_duplicate_requests_and_preserves_failover() {
+        for query in [None, Some("Harbour")] {
+            for failed_mirrors in [0, 1, 2, 3] {
+                let mut requests = Vec::new();
+                let result = search_directory_with(query, 20, |mirror, variant| {
+                    requests.push((mirror, variant));
+                    std::future::ready(if mirror < failed_mirrors {
+                        Err("Synthetic directory outage".to_owned())
+                    } else {
+                        Ok(vec![])
+                    })
+                })
+                .await;
+                let expected_count = (failed_mirrors + 1).min(MAX_RADIO_SEARCH_REQUESTS);
+                assert_eq!(
+                    requests,
+                    (0..expected_count)
+                        .map(|mirror| (mirror, query.unwrap_or_default().to_owned()))
+                        .collect::<Vec<_>>()
+                );
+                if failed_mirrors == MAX_RADIO_SEARCH_REQUESTS {
+                    assert_eq!(result.unwrap_err(), "Synthetic directory outage");
+                } else {
+                    assert!(result.unwrap().is_empty());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn radio_search_preserves_distinct_variants_and_reports_incomplete_empty_searches() {
+        let variants = radio_query_variants("France Inter");
+        assert_eq!(variants.len(), MAX_RADIO_SEARCH_REQUESTS);
+        for include_station in [false, true] {
+            let mut requests = Vec::new();
+            let result = search_directory_with(Some("France Inter"), 20, |mirror, variant| {
+                let answer = match requests.len() {
+                    0 if include_station => Ok(vec![serde_json::from_value(json!({
+                        "stationuuid":"550e8400-e29b-41d4-a716-446655440000",
+                        "name":"France Inter", "url":"https://streams.example.test/inter"
+                    }))
+                    .unwrap()]),
+                    1 => Err("Synthetic variant outage".to_owned()),
+                    _ => Ok(vec![]),
+                };
+                requests.push((mirror, variant));
+                std::future::ready(answer)
+            })
+            .await;
+            assert_eq!(
+                requests,
+                variants
+                    .iter()
+                    .cloned()
+                    .map(|variant| (0, variant))
+                    .collect::<Vec<_>>()
+            );
+            if include_station {
+                assert_eq!(result.unwrap()[0].station.name, "France Inter");
+            } else {
+                assert_eq!(result.unwrap_err(), "Synthetic variant outage");
+            }
+        }
     }
 
     #[test]
