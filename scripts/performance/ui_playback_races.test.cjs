@@ -45,7 +45,8 @@ function context() {
     normalizeArtistLookup: value => value.toLowerCase().trim(),
     matchArtistPlaybackSources: async tracks => tracks, selected: null,
     remotePlaylistOrigins: new Map(), rememberRemoteOrigins: known => known,
-    playViewOverride: null, capabilities: () => ({}), classicalOnly: false, localPageOptions: () => ({}), historySearchOptions: () => ({}),
+    playViewOverride: null, capabilities: () => ({}), classicalOnly: false, localPageTotal: 0,
+    localPageOptions: () => ({}), historySearchOptions: () => ({}),
   };
   vm.createContext(value);
   vm.runInContext(javascript, value);
@@ -166,5 +167,38 @@ const track = id => ({
     assert.equal(JSON.stringify(app.commands[0]), JSON.stringify({ action: "select", index: 0, expectedQueueRevision: 25, expectedEntryId: "entry-25", loudnessAlbumResource: null, trackSelection: true }));
   }
 
-  console.log("UI playback race and queue occurrence regression checks passed (8 cases).");
+  {
+    const app = context();
+    const row = track("first-loaded");
+    app.view = "library";
+    app.sorted = [row];
+    app.localPageTotal = 2;
+    app.localPageOptions = () => ({ releaseFrom: "1985", releaseTo: "1986-07" });
+    app.nativeSnapshot = { queue: [row], queueRevision: 26, queueEntryIds: ["entry-26"] };
+    await app.startPreview(row, false, false, app.sorted, 0);
+    assert.equal(app.commands.length, 1);
+    const [command] = app.commands;
+    assert.equal(command.action, "play", "a matching one-song queue cannot stand in for a partial library page");
+    assert.deepEqual({ ...command.fromView }, {
+      view: "library", startTrackId: row.id, startIndex: 0, releaseFrom: "1985", releaseTo: "1986-07",
+    });
+  }
+
+  {
+    const app = context();
+    const row = track("browser-loaded");
+    app.view = "library";
+    app.sorted = [row];
+    app.localPageTotal = 2;
+    app.capabilities = () => ({ browserAudio: true });
+    app.localPageOptions = () => assert.fail("browser audio must use loaded tracks");
+    await app.startPreview(row, false, false, app.sorted, 0);
+    assert.equal(app.commands.length, 1);
+    const [command] = app.commands;
+    assert.equal(command.action, "play");
+    assert.equal(command.fromView, undefined);
+    assert.deepEqual(command.tracks.map(item => item.id), [row.id]);
+  }
+
+  console.log("UI playback race, view expansion and queue occurrence regression checks passed.");
 })().catch(failure => { console.error(failure); process.exitCode = 1; });
