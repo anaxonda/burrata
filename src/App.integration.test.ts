@@ -15094,7 +15094,14 @@ describe("native playback frontend", () => {
     const shortcut = document.querySelector<HTMLButtonElement>(".search-panel .intent")!;
     expect(shortcut.textContent).toContain("Browse radio stations in Canada");
     shortcut.click();
-    await waitFor(() => expect(document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')?.value).toBe("CA"));
+    // The country arrives as a chosen filter: the button is marked and it is removable in the filter window.
+    const filters = () => document.querySelector<HTMLButtonElement>('[aria-label="Country and genre"]');
+    await waitFor(() => expect(filters()?.classList.contains("active")).toBe(true));
+    filters()!.click();
+    await settle();
+    expect([...document.querySelectorAll('.filter-panel .fp-chip[aria-pressed="true"]')].map(chip => chip.textContent?.replace("✕", "").trim())).toContain("Canada");
+    filters()!.click();
+    await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search internet radio"]')?.value).toBe("");
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
     await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe(draft));
