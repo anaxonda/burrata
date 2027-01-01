@@ -37,14 +37,21 @@ async fn album_of(ctx: &crate::ServiceCtx, track: &Track) -> Result<Option<Album
     };
     let credentials = crate::artist_support::artist_credentials(ctx.connections.clone()).await?;
     let release = destination.release;
-    let songs = crate::shared::release_tracks(
-        &ctx.store,
-        &ctx.artists,
-        &release,
-        Some(&destination.artist),
-        &credentials,
-    )
-    .await?;
+    // Reviews must not upsert tracks just by opening and cancelling a preview.
+    let songs = if burrata_store::storage::catalog_request_is_read_only() {
+        ctx.artists
+            .get_release_tracks_with_artist_hint(&release, Some(&destination.artist), &credentials)
+            .await?
+    } else {
+        crate::shared::release_tracks(
+            &ctx.store,
+            &ctx.artists,
+            &release,
+            Some(&destination.artist),
+            &credentials,
+        )
+        .await?
+    };
     let artists = release
         .credits
         .iter()

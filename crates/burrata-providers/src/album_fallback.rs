@@ -29,6 +29,11 @@ use std::{
     time::Duration,
 };
 
+#[path = "album_playlist_link.rs"]
+pub mod playlist_link;
+
+static WRITING: Mutex<()> = Mutex::new(());
+
 const DAY: u64 = 24 * 60 * 60;
 /// How long found sources are used, and how long a refused song skips the ordinary search.
 const FOUND_TTL: u64 = 30 * DAY;
@@ -119,6 +124,8 @@ pub struct Album {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Decided {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<playlist_link::Binding>,
     chosen: Option<String>,
     refused: Vec<String>,
     // Keep the song mapping even when the discovery cache expires. A full
@@ -161,9 +168,26 @@ fn read<T: serde::de::DeserializeOwned>(store: &Store, key: &str) -> Option<T> {
 }
 
 fn decided(store: &Store, track: &Track) -> Decided {
-    let all = store.get_json_preference(DECISIONS).ok().flatten();
-    album_key(track)
-        .and_then(|key| serde_json::from_value(all?.get(&key)?.clone()).ok())
+    let mut result = album_key(track)
+        .map(|key| decision_for_key(store, &key))
+        .unwrap_or_default();
+    // The same playlist can also surface in ordinary discovery after a
+    // refusal. Apply edition-local vetoes here, never copy them to the
+    // broader artist/title preference on write.
+    if let Some(key) = playlist_link::edition(track) {
+        let scoped = decision_for_key(store, &key);
+        result.refused.extend(scoped.refused);
+        result.chosen = result.chosen.filter(|id| !result.refused.contains(id));
+    }
+    result
+}
+
+fn decision_for_key(store: &Store, key: &str) -> Decided {
+    store
+        .get_json_preference(DECISIONS)
+        .ok()
+        .flatten()
+        .and_then(|all| serde_json::from_value(all.get(key)?.clone()).ok())
         .unwrap_or_default()
 }
 
@@ -184,6 +208,7 @@ pub fn clean_decisions(value: Value) -> Option<Value> {
         })
         .filter_map(|(key, value)| {
             let mut decided: Decided = serde_json::from_value(value.clone()).ok()?;
+            decided.link = decided.link.filter(|binding| binding.valid(key));
             decided.chosen = decided.chosen.filter(id);
             decided.refused.retain(id);
             decided.refused.truncate(MAX_REFUSED);
@@ -267,9 +292,25 @@ pub fn sources_of(store: &Store, track: &Track, album: &Album) -> Value {
 
 /// The user's choice for the album, or else the first certain source.
 fn chosen_source(store: &Store, track: &Track) -> Option<(AlbumSource, SongSource)> {
+    let decided = decided(store, track);
+    let discovered = || discovered_source(store, track, &decided);
+    if decided.chosen.is_some() {
+        if let Some(pair) =
+            discovered().filter(|(source, _)| Some(&source.id) == decided.chosen.as_ref())
+        {
+            return Some(pair);
+        }
+    }
+    playlist_link::selected(store, track, &decided).or_else(discovered)
+}
+
+fn discovered_source(
+    store: &Store,
+    track: &Track,
+    decided: &Decided,
+) -> Option<(AlbumSource, SongSource)> {
     let album = known_album(store, track)?;
     let place = place(&album, track)?;
-    let decided = decided(store, track);
     let song = |source: &AlbumSource| source.songs.iter().find(|s| s.song == place).cloned();
     let chosen = album
         .sources
@@ -319,10 +360,12 @@ fn unsure(store: &Store, track: &Track) -> bool {
 /// `choose` a source for the songs of this album that have none, `refuse` it ("Not the right
 /// song"), or `clear` either.
 pub fn decide(store: &Store, track: &Track, id: &str, decision: &str) -> Result<(), String> {
-    static WRITING: Mutex<()> = Mutex::new(());
     let key = album_key(track).ok_or("This song has no album")?;
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut decided = decided(store, track);
+    if playlist_link::change_refusal(store, track, id, decision)? {
+        return Ok(());
+    }
+    let mut decided = decision_for_key(store, &key);
     let album = known_album(store, track);
     let known = album.as_ref().and_then(|album| {
         album
@@ -356,6 +399,10 @@ pub fn decide(store: &Store, track: &Track, id: &str, decision: &str) -> Result<
         "clear" => {}
         _ => return Err("decision must be choose, refuse or clear".into()),
     }
+    save_decision(store, key, decided)
+}
+
+fn save_decision(store: &Store, key: String, mut decided: Decided) -> Result<(), String> {
     let extra = decided.refused.len().saturating_sub(MAX_REFUSED);
     decided.refused.drain(..extra);
     decided
@@ -365,7 +412,7 @@ pub fn decide(store: &Store, track: &Track, id: &str, decision: &str) -> Result<
         Some(Value::Object(all)) => all,
         _ => Default::default(),
     };
-    if decided.chosen.is_none() && decided.refused.is_empty() {
+    if decided.chosen.is_none() && decided.refused.is_empty() && decided.link.is_none() {
         all.remove(&key);
     } else {
         if all.len() >= MAX_DECIDED_ALBUMS && !all.contains_key(&key) {
@@ -392,6 +439,11 @@ fn candidate(source: &AlbumSource, song: &SongSource) -> Candidate {
         }})),
         ..Candidate::default()
     };
+    if source.kind == playlist_link::KIND {
+        let meta = &mut candidate.source_metadata.as_mut().unwrap()[METADATA];
+        meta["kind"] = json!("playlist");
+        meta["linked"] = json!(true);
+    }
     crate::radio_song::mark_unverified(&mut candidate);
     candidate
 }
@@ -414,10 +466,10 @@ pub fn is_album_match(candidate: &Candidate) -> bool {
 /// by itself takes those for this song, whoever finds them.
 pub(crate) fn refused_videos(store: &Store, track: &Track) -> Vec<String> {
     let decision = decided(store, track);
+    let mut videos = playlist_link::refused(store, track);
     if decision.refused.is_empty() {
-        return Vec::new();
+        return videos.into_iter().collect();
     }
-    let mut videos = HashSet::new();
     for rows in decision.recordings.values() {
         if let Some(index) = song_index(
             rows.iter().map(|row| &row.song),
@@ -562,6 +614,11 @@ pub(crate) async fn find_traced(
     trace: Option<&crate::playback_sources::SourceTrace>,
 ) -> (Option<Candidate>, LookupOutcome, bool) {
     note_checked(store, track);
+    if let Some(candidate) = remembered(store, track) {
+        note_unsure(&track.id, false);
+        return (Some(candidate), LookupOutcome::Matched, true);
+    }
+    playlist_link::refresh_missing(store, &lookup, track);
     let Some(key) = found_key(store, track) else {
         return (None, LookupOutcome::Unavailable, false);
     };
@@ -641,11 +698,14 @@ pub(crate) fn mark(candidate: Option<&mut Candidate>, chosen: &Candidate) {
 /// `candidate` with its mark, when it came from here: a refreshed address replaces what is known
 /// about a candidate but proves nothing new about it.
 pub(crate) fn marked(store: &Store, track: &Track, playing: &Candidate) -> Option<Candidate> {
-    if is_album_match(playing) {
-        return Some(playing.clone());
+    // Use the host's mapping on refresh, including when a caller supplied
+    // metadata without the stricter linked-playlist marker.
+    if let Some((source, song)) = chosen_source(store, track) {
+        if playing.id == format!("youtube:{}", song.video_id) {
+            return Some(candidate(&source, &song));
+        }
     }
-    let (source, song) = chosen_source(store, track)?;
-    Some(candidate(&source, &song)).filter(|source| source.id == playing.id)
+    is_album_match(playing).then(|| playing.clone())
 }
 
 /// Whether `candidate` may still play for this song: not after the user refused its source.
@@ -656,6 +716,9 @@ pub fn still_used(store: &Store, track: &Track, candidate: &Candidate) -> bool {
 /// Whether this is what the song plays from here, so that a refreshed address needs no proof that
 /// it is the recording. The mark alone may come from outside.
 pub(crate) fn is_source_of(store: &Store, track: &Track, candidate: &Candidate) -> bool {
+    if album_source(candidate).is_some_and(|m| m["linked"] == true) {
+        return playlist_link::still_selected(store, track, candidate);
+    }
     source_of(store, track, &candidate.id).is_some()
         && !refused_videos(store, track).contains(&candidate.id)
 }
@@ -1052,18 +1115,16 @@ fn anchored_slot(
     })
 }
 
-fn playlist_source(
-    id: &str,
+fn playlist_alignment(
     text: &PlaylistText,
     videos: &[Track],
     names: &Names,
     songs: &[AlbumSong],
-    tracks: &[Track],
     settings: &crate::models::Settings,
-) -> Option<(f64, AlbumSource)> {
-    if tracks.len() != songs.len() {
-        return None;
-    }
+) -> (
+    Vec<ListedVideo>,
+    Vec<burrata_core::album_alignment::SongVideo>,
+) {
     let listed: Vec<ListedVideo> = videos
         .iter()
         .map(|video| ListedVideo {
@@ -1083,6 +1144,22 @@ fn playlist_source(
         &refs(&names.albums),
         settings.album_playlist_lengths,
     );
+    (listed, found)
+}
+
+fn playlist_source(
+    id: &str,
+    text: &PlaylistText,
+    videos: &[Track],
+    names: &Names,
+    songs: &[AlbumSong],
+    tracks: &[Track],
+    settings: &crate::models::Settings,
+) -> Option<(f64, AlbumSource)> {
+    if tracks.len() != songs.len() {
+        return None;
+    }
+    let (listed, found) = playlist_alignment(text, videos, names, songs, settings);
     let bits = found.iter().map(|pair| pair.bits).fold(0.0, f64::max);
     let songs = found
         .iter()

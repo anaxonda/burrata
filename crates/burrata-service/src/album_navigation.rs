@@ -2467,6 +2467,11 @@ pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumRe
         let result = AlbumResolution::Resolved {
             destination: choice,
         };
+        // A read-only preview fetches this exact tracklist itself. Do not
+        // launch another request outside its deadline and read-only scope.
+        if burrata_store::storage::catalog_request_is_read_only() {
+            return Ok(result);
+        }
         tokio::spawn(async move {
             let verified = tokio::time::timeout(
                 std::time::Duration::from_secs(15),
