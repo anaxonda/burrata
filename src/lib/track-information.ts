@@ -19,6 +19,8 @@ export interface TrackArtistInformation {
 
 export interface TrackArtistInformationLoaderOptions {
   searchArtists: (name: string) => Promise<ArtistSearchPage>;
+  /** A faster search that may answer from a partial copy of the catalog. */
+  quickSearchArtists?: (name: string) => Promise<ArtistSearchPage>;
   getArtistProfile: (artist: ArtistRef) => Promise<ArtistProfile>;
   /** Optional read-only recording lookup for tracks without a direct artist ref. */
   lookupSpotifyArtist?: (id: string) => Promise<ArtistRef | null>;
@@ -190,12 +192,33 @@ function chooseExactArtist(page: ArtistSearchPage, name: string): ArtistRef | nu
     if (!entries) { entries = new Map(); byProvider.set(ref.provider, entries); }
     entries.set(ref.id, ref);
   }
+  // Discogs numbers artists who share a name; while MusicBrainz cannot say which one
+  // is meant, the unnumbered one could be a stranger.
+  const numbered = (page.results ?? []).some(result => result?.artist?.provider === "discogs"
+    && typeof result.name === "string" && normalizedName(result.name.replace(/ \(\d+\)$/, "")) === wanted
+    && normalizedName(result.name) !== wanted);
+  if (numbered && unansweredSearch(page)) byProvider.delete("discogs");
   for (const provider of ["musicbrainz", "discogs", "monochrome"] as const) {
     const matches = byProvider.get(provider);
     if (matches && matches.size > 1) return null;
     if (matches?.size === 1) return [...matches.values()][0]!;
   }
   return null;
+}
+
+/** The only Discogs artist of exactly this name, beside a MusicBrainz choice. Any
+ * numbered namesake makes it ambiguous. */
+function exactDiscogsArtist(page: ArtistSearchPage, name: string, chosen: ArtistRef | null): ArtistRef | null {
+  if (chosen?.provider !== "musicbrainz") return null;
+  const wanted = normalizedName(name);
+  const named = (page.results ?? []).filter(result => result?.artist?.provider === "discogs" && typeof result.name === "string"
+    && normalizedName(result.name.replace(/ \(\d+\)$/, "")) === wanted);
+  return named.length === 1 && normalizedName(named[0]!.name) === wanted && isArtistRef(named[0]!.artist) ? named[0]!.artist : null;
+}
+
+/** A catalog of this search did not answer, so its silence means nothing. */
+function unansweredSearch(page: ArtistSearchPage): boolean {
+  return (page.warnings ?? []).some(warning => /artist search failed/i.test(warning));
 }
 
 /** Creates a shared read-only artist profile loader for track detail surfaces. */
@@ -208,6 +231,7 @@ export function createTrackArtistInformationLoader(options: TrackArtistInformati
 
   async function resolve(track: Track, primary: TrackArtistCredit): Promise<ResolvedArtist | null> {
     let artist = primary.artist;
+    let fallback: ArtistRef | null = null;
     if (!artist && options.lookupSpotifyArtist) {
       const catalog = record(record(track.provenance).catalog);
       const entries = Array.isArray(catalog.artists) ? catalog.artists : [];
@@ -218,10 +242,15 @@ export function createTrackArtistInformationLoader(options: TrackArtistInformati
       if (catalog.verified === true && catalog.provider === "spotify" && matching.length === 1) artist = await options.lookupSpotifyArtist(record(matching[0]).id as string);
     }
     if (!artist) {
-      // One quick retry: a busy catalog must not turn into a permanent name-only page.
-      const page = await options.searchArtists(primary.name).catch(() => options.searchArtists(primary.name));
+      let page = await options.quickSearchArtists?.(primary.name).catch(() => null) ?? null;
+      // The partial copy may lack the artist; then the full search decides.
+      if (!page || !exactArtistCandidates(page, primary.name).length) {
+        // One quick retry: a busy catalog must not turn into a permanent name-only page.
+        page = await options.searchArtists(primary.name).catch(() => options.searchArtists(primary.name));
+      }
       artist = chooseExactArtist(page, primary.name);
-      let unanswered: unknown = null;
+      fallback = exactDiscogsArtist(page, primary.name, artist);
+      let unanswered: unknown = unansweredSearch(page) ? new Error("A catalog did not answer") : null;
       const unlessBusy = (failure: unknown) => { unanswered = failure ?? new Error("Catalog lookup failed"); return null; };
       if (!artist && options.lookupRecordingArtist) artist = await options.lookupRecordingArtist(track, primary.name, exactArtistCandidates(page, primary.name)).catch(unlessBusy);
       if (!artist && options.corroborateArtist) {
@@ -232,8 +261,14 @@ export function createTrackArtistInformationLoader(options: TrackArtistInformati
       if (!artist && unanswered) throw unanswered;
     }
     if (!artist || !isArtistRef(artist)) return null;
-    const profile = await options.getArtistProfile(artist);
-    return { artist, profile };
+    try {
+      return { artist, profile: await options.getArtistProfile(artist) };
+    } catch (error) {
+      // Another catalog may have a text about the artist of exactly this name.
+      const other = fallback && await options.getArtistProfile(fallback).catch(() => null);
+      if (!other?.biography) throw error;
+      return { artist: fallback!, profile: other };
+    }
   }
 
   return {

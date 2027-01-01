@@ -20,6 +20,10 @@ pub(crate) fn catalog_result(store: &Store, track: &Track) -> Result<Track, Stri
             store.remember_guest_catalog_track(track)?;
         }
         Ok(track.clone())
+    } else if track.provenance["partialMetadata"] == true {
+        // A partial copy never replaces what an earlier full read stored.
+        store.cache_missing_tracks(std::slice::from_ref(track))?;
+        Ok(store.get_track(&track.id)?.unwrap_or_else(|| track.clone()))
     } else {
         store.cache_track(track)
     }
@@ -239,6 +243,7 @@ pub async fn retry_download(
 }
 
 /// Tracks of a release from the right provider, saved to the library cache.
+/// Matching uses this; it reads the official catalog only.
 pub async fn release_tracks(
     store: &Store,
     artists: &ArtistService,
@@ -246,12 +251,38 @@ pub async fn release_tracks(
     artist: Option<&ArtistRef>,
     credentials: &ArtistCredentials,
 ) -> Result<Vec<Track>, String> {
+    tracks_of_release(store, artists, release, artist, credentials, false).await
+}
+
+/// The same tracks for showing an album page, where a partial copy may answer.
+pub async fn browse_release_tracks(
+    store: &Store,
+    artists: &ArtistService,
+    release: &ArtistReleaseRef,
+    artist: Option<&ArtistRef>,
+    credentials: &ArtistCredentials,
+) -> Result<Vec<Track>, String> {
+    tracks_of_release(store, artists, release, artist, credentials, true).await
+}
+
+async fn tracks_of_release(
+    store: &Store,
+    artists: &ArtistService,
+    release: &ArtistReleaseRef,
+    artist: Option<&ArtistRef>,
+    credentials: &ArtistCredentials,
+    browse: bool,
+) -> Result<Vec<Track>, String> {
     let tracks = if release.release.provider == "bandcamp" {
         burrata_providers::collection_sources::get_bandcamp_release_tracks(
             &release.source_url,
             &release.release.id,
         )
         .await?
+    } else if browse {
+        artists
+            .browse_release_tracks(release, artist, credentials)
+            .await?
     } else {
         artists
             .get_release_tracks_with_artist_hint(release, artist, credentials)

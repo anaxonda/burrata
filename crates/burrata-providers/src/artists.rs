@@ -24,11 +24,13 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 mod biography_links;
 mod catalog_search;
+mod copy;
 mod discogs_history;
 mod places;
 mod works;
 pub use biography_links::BiographyArtistLink;
 use catalog_search::{Kind, Mode};
+use copy::{temporary, BUSY};
 pub use discogs_history::{
     DiscogsHistoryError, DiscogsMasterVersion, DiscogsMasterVersions, DiscogsMasterVersionsRequest,
 };
@@ -45,6 +47,7 @@ const COVER_ART: &str = "https://coverartarchive.org";
 const MONOCHROME: &str = "https://tracks.monochrome.st";
 const PAGE_SIZE: u32 = 25;
 const ARTIST_LIST_PAGE_SIZE: u32 = 100;
+const OFFICIAL_TRACKS_INC: &str = "artist-credits+labels+recordings+media+isrcs+release-groups+url-rels+recording-level-rels+work-level-rels+artist-rels+work-rels+event-rels+place-rels";
 const SEARCH_TTL: u64 = 60 * 60;
 const PROFILE_TTL: u64 = 24 * 60 * 60;
 const ARTWORK_CHAIN_CACHE: &str = "artists.portrait.chain.v1";
@@ -365,7 +368,7 @@ pub struct ArtistCredentials {
 #[derive(Clone)]
 struct Endpoints {
     musicbrainz: String,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     lidarr: String,
     discogs: String,
     lastfm: String,
@@ -379,6 +382,9 @@ pub struct ArtistService {
     client: Client,
     endpoints: Endpoints,
     search_backoff: Arc<std::sync::Mutex<catalog_search::Backoff>>,
+    official_refusing: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// Woken at every official refusal, before any retry.
+    official_refusal: Arc<tokio::sync::Notify>,
     requests: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<[u8; 32], std::sync::Weak<tokio::sync::Mutex<()>>>,
@@ -401,10 +407,14 @@ impl ArtistService {
             client,
             requests: Arc::default(),
             search_backoff: Arc::default(),
+            official_refusing: Arc::default(),
+            official_refusal: Arc::default(),
             endpoints: Endpoints {
                 musicbrainz: MUSICBRAINZ.into(),
                 #[cfg(test)]
                 lidarr: "http://127.0.0.1:1/".into(),
+                #[cfg(all(feature = "test-support", not(test)))]
+                lidarr: crate::lidarr_metadata::BASE.into(),
                 discogs: DISCOGS.into(),
                 lastfm: LASTFM.into(),
                 cover_art: COVER_ART.into(),
@@ -418,6 +428,7 @@ impl ArtistService {
         self.endpoints.musicbrainz = format!("{origin}/ws/2");
         self.endpoints.monochrome = origin.to_owned();
         self.endpoints.discogs = origin.to_owned();
+        self.endpoints.lidarr = format!("{origin}/lidarr/");
     }
 
     async fn get_json(
@@ -513,14 +524,23 @@ impl ArtistService {
         } else {
             None
         };
-        self.send_json_with_status(
-            rate_target,
-            url,
-            namespace.contains("monochrome"),
-            discogs_token,
-        )
-        .await
-        .map_err(|(_, error)| error)
+        let result = self
+            .send_json_with_status(
+                rate_target,
+                url,
+                namespace.contains("monochrome"),
+                discogs_token,
+            )
+            .await
+            .map_err(|(_, error)| error);
+        if rate_target.is_some_and(|target| target.starts_with("musicbrainz")) {
+            match &result {
+                Ok(_) => self.note_official(false),
+                Err(error) if temporary(error) => self.note_official(true),
+                Err(_) => {}
+            }
+        }
+        result
     }
 
     async fn send_json_with_status(
@@ -534,10 +554,11 @@ impl ArtistService {
         #[cfg(test)]
         crate::test_support::assert_loopback(&url);
         let mut last_status = None;
-        let retry = !matches!(
-            rate_target,
-            Some("musicbrainz-search" | "musicbrainz-places" | "discogs-history")
-        );
+        let musicbrainz = rate_target.is_some_and(|target| target.starts_with("musicbrainz"));
+        // Place lookups run inside a total time limit, so they wait less.
+        let places = rate_target == Some("musicbrainz-places");
+        let mut waited = 0u64;
+        let retry = !matches!(rate_target, Some("musicbrainz-search" | "discogs-history"));
         let client = if matches!(rate_target, Some("musicbrainz-places" | "discogs-history")) {
             places::public_client().map_err(|_| (None, "Catalog temporarily unavailable".into()))?
         } else {
@@ -592,7 +613,10 @@ impl ArtistService {
                     } else {
                         "Provider connection failed; try again".into()
                     };
-                    if retry && attempt == 0 && (error.is_timeout() || error.is_connect()) {
+                    if retry
+                        && attempt == 0
+                        && (error.is_connect() || error.is_timeout() && !places)
+                    {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         continue;
                     }
@@ -600,6 +624,9 @@ impl ArtistService {
                 }
             };
             let status = response.status();
+            if musicbrainz && (status.as_u16() == 429 || status.is_server_error()) {
+                self.official_refusal.notify_waiters();
+            }
             if catalog.is_some_and(|provider| catalog_cooldown(provider, &response))
                 && burrata_store::storage::is_guest_call()
             {
@@ -609,17 +636,19 @@ impl ArtistService {
                 ));
             }
             if retry && matches!(status.as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
-                let retry_after = response
+                let requested = response
                     .headers()
                     .get(header::RETRY_AFTER)
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.parse::<u64>().ok())
-                    .unwrap_or(1u64 << attempt)
-                    .clamp(1, 8);
-                last_status = Some(status.as_u16());
-                last_error = format!("Provider returned HTTP {status}");
-                tokio::time::sleep(Duration::from_secs(retry_after)).await;
-                continue;
+                    .unwrap_or(1u64 << attempt);
+                waited = waited.saturating_add(requested);
+                if !places || waited <= 6 {
+                    last_status = Some(status.as_u16());
+                    last_error = format!("Provider returned HTTP {status}");
+                    tokio::time::sleep(Duration::from_secs(requested.clamp(1, 8))).await;
+                    continue;
+                }
             }
             if !status.is_success() {
                 if catalog == Some("lastfm") {
@@ -637,7 +666,10 @@ impl ArtistService {
                         );
                     }
                 }
-                let message = if monochrome_error_label {
+                let message = if musicbrainz && (status.as_u16() == 429 || status.is_server_error())
+                {
+                    BUSY.into()
+                } else if monochrome_error_label {
                     format!("Monochrome catalog returned HTTP {status}")
                 } else {
                     format!("Provider returned HTTP {status}")
@@ -682,11 +714,11 @@ impl ArtistService {
     }
 
     async fn lidarr_get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             crate::lidarr_metadata::get_at(&self.client, &self.endpoints.lidarr, path, query).await
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             crate::lidarr_metadata::get(&self.client, path, query).await
         }
@@ -1138,6 +1170,31 @@ impl ArtistService {
         page_size: u32,
         credentials: &ArtistCredentials,
     ) -> Result<ArtistSearchPage, String> {
+        self.search_artists_in(query, page, page_size, credentials, Mode::Complete)
+            .await
+    }
+
+    /// The same search for the playing song's artist card: Lidarr's copy may
+    /// answer first. Its rows carry no aliases.
+    pub async fn search_artists_quick(
+        &self,
+        query: &str,
+        page: u32,
+        page_size: u32,
+        credentials: &ArtistCredentials,
+    ) -> Result<ArtistSearchPage, String> {
+        self.search_artists_in(query, page, page_size, credentials, Mode::Browse)
+            .await
+    }
+
+    async fn search_artists_in(
+        &self,
+        query: &str,
+        page: u32,
+        page_size: u32,
+        credentials: &ArtistCredentials,
+        mode: Mode,
+    ) -> Result<ArtistSearchPage, String> {
         let query = query.trim();
         if query.is_empty() || query.chars().count() > 120 {
             return Err("Artist search must contain 1–120 characters".into());
@@ -1153,7 +1210,7 @@ impl ArtistService {
         let mut provider_succeeded = false;
         let (musicbrainz, discogs) = tokio::join!(
             // Artist Pages also use this aggregate for exact-name and alias decisions.
-            self.search_artists_for_match("musicbrainz", query, page, page_size, credentials),
+            self.artist_search("musicbrainz", query, page, page_size, credentials, mode),
             self.aggregate_discogs_search(
                 query,
                 "artist",
@@ -2165,7 +2222,7 @@ impl ArtistService {
         artist: &ArtistRef,
         credentials: &ArtistCredentials,
     ) -> Result<ArtistProfile, String> {
-        self.get_artist_profile_with_mapping(artist, credentials, true)
+        self.get_artist_profile_with_mapping(artist, credentials, true, false)
             .await
     }
 
@@ -2174,7 +2231,17 @@ impl ArtistService {
         artist: &ArtistRef,
         credentials: &ArtistCredentials,
     ) -> Result<ArtistProfile, String> {
-        self.get_artist_profile_with_mapping(artist, credentials, false)
+        self.get_artist_profile_with_mapping(artist, credentials, false, false)
+            .await
+    }
+
+    /// The artist page: Lidarr's copy may answer first.
+    pub async fn browse_artist_profile(
+        &self,
+        artist: &ArtistRef,
+        credentials: &ArtistCredentials,
+    ) -> Result<ArtistProfile, String> {
+        self.get_artist_profile_with_mapping(artist, credentials, true, true)
             .await
     }
 
@@ -2183,6 +2250,7 @@ impl ArtistService {
         artist: &ArtistRef,
         credentials: &ArtistCredentials,
         store_mapping: bool,
+        browse: bool,
     ) -> Result<ArtistProfile, String> {
         validate_artist_ref(artist)?;
         let write_mapping = store_mapping && !crate::storage::is_listening_guest_call();
@@ -2259,15 +2327,13 @@ impl ArtistService {
                 profile
             }
             "musicbrainz" => {
-                let data = self
-                    .musicbrainz_json(
-                        &format!("artist/{}", artist.id),
-                        &[("inc", "aliases+genres+tags+artist-rels+url-rels".into())],
-                        "artists.profile.musicbrainz",
-                        &artist.id,
-                        PROFILE_TTL,
-                    )
-                    .await?;
+                let (data, copied) = if browse {
+                    self.browse_artist_data(&artist.id).await?
+                } else {
+                    (self.musicbrainz_artist_relations(&artist.id).await?, false)
+                };
+                // The partial copy is not proof of any cross-link.
+                let write_mapping = write_mapping && !copied;
                 if write_mapping && data["id"].as_str() == Some(artist.id.as_str()) {
                     self.record_library_url_links("artist", "musicbrainz", &artist.id, &data);
                 }
@@ -2569,6 +2635,13 @@ impl ArtistService {
                 }
             }
         }
+        if browse && biography.is_none() && artist.provider == "musicbrainz" {
+            if let Some(text) = self.copy_overview(&artist.id).await {
+                push_biography_option(&mut biography_options, "lidarr", Some(text.clone()), None);
+                biography = Some(text);
+                biography_source = Some("Lidarr metadata".into());
+            }
+        }
         if store_mapping && image_url.is_none() && artist.provider == "musicbrainz" {
             if let Some(qid) = links.iter().find_map(|link| wikidata_item_id(&link.url)) {
                 if let Ok(Some((image, source))) =
@@ -2607,7 +2680,7 @@ impl ArtistService {
             biography_entities = self.cached_discogs_biography_entities(text, data).0;
         }
         let releases = self
-            .get_artist_discography(artist, None, credentials)
+            .discography(artist, None, credentials, browse)
             .await
             .unwrap_or_else(|error| {
                 warnings.push(format!("Artist releases unavailable: {error}"));
@@ -3221,11 +3294,31 @@ impl ArtistService {
         cursor: Option<&str>,
         credentials: &ArtistCredentials,
     ) -> Result<ArtistReleasePage, String> {
+        self.discography(artist, cursor, credentials, false).await
+    }
+
+    /// The artist page's albums: Lidarr's list stands in for a busy official server.
+    pub async fn browse_artist_discography(
+        &self,
+        artist: &ArtistRef,
+        cursor: Option<&str>,
+        credentials: &ArtistCredentials,
+    ) -> Result<ArtistReleasePage, String> {
+        self.discography(artist, cursor, credentials, true).await
+    }
+
+    async fn discography(
+        &self,
+        artist: &ArtistRef,
+        cursor: Option<&str>,
+        credentials: &ArtistCredentials,
+        browse: bool,
+    ) -> Result<ArtistReleasePage, String> {
         // Finish an older caller's all-editions cursor without changing its meaning.
         if cursor.is_some_and(|cursor| cursor.starts_with("r3:")) {
             return self.get_artist_releases(artist, cursor, credentials).await;
         }
-        self.get_artist_releases_kind(artist, cursor, credentials, true)
+        self.get_artist_releases_kind(artist, cursor, credentials, true, browse)
             .await
     }
 
@@ -3235,7 +3328,7 @@ impl ArtistService {
         cursor: Option<&str>,
         credentials: &ArtistCredentials,
     ) -> Result<ArtistReleasePage, String> {
-        self.get_artist_releases_kind(artist, cursor, credentials, false)
+        self.get_artist_releases_kind(artist, cursor, credentials, false, false)
             .await
     }
 
@@ -3245,6 +3338,7 @@ impl ArtistService {
         cursor: Option<&str>,
         credentials: &ArtistCredentials,
         album_index: bool,
+        browse: bool,
     ) -> Result<ArtistReleasePage, String> {
         validate_artist_ref(artist)?;
         if artist.provider == crate::bandcamp_artist_catalog::PROVIDER {
@@ -3348,13 +3442,19 @@ impl ArtistService {
             if let (Some(mbid), Some(offset)) =
                 (mbid.as_deref().filter(|id| valid_mbid(id)), mb_offset)
             {
-                if album_index {
-                    self.fetch_musicbrainz_album_index(mbid, offset).await
+                if album_index && browse {
+                    self.browse_album_index(mbid, offset).await
+                } else if album_index {
+                    self.fetch_musicbrainz_album_index(mbid, offset)
+                        .await
+                        .map(|index| (index, false))
                 } else {
-                    self.fetch_musicbrainz_releases(mbid, offset, artist).await
+                    self.fetch_musicbrainz_releases(mbid, offset, artist)
+                        .await
+                        .map(|page| (page, false))
                 }
             } else {
-                Ok((Vec::new(), false, 0, false))
+                Ok(((Vec::new(), false, 0, false), false))
             }
         };
         let discogs_request = async {
@@ -3378,7 +3478,22 @@ impl ArtistService {
         if let Some(mbid) = mbid.filter(|id| valid_mbid(id)) {
             if let Some(offset) = mb_offset {
                 match mb_response {
-                    Ok((page_items, more, raw_len, partial)) => {
+                    Ok(((page_items, _, _, partial), true)) => {
+                        items.extend(page_items);
+                        mb_offset = None;
+                        source_coverage.push(ArtistSourceCoverage {
+                            provider: "musicbrainz".into(),
+                            status: "partial".into(),
+                            detail: if partial {
+                                "Part of the album list from Lidarr's copy of MusicBrainz. Release dates may be missing."
+                            } else {
+                                "Album list from Lidarr's copy of MusicBrainz. Release dates may be missing."
+                            }
+                            .into(),
+                            source_url: Some(format!("https://musicbrainz.org/artist/{mbid}")),
+                        });
+                    }
+                    Ok(((page_items, more, raw_len, partial), false)) => {
                         items.extend(page_items);
                         mb_offset = more.then(|| offset.saturating_add(raw_len));
                         if partial {
@@ -3701,11 +3816,7 @@ impl ArtistService {
                 let data = self
                     .musicbrainz_json(
                         &format!("release/{edition_id}"),
-                        &[(
-                            "inc",
-                            "artist-credits+labels+recordings+media+isrcs+release-groups+url-rels+recording-level-rels+work-level-rels+artist-rels+work-rels+event-rels+place-rels"
-                                .into(),
-                        )],
+                        &[("inc", OFFICIAL_TRACKS_INC.into())],
                         "artists.release-tracks.musicbrainz",
                         &edition_id,
                         LIST_TTL,

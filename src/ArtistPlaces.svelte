@@ -28,6 +28,7 @@
     type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState,
     type CatalogArtistPlacePage, type LibraryArtistPlacePage, type LoadedPlaces, type PlaceBrowse, type PlacePage,
     type PlacePopularity, type PlaceRelationship, type PlaceSource, type PlaceSort,
+    isBusyError, MUSICBRAINZ_BUSY, savedAgo,
   } from "./lib/artist-places";
 
   let { call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, onBack, onNavigate, onOpenArtist, onOpenChartSong }: {
@@ -116,8 +117,8 @@
     try {
       const page = await call<PlacePage<ArtistArea>>("search_artist_areas", { query, offset, limit: PLACE_PAGE });
       if (request === sequence) browser = { ...browser, choices: placePage(browser.choices, page, item => item.mbid, offset) };
-    } catch {
-      if (request === sequence) browser = { ...browser, choices: { ...browser.choices, failed: true } };
+    } catch (error) {
+      if (request === sequence) browser = { ...browser, choices: { ...browser.choices, failed: true, busy: isBusyError(error) } };
     } finally {
       if (request === sequence) progress = null;
     }
@@ -185,8 +186,8 @@
         const catalog = placePage(place.catalog, page, item => item.artist.id, offset);
         if (allowLibrary) pendingMembership = [...pendingMembership, ...catalog.items.slice(place.catalog.items.length).map(item => item.artist.id)];
         updatePlace(areaId, { catalog, pendingMembership });
-      } catch {
-        if (current()) updatePlace(areaId, { catalog: { ...place.catalog, failed: true } });
+      } catch (error) {
+        if (current()) updatePlace(areaId, { catalog: { ...place.catalog, failed: true, busy: isBusyError(error) } });
       }
     }
 
@@ -371,12 +372,13 @@
       {/if}
       {#if progress?.kind === "places"}<p role="status">Finding places on MusicBrainz…</p>{/if}
       {#if browser.choices.failed}
-        <PageError message="Could not find places on MusicBrainz." onRetry={() => void searchPlaces(browser.query, browser.choices.nextOffset !== undefined)} />
+        <PageError message={browser.choices.busy ? MUSICBRAINZ_BUSY : "Could not find places on MusicBrainz."} onRetry={() => void searchPlaces(browser.query, browser.choices.nextOffset !== undefined)} />
       {:else if browser.evicted && !browser.places.length}
         <p>Previous results were cleared from memory. Search again to reload them.</p>
       {:else if browser.query && !progress && !placeChoices.length}
         <p role="status">{browser.choices.nextOffset === undefined ? "Find places to resume this search." : `No available ${countries ? "countries" : "places"} found for “${browser.query}” on this page.`}</p>
       {/if}
+      {#if browser.choices.savedAt && placeChoices.length}<p class="saved">{savedAgo(browser.choices.savedAt)}</p>{/if}
       {#if placeChoices.length}
         <ul aria-label="Matching places">
           {#each placeChoices as area (area.mbid)}
@@ -450,10 +452,11 @@
           {@const more = hasCatalog && typeof place.catalog.nextOffset === "number" || allowLibrary && typeof place.library.nextOffset === "number"}
           {@const artistsHere = rows.some(row => row.matches.some(match => match.area.mbid === place.area.mbid))}
           <div class="place-status">
+            {#if hasCatalog && place.catalog.savedAt}<p class="saved">{savedAgo(place.catalog.savedAt)}{browser.places.length > 1 ? ` · ${place.area.name}` : ""}</p>{/if}
             {#if loading}
               <p role="status">Looking up artists for {place.area.name}…</p>
             {:else if failed}
-              <PageError message={hasCatalog && place.catalog.failed ? `MusicBrainz artist matches are unavailable for ${place.area.name}.` : `Library artist matches are unavailable for ${place.area.name}.`}
+              <PageError message={hasCatalog && place.catalog.failed ? place.catalog.busy ? MUSICBRAINZ_BUSY : `MusicBrainz artist matches are unavailable for ${place.area.name}.` : `Library artist matches are unavailable for ${place.area.name}.`}
                 onRetry={() => void browseArtists([place.area.mbid], "retry")} />
             {:else if started && !artistsHere}
               <p role="status">No exact artist matches on the loaded pages for {place.area.name}.</p>
@@ -518,6 +521,7 @@
   .selection { align-items: center; margin-block: .55rem; }
   h1, h2, p { margin: .3rem 0; }
   h1 { font-size: 1.25rem; }
+  .saved { color: var(--muted); font-size: 12px; }
   h2 { font-size: .92rem; }
   h2 small { display: block; font-size: .9rem; font-weight: 400; }
   label { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .2rem; margin: 0; }

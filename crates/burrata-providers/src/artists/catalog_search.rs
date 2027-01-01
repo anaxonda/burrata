@@ -10,6 +10,24 @@ pub(super) struct Backoff {
     until: Option<Instant>,
 }
 
+impl Backoff {
+    pub(super) fn paused(&self) -> bool {
+        self.until.is_some_and(|until| until > Instant::now())
+    }
+
+    pub(super) fn record(&mut self, ok: bool) {
+        if ok {
+            *self = Self::default();
+            return;
+        }
+        self.failures += 1;
+        if self.failures >= 3 {
+            self.until = Some(Instant::now() + Duration::from_secs(30));
+            self.failures = 0;
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
     Browse,
@@ -126,13 +144,7 @@ impl ArtistService {
         let data = if let Some(data) = cached {
             Some(data)
         } else {
-            if self
-                .search_backoff
-                .lock()
-                .ok()?
-                .until
-                .is_some_and(|t| t > Instant::now())
-            {
+            if self.search_backoff.lock().ok()?.paused() {
                 return None;
             }
             self.lidarr_get(
@@ -147,16 +159,7 @@ impl ArtistService {
             Some((data, rows))
         });
         if cold {
-            let mut state = self.search_backoff.lock().ok()?;
-            if validated.is_none() {
-                state.failures += 1;
-                if state.failures >= 3 {
-                    state.until = Some(Instant::now() + Duration::from_secs(30));
-                    state.failures = 0;
-                }
-                return None;
-            }
-            *state = Backoff::default();
+            self.search_backoff.lock().ok()?.record(validated.is_some());
         }
         let (data, mut rows) = validated?;
         let more = rows.len() > size as usize;

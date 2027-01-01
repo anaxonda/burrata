@@ -518,3 +518,23 @@ it("loads a bundled country on selection and can add a second country with the g
   expect(view.api.captureNavigation().places.map(place => place.area.mbid)).toEqual([chile.mbid, argentina.mbid]);
   expect(call).toHaveBeenCalledTimes(4);
 });
+
+it("says when MusicBrainz is busy and marks a saved country answer", async () => {
+  const chile = musicBrainzCountries.find(area => area.countryCode === "CL")!;
+  let busy = true;
+  const call = vi.fn(async () => {
+    if (busy) throw new Error("MusicBrainz is busy. Try again in a moment.");
+    return { area: chile, items: [], nextOffset: null, savedAt: new Date(Date.now() - 2 * 86_400_000).toISOString() };
+  });
+  const view = setup({ call, allowLibrary: false, allowPopularity: false });
+  await settle();
+  view.input('input[placeholder="City, region, or country"]', "Chile");
+  await settle();
+  view.target.querySelector<HTMLButtonElement>(".country-shortcut")!.click();
+  await settle();
+  expect(view.target.textContent).toContain("MusicBrainz is busy. Try again in a moment.");
+  busy = false;
+  view.button("Retry")!.click();
+  await settle();
+  expect(view.target.textContent).toContain("Saved 2 days ago");
+});
