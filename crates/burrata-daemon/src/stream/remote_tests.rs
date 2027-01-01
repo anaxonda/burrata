@@ -2460,6 +2460,43 @@ async fn guest_spotify_stream_distinguishes_cold_metadata_failure_and_warm_playb
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spotify_guest_gets_the_sign_limit_only_after_authorization() {
+    use burrata_providers::remote_playlists::GuestSpotifyLookupFailure;
+    use std::sync::atomic::Ordering;
+
+    let dir = tempfile::tempdir().unwrap();
+    let spotify = Arc::new(FakeSpotify::default());
+    let (daemon, ctx, _, device, _) = spotify_guest(dir.path(), spotify.clone()).await;
+    for _ in 0..GUEST_ONLINE_SIGNS_PER_WINDOW {
+        assert!(guest_online_budget(&device.id, true));
+    }
+    let song = format!("spotify:{}", "T".repeat(22));
+    let limited = authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &song, false, true)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        limited,
+        Refused::Spotify(GuestSpotifyLookupFailure::GuestLimit)
+    );
+    assert_eq!(limited.response().status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let mut perms = daemon.devices.guest_permissions(&device.id).unwrap();
+    perms.search_online = false;
+    daemon
+        .devices
+        .set_guest_permissions(&device.id, perms)
+        .unwrap();
+    let refused = authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &song, false, true)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refused, Refused::NotAllowed);
+    assert_eq!(spotify.0.load(Ordering::SeqCst), 0);
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_guests_remembered_songs_show_only_while_it_may_hear_them() {
     use crate::{guest_access::GuestPermissions, tokens::Tier};
     let dir = tempfile::tempdir().unwrap();

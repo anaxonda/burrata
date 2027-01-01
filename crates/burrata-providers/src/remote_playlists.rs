@@ -74,7 +74,7 @@ impl GuestSpotifyLookupFailure {
         match self {
             Self::ProviderRateLimit => "Spotify is limiting song lookups. Try again later.",
             Self::GuestLimit => {
-                "The guest limit for Spotify song lookups was reached. Try again in a moment."
+                "The guest limit for Spotify requests was reached. Try again in a moment."
             }
             Self::Timeout => "Spotify took too long to return song details. Try again in a moment.",
             Self::Unavailable => "Spotify song details are unavailable right now. Try again later.",
@@ -795,7 +795,7 @@ struct PublicSpotifyPlaylistCursor {
     device_id: String,
     playlist_id: String,
     account_id: String,
-    revision: Option<String>,
+    revision: String,
     offset: usize,
     total: usize,
     issued_at: std::time::Instant,
@@ -2559,9 +2559,9 @@ impl RemotePlaylistService {
         if end > total
             || !valid_cursor
             || reply["complete"].as_bool() != Some(complete)
-            || previous
-                .as_ref()
-                .is_some_and(|page| page.total != total || page.revision != revision)
+            || previous.as_ref().is_some_and(|page| {
+                page.total != total || Some(page.revision.as_str()) != revision.as_deref()
+            })
         {
             return Err(invalid());
         }
@@ -2586,9 +2586,8 @@ impl RemotePlaylistService {
         // By this point the page and every playable row have passed public
         // verification. The track cache projection drops playlist positions.
         self.store.cache_guest_spotify_page(&tracks)?;
-        let next_cursor = if complete {
-            None
-        } else {
+        let public_paging_unavailable = !complete && revision.is_none();
+        let next_cursor = if let Some(revision) = revision.filter(|_| !complete) {
             let state = PublicSpotifyPlaylistCursor {
                 device_id: scope.device_id,
                 playlist_id: playlist_id.clone(),
@@ -2613,12 +2612,15 @@ impl RemotePlaylistService {
             let id = uuid::Uuid::new_v4().to_string();
             cursors.insert(id.clone(), state);
             Some(id)
+        } else {
+            None
         };
         Ok(json!({
             "provider":"spotify", "playlistId":playlist_id, "url":url,
             "title":bounded_optional_text(metadata, "title", 256),
             "artworkUrl":metadata["artworkUrl"].as_str().and_then(burrata_core::public_url::catalog_art),
             "visibility":"public", "tracks":tracks, "nextCursor":next_cursor, "total":total, "complete":complete,
+            "publicPagingUnavailable":public_paging_unavailable,
         }))
     }
 
@@ -8491,6 +8493,21 @@ mod tests {
             .is_err());
         assert_eq!(provider.requested_pages.lock().unwrap().len(), 1);
 
+        let mut without_revision = first.clone();
+        without_revision["revision"] = Value::Null;
+        *provider.reply.lock().unwrap() = without_revision;
+        let unpaged = GUEST_CALLER
+            .scope(
+                guest.clone(),
+                service.browse_public_spotify_playlist(&id, None),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unpaged["tracks"][0]["title"], "Fixture song");
+        assert_eq!(unpaged["publicPagingUnavailable"], true);
+        assert_eq!(unpaged["complete"], false);
+        assert!(unpaged["nextCursor"].is_null());
+
         let mut next = first.clone();
         let next_song = "D".repeat(22);
         let next_song_id = format!("spotify:{next_song}");
@@ -8506,6 +8523,7 @@ mod tests {
             ("/playlist/isPublic", json!(false)),
             ("/playlist/id", json!("C".repeat(22))),
             ("/accountId", json!("other-account")),
+            ("/revision", Value::Null),
             ("/revision", json!("r2")),
             ("/nextCursor", json!("2")),
             ("/total", json!(3)),

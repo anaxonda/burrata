@@ -265,6 +265,24 @@ describe("RemotePlaylistDetail", () => {
     }
   });
 
+  it("keeps only the verified first page when Spotify has no playlist revision", async () => {
+    const playlistId = "A".repeat(22);
+    const url = `https://open.spotify.com/playlist/${playlistId}`;
+    // Unknown or Search-only Spotify grants use the guest detail view.
+    webDevice.active = { http: {} as never, guest: true };
+    try {
+      const call = vi.fn(async () => ({ provider: "spotify", playlistId, title: "First page",
+        tracks: [track("one", "Public fixture song")], total: 2, complete: false, publicPagingUnavailable: true }));
+      const target = render(call, { playlistUrl: url });
+      await settle();
+      expect(target.textContent).toContain("Public fixture song");
+      expect(target.textContent).toContain("Only the first page is shown.");
+      expect(target.querySelector('a[target="_blank"]')?.getAttribute("href")).toBe(url);
+      expect(target.querySelector(".remote-detail-more, .remote-detail-retry")).toBeNull();
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally { webDevice.active = null; }
+  });
+
   it("browses playlist tracks without importing and forwards play/queue callbacks", async () => {
     const rows = [track("track-1", "First track"), track("track-2", "Second track")];
     const call = vi.fn(async (command: string) => {
