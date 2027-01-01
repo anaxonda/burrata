@@ -126,7 +126,7 @@ it.each(["keyboard", "pointer"])("discards a pending %s seek when the queue occu
   }
 });
 
-it("animates between playback reports ten times a second, without issuing seeks or a frame loop", async () => {
+it("runs on between playback reports without redrawing between two of them, without issuing seeks or a frame loop", async () => {
   vi.useFakeTimers();
   const frame = vi.spyOn(globalThis, "requestAnimationFrame");
   const onSeek = vi.fn();
@@ -134,9 +134,9 @@ it("animates between playback reports ten times a second, without issuing seeks 
     instance = mount(SeekSlider, { target: document.body, props: { position: 10, duration: 200, playing: true, disabled: false, onSeek } });
     await tick();
     const value = () => Number(document.querySelector("input")!.value);
-    vi.advanceTimersByTime(99); await tick();
+    vi.advanceTimersByTime(260); await tick();
     expect(value()).toBe(10);
-    vi.advanceTimersByTime(201); await tick();
+    vi.advanceTimersByTime(40); await tick();
     expect(value()).toBeCloseTo(10.3);
     // Reports stopped: it runs on for one second at most, then no timer is left.
     vi.advanceTimersByTime(5000); await tick();

@@ -28,6 +28,8 @@
   import type { ArtistRef } from "./lib/artist-types";
   import type { Track } from "./lib/types";
   import TrackMenu from "./TrackMenu.svelte";
+  import { stepMotion } from "./lib/step-motion";
+  const underNowPlaying = (node: HTMLElement) => Boolean(node.closest(".app-shell.np-open #main-content"));
   import BufferingSpinner from "./BufferingSpinner.svelte";
   import { PLAYING_ARTWORK, type PlayingArtwork } from "./lib/playing-cover";
   import ArtworkImage from "./ArtworkImage.svelte";
@@ -812,7 +814,7 @@
     {@const favorite = favoriteMembership?.(track) ?? track.favorite}
     {#snippet playbackStatus()}
       {#if current || buffering && (presentation !== "playlist" || phoneLayout)}<span class="playback-state table-playback-state" class:status-buffering={buffering} class:status-buffering-has-play={buffering && presentation !== "playlist" && Boolean(onPlay)} role="status" aria-label={`${failed ? "Unavailable" : buffering ? "Buffering" : paused ? "Paused" : "Playing"} ${track.title}`} title={`${failed ? "Unavailable" : buffering ? "Buffering" : paused ? "Paused" : "Playing"} · ${track.title}`} aria-live="polite">
-        {#if failed}!{:else if buffering}{#if presentation !== "playlist" || !onPlay || phoneLayout}<BufferingSpinner />{/if}{:else}<span class={["playback-eq", paused ? "playback-paused-icon" : "playback-playing-icon"]} aria-hidden="true"><i class="eq-bar"></i><i class="eq-bar"></i><i class="eq-bar"></i></span>{/if}
+        {#if failed}!{:else if buffering}{#if presentation !== "playlist" || !onPlay || phoneLayout}<BufferingSpinner />{/if}{:else}<span use:stepMotion={{ moving: !paused, covered: underNowPlaying }} class={["playback-eq", paused ? "playback-paused-icon" : "playback-playing-icon"]} aria-hidden="true"><i class="eq-bar"></i><i class="eq-bar"></i><i class="eq-bar"></i></span>{/if}
       </span>{/if}
     {/snippet}
     {#snippet artwork()}
@@ -1036,6 +1038,10 @@
   .playback-playing-icon .eq-bar{animation:eq-bounce 900ms ease-in-out infinite alternate}
   .playback-playing-icon .eq-bar:nth-child(2){animation-delay:-300ms;animation-duration:760ms}
   .playback-playing-icon .eq-bar:nth-child(3){animation-delay:-600ms;animation-duration:1040ms}
+  /* lib/step-motion moves these on in WebKitGTK. */
+  :global(html.stepped-motion) .playback-playing-icon .eq-bar{animation-play-state:paused;animation-delay:calc(0ms - var(--motion-at,0s))}
+  :global(html.stepped-motion) .playback-playing-icon .eq-bar:nth-child(2){animation-delay:calc(-300ms - var(--motion-at,0s))}
+  :global(html.stepped-motion) .playback-playing-icon .eq-bar:nth-child(3){animation-delay:calc(-600ms - var(--motion-at,0s))}
   .playback-paused-icon .eq-bar:nth-child(1){transform:scaleY(.55)}.playback-paused-icon .eq-bar:nth-child(2){transform:scaleY(.9)}.playback-paused-icon .eq-bar:nth-child(3){transform:scaleY(.4)}
   @keyframes eq-bounce{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
   @media (prefers-reduced-motion: reduce){.playback-playing-icon .eq-bar{animation:none}}
