@@ -2,6 +2,7 @@
 //!
 //! MusicBrainz is the primary identity source. Discogs results remain separate
 //! provider identities until a provider URL explicitly cross-links them.
+use crate::lastfm_read;
 pub use crate::spotify_mb_crosswalk::ReleaseOccurrence;
 use crate::spotify_mb_crosswalk::{
     exact_release_id, normalize_musicbrainz_release, normalize_url_relations, resolve_occurrence,
@@ -592,21 +593,13 @@ impl ArtistService {
                 continue;
             }
             if !status.is_success() {
-                if rate_target == Some("lastfm") {
-                    const ERROR_BODY_LIMIT: usize = 4096;
-                    let mut body = Vec::new();
-                    let code = tokio::time::timeout(Duration::from_millis(500), async {
-                        while let Some(chunk) = response.chunk().await.ok()? {
-                            if chunk.len() > ERROR_BODY_LIMIT.saturating_sub(body.len()) {
-                                return None;
-                            }
-                            body.extend_from_slice(&chunk);
-                        }
-                        serde_json::from_slice::<Value>(&body).ok()?["error"].as_u64()
-                    })
-                    .await
-                    .ok()
-                    .flatten();
+                if catalog == Some("lastfm") {
+                    let code = lastfm_read::read_error_code(&mut response).await;
+                    if status == reqwest::StatusCode::FORBIDDEN
+                        && code == Some(lastfm_read::PRO_REQUIRED_CODE)
+                    {
+                        return Err((Some(status.as_u16()), lastfm_read::PRO_REQUIRED.into()));
+                    }
                     if let Some(code) = code.filter(|code| matches!(*code, 2..=18 | 26 | 29)) {
                         log::warn!(
                             "Last.fm returned HTTP {} (API code {})",
@@ -622,6 +615,7 @@ impl ArtistService {
                 };
                 return Err((Some(status.as_u16()), message));
             }
+            let lastfm_json = catalog == Some("lastfm") && lastfm_read::supports_json(&response);
             const BODY_LIMIT: usize = 8 * 1024 * 1024;
             if response
                 .content_length()
@@ -645,6 +639,11 @@ impl ArtistService {
             }
             let value: Value = serde_json::from_slice(&body)
                 .map_err(|error| (None, format!("Provider returned invalid JSON: {error}")))?;
+            if lastfm_json
+                && lastfm_read::error_code(&value) == Some(lastfm_read::PRO_REQUIRED_CODE)
+            {
+                return Err((None, lastfm_read::PRO_REQUIRED.into()));
+            }
             if value.get("error").is_some() {
                 return Err((None, "Provider rejected the request or credential".into()));
             }
@@ -2177,6 +2176,7 @@ impl ArtistService {
         let mut biography_options: Vec<ArtistBiographyOption> = Vec::new();
         let mut image_options: Vec<ArtistImageOption> = Vec::new();
         let mut lastfm_available = false;
+        let mut lastfm_pro_required = false;
         // A MusicBrainz page prefers Wikipedia text over the terser linked Discogs profile.
         let mut discogs_supplement_biography: Option<String> = None;
         let mut discogs_crosslink = (artist.provider == "discogs").then(|| artist.id.clone());
@@ -2523,11 +2523,13 @@ impl ArtistService {
                                 top_tracks = parse_lastfm_tracks(&tracks, &base_artist.name, artist)
                             }
                             Err(error) => {
+                                lastfm_pro_required = error == lastfm_read::PRO_REQUIRED;
                                 log::warn!("Last.fm top tracks unavailable: {error}");
                             }
                         }
                     }
                     Err(error) => {
+                        lastfm_pro_required = error == lastfm_read::PRO_REQUIRED;
                         log::warn!("Last.fm artist details unavailable: {error}");
                     }
                 }
@@ -2639,7 +2641,16 @@ impl ArtistService {
             .lastfm_api_key
             .as_ref()
             .is_some_and(|value| !value.trim().is_empty());
-        let lastfm_status = if lastfm_available {
+        let lastfm_status = if lastfm_pro_required {
+            (
+                if lastfm_available {
+                    "available"
+                } else {
+                    "unavailable"
+                },
+                lastfm_read::PRO_REQUIRED,
+            )
+        } else if lastfm_available {
             ("available", "Last.fm profile details loaded.")
         } else if lastfm_configured {
             (
@@ -10971,6 +10982,25 @@ mod tests {
         assert_eq!(items[0].credits[1].artist.as_ref().unwrap().id, "77");
         assert_eq!(items[1].credits[1].role, "name variation");
         assert!(items[1].credits[1].artist.is_none());
+    }
+
+    #[tokio::test]
+    async fn lastfm_catalog_read_reports_pro_without_echoing_the_error_response() {
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::test_support::open_store(&temp.path().join("artists.sqlite")).unwrap());
+        let service = ArtistService::new(store).unwrap();
+        let url = lastfm_read::fixture_url(
+            403,
+            "application/json",
+            r#"{"error":33,"message":"synthetic-fixture-key"}"#,
+        )
+        .await;
+        let error = service
+            .get_json("artists.tracks.lastfm", "test", url, 60, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error, lastfm_read::PRO_REQUIRED);
     }
 
     #[tokio::test]
