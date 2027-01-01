@@ -469,7 +469,7 @@ import { compareTrackText } from "./lib/track-sort";
   const readableGuestProvider = (provider: ArtistProvider) =>
     visibleGuestProvider(provider) && (guestCatalogProviders === undefined || provider !== "discogs" || guestDiscogsInApp);
   const currentOverrides = $derived(
-    selectedArtist && artistOverrides?.key === artistCatalogKey(selectedArtist.artist)
+    hostFeatures && selectedArtist && artistOverrides?.key === artistCatalogKey(selectedArtist.artist)
       ? artistOverrides.items : null,
   );
 
@@ -509,7 +509,7 @@ import { compareTrackText } from "./lib/track-sort";
   const tierOneArtists = $derived.by(() => {
     if (!selectedArtist || artistProviderOnly || bandcampLabel) return [];
     const primary = selectedArtist.artist;
-    if (loadArtistOverrides && !currentOverrides) return [];
+    if (hostFeatures && loadArtistOverrides && !currentOverrides) return [];
     if (primary.provider === "bandcamp" && !profile) return [];
     const routeRefs = initialArtistRef && artistCatalogKey(initialArtistRef) === requestedArtistKey
       ? linkedArtistRefs
