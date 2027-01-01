@@ -862,6 +862,7 @@ pub struct GuestSearchScope {
     pub removal_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub radio_all: bool,
     pub radio_ids: Vec<String>,
+    pub radio_directory_access: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     pub public_spotify_playlist: bool,
     pub catalog_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub device_id: String,
@@ -884,6 +885,18 @@ pub fn catalog_credentials_allowed() -> bool {
 
 pub fn is_guest_call() -> bool {
     GUEST_CALLER.try_with(|_| ()).is_ok()
+}
+
+/// Check the caller's current guest grant after waiting for a directory request.
+pub fn radio_directory_allowed() -> bool {
+    GUEST_CALLER
+        .try_with(|scope| {
+            scope
+                .radio_directory_access
+                .as_ref()
+                .is_some_and(|check| check())
+        })
+        .unwrap_or(true)
 }
 
 pub fn is_listening_guest_call() -> bool {

@@ -532,7 +532,10 @@ fn name_the_tool_over_a_maximum(name: &str, mut error: CommandError) -> CommandE
 /// nulls only where null means something: the edit tools clear a field with
 /// it, and a schema property that lists the `null` type allows it.
 fn without_null_arguments(name: &str, schema: Option<&Value>, mut arguments: Value) -> Value {
-    if library_edit::NAMES.contains(&name) {
+    // The explicit worldwide mode accepts exactly two keys, even if an extra key is null.
+    if library_edit::NAMES.contains(&name)
+        || (name == "search_radio_stations" && arguments.get("browse").is_some())
+    {
         return arguments;
     }
     if let Some(map) = arguments.as_object_mut() {

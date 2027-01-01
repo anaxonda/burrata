@@ -8,11 +8,11 @@ use burrata_core::source_url::youtube_video_id;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "radio_artwork.rs"]
 mod radio_artwork;
@@ -111,7 +111,7 @@ impl From<RadioBrowserStation> for RadioStation {
 }
 
 /// Directory location data is a search result, not part of a saved station.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RadioDirectoryResult {
     #[serde(flatten)]
@@ -122,7 +122,7 @@ pub struct RadioDirectoryResult {
     pub votes: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RadioDirectoryLocation {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -297,10 +297,12 @@ fn station_fingerprint(row: &RadioStation) -> String {
 fn remember_directory_results<'a>(rows: impl IntoIterator<Item = &'a RadioStation>) {
     if let Ok(mut recent) = DIRECTORY_RESULTS.lock() {
         for row in rows {
+            let fingerprint = station_fingerprint(row);
+            recent.retain(|previous| previous != &fingerprint);
             if recent.len() == MAX_STATIONS {
                 recent.pop_front();
             }
-            recent.push_back(station_fingerprint(row));
+            recent.push_back(fingerprint);
         }
     }
 }
@@ -730,10 +732,174 @@ pub async fn search_radio_stations(
         }
     })
     .await?;
-    if !burrata_store::storage::is_guest_call() {
+    Ok(directory_rows_for_caller(rows))
+}
+
+const WORLDWIDE_SAMPLE: usize = 250;
+const WORLDWIDE_RESULTS: usize = 150;
+const WORLDWIDE_TTL: Duration = Duration::from_secs(30);
+const WORLDWIDE_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+struct WorldwideDirectory {
+    mirror: usize,
+    cached: Option<(Instant, Vec<RadioDirectoryResult>)>,
+    retry_after: Option<Instant>,
+}
+
+impl WorldwideDirectory {
+    const fn new() -> Self {
+        Self {
+            mirror: 0,
+            cached: None,
+            retry_after: None,
+        }
+    }
+
+    async fn load(
+        &mut self,
+        fetch: impl AsyncFnOnce(usize) -> Result<Vec<RadioDirectoryResult>, String>,
+    ) -> Result<Vec<RadioDirectoryResult>, String> {
+        let now = Instant::now();
+        if let Some((expires_at, rows)) = &self.cached {
+            if now < *expires_at {
+                return Ok(rows.clone());
+            }
+        }
+        if self
+            .retry_after
+            .is_some_and(|retry_after| now < retry_after)
+        {
+            return Err("Radio Browser is temporarily unavailable. Try again shortly.".into());
+        }
+        self.cached = None;
+        self.retry_after = None;
+        let result = fetch(self.mirror).await;
+        match &result {
+            Ok(rows) => self.cached = Some((Instant::now() + WORLDWIDE_TTL, rows.clone())),
+            Err(_) => {
+                self.mirror = (self.mirror + 1) % RADIO_BROWSER_SERVERS.len();
+                self.retry_after = Some(Instant::now() + WORLDWIDE_RETRY_DELAY);
+            }
+        }
+        result
+    }
+}
+
+/// Load a single bounded sample of public, coordinate-bearing directory entries.
+pub async fn browse_radio_stations() -> Result<Vec<RadioDirectoryResult>, String> {
+    static DIRECTORY: tokio::sync::Mutex<WorldwideDirectory> =
+        tokio::sync::Mutex::const_new(WorldwideDirectory::new());
+    static CALLS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let _slot = CALLS
+        .try_acquire()
+        .map_err(|_| "Radio Browser is busy. Try again shortly.")?;
+    let mut directory = DIRECTORY.lock().await;
+    if !burrata_store::storage::radio_directory_allowed() {
+        return Err("Online search is not allowed for guests".into());
+    }
+    let rows = directory.load(fetch_worldwide_directory).await?;
+    drop(directory);
+    Ok(directory_rows_for_caller(rows))
+}
+
+async fn fetch_worldwide_directory(mirror: usize) -> Result<Vec<RadioDirectoryResult>, String> {
+    let client = radio_http_client(Duration::from_secs(9))?;
+    let server = RADIO_BROWSER_SERVERS[mirror];
+    let limit = WORLDWIDE_SAMPLE.to_string();
+    let response = client
+        .get(format!("{server}/json/stations/search"))
+        .query(&[
+            ("hidebroken", "true"),
+            ("limit", limit.as_str()),
+            ("order", "votes"),
+            ("reverse", "true"),
+            ("has_geo_info", "true"),
+        ])
+        .send()
+        .await
+        .map_err(|error| format!("Radio Browser browse failed: {error}"))?;
+    let entries = read_limited_json(response, MAX_RADIO_METADATA_BYTES * 16).await?;
+    Ok(worldwide_directory_rows(entries))
+}
+
+fn worldwide_directory_rows(entries: Vec<Value>) -> Vec<RadioDirectoryResult> {
+    let mut seen = HashSet::new();
+    let mut countries = HashMap::new();
+    let mut rows = Vec::new();
+    for (index, entry) in entries.into_iter().take(WORLDWIDE_SAMPLE).enumerate() {
+        let Ok(entry) = serde_json::from_value::<RadioBrowserStation>(entry) else {
+            continue;
+        };
+        let mut row = RadioDirectoryResult::from(entry);
+        let Some(location) = row
+            .location
+            .as_ref()
+            .filter(|location| location.latitude.zip(location.longitude).is_some())
+        else {
+            continue;
+        };
+        let station = &mut row.station;
+        let Ok(stream) = validate_stream_url(&station.stream_url) else {
+            continue;
+        };
+        if !is_directory_station_id(&station.id)
+            || !guest_link(stream.as_str(), false)
+            || !seen.insert(station.id.clone())
+        {
+            continue;
+        }
+        // Keep only URLs with the existing public metadata policy. Stream validation
+        // at connection time still checks resolved addresses and redirects.
+        station.stream_url = stream.into();
+        station.homepage_url = station
+            .homepage_url
+            .take()
+            .filter(|url| guest_link(url, false));
+        station.favicon_url = station
+            .favicon_url
+            .take()
+            .filter(|url| guest_link(url, false));
+        let country = (
+            location.country_code.is_some(),
+            location
+                .country_code
+                .as_ref()
+                .or(station.country.as_ref())
+                .cloned(),
+        );
+        let count = countries.entry(country).or_insert(0);
+        rows.push((*count, index, row));
+        *count += 1;
+    }
+    // First take a station from each represented country, then a second one,
+    // preserving the directory's vote order within and across each round.
+    rows.sort_unstable_by_key(|(round, index, _)| (*round, *index));
+    rows.into_iter()
+        .take(WORLDWIDE_RESULTS)
+        .map(|(_, _, row)| row)
+        .collect()
+}
+
+fn directory_rows_for_caller(mut rows: Vec<RadioDirectoryResult>) -> Vec<RadioDirectoryResult> {
+    if burrata_store::storage::is_guest_call() {
+        for row in &mut rows {
+            let station = &mut row.station;
+            if !guest_url(&station.stream_url) {
+                station.stream_url.clear();
+            }
+            station.homepage_url = station
+                .homepage_url
+                .take()
+                .filter(|url| guest_link(url, false));
+            station.favicon_url = station
+                .favicon_url
+                .take()
+                .filter(|url| guest_link(url, false));
+        }
+    } else {
         remember_directory_results(rows.iter().map(|row| &row.station));
     }
-    Ok(rows)
+    rows
 }
 
 const MAX_RADIO_SEARCH_REQUESTS: usize = 3;
@@ -1785,6 +1951,141 @@ fn valid_video_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn worldwide_fixture(index: u32, country: &str) -> Value {
+        json!({
+            "stationuuid": format!("{index:08x}-e29b-41d4-a716-446655440000"),
+            "name": format!("Station {index}"),
+            "url": "https://radio.example/live",
+            "countrycode": country,
+            "geo_lat": 45.0,
+            "geo_long": -72.0,
+            "votes": WORLDWIDE_SAMPLE.saturating_sub(index as usize)
+        })
+    }
+
+    #[test]
+    fn worldwide_rows_round_robin_valid_unique_stations_within_both_caps() {
+        let mut entries: Vec<_> = (0..WORLDWIDE_SAMPLE + 1)
+            .map(|index| worldwide_fixture(index as u32, "CA"))
+            .collect();
+        entries[1] = entries[0].clone();
+        entries[2]["geo_lat"] = json!(91);
+        entries[3]["geo_long"] = Value::Null;
+        entries[4]["url"] = json!("http://127.0.0.1/live");
+        entries[5]["url"] = json!("https://radio.example/live?token=example");
+        entries[6]["stationuuid"] = json!("invalid-id");
+        entries[7] = json!(17);
+        entries[8]["homepage"] = json!("https://radio.example/token/example");
+        entries[8]["favicon"] = json!("https://radio.example/icon.png");
+        entries[200]["countrycode"] = json!("GB");
+        entries[220]["countrycode"] = json!("JP");
+        entries[230]["countrycode"] = json!("GB");
+        entries[250]["countrycode"] = json!("NZ");
+
+        let rows = worldwide_directory_rows(entries);
+        assert_eq!(rows.len(), WORLDWIDE_RESULTS);
+        let first: Vec<_> = rows
+            .iter()
+            .take(6)
+            .map(|row| row.station.name.as_str())
+            .collect();
+        assert_eq!(
+            first,
+            [
+                "Station 0",
+                "Station 200",
+                "Station 220",
+                "Station 8",
+                "Station 230",
+                "Station 9"
+            ]
+        );
+        assert!(rows.iter().all(|row| row.station.name != "Station 250"));
+        assert!(rows[3].station.homepage_url.is_none());
+        assert_eq!(
+            rows[3].station.favicon_url.as_deref(),
+            Some("https://radio.example/icon.png")
+        );
+        assert!(worldwide_directory_rows(vec![Value::Null]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn worldwide_cache_reuses_rows_and_retries_another_mirror_after_failure() {
+        let mut cache = WorldwideDirectory::new();
+        assert!(cache
+            .load(async |mirror| {
+                assert_eq!(mirror, 0);
+                Err("provider fixture failure".into())
+            })
+            .await
+            .is_err());
+        assert!(cache.retry_after.is_some());
+        cache.retry_after = Some(Instant::now() + Duration::from_secs(60));
+        assert!(cache
+            .load(async |_| panic!("failure cooldown should prevent a lookup"))
+            .await
+            .is_err());
+        cache.retry_after = Some(Instant::now());
+        let loaded = cache
+            .load(async |mirror| {
+                assert_eq!(mirror, 1);
+                Ok(worldwide_directory_rows(vec![worldwide_fixture(1, "CA")]))
+            })
+            .await
+            .unwrap();
+        let reused = cache
+            .load(async |_| panic!("fresh rows should be reused"))
+            .await
+            .unwrap();
+        assert_eq!(reused[0].station.id, loaded[0].station.id);
+        cache.cached.as_mut().unwrap().0 = Instant::now();
+        assert!(cache
+            .load(async |_| Ok(Vec::new()))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn guest_directory_rows_cannot_expose_disallowed_urls_or_seed_owner_proof() {
+        use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
+
+        let mut private = worldwide_fixture(444, "CA");
+        private["url"] = json!("https://radio.example/path/nested");
+        private["homepage"] = json!("http://127.0.0.1/");
+        private["favicon"] = json!("https://radio.example/icon.png?key=example");
+        let mut rows = vec![
+            RadioDirectoryResult::from(serde_json::from_value(private).unwrap()),
+            RadioDirectoryResult::from(
+                serde_json::from_value(worldwide_fixture(445, "GB")).unwrap(),
+            ),
+        ];
+        let fingerprint = station_fingerprint(&rows[0].station);
+        let projected = GUEST_CALLER
+            .scope(GuestSearchScope::default(), async {
+                assert_eq!(
+                    browse_radio_stations().await.unwrap_err(),
+                    "Online search is not allowed for guests"
+                );
+                directory_rows_for_caller(rows.clone())
+            })
+            .await;
+        let private = &projected[0].station;
+        assert!(private.stream_url.is_empty());
+        assert!(private.homepage_url.is_none());
+        assert!(private.favicon_url.is_none());
+        assert!(projected[0].location.is_some());
+        assert_eq!(
+            projected[1].station.stream_url,
+            "https://radio.example/live"
+        );
+        assert_eq!(
+            rows.remove(0).station.stream_url,
+            "https://radio.example/path/nested"
+        );
+        assert!(!DIRECTORY_RESULTS.lock().unwrap().contains(&fingerprint));
+    }
 
     #[tokio::test]
     async fn song_radio_deadline_drops_the_recommendation_future() {

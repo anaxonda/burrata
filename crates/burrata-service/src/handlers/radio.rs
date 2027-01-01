@@ -64,25 +64,29 @@ pub(super) fn call<'a>(
                 json!({"stations":stations})
             }
             "search_radio_stations" => {
-                let query = optional_str_arg(&a, "query", 120)?;
-                let country = optional_str_arg(&a, "country", 80)?;
-                let tag = optional_str_arg(&a, "tag", 80)?;
-                if [query.as_deref(), country.as_deref(), tag.as_deref()]
-                    .into_iter()
-                    .all(|value| value.map_or(true, |value| value.trim().is_empty()))
-                {
-                    return Err(CommandError::invalid_argument(
-                        "Provide a query, country, or tag",
-                    ));
+                let stations = if worldwide_browse(&a)? {
+                    burrata_providers::radio::browse_radio_stations().await
+                } else {
+                    let query = optional_str_arg(&a, "query", 120)?;
+                    let country = optional_str_arg(&a, "country", 80)?;
+                    let tag = optional_str_arg(&a, "tag", 80)?;
+                    if [query.as_deref(), country.as_deref(), tag.as_deref()]
+                        .into_iter()
+                        .all(|value| value.map_or(true, |value| value.trim().is_empty()))
+                    {
+                        return Err(CommandError::invalid_argument(
+                            "Provide a query, country, or tag",
+                        ));
+                    }
+                    let limit = usize_arg(&a, "limit", 50)?.unwrap_or(20).clamp(1, 50);
+                    burrata_providers::radio::search_radio_stations(
+                        query.unwrap_or_default(),
+                        country,
+                        tag,
+                        Some(limit),
+                    )
+                    .await
                 }
-                let limit = usize_arg(&a, "limit", 50)?.unwrap_or(20).clamp(1, 50);
-                let stations = burrata_providers::radio::search_radio_stations(
-                    query.unwrap_or_default(),
-                    country,
-                    tag,
-                    Some(limit),
-                )
-                .await
                 .map_err(CommandError::failed)?;
                 json!({"stations":stations,"count":stations.len()})
             }
@@ -203,4 +207,50 @@ pub(super) fn call<'a>(
         };
         Ok(result)
     })
+}
+
+fn worldwide_browse(args: &Value) -> Result<bool, CommandError> {
+    let Some(browse) = args.get("browse") else {
+        return Ok(false);
+    };
+    if browse == true && args["query"] == "" && args.as_object().is_some_and(|a| a.len() == 2) {
+        Ok(true)
+    } else {
+        Err(CommandError::invalid_argument(
+            "Worldwide discovery requires exactly an empty query and browse set to true",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worldwide_browse_requires_the_exact_opt_in() {
+        assert!(worldwide_browse(&json!({"query":"","browse":true})).unwrap());
+        for ordinary in [json!({}), json!({"query":""}), json!({"tag":"jazz"})] {
+            assert!(!worldwide_browse(&ordinary).unwrap());
+        }
+        for malformed in [
+            json!({"browse":true}),
+            json!({"query":null,"browse":true}),
+            json!({"query":" ","browse":true}),
+            json!({"query":"jazz","browse":true}),
+            json!({"query":"","browse":false}),
+            json!({"query":"","browse":"true"}),
+            json!({"query":"","browse":null}),
+            json!({"query":"","browse":true,"country":"CA"}),
+            json!({"query":"","browse":true,"tag":""}),
+            json!({"query":"","browse":true,"limit":150}),
+            json!({"query":"","browse":true,"limit":null}),
+            json!({"query":"","browse":true,"other":true}),
+        ] {
+            assert_eq!(
+                worldwide_browse(&malformed).unwrap_err().code,
+                ErrorCode::InvalidArgument,
+                "{malformed}"
+            );
+        }
+    }
 }

@@ -2895,6 +2895,11 @@ mod tests {
     fn a_guest_searches_stations_and_reaches_nothing_of_the_hosts() {
         let p = junco();
         assert!(ok(&p, "search_radio_stations", json!({"query": "jazz"})));
+        assert!(ok(
+            &p,
+            "search_radio_stations",
+            json!({"query":"","browse":true})
+        ));
         for tool in [
             "list_radio_stations",
             "add_radio_station",
@@ -2948,6 +2953,11 @@ mod tests {
         off.search_online = false;
         assert!(!may_stream_station(&off, id, false));
         assert!(!ok(&off, "search_radio_stations", json!({"query": "jazz"})));
+        assert!(!ok(
+            &off,
+            "search_radio_stations",
+            json!({"query":"","browse":true})
+        ));
     }
 
     #[test]

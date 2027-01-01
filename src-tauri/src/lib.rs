@@ -890,11 +890,12 @@ async fn search_radio_stations(
     country: Option<String>,
     tag: Option<String>,
     limit: Option<usize>,
+    browse: Option<bool>,
 ) -> Result<serde_json::Value> {
     shared_stations(
         &state,
         "search_radio_stations",
-        serde_json::json!({"query": query, "country": country, "tag": tag, "limit": limit}),
+        serde_json::json!({"query": query, "country": country, "tag": tag, "limit": limit, "browse": browse}),
     )
     .await
 }
