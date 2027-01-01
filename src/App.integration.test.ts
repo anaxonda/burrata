@@ -15000,6 +15000,31 @@ describe("native playback frontend", () => {
     expect(mocks.call.mock.calls.some(([name]) => name === "search_radio_stations" || name === "search_source")).toBe(false);
   });
 
+  it("prefills a place and removable genre without submitting a query or looking up popularity", async () => {
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>('nav button[aria-label="Search"]')!.click();
+    await waitFor(() => expect(document.querySelector('[aria-label="Browse music"]')).not.toBeNull());
+    const search = () => document.querySelector<HTMLInputElement>('[aria-label="Search music"]');
+    const draft = "folk artists in Chile";
+    search()!.value = draft;
+    search()!.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    document.querySelector<HTMLButtonElement>(".search-panel .intent")!.click();
+    const place = () => document.querySelector<HTMLInputElement>('section.places .place-query input');
+    await waitFor(() => expect(place()?.value).toBe("Chile"));
+    const genre = () => document.querySelector<HTMLButtonElement>('section.places [aria-label="Remove genre folk"]');
+    genre()!.click();
+    await settle();
+    expect(genre()).toBeNull();
+    expect(place()?.value).toBe("Chile");
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await waitFor(() => expect(search()?.value).toBe(draft));
+    const reads = ["search_artist_areas", "list_artists_by_area", "library_artists_by_area", "get_artist_popularity", "search_source"];
+    expect(mocks.call.mock.calls.some(([name]) => reads.includes(name))).toBe(false);
+  });
+
   it("prefills adjacent artist discovery types from the edited draft without searching", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };

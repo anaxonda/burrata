@@ -1,7 +1,7 @@
 # Discover music and control playback
 
 Open **Search** with the search box empty to browse **Radio**, **Concerts**,
-**Venues**, or **Works**. Which pages and actions you see depends on the
+**Venues**, **Works**, or **By place**. Which pages and actions you see depends on the
 connections and permissions available in your session.
 
 You can also start with a regular online search in **All**. Try one of these
@@ -11,6 +11,7 @@ Typing a shortcut by itself leaves you in the regular search.
 | Try typing | Where it leads |
 | --- | --- |
 | `radio stations in Canada` | Radio with Canada selected |
+| `folk artists in Chile` | By place with Chile and the folk tag ready to review |
 | `concerts by Grateful Dead` | Concerts for that artist |
 | `venues played by Phish` | Venues from that artist’s shows |
 | `live versions of Ripple by Grateful Dead` | A search for a song within an artist’s shows |
@@ -22,12 +23,17 @@ of active filters.
 
 ## Radio
 
-Search by name, country, genre, or a combination. If the stations report
-regions, use **Region in results** to narrow the list you already
-have. **Show station map** plots the results that have supplied coordinates.
-The list includes stations with no map location.
+The directory starts with a map and station rows. Burrata remembers your
+last choice of **Map**, **Globe** or **List** on this device. Stations
+without coordinates still appear in the list. Saved stations stay in Library.
 
-- Choose **Map** or **Globe**. Select a marker to see its stations. A number
+Search by name, country, genre, or a combination. Choose a suggested genre
+or type your own. **Region in results** narrows the loaded stations when
+they report regions. **Popular** sorts those stations by directory votes.
+
+- Choose **Expand** for a larger map or globe. **Restore size** or Escape
+  takes you back to the station rows.
+- Select a marker to see its stations. A number
   shows how many stations share the marker. Use **+** after selecting one to
   zoom in around that group.
 - Drag the globe to turn it. Zoom in to drag the flat map. The arrow buttons
@@ -38,6 +44,59 @@ The list includes stations with no map location.
   Clearing the site’s data also clears those favorites. Guests need the
   corresponding permission below to open a favorite again.
 
+## Artists and songs by place
+
+In **Search → By place → Artists**, enter a city, region, country, or country
+code. Choose **Find places** and confirm the MusicBrainz match. If the
+country is Chile, try **Folk**, then **Sort → Popular**. Use **Add country**
+to include up to five countries in one list. An artist who matches more
+than one appears once, with the evidence for each country.
+
+**Birth or formation** requires the exact recorded place. A band formed in
+Santiago can be missing from that filter for Chile. **Any relationship**
+includes the artist’s main association and reported country. A concert
+venue describes where the artist performed. Look for that under **Venues**.
+
+**Popular** orders the loaded catalog matches by lifetime worldwide
+ListenBrainz listeners. Artists without counts appear last. This answers
+who has the largest worldwide audience among those matches. Use **In my
+library** to narrow the list to known library artists. Burrata can only
+match the local artists for which it has place or identity evidence.
+
+For songs, choose **Chart songs**, pick one supported country, and select
+**Compare with world**. This compares the country and worldwide Shazam
+Top 200 for the same seven days. **Higher locally** sorts matched songs by
+the difference in chart positions. A song at #7 locally and #163 worldwide
+is 156 places higher locally. These ranks cannot measure listener shares.
+**No exact match** means the artist and full title did not match a global
+entry. Open a song to search for it, or **How ranks compare** to inspect
+the original charts.
+
+## Filter songs by release date
+
+Open **Sort and filter → Released** and fill in **From**, **Through**, or
+both. Choose **Apply release range**. Each end includes the entire year
+(`1998`), month (`1998-04`), or day (`1998-04-21`) you entered.
+
+If a song is dated only `1998`, it can match any month in that year.
+Burrata skips songs with no usable release date while the filter is on.
+The filter uses the song’s release metadata, including your edits.
+Catalog results can only be filtered where a provider supplies that date.
+For browser playback, load additional matches before starting a song if
+you want them included in the queue.
+
+## Release history
+
+On a Discogs master album, open **Release history**. It shows the earliest
+listed year, reported release markets, and activity by decade for the
+versions loaded so far. **Load more versions** reads one more page, up to
+ten pages of 100. Check the coverage note before comparing decades.
+
+Versions with the same known year, market, label and catalog number count
+as one group in the decade totals. Inspect individual versions for pressing
+details. A market tells you where a version was released. It cannot tell
+you where people listened or how many copies sold.
+
 ## Sharing with guests
 
 On the host, open **Settings → Connections → Devices & Sharing**. Use
@@ -47,7 +106,10 @@ What they can do**.
 
 - **Search online** lets guests browse public directory stations. When a
   station reports its current artist and song, Burrata can also look for
-  untimed lyrics. Concert and work searches depend on the available providers.
+  untimed lyrics. Concert, work, and public place searches depend on the
+  available providers. The owner's private library matches stay private.
+- Discogs release history requires **Search online**, **Connected services**
+  and a configured Discogs connection. Party guests cannot use this action.
 - **Your radio stations** lets guests tune the stations you share, even with
   online search off. Saving a favorite leaves the host’s library unchanged.
   Burrata checks the address against its built-in stations and public directory
@@ -128,6 +190,17 @@ agent, see [MCP setup and connection status](mcp.md).
 
 ## Appearance
 
-In **Settings → General → Appearance**, turn on **Print theme** to choose
-a **Print palette** and **Button corners**. The choices stay on this device. Turn off
-Print theme to return to your usual light, dark, or system setting.
+Choose **Theme** in **Settings → General → Appearance**.
+
+- **Rave** and **Rave Dark** change colors across sections.
+- **Okabe–Ito** follows the last **Light**, **Dark** or **System** setting.
+- **Monochrome** and **Monochrome Dark** keep album art and artist photos
+  in color. Controls and the Now Playing backdrop are neutral.
+- **Print** adds **Print palette** and **Button corners**. Choose Lemon,
+  Rose or Ice blue and Sharp, Soft or Rounded corners.
+
+**Interface font** offers Theme default, System, Serif, Condensed and
+Monospace. Fonts use what is available locally. On a wide screen, turn on
+**Hide sidebar** to give the current page more room. Use **Show sidebar** in
+the toolbar or press **Ctrl+B** (**Command+B** on Mac) to bring it back.
+The font, extra theme presets, and sidebar visibility stay on this device.

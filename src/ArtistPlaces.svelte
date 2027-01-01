@@ -287,13 +287,28 @@
       {/if}
     {/snippet}
 
-    {#if !browser.places.length}{@render artistSource()}{/if}
+    {#if !browser.places.length}
+      <div class="controls">
+        {@render artistSource()}
+        {#if browser.genre}
+          <button type="button" class="draft-genre" aria-label={`Remove genre ${browser.genre}`}
+            onclick={() => browser = { ...browser, genre: "", genreDraft: "" }}>
+            Genre · {browser.genre} <span aria-hidden="true">×</span>
+          </button>
+        {/if}
+      </div>
+    {/if}
     {#if browser.places.length}
-      <div class="heading">
-        <h2 tabindex="-1" bind:this={selectedHeading}>{countries ? "Selected countries" : browser.places[0]!.area.name}
+      <div class="selection">
+        <h2 tabindex="-1" bind:this={selectedHeading}>{countries ? "Countries" : browser.places[0]!.area.name}
           {#if !countries && areaQualifier(browser.places[0]!.area)}<small>{areaQualifier(browser.places[0]!.area)}</small>{/if}
         </h2>
         {#if countries}
+          <ul class="country-chips" aria-label="Selected countries">
+            {#each browser.places as place (place.area.mbid)}
+              <li><button type="button" aria-label={`Remove ${place.area.name}`} onclick={() => void removePlace(place.area)}>{place.area.name}<span aria-hidden="true">×</span></button></li>
+            {/each}
+          </ul>
           {#if !browser.choosing && browser.places.length < MAX_COUNTRIES}
             <button type="button" onclick={() => void addCountry()} disabled={!slots}>Add country</button>
           {:else if browser.choosing}
@@ -303,14 +318,7 @@
           <button type="button" onclick={() => void removePlace(browser.places[0]!.area)}>Change place</button>
         {/if}
       </div>
-      {#if countries}
-        <ul class="country-chips" aria-label="Selected countries">
-          {#each browser.places as place (place.area.mbid)}
-            <li><button type="button" aria-label={`Remove ${place.area.name}`} onclick={() => void removePlace(place.area)}>{place.area.name}<span aria-hidden="true">×</span></button></li>
-          {/each}
-        </ul>
-        {#if browser.places.length === MAX_COUNTRIES}<p>Up to {MAX_COUNTRIES} countries can be selected.</p>{/if}
-      {/if}
+      {#if countries && browser.places.length === MAX_COUNTRIES}<p>Up to {MAX_COUNTRIES} countries can be selected.</p>{/if}
     {/if}
 
     {#if !browser.places.length || browser.choosing}
@@ -364,21 +372,32 @@
             </select>
           </label>
         {/if}
+        <form class="genre" aria-label="Filter artists by genre" onsubmit={event => { event.preventDefault(); if (validGenre) chooseGenre(trimmedGenre); }}>
+          <label class="place-query">Genre tag
+            <input type="search" maxlength={PLACE_GENRE_LIMIT * 2} value={browser.genreDraft} placeholder="Enter a genre"
+              oninput={event => browser = { ...browser, genreDraft: Array.from(event.currentTarget.value).slice(0, PLACE_GENRE_LIMIT).join("") }} />
+          </label>
+          <button type="submit" aria-label="Apply genre" disabled={!validGenre || trimmedGenre.toLowerCase() === browser.genre.toLowerCase()}>Apply</button>
+          {#if browser.genre.toLowerCase() !== "folk"}
+            <button type="button" onclick={() => chooseGenre("Folk")}>Folk</button>
+          {/if}
+          {#if browser.genre}
+            <button type="button" aria-label="Clear genre" onclick={() => chooseGenre("")}>Clear</button>
+          {/if}
+        </form>
       </div>
-      <form aria-label="Filter artists by genre" onsubmit={event => { event.preventDefault(); if (validGenre) chooseGenre(trimmedGenre); }}>
-        <label class="place-query">Genre tag
-          <input type="search" maxlength={PLACE_GENRE_LIMIT * 2} value={browser.genreDraft} placeholder="Enter a genre"
-            oninput={event => browser = { ...browser, genreDraft: Array.from(event.currentTarget.value).slice(0, PLACE_GENRE_LIMIT).join("") }} />
-        </label>
-        <button type="submit" disabled={!validGenre || trimmedGenre.toLowerCase() === browser.genre.toLowerCase()}>Apply genre</button>
-        <button type="button" aria-pressed={browser.genre.toLowerCase() === "folk"}
-          onclick={() => chooseGenre("Folk")}>Folk</button>
-        {#if browser.genre}<button type="button" onclick={() => chooseGenre("")}>Clear genre</button>{/if}
-      </form>
-      {#if browser.genre}<p>Genre filter · {browser.genre}</p>{/if}
-      <p>Matches use exact MusicBrainz areas and recorded country associations. Artists linked to nearby or subordinate places may be missing.</p>
-      {#if allowLibrary}<p>Your library results cover artists with known locations or exact matches among the loaded MusicBrainz artists.</p>{/if}
-      {#if browser.sort === "popular"}<p>Popularity ranks the loaded catalog matches by their lifetime worldwide ListenBrainz listeners.</p>{/if}
+      <div class="coverage">
+        {#if rows.length}<strong>{rows.length} {rows.length === 1 ? "artist" : "artists"} loaded</strong>{/if}
+        {#if browser.genre}<span>Genre filter · {browser.genre}</span>{/if}
+        {#if browser.sort === "popular"}<span>Worldwide listeners · ListenBrainz</span>{/if}
+        <details>
+          <summary>How matches work</summary>
+          <p>Matches use exact MusicBrainz places and country associations. Birth or formation can miss artists listed under a city within the selected country.</p>
+          {#if allowLibrary}<p>Your library results cover artists with known locations or exact matches among the loaded MusicBrainz artists.</p>{/if}
+          {#if browser.genre}<p>Genre tags can include narrower styles. Choosing Folk also finds folk rock.</p>{/if}
+          {#if browser.sort === "popular"}<p>Popular ranks the loaded catalog matches by their lifetime worldwide ListenBrainz listeners. Artists without counts appear last.</p>{/if}
+        </details>
+      </div>
       {#if progress?.kind === "popularity"}<p role="status">Looking up listener counts…</p>{/if}
       {#if browser.popularityFailed && browser.sort === "popular"}
         <PageError message="Some listener counts are unavailable." onRetry={() => void loadPopularity()} />
@@ -412,32 +431,34 @@
       {#if !slots}<p>The {PLACE_ROWS}-match loading limit was reached. Remove a place or narrow the filters to load other matches.</p>{/if}
 
       {#if rows.length}
-        <ul aria-label="Artists matching the selected place">
+        <ul class="artists" aria-label="Artists matching the selected place">
           {#each rows as row (row.item.artist.id)}
             {@const item = row.item}
             <li><button type="button" class="result" onclick={() => onOpenArtist(item)}>
               <strong>{item.name}</strong>
-              {#if item.disambiguation}<small>{item.disambiguation}</small>{/if}
-              {#if item.beginArea}<small>{beginPlaceLabel(item.artistType)} {item.beginArea.name}</small>{/if}
-              {#if item.associatedArea}<small>Main association · {item.associatedArea.name}</small>{/if}
-              {#each row.matches as match (match.area.mbid)}
-                {@const { evidence, area } = match}
-                {#if browser.places.length > 1 && (evidence.exactBegin || evidence.exactAssociation)}
-                  <small>{area.name} · {[
-                    evidence.exactBegin && relationshipLabel(item), evidence.exactAssociation && "Main association",
-                  ].filter(Boolean).join(" · ")}</small>
+              <span class="facts">
+                {#if item.disambiguation}<small>{item.disambiguation}</small>{/if}
+                {#if item.beginArea}<small>{beginPlaceLabel(item.artistType)} {item.beginArea.name}</small>{/if}
+                {#if item.associatedArea}<small>Main association · {item.associatedArea.name}</small>{/if}
+                {#each row.matches as match (match.area.mbid)}
+                  {@const { evidence, area } = match}
+                  {#if browser.places.length > 1 && (evidence.exactBegin || evidence.exactAssociation)}
+                    <small>{area.name} · {[
+                      evidence.exactBegin && relationshipLabel(item), evidence.exactAssociation && "Main association",
+                    ].filter(Boolean).join(" · ")}</small>
+                  {/if}
+                  {#if evidence.countryAssociation && !evidence.exactAssociation}
+                    <small>Recorded country association · {area.name}</small>
+                  {/if}
+                {/each}
+                {#if item.associatedCountryCode && !item.associatedArea && !row.matches.some(match => match.evidence.countryAssociation)}
+                  <small>Recorded country association · {item.associatedCountryCode}</small>
                 {/if}
-                {#if evidence.countryAssociation && !evidence.exactAssociation}
-                  <small>Recorded country association · {area.name}</small>
-                {/if}
-              {/each}
-              {#if item.associatedCountryCode && !item.associatedArea && !row.matches.some(match => match.evidence.countryAssociation)}
-                <small>Recorded country association · {item.associatedCountryCode}</small>
-              {/if}
-              {#if row.genres.length}<small>Genres · {(browser.genre ? row.genres : row.genres.slice(0, 5)).join(", ")}</small>{/if}
-              {#if row.member}<small>In my library{row.plays != null ? ` · ${row.plays} plays` : ""}</small>{/if}
+                {#if row.genres.length}<small>Genres · {(browser.genre ? row.genres : row.genres.slice(0, 5)).join(", ")}</small>{/if}
+                {#if row.member}<small>In my library{row.plays != null ? ` · ${row.plays} plays` : ""}</small>{/if}
+              </span>
               {#if browser.sort === "popular" && browser.popularity[item.artist.id] != null}
-                <small>{browser.popularity[item.artist.id]?.toLocaleString()} worldwide listeners</small>
+                <small class="audience">{browser.popularity[item.artist.id]?.toLocaleString()} worldwide listeners</small>
               {/if}
             </button></li>
           {/each}
@@ -450,27 +471,49 @@
 </section>
 <style>
   .places { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; padding: .8rem 1rem 1.5rem; }
-  .content { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; }
-  .heading, form, .controls { display: flex; flex-wrap: wrap; gap: .6rem; align-items: end; }
-  .heading { justify-content: space-between; align-items: center; margin-bottom: .7rem; }
-  h1, h2 { margin: .3rem 0; font-size: 1.4rem; }
+  .content { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; container-type: inline-size; }
+  .heading, .selection, form, .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
+  .heading { justify-content: space-between; align-items: center; margin-bottom: .3rem; }
+  .selection { align-items: center; margin-block: .55rem; }
+  h1, h2, p { margin: .3rem 0; }
+  h1 { font-size: 1.25rem; }
+  h2 { font-size: .92rem; }
   h2 small { display: block; font-size: .9rem; font-weight: 400; }
-  label { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .3rem; }
+  label { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .2rem; margin: 0; }
   form { margin-block: .65rem; }
   .place-query { flex: 1 1 14rem; }
-  input, select, button { min-width: 0; max-width: 100%; min-height: 2.4rem; }
+  .genre { flex: 1 1 18rem; margin: 0; }
+  .draft-genre { white-space: normal; overflow-wrap: anywhere; }
+  .genre .place-query { flex-basis: 8rem; }
+  input, select, button { min-width: 0; max-width: 100%; min-height: 34px; }
+  input { width: 100%; }
+  .coverage { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .8rem; margin-block: .6rem; font-size: .8rem; color: var(--muted); }
+  .coverage strong { color: var(--text); }
+  details[open] { flex-basis: 100%; }
+  summary { cursor: pointer; color: var(--accent); padding-block: .35rem; }
   ul { margin: .6rem 0; padding: 0; list-style: none; }
   li + li { margin-top: .25rem; }
   .result { display: grid; width: 100%; gap: .18rem; padding: .5rem .65rem; white-space: normal; text-align: start; }
-  .country-chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+  .artists li { border-top: 1px solid var(--line); margin: 0; }
+  .artists .result { padding: .65rem .35rem; font-size: .92rem; gap: .25rem .75rem; }
+  .artists .result:not(:hover, :active, :focus-visible) { background: transparent; border-color: transparent; }
+  .facts { display: flex; flex-wrap: wrap; gap: .22rem .85rem; font-weight: 400; }
+  .audience { color: var(--text); font-variant-numeric: tabular-nums; }
+  @container (min-width: 34rem) {
+    .audience { grid-column: 2; grid-row: 1 / 3; justify-self: end; align-self: center; white-space: nowrap; }
+  }
+  .country-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; }
   .country-chips li { margin: 0; }
-  .country-chips button { display: inline-flex; align-items: center; gap: .5rem; }
+  .country-chips button { display: inline-flex; align-items: center; gap: .5rem; white-space: normal; }
   .place-progress { display: grid; gap: .4rem; }
   .place-status:empty { display: none; }
   small { color: var(--muted); }
   :is(button, input, select, h1, h2):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 600px), (pointer: coarse) {
     :is(input, select, button) { min-height: 44px; }
+    .places { padding: .5rem .8rem 1.2rem; }
+    input { font-size: 1rem; }
+    summary { display: list-item; min-height: 44px; line-height: 32px; }
   }
   :global(html.page-scroll) .places { overflow: visible; }
 </style>

@@ -11941,7 +11941,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         void restoreRoute(prior);
       } else openRadioFromSearch(draft, target?.country);
     } else if (destination === "places") {
-      void openArtistPlaces({ draft }, false, true);
+      void openArtistPlaces({ draft, genre: target?.genre }, false, !target?.genre);
     } else if (destination === "works") {
       void openWorksDiscovery(draft);
     } else {

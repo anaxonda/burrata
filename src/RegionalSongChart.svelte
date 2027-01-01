@@ -77,24 +77,31 @@
     <p>Previous chart results were cleared from memory. Compare again to reload them.</p>
   {/if}
   {#if result && coverage}
-    <h2>{country} and worldwide · Shazam Top 200</h2>
-    <p>Seven days through <time datetime={result.asOf}>{result.asOf}</time>.</p>
-    <p>{result.entries.length} rank positions in each chart. {coverage.matched} exact matches · {coverage.unmatched} without an exact match · {coverage.ambiguous} ambiguous.</p>
-    {#if countryUrl || worldUrl}
-      <div class="sources" aria-label="Original charts" role="group">
-        {#if countryUrl}<a href={countryUrl} target="_blank" rel="noopener noreferrer">{country} chart ↗</a>{/if}
-        {#if worldUrl}<a href={worldUrl} target="_blank" rel="noopener noreferrer">Worldwide chart ↗</a>{/if}
+    <div class="chart-header">
+      <div>
+        <h2>{country} and worldwide · Shazam Top 200</h2>
+        <p>Seven days through <time datetime={result.asOf}>{result.asOf}</time> · {coverage.matched} exact matches</p>
       </div>
-    {/if}
-    <label>Chart order
-      <select value={chart.sort} onchange={event => chart = { ...chart, sort: event.currentTarget.value as RegionalChartSort, visible: CHART_PAGE_SIZE }}>
-        <option value="country">Country rank</option>
-        <option value="higher">Higher locally</option>
-        <option value="unmatched">No global match</option>
-      </select>
-    </label>
-    <p>Positions are compared within the same week. Matches use artist and full title text. An absent or ambiguous match has no verified worldwide rank.</p>
-    {#if chart.sort === "higher"}<p>Ranked by how many places higher a matched song appears in the country chart.</p>{/if}
+      <label>Chart order
+        <select value={chart.sort} onchange={event => chart = { ...chart, sort: event.currentTarget.value as RegionalChartSort, visible: CHART_PAGE_SIZE }}>
+          <option value="country">Country rank</option>
+          <option value="higher">Higher locally</option>
+          <option value="unmatched">No exact match</option>
+        </select>
+      </label>
+      <details>
+        <summary>How ranks compare</summary>
+        <p>{result.entries.length} rank positions in each chart. {coverage.matched} exact matches · {coverage.unmatched} without an exact match · {coverage.ambiguous} ambiguous.</p>
+        <p>Matches use the artist and full title for the same week. A missing or ambiguous match has no verified worldwide rank.</p>
+        <p>Higher locally sorts by the gap in chart positions. Shazam counts song identifications, so these ranks cannot tell us the share of listeners in a country.</p>
+        {#if countryUrl || worldUrl}
+          <div class="sources" aria-label="Original charts" role="group">
+            {#if countryUrl}<a href={countryUrl} target="_blank" rel="noopener noreferrer">{country} chart ↗</a>{/if}
+            {#if worldUrl}<a href={worldUrl} target="_blank" rel="noopener noreferrer">Worldwide chart ↗</a>{/if}
+          </div>
+        {/if}
+      </details>
+    </div>
     {#if rows.length}
       <ul aria-label="Chart songs">
         {#each rows.slice(0, chart.visible) as row (row.rank)}
@@ -125,16 +132,29 @@
 
 <style>
   .song-chart { min-width: 0; }
-  form, .sources { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; margin: .5rem 0; }
-  label { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .3rem; }
-  :is(select, button) { min-width: 0; max-width: 100%; min-height: 2.4rem; }
+  form, .chart-header, .sources { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; margin: .5rem 0; }
+  .chart-header { border-top: 1px solid var(--line); padding-top: .6rem; gap: .45rem .9rem; }
+  .chart-header > div { flex: 1 1 22rem; }
+  h2 { font-size: 1rem; margin: 0; }
+  p, details { font-size: .8rem; color: var(--muted); }
+  p { margin: .3rem 0; }
+  details[open] { flex-basis: 100%; }
+  summary { cursor: pointer; color: var(--accent); padding-block: .4rem; }
+  label { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .2rem; margin: 0; }
+  :is(select, button) { min-width: 0; max-width: 100%; min-height: 34px; }
   .sources a { color: var(--accent); }
   ul { margin: .5rem 0; padding: 0; list-style: none; }
-  li + li { margin-top: .25rem; }
-  .song { display: grid; width: 100%; gap: .16rem; padding: .5rem .65rem; white-space: normal; text-align: start; }
+  li { border-top: 1px solid var(--line); }
+  .song { display: grid; width: 100%; gap: .16rem .8rem; padding: .6rem .35rem; white-space: normal; text-align: start; font-size: .92rem; }
+  .song:not(:hover, :active, :focus-visible) { background: transparent; border-color: transparent; }
+  span { font-size: .85rem; font-weight: 400; }
   small { color: var(--muted); }
+  @container (min-width: 34rem) {
+    small { grid-column: 2; grid-row: 1 / 3; justify-self: end; align-self: center; }
+  }
   :is(button, select, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 600px), (pointer: coarse) {
     :is(select, button) { min-height: 44px; }
+    summary, .sources a { min-height: 44px; line-height: 32px; }
   }
 </style>

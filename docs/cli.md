@@ -97,6 +97,19 @@ tool's Control or Manage permission. To use a network daemon, pass its HTTPS
 `--url`, `--token-file` and `--fingerprint`. Playback requires a credential
 with permission to control the selected host.
 
+## Find songs by release date
+
+Use either boundary alone or both together. For example, this lists songs
+released from the start of 1985 through the end of April 1992.
+
+```sh
+burrata-cli library --release-from 1985 --release-to 1992-04
+```
+
+Use `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. A partial date matches when its known
+period overlaps the requested window. Songs with no release date are
+excluded. The flags apply to song lists and leave listening history alone.
+
 ## Concerts and recordings
 
 Concert commands browse Relisten metadata with a read credential. Start with
