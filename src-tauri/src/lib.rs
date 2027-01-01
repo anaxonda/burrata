@@ -2812,7 +2812,7 @@ async fn get_release_tracks(
     state
         .provider_reads
         .run(request_id, || async {
-            burrata_service::shared::release_tracks(
+            burrata_service::shared::browse_release_tracks(
                 &state.store,
                 &state.artists,
                 &release,
