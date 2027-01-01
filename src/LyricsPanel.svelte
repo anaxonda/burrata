@@ -1192,7 +1192,7 @@
         {#if candidateMessage}<p role="status">{candidateMessage}</p>{/if}
         <div class="candidate-sort"><SortMenu label="Sort lyric results" options={LYRIC_SORTS} field={candidateSort} dir="asc" defaultField="match" onchange={field => candidateSort = field as LyricResultSort} />{#if track.durationSeconds}<span>Playing {lyricRuntime(track.durationSeconds)}</span>{/if}</div>
         {#each displayedCandidates as candidate (candidate.id)}
-          <article><strong>{candidate.trackName}</strong><p>{candidate.artistName}{#if candidate.albumName} · {candidate.albumName}{/if} · {lyricRuntime(candidate.durationSeconds)}{lyricDurationDifference(candidate.durationSeconds, track.durationSeconds) ? ` · ${lyricDurationDifference(candidate.durationSeconds, track.durationSeconds)}` : ""} · {candidate.hasSynced ? candidate.automaticMatch ? "Timed lyrics" : "Timed source · displayed as plain text" : "Plain lyrics"}</p><small>{candidate.explanation}</small>
+          <article><strong>{candidate.trackName}</strong><p>{candidate.artistName}{#if candidate.albumName}{" · "}{candidate.albumName}{/if} · {lyricRuntime(candidate.durationSeconds)}{lyricDurationDifference(candidate.durationSeconds, track.durationSeconds) ? ` · ${lyricDurationDifference(candidate.durationSeconds, track.durationSeconds)}` : ""} · {candidate.hasSynced ? candidate.automaticMatch ? "Timed lyrics" : "Timed source · displayed as plain text" : "Plain lyrics"}</p><small>{candidate.explanation}</small>
           <div><button type="button" disabled={Boolean(candidatesBusy)} onclick={() => void selectCandidate(candidate.id)}>Show these lyrics</button> <a href={candidate.sourceUrl} target="_blank" rel="noreferrer">LRCLIB source ↗︎</a></div></article>
         {/each}
       </div>
@@ -1270,6 +1270,7 @@
   .lyrics-menu summary{display:grid;place-items:center;width:34px;height:34px;cursor:pointer;list-style:none;font-size:18px}
   .lyrics-menu summary::-webkit-details-marker{display:none}
   .lyrics-menu-content{position:absolute;right:0;top:calc(100% + 4px);z-index:3;width:min(350px,calc(100vw - 48px));max-height:65vh;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;display:grid;gap:4px}
+  @media(max-width:500px){.lyrics-menu-content{right:8px}}
   .lyrics-translation-controls button{display:flex;align-items:center;justify-content:center;width:36px;height:34px;flex-shrink:0}.lyrics-translation-controls button.enabled{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
   .lyric-candidates { max-height:20rem; overflow:auto; margin:.5rem 0; }
   .fullscreen .lyric-candidates.results-only { flex:1; min-height:0; max-height:none; }

@@ -15599,7 +15599,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
           {/if}
           {#if hostTools && desktop() && !capabilities().browserAudio}
-          <SettingRow label="Use Shazam for lyrics" hint="While lyrics are open, sends a short audio sample to Shazam to time radio lyrics and to name songs without lyrics." infoLabel="About Shazam for lyrics" info="Radio: about every 40 seconds; needs song recognition on radio (Playback). Other songs: once, when no lyrics are found. It listens by itself only when the name looks wrong; otherwise use Identify with Shazam in the lyrics menu.">
+          <SettingRow label="Use Shazam for lyrics" hint="While lyrics are open, sends a short audio sample to Shazam to time or find lyrics." infoLabel="About Shazam for lyrics" info="Radio: about every 40 seconds; needs song recognition on radio (Playback). Other songs: once, when no lyrics are found. It listens by itself only when the name looks wrong; otherwise use Identify with Shazam in the lyrics menu.">
             <input type="checkbox" class="setting-switch" role="switch" id="radio-lyrics-timing-setting" aria-label="Use Shazam for lyrics" bind:checked={settings.radioLyricsTiming} onchange={()=>void saveSettingsFields(["radioLyricsTiming"],"Lyrics preference saved.")} />
           </SettingRow>
           {/if}
