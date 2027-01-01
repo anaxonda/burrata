@@ -17828,11 +17828,16 @@ describe("narrow phone navigation", () => {
     const artist = { id: "artist_route", name: "Concert Artist", slug: "concert-artist", musicbrainzId: null, url: "https://relisten.net/concert-artist" };
     const venue = { id: "venue_route", name: "Concert Hall", showCount: 1 };
     const show = { id: "show_route", date: "1977-05-08", venue, sourceCount: 2, url: `${artist.url}/1977/05/08` };
+    const latest = { ...show, id: "show_recent", date: "1984-05-08", venue: { id: "venue_latest", name: "Garden Theater", showCount: 1 }, url: `${artist.url}/1984/05/08` };
     const first = "a".repeat(26), second = "b".repeat(26);
     const original = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command, args) => {
       if (command === "search_live_artists") return { artists: [artist], truncated: false };
-      if (command === "list_live_shows") return { shows: [show], years: [{ year: 1977, showCount: 1 }], nextCursor: null, nextOffset: null, truncated: false };
+      if (command === "list_live_shows") return {
+        shows: [args?.year === 1977 ? show : latest],
+        years: [{ year: 1984, showCount: 1 }, { year: 1977, showCount: 1 }],
+        nextCursor: null, nextOffset: null, truncated: false,
+      };
       if (command === "get_live_show") return { show, sources: [
         { id: `source_${first}`, url: `${show.url}?source=${first}`, name: "Soundboard", tracks: [] },
         { id: `source_${second}`, url: `${show.url}?source=${second}`, name: "Audience", tracks: [] },
@@ -17852,9 +17857,11 @@ describe("narrow phone navigation", () => {
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(artist.name));
     document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
     await waitFor(() => expect(year()).not.toBeNull());
+    expect(document.querySelector(".concert-view .result")?.textContent).toContain(latest.venue.name);
     year()!.value = "1977";
     year()!.dispatchEvent(new Event("change", { bubbles: true }));
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(venue.name));
+    expect(liveReads()[2]?.[1]).toMatchObject({ artistId: artist.id, year: 1977 });
     const list = document.querySelector<HTMLElement>(".concert-view")!;
     list.scrollTop = 123;
     document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
