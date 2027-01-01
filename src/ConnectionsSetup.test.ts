@@ -44,6 +44,20 @@ async function selectChoice(button: HTMLButtonElement, label: string) {
   option!.click(); await settle();
 }
 
+it("shows the saved Last.fm check result with its Pro requirement", async () => {
+  const message = "Reading Last.fm catalog and chart data requires active Last.fm Pro on the account that owns the API key.";
+  callMock.mockImplementation(async command => command === "test_connections"
+    ? [{ provider: "lastfm", available: false, message }]
+    : { ...status, settings: { ...status.settings, lastfmEnabled: true } });
+  const target = render(); await settle();
+  const check = [...target.querySelectorAll<HTMLButtonElement>("button")]
+    .find(button => button.textContent === "Test saved connections")!;
+  check.click(); await settle();
+  expect(callMock).toHaveBeenCalledWith("test_connections");
+  expect(target.querySelector(".connection-check-failed")?.textContent).toContain(message);
+  expect(target.textContent).not.toContain("rejected the API key");
+});
+
 describe("ConnectionsSetup AcoustID status", () => {
   it("waits for connection status before showing whether a key is available", async () => {
     let resolveStatus!: (value: typeof status & { acoustidBuiltinKeyAvailable: boolean }) => void;

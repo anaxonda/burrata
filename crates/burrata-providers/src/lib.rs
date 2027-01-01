@@ -61,6 +61,7 @@ pub mod catalog_artist_crosswalk;
 pub mod collection_sources;
 pub mod connections;
 pub mod discogs_release_lexical_aliases;
+mod lastfm_read;
 pub mod managed_slskd_settings;
 pub mod metadata;
 pub mod monochrome;

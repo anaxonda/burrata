@@ -3,6 +3,7 @@
 //! Source pages only provide an ordered tracklist. They do not trigger media
 //! acquisition; imported metadata remains tied to its original page.
 use crate::connections::ConnectionManager;
+use crate::lastfm_read;
 use burrata_core::bandcamp_url::valid_slug;
 pub use burrata_core::bandcamp_url::validate_bandcamp_album_url;
 use burrata_core::browser_import::{BrowserArtistCredit, BrowserEntry, BrowserSnapshot};
@@ -57,7 +58,7 @@ async fn get_text(
         {
             return Err("Source redirected outside its approved HTTPS host".into());
         }
-        let response = client.get(current.clone()).send().await.map_err(|_| {
+        let mut response = client.get(current.clone()).send().await.map_err(|_| {
             "Source could not be reached. Open it in the browser or try again later.".to_owned()
         })?;
         if response.status().is_redirection() {
@@ -72,10 +73,7 @@ async fn get_text(
             continue;
         }
         if !response.status().is_success() {
-            return Err(match response.status().as_u16() {
-                401 | 403 | 429 => "Source access is restricted or rate limited. Open the page in the browser to import it.".into(),
-                _ => format!("Source returned HTTP {}", response.status().as_u16()),
-            });
+            return Err(source_http_error(&mut response, current.host_str()).await);
         }
         if response
             .content_length()
@@ -83,7 +81,6 @@ async fn get_text(
         {
             return Err("Source page exceeds the import size limit".into());
         }
-        let mut response = response;
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -99,6 +96,20 @@ async fn get_text(
         return Ok((current, body));
     }
     Err("Source redirected too many times".into())
+}
+
+async fn source_http_error(response: &mut reqwest::Response, host: Option<&str>) -> String {
+    let status = response.status();
+    if host == Some("ws.audioscrobbler.com")
+        && status == reqwest::StatusCode::FORBIDDEN
+        && lastfm_read::read_error_code(response).await == Some(lastfm_read::PRO_REQUIRED_CODE)
+    {
+        return lastfm_read::PRO_REQUIRED.into();
+    }
+    match status.as_u16() {
+        401 | 403 | 429 => "Source access is restricted or rate limited. Open the page in the browser to import it.".into(),
+        status => format!("Source returned HTTP {status}"),
+    }
 }
 
 fn check_source_url(input: &str, host: &str) -> Result<Url, String> {
@@ -427,6 +438,9 @@ async fn import_lastfm(
         let (_, body) = get_text(&client, api, &["ws.audioscrobbler.com"]).await?;
         let value: Value =
             serde_json::from_str(&body).map_err(|_| "Last.fm returned invalid chart data")?;
+        if lastfm_read::error_code(&value) == Some(lastfm_read::PRO_REQUIRED_CODE) {
+            return Err(lastfm_read::PRO_REQUIRED.into());
+        }
         if let Some(error) = value.get("error") {
             return Err(format!(
                 "Last.fm could not provide this chart (error {}). Check the user name and API connection.",
@@ -1993,6 +2007,19 @@ mod tests {
         assert!(entries
             .iter()
             .all(|e| e.isrc.is_none() && e.duration_seconds.is_none()));
+    }
+
+    #[tokio::test]
+    async fn lastfm_chart_only_replaces_generic_403_for_the_api_pro_error() {
+        let pro = r#"{"error":33,"message":"synthetic-fixture-key at https://fixture.invalid/"}"#;
+        for (host, body, expected) in [
+            ("ws.audioscrobbler.com", pro, lastfm_read::PRO_REQUIRED),
+            ("ws.audioscrobbler.com", r#"{"error":9}"#, "Source access is restricted or rate limited. Open the page in the browser to import it."),
+            ("www.last.fm", pro, "Source access is restricted or rate limited. Open the page in the browser to import it."),
+        ] {
+            let mut response = lastfm_read::fixture_response(403, "application/json", body).await;
+            assert_eq!(source_http_error(&mut response, Some(host)).await, expected);
+        }
     }
 
     #[test]

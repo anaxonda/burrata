@@ -1,4 +1,5 @@
 //! Persisted connection preferences and OS-keyring credentials.
+use crate::lastfm_read;
 use crate::playback_sources::ai_match::MatchingStatus;
 use crate::storage::Store;
 use burrata_core::models::AiMatchingSettings;
@@ -2083,20 +2084,7 @@ pub async fn test_connections(manager: &ConnectionManager) -> Result<serde_json:
                 .send()
                 .await
                 .map_err(|_| format!("Could not reach {provider}; check the connection"))?;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "{provider} rejected the request (HTTP {})",
-                    response.status().as_u16()
-                ));
-            }
-            let body: serde_json::Value = response
-                .json()
-                .await
-                .map_err(|_| format!("{provider} returned an invalid response"))?;
-            if body.get("error").is_some() {
-                return Err(format!("{provider} rejected the API key"));
-            }
-            Ok(())
+            check_source_response(provider, response).await
         }
         .await;
         results.push(serde_json::json!({"provider":provider,"available":result.is_ok(),"message":result.err().unwrap_or_else(|| "Connected".into())}));
@@ -2105,4 +2093,105 @@ pub async fn test_connections(manager: &ConnectionManager) -> Result<serde_json:
         results.push(serde_json::json!({"provider":"Sources","available":false,"message":"Enable and save a source connection first."}));
     }
     Ok(serde_json::Value::Array(results))
+}
+
+async fn check_source_response(
+    provider: &str,
+    mut response: reqwest::Response,
+) -> Result<(), String> {
+    let status = response.status();
+    if !status.is_success() {
+        if provider == "lastfm"
+            && status == reqwest::StatusCode::FORBIDDEN
+            && lastfm_read::read_error_code(&mut response).await
+                == Some(lastfm_read::PRO_REQUIRED_CODE)
+        {
+            return Err(lastfm_read::PRO_REQUIRED.into());
+        }
+        return Err(format!(
+            "{provider} rejected the request (HTTP {})",
+            status.as_u16()
+        ));
+    }
+    let lastfm_json = provider == "lastfm" && lastfm_read::supports_json(&response);
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|_| format!("{provider} returned an invalid response"))?;
+    if lastfm_json && lastfm_read::error_code(&body) == Some(lastfm_read::PRO_REQUIRED_CODE) {
+        return Err(lastfm_read::PRO_REQUIRED.into());
+    }
+    if body.get("error").is_some() {
+        return Err(format!("{provider} rejected the API key"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod lastfm_connection_test {
+    use super::*;
+
+    #[tokio::test]
+    async fn lastfm_connection_reports_only_verified_pro_required_errors() {
+        let pro = r#"{"error":33,"message":"synthetic-fixture-key at https://fixture.invalid/"}"#;
+        let generic = "lastfm rejected the request (HTTP 403)";
+        for (status, media, body, expected) in [
+            (
+                403,
+                "application/json; charset=UTF-8",
+                pro,
+                Some(lastfm_read::PRO_REQUIRED),
+            ),
+            (
+                200,
+                "application/json",
+                pro,
+                Some(lastfm_read::PRO_REQUIRED),
+            ),
+            (403, "text/html", pro, Some(generic)),
+            (
+                404,
+                "application/json",
+                pro,
+                Some("lastfm rejected the request (HTTP 404)"),
+            ),
+            (
+                403,
+                "application/json",
+                r#"{"error":9,"message":"Pro Required"}"#,
+                Some(generic),
+            ),
+            (403, "application/json", r#"{"error":"33"}"#, Some(generic)),
+            (403, "application/json", r#"{"error":33"#, Some(generic)),
+            (
+                200,
+                "application/json",
+                r#"{"error":9}"#,
+                Some("lastfm rejected the API key"),
+            ),
+            (200, "application/json", r#"{"artist":{}}"#, None),
+        ] {
+            let response = lastfm_read::fixture_response(status, media, body).await;
+            assert_eq!(
+                check_source_response("lastfm", response)
+                    .await
+                    .err()
+                    .as_deref(),
+                expected
+            );
+        }
+        let oversized = format!("{pro}{}", " ".repeat(4096));
+        let response = lastfm_read::fixture_response(403, "application/json", &oversized).await;
+        assert_eq!(
+            check_source_response("lastfm", response).await.unwrap_err(),
+            generic
+        );
+        let response = lastfm_read::fixture_response(403, "application/json", pro).await;
+        assert_eq!(
+            check_source_response("discogs", response)
+                .await
+                .unwrap_err(),
+            "discogs rejected the request (HTTP 403)"
+        );
+    }
 }
