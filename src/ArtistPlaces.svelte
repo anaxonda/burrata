@@ -19,6 +19,7 @@
   import Tabs from "./Tabs.svelte";
   import RegionalSongChart from "./RegionalSongChart.svelte";
   import SortMenu from "./SortMenu.svelte";
+  import { roundRobinPages, scrollPage } from "./lib/auto-page";
   import { initialRegionalChart, type RegionalChartEntry } from "./lib/regional-song-chart-types";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import {
@@ -60,6 +61,7 @@
   let selectedHeading: HTMLElement | undefined = $state();
   let placeInput: HTMLInputElement | undefined = $state();
   let sequence = 0;
+  let artistPageScope = $state(0);
   const trimmed = $derived(browser.draft.trim());
   const trimmedGenre = $derived(browser.genreDraft.trim());
   const validGenre = $derived(/[\p{L}\p{N}]/u.test(trimmedGenre) && Array.from(trimmedGenre).length <= PLACE_GENRE_LIMIT);
@@ -70,6 +72,15 @@
   const countries = $derived(browser.places.length > 0 && browser.places.every(place => isCountry(place.area)));
   const selectedIds = $derived(new Set(browser.places.map(place => place.area.mbid)));
   const placeChoices = $derived(browser.choices.items.filter(area => !selectedIds.has(area.mbid) && (!countries || isCountry(area))));
+  const artistPages = roundRobinPages();
+  const artistContinuations = $derived(browser.places.filter(place =>
+    (hasCatalog && typeof place.catalog.nextOffset === "number" || allowLibrary && typeof place.library.nextOffset === "number") &&
+    !(hasCatalog && place.catalog.failed || allowLibrary && (place.library.failed || place.membershipFailed))));
+  const artistScrollPage = $derived(artistPages(artistPageScope, artistContinuations.map(place => ({
+    id: place.area.mbid,
+    progress: String(rows.filter(row => row.matches.some(match => match.area.mbid === place.area.mbid)).length),
+    load: () => browseArtists([place.area.mbid], "more"),
+  })), !progress && slots > 0 && rows.length > 0 && activeMode === "artists"));
 
   const directCountry = $derived.by(() => {
     const match = countryByNameOrCode.get(countryLookupKey(trimmed));
@@ -108,7 +119,8 @@
   }
 
   async function searchPlaces(query: string, more = false) {
-    if (progress || Array.from(query).length < 2) return;
+    if (progress || Array.from(query).length < 2 ||
+        (more && (query !== browser.query || typeof browser.choices.nextOffset !== "number"))) return;
     const request = ++sequence;
     const offset = more ? browser.choices.nextOffset ?? 0 : 0;
     browser = { ...browser, query, choices: more ? browser.choices : emptyPlacePage(), evicted: false };
@@ -127,6 +139,7 @@
     if (progress || !slots || selectedIds.has(area.mbid)
       || browser.places.length && (!countries || !isCountry(area) || browser.places.length >= MAX_COUNTRIES)) return;
     onNavigate();
+    artistPageScope++;
     browser = { ...browser, places: [...browser.places, emptyPlaceBrowse(area)], choosing: false, evicted: false };
     void browseArtists([area.mbid]);
     await tick();
@@ -148,6 +161,7 @@
 
   async function removePlace(area: ArtistArea) {
     onNavigate();
+    artistPageScope++;
     const places = browser.places.filter(place => place.area.mbid !== area.mbid);
     if (!places.length) clearProgress();
     browser = { ...browser, places, choosing: places.length > 0 && browser.choosing };
@@ -221,7 +235,8 @@
   }
 
   async function browseArtists(areaIds: readonly string[], mode: BrowseMode = "initial") {
-    if (progress || !areaIds.length) return;
+    if (progress || !areaIds.length || (mode === "more" && (!slots || activeMode !== "artists" ||
+        !areaIds.some(areaId => artistContinuations.some(place => place.area.mbid === areaId))))) return;
     const request = ++sequence;
     browser = { ...browser, evicted: false };
     try {
@@ -239,6 +254,7 @@
   function applyFilters(filters: Partial<Pick<ArtistPlacesState, "genre" | "genreDraft" | "relationship">>) {
     onNavigate();
     clearProgress();
+    artistPageScope++;
     browser = { ...browser, ...filters, places: browser.places.map(place => emptyPlaceBrowse(place.area)) };
     void browseArtists(browser.places.map(place => place.area.mbid));
   }
@@ -251,6 +267,7 @@
   function chooseSource(source: PlaceSource) {
     if (!allowLibrary || source === browser.source) return;
     clearProgress();
+    artistPageScope++;
     browser = { ...browser, source, sort: source === "library" ? "name" : browser.sort };
     void browseArtists(browser.places.map(place => place.area.mbid));
   }
@@ -390,7 +407,8 @@
         </ul>
       {/if}
       {#if !browser.choices.failed && typeof browser.choices.nextOffset === "number"}
-        <button type="button" disabled={Boolean(progress)} onclick={() => void searchPlaces(browser.query, true)}>Show more places</button>
+        <button type="button" use:scrollPage={{ key: `${browser.query}:${placeChoices.length}`, enabled: !progress && placeChoices.length > 0,
+          onMore: () => searchPlaces(browser.query, true) }} disabled={Boolean(progress)} onclick={() => void searchPlaces(browser.query, true)}>Show more places</button>
       {:else if browser.choices.items.length === PLACE_ROWS}<p>Refine the place name to see other matches.</p>{/if}
     {/if}
 
@@ -447,7 +465,6 @@
           {@const loading = progress?.kind === "artists" && progress.areaId === place.area.mbid}
           {@const failed = hasCatalog && place.catalog.failed || allowLibrary && (place.library.failed || place.membershipFailed)}
           {@const started = hasCatalog && place.catalog.nextOffset !== undefined || allowLibrary && place.library.nextOffset !== undefined}
-          {@const more = hasCatalog && typeof place.catalog.nextOffset === "number" || allowLibrary && typeof place.library.nextOffset === "number"}
           {@const artistsHere = rows.some(row => row.matches.some(match => match.area.mbid === place.area.mbid))}
           <div class="place-status">
             {#if loading}
@@ -458,9 +475,9 @@
             {:else if started && !artistsHere}
               <p role="status">No exact artist matches on the loaded pages for {place.area.name}.</p>
             {/if}
-            {#if !failed && slots && (!started || more)}
-              <button type="button" disabled={Boolean(progress)} onclick={() => void browseArtists([place.area.mbid], more ? "more" : "initial")}>
-                {more ? "Show more artists" : "Show artists"}{browser.places.length > 1 ? ` · ${place.area.name}` : ""}
+            {#if !failed && slots && !started}
+              <button type="button" disabled={Boolean(progress)} onclick={() => void browseArtists([place.area.mbid])}>
+                Show artists{browser.places.length > 1 ? ` · ${place.area.name}` : ""}
               </button>
             {/if}
           </div>
@@ -505,7 +522,15 @@
           {/each}
         </ul>
       {/if}
-
+      {#if slots && artistContinuations.length}
+        <div class="place-continuations" role="group" aria-label="More artists by place" use:scrollPage={artistScrollPage}>
+          {#each artistContinuations as place (place.area.mbid)}
+            <button type="button" disabled={Boolean(progress)} onclick={() => void browseArtists([place.area.mbid], "more")}>
+              Show more artists{browser.places.length > 1 ? ` · ${place.area.name}` : ""}
+            </button>
+          {/each}
+        </div>
+      {/if}
     {/if}
     {/if}
   </div>
@@ -514,6 +539,7 @@
   .places { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; padding: .8rem 1rem 1.5rem; }
   .content { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; container-type: inline-size; }
   .heading, .selection, form, .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
+  .place-continuations { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: .5rem; }
   .heading { justify-content: space-between; align-items: center; margin-bottom: .3rem; }
   .selection { align-items: center; margin-block: .55rem; }
   h1, h2, p { margin: .3rem 0; }

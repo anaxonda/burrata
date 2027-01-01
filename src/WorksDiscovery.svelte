@@ -3,6 +3,7 @@
   import MusicBrainzWorks from "./MusicBrainzWorks.svelte";
   import PageError from "./PageError.svelte";
   import { cachedClassicalLibrary, loadClassicalLibrary, type CallFn } from "./lib/classical-library";
+  import { scrollPage } from "./lib/auto-page";
   import type { ArtistSearchResult } from "./lib/artist-types";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import {
@@ -96,6 +97,12 @@
   function openSaved(work: SavedWorkChoice) {
     if (allowLibrary) onOpenSaved?.(work.composerKey, work.workKey);
   }
+
+  function moreSavedWorks() {
+    const results = navigation.results;
+    if (!allowLibrary || results?.source !== "library" || navigation.visible >= results.items.length) return;
+    navigation = { ...navigation, visible: navigation.visible + WORKS_DISPLAY_PAGE };
+  }
 </script>
 
 <section class="works-discovery" bind:this={element} aria-label="Works discovery">
@@ -158,7 +165,7 @@
           {/each}
         </ul>
         {#if navigation.visible < results.items.length}
-          <button type="button" onclick={() => navigation = { ...navigation, visible: navigation.visible + WORKS_DISPLAY_PAGE }}>Show more saved works</button>
+          <button type="button" use:scrollPage={{ key: navigation.visible, onMore: moreSavedWorks }} onclick={moreSavedWorks}>Show more saved works</button>
         {:else if results.more}
           <p>Narrow the search to find more matches.</p>
         {/if}

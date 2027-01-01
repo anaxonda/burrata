@@ -10,7 +10,7 @@
 import { compareTrackText } from "./lib/track-sort";
   import { isPhone, isSmallPhone } from "./lib/phone.svelte";
   import CollectionActions from "./CollectionActions.svelte";
-  import { autoPage, roundRobinPages, type PageSource } from "./lib/auto-page";
+  import { autoPage, roundRobinPages, scrollPage, type PageSource } from "./lib/auto-page";
   import { createOwnershipVisibility } from "./lib/ownership-visibility.svelte";
   import { releaseRecordingIdentities } from "./lib/local-ownership";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
@@ -2846,7 +2846,25 @@ import { compareTrackText } from "./lib/track-sort";
             {#if (onAddAlbumToPlaylist || onSaveAlbumToLibrary) && albumSaveState[release.sourceUrl]}<p class={`notice album-save-status ${albumSaveState[release.sourceUrl].status === "error" ? "error" : ""}`} aria-live="polite">{albumSaveState[release.sourceUrl].message}</p>{/if}
           {/snippet}
           {#snippet tracks()}
-            {#if group.editions.find(isReleaseGroup) && getReleaseEditions}{@const groupRef = group.editions.find(isReleaseGroup)!}{@const editionControl = editionDiscoveryControl(Boolean(releaseEditionPages[groupRef.sourceUrl]), Boolean(releaseEditionPages[groupRef.sourceUrl]?.nextCursor), concreteEditions.length)}<div class="edition-discovery">{#if editionControl === "check"}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>{loadingReleaseEditions[groupRef.sourceUrl] ? "Loading editions…" : "Check editions"}</button>{:else if editionControl === "more"}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef, releaseEditionPages[groupRef.sourceUrl].nextCursor)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>More editions</button>{:else if editionControl === "done"}<p class="muted" role="status">All available editions loaded.</p>{/if}{#if releaseEditionErrors[groupRef.sourceUrl]}<Notice kind="error">Could not load editions.</Notice>{/if}{#if releaseEditionPages[groupRef.sourceUrl]?.warnings.length}<Notice role="none">Some editions are unavailable.</Notice>{/if}</div>{/if}
+            {#if group.editions.find(isReleaseGroup) && getReleaseEditions}
+              {@const groupRef = group.editions.find(isReleaseGroup)!}
+              {@const editions = releaseEditionPages[groupRef.sourceUrl]}
+              {@const editionControl = editionDiscoveryControl(Boolean(editions), Boolean(editions?.nextCursor), concreteEditions.length)}
+              <div class="edition-discovery">
+                {#if editionControl === "check"}
+                  <button class="secondary" onclick={() => void loadReleaseEditions(groupRef)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>{loadingReleaseEditions[groupRef.sourceUrl] ? "Loading editions…" : "Check editions"}</button>
+                {:else if editionControl === "more" && editions?.nextCursor}
+                  <button class="secondary" use:scrollPage={{ key: `${pagingGeneration}:${groupRef.sourceUrl}:${editions.items.length}`,
+                    enabled: !restoringNavigationSnapshot && !loadingReleaseEditions[groupRef.sourceUrl] && !releaseEditionErrors[groupRef.sourceUrl] && !editions.warnings.length,
+                    onMore: () => loadReleaseEditions(groupRef, editions.nextCursor) }}
+                    onclick={() => void loadReleaseEditions(groupRef, editions.nextCursor)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>More editions</button>
+                {:else if editionControl === "done"}
+                  <p class="muted" role="status">All available editions loaded.</p>
+                {/if}
+                {#if releaseEditionErrors[groupRef.sourceUrl]}<Notice kind="error">Could not load editions.</Notice>{/if}
+                {#if editions?.warnings.length}<Notice role="none">Some editions are unavailable.</Notice>{/if}
+              </div>
+            {/if}
             {#if !loadingRelease[release.sourceUrl] && (releaseTrackCache[release.sourceUrl] ?? []).length}
               {@const sourceTracks = releaseTrackCache[release.sourceUrl] ?? []}
               {@const currentReleaseIndex = currentAlbumIndex(playingTrack, sourceTracks, playingEditionViews(playbackEditions, release))}
