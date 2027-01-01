@@ -38,6 +38,7 @@ import { compareTrackText } from "./lib/track-sort";
   import type { NameFallbackResult } from "./lib/artist-name-fallback";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
+  import { artistPlaceLinks } from "./lib/place-links";
   import { territoryLabel } from "./lib/territory-label";
   let topDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   let releaseDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -105,7 +106,7 @@ import { compareTrackText } from "./lib/track-sort";
     getArtistTopTracks,
     onOpenArtistProvider, onOpenDiscogsRelease, canOpenAlbumPage, onOpenAlbumPage,
     onShowMergedArtist,
-    onOpenConcerts,
+    onOpenConcerts, onExploreArtistPlace,
     getArtistReleases,
     enrichReleaseIdentity,
     groupUnspecifiedReleaseTypes = true,
@@ -2485,6 +2486,18 @@ import { compareTrackText } from "./lib/track-sort";
         {/if}
     {/snippet}
     {#snippet artistFacts()}
+        {#if onExploreArtistPlace && !bandcampLabel}
+          {@const places = artistPlaceLinks(selectedArtist, profile)}
+          {#if places.length}
+            <div class="artist-place-links" role="group" aria-label="Artist places">
+              {#each places as place (place.label)}
+                <button type="button" aria-label={`Explore artists in ${place.name} · ${place.label}`} onclick={() => onExploreArtistPlace?.(place.entry)}>
+                  {place.entry.area ? `${place.label} · ${place.name}` : "Explore artists here"}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        {/if}
         {#if artistSummary}<p class="artist-summary">{artistSummary}</p>{/if}
         {#if profile?.aliases.length && !shownProfile?.biography}<p class="artist-aka">Also known as {profile.aliases.slice(0, 4).join(" · ")}</p>{/if}
         {#if providerMenuRows.length}
@@ -3018,6 +3031,9 @@ import { compareTrackText } from "./lib/track-sort";
   .bio.preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
   .artist-provider-action{display:block;margin-top:.5rem}.spotify-link-note{font-size:.8em;opacity:.8;align-self:flex-start}.error{border-color:var(--danger)}.error-actions{display:flex;gap:.5rem;margin-top:.5rem;align-items:center}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.source-picker{display:inline-flex;gap:.35rem;align-items:center;margin-left:.6rem;font-size:12px;font-weight:400;color:var(--muted)}.source-picker select{font-size:12px;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);border-radius:4px;padding:.1rem .25rem}.wikipedia-link{margin-left:.6rem;font-size:12px;font-weight:400;color:var(--accent)}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
   .artist-provider-menu{position:relative}.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:6px;padding:0 .4rem;font-size:1.2rem}.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:6px;box-shadow:0 4px 12px #0008}.artist-provider-menu .release-menu-content{gap:.1rem;min-width:13rem}.artist-provider-menu .release-menu-content>button,.artist-provider-menu .artist-source-options>summary,.provider-menu-main,.provider-menu-external{box-sizing:border-box;display:flex;align-items:center;gap:.5rem;padding:.43rem .58rem;font:inherit;font-size:.8rem;line-height:1.2;text-align:left;color:inherit;text-decoration:none;background:transparent;border:0;border-radius:6px;cursor:pointer;list-style:none}.artist-source-options>summary::-webkit-details-marker{display:none}.provider-menu-heading{margin:.1rem .58rem .2rem;font-size:.7rem;color:var(--muted,inherit);opacity:.8}.provider-menu-row{display:flex;align-items:stretch;gap:.1rem}.provider-menu-main{flex:1;min-width:0}.provider-menu-external{justify-content:center;flex:none}.artist-provider-menu .release-menu-content>button:hover,.artist-source-options>summary:hover,.provider-menu-main:hover,.provider-menu-external:hover{background:var(--raised,#30363a)}.artist-provider-menu .release-menu-content>button:focus-visible,.artist-source-options>summary:focus-visible,.provider-menu-main:focus-visible,.provider-menu-external:focus-visible{outline:2px solid var(--accent,currentColor);outline-offset:-2px}.provider-menu-divider{width:100%;margin:.25rem 0;border:0;border-top:1px solid var(--border,#383d43)}.album-load-status{margin:0}
+  .artist-place-links { display: flex; flex-wrap: wrap; gap: .25rem; max-width: 100%; }
+  .artist-place-links button { min-width: 0; max-width: 100%; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+  :global(.app-shell.phone) .artist-place-links button { min-height: 44px; }
   .artist-concerts-inline { display: var(--artist-concerts-inline, inline-block); }
   .artist-provider-menu .release-menu-content > .artist-concerts-overflow { display: var(--artist-concerts-overflow, none); }
 

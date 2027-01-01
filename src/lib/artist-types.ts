@@ -1,3 +1,4 @@
+import type { ArtistArea, ArtistPlacesEntry } from "./artist-places";
 import type { ArtistCorroborationLookup } from "./artist-corroboration";
 import type { Track } from "./types";
 import type { TrackSortField, SortDirection } from "./track-sort";
@@ -76,6 +77,8 @@ export interface ArtistReleaseTrack {
 
 export interface ArtistProfile {
   artist: ArtistSearchResult;
+  beginArea?: ArtistArea | null;
+  associatedArea?: ArtistArea | null;
   biography?: string | null;
   biographySource?: string | null;
   /** Names for ID-only Discogs references in the biography, keyed like "a104680". */
@@ -267,6 +270,7 @@ export interface ArtistPageProps {
   onOpenArtistProvider?: (artist: ArtistRef, name: string) => void | Promise<void>;
   onShowMergedArtist?: () => void | Promise<void>;
   onOpenConcerts?: () => void;
+  onExploreArtistPlace?: (entry: ArtistPlacesEntry) => void;
   getArtistReleases: (artist: ArtistRef, cursor?: string | null) => Promise<ArtistReleasePage>;
   groupUnspecifiedReleaseTypes?: boolean;
   enrichReleaseIdentity?: (releases: readonly ArtistReleaseRef[], signal?: AbortSignal) => Promise<Record<string, string[]>>;

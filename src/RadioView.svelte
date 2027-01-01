@@ -31,6 +31,8 @@
   import { identifiedAgoLabel, showLastIdentification } from "./lib/radio-identification-age";
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
+  import { stationPlaceLink } from "./lib/place-links";
+  import type { ArtistPlacesEntry } from "./lib/artist-places";
   import type { StationLocation } from "./lib/radio-map";
   import { stationVotes } from "./lib/radio-browser-view";
 
@@ -54,7 +56,7 @@
   };
 
   let {
-      directory, ownerDiscovery, discoveryTabs, mobileBack, mobileOptions, onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
+      directory, ownerDiscovery, discoveryTabs, mobileBack, mobileOptions, onExploreStationPlace, onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
     onPlayTrack, onDownloadTrack, onFavoriteTrack, onQueueTracks, onAddTrackToPlaylist, onAddSelectedToPlaylist, onTrackContext, onInfoTrack, onTrackAlbum, onOpenHistory, onIdentifyPlayingStation, identifyingPlayingStation = false, currentStationMetadata, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, favoriteTrackIds = [],
   }:
     { onPlayStation: (station: RadioStation) => void; onPausePlayback?: () => void; onArtist: (track: Track) => void; playingStationId?: string; playOnStationClick?: boolean; onNowPlaying?: (station: RadioStation, track: RadioTrackMetadata | null) => void; selectedStationId?: string; onStationsChanged?: (stations: RadioStation[]) => void;stationNames?:Record<string,string>; savedStations?:RadioStation[];
@@ -84,6 +86,7 @@
       };
       /** Phone: Back and page options share the station heading; there is no bar above it. */
       mobileBack?: Snippet; mobileOptions?: Snippet; discoveryTabs?: Snippet;
+      onExploreStationPlace?: (entry: ArtistPlacesEntry) => void;
     } = $props();
   const favoriteMembership = getContext<FavoriteMembership | undefined>(FAVORITE_MEMBERSHIP);
   let pendingHistoryFavorites = $state(new Map<string, boolean>());
@@ -724,6 +727,7 @@
       }
     } catch (failure) { stationActionError = String(failure); }
   }
+  const stationPlace = $derived(onExploreStationPlace ? stationPlaceLink(selectedStation) : undefined);
   onMount(() => {
     mounted = true;
     void loadStations();
@@ -749,7 +753,12 @@
         <p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p>
       {/if}
     </div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div>
-    {#if selectedStationWebsite}<div class="heading-actions"><a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a></div>{/if}
+    {#if selectedStationWebsite || stationPlace}
+      <div class="heading-actions">
+        {#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a>{/if}
+        {#if stationPlace}<button type="button" class="station-place-link" aria-label={`Explore artists here · ${stationPlace.name}`} onclick={() => onExploreStationPlace?.(stationPlace.entry)}>Explore artists here</button>{/if}
+      </div>
+    {/if}
   </header>
   {@render discoveryTabs?.()}
   {#if ownerDiscovery && (!ownerDiscovery.show || !selectedStation)}
@@ -947,6 +956,7 @@
 
 <style>
   .radio-heart { float: right; }
+  .station-place-link { min-height: 44px; max-width: 100%; text-align: start; white-space: normal; }
   .radio-directory-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
   .radio-directory-options button, .station-favorite { min-height: 44px; }
   .station-result-rows { list-style: none; margin: 0; padding: 0; border-block-start: 1px solid var(--line); }

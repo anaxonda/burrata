@@ -11808,18 +11808,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         void restoreRoute(prior);
       } else openRadioFromSearch(draft, target?.country);
     } else if (destination === "places") {
-      void openArtistPlaces({ draft });
+      void openArtistPlaces({ draft }, false, true);
     } else if (destination === "works") {
       void openWorksDiscovery(draft);
     } else {
       void openLiveDiscovery({ mode: destination, query: liveDiscoveryText(draft) });
     }
   }
-  async function openArtistPlaces(entry: ArtistPlacesEntry = {}, fromAddress = false) {
+  async function openArtistPlaces(entry: ArtistPlacesEntry = {}, fromAddress = false, reusePrior = false) {
     if (!artistPlacesAllowed || restoringRoute || (entry.source === "library" && !artistPlacesLibraryAllowed)) return;
     const scope = artistPlacesScope;
     const fromDiscovery = isLiveDiscovery(view) || view === "works" || view === "radio" && radioFromSearch;
-    const prior = !fromAddress && fromDiscovery && [...backRoutes].reverse().find(route =>
+    const prior = reusePrior && !fromAddress && fromDiscovery && [...backRoutes].reverse().find(route =>
       route.view === "places" && route.artistPlaces?.scope === scope && route.artistPlaces.entry.source !== "library");
     if (!fromAddress) {
       leaveNowPlaying();
@@ -13740,6 +13740,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onBrowseArtistProvider: browseArtistProvider,
     artistSearchProviders: availableSources.filter(source => source.kinds?.includes("artist") && (hostTools || source.id !== "soulseek")),
     hostFeatures: hostTools,
+    onExploreArtistPlace: artistPlacesAllowed ? (entry: ArtistPlacesEntry) => void openArtistPlaces(entry) : undefined,
     onOpenConcerts: liveDiscoveryAllowed && liveDiscoveryText(activeArtistName) ? openArtistConcerts : undefined,
     onOpenArtistProvider: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, artistSection === "releases" || artistSection === "tracks" ? artistSection : "overview", [], name, true),
     onShowMergedArtist: () => {
@@ -13852,6 +13853,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     radioStations = [];
   });
   const radioViewProps = $derived({
+    onExploreStationPlace: artistPlacesAllowed ? (entry: ArtistPlacesEntry) => void openArtistPlaces(entry) : undefined,
     ownerDiscovery: hostTools ? {
       show: ownerRadioDiscoveryOpen,
       search: ownerStationSearch,
