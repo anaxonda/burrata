@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn bundled_catalog_loads_with_unique_names() {
         let registry = load().unwrap();
-        assert_eq!(registry.len(), 527);
+        assert_eq!(registry.len(), 528);
         assert!(std::ptr::eq(registry_ref(), registry_ref()));
     }
 
@@ -99,9 +99,21 @@ mod tests {
         for spec in registry().list() {
             *counts.entry(spec.scope.as_str()).or_default() += 1;
         }
-        assert_eq!(counts["read"], 260);
+        assert_eq!(counts["read"], 261);
         assert_eq!(counts["control"], 139);
         assert_eq!(counts["manage"], 128);
+    }
+
+    #[test]
+    fn regional_chart_schema_uses_the_shared_country_directory() {
+        let countries: BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../data/regional-song-chart-countries.json"))
+                .unwrap();
+        let chart = registry().lookup("get_regional_song_chart").unwrap();
+        assert_eq!(
+            chart.input_schema["properties"]["countryCode"]["enum"],
+            serde_json::json!(countries.into_keys().collect::<Vec<_>>())
+        );
     }
 
     /// Same golden snapshot the app test uses (generated from the

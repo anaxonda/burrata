@@ -76,6 +76,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "get_playback_operation",
   "get_playlist",
   "get_playlist_sync_preview",
+  "get_regional_song_chart",
   "get_remote_album_tracks",
   "get_remote_artist",
   "get_remote_playlist",

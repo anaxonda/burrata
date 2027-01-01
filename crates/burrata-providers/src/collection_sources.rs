@@ -75,27 +75,35 @@ async fn get_text(
         if !response.status().is_success() {
             return Err(source_http_error(&mut response, current.host_str()).await);
         }
-        if response
-            .content_length()
-            .is_some_and(|n| n > MAX_BYTES as u64)
-        {
-            return Err("Source page exceeds the import size limit".into());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "Could not read source response".to_owned())?
-        {
-            if bytes.len().saturating_add(chunk.len()) > MAX_BYTES {
-                return Err("Source page exceeds the import size limit".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = read_source_body(response, MAX_BYTES).await?;
         let body = String::from_utf8_lossy(&bytes).into_owned();
         return Ok((current, body));
     }
     Err("Source redirected too many times".into())
+}
+
+pub(crate) async fn read_source_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err("Source page exceeds the import size limit".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Could not read source response".to_owned())?
+    {
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
+            return Err("Source page exceeds the import size limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 async fn source_http_error(response: &mut reqwest::Response, host: Option<&str>) -> String {

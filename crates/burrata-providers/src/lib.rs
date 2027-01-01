@@ -67,6 +67,7 @@ pub mod metadata;
 pub mod monochrome;
 mod native_names;
 pub mod recording_match_context;
+pub mod regional_song_chart;
 pub mod remote_playlists;
 #[cfg(test)]
 mod script_pair_tests;

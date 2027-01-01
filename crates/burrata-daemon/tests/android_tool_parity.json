@@ -744,6 +744,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_regional_song_chart": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_release_editions": {
       "reason": "",
       "status": "supported"
