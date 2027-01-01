@@ -74,9 +74,78 @@ describe("touchGestures", () => {
     pointer("pointerup", node, 50, 60);
     node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     expect(click).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(600); // the tap-through guard expires
     node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it("guards the release onto a new menu after the original action is destroyed", () => {
+    vi.useFakeTimers();
+    const origin = document.createElement("button");
+    const item = document.createElement("button");
+    const select = vi.fn();
+    item.addEventListener("click", select);
+    const action = touchGestures(origin, { onLongPress: () => {
+      action.destroy();
+      origin.replaceWith(item);
+    } });
+    document.body.append(origin);
+    pointer("pointerdown", origin, 50, 60);
+    vi.advanceTimersByTime(1_500);
+    expect(origin.isConnected).toBe(false);
+    pointer("pointerup", item, 50, 60);
+    const releaseClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    item.dispatchEvent(releaseClick);
+    expect(releaseClick.defaultPrevented).toBe(true);
+    expect(select).not.toHaveBeenCalled();
+
+    pointer("pointerdown", item, 50, 60);
+    pointer("pointerup", item, 50, 60);
+    item.click();
+    expect(select).toHaveBeenCalledOnce();
+  });
+
+  it("lets a fresh tap through when the long-press release emitted no click", () => {
+    vi.useFakeTimers();
+    const origin = document.createElement("button");
+    const target = document.createElement("button");
+    const open = vi.fn(), activate = vi.fn();
+    origin.addEventListener("click", open);
+    target.addEventListener("click", activate);
+    const action = touchGestures(origin, { onLongPress: vi.fn() });
+    document.body.append(origin, target);
+    pointer("pointerdown", origin, 50, 60);
+    vi.advanceTimersByTime(600);
+    pointer("pointerup", origin, 50, 60);
+    vi.advanceTimersByTime(275);
+
+    pointer("pointerdown", target, 120, 80);
+    pointer("pointerup", target, 120, 80);
+    target.click();
+    expect(activate).toHaveBeenCalledOnce();
+
+    // The next separate press may also be a mouse click on the original node.
+    pointer("pointerdown", origin, 50, 60, "mouse");
+    pointer("pointerup", origin, 50, 60, "mouse");
+    origin.click();
+    expect(open).toHaveBeenCalledOnce();
+    action.destroy();
+  });
+
+  it.each(["keyboard", "expiry"] as const)("clears stale long-press state after %s even without a release click", ending => {
+    vi.useFakeTimers();
+    const origin = document.createElement("button");
+    const activate = vi.fn();
+    origin.addEventListener("click", activate);
+    const action = touchGestures(origin, { onLongPress: vi.fn() });
+    document.body.append(origin);
+    pointer("pointerdown", origin, 50, 60);
+    vi.advanceTimersByTime(600);
+    pointer("pointerup", origin, 50, 60);
+    if (ending === "keyboard") origin.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    else vi.advanceTimersByTime(451);
+    origin.click();
+    expect(activate).toHaveBeenCalledOnce();
+    action.destroy();
   });
 
   it("moving cancels the long press", () => {
