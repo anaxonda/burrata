@@ -1375,6 +1375,13 @@ async fn gated_call(
         }
         _ => None,
     };
+    // Public playlist verification spends the provider budget even if a grant
+    // is revoked during the read and the completed response is then denied.
+    if public_spotify_playlist {
+        if let Some(slot) = slot.as_mut() {
+            slot.keep_charge();
+        }
+    }
     let result = if guest_artwork_provider.is_some() {
         let result = tokio::time::timeout(std::time::Duration::from_secs(8), dispatch)
             .await

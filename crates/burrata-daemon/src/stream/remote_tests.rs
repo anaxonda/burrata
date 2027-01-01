@@ -1627,7 +1627,11 @@ async fn guest_album_page_rows_play_and_say_nothing_about_the_host() {
 /// A signed-in Spotify that knows every well-formed id and counts its lookups. Set `.1` to
 /// answer every lookup with that error.
 #[derive(Default)]
-struct FakeSpotify(std::sync::atomic::AtomicUsize, Mutex<Option<String>>);
+struct FakeSpotify(
+    std::sync::atomic::AtomicUsize,
+    Mutex<Option<String>>,
+    std::sync::atomic::AtomicUsize,
+);
 
 /// Spotify's cooldown is one per process: tests that look songs up take turns.
 static SPOTIFY_LOOKUPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1683,6 +1687,7 @@ impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
                 }]}))
             }
             "getPlaylist" => {
+                self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let id = args["playlistId"].as_str().unwrap_or_default();
                 let song = "P".repeat(22);
                 let mut raw = json!({"accountId":"fixture",
@@ -2042,7 +2047,11 @@ async fn spotify_search_opens_only_verified_public_playlist_pages() {
         json!({"provider":"spotify","playlistId":"U".repeat(22),"publicOnly":true}),
     )
     .await;
-    assert!(unverified.contains("TOKEN_SCOPE_DENIED"), "{unverified}");
+    assert!(
+        unverified.contains("Spotify did not confirm that this playlist page is public."),
+        "{unverified}"
+    );
+    assert!(!unverified.contains("TOKEN_SCOPE_DENIED"), "{unverified}");
     assert!(!unverified.contains("Fixture mix"), "{unverified}");
     let account = spotify_call(
         &remote,
@@ -2063,6 +2072,48 @@ async fn spotify_search_opens_only_verified_public_playlist_pages() {
     assert!(signed.public_only);
     assert_eq!(signed.track.unwrap().title, "Fixture track");
     assert_eq!(spotify.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unverified_public_spotify_reads_spend_quota_after_the_permission_gate() {
+    use crate::guest_access::SpotifyAccess;
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let spotify = Arc::new(FakeSpotify::default());
+    let (daemon, _, remote, device, token) = spotify_guest(dir.path(), spotify.clone()).await;
+    let mut perms = daemon.devices.guest_permissions(&device.id).unwrap();
+    perms.spotify = SpotifyAccess::Matching;
+    daemon
+        .devices
+        .set_guest_permissions(&device.id, perms.clone())
+        .unwrap();
+    let args = json!({"provider":"spotify","playlistId":"U".repeat(22)});
+    for _ in 0..21 {
+        let refusal = spotify_call(&remote, &token, "get_remote_playlist", args.clone()).await;
+        assert!(refusal.contains("TOKEN_SCOPE_DENIED"), "{refusal}");
+    }
+    assert_eq!(spotify.2.load(Ordering::SeqCst), 0);
+
+    perms.spotify = SpotifyAccess::Search;
+    daemon
+        .devices
+        .set_guest_permissions(&device.id, perms)
+        .unwrap();
+    for _ in 0..20 {
+        let refusal = spotify_call(&remote, &token, "get_remote_playlist", args.clone()).await;
+        assert!(
+            refusal.contains("Spotify did not confirm that this playlist page is public."),
+            "{refusal}"
+        );
+        assert!(!refusal.contains("Fixture mix"), "{refusal}");
+    }
+    let limited = spotify_call(&remote, &token, "get_remote_playlist", args).await;
+    assert!(limited.contains("RATE_LIMITED"), "{limited}");
+    assert_eq!(spotify.2.load(Ordering::SeqCst), 20);
     daemon.shutdown().await;
 }
 

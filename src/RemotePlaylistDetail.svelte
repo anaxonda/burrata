@@ -256,7 +256,9 @@
       } else cursor = nextCursor;
     } catch (failure) {
       if (!destroyed && requestGeneration === browseGeneration && requestedKey === snapshotKey() && (restoreToken === undefined || restoreToken === restoreGeneration)) {
-        if (publicSpotifyView) { page = null; tracks = []; cursor = null; }
+        if (publicSpotifyView) {
+          page = null; tracks = []; cursor = null; seenCursors.clear(); queueAnchor = null;
+        }
         error = publicSpotifyView ? "Spotify did not confirm that this playlist page is public." : `Could not load playlist tracks: ${String(failure)}`;
       }
     }

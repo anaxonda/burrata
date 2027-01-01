@@ -49,11 +49,21 @@ pub(super) struct Slot {
     guest_start: Instant,
     total_start: Instant,
     network: bool,
+    refundable: bool,
+}
+
+impl Slot {
+    pub(super) fn keep_charge(&mut self) {
+        self.refundable = false;
+    }
 }
 
 impl Budgets {
-    // Late object-level refusals also cost no quota. Never credit a new window.
+    // Credit refundable policy denials in their original quota windows.
     pub(super) fn refund(&self, id: &str, slot: Slot) {
+        if !slot.refundable {
+            return;
+        }
         let Ok(mut map) = self.guests.lock() else {
             return;
         };
@@ -138,6 +148,7 @@ impl Budgets {
             guest_start: u.start,
             total_start: total.0,
             network,
+            refundable: true,
         })
     }
 }
@@ -145,6 +156,21 @@ impl Budgets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dispatched_network_read_keeps_its_guest_and_shared_charges() {
+        let budget = Budgets::default();
+        let now = Instant::now();
+        let permission_refusal = budget.admit("guest", true, now).unwrap();
+        budget.refund("guest", permission_refusal);
+        let mut checked_page = budget.admit("guest", true, now).unwrap();
+        checked_page.keep_charge();
+        budget.refund("guest", checked_page);
+        let guest = budget.guests.lock().unwrap();
+        assert_eq!(guest["guest"].calls, 1);
+        assert_eq!(guest["guest"].network, 1);
+        assert_eq!(budget.window.lock().unwrap().as_ref().unwrap().1, 1);
+    }
 
     #[test]
     fn typing_is_bounded_and_leaves_the_full_search_allowance() {
