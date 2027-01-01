@@ -51,6 +51,22 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("WebPlaybackBackend", () => {
   describe("pause after a queue entry", () => {
+    it("rejects a stale current request after repeat-all wraps, while explicit upcoming IDs remain valid", async () => {
+      const { backend } = setup();
+      await backend.command({ action: "play", tracks: [track("a"), track("a")], index: 1 });
+      await backend.command({ action: "repeat", mode: "all" });
+      const [first, last] = backend.snapshot().queueEntryIds!;
+      await backend.command({ action: "next" });
+      await backend.command({ action: "pause_after", entryId: first, expectedEntryId: first });
+      for (const expectedEntryId of [last, first]) {
+        await expect(backend.command({ action: "pause_after", entryId: last, expectedEntryId })).rejects.toThrow();
+      }
+      expect(backend.snapshot().pauseAfterEntryId).toBe(first);
+      await backend.command({ action: "pause_after", entryId: last });
+      expect(backend.snapshot().pauseAfterEntryId).toBe(last);
+      backend.dispose();
+    });
+
     it("withdraws the ready standby and waits for actual EOF, then resumes the successor once", async () => {
       const { backend, audios } = setup();
       await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });

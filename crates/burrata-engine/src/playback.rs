@@ -1897,6 +1897,16 @@ impl State {
     // worker is still processing the preload command. The returned generation
     // only needs off-thread cleanup.
     fn set_pause_after(&mut self, command: &Value) -> Result<Option<u64>, String> {
+        // "Current" is stricter than a specific queue target. After a
+        // repeat-all wrap the old current ID is still a valid upcoming ID.
+        if let Some(expected) = command.get("expectedEntryId") {
+            let expected = expected.as_str().ok_or("Invalid expected queue entry ID")?;
+            if self.entries.get(self.index).map(String::as_str) != Some(expected)
+                || command["entryId"].as_str() != Some(expected)
+            {
+                return Err("The current queue entry changed".into());
+            }
+        }
         let entry = match command.get("entryId") {
             Some(Value::Null) => {
                 self.pause_after_entry_id = None;
@@ -16416,6 +16426,30 @@ mod tests {
         replace_play_queue(&mut state, copies, 0);
         assert!(state.pause_after_entry_id.is_none());
         assert!(state.set_pause_after(&mark).is_err());
+    }
+
+    #[test]
+    fn pause_after_current_guard_rejects_a_previous_lap_without_replacing_the_marker() {
+        let (mut state, _, _) = preparation_fixture();
+        let current = "current-occurrence";
+        let previous_lap = "next-occurrence";
+        state.repeat = "all".into();
+        state
+            .set_pause_after(&json!({"entryId":current,"expectedEntryId":current}))
+            .unwrap();
+        for stale in [
+            json!({"entryId":previous_lap,"expectedEntryId":previous_lap}),
+            json!({"entryId":previous_lap,"expectedEntryId":current}),
+            json!({"entryId":null,"expectedEntryId":current}),
+            json!({"entryId":current,"expectedEntryId":null}),
+        ] {
+            assert!(state.set_pause_after(&stale).is_err());
+            assert!(state.pause_after_current());
+        }
+        state
+            .set_pause_after(&json!({"entryId":previous_lap}))
+            .unwrap();
+        assert_eq!(state.pause_after_entry_id.as_deref(), Some(previous_lap));
     }
 
     #[test]

@@ -512,6 +512,10 @@ export class WebPlaybackBackend implements PlaybackBackend {
       case "sort_upcoming":
         return this.sortUpcoming(command.field, command.direction);
       case "pause_after":
+        if ("expectedEntryId" in command && (typeof command.expectedEntryId !== "string" ||
+            command.expectedEntryId !== this.entryIds[this.index] || command.expectedEntryId !== command.entryId)) {
+          throw new Error("The current queue entry changed");
+        }
         this.setPauseAfter(command.entryId);
         return this.snapshot();
       case "pause":
