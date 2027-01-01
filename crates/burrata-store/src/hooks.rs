@@ -66,6 +66,8 @@ pub trait StoreHooks: Send + Sync + 'static {
         probed_duration: Option<f64>,
     ) -> Track;
     /// `artist_credit_aliases::cached_local_playback_artist_aliases`.
+    /// This lookup must only read from the connection. A batch can share
+    /// the file matching index across tracks in a single database snapshot.
     fn cached_local_playback_artist_aliases(
         &self,
         conn: &Connection,

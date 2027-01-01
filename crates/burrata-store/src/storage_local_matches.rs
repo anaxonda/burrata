@@ -324,7 +324,7 @@ const KEY_REVISION: i64 = 1;
 /// recomputes only the missing or outdated rows, so it is cheap when nothing changed.
 /// Assets whose payload the candidate query would skip keep NULL keys and never match.
 pub(super) fn ensure_asset_keys(conn: &Connection) -> Result<()> {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     history_counts::checked_keys();
     let stale: bool = conn
         .query_row(
@@ -362,7 +362,7 @@ pub(super) fn find_with_keys(
     settings: &Settings,
     keyed: bool,
 ) -> Result<Option<AssetHydrationRow>> {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     history_counts::matched();
     if title_key(&request.title).is_none() {
         return Ok(None);

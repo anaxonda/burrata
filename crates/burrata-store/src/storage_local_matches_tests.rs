@@ -166,6 +166,71 @@ fn exact_cross_provider_file_hydrates_without_merging_recordings() {
 }
 
 #[test]
+fn batch_key_checks_follow_the_snapshot_and_retry_after_a_failed_backfill() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let (dir, store) = db();
+    let requested = request();
+    store.save_track(&requested).unwrap();
+    let mut missing = asset(
+        "missing",
+        "Baba",
+        None,
+        &requested.artist,
+        None,
+        None,
+        &dir.path().join("missing.flac"),
+        false,
+    );
+    missing.track = requested.clone();
+    missing.recording_id = requested.id.clone();
+    store.save_asset(&missing).unwrap();
+    add_matching_asset(&dir, &store, "replacement");
+
+    let conn = store.lock_connection().unwrap();
+    let read = || {
+        history_counts::take();
+        let rows = hydrate_track_batches(
+            store.hooks.as_ref(),
+            &conn,
+            vec![requested.clone(); 401],
+            false,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 401);
+        assert!(rows.iter().all(|row| row.id == requested.id
+            && row.asset_id.as_deref() == Some("replacement")
+            && row.local_availability == "available"));
+        history_counts::take().2
+    };
+    assert!(conn.is_autocommit());
+    assert_eq!(read(), 3, "autocommit needs a fresh check in each chunk");
+
+    let tx = conn.unchecked_transaction().unwrap();
+    tx.execute("DELETE FROM local_asset_match_keys", [])
+        .unwrap();
+    // Block only the first backfill. The first chunk must find the same file
+    // using the fallback, the second repairs the keys and the third reuses them.
+    let mut fail_once = true;
+    tx.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Insert {
+            table_name: "local_asset_match_keys",
+        } if std::mem::take(&mut fail_once) => Authorization::Deny,
+        _ => Authorization::Allow,
+    }));
+    assert_eq!(read(), 2);
+    let repaired: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_asset_match_keys WHERE asset_id='replacement')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(repaired);
+    assert_eq!(read(), 1, "a new batch checks its own snapshot");
+}
+
+#[test]
 fn history_filters_follow_shared_file_replacement_of_missing_tags() {
     let (dir, store) = db();
     let requested = request();

@@ -303,7 +303,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
     Ok(())
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod history_counts {
     use std::cell::Cell;
     thread_local! {
@@ -14448,6 +14448,7 @@ fn hydrate_track_batches(
 ) -> Result<Vec<Track>> {
     let mut result = Vec::with_capacity(tracks.len());
     let mut tracks = tracks.into_iter();
+    let mut asset_keys_ready = None;
     loop {
         // <=200 IDs per IN and <=400 parameters for exact asset/hash pairs,
         // comfortably below SQLite's conservative 999-variable limit.
@@ -14460,7 +14461,14 @@ fn hydrate_track_batches(
             conn,
             chunk,
             include_cross_recording_matches,
+            &mut asset_keys_ready,
         )?);
+        // A transaction keeps the asset snapshot stable across chunks. With
+        // autocommit, other connections can invalidate keys between chunks.
+        // Retry a failed check at the next chunk regardless of the snapshot.
+        if conn.is_autocommit() || asset_keys_ready == Some(false) {
+            asset_keys_ready = None;
+        }
     }
     Ok(result)
 }
@@ -14501,6 +14509,7 @@ fn hydrate_track_chunk(
     conn: &Connection,
     tracks: Vec<Track>,
     include_cross_recording_matches: bool,
+    asset_keys_ready: &mut Option<bool>,
 ) -> Result<Vec<Track>> {
     use std::collections::{BTreeSet, HashMap};
     let ids = tracks
@@ -14612,11 +14621,8 @@ fn hydrate_track_chunk(
             .collect::<std::result::Result<HashMap<_, _>, _>>()
             .map_err(err)?;
     }
-    // The persisted file-matching keys are brought up to date the first time a track
-    // in this chunk needs a file lookup (also when only a missing file is replaced:
-    // `include_cross_recording_matches` is off for the entity rebuild), so the lookup
-    // never falls back to scanning every asset payload per track.
-    let mut keyed: Option<bool> = None;
+    // Bring the persisted keys up to date on the first file lookup. The
+    // entity rebuild also needs them when replacing a selected missing file.
     let hydrated = tracks
         .into_iter()
         .map(|(track, manual)| {
@@ -14632,8 +14638,8 @@ fn hydrate_track_chunk(
                 && selected.as_ref().is_none_or(|(row, _, _)| {
                     !burrata_core::local_source::is_file_without_host(Path::new(&row.1))
                 }) {
-                let keyed =
-                    *keyed.get_or_insert_with(|| local_matches::ensure_asset_keys(conn).is_ok());
+                let keyed = *asset_keys_ready
+                    .get_or_insert_with(|| local_matches::ensure_asset_keys(conn).is_ok());
                 local_matches::selected_with_keys(hooks, conn, &track, &matching_settings, keyed)?
                     .or(selected)
             } else {
@@ -15666,7 +15672,7 @@ fn finish_hydration(
     selected: Option<SelectedHydrationAsset>,
     shared: Option<(&Connection, String)>,
 ) -> Result<Track> {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     history_counts::hydrated();
     let mut completed = None;
     if let Some(provenance) = track.provenance.as_object_mut() {
@@ -17410,16 +17416,24 @@ mod tests {
                 .unwrap()
                 .execute("UPDATE library_entity_state SET dirty=1 WHERE id=1", [])
                 .unwrap();
+            history_counts::take();
             let started = std::time::Instant::now();
             let page = store
                 .list_library_entities("album", None, "", 10, 0)
                 .unwrap();
             assert_eq!(page.total, rows);
-            started.elapsed()
+            let elapsed = started.elapsed();
+            let (_, _, key_checks) = history_counts::take();
+            (elapsed, key_checks)
         };
-        let small = rebuild(1_000);
-        let large = rebuild(4_000);
+        let (small, small_checks) = rebuild(1_000);
+        let (large, large_checks) = rebuild(4_000);
         eprintln!("ENTITY_REBUILD 1k={small:?} 4k={large:?}");
+        assert_eq!(
+            (small_checks, large_checks),
+            (1, 1),
+            "each rebuild should check the full asset index once"
+        );
         assert!(large.as_secs() < 20, "4k rebuild took {large:?}");
         assert!(
             large.as_micros() < 10 * small.as_micros().max(20_000),
