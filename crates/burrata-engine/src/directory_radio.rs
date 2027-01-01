@@ -13,7 +13,7 @@ use std::{
 };
 
 const MAX_RESULTS: usize = 512;
-const TTL: Duration = Duration::from_secs(300);
+const TTL: Duration = Duration::from_secs(1800);
 const EXPIRED: &str = "This station result expired. Refresh Discover stations or search again.";
 
 #[derive(Default)]

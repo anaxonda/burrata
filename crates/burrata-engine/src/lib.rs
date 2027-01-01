@@ -48,9 +48,9 @@ pub mod opus_decoder_capability;
 #[cfg(feature = "experimental-opus")]
 mod opus_experiment;
 pub mod output_buffer;
-pub mod own_networks;
 pub mod output_delay;
 pub mod output_progress;
+pub mod own_networks;
 pub mod pcm_tap;
 pub mod playback;
 pub mod playback_history;
