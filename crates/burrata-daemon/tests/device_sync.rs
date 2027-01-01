@@ -2320,10 +2320,23 @@ async fn a_replayed_older_record_does_not_widen_what_is_shared() {
 /// R3-6: a clock warning shows next to a working link; it does not take it offline.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_clock_warning_does_not_mark_an_active_link_offline() {
-    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
-    let (_, token) = desktop.pair_to_with_token(&phone, Tier::Manage);
-    join(&desktop, &phone, all()).await;
-    let desktop_id = desktop.sync().device_id().unwrap();
+    // A clean background exchange could clear the warning before the status read.
+    let phone = node("Phone", false).await;
+    let (directory, open) = manual_initiator();
+    let (_, desktop) = open();
+    desktop.set_device_name("Desktop").unwrap();
+    let (_, token) = phone
+        .daemon
+        .devices
+        .create("Desktop", Tier::Manage)
+        .unwrap();
+    phone.add_to(&directory, &token);
+    let linked = join_service(&desktop, &phone, all()).await;
+    assert_eq!(
+        linked["syncing"], false,
+        "pairing exchange must finish: {linked}"
+    );
+    let desktop_id = desktop.device_id().unwrap();
     let mut far = op_at(
         "device_removal",
         "x",
@@ -2345,7 +2358,13 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
     let peer = &status["peers"][0];
     assert_eq!(peer["state"], "active");
     assert!(peer["lastError"].is_null());
-    assert!(peer["clockWarning"].as_str().unwrap().contains("5 minutes"));
+    assert!(
+        peer["clockWarning"]
+            .as_str()
+            .is_some_and(|warning| warning.contains("5 minutes")),
+        "expected a five-minute clock warning, got {}",
+        peer["clockWarning"]
+    );
     client
         .call_tool(
             "device_sync_peer",
