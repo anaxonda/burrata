@@ -77,12 +77,23 @@
         Dates and markets describe listed editions.
       </p>
       {#if loaded && summary}
+        {@const terminalEmpty = !loaded.items.length && !loaded.nextCursor}
+        {@const confirmedEmpty = terminalEmpty && !loaded.partial && loaded.total === 0}
         <p class="coverage" role="status">
-          {loaded.items.length} unique {loaded.items.length === 1 ? "version" : "versions"} loaded ·
-          {summary.markets.length} reported {summary.markets.length === 1 ? "market" : "markets"}.
-          {#if loaded.total != null}Discogs reports {loaded.total.toLocaleString()} versions.{/if}
+          {#if confirmedEmpty}
+            No versions available in Discogs for this master.
+          {:else if terminalEmpty}
+            No usable versions were loaded.
+            {#if loaded.partial}Coverage is incomplete.{:else}The total number of versions is unknown.{/if}
+          {:else}
+            {loaded.items.length} unique {loaded.items.length === 1 ? "version" : "versions"} loaded ·
+            {summary.markets.length} reported {summary.markets.length === 1 ? "market" : "markets"}.
+          {/if}
+          {#if loaded.total != null && !confirmedEmpty}
+            Discogs reports {loaded.total.toLocaleString()} {loaded.total === 1 ? "version" : "versions"}.
+          {/if}
         </p>
-        {#if loaded.partial || loaded.nextCursor}<p class="muted">Some versions may be missing from this summary.</p>{/if}
+        {#if !terminalEmpty && (loaded.partial || loaded.nextCursor)}<p class="muted">Some versions may be missing from this summary.</p>{/if}
         {#if summary.firstYear !== null}
           <p><strong>Earliest listed year in loaded versions</strong> {summary.firstYear}{#if summary.firstMarkets.length} · {marketNames(summary.firstMarkets)}{:else} · Market not reported{/if}</p>
         {:else if loaded.items.length}
@@ -118,8 +129,6 @@
               {#if visibleVersions < loaded.items.length}<button type="button" onclick={() => visibleVersions += versionListStep}>Show more loaded versions</button>{/if}
             {/if}
           </details>
-        {:else if !loaded.nextCursor}
-          <p>No versions available in Discogs for this master.</p>
         {/if}
       {/if}
       {#if loading}<p class="muted" role="status">Loading Discogs versions…</p>{/if}

@@ -95,13 +95,32 @@ describe("Discogs release history", () => {
     expect(loadDiscogsHistory).toHaveBeenCalledTimes(2);
   });
 
-  it("shows an empty catalog state after an explicit request", async () => {
+  it("reports a confirmed zero in the live status after an explicit request", async () => {
     const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>().mockResolvedValue({ items: [], total: 0, nextCursor: null, partial: false });
     const target = render({ release: master("7"), tracks: [], loadDiscogsHistory });
     await settle();
     historyToggle(target).click(); await settle();
-    expect(historyPanel(target)?.textContent).toContain("No versions available in Discogs for this master");
+    expect(historyPanel(target)?.querySelector('.coverage[role="status"]')?.textContent).toContain("No versions available in Discogs for this master");
     expect(historyPanel(target)?.textContent).not.toContain("Earliest listed year");
+    expect(historyButton(target, "Load more versions")).toBeUndefined();
+  });
+
+  it.each([
+    { partial: true, total: 0, items: [], reason: "Coverage is incomplete." },
+    { partial: false, total: 1, items: [{ ...version("11", 1974), sourceUrl: "https://www.discogs.com/release/12" }], reason: "Coverage is incomplete." },
+    { partial: false, total: null, items: [], reason: "The total number of versions is unknown." },
+  ])("qualifies an empty terminal result (partial $partial, reported total $total)", async ({ partial, total, items, reason }) => {
+    const loadDiscogsHistory = vi.fn<LoadDiscogsHistory>().mockResolvedValue({ items, total, nextCursor: null, partial });
+    const target = render({ release: master("7"), tracks: [], loadDiscogsHistory });
+    await settle();
+    historyToggle(target).click(); await settle();
+    const panel = historyPanel(target);
+    const status = panel?.querySelector('.coverage[role="status"]')?.textContent;
+    expect(status).toContain("No usable versions were loaded.");
+    expect(status).toContain(reason);
+    if (total === 1) expect(status).toContain("Discogs reports 1 version.");
+    expect(panel?.textContent).not.toContain("No versions available in Discogs");
+    expect(panel?.querySelector("a")?.getAttribute("href")).toBe("https://www.discogs.com/master/7");
     expect(historyButton(target, "Load more versions")).toBeUndefined();
   });
 
