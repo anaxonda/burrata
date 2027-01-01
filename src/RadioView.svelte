@@ -275,13 +275,13 @@
     } finally { if (request === historyRequest) historyBusy = false; }
   }
   const selectedStationId = $derived(directory || ownerDiscovery?.show ? requestedStationId : activeStationId);
-  const browsingDirectory = $derived(Boolean((directory || ownerDiscovery?.show) && !selectedStation));
   const selectedSavedStation = $derived(stations.find(station => station.id === selectedStationId) ?? null);
   const selectedDirectoryStation = $derived(ownerDiscovery?.show
     ? ownerDiscovery.search.found?.find(station => station.id === selectedStationId) ?? null : null);
   const selectedStation = $derived(selectedSavedStation
     ? { ...selectedSavedStation, ...(stationDetailsById[selectedStationId] ?? {}), streamUrl: selectedSavedStation.streamUrl }
     : selectedDirectoryStation);
+  const browsingDirectory = $derived(Boolean((directory || ownerDiscovery?.show) && !selectedStation));
   let savingDirectoryStation = $state("");
   let directorySaveError = $state("");
   async function saveDirectoryStation(station: RadioStation) {
