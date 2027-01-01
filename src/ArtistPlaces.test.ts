@@ -38,8 +38,14 @@ function setup(props: Record<string, unknown>) {
     target,
     api: instance as unknown as ReturnType<typeof ArtistPlaces>,
     button: (text: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent?.trim() === text),
+    action: (name: string) => target.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!,
     rows: () => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artists matching the selected place"] button')],
-    submit: () => target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+    submit: (form = "form") => target.querySelector(form)!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+    input: (selector: string, value: string) => {
+      const input = target.querySelector<HTMLInputElement>(selector)!;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    },
     choose: (name: string) => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Matching places"] button')].find(node => node.textContent?.includes(name))!.click(),
     select: (label: string, value: string) => {
       const select = [...target.querySelectorAll<HTMLSelectElement>("select")].find(node => node.parentElement?.textContent?.trim().startsWith(label))!;
@@ -76,6 +82,7 @@ it("confirms the exact area, retains sparse continuation, and restores a guest p
   expect(call).toHaveBeenLastCalledWith("list_artists_by_area", { areaMbid: place.mbid, relationship: "any", offset: 25, limit: 25 });
   expect(view.rows()[0]!.textContent).toContain("Formed in Portland");
   expect(view.target.textContent).not.toContain("Wrong Portland");
+  expect(view.button("Add country")).toBeUndefined();
   view.rows()[0]!.click();
   expect(onOpenArtist).toHaveBeenCalledExactlyOnceWith(accepted);
   view.target.querySelector<HTMLElement>(".places")!.scrollTop = 84;
@@ -115,7 +122,7 @@ it("merges exact local membership and sends only public artist IDs to optional p
   expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Private Row", "Zulu"]);
   expect(call).toHaveBeenCalledTimes(4);
   expect(stripArtistPlaces(view.api.captureNavigation())).toMatchObject({
-    area: place, source: "library", members: {}, popularity: {}, library: { items: [] },
+    places: [{ area: place, members: {}, library: { items: [] } }], source: "library", popularity: {},
   });
 });
 
@@ -144,4 +151,118 @@ it("starts Library Artists in its partial local scope and displays recorded coun
   await settle();
   expect(guest.target.querySelector("select")).toBeNull();
   expect(call).toHaveBeenCalledTimes(2);
+});
+
+const chile = { mbid: "77777777-7777-4777-8777-777777777777", name: "Chile", type: "Country", countryCode: "CL" };
+const argentina = { mbid: "88888888-8888-4888-8888-888888888888", name: "Argentina", type: "Country", countryCode: "AR" };
+const chileanGroup = {
+  ...artist(catalogA, "Fixture Ensemble", argentina), associatedCountryCode: "CL", matchedBegin: false,
+  matchedAssociated: true, genres: ["chilean folk"],
+};
+
+it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide popularity and per-country evidence", async () => {
+  const call = vi.fn(async (tool: string, args: Record<string, unknown>) => {
+    if (tool === "search_artist_areas") return { items: args.query === "Chile" ? [chile] : [argentina, place], nextOffset: null };
+    if (tool === "get_artist_popularity") return { items: [{ mbid: catalogA, listeners: 15 }, { mbid: catalogB, listeners: 34 }] };
+    if (tool === "list_artists_by_area" && args.areaMbid === chile.mbid) return { area: chile, items: [chileanGroup], nextOffset: null };
+    if (tool === "list_artists_by_area" && args.areaMbid === argentina.mbid) return {
+      area: argentina, nextOffset: args.offset === 0 ? 25 : null,
+      items: args.offset === 0 ? [
+        { ...chileanGroup, matchedBegin: true, matchedAssociated: false, genres: ["folk rock"] },
+        { ...artist(catalogB, "Fixture Duo", argentina), genres: ["contemporary folk"] },
+      ] : [],
+    };
+    throw new Error("Unexpected artist place request");
+  });
+  const props = { call, entry: { draft: "Chile" }, allowLibrary: false, allowPopularity: true };
+  const view = setup(props);
+  await settle();
+  view.submit();
+  await settle();
+  view.choose("Chile");
+  await settle();
+  view.button("Folk")!.click();
+  await settle();
+  expect(call).toHaveBeenLastCalledWith("list_artists_by_area", {
+    areaMbid: chile.mbid, relationship: "any", genre: "Folk", offset: 0, limit: 25,
+  });
+  view.select("Sort", "popular");
+  await settle();
+  expect(call).toHaveBeenLastCalledWith("get_artist_popularity", { artistMbids: [catalogA] });
+  view.button("Add country")!.click();
+  await settle();
+  view.input('input[placeholder="Country"]', "Argentina");
+  view.submit();
+  await settle();
+  expect(view.target.querySelector('[aria-label="Matching places"]')?.textContent).not.toContain("Portland");
+  expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Ensemble"]);
+  view.choose("Argentina");
+  await settle();
+  expect(call).toHaveBeenLastCalledWith("get_artist_popularity", { artistMbids: [catalogB] });
+  expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Duo", "Fixture Ensemble"]);
+  expect(view.rows()[1]?.textContent).toContain("Recorded country association · Chile");
+  expect(view.rows()[1]?.textContent).toContain("Argentina · Formation");
+  expect(view.rows()[1]?.textContent).toContain("chilean folk, folk rock");
+  expect(view.target.textContent).toContain("lifetime worldwide ListenBrainz listeners");
+  expect(call.mock.calls.filter(([tool, args]) => tool === "list_artists_by_area" && args.areaMbid === chile.mbid)).toHaveLength(2);
+  view.button("Show more artists · Argentina")!.click();
+  await settle();
+  expect(call).toHaveBeenLastCalledWith("list_artists_by_area", {
+    areaMbid: argentina.mbid, relationship: "any", genre: "Folk", offset: 25, limit: 25,
+  });
+
+  const snapshot = view.api.captureNavigation();
+  const calls = call.mock.calls.length;
+  await close();
+  const restored = setup({ ...props, initialState: snapshot });
+  await settle();
+  expect(restored.rows()).toHaveLength(2);
+  expect(restored.api.captureNavigation()).toMatchObject({ genre: "Folk", sort: "popular" });
+  expect(call).toHaveBeenCalledTimes(calls);
+  restored.action("Remove Argentina").click();
+  await settle();
+  expect(restored.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Ensemble"]);
+  expect(restored.rows()[0]?.textContent).not.toContain("Argentina · Formation");
+  expect(call).toHaveBeenCalledTimes(calls);
+});
+
+it("applies custom genre only on submit and ignores an obsolete result after genre or country changes", async () => {
+  let finishInitial: (value: unknown) => void = () => {};
+  let finishArgentina: (value: unknown) => void = () => {};
+  const pendingInitial = new Promise(resolve => { finishInitial = resolve; });
+  const pendingArgentina = new Promise(resolve => { finishArgentina = resolve; });
+  const call = vi.fn(async (tool: string, args: Record<string, unknown>) => {
+    if (tool === "search_artist_areas") return { items: args.query === "Chile" ? [chile] : [argentina], nextOffset: null };
+    if (args.areaMbid === chile.mbid) return args.genre ? { area: chile, items: [chileanGroup], nextOffset: null } : pendingInitial;
+    return pendingArgentina;
+  });
+  const view = setup({ call, entry: { draft: "Chile" }, allowLibrary: false, allowPopularity: false });
+  await settle();
+  view.submit();
+  await settle();
+  view.choose("Chile");
+  await settle();
+  view.input('[aria-label="Filter artists by genre"] input', "música folk");
+  await settle();
+  expect(call).toHaveBeenCalledTimes(2);
+  view.submit('[aria-label="Filter artists by genre"]');
+  await settle();
+  expect(call).toHaveBeenLastCalledWith("list_artists_by_area", {
+    areaMbid: chile.mbid, relationship: "any", genre: "música folk", offset: 0, limit: 25,
+  });
+  finishInitial({ area: chile, items: [{ ...chileanGroup, name: "Old filters" }], nextOffset: null });
+  await settle();
+  expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Ensemble"]);
+  view.button("Add country")!.click();
+  await settle();
+  view.input('input[placeholder="Country"]', "Argentina");
+  view.submit();
+  await settle();
+  view.choose("Argentina");
+  await settle();
+  view.action("Remove Argentina").click();
+  finishArgentina({ area: argentina, items: [{ ...artist(catalogB, "Removed country", argentina) }], nextOffset: null });
+  await settle();
+  expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Ensemble"]);
+  expect(view.target.textContent).not.toContain("Removed country");
 });
