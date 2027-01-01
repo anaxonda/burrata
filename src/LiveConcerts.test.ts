@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the component imports.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import LiveConcerts from "./LiveConcerts.svelte";
+import type { ConcertYoutubeRead } from "./lib/concert-youtube";
 import type { LiveConcertCall, LiveConcertsEntry } from "./lib/live-concerts";
 
 const artist = { id: "a", name: "Example Artist", slug: "example-artist", musicbrainzId: null, url: "https://relisten.net/example-artist" };
@@ -167,4 +168,71 @@ it("omits search and makes no request when the grant is unavailable", async () =
   expect(document.querySelector("input")).toBeNull();
   expect(document.body.textContent).toContain("unavailable for this session");
   expect(request).not.toHaveBeenCalled();
+});
+
+it("offers YouTube only on a granted show and requests video metadata after explicit actions", async () => {
+  const id = "fixture1234";
+  const url = `https://www.youtube.com/watch?v=${id}`;
+  const candidate = {
+    id: `youtube:${id}`, url, provider: "youtube", title: "Example Artist May 8, 1977 Full Concert",
+    durationSeconds: 4200,
+  };
+  const youtubeRequest = vi.fn<ConcertYoutubeRead>(async (args) => ({
+    sourceId: "youtube", results: [{
+      id: candidate.id, url, sourceId: "youtube", kind: "video",
+      data: { providerId: id, provenance: {
+        audioCandidate: candidate,
+        ...(args.exactVideoUrl ? { youtubeDescription: "0:00 Intro\n5:11 First Song\n8:10 Second Song" } : {}),
+      } },
+    }],
+  }));
+  const showState = {
+    current: { page: { kind: "show" as const, artist, show, song: "First Song", details: null, sourceId: null }, scroll: 0 },
+    history: [{ page: { kind: "artists" as const, query: "", results: null }, scroll: 0 }], future: [], viewed: [],
+  };
+  const target = document.createElement("main");
+  document.body.append(target);
+  const denied = mount(LiveConcerts, { target, props: { allowed: true, initialState: showState, youtubeRequest } });
+  await settle();
+  expect(target.textContent).not.toContain("Find on YouTube");
+  await unmount(denied);
+
+  const granted = mount(LiveConcerts, { target, props: { allowed: true, initialState: showState, youtubeAllowed: true, youtubeRequest } });
+  cleanup = () => { void unmount(granted); };
+  await settle();
+  expect(youtubeRequest).not.toHaveBeenCalled();
+  expect(target.querySelector<HTMLInputElement>("input")?.value).toBe("First Song");
+
+  target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  expect(youtubeRequest).toHaveBeenCalledExactlyOnceWith({
+    query: "full concert Example Artist 1977-05-08 First Song", sourceIds: ["youtube"], kinds: ["video"], limit: 6,
+  }, expect.any(AbortSignal));
+  expect(target.querySelector(`a[href="${url}"]`)?.textContent).toContain("Possible concert video");
+  expect(target.textContent).toContain("No verified timestamp");
+
+  await press("Check for a timestamp");
+  expect(youtubeRequest).toHaveBeenLastCalledWith({
+    query: url, sourceIds: ["youtube"], kinds: ["video"], limit: 1, exactVideoUrl: true,
+  }, expect.any(AbortSignal));
+  expect(target.querySelector(`a[href="${url}&t=311s"]`)?.textContent).toContain("Published timestamp");
+
+  expect(granted.back()).toBe(true);
+  await settle();
+  expect(target.querySelector(`a[href="${url}&t=311s"]`)).toBeNull();
+  expect(granted.forward()).toBe(true);
+  await settle();
+  expect(target.querySelector(`a[href="${url}&t=311s"]`)?.textContent).toContain("Published timestamp");
+  expect(youtubeRequest).toHaveBeenCalledTimes(2);
+
+  let finish: (response: unknown) => void = () => {};
+  youtubeRequest.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  const pendingSignal = youtubeRequest.mock.lastCall![1];
+  await unmount(granted);
+  cleanup = undefined;
+  expect(pendingSignal.aborted).toBe(true);
+  finish({ sourceId: "youtube", results: [] });
+  await settle();
+  expect(target.querySelector(`a[href="${url}"]`)).toBeNull();
 });

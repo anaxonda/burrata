@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ConcertYoutubeLinks from "./ConcertYoutubeLinks.svelte";
+  import type { ConcertYoutubeRead } from "./lib/concert-youtube";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import {
     initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
@@ -7,9 +9,11 @@
     type LivePage, type LiveShow, type LiveVenue,
   } from "./lib/live-concerts";
 
-  let { entry = {}, allowed, initialState, onStateChange, onBack, request = liveConcertCall }: {
+  let { entry = {}, allowed, youtubeAllowed = false, youtubeRequest, initialState, onStateChange, onBack, request = liveConcertCall }: {
     entry?: LiveConcertsEntry;
     allowed: boolean;
+    youtubeAllowed?: boolean;
+    youtubeRequest?: ConcertYoutubeRead;
     initialState?: LiveConcertsState;
     onStateChange?: (state: LiveConcertsState) => void;
     onBack?: () => void;
@@ -55,6 +59,21 @@
     });
   });
 
+  $effect(() => {
+    if (youtubeAllowed || !allowed) return;
+    untrack(() => {
+      function clearYoutube(position: LiveConcertsState["current"]) {
+        const { page } = position;
+        return page.kind === "show" && page.youtube ? { ...position, page: { ...page, youtube: undefined } } : position;
+      }
+      const current = clearYoutube(state.current);
+      const history = state.history.map(clearYoutube);
+      const future = state.future.map(clearYoutube);
+      if (current !== state.current || history.some((row, index) => row !== state.history[index]) ||
+          future.some((row, index) => row !== state.future[index])) save({ ...state, current, history, future });
+    });
+  });
+
   onMount(() => {
     viewport = element?.closest("main") ?? null;
     if (!viewport) return;
@@ -89,7 +108,7 @@
   }
 
   export function back(): boolean {
-    const previous = state.history.at(-1);
+    const previous = state.history[state.history.length - 1];
     if (!allowed || !previous) return false;
     stop();
     save({ ...state, current: previous, history: state.history.slice(0, -1), future: [state.current, ...state.future] });
@@ -221,8 +240,8 @@
     }, signal), result => updatePage({ ...current, results: result }));
   }
 
-  function openShow(artist: LiveArtist, show: LiveShow) {
-    const next = { kind: "show", artist, show, details: null, sourceId: null } as const;
+  function openShow(artist: LiveArtist, show: LiveShow, song?: string) {
+    const next = { kind: "show", artist, show, song, details: null, sourceId: null } as const;
     navigate(next);
     loadShow(next);
   }
@@ -232,20 +251,25 @@
       artistId: current.artist.id, date: current.show.date, showId: current.show.id,
     }, signal), result => {
       if (result.show.id !== current.show.id || result.show.date !== current.show.date) throw new Error("Show identity changed");
+      const shown = page;
+      if (shown.kind !== "show" || shown.artist.id !== current.artist.id || shown.show.id !== current.show.id ||
+          shown.show.date !== current.show.date) return;
+      const sourceId = result.sources[0]?.id ?? null;
       save({
         ...state,
-        current: { ...state.current, page: { ...current, details: result, sourceId: result.sources[0]?.id ?? null } },
+        current: { ...state.current, page: { ...shown, details: result, sourceId,
+          youtube: sourceId === shown.sourceId ? shown.youtube : undefined } },
         viewed: rememberViewedShow(state.viewed, current.artist.id, current.show),
       });
     });
   }
 </script>
 
-{#snippet showRows(artist: LiveArtist, shows: LiveShow[])}
+{#snippet showRows(artist: LiveArtist, shows: LiveShow[], song?: string)}
   <ul class="results">
     {#each shows as show (`${show.id}:${show.date}`)}
       <li>
-        <button class="result" type="button" onclick={() => openShow(artist, show)}>
+        <button class="result" type="button" onclick={() => openShow(artist, show, song)}>
           <span class="result-title"><time datetime={show.date}>{show.date}</time><strong>{show.venue?.name ?? "Venue unknown"}</strong></span>
           {#if show.venue?.location}<span class="detail">{show.venue.location}</span>{/if}
           {#if show.sourceCount !== null}<span class="detail">{show.sourceCount} {show.sourceCount === 1 ? "recording source" : "recording sources"}</span>{/if}
@@ -372,7 +396,7 @@
             <section class="song">
               <h2>{song.title}</h2>
               {#if song.performanceCount !== null}<p class="detail">{song.performanceCount} {song.performanceCount === 1 ? "indexed performance" : "indexed performances"}</p>{/if}
-              {#if song.shows.length}{@render showRows(current.artist, song.shows)}
+              {#if song.shows.length}{@render showRows(current.artist, song.shows, song.title)}
               {:else}<p class="hint">Performance details are unavailable.</p>{/if}
             </section>
           {/each}
@@ -390,7 +414,7 @@
         </div>
         {#if current.details?.sources.length}
           <label class="source-select">Source
-            <select value={current.sourceId ?? ""} onchange={(event) => updatePage({ ...current, sourceId: event.currentTarget.value })}>
+            <select value={current.sourceId ?? ""} onchange={(event) => updatePage({ ...current, sourceId: event.currentTarget.value, youtube: undefined })}>
               {#each current.details.sources as source, index (source.id)}
                 <option value={source.id}>{index + 1}. {source.name}</option>
               {/each}
@@ -415,6 +439,13 @@
           {:else}<button type="button" class="primary" onclick={() => loadShow(current)}>Load recordings</button>{/if}
         {/if}
       </section>
+      {#if youtubeAllowed}
+        {#key `${current.artist.id}:${current.show.id}:${current.show.date}:${current.song ?? ""}:${current.sourceId ?? ""}`}
+          <ConcertYoutubeLinks artist={current.artist.name} date={current.show.date} initialSong={current.song ?? entry.song}
+            trackTitles={selected?.tracks.slice(0, 100).map(track => track.title)} request={youtubeRequest}
+            initialState={current.youtube} onStateChange={(youtube) => updatePage({ ...current, youtube })} />
+        {/key}
+      {/if}
     {/if}
   {:else}
     <h1 id="live-concerts-heading">Concert discovery</h1>
