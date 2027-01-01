@@ -106,7 +106,10 @@ test('Spotify playlist rows resolve wrapper URIs, preserve duplicate UIDs, and r
  playlist.private=true;
  const serialized=await context.runProviderPageOperation('spotify','getPlaylist',{playlistId:playlist.id,cursor:'10'},hashes);
  assert.equal(serialized.publicPlaylistVerified,false);
- delete context.BurrataSpotifyProvider;
+ // Deleting a property on the outer context object can leave the page's
+ // own global in place. Exercise a page where the adapter really is absent.
+ vm.runInContext('delete globalThis.BurrataSpotifyProvider',context);
+ assert.equal(vm.runInContext('typeof globalThis.BurrataSpotifyProvider',context),'undefined');
  const missing=await context.runProviderPageOperation('spotify','getPlaylist',{playlistId:playlist.id},hashes);
  assert.equal(missing.__burrataProviderError.code,'PROVIDER_CHANGED');
  assert.equal(normalized.complete,true);
