@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { parseReleaseWindow, releaseMatches } from "./lib/release-window";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import EmptyState from "./EmptyState.svelte";
   import DiscoveryShortcuts from "./DiscoveryShortcuts.svelte";
@@ -34,7 +35,7 @@
   import { isPhone } from "./lib/phone.svelte";
   import ListRow from "./ListRow.svelte";
   import { UPLOADED_FILTERS, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
-  import { MUSIC_DISCOVERY_TYPES, currentKind, discoveryTypeItems, isDiscoveryDestination, keepPlaces, orderResults, resultSections, resultType, searchDates, sourceKindsOf, type DiscoveryDestination, type MusicDiscoveryType, type ResultType } from "./lib/search-results";
+  import { MUSIC_DISCOVERY_TYPES, currentKind, discoveryTypeItems, isDiscoveryDestination, keepPlaces, orderResults, resultSections, resultType, searchDates, searchReleaseDate, sourceKindsOf, type DiscoveryDestination, type MusicDiscoveryType, type ResultType } from "./lib/search-results";
   import { filterTracks, normalizeTrackText, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { searchFold } from "./lib/search-fold";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
@@ -283,7 +284,10 @@
   let minimumDuration = $state("");
   let uploadedFilter = $state<UploadedFilter>("any");
   let maximumDuration = $state("");
+  let releaseFrom = $state(""), releaseTo = $state("");
   const trackControlsApplicable = $derived(["all", "tracks", "videos"].includes(kind));
+  const loadedReleaseWindow = $derived(parseReleaseWindow(trackControlsApplicable ? { releaseFrom, releaseTo } : {}));
+  const filtersLoadedReleases = $derived(trackControlsApplicable && Boolean(releaseFrom || releaseTo));
   const effectiveSort = $derived(trackControlsApplicable ? collectedSort : "sourceOrder");
   const effectiveDirection = $derived(trackControlsApplicable ? collectedDirection : "asc");
   const uploadApplicable = $derived((kind === "videos" || kind === "tracks") && searchMode === "online" && activeSourceIds().includes("youtube"));
@@ -566,7 +570,7 @@
 
   // Capture only on explicit route navigation, never on playback/scroll ticks.
   function searchNavigationSnapshot() {
-    return { controls:{text,submitted,kind,uploadedFilter,searchMode,sourceChoice,mergeCatalogs,customSourceIds:[...customSourceIds],collectedSort,collectedDirection,minimumDuration,maximumDuration,downloadAvailability,resultFilter,groupBySource,continueSearch,autoQueueSearchResults},
+    return { controls:{text,submitted,kind,uploadedFilter,searchMode,sourceChoice,mergeCatalogs,customSourceIds:[...customSourceIds],collectedSort,collectedDirection,minimumDuration,maximumDuration,releaseFrom,releaseTo,downloadAvailability,resultFilter,groupBySource,continueSearch,autoQueueSearchResults},
       rowsBySource:{...rowsBySource},overflowRows:{...overflowRows},cursors:{...cursors},
       seenSearchRows:[...seenSearchRows],
       consumed:Object.fromEntries(Object.entries(consumedPageCursors).map(([id,values])=>[id,[...values]])),
@@ -624,6 +628,7 @@
       const scopes=await searchNavigationScopes(call,ids);
       if(!current())return;
       ({text,submitted,searchMode,sourceChoice,collectedSort,collectedDirection,minimumDuration,maximumDuration,continueSearch}=saved.controls);
+      ({ releaseFrom = "", releaseTo = "" } = saved.controls);
       kind = currentKind(saved.controls.kind);
       uploadedFilter = saved.controls.uploadedFilter ?? "any";
       mergeCatalogs = saved.controls.mergeCatalogs ?? true;
@@ -1216,7 +1221,8 @@
     const rows = rowsBySource[source.id] ?? [];
     const candidates = rows.filter((row): row is SearchRow & { track: Track } => Boolean(row.track));
     const matching = new Set(filterTracks(candidates.map(row => row.track), durationFilter));
-    return candidates.filter(row => matching.has(row.track));
+    return candidates.filter(row => matching.has(row.track)
+      && (!filtersLoadedReleases || releaseMatches(searchReleaseDate(row), loadedReleaseWindow)));
   }));
   // Playback continuation follows the visible provider groups while the loaded
   // dataset remains intact for collection, sorting, selection, and snapshots.
@@ -1238,7 +1244,8 @@
   function syncSearchControlRevision() {
     const snapshot = captureSearchUiControlSnapshot({
       text, submitted, mode: searchMode, source: automationSearchScope(), kind, sort: effectiveSort,
-      direction: effectiveDirection, minimumDuration, maximumDuration, downloadAvailability, generation,
+      direction: effectiveDirection, minimumDuration, maximumDuration,
+      ...(filtersLoadedReleases ? { releaseFrom, releaseTo } : {}), downloadAvailability, generation,
       collectionRequest, continueSearch,
       visibleSources: [...displayedSources.map(source => source.id), ...(groupedBySource ? Object.keys(collapsedSources).filter(id => collapsedSources[id]) : [])],
       occurrences: playableOccurrences.map(item => ({ groupId: occurrenceGroup(item), rowId: identity(item.row), rowKind: item.row.kind, track: item.track })),
@@ -1359,7 +1366,7 @@
   const groupSpec: { groups?: ListFilterSpec["groups"] } = $derived(phone || guest || displayedSources.length < 2 ? {} : { groups: ["none", "source"] });
   const searchSpec: ListFilterSpec = $derived(!trackControlsApplicable ? { id: "search", ...groupSpec, ...(phoneTypes ? { sorts: [{ id: "sourceOrder", label: "Best match", disabled: true }] } : {}) } : {
     ...groupSpec,
-    ...trackListSpec({ id: "search", defaultSort: "sourceOrder", downloads: !guest, length: true,
+    ...trackListSpec({ id: "search", defaultSort: "sourceOrder", downloads: !guest, length: true, release: true,
       sorts: [{ id: "sourceOrder", label: "Best match" }, ...SEARCH_SORTS.map(([id, label]) => id === "releaseDate"
         ? { id, label: hasResultDate && searchMode === "online" ? "Release / upload date" : trackSortOptionLabelForSources(loadedSortAvailability, id, label, loadedSortSources), disabled: !releaseDateSortAvailable }
         : { id, label: trackSortOptionLabelForSources(loadedSortAvailability, id, label, loadedSortSources), disabled: !loadedSortAvailability[id] })] }),
@@ -1368,7 +1375,7 @@
   const groupedBySource = $derived(groupBySource && Boolean(searchSpec.groups));
   const mergedMode = $derived(searchMode === "online" && mergeCatalogs && !groupedBySource && (sourceChoice === "all" || configuredSourceMode(sourceChoice)));
   const searchView: ListFilterState = $derived(!trackControlsApplicable ? { ...defaultState(searchSpec), group: groupBySource ? "source" : "none" } : {
-    ...fromLegacy(searchSpec, { sort: collectedSort, dir: collectedDirection, availability: downloadAvailability, minDuration: minimumDuration, maxDuration: maximumDuration }),
+    ...fromLegacy(searchSpec, { sort: collectedSort, dir: collectedDirection, availability: downloadAvailability, minDuration: minimumDuration, maxDuration: maximumDuration, releaseFrom, releaseTo }),
     group: groupBySource ? "source" : "none",
     extras: (uploadApplicable ? { uploaded: uploadedFilter } : {}) as Record<string, string>,
   });
@@ -1382,6 +1389,7 @@
     const vars = toLegacy(next);
     collectedSort = vars.sort as TrackSortField; collectedDirection = vars.dir; downloadAvailability = vars.availability;
     minimumDuration = vars.minDuration; maximumDuration = vars.maxDuration;
+    releaseFrom = vars.releaseFrom; releaseTo = vars.releaseTo;
     // "Uploaded" is applied by the source, so a change asks it again.
     const uploaded = next.extras.uploaded as UploadedFilter | undefined;
     if (uploaded && uploaded !== uploadedFilter) { uploadedFilter = uploaded; if (refreshUploads && submitted) void runSearch(); }
@@ -1445,6 +1453,7 @@
     kind = guest ? "tracks" : "all";
     mergeCatalogs = true;
     minimumDuration = maximumDuration = "";
+    releaseFrom = releaseTo = "";
     downloadAvailability = "all";
     uploadedFilter = "any";
     resultFilter = "";
@@ -1654,13 +1663,9 @@
   }
   const mergedGroups = $derived.by(() => {
     if (!mergedMode) return [];
-    const durationBySource = new Map(displayedSources.map(source => [
-      source.id, new Set((displayedRowsBySource[source.id] ?? []).map(identity)),
-    ]));
-    return groupCatalogItems(Object.entries(rowsBySource).flatMap(([id, rows]) => {
-      const allowed = durationBySource.get(id);
-      return allowed ? rows.filter(row => allowed.has(identity(row))) : [];
-    }), catalogIdentity);
+    // The provider can return the same track in multiple rows with different
+    // release evidence. Merge only the occurrences that passed this view's filters.
+    return groupCatalogItems(Object.keys(rowsBySource).flatMap(id => displayedRowsBySource[id] ?? []), catalogIdentity);
   });
   let mergedAnchors = new Map<string, number>();
   let mergedRowKeysByMember = new Map<string, string>();
@@ -1870,6 +1875,9 @@
   const searchOwnership = createOwnershipCache(call);
   let searchLibraryMembership = $state<Set<string>>(new Set());
   let ownedLocalCopies = $state<Track[]>([]);
+  const visibleLocalCopies = $derived(filtersLoadedReleases
+    ? ownedLocalCopies.filter(track => releaseMatches(track.releaseDate, loadedReleaseWindow))
+    : ownedLocalCopies);
   let preferredLocalByTrack = $state(new Map<string, Track>());
   let searchLibraryRevision = $state(0);
   $effect(() => {
@@ -2712,6 +2720,7 @@
         spec={trackControlsApplicable || groupSpec.groups || phoneTypes ? searchSpec : undefined} bind:filter={() => searchView, setSearchView}
         lead={phoneTypes ? typeTabs : undefined} sortText={!phone} actions={phone ? undefined : queueAction} trailing={searchMoreItems ? searchMore : undefined} />
     </div>
+    {#if filtersLoadedReleases}<p class="scope-hint">Release range applies to loaded songs.</p>{/if}
     {#if trackControlsApplicable && searchSelectionMode && onPlaylistTracks && loadedSearchTrackRows.length}
       <div class="search-playlist-selection" role="group" aria-label="Search track selection">
         <SelectionBar compact={phone} count={selectedSearchTracks.length} hint={`${loadedSearchTrackRows.length} tracks loaded`} actions={searchSelectionActions} onCancel={cancelSearchTrackSelection} />
@@ -2722,17 +2731,17 @@
   {#if selectedSourceUnsupported}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
 
   <div class="source-results" aria-live="polite" role="presentation" onpointermove={holdRows} onpointerdown={holdRows} onfocusin={holdRows} onwheel={holdRows} onpointerleave={releaseRows} onfocusout={releaseRows}>
-    {#if searchMode === "online" && (kind === "tracks" || kind === "all") && ownedLocalCopies.length}
+    {#if searchMode === "online" && (kind === "tracks" || kind === "all") && visibleLocalCopies.length}
     <section class="results-section local-copies" aria-label="Your local copies">
       <h3>Your local copies</h3>
-      <TrackList tracks={ownedLocalCopies} presentation="playlist" listLabel="Your local copies"
+      <TrackList tracks={visibleLocalCopies} presentation="playlist" listLabel="Your local copies"
         onPlay={onPlay} onFavorite={onFavorite} onArtist={onArtistTrack}
         onAlbum={onTrackAlbum} onNext={onNext} onQueue={onQueue}
         {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     </section>
   {/if}
   {#snippet resultRows(rows: SearchRow[], shown: SearchRow[], region: string)}
-    <VirtualResults items={shown} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : phone ? 62 : 54} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${effectiveSort}:${effectiveDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={region} scrollRootSelector=".search-content">
+    <VirtualResults items={shown} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : phone ? 62 : 54} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${effectiveSort}:${effectiveDirection}:${minimumDuration}:${maximumDuration}:${releaseFrom}:${releaseTo}:${downloadAvailability}`} regionKey={region} scrollRootSelector=".search-content">
       {#snippet children(row, _index)}
             {@const track = row.track}
             {@const dateLabel = searchMode === "online" ? searchDates(row).label : ""}

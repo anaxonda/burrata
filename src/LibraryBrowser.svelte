@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { releaseArguments } from "./lib/release-window";
   import ActionSheet from "./ActionSheet.svelte";
   import { buildActionGroups, ZIP_LABEL, type ActionHandlers } from "./lib/track-actions";
   import { webDevice } from "./lib/web-device.svelte";
@@ -151,7 +152,7 @@
   function readListedEditionTracks(entry: LibraryEntity, isCurrent: () => boolean, savedOnly = true) {
     return readAllMatchingTracks({
       ...browserState, entity: entry, section: 'tracks', familyListingId: null, entitySource: savedOnly ? '__saved__' : '',
-      query: '', sort: 'sourceOrder', descending: false, availability: 'all', minDuration: '', maxDuration: '',
+      query: '', sort: 'sourceOrder', descending: false, availability: 'all', minDuration: '', maxDuration: '', releaseFrom: '', releaseTo: '',
     }, isCurrent);
   }
 
@@ -342,7 +343,7 @@
     chooser.querySelector('summary')?.focus({ preventScroll: true });
   }
   function trackQueryArgs(snapshot: LibraryBrowserState, limit: number, offset: number) {
-    return { id: snapshot.entity!.id, familyListingId: snapshot.familyListingId, query: snapshot.query, sort: snapshot.sort, descending: snapshot.descending, availability: snapshot.availability, minDuration: durationRange(snapshot.minDuration, snapshot.maxDuration).minDurationSeconds ?? null, maxDuration: durationRange(snapshot.minDuration, snapshot.maxDuration).maxDurationSeconds ?? null, limit, offset,
+    return { id: snapshot.entity!.id, familyListingId: snapshot.familyListingId, query: snapshot.query, sort: snapshot.sort, descending: snapshot.descending, availability: snapshot.availability, minDuration: durationRange(snapshot.minDuration, snapshot.maxDuration).minDurationSeconds ?? null, maxDuration: durationRange(snapshot.minDuration, snapshot.maxDuration).maxDurationSeconds ?? null, ...releaseArguments(snapshot), limit, offset,
       ...(snapshot.entitySource === '__saved__' && { savedOnly: true }) };
   }
   function filteredEntitySource(source: string): string | null {
@@ -458,7 +459,7 @@
     const isCurrent = () => request === trackActionGeneration && snapshotKey === queryKey;
     const entry = browserState.entity;
     if (!entry || entry.kind !== 'album') throw new Error('Open a saved album before using album-wide actions.');
-    const canonicalSnapshot = { ...browserState, query: '', sort: 'sourceOrder', descending: false, availability: 'all', minDuration: '', maxDuration: '' };
+    const canonicalSnapshot = { ...browserState, query: '', sort: 'sourceOrder', descending: false, availability: 'all', minDuration: '', maxDuration: '', releaseFrom: '', releaseTo: '' };
     const all = await readAllMatchingTracks(canonicalSnapshot, isCurrent);
     if (!isCurrent() || !all) throw new Error('The saved album view changed while loading. Try again.');
     if (!all.length) throw new Error('There are no saved tracks in this album scope.');
@@ -489,7 +490,31 @@
       if (request === trackActionGeneration) trackActionPending = '';
     }
   }
-  const albumFilterActive = $derived(Boolean(browserState.query.trim()) || browserState.availability !== 'all' || Boolean(browserState.minDuration) || Boolean(browserState.maxDuration));
+  async function playSavedTrack(track: Track, shown: Track[], index: number) {
+    if ((!browserState.releaseFrom && !browserState.releaseTo) || shown.length >= total
+      || shown.length !== tracks.length || shown.some((item, position) => item !== tracks[position])) {
+      return onPlay(track, shown, index);
+    }
+    const request = ++trackActionGeneration;
+    const snapshotKey = queryKey;
+    const snapshot = { ...browserState };
+    const isCurrent = () => request === trackActionGeneration && snapshotKey === queryKey;
+    trackActionPending = 'play';
+    trackActionError = '';
+    try {
+      const all = await readAllMatchingTracks(snapshot, isCurrent);
+      if (!all || !isCurrent()) return;
+      if (all[index]?.id !== track.id || all[index]?.playlistEntryId !== track.playlistEntryId) {
+        throw new Error('The selected occurrence changed. Refresh the list and try again.');
+      }
+      await onPlay(all[index]!, all, index);
+    } catch (reason) {
+      if (isCurrent()) trackActionError = reason instanceof Error ? reason.message : String(reason);
+    } finally {
+      if (request === trackActionGeneration) trackActionPending = '';
+    }
+  }
+  const albumFilterActive = $derived(Boolean(browserState.query.trim()) || browserState.availability !== 'all' || Boolean(browserState.minDuration) || Boolean(browserState.maxDuration) || Boolean(browserState.releaseFrom || browserState.releaseTo));
   const headerListName = $derived(trackView ? 'saved tracks' : browserState.entity ? 'albums' : browserState.tab === 'artists' ? 'artists' : 'albums');
   // Sort & filter panel state. The page keeps its own variables (browserState); the panel reads and writes them here.
   const TRACK_SORTS = [{ id: 'sourceOrder', label: 'Disc / track order' }, { id: 'title' }, { id: 'artist' }, { id: 'album' }, { id: 'releaseDate', label: 'Release date' }, { id: 'duration' }];
@@ -525,7 +550,7 @@
   function artistTrigger(entry: LibraryEntity) {
     return artistGroups(entry).length ? (anchor: { x: number; y: number }) => artistMenu = { entry, anchor } : undefined;
   }
-  const trackSpec: ListFilterSpec = $derived(trackListSpec({ id: 'library-saved-tracks', sorts: [...TRACK_SORTS.filter(sort => page?.trackSorts?.includes(sort.id === 'duration' ? 'durationSeconds' : sort.id) ?? true).map(sort => ({ id: sort.id, label: sort.label ?? sort.id[0]!.toUpperCase() + sort.id.slice(1) })), ...playSorts.map(sort => ({ id: sort.id, label: sort.label! }))], downloads: host, length: true, defaultSort: 'sourceOrder' }));
+  const trackSpec: ListFilterSpec = $derived(trackListSpec({ id: 'library-saved-tracks', sorts: [...TRACK_SORTS.filter(sort => page?.trackSorts?.includes(sort.id === 'duration' ? 'durationSeconds' : sort.id) ?? true).map(sort => ({ id: sort.id, label: sort.label ?? sort.id[0]!.toUpperCase() + sort.id.slice(1) })), ...playSorts.map(sort => ({ id: sort.id, label: sort.label! }))], downloads: host, length: true, release: true, defaultSort: 'sourceOrder' }));
   const ENTITY_SORT_LABELS: Record<string, string> = { name: 'Name', artist: 'Artist', year: 'Year', source: 'Source', tracks: 'Saved tracks', dateAdded: 'Date added', lastPlayed: 'Last played', myPlays: 'My plays' };
   const entitySpec: ListFilterSpec = $derived({
     id: artistListView ? 'library-artists' : 'library-albums',
@@ -540,13 +565,13 @@
   const panelSpec = $derived(trackView ? trackSpec : entitySpec);
   const AVAIL_TO_SHOW: Record<string, 'downloaded' | 'not-downloaded' | undefined> = { local: 'downloaded', 'not-local': 'not-downloaded' };
   const panelView: ListFilterState = $derived(trackView
-    ? { ...defaultState(trackSpec), sort: browserState.sort, dir: browserState.descending ? 'desc' : 'asc', show: AVAIL_TO_SHOW[browserState.availability] ? [AVAIL_TO_SHOW[browserState.availability]!] : [], ...lengthState(browserState.minDuration, browserState.maxDuration) }
+    ? { ...defaultState(trackSpec), sort: browserState.sort, dir: browserState.descending ? 'desc' : 'asc', show: AVAIL_TO_SHOW[browserState.availability] ? [AVAIL_TO_SHOW[browserState.availability]!] : [], ...lengthState(browserState.minDuration, browserState.maxDuration), ...releaseArguments(browserState) }
     : { ...defaultState(entitySpec), sort: browserState.entitySort, dir: browserState.entityDescending ? 'desc' : 'asc', view: entityLayout,
         extras: { ...(artistListView ? { grouping: browserState.artistGrouping } : { year: browserState.entityYear }), ...(showCatalogProviderFilter ? { addedFrom: browserState.entityAddedFrom ?? '' } : {}) } });
   function setPanelView(next: ListFilterState) {
     if (trackView) {
       const bounds = lengthValues(next);
-      change({ sort: next.sort, descending: next.dir === 'desc', availability: next.show.includes('downloaded') ? 'local' : next.show.includes('not-downloaded') ? 'not-local' : 'all', minDuration: bounds.min, maxDuration: bounds.max });
+      change({ sort: next.sort, descending: next.dir === 'desc', availability: next.show.includes('downloaded') ? 'local' : next.show.includes('not-downloaded') ? 'not-local' : 'all', minDuration: bounds.min, maxDuration: bounds.max, releaseFrom: next.releaseFrom ?? "", releaseTo: next.releaseTo ?? "" });
       return;
     }
     change({ entitySort: next.sort as LibraryBrowserState['entitySort'], entityDescending: next.dir === 'desc', ...('year' in next.extras ? { entityYear: next.extras.year } : {}), ...(showCatalogProviderFilter ? { entityAddedFrom: next.extras.addedFrom ?? '' } : {}) });
@@ -559,7 +584,7 @@
   const queryKey = $derived(JSON.stringify([
     browserState.tab, browserState.entity?.id, browserState.entity?.kind, browserState.section,
     browserState.query, browserState.sort, browserState.descending, browserState.availability,
-    browserState.minDuration, browserState.maxDuration, browserState.familyListingId,
+    browserState.minDuration, browserState.maxDuration, browserState.releaseFrom ?? "", browserState.releaseTo ?? "", browserState.familyListingId,
     filteredEntitySource(browserState.entitySource), showCatalogProviderFilter ? browserState.entityAddedFrom : null,
     browserState.entityYear, browserState.entitySort, browserState.entityDescending,
     artistListView ? browserState.artistGrouping : null,
@@ -704,7 +729,8 @@
       filterValue={browserState.query} onFilterChange={query => change({ query })} sortValue={browserState.sort} sortOptions={[{ value: 'sourceOrder', label: 'Disc / track order' }, { value: 'title', label: 'Title' }, { value: 'artist', label: 'Artist' }, { value: 'album', label: 'Album' }, { value: 'releaseDate', label: 'Release date' }, { value: 'duration', label: 'Duration' }, ...playSorts.map(sort => ({ value: sort.id, label: sort.label! }))]} onSortChange={sort => change({ sort, ...(isListeningSort(sort) ? { descending: true } : {}) })}
       sortDirection={browserState.descending ? 'desc' : 'asc'} onDirectionChange={direction => change({ descending: direction === 'desc' })} availabilityValue={browserState.availability} availabilityOptions={[{ value: 'all', label: 'All recordings' }, { value: 'local', label: 'On this device' }, { value: 'not-local', label: 'Not on this device' }]} onAvailabilityChange={availability => change({ availability })}
       minDuration={browserState.minDuration} maxDuration={browserState.maxDuration} onDurationChange={(minDuration, maxDuration) => change({ minDuration, maxDuration })}
-      trackListProps={{ tracks, scrollContainer: phoneScroller, position: (_, index) => index + 1, onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'), onQueueSelected: items => onQueue(items, 'append'), onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, listLabel: 'Saved album tracks', selectionContext: `library:${album.id}` }}
+      releaseFrom={browserState.releaseFrom} releaseTo={browserState.releaseTo} onReleaseChange={(releaseFrom, releaseTo) => change({ releaseFrom, releaseTo })}
+      trackListProps={{ tracks, scrollContainer: phoneScroller, position: (_, index) => index + 1, onPlay: playSavedTrack, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'), onQueueSelected: items => onQueue(items, 'append'), onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, listLabel: 'Saved album tracks', selectionContext: `library:${album.id}` }}
     >
       {#snippet headerActions()}{#if !smallPhone}<span class="album-header-links">{#if canBrowse}<button onclick={() => onBrowse(album, familyProvider)}>{browseLabel}</button>{/if}{#if localAlbumIds.length}<button onclick={() => showLocalMatch = true}>Match local files</button>{/if}</span>{/if}{/snippet}
       {#snippet scopeHelp()}
@@ -717,7 +743,7 @@
     </AlbumDetailView>
   {:else if trackView}
     <div class="controls"><CollectionActions name={browserState.entity?.name ?? 'saved tracks'} playTitle="Play saved tracks" disabled={!total || Boolean(trackActionPending)} busy={trackActionPending === 'play'} onPlay={() => void runTrackAction('play')} onShuffle={() => void runTrackAction('shuffle')} /><button disabled={!total || Boolean(trackActionPending)} onclick={() => void runTrackAction('queue')}>Queue saved tracks</button><small class="loaded-count">{tracks.length} of {total} saved tracks loaded</small></div>
-    <TrackList showProviderCounts={showProviderCounts && browserState.entity?.kind === "artist"} presentation="playlist" scrollContainer={phoneScroller} position={(_, index) => index + 1} {tracks} {onPlay} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist} onQueue={track => onQueue([track], 'append')} onQueueSelected={items => onQueue(items, 'append')} onNext={track => onQueue([track], 'next')} {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused} listLabel="Saved tracks" selectionContext={`library:${browserState.entity?.id}`} />
+    <TrackList showProviderCounts={showProviderCounts && browserState.entity?.kind === "artist"} presentation="playlist" scrollContainer={phoneScroller} position={(_, index) => index + 1} {tracks} onPlay={playSavedTrack} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist} onQueue={track => onQueue([track], 'append')} onQueueSelected={items => onQueue(items, 'append')} onNext={track => onQueue([track], 'next')} {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused} listLabel="Saved tracks" selectionContext={`library:${browserState.entity?.id}`} />
   {:else}
     <!-- TODO(W7): this count moves into the Sort & filter status line; kept for screen readers only. -->
     {#if items.length || !(loading || error)}<small class="sr-only">{items.length} of {total} {combinationListView ? 'credited combinations' : artistListView ? 'artists' : 'albums'} · {countLabel(entityGroups.length, 'card')}</small>{/if}

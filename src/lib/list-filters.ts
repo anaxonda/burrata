@@ -1,4 +1,5 @@
 import { parseDurationBound } from "./track-sort";
+import { parseReleaseWindow, releaseArguments, releaseMatches, type ReleaseBounds } from "./release-window";
 
 // One filter/sort model for every list. Pages declare a ListFilterSpec (which sections and options they support) and
 // hold a ListFilterState; src/FilterPanel.svelte draws it and ListHeader hosts it. Pure helpers here apply and describe.
@@ -37,6 +38,7 @@ export interface ListFilterSpec {
   sources?: Choice[];
   types?: TypeId[];
   length?: boolean;
+  release?: boolean;
   views?: string[];
   defaultView?: string;
   /** The list can draw cards: the View section also offers card size and "Detailed cards" (lib/grid-card-prefs). */
@@ -46,7 +48,7 @@ export interface ListFilterSpec {
   extras?: ExtraFilter[];
 }
 
-export interface ListFilterState {
+export interface ListFilterState extends ReleaseBounds {
   sort: SortId;
   dir: SortDir;
   show: ShowFlag[];
@@ -93,6 +95,11 @@ export function describe(spec: ListFilterSpec, state: ListFilterState): ActiveCh
   for (const type of state.types) chips.push({ id: `type:${type}`, label: TYPE_LABELS[type], clear: s => ({ ...s, types: s.types.filter(value => value !== type) }) });
   const length = lengthChipLabel(state);
   if (length) chips.push({ id: "length", label: length, clear: s => ({ ...s, length: "", bounds: undefined }) });
+  const { releaseFrom, releaseTo } = spec.release ? releaseArguments(state) : {};
+  if (releaseFrom || releaseTo) {
+    const span = releaseFrom && releaseTo ? `${releaseFrom} through ${releaseTo}` : releaseFrom ? `from ${releaseFrom}` : `through ${releaseTo}`;
+    chips.push({ id: "released", label: `Released ${span}`, clear: s => ({ ...s, releaseFrom: undefined, releaseTo: undefined }) });
+  }
   if (spec.groups && state.group !== base.group) chips.push({ id: "group", label: `Group: ${GROUP_LABELS[state.group] ?? state.group}`, clear: s => ({ ...s, group: base.group }) });
   for (const extra of spec.extras ?? []) {
     const value = state.extras[extra.id] ?? extra.none ?? "";
@@ -180,6 +187,7 @@ export interface FilterAdapter<T> {
   source?: (row: T) => string | undefined;
   type?: (row: T) => TypeId | undefined;
   seconds?: (row: T) => number | null | undefined;
+  releaseDate?: (row: T) => string | null | undefined;
   /** Sort keys the page can compare; a missing key leaves the order unchanged. */
   compare?: Partial<Record<string, (a: T, b: T) => number>>;
   /** Evaluated for each ExtraFilter value that is not "none". */
@@ -191,7 +199,9 @@ export function applyFilters<T>(rows: readonly T[], spec: ListFilterSpec, state:
     liked: adapter.liked, downloaded: adapter.downloaded, "not-downloaded": adapter.downloaded && (row => !adapter.downloaded!(row)),
     offline: adapter.offline, notes: adapter.notes, bookmarks: adapter.bookmarks,
   };
+  const release = spec.release && adapter.releaseDate ? parseReleaseWindow(state) : undefined;
   let out = rows.filter(row => {
+    if (spec.release && adapter.releaseDate && !releaseMatches(adapter.releaseDate(row), release ?? null)) return false;
     for (const flag of state.show) { const test = showTests[flag]; if (test && !test(row)) return false; }
     if (state.sources.length && adapter.source && !state.sources.includes(adapter.source(row) ?? "")) return false;
     if (state.types.length && adapter.type) { const type = adapter.type(row); if (!type || !state.types.includes(type)) return false; }
@@ -246,6 +256,10 @@ export function sanitize(spec: ListFilterSpec, saved: Partial<ListFilterState> |
     group: typeof saved.group === "string" && spec.groups?.includes(saved.group) ? saved.group : base.group,
     extras,
     ...(typed ? { bounds: typed } : {}),
+    ...(spec.release ? releaseArguments({
+      releaseFrom: typeof saved.releaseFrom === "string" ? saved.releaseFrom : undefined,
+      releaseTo: typeof saved.releaseTo === "string" ? saved.releaseTo : undefined,
+    }) : {}),
   };
 }
 

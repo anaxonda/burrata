@@ -93,6 +93,8 @@ export interface LibraryBrowserState {
   availability: string;
   minDuration: string;
   maxDuration: string;
+  releaseFrom?: string;
+  releaseTo?: string;
   entitySource: string;
   entityAddedFrom?: string;
   entityYear: string;

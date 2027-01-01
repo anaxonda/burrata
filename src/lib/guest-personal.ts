@@ -119,6 +119,8 @@ export class GuestPersonal {
       query: text(options.query),
       minDurationSeconds: number(options.minDurationSeconds),
       maxDurationSeconds: number(options.maxDurationSeconds),
+      releaseFrom: text(options.releaseFrom),
+      releaseTo: text(options.releaseTo),
     });
     const field = text(options.sortField) || "sourceOrder";
     if (field === "sourceOrder") return reverse ? found.reverse() : found;

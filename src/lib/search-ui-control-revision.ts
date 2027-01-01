@@ -34,6 +34,7 @@ function searchUiControlDuration(track: SearchUiOccurrenceIdentity["track"]): Se
 export function captureSearchUiControlSnapshot(input: {
   text: string; submitted: string; mode: string; source: string; kind: string;
   sort: string; direction: string; minimumDuration: string; maximumDuration: string;
+  releaseFrom?: string; releaseTo?: string;
   downloadAvailability?: "all" | "downloaded" | "not-downloaded";
   generation: number; collectionRequest: number; continueSearch: boolean;
   visibleSources: string[];
@@ -41,7 +42,7 @@ export function captureSearchUiControlSnapshot(input: {
 }): SearchUiControlSnapshot {
   const controls = JSON.stringify([
     input.text, input.submitted, input.mode, input.source, input.kind,
-    input.sort, input.direction, input.minimumDuration, input.maximumDuration, input.downloadAvailability ?? "all",
+    input.sort, input.direction, input.minimumDuration, input.maximumDuration, input.releaseFrom ?? "", input.releaseTo ?? "", input.downloadAvailability ?? "all",
     input.generation, input.collectionRequest, input.continueSearch, input.visibleSources,
   ]);
   const groups: SearchUiControlSnapshot["groups"] = new Map();

@@ -1,7 +1,8 @@
 <script lang="ts">
   // The one Sort & filter panel for every list. Sections appear in a fixed order and only when the page's spec supports
-  // them. Every change applies at once; there is no Apply button and one Reset at the bottom.
+  // them. The release range applies as a pair so partial edits never request a broader page.
   import type { Snippet } from "svelte";
+  import { parseReleaseWindow, releaseWindowProblems } from "./lib/release-window";
   import { gridCardPrefs, type GridCardSize } from "./lib/grid-card-prefs.svelte";
   import {
     LENGTH_PRESETS, SHOW_LABELS, lengthProblems, lengthState, lengthValues, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
@@ -32,6 +33,28 @@
   const typed = $derived(lengthValues(filter));
   const problem = $derived(lengthProblems(typed.min, typed.max));
   const typeLength = (min: string, max: string) => set({ ...filter, ...lengthState(min, max) });
+  let releaseFromDraft = $state(""), releaseToDraft = $state("");
+  let previouslyAppliedFrom = "", previouslyAppliedTo = "";
+  $effect(() => {
+    const appliedFrom = filter.releaseFrom ?? "", appliedTo = filter.releaseTo ?? "";
+    if (appliedFrom === previouslyAppliedFrom && appliedTo === previouslyAppliedTo) return;
+    previouslyAppliedFrom = releaseFromDraft = appliedFrom;
+    previouslyAppliedTo = releaseToDraft = appliedTo;
+  });
+  const releaseProblem = $derived(releaseWindowProblems(releaseFromDraft, releaseToDraft));
+  const releaseEdited = $derived(spec.release && (releaseFromDraft !== (filter.releaseFrom ?? "") || releaseToDraft !== (filter.releaseTo ?? "")));
+  function applyRelease() {
+    const window = parseReleaseWindow({ releaseFrom: releaseFromDraft, releaseTo: releaseToDraft });
+    if (!window) return;
+    releaseFromDraft = window.bounds.releaseFrom ?? "";
+    releaseToDraft = window.bounds.releaseTo ?? "";
+    set({ ...filter, releaseFrom: window.bounds.releaseFrom, releaseTo: window.bounds.releaseTo });
+  }
+  function releaseKey(event: KeyboardEvent) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (releaseEdited) applyRelease();
+  }
   // A fixed-length number (a year) takes digits only; the field shows exactly what is filtered by.
   function typeExtra(extra: ExtraFilter, input: HTMLInputElement) {
     if (extra.input === "number" && extra.maxLength) input.value = input.value.replace(/\D/g, "").slice(0, extra.maxLength);
@@ -142,6 +165,23 @@
     </section>
   {/if}
 
+  {#if spec.release}
+    <section aria-labelledby={`${uid}-released`}>
+      <h3 id={`${uid}-released`}>Released</h3>
+      <div class="fp-range">
+        <label><span>From</span><input type="text" class="fp-input" autocomplete="off" placeholder="1985" aria-label="Released from"
+          aria-invalid={releaseProblem.from} aria-describedby={`${uid}-released-help${releaseProblem.message ? ` ${uid}-released-error` : ""}`}
+          bind:value={releaseFromDraft} onkeydown={releaseKey} /></label>
+        <label><span>Through</span><input type="text" class="fp-input" autocomplete="off" placeholder="2014-01-20" aria-label="Released through"
+          aria-invalid={releaseProblem.to} aria-describedby={`${uid}-released-help${releaseProblem.message ? ` ${uid}-released-error` : ""}`}
+          bind:value={releaseToDraft} onkeydown={releaseKey} /></label>
+      </div>
+      <p class="fp-release-help" id={`${uid}-released-help`}>Use a year, month or day. Dates match when their known period overlaps this range.</p>
+      {#if releaseProblem.message}<p class="fp-problem" id={`${uid}-released-error`} role="status">{releaseProblem.message}</p>{/if}
+      <button class="fp-release-apply secondary" type="button" disabled={!releaseEdited || Boolean(releaseProblem.message)} onclick={applyRelease}>Apply release range</button>
+    </section>
+  {/if}
+
   {#if (spec.views && spec.views.length > 1) || spec.gridCards}
     <section aria-labelledby={`${uid}-view`}>
       <h3 id={`${uid}-view`}>View</h3>
@@ -180,7 +220,7 @@
   <footer class="fp-footer">
     {#if count !== undefined}<span class="fp-count" aria-live="polite">{countLabel(count, noun)}</span>{/if}
     {#if !noDefaults && presentable}<button type="button" class="fp-link" title="Saves the sort order, view and grouping. Filters, including length, are not saved." onclick={() => { saveAsDefaultForAll(filter); savedDefault = true; }}>{savedDefault ? "Saved as default" : "Use this sort and view for all lists"}</button>{/if}
-    <button type="button" class="fp-reset" disabled={pristine && !externalActive && !filter.bounds} onclick={() => { set(defaultState(spec)); onExternalReset?.(); }}>Reset</button>
+    <button type="button" class="fp-reset" disabled={pristine && !externalActive && !filter.bounds && !releaseEdited} onclick={() => { releaseFromDraft = releaseToDraft = ""; set(defaultState(spec)); onExternalReset?.(); }}>Reset</button>
   </footer>
 </div>
 
@@ -208,6 +248,8 @@
   /* Inside the sheet and popover an outside focus ring is clipped at the edge. */
   .fp-input:focus-visible { outline-offset: -2px; }
   .fp-input[aria-invalid="true"] { border-color: var(--danger, #e79a93); }
+  .fp-release-help { margin: 0; color: var(--muted); font-size: 12px; }
+  .fp-release-apply { justify-self: start; min-height: 44px; }
   .fp-problem { margin: 0; color: var(--danger, #e79a93); font-size: 12px; }
   .fp-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
   .fp-count { flex: 1 1 100%; color: var(--muted); font-size: 13px; }

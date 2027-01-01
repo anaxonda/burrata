@@ -1,3 +1,4 @@
+import { parseReleaseWindow, releaseMatches } from "./release-window";
 import type { Collection, Track } from "./types";
 import { GuestPlaylists, type GuestPlaylist } from "./guest-playlists";
 
@@ -96,9 +97,12 @@ export class GuestCollections {
         });
         const folded = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase();
         const needle = folded(String(args.query ?? "").trim());
-        const all = needle
-          ? everything.filter(track => folded([track.title, track.artist, track.album].filter(Boolean).join(" ")).includes(needle))
-          : everything;
+        const release = parseReleaseWindow({
+          releaseFrom: typeof args.releaseFrom === "string" ? args.releaseFrom : undefined,
+          releaseTo: typeof args.releaseTo === "string" ? args.releaseTo : undefined,
+        });
+        const all = everything.filter(track => releaseMatches(track.releaseDate, release)
+          && (!needle || folded([track.title, track.artist, track.album].filter(Boolean).join(" ")).includes(needle)));
         const offset = Number(args.offset ?? 0), limit = Number(args.limit ?? all.length);
         return { handled: true, value: { tracks: all.slice(offset, offset + limit), total: all.length } };
       }
