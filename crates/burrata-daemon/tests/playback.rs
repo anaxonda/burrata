@@ -285,6 +285,7 @@ async fn playback_tools_are_unsupported_without_the_engine() {
         ("measure_output_delay", json!({})),
         ("measure_output_delay", json!({"method":"music"})),
         ("pause_playback", json!({})),
+        ("set_pause_after", json!({"target":"clear"})),
         ("queue_tracks", json!({"trackIds":["x"]})),
     ] {
         let outcome = t.call(&t.full_token, tool, arguments).await;
@@ -373,6 +374,32 @@ async fn plays_a_fixture_pauses_seeks_and_streams_state_events() {
         .await
         .unwrap();
     assert_eq!(paused["status"], "paused", "{paused}");
+    let marked = t
+        .call(
+            &t.full_token,
+            "set_pause_after",
+            json!({"target":"current"}),
+        )
+        .await
+        .unwrap();
+    assert!(marked["entryId"].is_string());
+    assert_eq!(marked["pauseAfterEntryId"], marked["entryId"]);
+    assert_eq!(marked["status"], "paused");
+    assert!(t
+        .call(&t.read_token, "set_pause_after", json!({"target":"clear"}))
+        .await
+        .is_err());
+    let state = t
+        .call(&t.read_token, "playback_state", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(state["pauseAfterEntryId"], marked["entryId"]);
+    let cleared = t
+        .call(&t.full_token, "set_pause_after", json!({"target":"clear"}))
+        .await
+        .unwrap();
+    assert!(cleared["pauseAfterEntryId"].is_null());
+    assert_eq!(cleared["status"], "paused");
     let waited = t
         .call(
             &t.read_token,

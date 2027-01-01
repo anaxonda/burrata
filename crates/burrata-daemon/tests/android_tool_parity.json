@@ -1816,6 +1816,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "set_pause_after": {
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
     "set_playback_diagnostics_enabled": {
       "reason": "",
       "status": "supported"

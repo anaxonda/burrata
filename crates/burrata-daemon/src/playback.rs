@@ -91,6 +91,13 @@ impl PlaybackFrontend for NoOutputPlayback {
         let error = self.refusal();
         Box::pin(async move { Err(error) })
     }
+    fn set_pause_after(
+        &self,
+        _entry_id: Option<String>,
+    ) -> BoxFuture<'_, Result<Value, CommandError>> {
+        let error = self.refusal();
+        Box::pin(async move { Err(error) })
+    }
     fn playback_snapshot_page(&self, _offset: usize, _limit: usize) -> Value {
         json!({
             "status": "stopped",
@@ -252,6 +259,19 @@ impl PlaybackFrontend for DaemonPlayback {
             clean_result(
                 self.service
                     .execute_resolved(&action, tracks, mode, position, volume)
+                    .await,
+            )
+        })
+    }
+
+    fn set_pause_after(
+        &self,
+        entry_id: Option<String>,
+    ) -> BoxFuture<'_, Result<Value, CommandError>> {
+        Box::pin(async move {
+            clean_result(
+                self.service
+                    .execute(json!({"action":"pause_after", "entryId":entry_id}))
                     .await,
             )
         })

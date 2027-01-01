@@ -19,6 +19,7 @@ pub(super) const NAMES: &[&str] = &[
     "cancel_playback_operation",
     "play_tracks",
     "pause_playback",
+    "set_pause_after",
     "resume_playback",
     "queue_tracks",
     "restore_queue",
@@ -130,6 +131,18 @@ pub(super) fn call<'a>(
                         None,
                     )
                     .await?
+            }
+            "set_pause_after" => {
+                let player = frontend(ctx)?;
+                // Bind "current" to one occurrence. Do not follow a track ID if
+                // the queue changes between the snapshot and the command.
+                let target = pause_after_target(&a, || player.playback_snapshot_page(0, 1))?;
+                let state = player.set_pause_after(target).await?;
+                json!({
+                    "pauseAfterEntryId": state["pauseAfterEntryId"],
+                    "entryId": state["entryId"],
+                    "status": state["status"]
+                })
             }
             "pause_playback" | "resume_playback" => {
                 let full = playback_detail_full(&a)?;
@@ -265,6 +278,31 @@ fn compact_playback_summary(state: &Value) -> Value {
     })
 }
 
+fn pause_after_target(
+    args: &Value,
+    current: impl FnOnce() -> Value,
+) -> Result<Option<String>, CommandError> {
+    let invalid = || {
+        CommandError::invalid_argument(
+            "Use target current, clear, or entry with a queueEntryIds value from playback_state",
+        )
+    };
+    let fields = args.as_object().ok_or_else(invalid)?;
+    let entry = match (args["target"].as_str(), fields.len()) {
+        (Some("clear"), 1) => return Ok(None),
+        (Some("current"), 1) => current()
+            .get("entryId")
+            .cloned()
+            .ok_or_else(|| CommandError::invalid_argument("There is no current queue entry"))?,
+        (Some("entry"), 2) => args["entryId"].clone(),
+        _ => return Err(invalid()),
+    };
+    let id = entry.as_str().filter(|id| {
+        !id.is_empty() && id.len() <= 256 && id.trim() == *id && !id.chars().any(char::is_control)
+    });
+    id.map(|id| Some(id.to_owned())).ok_or_else(invalid)
+}
+
 fn queue_mode(arguments: &Value) -> Result<Option<String>, CommandError> {
     arguments
         .get("mode")
@@ -332,6 +370,43 @@ fn queue_undo_token(arguments: &Value) -> Result<String, CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pause_after_requires_an_unambiguous_occurrence_or_explicit_clear() {
+        let current = || json!({"entryId":"occ-2","trackId":"repeated"});
+        assert_eq!(
+            pause_after_target(&json!({"target":"current"}), current)
+                .unwrap()
+                .as_deref(),
+            Some("occ-2")
+        );
+        assert_eq!(
+            pause_after_target(&json!({"target":"entry","entryId":"occ-3"}), || panic!())
+                .unwrap()
+                .as_deref(),
+            Some("occ-3")
+        );
+        assert_eq!(
+            pause_after_target(&json!({"target":"clear"}), || panic!()).unwrap(),
+            None
+        );
+        assert!(
+            pause_after_target(&json!({"target":"current"}), || json!({"entryId":null})).is_err()
+        );
+        for args in [
+            json!({}),
+            json!({"target":"unknown"}),
+            json!({"target":"clear","entryId":null}),
+            json!({"target":"current","extra":true}),
+            json!({"target":"entry"}),
+            json!({"target":"entry","trackId":"repeated"}),
+            json!({"target":"entry","entryId":" "}),
+            json!({"target":"entry","entryId":"a\nb"}),
+            json!({"target":"entry","entryId":"x".repeat(257)}),
+        ] {
+            assert!(pause_after_target(&args, current).is_err(), "{args}");
+        }
+    }
 
     #[test]
     fn playback_detail_defaults_to_summary() {

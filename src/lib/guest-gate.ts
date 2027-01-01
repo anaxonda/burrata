@@ -24,7 +24,7 @@ export const GUEST_TOOL_LISTS = {
     "search_tracks", "youtube_upload_dates",
   ],
   QUEUE_TOOLS: ["queue_tracks", "play_tracks_queued"],
-  FULL_PLAYBACK_TOOLS: ["playback_command", "pause_playback", "resume_playback", "seek_playback", "play_tracks", "play_search_result", "play_chapter", "restore_queue"],
+  FULL_PLAYBACK_TOOLS: ["playback_command", "pause_playback", "set_pause_after", "resume_playback", "seek_playback", "play_tracks", "play_search_result", "play_chapter", "restore_queue"],
   PLAYBACK_READ_TOOLS: ["playback_state", "get_playback_snapshot"],
   PLAYLIST_EDIT_TOOLS: ["add_tracks_to_playlist", "append_playlist_entries", "move_playlist_entry", "remove_playlist_entries"],
   EXPORT_TOOLS: ["preview_portable_playlist_export", "render_portable_playlist_export"],

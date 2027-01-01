@@ -8192,7 +8192,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function automationPlaybackSnapshot(forceFull = false) {
     const projection=automationQueueProjection;
     resetTrackFailureHistoryForQueue(projection.revision, projection.sourceKey);
-    const base={ trackId: playingTrack?.id ?? null, entryId: nativeSnapshot?.entryId ?? null, queueOffset, queueTotal, queueLimit, queueHasMore:queueOffset+queueTracks.length<queueTotal, sessionId: playbackSession, chapterId: false, track: playingTrack ? { id: playingTrack.id, artist: playingTrack.artist, title: playingTitle, album: playingTrack.album, artworkUrl: playingTrack.artworkUrl, artworkFilePath: artworkFilePaths.get(playingTrack.id) ?? null, localPath: playingTrack.localPath, durationSeconds: playingTrack.durationSeconds, sourceUrl: playingTrack.sourceUrl } : null,
+    const base={ trackId: playingTrack?.id ?? null, entryId: nativeSnapshot?.entryId ?? null, pauseAfterEntryId: nativeSnapshot?.pauseAfterEntryId ?? null, queueOffset, queueTotal, queueLimit, queueHasMore:queueOffset+queueTracks.length<queueTotal, sessionId: playbackSession, chapterId: false, track: playingTrack ? { id: playingTrack.id, artist: playingTrack.artist, title: playingTitle, album: playingTrack.album, artworkUrl: playingTrack.artworkUrl, artworkFilePath: artworkFilePaths.get(playingTrack.id) ?? null, localPath: playingTrack.localPath, durationSeconds: playingTrack.durationSeconds, sourceUrl: playingTrack.sourceUrl } : null,
       transition:nativeSnapshot?.transition ?? null, paused, position:playerPosition, absolutePosition:position, sourceGeneration:nativeResolutionGeneration ?? preview?.sourceGeneration ?? null, duration:playerDuration, volume, seekSerial, canSeek: Boolean(preview?.canSeek), canVolume: Boolean(preview?.canVolume), shuffle: shuffleEnabled, repeat: repeatMode, previewKind: preview?.kind ?? null, playerMessage: previewStatus, radioNowPlaying:currentRadioSong?{id:currentRadioSong.id,title:currentRadioSong.title,artist:currentRadioSong.artist,stationName:playingRadioStation?.name}:null,radioHistory:radioQueueHistory.map(item=>({id:item.id,trackId:item.track.id,title:item.track.title,artist:item.track.artist,playedAt:item.playedAt,stationName:item.stationName})), status: playbackLoading ? "buffering" : preview ? (paused ? "paused" : "playing") : systemPausedTrack ? "paused" : "idle", currentIndex: queueIndex, pageCurrentIndex: queueIndex-queueOffset };
     return automationPlaybackPublisher.next(base,projection.revision,projection.queue,forceFull,projection.entryIds,{revision:String(failureHistoryRevision),failures:recentTrackFailures});
   }
@@ -8209,7 +8209,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
     } catch {}
   }
-  async function handleAutomationPlayback(request: { requestId: string; action: string; trackIds?: string[]; mode?: string | null; position?: number | null; volume?: number | null }) {
+  async function handleAutomationPlayback(request: { requestId: string; action: string; entryId?: string | null; trackIds?: string[]; mode?: string | null; position?: number | null; volume?: number | null }) {
 
     let failure: string | null = null;
     const resumeOwner=queuedOwnerForResume(request.requestId);
@@ -8241,6 +8241,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           if (request.mode === "replace") clearPlaybackSkipNotice();
           await nativeCommand({action:"queue",tracks:requestedTracks,mode:request.mode === "replace" ? "replace" : request.mode === "next" ? "next" : "append",...(request.mode === "replace" ? {contextName:sharedTrackContextName(requestedTracks)} : {origin:"userQueued" as const})});
         }
+      } else if (request.action === "pause_after") {
+        if (request.entryId !== null && typeof request.entryId !== "string") throw new Error("Missing queue entry");
+        await nativeCommand({ action: "pause_after", entryId: request.entryId });
       } else if (request.action === "pause" || request.action === "resume") {
             const action = request.action === "pause" ? "pause" : "play";
         const atNaturalQueueEnd = (nativePlaybackStatus === "ended" && nativeNaturalQueueEnd);

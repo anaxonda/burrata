@@ -184,6 +184,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "set_live_bpm_enabled",
   "set_live_key_enabled",
   "set_output_delay",
+  "set_pause_after",
   "set_player_panel",
   "set_search_continuation",
   "set_server_visibility",

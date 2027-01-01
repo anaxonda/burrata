@@ -367,6 +367,7 @@ const QUEUE_TOOLS: &[&str] = &["queue_tracks", "play_tracks_queued"];
 const FULL_PLAYBACK_TOOLS: &[&str] = &[
     "playback_command",
     "pause_playback",
+    "set_pause_after",
     "resume_playback",
     "seek_playback",
     "play_tracks",
@@ -1670,6 +1671,7 @@ mod tests {
         for control in [
             "playback_command",
             "pause_playback",
+            "set_pause_after",
             "seek_playback",
             "play_tracks",
             "restore_queue",
