@@ -1673,10 +1673,10 @@ impl DeviceSyncService {
                     self.wake.notify_one();
                     return;
                 }
-                turn = queue.turn.lock() => turn,
+                turn = queue.stop_turn() => turn,
             }
         } else {
-            let Ok(turn) = queue.turn.try_lock() else {
+            let Some(turn) = queue.try_turn() else {
                 return;
             };
             turn
@@ -3507,7 +3507,7 @@ impl DeviceSyncService {
         let _turn = tokio::select! {
             biased;
             _ = count.wait_for(|n| *n != asked.admitted) => return cancelled(),
-            turn = queue.turn.lock() => turn,
+            turn = queue.exchange_turn() => turn,
         };
         drop(queued);
         if matches!(origin, "background" | "signal") && queue.cooling() {
