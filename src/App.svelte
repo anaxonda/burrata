@@ -224,7 +224,7 @@
   import { allTrackSortFieldsAvailable, trackSortAvailability, trackSortOptionLabel, type TrackSortAvailability } from "./lib/track-sort-availability";
   import { onMount, onDestroy, tick, setContext, untrack } from "svelte";
   import { PAGE_OPTIONS_EVENT } from "./lib/page-options";
-  import { NAME_FALLBACK_PROVIDERS, resolveNameOnlyArtist } from "./lib/artist-name-fallback";
+  import { NAME_FALLBACK_PROVIDERS, resolveNameOnlyArtist, type PublicArtistEvidence } from "./lib/artist-name-fallback";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
   import { createQueuedPlaybackOutbox, type QueuedPlayRequest } from "./lib/queued-playback";
   import { startupMark, takeStartupTimingReport, timeStartupStep } from "./lib/startup-timing";
@@ -326,7 +326,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   });
   // What the library pages offer this reader: a guest gets the same pages, with only what it was granted.
   const page = $derived(webDevice.partyPage ?? pageCapabilities(Boolean(webDevice.active?.guest || capabilities().guest), webDevice.me));
-  import { guestArtistProviders } from "./lib/guest-search";
+  import { guestArtistProviders, publicSuggestionProvider } from "./lib/guest-search";
   const guestCatalogProviders = $derived((webDevice.active?.guest || capabilities().guest) && !remoteParty
     ? guestArtistProviders(webDevice.me?.kind === "guest" ? webDevice.me.permissions : null) : undefined);
   const guestArtistGrantKey = $derived(guestCatalogProviders?.join(","));
@@ -8809,6 +8809,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (findingArtist && activeArtistTrack && choice.detail) rememberSongArtist(activeArtistTrack, artist);
     return discoverArtistRef(artist, "overview", [], choice.name, false, choice.artworkUrl);
   }
+  function guestArtistAnchor(track: Track | null): PublicArtistEvidence {
+    if (!track || !(track.provider === "catalog" || track.provider === "spotify" || exactYouTubeMusicTrack(track))) return {};
+    const isrc = isrcFromTrack(track);
+    const album = trackAlbumTarget(track);
+    return {
+      isrcs: isrc ? [isrc] : [],
+      releaseTitles: album?.kind === "catalog" && canOpenGuestCatalogProvider(album.release.release.provider)
+        ? [album.release.title] : [],
+    };
+  }
   function canBrowseArtistCredit(provider: string | null | undefined): boolean {
     return (guestCatalogProviders === undefined || guestCatalogProviders.some(granted =>
       granted === provider && canOpenGuestCatalogProvider(granted))) && canBrowseArtistCreditForSources(provider, availableSources);
@@ -13149,9 +13159,34 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     linkedArtistRefs: guestCatalogProviders ? visibleArtistCrosswalk(linkedArtistRefs, guestCatalogProviders) : linkedArtistRefs, artistProviderOnly,
     guestCatalogProviders, guestDiscogsInApp,
     findNameOnlyArtist: guestCatalogProviders && !guestCatalogProviders.includes("musicbrainz") ? undefined : (name: string, songTitle: string | null | undefined, signal: AbortSignal) => resolveNameOnlyArtist(name, songTitle, {
-      requireCorroboration: guestCatalogProviders !== undefined,
+      guestEvidence: guestCatalogProviders ? {
+        anchor: guestArtistAnchor(activeArtistTrack),
+        catalog: async (artist, lookupSignal) => {
+          lookupSignal.throwIfAborted();
+          if (!canOpenGuestCatalogProvider(artist.provider)) throw new Error("Artist source access changed");
+          const anchor = guestArtistAnchor(activeArtistTrack);
+          const [recordings, releases] = await Promise.all([
+            anchor.isrcs?.length && songTitle
+              ? artistNavigationReads.read<ArtistTrackPage>("get_artist_tracks", { artist, query: songTitle }, lookupSignal) : null,
+            anchor.releaseTitles?.length
+              ? artistNavigationReads.read<ArtistReleasePage>("get_artist_discography", { artist }, lookupSignal) : null,
+          ]);
+          lookupSignal.throwIfAborted();
+          if (!canOpenGuestCatalogProvider(artist.provider)) throw new Error("Artist source access changed");
+          const exact = (row: ArtistRef) => row.provider === artist.provider && row.id === artist.id;
+          return {
+            isrcs: recordings && exact(recordings.artist) ? recordings.items.flatMap(track => {
+              const isrc = isrcFromTrack(track);
+              return isrc ? [isrc] : [];
+            }) : [],
+            releaseTitles: releases && exact(releases.artist)
+              ? releases.items.filter(row => row.release.provider === artist.provider).map(row => row.title) : [],
+          };
+        },
+      } : undefined,
       providers: NAME_FALLBACK_PROVIDERS.filter(provider => canOpenGuestCatalogProvider(provider) &&
-        (provider === "musicbrainz" || availableSources.some(source => source.id === provider && source.enabled !== false))),
+        (provider === "musicbrainz" || ((!guestCatalogProviders || publicSuggestionProvider(provider)) &&
+          availableSources.some(source => source.id === provider && source.enabled !== false)))),
       musicbrainz: async query => (await call<ArtistSearchPage>("search_artists", { query, page: 1, musicbrainzOnly: true })).results,
       suggest: (provider, query, lookupSignal) => artistNavigationReads.read<ArtistSearchResult[]>("catalog_artist_suggestions", { provider, query }, lookupSignal),
       titles: async artist => {
