@@ -265,13 +265,57 @@ function correlate(reference: Float32Array, mic: Float32Array, signal: boolean):
 
 // ---------------------------------------------------------- browser measure
 
+// An AudioContext that runs keeps a silent stream open: processor time for nothing and a sound device that never
+// sleeps. So one exists only while something sounds through it, and reading the delay opens its own and closes it.
 let sharedContext: AudioContext | null = null;
-/** One AudioContext per page: its latencies are the browser's system-reported part, and measuring taps through it. */
+let tappedContext = false;
+let closeTimer: ReturnType<typeof setTimeout> | undefined;
+/** The page's one AudioContext, for what sounds through it (the clicks, measuring). Made on first use; see restWebAudio. */
 export function webAudioContext(): AudioContext | null {
+  clearTimeout(closeTimer);
   try {
     if (!sharedContext && typeof AudioContext !== "undefined") sharedContext = new AudioContext({ latencyHint: "playback" });
   } catch { sharedContext = null; }
   return sharedContext;
+}
+
+/** Nothing sounds through the context any more: suspend it, and close it after a pause. A song that was routed through
+ *  it for a measurement keeps playing through it, so then it stays. */
+export function restWebAudio(closeAfterMs = 30_000): void {
+  const ctx = sharedContext;
+  if (!ctx || tappedContext) return;
+  void ctx.suspend?.()?.catch(() => {});
+  clearTimeout(closeTimer);
+  closeTimer = setTimeout(() => {
+    if (sharedContext !== ctx) return;
+    sharedContext = null;
+    void ctx.close?.()?.catch(() => {});
+  }, closeAfterMs);
+}
+
+const READ_WAIT_MS = 2000, READ_STEP_MS = 50, READ_KEEP_MS = 5 * 60_000;
+let reading: { key: string; at: number; value: Promise<number | null> } | null = null;
+/** The browser's system-reported delay for the output `key`, kept for a few minutes. */
+export function readSystemDelayMs(key: string): Promise<number | null> {
+  if (!reading || reading.key !== key || Date.now() - reading.at > READ_KEEP_MS) reading = { key, at: Date.now(), value: probeSystemDelayMs() };
+  return reading.value;
+}
+/** Read afresh next time (inside a click, where a browser lets a new context start). */
+export function forgetSystemDelay(): void { reading = null; }
+async function probeSystemDelayMs(): Promise<number | null> {
+  let ctx: AudioContext;
+  try {
+    if (typeof AudioContext === "undefined") return null;
+    ctx = new AudioContext({ latencyHint: "playback" });
+  } catch { return null; }
+  void ctx.resume?.()?.catch(() => {});
+  // The latency reads 0 until the context has run for a moment.
+  for (let waited = 0; typeof ctx.outputLatency === "number" && !(ctx.outputLatency > 0) && waited < READ_WAIT_MS; waited += READ_STEP_MS) {
+    await new Promise(resolve => setTimeout(resolve, READ_STEP_MS));
+  }
+  const value = webSystemDelayMs(ctx);
+  void ctx.close?.()?.catch(() => {});
+  return value;
 }
 
 export function canMeasureWithMic(win: { isSecureContext?: boolean; location?: { protocol: string }; navigator?: { mediaDevices?: { getUserMedia?: unknown } } } = globalThis as any): boolean {
@@ -313,6 +357,7 @@ export async function measureInBrowser(audio: HTMLMediaElement, method: "signal"
       tap = { ctx, source: ctx.createMediaElementSource(audio) };
       tap.source.connect(ctx.destination);
       tapped.set(audio, tap);
+      tappedContext = true;
     }
     const source = tap.source;
     // Keep the sweep peak below the recent music RMS as well as the
