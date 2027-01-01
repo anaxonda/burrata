@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  liveConcertSnapshotRows, relistenLink, rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist,
+  liveArtistDraft, liveConcertSnapshotRows, relistenLink, rememberViewedShow, stripLiveConcertResults, verifiedLiveArtist, viewedShowsForArtist,
   withoutConcertYoutube, type LiveArtist, type LiveConcertsState,
 } from "./live-concerts";
 
@@ -32,6 +32,20 @@ it("counts video links and timestamps and drops them across the navigation stack
     expect(page).toMatchObject({ scroll: 27, page: { artist, kind: "show", youtube: undefined } });
   }
   expect(withoutConcertYoutube(cleaned)).toBe(cleaned);
+});
+
+it("retains exact recording selection after cache eviction and carries only the artist text between types", () => {
+  const show = { id: "show-1", date: "1978-10-03", venue: null, sourceCount: 1, url: "" };
+  const sourceId = "source_" + "a".repeat(26);
+  const page = { kind: "show" as const, artist, show, song: "Song", sourceId,
+    details: { show, sources: [{ id: sourceId, name: "Tape", url: "", tracks: [] }], truncated: false } };
+  const state: LiveConcertsState = { current: { page, scroll: 28 }, history: [], future: [], viewed: [] };
+  expect(liveArtistDraft(state, { query: "Initial Query" })).toBe(artist.name);
+  const retained = stripLiveConcertResults(state);
+  expect(retained.current.page).toMatchObject({ kind: "show", artist, show, song: "Song", sourceId, details: null });
+  expect(liveConcertSnapshotRows(retained)).toBe(0);
+  expect(liveArtistDraft({ ...state, current: { page: { kind: "artists", query: "Edited Artist", results: null }, scroll: 0 } },
+    { query: "Initial Query" })).toBe("Edited Artist");
 });
 
 it("sends at most four viewed show references and only for the selected artist", () => {

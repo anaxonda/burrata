@@ -10,14 +10,16 @@
     type LivePage, type LiveShow, type LiveVenue,
   } from "./lib/live-concerts";
 
-  let { entry = {}, allowed, youtubeAllowed = false, youtubeRequest, initialState, onStateChange, onBack, request = liveConcertCall }: {
+  let { entry = {}, allowed, youtubeAllowed = false, youtubeRequest, initialState, onStateChange, onNavigate, onBack, onForward, request = liveConcertCall }: {
     entry?: LiveConcertsEntry;
     allowed: boolean;
     youtubeAllowed?: boolean;
     youtubeRequest?: ConcertYoutubeRead;
     initialState?: LiveConcertsState;
     onStateChange?: (state: LiveConcertsState) => void;
+    onNavigate?: () => void;
     onBack?: () => void;
+    onForward?: () => void;
     request?: LiveConcertCall;
   } = $props();
 
@@ -98,10 +100,15 @@
 
   function navigate(next: LivePage) {
     stop();
+    const current = { ...navigation.current, scroll: viewport ? getScrollTop(viewport) : navigation.current.scroll };
+    if (onNavigate) {
+      save({ ...navigation, current });
+      onNavigate();
+    }
     save({
       ...navigation,
       current: { page: next, scroll: 0 },
-      history: [...navigation.history, navigation.current].slice(-historyLimit),
+      history: onNavigate ? [] : [...navigation.history, current].slice(-historyLimit),
       future: [],
     });
     void restorePosition(0);
@@ -254,7 +261,7 @@
       const shown = page;
       if (shown.kind !== "show" || shown.artist.id !== current.artist.id || shown.show.id !== current.show.id ||
           shown.show.date !== current.show.date) return;
-      const sourceId = result.sources[0]?.id ?? null;
+      const sourceId = result.sources.find(source => source.id === shown.sourceId)?.id ?? result.sources[0]?.id ?? null;
       save({
         ...navigation,
         current: { ...navigation.current, page: { ...shown, details: result, sourceId,
@@ -294,7 +301,7 @@
       </div>
       <div class="actions">
         {#if navigation.history.length || onBack}<button type="button" onclick={() => { if (!back()) onBack?.(); }}>Back</button>{/if}
-        {#if navigation.future.length}<button type="button" onclick={forward}>Forward</button>{/if}
+        {#if navigation.future.length || onForward}<button type="button" onclick={() => { if (!forward()) onForward?.(); }}>Forward</button>{/if}
       </div>
     </header>
 

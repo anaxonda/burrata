@@ -72,6 +72,21 @@ export type LiveConcertsState = {
   viewed: ViewedShow[];
 };
 
+export function liveArtistDraft(state: LiveConcertsState | undefined, entry: LiveConcertsEntry): string {
+  const page = state?.current.page;
+  if (!page) return entry.artist?.name ?? entry.query ?? "";
+  return page.kind === "artists" ? page.query : page.artist.name;
+}
+
+/** Keep the exact selected entity and search controls when the bounded cache drops provider rows. */
+export function stripLiveConcertResults(state: LiveConcertsState): LiveConcertsState {
+  const { page } = state.current;
+  const retained: LivePage = page.kind === "show"
+    ? { ...page, details: null, youtube: undefined }
+    : page.kind === "shows" ? { ...page, years: [], results: null } : { ...page, results: null };
+  return { ...state, current: { page: retained, scroll: 0 }, history: [], future: [], viewed: [] };
+}
+
 export function liveConcertSnapshotRows(state: LiveConcertsState): number {
   return [state.current, ...state.history, ...state.future].reduce((total, { page }) => {
     switch (page.kind) {

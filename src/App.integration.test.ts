@@ -14573,6 +14573,38 @@ describe("native playback frontend", () => {
     providerNavigationSnapshots.clear();
   });
 
+  it("prefills adjacent artist discovery types from the edited draft without searching", async () => {
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+    const typeTab = (id: string) => document.querySelector<HTMLButtonElement>(`[aria-label="Result type"] [data-tab-id="${id}"]`);
+    const fill = (selector: string, text: string) => {
+      const input = document.querySelector<HTMLInputElement>(selector)!;
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const concertDraft = ".concert-view input[type=search]";
+    await waitFor(() => expect(typeTab("concerts")).not.toBeNull());
+    fill('[aria-label="Search music"]', "Original search");
+    await settle();
+    typeTab("concerts")!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>(concertDraft)?.value).toBe("Original search"));
+    fill(concertDraft, "Refined Artist");
+    await settle();
+    typeTab("venues")!.click();
+    await waitFor(() => expect(document.querySelector(".concert-view h1")?.textContent?.trim()).toBe("Venues"));
+    expect(document.querySelector<HTMLInputElement>(concertDraft)?.value).toBe("Refined Artist");
+    typeTab("works")!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>(".works-discovery input")?.value).toBe("Refined Artist"));
+    typeTab("concerts")!.click();
+    await waitFor(() => expect(document.querySelector(".concert-view h1")?.textContent?.trim()).toBe("Concerts"));
+    expect(document.querySelector<HTMLInputElement>(concertDraft)?.value).toBe("Refined Artist");
+    typeTab("all")!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Original search"));
+    expect(mocks.call.mock.calls.filter(([name]) => name === "search_live_artists" || name === "list_live_venues" || name === "list_composer_works")).toEqual([]);
+  });
+
   it("opens Works from Search and restores a selected MusicBrainz work on Back and Forward", async () => {
     const artist = { provider: "musicbrainz", id: "11111111-1111-4111-8111-111111111111" };
     const work = { mbid: "22222222-2222-4222-8222-222222222222", title: "Fixture Suite", composers: [],
@@ -17745,6 +17777,60 @@ describe("narrow phone navigation", () => {
   const homeRow = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")]
     .find(button => button.querySelector(".phone-home-name")?.textContent?.startsWith(name))!;
   async function openHome(name: string) { homeRow(name).click(); await settle(); }
+  it("swipes from a concert recording to its filtered show list and restores its selected recording on Forward", async () => {
+    bootAddress.hash = "#/concerts";
+    const artist = { id: "artist_route", name: "Concert Artist", slug: "concert-artist", musicbrainzId: null, url: "https://relisten.net/concert-artist" };
+    const venue = { id: "venue_route", name: "Concert Hall", showCount: 1 };
+    const show = { id: "show_route", date: "1977-05-08", venue, sourceCount: 2, url: `${artist.url}/1977/05/08` };
+    const first = "a".repeat(26), second = "b".repeat(26);
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "search_live_artists") return { artists: [artist], truncated: false };
+      if (command === "list_live_shows") return { shows: [show], years: [{ year: 1977, showCount: 1 }], nextCursor: null, nextOffset: null, truncated: false };
+      if (command === "get_live_show") return { show, sources: [
+        { id: `source_${first}`, url: `${show.url}?source=${first}`, name: "Soundboard", tracks: [] },
+        { id: `source_${second}`, url: `${show.url}?source=${second}`, name: "Audience", tracks: [] },
+      ] };
+      return original(command, args);
+    });
+    await mountPhone();
+    const artistInput = () => document.querySelector<HTMLInputElement>(".concert-view input[type=search]");
+    const year = () => document.querySelector<HTMLSelectElement>(".concert-view .year-filter select");
+    const source = () => document.querySelector<HTMLSelectElement>(".concert-view .source-select select");
+    const liveReads = () => mocks.call.mock.calls.filter(([name]) => ["search_live_artists", "list_live_shows", "get_live_show"].includes(name));
+    await waitFor(() => expect(artistInput()).not.toBeNull());
+    artistInput()!.value = artist.name;
+    artistInput()!.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(artist.name));
+    document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
+    await waitFor(() => expect(year()).not.toBeNull());
+    year()!.value = "1977";
+    year()!.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(venue.name));
+    const list = document.querySelector<HTMLElement>(".concert-view")!;
+    list.scrollTop = 123;
+    document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
+    await waitFor(() => expect(source()).not.toBeNull());
+    source()!.value = `source_${second}`;
+    source()!.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    const page = document.querySelector("main#main-content")!;
+    touch(page, "pointerdown", 4);
+    touch(page, "pointermove", 241);
+    touch(page, "pointerup", 241);
+    await waitFor(() => expect(year()?.value).toBe("1977"));
+    expect(document.querySelector<HTMLElement>(".concert-view")?.scrollTop).toBe(123);
+    expect(source()).toBeNull();
+    const advance = [...document.querySelectorAll<HTMLButtonElement>(".concert-view button")].find(button => button.textContent === "Forward");
+    expect(advance).toBeDefined();
+    advance!.click();
+    await waitFor(() => expect(source()?.value).toBe(`source_${second}`));
+    expect(document.querySelector(`.concert-view a[href="${show.url}?source=${second}"]`)).not.toBeNull();
+    expect(liveReads().map(([name]) => name)).toEqual(["search_live_artists", "list_live_shows", "list_live_shows", "get_live_show"]);
+  });
+
   const reviewWindows = [["Review suggestions", "dialog.enrichment-review"], ["Review unsorted entries", "dialog.library-cleanup"]] as const;
   it.each(reviewWindows)("opens %s from the desktop Library ••• menu", async (label, dialog) => {
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();

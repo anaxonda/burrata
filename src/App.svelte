@@ -10,7 +10,7 @@
   import Notice from "./Notice.svelte";
   import Tabs from "./Tabs.svelte";
   import { discoveryTypeItems, isDiscoveryDestination, MUSIC_DISCOVERY_TYPES, type DiscoveryDestination } from "./lib/search-results";
-  import { initialLiveConcertsState, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
+  import { liveArtistDraft, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
   import { stripWorksResults, workDiscoverySnapshotRows, worksDraft, type WorksDiscoveryState } from "./lib/works-discovery";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { createStationLogoResolver, directStationLogo, radioCover, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
@@ -959,7 +959,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
 
   type LiveDiscoveryMode = NonNullable<LiveConcertsEntry["mode"]>;
-  type LiveDiscoveryRoute = { entry: LiveConcertsEntry; scope: number; snapshotKey?: string; youtubeRevision?: number };
+  type LiveDiscoveryRoute = { entry: LiveConcertsEntry; scope: number; draft: string; snapshotKey?: string; youtubeRevision?: number };
   let liveDiscovery = $state.raw<{
     key: number; scope: number; entry: LiveConcertsEntry; state?: LiveConcertsState;
   }>();
@@ -5787,24 +5787,22 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       ? `music video version · ${time(seconds)}` : undefined;
   });
   function captureLiveDiscovery(): LiveDiscoveryRoute | undefined {
-    if (!isLiveDiscovery(view) || !liveDiscovery || liveDiscovery.scope !== liveDiscoveryScope) return undefined;
+    if (!isLiveDiscovery(view) || !liveDiscoveryAllowed || !liveDiscovery || liveDiscovery.scope !== liveDiscoveryScope) return undefined;
     const { entry, scope, state } = liveDiscovery;
-    if (!state) return { entry, scope };
+    const draft = liveDiscoveryText(liveArtistDraft(state, entry));
+    if (!state) return { entry, scope, draft };
     const snapshotKey = `route-live:${++navigationSnapshotSequence}`;
     providerNavigationSnapshots.put({
       kind: "live-discovery", key: snapshotKey, accountScope: String(scope), snapshot: state,
-      rows: liveConcertSnapshotRows(state),
-      stripRows: saved => {
-        const page = saved.current.page;
-        return initialLiveConcertsState({ query: page.kind === "artists" ? page.query : page.artist.name });
-      },
+      rows: liveConcertSnapshotRows(state), stripRows: stripLiveConcertResults,
     });
-    return { entry, scope, snapshotKey, youtubeRevision: concertYoutubeRevision };
+    return { entry, scope, draft, snapshotKey, youtubeRevision: concertYoutubeRevision };
   }
   function captureWorksDiscovery(): WorksDiscoveryRoute | undefined {
     if (view !== "works" || !worksDiscovery || worksDiscovery.scope !== worksDiscoveryScope) return undefined;
-    const { scope, draft } = worksDiscovery;
+    const { scope } = worksDiscovery;
     const state = worksViewInstance?.captureNavigation() ?? worksDiscovery.state;
+    const draft = state?.draft ?? worksDiscovery.draft;
     if (!state) return { scope, draft };
     const snapshotKey = `route-works:${++navigationSnapshotSequence}`;
     providerNavigationSnapshots.put({ kind: "works-discovery", key: snapshotKey, accountScope: scope,
@@ -11706,6 +11704,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const adjacentDiscoveryTypes = $derived(discoveryTypeItems(
     MUSIC_DISCOVERY_TYPES.filter(item => previousDiscoverySearch?.searchKinds?.includes(item.id) ?? true), discoveryDestinations,
   ));
+  function adjacentDiscoveryDraft() {
+    if (isLiveDiscovery(view) && liveDiscoveryAllowed && liveDiscovery?.scope === liveDiscoveryScope) {
+      return liveArtistDraft(liveDiscovery.state, liveDiscovery.entry);
+    }
+    if (view === "works" && worksDiscoveryAllowed && worksDiscovery?.scope === worksDiscoveryScope) {
+      return worksViewInstance?.draft() ?? worksDiscovery.state?.draft ?? worksDiscovery.draft;
+    }
+    return previousDiscoverySearch?.query ?? "";
+  }
   function chooseDiscoveryDestination(destination: DiscoveryDestination, draft: string) {
     if (destination === "radio") {
       const prior = (isLiveDiscovery(view) || view === "works") && [...backRoutes].reverse().find(route => route.view === "radio");
@@ -11715,7 +11722,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         void restoreRoute(prior);
       } else openRadioFromSearch(draft);
     } else if (destination === "works") {
-      void openWorksDiscovery(view === "search" ? draft : previousDiscoverySearch?.query ?? draft);
+      void openWorksDiscovery(draft);
     } else {
       void openLiveDiscovery({ mode: destination, query: liveDiscoveryText(draft) });
     }
@@ -11759,13 +11766,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!liveDiscoveryAllowed || restoringRoute) return;
     const mode = entry.mode ?? "concerts";
     const prior = !fromAddress && !entry.artist && !entry.song
-      ? [...backRoutes].reverse().find(route => route.view === mode && route.liveDiscovery?.scope === liveDiscoveryScope)
+      ? [...backRoutes].reverse().find(({ view: target, liveDiscovery: saved }) => target === mode && saved?.scope === liveDiscoveryScope &&
+        (!entry.query || entry.query === saved.draft || entry.query === saved.entry.query))
       : undefined;
     if (!fromAddress) {
       leaveNowPlaying();
       rememberRoute();
     }
-    if (prior && (!entry.query || entry.query === prior.liveDiscovery?.entry.query)) {
+    if (prior) {
       await restoreRoute(prior);
       return;
     }
@@ -14818,7 +14826,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if discoveryDestinations.includes(active)}
         <Tabs class={active === "radio" ? "radio-discovery-types" : "live-discovery-types"} label="Result type" value={active}
           items={adjacentDiscoveryTypes} onchange={id => {
-            if (isDiscoveryDestination(id)) chooseDiscoveryDestination(id, active === "works" ? worksViewInstance?.draft() ?? "" : "");
+            if (isDiscoveryDestination(id)) chooseDiscoveryDestination(id, adjacentDiscoveryDraft());
             else void openSearchFromDiscovery(id as SearchKind);
           }} />
       {/if}
@@ -15635,12 +15643,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@const active = liveDiscovery}
       {@render discoveryTabs(view)}
       {#key active.key}
-        <LazyView loader={loadLiveConcerts} label={view} componentProps={{
+        <LazyView loader={loadLiveConcerts} label={view} pendingActions={phone ? mobileListPrelude : undefined} componentProps={{
           entry: active.entry, allowed: true, initialState: active.state, youtubeAllowed: concertYoutubeAllowed,
           onStateChange: (state: LiveConcertsState) => {
             if (liveDiscovery?.key === active.key) liveDiscovery = { ...liveDiscovery, state };
           },
+          onNavigate: rememberRoute,
           onBack: () => { if (backRoutes.length) void pageBack(); else void openSearchFromDiscovery("all"); },
+          onForward: forwardRoutes.length ? () => void stepRoute("forward") : undefined,
         }} />
       {/key}
     {:else if view === "source-browser"}
