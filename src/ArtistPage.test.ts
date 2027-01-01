@@ -90,6 +90,72 @@ describe("ArtistPage", () => {
     expect(target.querySelector('[data-testid="artist-page-options"]')?.textContent).toBe("Page options…");
   });
 
+  it("wires Concerts in both placements and closes More on selection", async () => {
+    const ref = artist("concert-artist", "Concert Artist");
+    const onOpenConcerts = vi.fn();
+    const target = render({ initialArtistRef: ref.artist, onOpenConcerts, onPlayTrack: vi.fn(), mobileBack: marker("back-only"),
+      getArtistProfile: async () => profile(ref) });
+    await settle();
+    const inline = target.querySelector<HTMLButtonElement>(".artist-actions > .artist-concerts-inline")!;
+    const menu = target.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
+    expect(inline.textContent).toBe("Concerts");
+    inline.click();
+    expect(onOpenConcerts).toHaveBeenCalledTimes(1);
+    menu.querySelector("summary")!.click();
+    expect(menu.open).toBe(true);
+    menu.querySelector<HTMLButtonElement>(".artist-concerts-overflow")!.click();
+    expect(onOpenConcerts).toHaveBeenCalledTimes(2);
+    expect(menu.open).toBe(false);
+    expect(document.activeElement).toBe(menu.querySelector("summary"));
+    expect(target.querySelectorAll(".save-artist")).toHaveLength(1);
+  });
+
+  it.each([false, true])("keeps Concerts and the Save toggle in More on a small phone (saved %s)", async saved => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
+    const ref = artist("small-concert-artist", "Small Concert Artist");
+    const savedId = `artist:ref:musicbrainz:${ref.artist.id}`;
+    const read = vi.mocked(call);
+    const original = read.getMockImplementation()!;
+    read.mockImplementation((async (command: string) =>
+      command === "get_library_entity" ? { explicitlySaved: saved } : undefined) as never);
+    const onOpenConcerts = vi.fn();
+    const onOpenArtistProvider = vi.fn();
+    try {
+      const target = render({ initialArtistRef: ref.artist, onOpenConcerts, onPlayTrack: vi.fn(), mobileBack: marker("back-only"),
+        onOpenArtistProvider, getArtistProfile: async () => profile(ref) });
+      await settle();
+      const actions = target.querySelector(".artist-actions")!;
+      expect(actions.querySelector(".collection-play")).not.toBeNull();
+      expect(actions.querySelector(".collection-shuffle")).toBeNull();
+      expect(actions.querySelector(":scope > .artist-concerts-inline, :scope > .save-artist")).toBeNull();
+      const menu = actions.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
+      menu.open = true;
+      const button = [...menu.querySelectorAll("button")].find(item => item.textContent === "Concerts")!;
+      button.click();
+      expect(onOpenConcerts).toHaveBeenCalledOnce();
+      expect(menu.open).toBe(false);
+
+      menu.open = true;
+      const provider = menu.querySelector<HTMLButtonElement>('[aria-label="Open MusicBrainz"]')!;
+      provider.click();
+      expect(onOpenArtistProvider).toHaveBeenCalledWith(ref.artist, ref.name);
+      expect(menu.open).toBe(false);
+
+      menu.open = true;
+      const save = menu.querySelector<HTMLButtonElement>(".save-artist")!;
+      expect(save.textContent?.trim()).toBe(saved ? "Remove artist save" : "Save artist");
+      save.click();
+      await settle();
+      expect(menu.open).toBe(false);
+      if (saved) expect(read).toHaveBeenCalledWith("remove_library_entity_save", { id: savedId });
+      else expect(read).toHaveBeenCalledWith("save_library_artist", { entry: expect.objectContaining({ id: savedId }) });
+      expect(save.textContent?.trim()).toBe(saved ? "Save artist" : "Remove artist save");
+    } finally {
+      read.mockImplementation(original);
+    }
+  });
+
   it("name-only page: an unresolved artist shows a quiet Find this artist action", async () => {
     vi.useFakeTimers();
     const findNameOnlyArtist = vi.fn(async () => ({ status: "none" as const }));
@@ -763,10 +829,12 @@ describe("ArtistPage", () => {
     const onBrowseArtistProvider = vi.fn();
     const target = render({
       initialArtistRef: storefront, getArtistProfile: async () => profile(label, { ...emptyReleasePage(storefront.id, items), artist: storefront }),
-      onOpenArtistProvider, onBrowseArtistProvider,
+      onOpenArtistProvider, onBrowseArtistProvider, onOpenConcerts: vi.fn(), onPlayTrack: vi.fn(),
     });
     await settle();
     expect(target.querySelector(".artist-heading")?.textContent).toContain("Bandcamp label");
+    expect(target.querySelector(".artist-actions")?.textContent).not.toContain("Concerts");
+    expect(target.querySelector(".artist-actions .collection-play")).toBeNull();
     expect([...target.querySelectorAll('[aria-label="Artist sections"] button')].map(button => button.textContent)).toEqual(["Discography"]);
     expect(target.querySelector(".artist-actions")?.textContent).not.toContain("Save artist");
     expect(target.querySelector(".artist-provider-menu button")).toBeNull();
