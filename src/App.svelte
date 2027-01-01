@@ -15556,7 +15556,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             onchange={(primary, enabled, sources) => void saveSourceOrder("streaming", primary, enabled, sources)} />
           <!-- Only the desktop app has the Monochrome player. -->
           {#if supports("open_monochrome_verification")}
-          <SettingRow label="Monochrome (lossless)" hint="Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, Burrata shows a notice; meanwhile the song plays from your next source."><input type="checkbox" class="setting-switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; resetMonochromeNotice(); void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
+          <SettingRow label="Monochrome (lossless)" hint="Plays Monochrome in lossless quality when available. If Monochrome asks for a quick check, Burrata shows a notice; meanwhile the song plays from your next source."><input type="checkbox" class="setting-switch" role="switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; resetMonochromeNotice(); void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
           {#if settings.monochromeLosslessEnabled}<MonochromeSession {call} revision={monochromeRevision} />{/if}
           {/if}
         </SettingsDisclosure>
@@ -15609,15 +15609,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
           {/if}
           <SettingRow label="Keep a slim seek bar when controls hide" hint="When the playback bar fades out in the artwork view, a thin seek line with your place and bookmarks stays at the bottom. Hover or tap brings the full bar back.">
-            <input type="checkbox" id="np-slim-keep-setting" aria-label="Keep a slim seek bar when controls hide" checked={npSlimKeep} onchange={(event) => { npSlimKeep = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" id="np-slim-keep-setting" aria-label="Keep a slim seek bar when controls hide" checked={npSlimKeep} onchange={(event) => { npSlimKeep = event.currentTarget.checked; }} />
           </SettingRow>
           <SettingRow label="Hide controls in artwork view" hint="Playback controls fade out after a few seconds without input and return on any movement, tap or key. They stay while paused.">
-            <input type="checkbox" id="np-hide-controls-setting" aria-label="Hide controls in artwork view" checked={npHideControls} onchange={(event) => { npHideControls = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" id="np-hide-controls-setting" aria-label="Hide controls in artwork view" checked={npHideControls} onchange={(event) => { npHideControls = event.currentTarget.checked; }} />
           </SettingRow>
           {/if}
           {#if !phone && page.lyrics}
           <SettingRow label="Artwork and lyrics side by side" hint="Wide windows only: artwork on the left, synced lyrics on the right. Narrow windows keep the normal view.">
-            <input type="checkbox" id="np-side-lyrics-setting" aria-label="Artwork and lyrics side by side" checked={npSideLyrics} onchange={(event) => { npSideLyrics = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" id="np-side-lyrics-setting" aria-label="Artwork and lyrics side by side" checked={npSideLyrics} onchange={(event) => { npSideLyrics = event.currentTarget.checked; }} />
           </SettingRow>
           {/if}
           {#if hostTools && desktop() && !capabilities().browserAudio}
@@ -15639,7 +15639,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <SettingChoice id="np-ring" label="Beat ring" value={npBeatRing} options={[{value:"off",label:"Off (default)"}, {value:"subtle",label:"Subtle"}, {value:"strong",label:"Strong"}]} onchange={(value) => { npBeatRing = value as BeatStrength; }} />
           </SettingRow>
           <SettingRow label="Beat grid instead of the playback bar" hint="In the artwork view the beat grid takes the place of the seek bar: the waveform slides past a fixed now-line with beat and bar lines. Drag it to scrub. The normal bar returns when the pointer touches the bottom edge (phone: tap the time).">
-            <input type="checkbox" id="np-grid" aria-label="Beat grid instead of the playback bar" checked={npGridBar} onchange={(event) => { npGridBar = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" id="np-grid" aria-label="Beat grid instead of the playback bar" checked={npGridBar} onchange={(event) => { npGridBar = event.currentTarget.checked; }} />
           </SettingRow>
           {#if npGridBar}
           <SettingRow label="Beat grid placement" hint="Replaces the playback bar puts the grid in a frosted bar where the seek bar was. Across the artwork draws the waveform and beat lines straight over the centred artwork, with no box. Full width spans the whole view with no box.">
@@ -15654,10 +15654,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <SettingChoice label="Beat grid zoom" value={String(npGridZoom)} options={[{value:"8",label:"8 seconds"}, {value:"12",label:"12 seconds (default)"}, {value:"16",label:"16 seconds"}, {value:"whole",label:"Whole track"}]} onchange={(value) => { npGridZoom = parseGridZoom(value); }} />
           </SettingRow>
           <SettingRow label="Show slim seek line" hint="A thin line under the grid that shows how far into the track you are; click it to jump. Hidden for the whole-track zoom and for live radio.">
-            <input type="checkbox" aria-label="Show slim seek line" checked={npSlimSeek} onchange={(event) => { npSlimSeek = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" aria-label="Show slim seek line" checked={npSlimSeek} onchange={(event) => { npSlimSeek = event.currentTarget.checked; }} />
           </SettingRow>
           <SettingRow label="Snap to beat when releasing" hint="After you drag the grid, playback starts on the nearest beat.">
-            <input type="checkbox" aria-label="Snap to beat when releasing" checked={npSnapBeat} onchange={(event) => { npSnapBeat = event.currentTarget.checked; }} />
+            <input type="checkbox" class="setting-switch" role="switch" aria-label="Snap to beat when releasing" checked={npSnapBeat} onchange={(event) => { npSnapBeat = event.currentTarget.checked; }} />
           </SettingRow>
           {/if}
           {/if}

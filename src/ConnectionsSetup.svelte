@@ -274,7 +274,7 @@
         <label>Automatic retry attempts<input aria-label="Automatic retry attempts" type="number" min="1" max="100" step="1" bind:value={downloadDraft.retryAttempts} /></label>
         <label>Initial retry delay (ms)<input aria-label="Initial retry delay (ms)" type="number" min="0" max="3600000" step="100" bind:value={downloadDraft.retryDelayMs} /></label>
         <label>Maximum retry delay (ms)<input aria-label="Maximum retry delay (ms)" type="number" min="0" max="3600000" step="100" bind:value={downloadDraft.retryMaxDelayMs} /></label>
-        <label>Partial download handling<select aria-label="Partial download handling" bind:value={downloadDraft.partialPolicy}><option value="resume">Resume partial files</option><option value="overwrite">Always overwrite partial files</option></select></label>
+        <label>Partial download handling<SettingChoice label="Partial download handling" value={downloadDraft.partialPolicy} options={[{ value: "resume", label: "Resume partial files" }, { value: "overwrite", label: "Always overwrite partial files" }]} onchange={value => { downloadDraft!.partialPolicy = value as NonNullable<typeof downloadDraft>["partialPolicy"]; }} /></label>
         <p class="share-setup-note">{downloadState.guidance}</p>
         <button disabled={downloadBusy} onclick={() => void saveDownloadSettings()}>{downloadBusy ? "Applying…" : "Apply download settings"}</button>
       {:else if downloadState}

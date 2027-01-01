@@ -20,6 +20,7 @@ vi.mock("./lib/api", () => ({
 }));
 import DevicesAndSharing from "./DevicesAndSharing.svelte";
 import { answerConfirm } from "./lib/confirm.svelte";
+import { pickChoice } from "./test-choice";
 import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
 
 let destroy: (() => void) | undefined;
@@ -575,9 +576,7 @@ describe("Devices and Sharing", () => {
     const paste = document.querySelector("[data-testid=paste-link]")!;
     expect(paste).not.toBeNull();
     expect(paste.closest("details")).toBeNull();
-    const role = document.querySelector<HTMLSelectElement>("select[aria-label='Add it as']")!;
-    role.value = "remote";
-    role.dispatchEvent(new Event("change", { bubbles: true }));
+    await pickChoice(document.querySelector<HTMLButtonElement>("[aria-label^='Add it as']")!, "A remote library", settle);
     const input = paste.querySelector("input")!;
     input.value = "https://100.64.0.9:7878/#pair=12345678&fp=SHA256:CD";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -606,13 +605,11 @@ describe("Devices and Sharing", () => {
     expect(target.querySelector("[data-testid=sync-network]")).toBeNull();
     click(menuItem(rowOf(target, "Studio server"), "Manage"));
     await settle();
-    const select = () => target.querySelector<HTMLSelectElement>("[data-testid=sync-network]")!;
-    expect(select().value).toBe("auto");
+    const select = () => target.querySelector<HTMLButtonElement>("[data-testid=sync-network] button")!;
+    expect(select().textContent).toContain("Automatic");
     for (const choice of ["tailscale", "localNetwork"]) {
-      select().value = choice;
-      select().dispatchEvent(new Event("change", { bubbles: true }));
-      await settle();
-      expect(select().value).toBe("tailscale");
+      await pickChoice(select(), choice === "tailscale" ? "Tailscale only" : "Local network only", settle);
+      expect(select().textContent).toContain("Tailscale only");
     }
     expect(calls.filter((c) => c.command === "start_device_sync").map((c) => c.args)).toEqual([
       { action: "setNetwork", peer: "p1", network: "tailscale" },

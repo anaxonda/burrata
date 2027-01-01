@@ -55,7 +55,7 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
   try {
     target.querySelector("details")!.open = true;
     const theme = target.querySelector<HTMLButtonElement>("#appearance-theme")!;
-    const select = (name: string) => target.querySelector<HTMLSelectElement>(`select[aria-label="${name}"]`);
+    const select = (name: string) => target.querySelector<HTMLButtonElement>(`button[aria-label^="${name}:"]`);
     const choose = async (preset: string) => {
       theme.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
       theme.focus();
@@ -81,19 +81,14 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
     expect(select("Print palette")).toBeNull();
 
     await choose("print");
-    const palette = select("Print palette")!;
-    palette.focus();
-    press(palette, "ArrowDown");
-    press(palette, "ArrowDown");
-    press(palette, "Enter");
-    await tick();
-
-    const corners = select("Button corners")!;
-    corners.focus();
-    press(corners, "ArrowDown");
-    press(corners, "End");
-    press(corners, "Enter");
-    await tick();
+    const pick = async (name: string, value: string) => {
+      select(name)!.click();
+      await tick();
+      target.querySelector<HTMLButtonElement>(`dialog [data-action="${value}"]`)!.click();
+      await tick();
+    };
+    await pick("Print palette", "rose");
+    await pick("Button corners", "round");
     expect(loadPrintTheme()).toEqual({ enabled: true, palette: "rose", corners: "round" });
 
     await choose("rave");
@@ -132,8 +127,9 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
     expect(loadPrintTheme().preset).toBe("monochrome-dark");
 
     await choose("print");
-    expect(select("Print palette")?.value).toBe("rose");
-    expect(select("Button corners")?.value).toBe("round");
+    expect(loadPrintTheme().palette).toBe("rose");
+    expect(select("Print palette")).not.toBeNull();
+    expect(loadPrintTheme().corners).toBe("round");
     expect(loadInterfaceFont()).toBe("serif");
     await chooseFont("theme");
     expect(fontButton.getAttribute("aria-label")).toBe("Interface font: Theme default");

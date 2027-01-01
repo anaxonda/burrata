@@ -1,4 +1,7 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
+  import { confirmDialog } from "./lib/confirm.svelte";
+  import { approveDeletion } from "./lib/undo-removal.svelte";
   import { dismissWhile } from "./lib/dismiss";
   import { call, capabilities } from "./lib/api";
   import type { PairingPayload, RemoteStatus } from "./lib/remote-server";
@@ -542,11 +545,7 @@
 
       <div class="setting-row">
         <label for="network-share-port">Port</label>
-        <select id="network-share-port" value={choice} disabled={busy} onchange={(event) => choosePort(event.currentTarget.value)}>
-          <option value="auto">Automatic{status.running && !status.portChosen && status.port ? ` (${status.port})` : ""}</option>
-          {#each PORT_CHOICES as port (port)}<option value={String(port)}>{port}</option>{/each}
-          <option value="custom">Custom…</option>
-        </select>
+        <SettingChoice id="network-share-port" label="Port" value={choice} disabled={busy} options={[{ value: "auto", label: `Automatic${status.running && !status.portChosen && status.port ? ` (${status.port})` : ""}` }, ...PORT_CHOICES.map(port => ({ value: String(port), label: String(port) })), { value: "custom", label: "Custom…" }]} onchange={value => choosePort(value)} />
         {#if choice === "custom"}
           <input type="number" min="1024" max="65535" bind:value={custom} aria-label="Custom port" disabled={busy} />
           <button type="button" class="secondary" disabled={busy || !(custom >= 1024 && custom <= 65535)} onclick={() => choosePort(String(custom))}>Use</button>
@@ -702,16 +701,7 @@
                 {#if row.peer?.role === "initiator" && row.peer.syncNetwork}
                   {@const peer = row.peer}
                   <label>Sync network
-                    <select data-testid="sync-network" disabled={busy} value={peer.syncNetwork}
-                      onchange={(event) => {
-                        const network = event.currentTarget.value;
-                        event.currentTarget.value = peer.syncNetwork ?? "auto";
-                        void run("start_device_sync", { action: "setNetwork", peer: peer.peerId, network }, "Could not change the sync network.");
-                      }}>
-                      <option value="auto">Automatic</option>
-                      <option value="localNetwork">Local network only</option>
-                      <option value="tailscale">Tailscale only</option>
-                    </select>
+                    <span data-testid="sync-network"><SettingChoice label="Sync network" disabled={busy} value={peer.syncNetwork ?? "auto"} options={[{ value: "auto", label: "Automatic" }, { value: "localNetwork", label: "Local network only" }, { value: "tailscale", label: "Tailscale only" }]} onchange={network => void run("start_device_sync", { action: "setNetwork", peer: peer.peerId, network }, "Could not change the sync network.")} /></span>
                   </label>
                   <small>{peer.syncNetwork === "auto" ? "Uses the other network if this device can’t connect." : "Sync waits when this network is unavailable."}</small>
                 {/if}
@@ -815,11 +805,7 @@
     {:else}
       {#if hasServers}
         <label class="devices-role">Add it as
-          <select bind:value={role} aria-label="Add it as">
-            <option value="device">A device to sync and control</option>
-            <option value="remote">A remote library (use its music here)</option>
-            {#if hasDownloadServer}<option value="download">A download server</option>{/if}
-          </select>
+          <SettingChoice label="Add it as" value={role} options={[{ value: "device", label: "A device to sync and control" }, { value: "remote", label: "A remote library (use its music here)" }, ...(hasDownloadServer ? [{ value: "download", label: "A download server" }] : [])]} onchange={value => { role = value as typeof role; }} />
         </label>
       {/if}
       {#if tailnet.filter((server) => !rows.some((row) => row.name.toLowerCase() === server.name.toLowerCase())).length}
