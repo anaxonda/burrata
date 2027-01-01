@@ -104,6 +104,9 @@
     <canvas bind:this={canvas} width={globe ? 600 : 1200} height="600" class:can-drag={canPan} aria-hidden="true"
       onpointerdown={startDrag} onpointermove={moveDrag} onpointerup={endDrag}
       onpointercancel={endDrag} onlostpointercapture={endDrag}></canvas>
+    {#if globe}
+      <span class="globe-shade" aria-hidden="true" style:--radius={`${view.zoom * 50}%`}></span>
+    {/if}
     {#each clusters as cluster (cluster.id)}
       {@const single = cluster.stations.length === 1 ? cluster.stations[0] : undefined}
       <button type="button" class="map-pin" class:pin-single={Boolean(single)} class:pin-active={selected?.id === cluster.id}
@@ -168,13 +171,21 @@
   .map-controls, .map-control-group { display: flex; flex-wrap: wrap; gap: 4px; }
   .map-controls button, .map-stations button { min-width: 44px; min-height: 44px; padding: 4px 8px; font-size: 13px; }
   .map-viewport { position: relative; aspect-ratio: 2; width: 100%; border: 1px solid var(--line); box-sizing: border-box; border-radius: var(--button-radius, 9px); overflow: hidden; background: var(--radio-map-water, #172c39); }
-  .globe .map-viewport { aspect-ratio: 1; width: min(100%, 66dvh); margin-inline: auto; }
+  .globe .map-viewport { --radio-map-water: #10202a; aspect-ratio: 1; width: min(100%, 66dvh); margin-inline: auto; }
   .expanded.globe .map-viewport { width: min(100%, max(80dvh, calc(100dvh - 7rem))); }
   :global(.app-shell.light) .map-viewport { --radio-map-water: #d5e5e7; }
   :global(.app-shell[data-print-palette]) .map-viewport { --radio-map-water: var(--raised); }
   canvas { display: block; width: 100%; height: 100%; }
   canvas.can-drag { cursor: grab; touch-action: pan-y pinch-zoom; }
   canvas.can-drag:active { cursor: grabbing; }
+  .globe-shade {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse var(--radius) var(--radius),
+      rgb(202 234 255 / 8%), transparent 65%, rgb(3 16 27 / 22%) 94%,
+      rgb(161 217 235 / 16%) 99%, rgb(196 238 250 / 38%) 99.7%, transparent 100%);
+  }
   .map-pin { position: absolute; display: grid; place-items: center; width: var(--pin-size); min-width: var(--pin-size); height: var(--pin-size); min-height: var(--pin-size); padding: 0; transform: translate(-50%, -50%); border: 0; border-radius: 50%; background: transparent; }
   .map-pin span { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid #e6f8f3; border-radius: 50%; background: #184638; color: #fff; font-size: 11px; font-weight: 750; }
   .map-pin.pin-single span { width: 9px; height: 9px; }

@@ -28,7 +28,19 @@ export function drawRadioMap(context: CanvasRenderingContext2D, view: MapView) {
 
 const textureWidth = 640, textureHeight = 320;
 let landTexture: Uint8Array | undefined;
-const colors = new Uint32Array(Uint8Array.of(24, 52, 68, 255, 89, 121, 105, 255).buffer);
+const stillColors = new Uint32Array(256);
+const movingColors = new Uint32Array(256);
+const colorBytes = new Uint8Array(stillColors.buffer);
+for (let coverage = 0; coverage < stillColors.length; coverage++) {
+  const t = coverage / 255;
+  const offset = coverage * 4;
+  colorBytes[offset] = Math.round(33 + (89 - 33) * t);
+  colorBytes[offset + 1] = Math.round(67 + (121 - 67) * t);
+  colorBytes[offset + 2] = Math.round(84 + (105 - 84) * t);
+  colorBytes[offset + 3] = 255;
+}
+movingColors.fill(stillColors[0]!, 0, 128);
+movingColors.fill(stillColors[255]!, 128);
 
 function surface(width: number, height: number): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
@@ -63,6 +75,21 @@ function frameFor(context: CanvasRenderingContext2D, moving: boolean) {
   return frame;
 }
 
+// The texture stores Canvas coverage at texel centers. Longitude repeats
+// across the date line, while the first and last latitude rows clamp.
+function landCoverage(texture: Uint8Array, u: number, v: number) {
+  const tx = u * textureWidth - 0.5, ty = v * textureHeight - 0.5;
+  const x = Math.floor(tx), y = Math.floor(ty);
+  const left = x < 0 ? textureWidth - 1 : x;
+  const right = x + 1 === textureWidth ? 0 : x + 1;
+  const top = Math.max(0, y) * textureWidth;
+  const bottom = Math.min(textureHeight - 1, y + 1) * textureWidth;
+  const dx = tx - x, dy = ty - y;
+  const north = texture[top + left]! * (1 - dx) + texture[top + right]! * dx;
+  const south = texture[bottom + left]! * (1 - dx) + texture[bottom + right]! * dx;
+  return Math.round(north * (1 - dy) + south * dy);
+}
+
 export function drawRadioGlobe(context: CanvasRenderingContext2D, view: MapView, moving = false) {
   if (!landTexture) {
     const map = surface(textureWidth, textureHeight).getContext("2d");
@@ -71,7 +98,7 @@ export function drawRadioGlobe(context: CanvasRenderingContext2D, view: MapView,
     map.fill("evenodd");
     const data = map.getImageData(0, 0, textureWidth, textureHeight).data;
     landTexture = new Uint8Array(textureWidth * textureHeight);
-    for (let i = 0; i < landTexture.length; i++) landTexture[i] = data[i * 4 + 3]! >= 128 ? 1 : 0;
+    for (let i = 0; i < landTexture.length; i++) landTexture[i] = data[i * 4 + 3]!;
   }
   const frame = frameFor(context, moving);
   if (!frame) return;
@@ -79,17 +106,31 @@ export function drawRadioGlobe(context: CanvasRenderingContext2D, view: MapView,
   const radius = height / 2 * view.zoom;
   const project = globeTextureProjector(view);
   const source = { x: 0, y: 0 };
+  // Destination coordinates also refer to pixel centers. Keep the nearest
+  // neighbor drag loop separate so it does no interpolation or mode checks.
+  const left = (1 - width) / 2, top = (height - 1) / 2;
   let pixel = 0;
-  for (let y = 0; y < height; y++) {
-    const v = (height / 2 - y) / radius;
-    for (let x = 0; x < width; x++) {
-      if (!project((x - width / 2) / radius, v, source)) {
-        frame.pixels[pixel++] = 0;
-        continue;
+  if (moving) {
+    for (let y = 0; y < height; y++) {
+      const v = (top - y) / radius;
+      for (let x = 0; x < width; x++) {
+        if (!project((left + x) / radius, v, source)) {
+          frame.pixels[pixel++] = 0;
+          continue;
+        }
+        const row = Math.min(textureHeight - 1, Math.floor(source.y * textureHeight));
+        const column = Math.min(textureWidth - 1, Math.floor(source.x * textureWidth));
+        frame.pixels[pixel++] = movingColors[landTexture[row * textureWidth + column]!]!;
       }
-      const row = Math.min(textureHeight - 1, Math.floor(source.y * textureHeight));
-      const column = Math.min(textureWidth - 1, Math.floor(source.x * textureWidth));
-      frame.pixels[pixel++] = colors[landTexture[row * textureWidth + column]!]!;
+    }
+  } else {
+    for (let y = 0; y < height; y++) {
+      const v = (top - y) / radius;
+      for (let x = 0; x < width; x++) {
+        frame.pixels[pixel++] = project((left + x) / radius, v, source)
+          ? stillColors[landCoverage(landTexture, source.x, source.y)]!
+          : 0;
+      }
     }
   }
   frame.context.putImageData(frame.image, 0, 0);
