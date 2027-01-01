@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { BACKDROP_SIGMA, backdropPixels, blurPixels, toneAdjust } from "./soft-backdrop";
+import { BACKDROP_SIGMA, RECORD_SIGMA, backdropPixels, blurPixels, recordFacePixels, toneAdjust } from "./soft-backdrop";
 
 it("keeps cover data intact and neutralizes both Monochrome backgrounds, including partial transparency", () => {
   const source = new Uint8ClampedArray([255, 60, 40, 255, 0, 100, 184, 72, 200, 80, 30, 255, 110, 40, 0, 0]);
@@ -18,5 +18,18 @@ it("keeps cover data intact and neutralizes both Monochrome backgrounds, includi
   }
   expect(neutral.dark).not.toEqual(colour.dark);
   expect(neutral.light).not.toEqual(neutral.dark);
+  expect(source).toEqual(original);
+});
+
+it("bakes a neutral Monochrome vinyl face and preserves the default colour treatment", () => {
+  const source = new Uint8ClampedArray([255, 60, 40, 255, 0, 100, 184, 72]);
+  const original = source.slice();
+  const blurred = blurPixels(original, 2, 1, RECORD_SIGMA);
+  const colour = recordFacePixels(source, 2, 1);
+  const neutral = recordFacePixels(source, 2, 1, true);
+
+  expect(colour).toEqual(toneAdjust(blurred, 0.6, 0.34));
+  expect(neutral).toEqual(toneAdjust(blurred, 0, 0.34));
+  expect(neutral).not.toEqual(colour);
   expect(source).toEqual(original);
 });

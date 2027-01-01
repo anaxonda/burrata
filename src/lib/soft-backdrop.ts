@@ -73,6 +73,11 @@ export function backdropPixels(source: Uint8ClampedArray, width: number, height:
   };
 }
 
+/** Bake the decorative vinyl face behind the cover label. */
+export function recordFacePixels(source: Uint8ClampedArray, width: number, height: number, monochrome = false) {
+  return toneAdjust(blurPixels(source, width, height, RECORD_SIGMA), monochrome ? 0 : 0.6, 0.34);
+}
+
 /** `tiny` is the palette's small picture of the cover (a data URL). Null where no canvas is available. */
 export function loadSoftCover(tiny: string, monochrome = false): Promise<SoftCover | null> {
   const key = monochrome ? "grey:" + tiny : tiny;
@@ -96,7 +101,7 @@ export function loadSoftCover(tiny: string, monochrome = false): Promise<SoftCov
         };
         const ambient = backdropPixels(source.data, SOFT_SIZE, SOFT_SIZE, monochrome);
         const dark = bake(ambient.dark), light = bake(ambient.light);
-        const record = bake(toneAdjust(blurPixels(source.data, SOFT_SIZE, SOFT_SIZE, RECORD_SIGMA), 0.6, 0.34));
+        const record = bake(recordFacePixels(source.data, SOFT_SIZE, SOFT_SIZE, monochrome));
         resolve({ dark: dark.url, light: light.url, record: record.url, floor: { dark: dark.floor, light: light.floor } });
       } catch { resolve(null); }
     };

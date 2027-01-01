@@ -138,11 +138,22 @@ describe("Monochrome contrast", () => {
   const dark = tokensFor('.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"])');
   const light = tokensFor('.app-shell.light[data-theme="monochrome"]', dark);
 
-  it("desaturates the ArtistBanner ambient artwork in both monochrome themes", () => {
+  it("desaturates blurred banners and record faces in both monochrome themes", () => {
     expect(dark["--ambient-saturation"]).toBe("0");
     expect(light["--ambient-saturation"]).toBe("0");
-    const styles = strip(svelte["./ArtistBanner.svelte"]!.split("<style>")[1]!);
-    expect(styles).toMatch(/\.artist-banner::before\s*\{[^}]*\bfilter:\s*blur\([^)]+\)\s+saturate\(var\(--ambient-saturation,\s*1\)\)\s*;/);
+    const face = ".hero-art.record.label-cover:not(.soft-face)";
+    for (const [component, selector, fallback] of [
+      ["ArtistBanner", ".artist-banner::before", "1"],
+      ["NowPlayingView", face + " > :global(.image-frame)", ".6"],
+      ["NowPlayingView", face + " > img.detected-artwork", ".6"],
+    ] as const) {
+      const styles = strip(svelte["./" + component + ".svelte"]!.split("<style>")[1]!);
+      const rule = [...styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .find(match => match[1]!.split(",").some(item => item.trim() === selector));
+      const filter = rule?.[2]?.match(/\bfilter:\s*([^;]+)/)?.[1]?.replace(/\s/g, "");
+      expect(filter, selector).toContain("blur(");
+      expect(filter, selector).toContain("saturate(var(--ambient-saturation," + fallback + "))");
+    }
   });
 
   for (const [scheme, tokens] of [["dark", dark], ["light", light]] as const) {
