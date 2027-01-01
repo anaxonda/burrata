@@ -2,7 +2,8 @@
 // @ts-expect-error Use Svelte's browser runtime because Vitest otherwise picks its server export.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fromStore, writable } from "svelte/store";
+// @ts-expect-error Use the browser store runtime with the Svelte test mount.
+import { fromStore, writable } from "../node_modules/svelte/src/store/index-client.js";
 import isrcNormalization from "../docs/fixtures/isrc-normalization.json";
 beforeEach(() => {
   globalThis.ResizeObserver = class {observe() {} unobserve() {} disconnect() {}} as unknown as typeof ResizeObserver;
@@ -112,8 +113,8 @@ describe("RadioView for a guest", () => {
         const row = current.current;
         return { stationId: row.station.id, title: row.title, artist: "Artist", sourceUrl: "", artworkUrl: row.artworkUrl, metadataConfidence: "station-reported" };
       },
-      directory: { search: nothing, onOpen: vi.fn(), onSearch: vi.fn(), resolveLogo: vi.fn()
-        .mockResolvedValueOnce(logo).mockReturnValue(waiting) },
+      directory: { search: nothing, onOpen: vi.fn(), onSearch: vi.fn(),
+        resolveLogo: id => id === station.id ? Promise.resolve(logo) : waiting },
     } });
     cleanup = () => { void unmount(instance); };
     await settle();
