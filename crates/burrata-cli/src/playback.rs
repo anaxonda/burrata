@@ -53,6 +53,23 @@ pub(super) fn parse_resume(args: &[String]) -> Result<Action, String> {
     Ok(mutating("resume_playback", json!({})))
 }
 
+pub(super) fn parse_pause_after(args: &[String]) -> Result<Action, String> {
+    let target = match args {
+        [] => json!({"target":"current"}),
+        [clear] if clear == "--clear" => json!({"target":"clear"}),
+        [id] if !id.is_empty()
+            && !id.starts_with('-')
+            && id.trim() == id
+            && id.len() <= 256
+            && !id.chars().any(char::is_control) =>
+        {
+            json!({"target":"entry","entryId":id})
+        }
+        _ => return Err("use pause-after [QUEUE_ENTRY_ID | --clear]".into()),
+    };
+    Ok(mutating("set_pause_after", target))
+}
+
 pub(super) fn parse_queue(args: &[String]) -> Result<Action, String> {
     let Some((action, ids)) = args.split_first() else {
         return Err("use queue add TRACK_ID... or queue next TRACK_ID...".into());

@@ -13,6 +13,9 @@ burrata-cli play --playlist playlist-id
 burrata-cli queue
 burrata-cli queue add local:track-c
 burrata-cli queue next local:track-d local:track-e
+burrata-cli pause-after
+burrata-cli pause-after queue-entry-id
+burrata-cli pause-after --clear
 burrata-cli pause
 burrata-cli resume
 ```
@@ -20,6 +23,15 @@ burrata-cli resume
 Copy the track IDs from `search`, `library` or `playlist PLAYLIST_ID`, and copy
 playlist IDs from `playlists`. `play TRACK_ID...` starts the selected track list
 in order. `play` with no arguments resumes playback, as does `resume`.
+
+`pause-after` marks the current queue entry for a one-time pause when it ends.
+For a later occurrence, copy its `entryId` from `queue --format table`.
+The raw `playback_state` response lists these IDs in `queueEntryIds` in page order.
+The same track can appear several times, each with its own entry ID. A new
+marker replaces the previous one. Use `pause-after --clear` to cancel.
+The `set_pause_after` automation tool takes a `target` of `current`, `entry`
+(with `entryId`) or `clear`. Check `playback_state.pauseAfterEntryId` to see
+the current marker. These commands require playback control.
 
 `play --query TITLE` searches the saved library using the title. Playback
 requires one matching track ID after exact title matching, ignoring case and

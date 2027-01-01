@@ -854,6 +854,7 @@ fn parse_format(v: &str) -> Result<Format, String> {
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Shape {
     Tracks,
+    Queue,
     History,
     Playlists,
     Stations,
@@ -870,6 +871,14 @@ impl Shape {
     fn default_fields(self) -> &'static [&'static str] {
         match self {
             Shape::Tracks => &["id", "artist", "title", "album", "durationSeconds"],
+            Shape::Queue => &[
+                "entryId",
+                "pauseAfter",
+                "id",
+                "artist",
+                "title",
+                "durationSeconds",
+            ],
             Shape::History => &["playedAt", "track.artist", "track.title", "provider"],
             Shape::Playlists => &[
                 "playlist.id",
@@ -1026,6 +1035,7 @@ data commands (read-only):
   queue | track <id> | status | now
 mutating or library-caching commands (refused with --read-only; release, artist overview/tracks, search --source write tracks to the library cache):
   play | resume | pause | next | prev | volume <0-100> | radio play <id>
+  pause-after [QUEUE_ENTRY_ID | --clear]   pause once after this track or a queue occurrence
   play TRACK_ID...                            play exact IDs in order
   play --playlist PLAYLIST_ID                play a saved playlist in order (up to 500 tracks)
   play --query TITLE [--artist ARTIST]       play one unambiguous exact library match
@@ -2700,6 +2710,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "play" => playback::parse_play(rest)?,
         "resume" => playback::parse_resume(rest)?,
         "pause" => mutating("pause_playback", json!({})),
+        "pause-after" => playback::parse_pause_after(rest)?,
         "next" => mutating("next_track", json!({})),
         "prev" => mutating("previous_track", json!({})),
         "volume" => {
@@ -2713,7 +2724,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "queue" if rest.is_empty() => query(
             "playback_state",
             page_args(g, 50, 200),
-            Shape::Tracks,
+            Shape::Queue,
             true,
             None,
         ),
@@ -3876,6 +3887,33 @@ fn enrich(mut item: Value) -> Value {
 fn extract_items(shape: Shape, v: &Value) -> Vec<Value> {
     if shape == Shape::Record {
         return vec![v.clone()];
+    }
+    if shape == Shape::Queue {
+        let Some(rows) = v["queue"].as_array() else {
+            return Vec::new();
+        };
+        // Both arrays describe this page. Never infer an occurrence from the
+        // track ID, absolute offset or another page of a changing queue.
+        let ids = v["queueEntryIds"]
+            .as_array()
+            .filter(|ids| ids.len() == rows.len());
+        let marker = v["pauseAfterEntryId"].as_str();
+        return rows
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, row)| {
+                let mut row = enrich(row);
+                if let Some(fields) = row.as_object_mut() {
+                    let id = ids
+                        .and_then(|ids| ids[i].as_str())
+                        .filter(|id| !id.is_empty());
+                    fields.insert("entryId".into(), json!(id));
+                    fields.insert("pauseAfter".into(), json!(id.is_some() && id == marker));
+                }
+                row
+            })
+            .collect();
     }
     let list: Vec<Value> = if shape == Shape::Discover {
         v["pages"]
@@ -5364,6 +5402,47 @@ mod tests {
         assert!(parse_args(&s(&["call", "t", "--json", "[1]"]), None).is_err());
         assert!(parse_args(&s(&["call", "t", "--arg", "novalue"]), None).is_err());
         assert!(parse_args(&s(&["call"]), None).is_err());
+    }
+
+    #[test]
+    fn queue_projects_the_marker_onto_only_one_occurrence_in_this_page() {
+        let mut page = json!({"queueOffset":50,"queue":[{"id":"same"},{"id":"same"}],
+            "queueEntryIds":["a","b"],"pauseAfterEntryId":"b"});
+        let rows = extract_items(Shape::Queue, &page);
+        assert_eq!(rows[0]["entryId"], "a");
+        assert_eq!(rows[0]["pauseAfter"], false);
+        assert_eq!(rows[1]["entryId"], "b");
+        assert_eq!(rows[1]["pauseAfter"], true);
+        page["queueEntryIds"] = json!(["b"]);
+        for row in extract_items(Shape::Queue, &page) {
+            assert!(row["entryId"].is_null());
+            assert_eq!(row["pauseAfter"], false);
+        }
+    }
+
+    #[test]
+    fn pause_after_targets_queue_occurrences_and_requires_control() {
+        for (args, expected) in [
+            (vec!["pause-after"], json!({"target":"current"})),
+            (
+                vec!["pause-after", "entry-2"],
+                json!({"target":"entry","entryId":"entry-2"}),
+            ),
+            (vec!["pause-after", "--clear"], json!({"target":"clear"})),
+        ] {
+            let call = call_of(&args);
+            assert!(is_mutating(&action_of(&args)));
+            assert_eq!(call.tool, "set_pause_after");
+            assert_eq!(call.args, expected);
+        }
+        for args in [
+            &["pause-after", "--clear", "entry"][..],
+            &["pause-after", "--unknown"],
+            &["pause-after", ""],
+            &["pause-after", "a\nb"],
+        ] {
+            assert!(parse_args(&s(args), None).is_err());
+        }
     }
 
     #[test]

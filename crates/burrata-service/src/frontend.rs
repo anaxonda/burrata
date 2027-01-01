@@ -48,6 +48,11 @@ pub trait PlaybackFrontend: Send + Sync {
     ) -> BoxFuture<'_, Result<Value, CommandError>>;
     /// Paged playback state snapshot (native or webview-published).
     fn playback_snapshot_page(&self, offset: usize, limit: usize) -> Value;
+    /// Set a one-shot marker on a specific queue occurrence, or clear it.
+    fn set_pause_after(
+        &self,
+        entry_id: Option<String>,
+    ) -> BoxFuture<'_, Result<Value, CommandError>>;
     fn queued_play_tracks(
         &self,
         operation_id: String,

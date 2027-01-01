@@ -1911,6 +1911,20 @@ impl burrata_service::PlaybackFrontend for AutomationService {
     fn playback_snapshot_page(&self, offset: usize, limit: usize) -> Value {
         AutomationService::playback_snapshot_page(self, offset, limit)
     }
+    fn set_pause_after(
+        &self,
+        entry_id: Option<String>,
+    ) -> burrata_service::BoxFuture<'_, Result<Value, burrata_service::CommandError>> {
+        Box::pin(async move {
+            let command = json!({"action":"pause_after", "entryId":entry_id});
+            if let Some(player) = self.playback.get().filter(|p| p.native_enabled()) {
+                let mut state = player.execute(command).await.map_err(ToolError::failed)?;
+                strip_native_playback_fields(&mut state);
+                return Ok(state);
+            }
+            self.web_playback_request(command).await.map_err(Into::into)
+        })
+    }
     fn queued_play_tracks(
         &self,
         operation_id: String,
@@ -6556,6 +6570,12 @@ impl AutomationService {
             }
             return result;
         }
+        self.web_playback_request(json!({
+            "action":action, "trackIds":track_ids, "mode":mode, "position":position, "volume":volume
+        }))
+        .await
+    }
+    async fn web_playback_request(&self, mut request: Value) -> Result<Value, ToolError> {
         let id = Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.pending
@@ -6563,10 +6583,8 @@ impl AutomationService {
             .map_err(|_| ToolError::failed("Playback queue unavailable"))?
             .insert(id.clone(), tx);
         let _pending_guard = PendingPlaybackGuard::new(self, id.clone());
-        if let Err(error) = self.emit_event(
-            "automation-playback",
-            json!({"requestId":id,"action":action,"trackIds":track_ids,"mode":mode,"position":position,"volume":volume}),
-        ) {
+        request["requestId"] = json!(id);
+        if let Err(error) = self.emit_event("automation-playback", request) {
             self.remove_pending_playback(&id);
             let _ = self.emit_event("automation-playback-cancelled", json!({"requestId":id}));
             return Err(ToolError::failed(error.to_string()));
