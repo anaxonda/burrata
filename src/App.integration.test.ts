@@ -14589,6 +14589,27 @@ describe("native playback frontend", () => {
     providerNavigationSnapshots.clear();
   });
 
+  it("offers a location shortcut and returns to the unmodified Search draft without submitting either query", async () => {
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+    await waitFor(() => expect(document.querySelector('[aria-label="Browse music"]')).not.toBeNull());
+    const input = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    const draft = "Radio stations in Canada";
+    input.value = draft;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    const shortcut = document.querySelector<HTMLButtonElement>(".search-panel .intent")!;
+    expect(shortcut.textContent).toContain("Browse radio stations in Canada");
+    shortcut.click();
+    await waitFor(() => expect(document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')?.value).toBe("CA"));
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search internet radio"]')?.value).toBe("");
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await waitFor(() => expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe(draft));
+    expect(mocks.call.mock.calls.some(([name]) => name === "search_radio_stations" || name === "search_source")).toBe(false);
+  });
+
   it("prefills adjacent artist discovery types from the edited draft without searching", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
