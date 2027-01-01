@@ -253,6 +253,18 @@ impl DeviceSyncService {
         Ok((link.categories, tier, rights.library, rights.connections))
     }
 
+    // Only the read can outlive a cancelled request. Keep the gate with
+    // that read, then through the caller's cursor or restore-epoch check.
+    async fn wait_read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Self) -> Result<T, CommandError> + Send + 'static,
+    ) -> Result<(T, GateGuard), CommandError> {
+        let gate = self.gate.clone().lock_owned().await;
+        let service = self.service.upgrade().ok_or_else(|| fail(STOPPED))?;
+        let (result, gate) = on_store_gated(&self.store, gate, move |_| read(&service)).await?;
+        Ok((result?, gate))
+    }
+
     pub(super) async fn peer_wait(
         &self,
         caller: &Caller,
@@ -285,7 +297,12 @@ impl DeviceSyncService {
         if caller.connections_only {
             return Err(denied("Sync access was withdrawn."));
         }
-        self.require_link_owner(caller, id)?;
+        let mut restored = self.store.sync_watch_restore();
+        let epoch = *restored.borrow();
+        let (owner, peer) = (caller.clone(), id.to_owned());
+        let ((), _) = self
+            .wait_read(move |service| service.require_link_owner(&owner, &peer))
+            .await?;
         let running = self.stops.admit(id);
         let _held = {
             let mut held = self.fast.held.lock().unwrap();
@@ -294,11 +311,20 @@ impl DeviceSyncService {
             }
             Held(&self.fast, id)
         };
-        let mut restored = self.store.sync_watch_restore();
-        let (rights, epoch, mut version) = {
-            let _gate = self.gate.lock().await;
-            let rights = self.wait_rights(caller, &running)?;
-            let epoch = self.store.sync_restore_epoch();
+        let check_rights = || async {
+            let (caller, step) = (caller.clone(), running.clone());
+            let checked = self
+                .wait_read(move |service| service.wait_rights(&caller, &step))
+                .await?;
+            // A stop or restore can also arrive during the blocking read.
+            running.check().map_err(fail)?;
+            if epoch != self.store.sync_restore_epoch() {
+                return Err(denied("Sync access was withdrawn."));
+            }
+            Ok(checked)
+        };
+        let (rights, mut version) = {
+            let (rights, _gate) = check_rights().await?;
             let mut cursors = self.fast.cursors.lock().unwrap();
             let cursor = cursors.entry(id.to_owned()).or_insert_with(|| Cursor {
                 version: watch::channel(0).0,
@@ -306,7 +332,7 @@ impl DeviceSyncService {
                 generation: running.admitted,
                 epoch,
             });
-            (rights, epoch, cursor.version.subscribe())
+            (rights, cursor.version.subscribe())
         };
         let mut count = running.count.clone();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(49);
@@ -314,28 +340,23 @@ impl DeviceSyncService {
             let at = self
                 .fast
                 .at(epoch, running.admitted, *version.borrow_and_update());
-            if seen != at || tokio::time::Instant::now() >= deadline {
-                let _gate = self.gate.lock().await;
-                if self.wait_rights(caller, &running)? != rights
-                    || epoch != self.store.sync_restore_epoch()
-                {
-                    return Err(denied("Sync access was withdrawn."));
+            let reply = seen != at || tokio::time::Instant::now() >= deadline;
+            if !reply {
+                tokio::select! {
+                    _ = count.wait_for(|n| *n != running.admitted) => return Err(fail(STOPPED)),
+                    _ = restored.changed() => return Err(fail(STOPPED)),
+                    _ = version.changed() => continue,
+                    _ = tokio::time::sleep_until(deadline) => continue,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {},
                 }
-                return Ok(json!({"changed":seen!=at,"at":at}));
-            }
-            tokio::select! {
-                _=count.wait_for(|n|*n!=running.admitted)=>return Err(fail(STOPPED)),
-                _=restored.changed()=>return Err(fail(STOPPED)),
-                _=version.changed()=>continue,
-                _=tokio::time::sleep_until(deadline)=>continue,
-                _=tokio::time::sleep(Duration::from_secs(1))=>{},
             }
             // Drop the select outputs (including wait_for's watch guard) before awaiting.
-            let _gate = self.gate.lock().await;
-            if self.wait_rights(caller, &running)? != rights
-                || epoch != self.store.sync_restore_epoch()
-            {
+            let (current, _gate) = check_rights().await?;
+            if current != rights {
                 return Err(denied("Sync access was withdrawn."));
+            }
+            if reply {
+                return Ok(json!({"changed":seen!=at,"at":at}));
             }
         }
     }
