@@ -85,6 +85,13 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
 - Not built here (needs a certificate and name-resolution change): a link on the host's `.local` name. Links keep using the host's chain URL (fixed port, LAN address fallback).
 - Party still uses its own tool list for what is not a library read.
 
+### Radio lyrics
+
+A listening guest with Search online can name a song heard on radio by title
+and artist. Send `visibleTrack.radio: true` and numeric `durationSeconds: 0`
+when the broadcast metadata has no song duration. Radio lyrics are untimed and
+come from public named-song search.
+
 ## Word lookup in lyrics
 
 Listening guests may read installed dictionaries. Search online also allows

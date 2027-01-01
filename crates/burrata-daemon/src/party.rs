@@ -3756,6 +3756,20 @@ mod tests {
                 args["candidateId"] = json!("42");
                 args["scopeId"] = json!(scope);
             }
+            if name == "get_lyrics" {
+                let mut radio = args.clone();
+                radio["visibleTrack"]["radio"] = json!(true);
+                radio["visibleTrack"]["durationSeconds"] = json!(0);
+                let call = serde_json::from_value(json!({"name":name,"arguments":radio})).unwrap();
+                let (_, axum::Json(reply)) = lyrics::TEST_RECORD
+                    .scope(
+                        ("42".into(), record.clone()),
+                        call_response(&remote, &headers, Ok(axum::Json(call)), false),
+                    )
+                    .await;
+                assert_eq!(reply["isError"], true, "{reply}");
+                assert!(reply.to_string().contains("TOKEN_SCOPE_DENIED"), "{reply}");
+            }
             let call = serde_json::from_value(json!({"name":name,"arguments":args})).unwrap();
             let (_, axum::Json(reply)) = lyrics::TEST_RECORD
                 .scope(

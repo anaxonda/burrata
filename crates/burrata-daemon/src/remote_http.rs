@@ -1402,7 +1402,11 @@ async fn gated_call(
                 call.name.as_str(),
                 "list_radio_stations" | "get_station_details" | "resolve_radio_station_artwork"
             ))
-        && state.devices.guest_permissions(&device.id).as_ref() != guest_perms.as_ref()
+        && state
+            .devices
+            .listening_guest_permissions(&device.id)
+            .flatten()
+            != guest_perms
     {
         return Err(CommandError::new(
             ErrorCode::TokenScopeDenied,
@@ -2022,6 +2026,163 @@ mod tests {
     }
     use super::*;
     use std::time::Duration;
+
+    type RadioFixture = (
+        burrata_providers::lyrics::ApiRecord,
+        Option<(Arc<TokenStore>, crate::guest_access::GuestPermissions)>,
+    );
+    tokio::task_local! {
+        static RADIO_FIXTURE: RadioFixture;
+    }
+
+    #[tokio::test]
+    async fn guest_radio_ignores_a_shared_lyrics_id_and_checks_the_live_grant_after_lookup() {
+        use burrata_core::models::{LocalAsset, Track};
+        use burrata_providers::lyrics::{ApiRecord, TEST_RECORD};
+        use sha2::{Digest, Sha256};
+
+        static FIXTURE: burrata_service::handlers::TaskContext =
+            burrata_service::handlers::TaskContext {
+                capture: || {
+                    RADIO_FIXTURE
+                        .try_with(|fixture| {
+                            Box::new(fixture.clone()) as Box<dyn std::any::Any + Send>
+                        })
+                        .ok()
+                },
+                wrap: |value, work| {
+                    let (record, pause) = *value.downcast::<RadioFixture>().unwrap();
+                    Box::pin(async move {
+                        let result = TEST_RECORD.scope(("42".into(), record), work).await;
+                        if let Some((devices, perms)) = pause {
+                            devices
+                                .set_guest_sharing(Some(perms), None, None, true)
+                                .unwrap();
+                        }
+                        result
+                    })
+                },
+            };
+        burrata_service::handlers::register_task_context(&FIXTURE);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        config.use_memory_credentials();
+        let host = crate::start(config).await.unwrap();
+        let remote = RemoteState::new(
+            host.service.clone(),
+            host.devices.clone(),
+            RemotePolicy {
+                remote_manage: false,
+            },
+            host.web.signer(),
+        );
+        let perms = crate::guest_access::GuestPermissions {
+            search_online: true,
+            library_access: Some(crate::guest_access::GuestLibraryAccess {
+                saved_library: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (_, token) = host
+            .devices
+            .create_guest("guest-radio-lyrics", Tier::Read, None, Some(perms.clone()))
+            .unwrap();
+        let device = host.devices.authenticate(&token).unwrap();
+
+        let audio = dir.path().canonicalize().unwrap().join("fixture.flac");
+        let bytes = b"synthetic audio identity fixture";
+        std::fs::write(&audio, bytes).unwrap();
+        std::fs::write(audio.with_extension("lrc"), "[00:01] Shared file fixture").unwrap();
+        let track = Track {
+            id: "local:radio-lyrics-fixture".into(),
+            provider: "local".into(),
+            provider_id: "radio-lyrics-fixture".into(),
+            title: "Shared fixture".into(),
+            artist: "Shared fixture artist".into(),
+            duration_seconds: Some(180.),
+            ..Default::default()
+        };
+        let store = &host.service.ctx.store;
+        store.save_track(&track).unwrap();
+        store
+            .save_asset(&LocalAsset {
+                id: "asset-radio-lyrics-fixture".into(),
+                recording_id: track.id.clone(),
+                path: audio.to_str().unwrap().into(),
+                hash: format!("{:x}", Sha256::digest(bytes)),
+                source_codec: "flac".into(),
+                final_codec: "flac".into(),
+                source_bitrate: None,
+                final_bitrate: None,
+                sample_rate: None,
+                channels: None,
+                bit_depth: None,
+                duration_seconds: track.duration_seconds,
+                size_bytes: None,
+                bitrate_origin: None,
+                processing: "fixture".into(),
+                track: track.clone(),
+            })
+            .unwrap();
+
+        let read = async |visible: Value| {
+            let call = serde_json::from_value(json!({
+                "name": "get_lyrics", "arguments": {"visibleTrack": visible}
+            }))
+            .unwrap();
+            gated_call(
+                &mut None, &remote, &device, &call, false, None, false, false,
+            )
+            .await
+        };
+        let record = ApiRecord {
+            track_name: "Public fixture song".into(),
+            artist_name: "Public fixture artist".into(),
+            album_name: None,
+            duration: 200.,
+            instrumental: false,
+            synced_lyrics: Some("[00:01] Public radio fixture".into()),
+            plain_lyrics: None,
+        };
+        let stored = RADIO_FIXTURE
+            .scope(
+                (record.clone(), None),
+                read(json!({
+                    "trackId": track.id, "trackName": track.title,
+                    "artistName": track.artist, "durationSeconds": 180.
+                })),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stored["provider"], "localLrc");
+        assert_eq!(stored["lines"][0]["text"], "Shared file fixture");
+
+        let visible = json!({
+            "trackId": track.id, "trackName": "Public fixture song",
+            "artistName": "Public fixture artist", "radio": true, "durationSeconds": 0.
+        });
+        let radio = RADIO_FIXTURE
+            .scope((record.clone(), None), read(visible.clone()))
+            .await
+            .unwrap();
+        assert_eq!(radio["plainLyrics"], "Public radio fixture");
+        assert_eq!(radio["status"], "unsynced");
+
+        let error = RADIO_FIXTURE
+            .scope(
+                (record, Some((host.devices.clone(), perms.clone()))),
+                read(visible),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::TokenScopeDenied);
+        assert!(host.devices.paused(&device.id));
+        assert_eq!(host.devices.guest_permissions(&device.id), Some(perms));
+        host.shutdown().await;
+    }
 
     #[tokio::test]
     async fn a_device_that_vanished_during_event_setup_ends_the_subscription() {
