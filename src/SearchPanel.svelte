@@ -689,7 +689,7 @@
       describedby: unsupported ? "unsupported-result-kinds" : undefined,
       title: unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined,
     };
-  }), availableDestinations));
+  }), availableDestinations, "music"));
   // On a phone the result types move into the results bar after submission.
   const phoneTypes = $derived(Boolean(phone && submitted && discoveryTypes.length > 1));
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource

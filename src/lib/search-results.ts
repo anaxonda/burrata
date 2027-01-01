@@ -58,12 +58,24 @@ export const MUSIC_DISCOVERY_TYPES = [{ id: "all", label: "All" }, ...RESULT_TYP
 const DISCOVERY_DESTINATIONS = [
   { id: "radio", label: "Radio" }, { id: "concerts", label: "Concerts" }, { id: "venues", label: "Venues" }, { id: "works", label: "Works" },
 ] as const;
-type DiscoveryDestinationItem = (typeof DISCOVERY_DESTINATIONS)[number];
+type DiscoveryDestinationItem = (typeof DISCOVERY_DESTINATIONS)[number] & { dividerBefore?: boolean };
 export type DiscoveryDestination = DiscoveryDestinationItem["id"];
 export type MusicDiscoveryType = (typeof MUSIC_DISCOVERY_TYPES)[number]["id"];
 
-export function discoveryTypeItems<T>(musicTypes: readonly T[], destinations: readonly DiscoveryDestination[]): readonly (T | DiscoveryDestinationItem)[] {
-  return [...musicTypes.slice(0, 1), ...DISCOVERY_DESTINATIONS.filter(item => destinations.includes(item.id)), ...musicTypes.slice(1)];
+export function discoveryTypeItems<T>(
+  musicTypes: readonly T[],
+  destinations: readonly DiscoveryDestination[],
+  context: "music" | "discovery" = "discovery",
+): readonly (T | DiscoveryDestinationItem)[] {
+  const pages = DISCOVERY_DESTINATIONS.filter(item => destinations.includes(item.id));
+  // The first few controls are the only ones visible without a swipe on a
+  // phone. Keep ordinary result types together in Search. On a discovery
+  // page keep the neighbouring pages and the way back to All within reach.
+  if (context === "music") {
+    const [first, ...rest] = pages;
+    return first ? [...musicTypes, { ...first, dividerBefore: musicTypes.length > 0 }, ...rest] : musicTypes;
+  }
+  return [...musicTypes.slice(0, 1), ...pages, ...musicTypes.slice(1)];
 }
 
 export function isDiscoveryDestination(id: string): id is DiscoveryDestination {

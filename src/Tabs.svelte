@@ -2,7 +2,16 @@
   // The one tab strip: role=tablist/tab with aria-selected, roving tabindex and arrow keys. Wide layouts wrap; phone
   // widths scroll sideways (phone-layout.css, `.section-switcher`); it never turns into a <select>.
   import type { Snippet } from "svelte";
-  export interface TabItem { id: string; label: string; disabled?: boolean; title?: string; /** Small dot after the label (for example "update available"). */ badge?: string; describedby?: string }
+  export interface TabItem {
+    id: string;
+    label: string;
+    disabled?: boolean;
+    title?: string;
+    /** Small dot after the label (for example "update available"). */
+    badge?: string;
+    describedby?: string;
+    dividerBefore?: boolean;
+  }
   let { items, value, onchange, label, class: className = "", orientation = "horizontal", tab }: {
     items: readonly TabItem[]; value: string; onchange: (id: string) => void;
     /** Accessible name of the tab list. */
@@ -36,7 +45,7 @@
 <div class={`tabs-strip section-switcher ${className}`} role="tablist" aria-label={label} aria-orientation={orientation} bind:this={list}>
   {#each items as item (item.id)}
     <button type="button" role="tab" data-tab-id={item.id} aria-selected={item.id === value} aria-disabled={item.disabled ? "true" : undefined} disabled={item.disabled}
-      aria-describedby={item.describedby} title={item.title} tabindex={item.id === focusable ? 0 : -1}
+      class:divider-before={item.dividerBefore} aria-describedby={item.describedby} title={item.title} tabindex={item.id === focusable ? 0 : -1}
       onclick={() => { if (!item.disabled && item.id !== value) onchange(item.id); }} onkeydown={event => keydown(event, item.id)}>
       {#if tab}{@render tab(item)}{:else}{item.label}{/if}{#if item.badge}<span class="tab-badge" role="img" aria-label={item.badge}></span>{/if}
     </button>
@@ -44,5 +53,15 @@
 </div>
 
 <style>
+  .tabs-strip[aria-orientation="horizontal"] .divider-before { position: relative; margin-inline-start: .75rem; }
+  .tabs-strip[aria-orientation="horizontal"] .divider-before::before {
+    content: "";
+    position: absolute;
+    inset-block: 20%;
+    inset-inline-start: -.55rem;
+    width: 1px;
+    background: var(--border);
+    pointer-events: none;
+  }
   .tab-badge { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
 </style>

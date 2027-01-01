@@ -51,6 +51,9 @@ describe("SearchPanel on a phone", () => {
     expect(types.querySelector('[data-tab-id="tracks"]')).not.toBeNull();
     const radio = types.querySelector<HTMLButtonElement>('[data-tab-id="radio"]')!;
     expect(radio.textContent?.trim()).toBe("Radio");
+    expect(radio.classList.contains("divider-before")).toBe(true);
+    expect([...types.querySelectorAll("[data-tab-id]")].slice(0, 2).map(el => el.getAttribute("data-tab-id")))
+      .toEqual(["all", "tracks"]);
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "Evening jazz";
     input.dispatchEvent(new Event("input", { bubbles: true }));
