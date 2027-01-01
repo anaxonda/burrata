@@ -356,7 +356,8 @@ pub fn station_shareability(store: &Store) -> Result<Vec<(RadioStation, bool)>, 
             let verified = builtins
                 .iter()
                 .any(|s| s.id == row.id && s.stream_url == row.stream_url)
-                || (is_directory_station_id(&row.id) && public.contains(&station_fingerprint(&row)));
+                || (is_directory_station_id(&row.id)
+                    && public.contains(&station_fingerprint(&row)));
             let shareable = verified
                 && guest_url(&row.stream_url)
                 && guest_link(&row.source_url, false)
