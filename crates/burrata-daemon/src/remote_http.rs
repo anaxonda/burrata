@@ -2333,12 +2333,24 @@ mod tests {
             )
             .unwrap();
         let (_, owner_token) = host.devices.create("Paired owner", Tier::Manage).unwrap();
+        let channel_id = "UC1234567890123456789012";
+        // A version-1 channel cursor with offset 20 and page size 20.
+        let cursor = "eyJ2ZXJzaW9uIjoxLCJjaGFubmVsX2lkIjoiVUMxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyIiwib2Zmc2V0IjoyMCwibGltaXQiOjIwfQ";
+        let seed = burrata_core::models::Candidate {
+            id: "youtube:abcdefghijk".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=abcdefghijk".into(),
+            title: "Fixture song".into(),
+            ..Default::default()
+        };
 
         for (name, args, reply) in [
             (
                 "browse_youtube_channel_videos",
-                json!({"ownerId":"UC1234567890123456789012","cursor":"synthetic-next"}),
-                json!({"tracks":[{"title":"Synthetic catalog result"}],"nextCursor":"page-after-result"}),
+                json!({"ownerId":channel_id,"cursor":cursor,"limit":20}),
+                json!({"channelId":channel_id,"title":"Synthetic catalog result",
+                    "url":format!("https://www.youtube.com/channel/{channel_id}/videos"),
+                    "tracks":[],"nextCursor":null,"complete":true,"warnings":[]}),
             ),
             (
                 "load_youtube_video_description",
@@ -2357,7 +2369,7 @@ mod tests {
             ),
             (
                 "get_song_radio",
-                json!({"candidate":{"id":"youtube:abcdefghijk"},"track":{"title":"Song","artist":"Artist"}}),
+                json!({"candidate":seed,"track":{"title":"Fixture song","artist":"Fixture artist"}}),
                 json!({"tracks":[{"title":"Synthetic catalog result"}]}),
             ),
             (

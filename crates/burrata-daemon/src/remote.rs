@@ -1208,7 +1208,10 @@ mod tests {
     /// denied, and the two lists never overlap, so `gate` and `guest_allows` cannot drift apart.
     #[test]
     fn gate_and_the_guest_allow_list_stay_in_sync() {
-        use crate::guest_access::{gate, GuestPermissions};
+        use crate::guest_access::{
+            catalog_fixtures::{public_artist, public_release},
+            gate, GuestPermissions,
+        };
         let everything: GuestPermissions = serde_json::from_value(json!({
             "libraryAccess": {"savedLibrary": true, "jellyfin": true, "subsonic": true,
                               "playlists": {"mode": "all"}},
@@ -1220,7 +1223,7 @@ mod tests {
         let args = json!({
             "track": {"title": "T", "artist": "A"},
             "visibleTrack": {"trackName": "T", "artistName": "A", "durationSeconds": 1},
-            "trackId": "youtube:x", "ids": ["youtube:x"], "collectionId": "p", "collectionIds": ["p"],
+            "trackId": "youtube:abcdefghijk", "ids": ["youtube:abcdefghijk"], "collectionId": "p", "collectionIds": ["p"],
             "stationId":"shared:main","playlistId": "p", "view": "collection", "provider": "musicbrainz",
             "sourceIds": ["youtube"], "providers": ["youtube"], "query": "q"
         });
@@ -1242,9 +1245,26 @@ mod tests {
                     if matches!(*name, "get_library_entity" | "list_library_entity_tracks") {
                         args = json!({"id": "guest-album:x"});
                     }
-                    if *name == "ui_list_library_entities" {
-                        args = json!({"kind": "album"});
-                    }
+                    args = match *name {
+                        "ui_list_library_entities" => json!({"kind":"album"}),
+                        "get_artist_artwork"
+                        | "get_artist_collaborations"
+                        | "get_artist_discography"
+                        | "get_artist_profile"
+                        | "get_artist_releases"
+                        | "get_artist_tracks" => json!({"artist":public_artist()}),
+                        "get_artist_top_tracks" => {
+                            json!({"artist":{"provider":"youtube-music","id":"UC1234567890123456789012"}})
+                        }
+                        "catalog_artist_crosswalk" => {
+                            json!({"artist":public_artist(),"name":"Fixture artist"})
+                        }
+                        "get_release_tracks" => json!({"release":public_release()}),
+                        "get_release_editions" => {
+                            json!({"release":public_release(),"artist":public_artist()})
+                        }
+                        _ => args,
+                    };
                     gate(&everything, spec, &args).is_ok()
                 });
             let listed = INTENTIONALLY_DENIED.contains(name);

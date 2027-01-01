@@ -1345,6 +1345,28 @@ pub fn may_stream(
 }
 
 #[cfg(test)]
+pub(crate) mod catalog_fixtures {
+    use serde_json::{json, Value};
+
+    pub(crate) const SPOTIFY_ID: &str = "0123456789abcdefghijkl";
+
+    pub(crate) fn public_artist() -> Value {
+        json!({"provider":"musicbrainz","id":"550e8400-e29b-41d4-a716-446655440000"})
+    }
+
+    pub(crate) fn public_release() -> Value {
+        json!({
+            "release":{"provider":"musicbrainz","id":"550e8400-e29b-41d4-a716-446655440001"},
+            "title":"Spotify sessions",
+            "year":null,"releaseDate":null,"country":null,"label":null,
+            "catalogNumber":null,"format":null,"primaryType":null,"trackCount":null,
+            "tracks":[],"credits":[],
+            "sourceUrl":"https://musicbrainz.org/release/550e8400-e29b-41d4-a716-446655440001"
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn a_guest_searches_only_named_public_catalogs_and_names_the_radio_song() {
@@ -2052,12 +2074,14 @@ mod tests {
             search_online: true,
             ..spotify.clone()
         };
-        let artist = json!({"provider":"musicbrainz","id":"r"});
+        use super::catalog_fixtures::{public_artist, public_release, SPOTIFY_ID};
+        let artist = public_artist();
+        let release = public_release();
         for name in SPOTIFY_ACCOUNT_TOOLS {
-            let args = if *name == "get_remote_track" {
-                json!({"provider":"spotify","trackId":"r"})
-            } else {
-                json!({"artistId":"r","albumId":"r"})
+            let args = match *name {
+                "get_remote_track" => json!({"provider":"spotify","trackId":SPOTIFY_ID}),
+                "get_remote_album_tracks" => json!({"albumId":SPOTIFY_ID}),
+                _ => json!({"artistId":SPOTIFY_ID}),
             };
             assert!(!ok(&public, name, args.clone()), "{name} uses Spotify");
             assert!(ok(&spotify, name, args), "{name} accepts Spotify Search");
@@ -2065,7 +2089,7 @@ mod tests {
         assert!(!ok(
             &both,
             "get_remote_track",
-            json!({"provider":"musicbrainz","trackId":"r"})
+            json!({"provider":"musicbrainz","trackId":SPOTIFY_ID})
         ));
         for (name, args) in [
             (
@@ -2076,13 +2100,10 @@ mod tests {
                 "get_artist_artwork",
                 json!({"artist":artist,"name":"Spotify sessions"}),
             ),
-            (
-                "get_release_tracks",
-                json!({"release":{"release":{"provider":"musicbrainz","id":"r"},"title":"Spotify sessions"}}),
-            ),
+            ("get_release_tracks", json!({"release":release})),
             (
                 "get_release_editions",
-                json!({"release":{"release":{"provider":"discogs","id":"r"},"title":"Spotify sessions"},"artist":artist}),
+                json!({"release":release,"artist":artist}),
             ),
             ("search_albums", json!({"query":"Spotify sessions"})),
             ("search_artists", json!({"query":"Spotify sessions"})),
@@ -2104,37 +2125,45 @@ mod tests {
                 "{name}: text cannot substitute for Search online"
             );
         }
-        let spotify_artist = json!({"provider":"spotify","id":"r"});
+        let spotify_artist = json!({"provider":"spotify","id":SPOTIFY_ID});
         let pure_spotify = json!({"artist":spotify_artist, "name":"MusicBrainz catalog"});
         assert!(ok(&spotify, "get_artist_artwork", pure_spotify.clone()));
-        assert!(ok(
+        assert!(ok(&both, "catalog_artist_crosswalk", pure_spotify.clone()));
+        assert!(!ok(
             &spotify,
+            "catalog_artist_crosswalk",
+            pure_spotify.clone()
+        ));
+        assert!(!ok(
+            &public,
             "catalog_artist_crosswalk",
             pure_spotify.clone()
         ));
         assert!(!ok(&public, "get_artist_artwork", pure_spotify.clone()));
         assert!(!ok(&both, "get_artist_profile", pure_spotify));
+        assert!(!ok(
+            &both,
+            "catalog_artist_crosswalk",
+            json!({"artist":{"id":SPOTIFY_ID},"name":"Fixture artist"})
+        ));
         let mixed = json!({"artist":artist,"origin":spotify_artist});
         assert!(!ok(&public, "get_artist_artwork", mixed.clone()));
         assert!(!ok(&spotify, "get_artist_artwork", mixed.clone()));
         assert!(ok(&both, "get_artist_artwork", mixed));
+        let mut spotify_release = release.clone();
+        spotify_release["release"] = json!({"provider":"spotify","id":SPOTIFY_ID});
+        let mut ambiguous_release = release.clone();
+        ambiguous_release["provider"] = json!("discogs");
+        let mut private_release = release;
+        private_release["release"] = json!({"provider":"library","id":"host-release"});
         for (name, invalid) in [
             (
                 "get_artist_artwork",
                 json!({"artist":artist,"origin":{"provider":"library","id":"r"}}),
             ),
-            (
-                "get_release_tracks",
-                json!({"release":{"release":{"provider":"spotify","id":"r"}}}),
-            ),
-            (
-                "get_release_tracks",
-                json!({"release":{"provider":"musicbrainz","release":{"provider":"discogs","id":"r"}}}),
-            ),
-            (
-                "get_release_tracks",
-                json!({"release":{"release":{"provider":"library","id":"r"},"title":"Spotify sessions"}}),
-            ),
+            ("get_release_tracks", json!({"release":spotify_release})),
+            ("get_release_tracks", json!({"release":ambiguous_release})),
+            ("get_release_tracks", json!({"release":private_release})),
         ] {
             assert!(
                 !ok(&both, name, invalid),
@@ -2518,21 +2547,22 @@ mod tests {
 
     #[test]
     fn junco_guest_allow_deny_matrix() {
+        use super::catalog_fixtures::{public_artist, public_release};
         let p = junco();
         let named = json!({"track": {"title": "T", "artist": "A"}});
         let lyrics =
             json!({"visibleTrack": {"trackName": "T", "artistName": "A", "durationSeconds": 1}});
         for (name, args) in [
-            (
-                "get_release_tracks",
-                json!({"release": {"provider": "musicbrainz", "id": "r"}}),
-            ),
-            ("get_artist_profile", json!({})),
-            ("search_albums", json!({})),
+            ("get_release_tracks", json!({"release":public_release()})),
+            ("get_artist_profile", json!({"artist":public_artist()})),
+            ("search_albums", json!({"query":"Fixture album"})),
             ("get_capabilities", json!({})),
-            ("get_track", json!({"trackId": "youtube:x"})),
+            ("get_track", json!({"trackId": "youtube:abcdefghijk"})),
             ("get_lyrics", lyrics.clone()),
-            ("select_lyric_candidate", lyrics.clone()),
+            (
+                "select_lyric_candidate",
+                json!({"visibleTrack":lyrics["visibleTrack"],"scopeId":"guest","candidateId":"42"}),
+            ),
             ("resolve_track_album", named.clone()),
             ("get_cached_track_album", named.clone()),
             ("browse_jellyfin", json!({})),
@@ -2544,6 +2574,11 @@ mod tests {
             ("get_remote_track", json!({})),
             ("get_remote_artist", json!({"artistId": "r"})),
             ("preview_artist_links", json!({})),
+            ("get_artist_profile", json!({})),
+            (
+                "get_release_tracks",
+                json!({"release":public_release()["release"]}),
+            ),
             ("get_lyrics", json!({})),
             (
                 "select_lyric_candidate",
