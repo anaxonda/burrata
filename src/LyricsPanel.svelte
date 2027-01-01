@@ -982,7 +982,7 @@
       if (!translation && !(current.status === "unsynced" && pairAlternatingLines && sourceTranslationEnabled)) void translateLoadedLyrics();
     });
   });
-  /** The translation toggle: header button here, and "Translate lyrics" in the Now Playing menu (window event). */
+  /** The translation toggle of the header button. */
   function toggleTranslation() {
     showTranslation = !showTranslation;
     if (!showTranslation && translating) {
