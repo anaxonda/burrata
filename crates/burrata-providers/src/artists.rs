@@ -365,7 +365,7 @@ pub struct ArtistCredentials {
 #[derive(Clone)]
 struct Endpoints {
     musicbrainz: String,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     lidarr: String,
     discogs: String,
     lastfm: String,
@@ -405,6 +405,8 @@ impl ArtistService {
                 musicbrainz: MUSICBRAINZ.into(),
                 #[cfg(test)]
                 lidarr: "http://127.0.0.1:1/".into(),
+                #[cfg(all(feature = "test-support", not(test)))]
+                lidarr: crate::lidarr_metadata::BASE.into(),
                 discogs: DISCOGS.into(),
                 lastfm: LASTFM.into(),
                 cover_art: COVER_ART.into(),
@@ -418,6 +420,7 @@ impl ArtistService {
         self.endpoints.musicbrainz = format!("{origin}/ws/2");
         self.endpoints.monochrome = origin.to_owned();
         self.endpoints.discogs = origin.to_owned();
+        self.endpoints.lidarr = format!("{origin}/lidarr/");
     }
 
     async fn get_json(
@@ -682,11 +685,11 @@ impl ArtistService {
     }
 
     async fn lidarr_get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             crate::lidarr_metadata::get_at(&self.client, &self.endpoints.lidarr, path, query).await
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             crate::lidarr_metadata::get(&self.client, path, query).await
         }

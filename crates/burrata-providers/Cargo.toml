@@ -51,6 +51,10 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 axum = "0.8"
 tokio = { version = "1", features = ["full", "test-util"] }
 
+[[test]]
+name = "mb_fallback"
+required-features = ["test-support"]
+
 [features]
 # Exposes cfg(test) fixtures (match observer parity) to the app's tests.
 test-support = []

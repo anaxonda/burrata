@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
-const BASE: &str = "https://api.lidarr.audio/api/v0.4/";
+pub(crate) const BASE: &str = "https://api.lidarr.audio/api/v0.4/";
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const REQUEST_BUDGET: Duration = Duration::from_millis(1500);
 static REQUEST_SLOTS: Semaphore = Semaphore::const_new(4);
