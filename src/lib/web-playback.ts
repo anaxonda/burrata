@@ -249,6 +249,7 @@ export const PAUSED_AWAKE_MS = 10 * 60_000;
 export class WebPlaybackBackend implements PlaybackBackend {
   private queue: Track[] = [];
   private entryIds: string[] = [];
+  private pauseAfterEntryId: string | null = null;
   private userQueued = new Set<string>();
   private index = -1;
   private contextName: string | null = null;
@@ -361,6 +362,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       engine: "native",
       revision: this.revision,
       naturalQueueEnd: this.naturalQueueEnd,
+      pauseAfterEntryId: this.pauseAfterEntryId,
       diagnostics: {},
       generation: this.generation,
       seekSerial: this.seekSerial,
@@ -427,6 +429,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (!play) this.stopSilence();
     const queue = Array.isArray(session.queue) ? session.queue : [];
     this.queue = queue;
+    this.pauseAfterEntryId = null;
     this.entryIds = queue.map(randomUuid);
     this.userQueued.clear();
     this.index = queue.length ? Math.min(Math.max(0, session.index), queue.length - 1) : -1;
@@ -454,6 +457,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         const tracks = command.tracks ?? [];
         if (!tracks.length) return;
         this.queue = [...tracks];
+        this.pauseAfterEntryId = null;
         this.entryIds = tracks.map(randomUuid);
         this.userQueued.clear();
         this.contextName = command.contextName ?? null;
@@ -492,6 +496,10 @@ export class WebPlaybackBackend implements PlaybackBackend {
           if (this.standby.entryId === command.expectedEntryId) this.release(this.standby);
         }
         if (command.index >= 0 && command.index < this.queue.length) {
+          if (!this.shuffle && this.pauseAfterEntryId && command.index > this.index) {
+            const marked = this.entryIds.indexOf(this.pauseAfterEntryId);
+            if (marked >= this.index && marked < command.index) this.pauseAfterEntryId = null;
+          }
           await this.load(command.index, { position: 0, autoplay: true, remember: true });
         }
         return;
@@ -503,6 +511,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
         return this.reorder(command.from, command.to, command.expectedQueueRevision);
       case "sort_upcoming":
         return this.sortUpcoming(command.field, command.direction);
+      case "pause_after":
+        this.setPauseAfter(command.entryId);
+        return this.snapshot();
       case "pause":
         this.pause();
         return;
@@ -533,6 +544,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         return;
       case "restore": {
         this.queue = [...command.tracks];
+        this.pauseAfterEntryId = null;
         this.entryIds = command.tracks.map(randomUuid);
         this.userQueued.clear();
         this.queueRevision++;
@@ -671,10 +683,31 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   // ------------------------------------------------------------ ordering
 
-  private chooseNext(): number | null {
+  private pauseAfterCurrent(): boolean {
+    return this.pauseAfterEntryId !== null && this.pauseAfterEntryId === this.entryIds[this.index];
+  }
+
+  private setPauseAfter(entryId: string | null): void {
+    if (entryId !== null) {
+      const index = this.entryIds.indexOf(entryId);
+      if (!entryId || index < 0 || (!this.shuffle && index < this.index) || isStationPlaybackTrack(this.queue[index]) ||
+          (index === this.index && ["ended", "failed"].includes(this.status))) {
+        throw new Error("Choose a playable queue entry");
+      }
+    }
+    const wasCurrent = this.pauseAfterCurrent();
+    this.pauseAfterEntryId = entryId;
+    // A background browser can start a prepared element on its own. Keep
+    // the shuffle plan, but withdraw the stream and any pending signature.
+    if (this.pauseAfterCurrent()) this.release(this.standby);
+    else if (wasCurrent && !this.paused) void this.preloadNext();
+    this.publish(false);
+  }
+
+  private chooseNext(ignoreRepeatOne = false): number | null {
     const length = this.queue.length;
     if (!length) return null;
-    if (this.repeat === "one") return this.index;
+    if (!ignoreRepeatOne && this.repeat === "one") return this.index;
     if (this.shuffle) {
       const candidates = this.entryIds.map((id, i) => ({ id, i })).filter(({ id }) => !this.played.has(id));
       // Keep the entry that was already preloaded so the handover plays what was prepared.
@@ -716,6 +749,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       const current = keep >= 0 ? { track: this.queue[keep], id: this.entryIds[keep] } : null;
       this.queue = current ? [current.track, ...added] : [...added];
       this.entryIds = current ? [current.id, ...ids] : [...ids];
+      if (this.pauseAfterEntryId !== current?.id) this.pauseAfterEntryId = null;
       this.userQueued = new Set([...this.userQueued].filter((id) => id === current?.id));
       this.index = current ? 0 : this.index;
       this.contextName = command.contextName ?? this.contextName;
@@ -771,6 +805,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (removedCurrent && refused) drop.delete(this.index);
     this.queue = this.queue.filter((_, i) => !drop.has(i));
     this.entryIds = this.entryIds.filter((_, i) => !drop.has(i));
+    if (this.pauseAfterEntryId && !this.entryIds.includes(this.pauseAfterEntryId)) this.pauseAfterEntryId = null;
     this.queueRevision++;
     if (removedCurrent && refused) {
       this.index = this.entryIds.indexOf(currentId);
@@ -998,7 +1033,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private async preloadNext(): Promise<void> {
     // A preload would compete for the conversion the current track is waiting for.
-    if (this.disposed || this.busyRetries || this.settling) return;
+    if (this.disposed || this.busyRetries || this.settling || this.pauseAfterCurrent()) return;
     const planned = this.plannedNext;
     if (!planned || planned === this.entryIds[this.index]) return;
     if (this.standby.entryId === planned && !this.linkExpired(this.standby)) return;
@@ -1020,10 +1055,12 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private async load(index: number, options: { position: number; autoplay: boolean; remember?: boolean; renew?: boolean }): Promise<void> {
     if (index < 0 || index >= this.queue.length) return;
+    if (index !== this.index && this.pauseAfterCurrent()) this.pauseAfterEntryId = null;
     if (options.remember && this.index >= 0 && this.index !== index) this.history.push(this.entryIds[this.index]);
     this.index = index;
     const entryId = this.entryIds[index];
     const track = this.queue[index];
+    if (this.pauseAfterCurrent() && this.standby.entryId !== entryId) this.release(this.standby);
     // Live radio has no past to return to.
     const position = isStationPlaybackTrack(track) ? 0 : options.position;
     this.played.add(entryId);
@@ -1255,6 +1292,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.release(slot);
     this.message = worthTryingAgain(message) || message.endsWith(aiUnavailable) ? message : HOST_BUSY_TEXT;
     this.paused = true;
+    if (this.pauseAfterCurrent()) this.pauseAfterEntryId = null;
     this.status = "failed";
     this.publish();
   }
@@ -1283,6 +1321,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const playing = !this.paused;
     this.message = message;
     this.paused = true;
+    if (this.pauseAfterCurrent()) this.pauseAfterEntryId = null;
     this.status = "failed";
     this.consecutiveFailures++;
     // Like the native engine, skip a bad track unless everything is failing.
@@ -1316,8 +1355,19 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private async onEnded(): Promise<void> {
     // Safari can take a decoding fault in the middle of an Opus file for its end.
     const slot = this.current;
+    // A queued DOM event may belong to a URL that the same element
+    // has since dropped, sought away from or replaced.
+    if (this.paused || slot.audio.ended === false || slot.entryId !== this.entryIds[this.index]) return;
     if (slot.endedEarly(slot.info)) {
       await this.reloadAsAac(this.position(), true);
+      return;
+    }
+    if (this.pauseAfterCurrent()) {
+      this.pauseAfterEntryId = null;
+      // Skip repeat-one once. At the end of a non-looping queue, leave
+      // this entry selected for replay without starting radio continuation.
+      const next = this.chooseNext(true) ?? this.index;
+      await this.load(next, { position: 0, autoplay: false, remember: true });
       return;
     }
     await this.advance(false);
@@ -1345,7 +1395,10 @@ export class WebPlaybackBackend implements PlaybackBackend {
       if (next === null) next = this.queue.length > 1 ? (this.index + 1) % this.queue.length : null;
     }
     if (next === null) {
-      if (userInitiated) return;
+      if (userInitiated) {
+        if (this.pauseAfterCurrent()) this.setPauseAfter(null);
+        return;
+      }
       this.paused = true;
       this.naturalQueueEnd = true;
       this.status = "ended";
@@ -1459,6 +1512,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private stop(): void {
     this.stopAudio();
     this.stopSilence();
+    this.pauseAfterEntryId = null;
     this.paused = true;
     this.status = "idle";
     this.lastPosition = 0;

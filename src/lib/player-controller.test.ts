@@ -12,7 +12,7 @@ const track: Track = { id: "a", provider: "local", providerId: "a", sourceUrl: "
 
 it("passes native commands, identity guards, acknowledgements and cancellation through unchanged", async () => {
   const ack = { revision: 8, queue: [track], queueTotal: 23, queueOffset: 5, queueEntryIds: ["e"],
-    currentIndex: 5, entryId: "e", generation: 2, track, canSeek: true, canVolume: true };
+    currentIndex: 5, entryId: "e", pauseAfterEntryId: null, generation: 2, track, canSeek: true, canVolume: true };
   const invoke = vi.fn().mockResolvedValue(ack);
   const handlers = new Map<string, (event: { payload: unknown }) => void>();
   const listen = async <T>(name: string, handler: (event: { payload: T }) => void) => {
@@ -30,6 +30,7 @@ it("passes native commands, identity guards, acknowledgements and cancellation t
   await player.command(play, signal);
   expect(invoke).toHaveBeenLastCalledWith("playback_command", { command: play, signal });
   const commands: NativeCommand[] = [
+    { action: "pause_after", entryId: "e" }, { action: "pause_after", entryId: null },
     { action: "seek", position: 4, expectedEntryId: "e" },
     { action: "select", index: 5, expectedEntryId: "e", expectedQueueRevision: 3 },
     { action: "reorder", from: 6, to: 7, expectedQueueRevision: 3 },
@@ -107,12 +108,16 @@ it("uses the listening guest's web player and never falls back to local commands
     await player.command({ action: "pause" });
     expect(player.state).toMatchObject({ queueTotal: 3, paused: true, track });
     expect(new Set(player.state?.queueEntryIds).size).toBe(3);
+    const entryId = player.state!.queueEntryIds![1];
+    await player.command({ action: "pause_after", entryId });
+    expect(player.state?.pauseAfterEntryId).toBe(entryId);
     const command = vi.spyOn(backend, "command");
     for (page of [pageCapabilities(true, null), pageCapabilities("party", null),
       { ...pageCapabilities(false, null), profile: "delegated" as const }]) {
       expect(player.actions).toEqual(page.profile === "listening"
         ? { pause: { label: "Pause" }, stop: { label: "Stop" } } : {});
       await expect(player.command({ action: "resume" })).rejects.toThrow("Playback unavailable");
+      await expect(player.command({ action: "pause_after", entryId: null })).rejects.toThrow();
       await expect(player.command({ action: "queue", tracks: [track], mode: "next" })).rejects.toThrow();
     }
     expect(command).not.toHaveBeenCalled();

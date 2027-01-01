@@ -4,7 +4,7 @@ import type { PartySkip, PartyYou } from "./party";
 import type { NativePlaybackSnapshot } from "./types";
 
 export type PlayerState = Pick<NativePlaybackSnapshot,
-  "track" | "entryId" | "position" | "duration" | "status" | "paused" | "queue" |
+  "track" | "entryId" | "pauseAfterEntryId" | "position" | "duration" | "status" | "paused" | "queue" |
   "queueEntryIds" | "queueOffset" | "currentIndex" | "queueRevision" | "revision"
 > & { connected: boolean; queueTotal: number; skip?: PartySkip; you?: PartyYou };
 
@@ -35,9 +35,9 @@ export class LocalPlayerController implements PlayerController {
   get state(): PlayerState | null {
     const snapshot = this.bridge.snapshot;
     if (!snapshot) return null;
-    const { track, entryId, position, duration, status, paused, queue, queueEntryIds,
+    const { track, entryId, pauseAfterEntryId, position, duration, status, paused, queue, queueEntryIds,
       queueOffset, currentIndex, queueRevision, revision, queueTotal } = snapshot;
-    return { track, entryId, position, duration, status, paused, queue, queueEntryIds,
+    return { track, entryId, pauseAfterEntryId, position, duration, status, paused, queue, queueEntryIds,
       queueOffset, currentIndex, queueRevision, revision, queueTotal: queueTotal ?? queue.length,
       connected: this.connected };
   }
@@ -76,7 +76,10 @@ export class LocalPlayerController implements PlayerController {
       actions.pause = { label: "Pause" };
       actions.stop = { label: "Stop" };
     }
-    if (page.pause) actions.resume = { label: "Play" };
+    if (page.pause) {
+      actions.resume = { label: "Play" };
+      if (snapshot?.pauseAfterEntryId !== undefined) actions.pause_after = { label: "Pause after" };
+    }
     if (page.skip === "direct") {
       actions.next = { label: "Next" };
       actions.previous = { label: "Previous" };

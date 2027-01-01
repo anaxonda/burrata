@@ -20,7 +20,7 @@ use std::{
     io::{BufReader, Read},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
         mpsc as std_mpsc, Arc,
     },
     thread::{self, JoinHandle},
@@ -252,6 +252,38 @@ pub struct FirstPcmGate {
     pub boundary_claimed: Arc<AtomicBool>,
 }
 
+/// A single queued voice has two contenders. The command path can
+/// withdraw it until the mixer commits to an overlap or a gapless handoff.
+/// ClearPreload alone is asynchronous and can arrive after the first frame.
+/// A voice entering an overlap also passes through activate(), so repeated
+/// claims by the same side are idempotent.
+#[derive(Clone, Debug, Default)]
+pub struct PreloadHandoff(Arc<AtomicU8>);
+
+impl PreloadHandoff {
+    const QUEUED: u8 = 0;
+    const ACTIVE: u8 = 1;
+    const WITHDRAWN: u8 = 2;
+
+    fn claim(&self, side: u8) -> bool {
+        match self
+            .0
+            .compare_exchange(Self::QUEUED, side, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => true,
+            Err(winner) => winner == side,
+        }
+    }
+
+    pub(crate) fn withdraw(&self) -> bool {
+        self.claim(Self::WITHDRAWN)
+    }
+
+    fn activate(&self) -> bool {
+        self.claim(Self::ACTIVE)
+    }
+}
+
 #[derive(Debug)]
 pub enum OutputCommand {
     Calibrate {
@@ -310,6 +342,7 @@ pub enum OutputCommand {
         initial_gain_db: f32,
     },
     PreloadWithNormalizationPlan {
+        handoff: PreloadHandoff,
         generation: u64,
         next_generation: u64,
         source: AudioSource,
@@ -857,6 +890,7 @@ impl AheadActivation {
 /// Only the decode worker takes `decoder`; the audio callback never locks it.
 #[derive(Default)]
 pub struct DecoderSession {
+    preload_handoff: Option<PreloadHandoff>,
     #[cfg(test)]
     ahead_fixture: std::sync::OnceLock<PathBuf>,
     prefix_start: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -1495,6 +1529,7 @@ fn run_worker(
         let mut initial_gain_db = 0.0_f32;
         let mut normalization_plan = None;
         let mut first_pcm_gate = None;
+        let mut preload_handoff = None;
         let mut crossfade_seconds = None;
         let command = match command {
             Ok(OutputCommand::LoadWithNormalization {
@@ -1555,6 +1590,7 @@ fn run_worker(
                 })
             }
             Ok(OutputCommand::PreloadWithNormalizationPlan {
+                handoff,
                 generation,
                 next_generation,
                 source,
@@ -1564,6 +1600,7 @@ fn run_worker(
                 crossfade_seconds: seconds,
             }) => {
                 normalization_plan = Some(plan);
+                preload_handoff = Some(handoff);
                 crossfade_seconds = seconds;
                 Ok(OutputCommand::Preload {
                     generation,
@@ -1768,6 +1805,7 @@ fn run_worker(
                             selected_gain_db,
                             normalization_plan,
                             preload_normalization.clone(),
+                            preload_handoff,
                             crossfade_seconds.map(|seconds| {
                                 (
                                     current.crossfade_queued.clone(),
@@ -2870,6 +2908,7 @@ fn append_source(
     initial_gain_db: f32,
     normalization_plan: Option<crate::loudness_manager::NativeNormalizationGainPlan>,
     preload_normalization_out: Arc<std::sync::Mutex<Option<QueuedNormalizationControl>>>,
+    preload_handoff: Option<PreloadHandoff>,
     crossfade_queue: Option<(
         Arc<std::sync::Mutex<Option<QueuedCrossfade>>>,
         Arc<AtomicBool>,
@@ -2896,7 +2935,10 @@ fn append_source(
         normalization_ramp_ms: normalization_ramp_ms.clone(),
         normalization_plan: shared_normalization_plan,
     });
-    let decoder_session = Arc::new(DecoderSession::default());
+    let decoder_session = Arc::new(DecoderSession {
+        preload_handoff,
+        ..Default::default()
+    });
     tap.ahead.bind_session(generation, &decoder_session);
     let ahead = tap
         .ahead
@@ -3380,7 +3422,19 @@ impl QueuedSamples {
                 value
             })
     }
+    fn claim_handoff(&self) -> bool {
+        self.decoder_session
+            .preload_handoff
+            .as_ref()
+            .is_none_or(PreloadHandoff::activate)
+    }
+
     fn activate(&mut self) -> bool {
+        if !self.claim_handoff() {
+            crate::stream_ahead::cancel_analysis(&self.cancelled);
+            self.exhausted = true;
+            return false;
+        }
         let Some(_gate) = try_activation_gate(&self.activation_gate) else {
             crate::stream_ahead::cancel_analysis(&self.cancelled);
             self.exhausted = true;
@@ -3665,6 +3719,12 @@ impl NativeCrossfadeSource {
             return;
         }
         if manual.is_some_and(|fade| fade.claimed.swap(true, Ordering::AcqRel)) {
+            return;
+        }
+        if !next.source.claim_handoff() {
+            crate::stream_ahead::cancel_analysis(&next.source.cancelled);
+            queued.take();
+            self.available.store(false, Ordering::Release);
             return;
         }
         let next = queued.take().expect("queued source was checked");
@@ -5924,6 +5984,65 @@ pub(crate) mod tests {
                 "panic and error cannot qualify as clean EOF"
             );
             assert_eq!(worker.join().is_err(), outcome == "panic");
+        }
+    }
+
+    #[test]
+    fn pause_after_withdrawal_beats_gapless_and_crossfade_without_a_worker_round_trip() {
+        for seconds in [0, 1] {
+            for withdraw in [false, true] {
+                let mut outgoing = queued_gain_fixture(4, 1, 0.);
+                outgoing.pending = vec![0.25; 8].into();
+                outgoing
+                    .duration_bits
+                    .store(2.0f64.to_bits(), Ordering::Release);
+                outgoing
+                    .decoder_session
+                    .decode_thread_finished
+                    .store(true, Ordering::Release);
+                let mut incoming = queued_gain_fixture(4, 1, 0.);
+                incoming.generation = 2;
+                incoming.active_generation = outgoing.active_generation.clone();
+                incoming.pending = vec![0.75; 8].into();
+                incoming
+                    .duration_bits
+                    .store(2.0f64.to_bits(), Ordering::Release);
+                let handoff = PreloadHandoff::default();
+                Arc::get_mut(&mut incoming.decoder_session)
+                    .unwrap()
+                    .preload_handoff = Some(handoff.clone());
+                let active = incoming.active_generation.clone();
+                let queued = Arc::new(std::sync::Mutex::new(Some(QueuedCrossfade {
+                    source: incoming,
+                    seconds,
+                    manual: None,
+                })));
+                let mut output = NativeCrossfadeSource::new(
+                    outgoing,
+                    queued,
+                    Arc::new(AtomicBool::new(true)),
+                    Arc::new(AtomicBool::new(false)),
+                );
+                // Last callback before the fade, or last outgoing frame.
+                let before = if seconds == 0 { 8 } else { 4 };
+                assert_eq!(
+                    output.by_ref().take(before).collect::<Vec<_>>(),
+                    vec![0.25; before]
+                );
+                if withdraw {
+                    assert!(handoff.withdraw());
+                    assert_eq!(output.collect::<Vec<_>>(), vec![0.25; 8 - before]);
+                    assert_eq!(active.load(Ordering::Acquire), 1);
+                } else {
+                    assert!(output.next().is_some());
+                    assert!(
+                        !handoff.withdraw(),
+                        "a committed transition cannot be marked retroactively"
+                    );
+                    assert_eq!(active.load(Ordering::Acquire), 2);
+                    assert_eq!(output.last(), Some(0.75));
+                }
+            }
         }
     }
 

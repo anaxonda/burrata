@@ -50,6 +50,108 @@ function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; tr
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("WebPlaybackBackend", () => {
+  describe("pause after a queue entry", () => {
+    it("withdraws the ready standby and waits for actual EOF, then resumes the successor once", async () => {
+      const { backend, audios } = setup();
+      await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+      await settle();
+      expect(audios[1].src).toContain("/b?");
+      const [a, b] = backend.snapshot().queueEntryIds!;
+      await backend.command({ action: "pause_after", entryId: a });
+      expect(audios[1].src).toBe("");
+      await backend.command({ action: "pause" });
+      audios[0].fire("ended");
+      await backend.command({ action: "seek", position: 99 });
+      await backend.command({ action: "resume" });
+      audios[0].currentTime = 101;
+      audios[0].fire("timeupdate");
+      expect(backend.snapshot()).toMatchObject({ pauseAfterEntryId: a, entryId: a, paused: false });
+      audios[0].fire("ended");
+      audios[0].fire("ended");
+      expect(backend.snapshot()).toMatchObject({
+        pauseAfterEntryId: null, entryId: b, position: 0, paused: true, status: "paused", naturalQueueEnd: false,
+      });
+      expect(audios.every(audio => audio.paused && !audio.src)).toBe(true);
+      audios[0].currentTime = 0; // A real element resets its clock on load().
+      await backend.command({ action: "resume" });
+      expect(backend.snapshot()).toMatchObject({ entryId: b, paused: false });
+      await backend.command({ action: "previous" });
+      expect(backend.snapshot().entryId).toBe(a);
+      backend.dispose();
+    });
+
+    it("follows a reordered duplicate, moves and cancels the marker and clears it on removal", async () => {
+      const { backend, audios } = setup();
+      await backend.command({ action: "play", tracks: [track("a"), track("a"), track("b")], index: 0 });
+      const [first, second, b] = backend.snapshot().queueEntryIds!;
+      await backend.command({ action: "pause_after", entryId: first });
+      await backend.command({ action: "pause_after", entryId: second });
+      await backend.command({ action: "reorder", from: 1, to: 2 });
+      expect(backend.snapshot()).toMatchObject({ pauseAfterEntryId: second, queueEntryIds: [first, b, second] });
+      await backend.command({ action: "remove", index: 2 });
+      expect(backend.snapshot().pauseAfterEntryId).toBeNull();
+      await backend.command({ action: "pause_after", entryId: first });
+      await backend.command({ action: "pause_after", entryId: null });
+      audios[0].fire("ended");
+      await settle();
+      expect(backend.snapshot()).toMatchObject({ entryId: b, paused: false });
+      backend.dispose();
+    });
+
+    it("keeps the shuffle plan, skips repeat-one once and suppresses final radio continuation", async () => {
+      const { backend, audios } = setup();
+      await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+      const [first, second] = backend.snapshot().queueEntryIds!;
+      await backend.command({ action: "shuffle", enabled: true });
+      await backend.command({ action: "repeat", mode: "one" });
+      await backend.command({ action: "pause_after", entryId: first });
+      audios[0].fire("ended");
+      expect(backend.snapshot()).toMatchObject({ entryId: second, paused: true, repeat: "one" });
+      await backend.command({ action: "repeat", mode: "off" });
+      await backend.command({ action: "resume" });
+      await backend.command({ action: "pause_after", entryId: second });
+      audios.find(audio => !audio.paused)!.fire("ended");
+      expect(backend.snapshot()).toMatchObject({ entryId: second, paused: true, naturalQueueEnd: false, position: 0 });
+      backend.dispose();
+    });
+
+    it("drops pending preparation, invalidates old events and skips explicitly without consuming a boundary", async () => {
+      const { backend, audios, signStream } = setup();
+      let resolve!: (signed: Awaited<ReturnType<typeof signStream>>) => void;
+      signStream.mockImplementationOnce(async () => ({ url: "/a", downloadUrl: "", expiresInSeconds: 3600 }))
+        .mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+      await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+      const [a, b] = backend.snapshot().queueEntryIds!;
+      await backend.command({ action: "pause_after", entryId: a });
+      resolve({ url: "/stale", downloadUrl: "", expiresInSeconds: 3600 });
+      await settle();
+      expect(audios[1].src).toBe("");
+      await backend.command({ action: "next" });
+      expect(backend.snapshot()).toMatchObject({ entryId: b, paused: false, pauseAfterEntryId: null });
+      await backend.command({ action: "pause_after", entryId: b });
+      await backend.command({ action: "play", tracks: [track("b")], index: 0 });
+      Object.assign(audios[0], { ended: false }).fire("ended");
+      expect(backend.snapshot()).toMatchObject({ paused: false, pauseAfterEntryId: null });
+      await expect(backend.command({ action: "pause_after", entryId: b })).rejects.toThrow();
+      backend.dispose();
+    });
+
+    it("does not arm an indefinite station or confuse failed lookup with EOF", async () => {
+      const { backend, signStream } = setup();
+      const station = track("radio:rb:x", { provider: "radio", provenance: { sourceKind: "radio" } });
+      await backend.command({ action: "restore", tracks: [track("a"), station], index: 0,
+        volume: 1, position: 0, repeat: "off", shuffle: false });
+      const [a, live] = backend.snapshot().queueEntryIds!;
+      await expect(backend.command({ action: "pause_after", entryId: live })).rejects.toThrow();
+      await backend.command({ action: "pause_after", entryId: a });
+      expect(signStream).not.toHaveBeenCalled();
+      signStream.mockRejectedValueOnce(new Error("no source"));
+      await backend.command({ action: "resume" });
+      expect(backend.snapshot()).toMatchObject({ pauseAfterEntryId: null, entryId: live, paused: false });
+      backend.dispose();
+    });
+  });
+
   describe("the silence under the songs on iOS", () => {
     const start = async () => {
       vi.useFakeTimers();
