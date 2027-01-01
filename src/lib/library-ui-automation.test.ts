@@ -67,10 +67,24 @@ describe("settings-search automation targets", () => {
   it("finds the local sidebar setting in desktop settings and leaves the automation catalog unchanged", () => {
     const target = "appearance-hide-sidebar";
     expect(findSettings("hide sidebar", false)[0]?.target).toBe(target);
-    expect(findSettings("hide sidebar", false, true)).toHaveLength(0);
+    const phoneMatches = findSettings("hide sidebar", false, true).map(row => row.target);
+    expect(phoneMatches).not.toContain(target);
+    // Playlist visibility is a separate account preference on phones.
+    expect(phoneMatches).toContain("remote-account-title");
     const guest = pageCapabilities(true, null);
     expect(browserSettings(guest, false, false, false)?.some(row => row.target === target)).toBe(true);
     expect(browserSettings(guest, true, false, true)?.some(row => row.target === target)).toBe(false);
+    expect(settingForTarget(target, true)).toBeNull();
+  });
+
+  it("focuses the font picker directly in the app and guest settings", () => {
+    const guest = pageCapabilities(true, null);
+    const target = "appearance-font";
+    for (const phone of [true, false]) {
+      expect(findSettings("interface font", false, phone)[0]?.target).toBe(target);
+      expect(findSettings("condensed", false, phone)[0]?.target).toBe(target);
+      expect(browserSettings(guest, phone, false, phone)?.some(row => row.target === target)).toBe(true);
+    }
     expect(settingForTarget(target, true)).toBeNull();
   });
 
