@@ -13851,7 +13851,13 @@ describe("native playback frontend", () => {
     await settle();
     window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
     expect(reload).not.toHaveBeenCalled();
-    backend.currentAudioElement()!.dispatchEvent(new Event("ended"));
+    const audio = backend.currentAudioElement()!;
+    // A stale event for an earlier source must leave the current song playing.
+    audio.dispatchEvent(new Event("ended"));
+    expect(backend.snapshot()).toMatchObject({ status: "playing", naturalQueueEnd: false });
+    // jsdom does not advance the read-only ended flag when dispatching the event.
+    Object.defineProperty(audio, "ended", { configurable: true, value: true });
+    audio.dispatchEvent(new Event("ended"));
     expect(backend.snapshot()).toMatchObject({ status: "ended", naturalQueueEnd: true });
     expect(reload).not.toHaveBeenCalled();
     await settle();

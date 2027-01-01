@@ -7,6 +7,7 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 // @ts-expect-error Match the Svelte runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import AppearanceSettings from "./AppearanceSettings.svelte";
+import { DEFAULT_PRINT_THEME } from "./lib/print-theme";
 import { ANIMATIONS_KEY, animationPrefs } from "./lib/animation-prefs.svelte";
 import { playPageMotion, prefersReducedMotion, touchPageMotionEnabled } from "./lib/phone-motion";
 import { reducedMotionPref } from "./lib/reduced-motion.svelte";
@@ -29,7 +30,7 @@ const stopped = css.slice(0, css.indexOf("{")).split(/,\n/).map(selector => sele
 it("is on by default; off marks the page, is kept on this device and counts as reduced motion", async () => {
   const instance = mount(AppearanceSettings, {
     target: document.body,
-    props: { hostTools: true, theme: "system", onTheme: vi.fn() },
+    props: { hostTools: true, theme: "system", onTheme: vi.fn(), printTheme: DEFAULT_PRINT_THEME, onPrintTheme: vi.fn() },
   });
   await tick();
   const input = document.querySelector<HTMLInputElement>("#animations-setting")!;

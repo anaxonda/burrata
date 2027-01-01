@@ -13,6 +13,9 @@ const ALLOWED: Record<string, string> = {
   "App.svelte: Close sort and filter": "scrim that closes the phone tools sheet, not a control of its own",
   "App.svelte: Clear filter": "empty-result action that resets the shared state",
   "App.svelte: Preparing sort… Loading… Load more tracks": "paging button whose busy text mentions sorting",
+  "SearchPanel.svelte: Active search filters": "summary of the current search query and result filter",
+  "SearchPanel.svelte: Remove filter: ×": "removes a term from that search summary",
+  "SearchPanel.svelte: Reset filters": "clears the shared search options and result filter",
   "StationSearch.svelte: Station country filter Country": "term of the online station directory query, sent with its search form",
   "StationSearch.svelte: Station genre filter Genre": "term of the online station directory query, sent with its search form",
   "PlaybackQueuePanel.svelte: Sort upcoming tracks": "labelled wrapper around the shared SortMenu",
@@ -30,6 +33,8 @@ const children = (node: Node): Node[] => Object.entries(node).flatMap(([key, val
 
 /** Static words inside markup or an attribute expression: text and string literals, not identifiers. */
 function words(node: Node): string {
+  // Descendants contribute text, not CSS class names or SVG attributes.
+  if (node.type === "RegularElement") return words(node.fragment as Node);
   if (node.type === "Text") return node.data ?? "";
   if (node.type === "Literal") return typeof node.value === "string" ? node.value : "";
   if (node.type === "TemplateElement") return (node.value as { raw: string }).raw;
@@ -60,6 +65,8 @@ export function ownControls(source: string): string[] {
 
 it("finds a list's own sort, direction and filter controls", () => {
   expect(ownControls(`<label>Sort <select></select></label>`)).toHaveLength(1);
+  expect(ownControls(`<button><span class="filters-badge">3</span></button>`)).toEqual([]);
+  expect(ownControls(`<button><span>Sort</span></button>`)).toEqual(["Sort"]);
   expect(ownControls(`<select aria-label={\`\${x} sort direction\`}></select>`)).toHaveLength(1);
   expect(ownControls(`<button onclick={() => a > 1}>{up ? "Ascending" : "Descending"}</button>`)).toHaveLength(1);
   expect(ownControls(`<details><summary aria-label="Search filters">⌕</summary></details>`)).toHaveLength(1);

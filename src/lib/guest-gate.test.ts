@@ -203,7 +203,7 @@ const list = (file: string, name: string) => quoted(new RegExp(`const ${name}: &
 it("has the server's guest tool lists, so a new or changed list is caught", () => {
   const guest = source("guest_access");
   // GUEST_DOWNLOAD_QUEUE_READS names tools no guest gets.
-  const names = [...guest.matchAll(/^(?:pub )?const (\w*(?:TOOLS|BASELINE)\w*): &\[&str\]/gm)].map((match) => match[1]!);
+  const names = [...guest.matchAll(/^(?:pub(?:\([^)]+\))? )?const (\w*(?:TOOLS|BASELINE)\w*): &\[&str\]/gm)].map((match) => match[1]!);
   expect(Object.keys(GUEST_TOOL_LISTS).sort()).toEqual(names.sort());
   for (const [name, tools] of Object.entries(GUEST_TOOL_LISTS)) expect([...tools], name).toEqual(list("guest_access", name));
   expect(GUEST_SEARCH_SOURCES.map(source => source.id).sort()).toEqual(list("party", "GUEST_SEARCH_SOURCES").sort());

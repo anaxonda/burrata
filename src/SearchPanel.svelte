@@ -2905,7 +2905,7 @@
   .search-filter-chip > span:first-child { overflow: hidden; text-overflow: ellipsis; }
   .search-filters-reset { color: var(--muted); }
   .search-options-reset { min-height: 44px; }
-  @media (max-width: 699px) {
+  @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .search-active-filters > button { min-height: 44px; }
     .search-type-group { flex-wrap: wrap; }
   }
