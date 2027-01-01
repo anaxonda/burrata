@@ -164,7 +164,9 @@ async fn list_tools(State(state): State<HttpState>, headers: HeaderMap) -> impl 
     let tools: Vec<Value> = catalog::registry()
         .list()
         .iter()
-        .filter(|spec| principal.allows(Some(spec.scope)) && state.service.lists(spec, true))
+        .filter(|spec| {
+            principal.lists_tool(&spec.name, Some(spec.scope)) && state.service.lists(spec, true)
+        })
         .map(burrata_service::CommandSpec::tool_definition)
         .collect();
     (StatusCode::OK, Json(json!({"tools":tools})))
@@ -183,7 +185,7 @@ async fn list_commands(State(state): State<HttpState>, headers: HeaderMap) -> im
             Err(status) => return status.into_response(),
         };
     catalog_http::detailed_listing(&headers, |spec| {
-        principal.allows(Some(spec.scope))
+        principal.lists_tool(&spec.name, Some(spec.scope))
             && permissions.is_none_or(|permissions| permissions.allows(spec.scope))
             && state.service.lists(spec, true)
     })

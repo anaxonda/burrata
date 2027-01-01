@@ -112,7 +112,12 @@ pub fn unauthorized_call_body() -> Value {
 /// Narrow `get_capabilities` to what the caller's credential may use.
 pub fn narrow_capabilities(result: &mut Value, principal: Principal) {
     if let Some(tools) = result["tools"].as_array_mut() {
-        tools.retain(|tool| principal.allows(tool["scope"].as_str().and_then(Scope::parse)));
+        tools.retain(|tool| {
+            principal.lists_tool(
+                tool["name"].as_str().unwrap_or_default(),
+                tool["scope"].as_str().and_then(Scope::parse),
+            )
+        });
     }
     result["credentialScope"] = json!(principal.as_str());
 }
