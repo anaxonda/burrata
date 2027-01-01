@@ -12,7 +12,6 @@ export type Removal = {
   name: string;
   /** The server delete this makes, so that a remote server's second "are you sure" is not repeated for it. */
   approval?: Approval;
-  onError?: (failure: unknown) => void;
 };
 
 /**
@@ -57,8 +56,8 @@ export async function commitRemoval(): Promise<void> {
   try {
     await (removal.approval ? approveDeletion(removal.approval, removal.commit) : removal.commit());
   } catch (failure) {
-    if (removal.onError) removal.onError(failure);
-    else undoState.failure = `Could not remove ${removal.name}. It was kept.`;
+    console.warn("Delete failed", failure);
+    undoState.failure = `Could not remove ${removal.name}. It was kept.`;
   } finally {
     const at = undoState.committing.indexOf(removal.key);
     if (at >= 0) undoState.committing.splice(at, 1);

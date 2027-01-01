@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { confirmDialog } from "./lib/confirm.svelte";
   import UndoNotice from "./UndoNotice.svelte";
   import { isRemoved, removeWithUndo, undoRemoval, undoState } from "./lib/undo-removal.svelte";
   import ConflictTexts from "./ConflictTexts.svelte";
@@ -61,8 +60,7 @@
   }
   function remove() {
     const args = noteTargetArgs(request, kind);
-    removeWithUndo({ key: noteKey(args), message: "Deleted note.", name: "the note", approval: { tools: ["delete_note"], target: args }, commit: () => removeNote(args),
-      onError: failure => void confirmDialog(failure instanceof Error ? failure.message : String(failure), { title: "Could not delete the note", confirmLabel: "OK" }) });
+    removeWithUndo({ key: noteKey(args), message: "Deleted note.", name: "the note", approval: { tools: ["delete_note"], target: args }, commit: () => removeNote(args) });
     onClose();
   }
   const focusField = (node: HTMLElement) => queueMicrotask(() => node.focus());

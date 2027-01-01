@@ -12,13 +12,21 @@
 
 {#if undoState.current && (local || !undoState.hosts)}
   <div class="banner notice undo-removal" role="status" onmouseenter={() => holdRemoval(true)} onmouseleave={() => holdRemoval(false)} onfocusin={() => holdRemoval(true)} onfocusout={() => holdRemoval(false)}>
-    <span>{undoState.current.message}</span>
+    <span title={undoState.current.message}>{undoState.current.message}</span>
     <button type="button" onclick={undoRemoval}>Undo</button>
     <button type="button" class="notification-close" aria-label="Dismiss notice" onclick={() => void commitRemoval()}>×</button>
   </div>
 {:else if undoState.failure && (local || !undoState.hosts)}
   <div class="banner notice undo-removal" role="alert">
-    <span>{undoState.failure}</span>
+    <span title={undoState.failure}>{undoState.failure}</span>
     <button type="button" class="notification-close" aria-label="Dismiss notice" onclick={() => undoState.failure = ""}>×</button>
   </div>
 {/if}
+
+<style>
+  /* One row: the text gives way (ellipsis), Undo and close stay beside it. */
+  .undo-removal { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
+  .undo-removal > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .undo-removal > button { flex: none; margin: 0; }
+  :global(.app-shell.phone .notification-stack) .banner.undo-removal.undo-removal, :global(.app-shell.phone) .banner.undo-removal { padding-block: 0; }
+</style>

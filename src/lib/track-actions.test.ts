@@ -77,3 +77,12 @@ describe("selectionActionGroups", () => {
     expect(entries[entries.length - 1]?.destructive).toBe(true);
   });
 });
+
+it("lists what deletes or removes last in every menu", () => {
+  for (const [type, defs] of Object.entries(ACTION_TABLE)) {
+    const handlers = Object.fromEntries(defs.map(def => [def.id, () => {}]));
+    const contexts = defs.flatMap(def => def.contexts ?? []);
+    const flags = buildActionGroups(type as ItemType, handlers, { contexts }).flatMap(group => group.entries.map(entry => entry.destructive));
+    expect(flags, type).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
+  }
+});

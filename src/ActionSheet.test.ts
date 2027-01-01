@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
-import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { createRawSnippet, mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
@@ -59,4 +59,14 @@ describe("ActionSheet", () => {
     expect(album.disabled).toBe(true);
     expect(document.querySelector(".sheet-note")?.textContent).toContain("Album link unavailable");
   });
+});
+
+it("puts a caller's own rows before what deletes, on desktop and phone", async () => {
+  const groups = buildActionGroups("playlist", { rename: () => {}, delete: () => {} });
+  const extra = createRawSnippet(() => ({ render: () => `<button type="button" class="sheet-row">Import tracks</button>` }));
+  for (const forcePhone of [false, true]) {
+    open({ groups, extra, forcePhone }); await tick();
+    expect([...document.querySelectorAll("[data-action], .sheet-row:not([data-action])")].map(button => button.textContent?.trim())).toEqual(["Rename", "Import tracks", "Delete playlist"]);
+    destroy?.(); destroy = undefined; document.body.innerHTML = "";
+  }
 });

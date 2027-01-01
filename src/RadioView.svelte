@@ -745,15 +745,13 @@
   }
   async function removeStation(station: RadioStation) {
     stationActionError = "";
-    try {
-      stations = await call<RadioStation[]>("remove_radio_station", { stationId: station.id });
-      onStationsChanged?.(stations);
-      if (activeStationId === station.id) {
-        activeStationId = stations[0]?.id ?? "";
-        metadata = null;
-        if (activeStationId && activeStationId === playingStationId) void fetchMetadata(activeStationId);
-      }
-    } catch (failure) { stationActionError = String(failure); }
+    stations = await call<RadioStation[]>("remove_radio_station", { stationId: station.id });
+    onStationsChanged?.(stations);
+    if (activeStationId === station.id) {
+      activeStationId = stations[0]?.id ?? "";
+      metadata = null;
+      if (activeStationId && activeStationId === playingStationId) void fetchMetadata(activeStationId);
+    }
   }
   const stationPlace = $derived(onExploreStationPlace ? stationPlaceLink(selectedStation) : undefined);
   onMount(() => {

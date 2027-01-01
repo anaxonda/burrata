@@ -64,8 +64,7 @@
   const removalKey = (note: Note) => `note:${JSON.stringify({ kind: note.targetKind, targetKey: note.targetKey })}`;
   const shown = $derived(items.filter(note => !isRemoved(removalKey(note))));
   const remove = (note: Note) => removeWithUndo({ key: removalKey(note), message: "Deleted note.", name: "the note", approval: { tools: ["delete_note"], target: { kind: note.targetKind, targetKey: note.targetKey } },
-    commit: () => removeNote({ kind: note.targetKind, targetKey: note.targetKey }),
-    onError: reason => { error = reason instanceof Error ? reason.message : String(reason); } });
+    commit: () => removeNote({ kind: note.targetKind, targetKey: note.targetKey }) });
 </script>
 
 <section class="library-notes" aria-label="Notes">

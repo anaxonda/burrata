@@ -68,3 +68,19 @@ it("says that the item was kept when deleting it fails", async () => {
   expect(document.querySelector('[role="alert"]')).toBeNull();
   await unmount(view);
 });
+
+it("keeps a delete pending while the app is in the background, and commits when the page is left", async () => {
+  vi.useFakeTimers();
+  const commit = vi.fn();
+  removeWithUndo({ key: "bg", message: "", name: "bg", commit });
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(commit).not.toHaveBeenCalled();
+  expect(isRemoved("bg")).toBe(true);
+  await vi.advanceTimersByTimeAsync(UNDO_MS);
+  expect(commit).toHaveBeenCalledOnce();
+  const left = vi.fn();
+  removeWithUndo({ key: "leave", message: "", name: "leave", commit: left });
+  window.dispatchEvent(new Event("pagehide"));
+  expect(left).toHaveBeenCalledOnce();
+});
