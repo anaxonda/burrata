@@ -10,7 +10,8 @@
   import { matchesListFilter } from "./lib/list-filter";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { trackSortAvailability, trackSortOptionLabel } from "./lib/track-sort-availability";
-  import { getContext, onMount, setContext, untrack } from "svelte";
+  import { getContext, onMount, setContext, tick, untrack, type Snippet } from "svelte";
+  import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import { call } from "./lib/api";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
   import { broadcast, radioDetail, radioSongTrackIdentity } from "./lib/radio-song-identity";
@@ -21,7 +22,7 @@
   import EntityCard from "./EntityCard.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import StationLogo from "./StationLogo.svelte";
-  import StationSearch, { type StationSearchState } from "./StationSearch.svelte";
+  import StationSearch, { type StationSearchDraft, type StationSearchState } from "./StationSearch.svelte";
   import { directStationLogo, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
   import { radioSecondary } from "./lib/phone-list";
@@ -30,11 +31,14 @@
   import { identifiedAgoLabel, showLastIdentification } from "./lib/radio-identification-age";
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
+  import type { StationLocation } from "./lib/radio-map";
+
+  export type RadioNavigationState = { scrollTop: number; stationFilter: string };
   export type RadioStation = {
     id: string; name: string; streamUrl: string; sourceUrl: string;
     provider?: string | null; country?: string | null; tags?: string | null; homepageUrl?: string | null;
     faviconUrl?: string | null; favicon?: string | null; bitrate?: number | null; bitrateKbps?: number | null; codec?: string | null; language?: string | null; isCustom?: boolean;
-    description?: string | null;
+    description?: string | null; location?: StationLocation | null;
   };
   type RadioStationDetails = Partial<RadioStation> & { stationId: string; nowPlaying?: RadioTrackMetadata | null; history?: RadioTrackMetadata[]; historyAvailable?: boolean; note?: string };
   export type RadioStationSearchResult = RadioStation;
@@ -49,7 +53,7 @@
   };
 
   let {
-      directory, mobileBack, mobileOptions, onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
+      directory, discoveryTabs, mobileBack, mobileOptions, onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
     onPlayTrack, onDownloadTrack, onFavoriteTrack, onQueueTracks, onAddTrackToPlaylist, onAddSelectedToPlaylist, onTrackContext, onInfoTrack, onTrackAlbum, onOpenHistory, onIdentifyPlayingStation, identifyingPlayingStation = false, currentStationMetadata, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, favoriteTrackIds = [],
   }:
     { onPlayStation: (station: RadioStation) => void; onPausePlayback?: () => void; onArtist: (track: Track) => void; playingStationId?: string; playOnStationClick?: boolean; onNowPlaying?: (station: RadioStation, track: RadioTrackMetadata | null) => void; selectedStationId?: string; onStationsChanged?: (stations: RadioStation[]) => void;stationNames?:Record<string,string>; savedStations?:RadioStation[];
@@ -65,12 +69,12 @@
       favoriteTrackIds?: string[];
       /** A guest can use the public directory and stations explicitly shared with them. */
       directory?: {
-        canSearch?: boolean; search: StationSearchState; onSearch: (search: StationSearchState) => void;
+        canSearch?: boolean; search: StationSearchState; onSearch: (search: StationSearchState) => void; onDraft?: (draft: StationSearchDraft) => void;
         onOpen: (station: RadioStation) => void; resolveLogo?: StationLogoLookup;
         favorites?: { stations: RadioStation[]; show: boolean; onShow: (show: boolean) => void; onToggle: (station: RadioStation) => void };
       };
       /** Phone: Back and page options share the station heading; there is no bar above it. */
-      mobileBack?: import("svelte").Snippet; mobileOptions?: import("svelte").Snippet;
+      mobileBack?: Snippet; mobileOptions?: Snippet; discoveryTabs?: Snippet;
     } = $props();
   const favoriteMembership = getContext<FavoriteMembership | undefined>(FAVORITE_MEMBERSHIP);
   let pendingHistoryFavorites = $state(new Map<string, boolean>());
@@ -138,6 +142,14 @@
   }
   let stations = $state<RadioStation[]>([]);
   let stationFilter = $state("");
+  let pageElement = $state<HTMLElement>();
+  export function captureDiscoveryNavigation(): RadioNavigationState {
+    return { scrollTop: pageElement ? getScrollTop(pageElement) : 0, stationFilter };
+  }
+  export function restoreDiscoveryNavigation(state: RadioNavigationState): void {
+    stationFilter = state.stationFilter;
+    void tick().then(() => { if (pageElement?.isConnected) setScrollTop(pageElement, state.scrollTop); });
+  }
   let activeStationId = $state("main");
   $effect(()=>{
     if(savedStations === undefined)return;
@@ -681,7 +693,7 @@
   });
 </script>
 
-<section class="radio-page" class:directory={Boolean(directory && !selectedStation)} aria-label="Radio">
+<section bind:this={pageElement} class="radio-page" class:directory={Boolean(directory && !selectedStation)} aria-label="Radio">
   <header class="page-heading" class:station-hero={Boolean(mobileBack && selectedStation)}>
     {#if mobileBack && selectedStation}<div class="hero-back">{@render mobileBack()}</div>{/if}
     <div class="station-identity">
@@ -693,6 +705,7 @@
       {/key}
     {/if}
     <div class="station-copy"><p class="eyebrow">LIVE RADIO</p><h1>{selectedStation?.name ?? "Radio"}</h1>{#if !directory || selectedStation}<p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p>{/if}</div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div><div class="heading-actions">{#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a>{/if}</div></header>
+  {@render discoveryTabs?.()}
   {#if loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
   {#snippet stationCards(shown: RadioStation[])}<nav class="stations" aria-label="Radio stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
     {#each shown as station (station.id)}
@@ -720,7 +733,7 @@
       {:else}
         {#if shared.length}{@render stationCards(shared)}{/if}
         {#if directory.canSearch !== false}
-          <StationSearch initial={directory.search} onFound={directory.onSearch} results={stationCards} />
+          <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft} results={stationCards} map={{ onOpen: chooseStation, onPlay: playFromCard }} />
           {#if !shared.length && !directory.search.found}<p class="radio-empty">Search for a station to start listening.</p>{/if}
         {/if}
       {/if}

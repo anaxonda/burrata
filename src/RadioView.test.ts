@@ -63,6 +63,47 @@ describe("RadioView for a guest", () => {
     expect(mocks.call.mock.calls.map(([command]) => command)).toEqual(["search_radio_stations","resolve_radio_station_artwork"]);
   });
 
+  it("browses a country without a station name and narrows its results by reported region", async () => {
+    const quebec = { ...found, location: { region: "Québec", latitude: 46.8, longitude: -71.2 } };
+    const ontario = { ...found, id: "rb:158796ee-34db-4310-b9b0-d59cfb462135", name: "Lake City", location: { region: "Ontario" } };
+    const resolveLogo = vi.fn().mockResolvedValue(null);
+    const onSearch = vi.fn(), onOpen = vi.fn(), onPlayStation = vi.fn();
+    mocks.call.mockResolvedValue([quebec, ontario]);
+    await show({ onPlayStation, directory: { search: nothing, onSearch, onOpen, resolveLogo } });
+    const country = document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')!;
+    expect(country.querySelector('option[value="CA"]')?.textContent).toBe("Canada");
+    country.value = "CA";
+    country.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    document.querySelector<HTMLFormElement>(".station-search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("search_radio_stations", { query: "", country: "CA", tag: null, limit: 20 });
+    expect(onSearch).toHaveBeenCalledWith({ query: "", country: "CA", tag: "", found: [quebec, ontario] });
+    const cards = () => document.querySelector('[aria-label="Radio stations"]')?.textContent ?? "";
+    expect(cards()).toContain("Jazz Harbour");
+    expect(cards()).toContain("Lake City");
+    expect(document.querySelector(".radio-station-map")).toBeNull();
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    try {
+      [...document.querySelectorAll("button")].find(button => button.textContent === "Show station map")!.click();
+      await import("./RadioStationMap.svelte");
+      await settle();
+      expect(document.querySelector(".radio-station-map")?.textContent).toContain("1 of 2 stations");
+      document.querySelector<HTMLButtonElement>('[aria-label="Select Jazz Harbour on map"]')!.click();
+      await settle();
+      document.querySelector<HTMLButtonElement>('[aria-label="Play Jazz Harbour from map"]')!.click();
+      expect(onOpen).toHaveBeenCalledWith(quebec);
+      expect(onPlayStation).toHaveBeenCalledWith(quebec);
+    } finally { canvas.mockRestore(); }
+    const region = document.querySelector<HTMLSelectElement>('[aria-label="Region in station results"]')!;
+    region.value = "Ontario";
+    region.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(cards()).toContain("Lake City");
+    expect(cards()).not.toContain("Jazz Harbour");
+    expect(mocks.call).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the song announced by the playing station without guest recognition", async () => {
     await show({ savedStations: [found], selectedStationId: found.id, playingStationId: found.id,
       currentStationMetadata: { stationId: found.id, artist: "The Trio", title: "Harbour Lights", metadataConfidence: "station-reported metadata" },
