@@ -14487,6 +14487,34 @@ describe("native playback frontend", () => {
     providerNavigationSnapshots.clear();
   });
 
+  it("looks for live versions only after the track action and waits for artist confirmation", async () => {
+    const artist = { id: "artist_fixture", name: savedTrack.artist, slug: "live-artist", musicbrainzId: null,
+      url: "https://relisten.net/live-artist" };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "search_live_artists") return { provider: "relisten", artists: [artist], truncated: false };
+      if (command === "search_live_songs") return { provider: "relisten", coverage: "unavailable", songs: [], truncated: false };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const menu = await trackActions();
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Track information")!.click();
+    await settle();
+    const live = (await moreTrackActions()).find(button => button.textContent?.trim() === "Find live versions")!;
+    expect(mocks.call.mock.calls.some(([name]) => name === "search_live_artists")).toBe(false);
+    live.click();
+    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(savedTrack.artist));
+    expect(document.querySelector(".playing-info")).toBeNull();
+    expect(mocks.call.mock.calls.some(([name]) => name === "search_live_songs")).toBe(false);
+    document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
+    await waitFor(() => expect(document.querySelector(".concert-view")?.textContent).toContain("no song index"));
+    expect(mocks.call.mock.calls.find(([name]) => name === "search_live_songs")?.[1])
+      .toMatchObject({ artistId: artist.id, query: savedTrack.title });
+    expect(mocks.call.mock.calls.some(([name]) => name === "playback_command")).toBe(false);
+  });
+
   it("opens Venues lazily and restores an artist's venues without a second Relisten request", async () => {
     const { providerNavigationSnapshots } = await import("./lib/provider-navigation-snapshots");
     providerNavigationSnapshots.clear();
