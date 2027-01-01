@@ -125,6 +125,8 @@ export interface NativePlaybackSnapshot {
   revision: number;
   naturalQueueEnd?: boolean;
   pauseAfterEntryId?: string | null;
+  /** Only needed when browser shuffle plays upcoming entries outside queue row order. */
+  pauseAfterUpcomingEntryIds?: string[];
   diagnostics?: {
     firstAudioMs?: number | null;
     operationId?: string | null;

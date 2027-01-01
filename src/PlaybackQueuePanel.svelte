@@ -58,6 +58,7 @@
     onPageChange,
     entryIds = undefined,
     pauseAfterEntryId = null,
+    pauseAfterUpcomingEntryIds,
     canMarkCurrentPause = false,
     onPauseAfterEntry,
     partyItems = {},
@@ -133,6 +134,7 @@
     /** Occurrence IDs aligned with `tracks`. */
     entryIds?: string[];
     pauseAfterEntryId?: string | null;
+    pauseAfterUpcomingEntryIds?: string[];
     canMarkCurrentPause?: boolean;
     onPauseAfterEntry?: (entryId: string | null) => void;
     /** During a party: who added each queued entry (by entry id), shown on the row. */
@@ -479,7 +481,7 @@
     const entry = visiblePauseAfterEntry(entryIds, tracks.length, index);
     if (!party && onPauseAfterEntry && entry) {
       const marked = entry === pauseAfterEntryId;
-      if (marked || canMarkQueueRow(track, index, currentIndex, canMarkCurrentPause)) {
+      if (marked || canMarkQueueRow(track, index, currentIndex, canMarkCurrentPause, pauseAfterUpcomingEntryIds?.includes(entry))) {
         actions.unshift({
           id: "pauseAfter", label: marked ? "Cancel pause marker" : "Pause after this track", icon: "none",
           run: () => onPauseAfterEntry?.(marked ? null : entry),

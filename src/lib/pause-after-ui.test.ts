@@ -14,6 +14,7 @@ it("enables markers for a regular track even before its duration is known", () =
 it("hides older hosts and Party and disallows marking ended, failed or live playback", () => {
   expect(pauseAfterControls(current, false)).toEqual({ enabled: false, marker: null, current: null });
   expect(pauseAfterControls({ ...current, pauseAfterEntryId: "queued-copy" }, true)).toEqual({ enabled: false, marker: null, current: null });
+  expect(pauseAfterControls({ ...current, pauseAfterEntryId: "queued-copy" }, false, false)).toEqual({ enabled: false, marker: null, current: null });
   for (const status of ["idle", "ended", "failed"] as const) {
     expect(pauseAfterControls({ ...current, status, pauseAfterEntryId: null }, false).current).toBeNull();
   }
@@ -28,6 +29,9 @@ it("requires an aligned queue page and a current or upcoming finite occurrence",
   expect(canMarkQueueRow(track, 1, 1, false)).toBe(false);
   expect(canMarkQueueRow(track, 2, 1, false)).toBe(true);
   expect(canMarkQueueRow(station, 2, 1, true)).toBe(false);
+  expect(canMarkQueueRow(track, 0, 2, true, true)).toBe(true);
+  expect(canMarkQueueRow(track, 2, 0, true, false)).toBe(false);
+  expect(canMarkQueueRow(station, 0, 2, true, true)).toBe(false);
 });
 
 it("keeps the usual play/pause keyboard keys separate from marking", () => {

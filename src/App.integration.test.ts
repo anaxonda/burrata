@@ -3912,6 +3912,22 @@ describe("saved recording navigation", () => {
     expect(nativePlaybackSnapshot?.trackId).toBe(savedTrack.id);
   });
 
+  it("binds the footer pause marker to the displayed current queue entry", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({
+      status: "playing", track: savedTrack, trackId: savedTrack.id, paused: false,
+      queue: [secondTrack, savedTrack], queueEntryIds: ["first", "last"], entryId: "last",
+      currentIndex: 1, repeat: "all", pauseAfterEntryId: null,
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const play = document.querySelector<HTMLButtonElement>(".play-button")!;
+    play.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", {
+      command: { action: "pause_after", entryId: "last", expectedEntryId: "last" },
+    }));
+  });
+
   it("marks Add to queue as user-queued and offers Undo after a large queue replacement", async () => {
     radioStationState = [{ id: "night", name: "Night Drive", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "custom", isCustom: true }];
     nativePlaybackSnapshot = makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], queueEntryIds: ["entry-0"], entryId: "entry-0", currentIndex: 0, paused: false });

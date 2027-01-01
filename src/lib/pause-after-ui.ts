@@ -5,8 +5,8 @@ type PauseAfterSnapshot = Pick<NativePlaybackSnapshot, "status" | "entryId" | "t
   pauseAfterEntryId?: string | null;
 };
 
-export function pauseAfterControls(snapshot: PauseAfterSnapshot | null, party: boolean) {
-  if (party || !snapshot || snapshot.pauseAfterEntryId === undefined) {
+export function pauseAfterControls(snapshot: PauseAfterSnapshot | null, party: boolean, playbackAllowed = true) {
+  if (party || !playbackAllowed || !snapshot || snapshot.pauseAfterEntryId === undefined) {
     return { enabled: false, marker: null, current: null };
   }
   const current = snapshot.track && !isStationPlaybackTrack(snapshot.track)
@@ -21,8 +21,10 @@ export function visiblePauseAfterEntry(entryIds: string[] | undefined, rowCount:
   return entryIds?.length === rowCount ? entryIds[index] || null : null;
 }
 
-export function canMarkQueueRow(track: Track, index: number, currentIndex: number, canMarkCurrent: boolean): boolean {
-  return !isStationPlaybackTrack(track) && index >= currentIndex && (index !== currentIndex || canMarkCurrent);
+export function canMarkQueueRow(track: Track, index: number, currentIndex: number, canMarkCurrent: boolean, shuffledUpcoming?: boolean): boolean {
+  if (isStationPlaybackTrack(track)) return false;
+  if (index === currentIndex) return canMarkCurrent;
+  return shuffledUpcoming ?? (index > currentIndex);
 }
 
 export function isPauseAfterContextKey(event: Pick<KeyboardEvent, "key" | "shiftKey">): boolean {
