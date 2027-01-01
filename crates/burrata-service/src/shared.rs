@@ -15,8 +15,10 @@ use serde_json::{json, Value};
 
 pub(crate) fn catalog_result(store: &Store, track: &Track) -> Result<Track, String> {
     if crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok() {
-        store.cache_missing_tracks(std::slice::from_ref(track))?;
-        store.remember_guest_catalog_track(track)?;
+        if track.provider != "spotify" && !track.id.starts_with("spotify:") {
+            store.cache_missing_tracks(std::slice::from_ref(track))?;
+            store.remember_guest_catalog_track(track)?;
+        }
         Ok(track.clone())
     } else {
         store.cache_track(track)

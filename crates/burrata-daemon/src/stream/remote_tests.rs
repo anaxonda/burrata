@@ -1660,6 +1660,28 @@ impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
                         "album":"Fixture album","durationSeconds":230.0,"url":url}
                 }]}))
             }
+            "getAlbum" => {
+                let id = args["albumId"].as_str().unwrap();
+                Ok(
+                    json!({"accountId":"fixture","album":{"id":id,"kind":"album",
+                    "title":"Fixture album","url":format!("https://open.spotify.com/album/{id}")}}),
+                )
+            }
+            "getAlbumTracks" => {
+                let id = "L".repeat(22);
+                Ok(json!({"accountId":"fixture","items":[{
+                    "trackId":id,"title":"Public album track","artist":"Fixture artist",
+                    "url":format!("https://open.spotify.com/track/{id}"),"durationSeconds":220.
+                }]}))
+            }
+            "search" if args["kind"] == "track" => {
+                let id = "Q".repeat(22);
+                Ok(json!({"accountId":"fixture","items":[{
+                    "id":id,"kind":"track","title":"Public search track","subtitle":"Fixture artist",
+                    "url":format!("https://open.spotify.com/track/{id}"),
+                    "data":{"artist":"Fixture artist","durationSeconds":230.}
+                }]}))
+            }
             "getPlaylist" => {
                 let id = args["playlistId"].as_str().unwrap_or_default();
                 let song = "P".repeat(22);
@@ -1715,6 +1737,7 @@ async fn a_guest_plays_public_spotify_songs_from_public_audio() {
             id: cached.clone(),
             provider: "spotify".into(),
             provider_id: "C".repeat(22),
+            source_url: format!("https://open.spotify.com/track/{}", "C".repeat(22)),
             title: "Fixture track".into(),
             artist: "Fixture artist".into(),
             album: Some("Fixture album".into()),
@@ -1963,6 +1986,155 @@ async fn spotify_call(
         crate::remote_http::call_response(remote, &headers, Ok(axum::Json(body.unwrap())), false)
             .await;
     reply.0.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_spotify_catalog_pages_seed_details_and_signing_but_a_forged_cursor_cannot() {
+    use crate::guest_access::SpotifyAccess;
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let spotify = Arc::new(FakeSpotify::default());
+    let (daemon, ctx, remote, device, token) = spotify_guest(dir.path(), spotify.clone()).await;
+    let mut perms = daemon.devices.guest_permissions(&device.id).unwrap();
+    perms.spotify = SpotifyAccess::Search;
+    daemon
+        .devices
+        .set_guest_permissions(&device.id, perms.clone())
+        .unwrap();
+    let album_song = "L".repeat(22);
+    let album_song_id = format!("spotify:{album_song}");
+    ctx.store
+        .save_track(&Track {
+            id: album_song_id.clone(),
+            provider: "spotify".into(),
+            provider_id: album_song.clone(),
+            title: "Private edit".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let page = spotify_call(
+        &remote,
+        &token,
+        "get_remote_album_tracks",
+        json!({"albumId":"A".repeat(22)}),
+    )
+    .await;
+    assert!(page.contains("Public album track"), "{page}");
+    let search = spotify_call(
+        &remote,
+        &token,
+        "search_source",
+        json!({"query":"Fixture","sourceIds":["spotify"],"kinds":["track"]}),
+    )
+    .await;
+    assert!(search.contains("Public search track"), "{search}");
+    for (item, expected) in [
+        (album_song.clone(), "Public album track"),
+        ("Q".repeat(22), "Public search track"),
+    ] {
+        let detail = spotify_call(
+            &remote,
+            &token,
+            "get_remote_track",
+            json!({"provider":"spotify","trackId":item}),
+        )
+        .await;
+        assert!(detail.contains(expected), "{detail}");
+        assert!(!detail.contains("Private edit"), "{detail}");
+        let id = format!("spotify:{item}");
+        let grant = authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &id, false, true)
+            .await
+            .unwrap();
+        assert!(grant.public_only);
+        assert_eq!(grant.track.unwrap().title, expected);
+        assert!(
+            authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &id, true, true)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(spotify.0.load(Ordering::SeqCst), 0);
+
+    let forged = "F".repeat(22);
+    let forged_id = format!("spotify:{forged}");
+    let cursor = burrata_providers::discovery::buffered_track_cursor(
+        "Fixture",
+        Track {
+            id: forged_id.clone(),
+            provider: "spotify".into(),
+            provider_id: forged.clone(),
+            source_url: format!("https://open.spotify.com/track/{forged}"),
+            title: "Client edit".into(),
+            ..Default::default()
+        },
+    );
+    spotify_call(
+        &remote,
+        &token,
+        "search_source",
+        json!({"query":"Fixture","sourceIds":["spotify"],"kinds":["track"],"cursor":cursor}),
+    )
+    .await;
+    assert!(ctx.store.guest_spotify_track(&forged_id).unwrap().is_none());
+    assert!(ctx.store.get_track(&forged_id).unwrap().is_none());
+    let cursor = burrata_providers::discovery::buffered_track_cursor(
+        "Fixture",
+        Track {
+            id: forged_id.clone(),
+            provider: "deezer".into(),
+            provider_id: "123".into(),
+            title: "Disguised client edit".into(),
+            ..Default::default()
+        },
+    );
+    spotify_call(
+        &remote,
+        &token,
+        "search_source",
+        json!({"query":"Fixture","sourceIds":["deezer"],"kinds":["track"],"cursor":cursor}),
+    )
+    .await;
+    assert!(ctx.store.get_track(&forged_id).unwrap().is_none());
+    let fallback = spotify_call(
+        &remote,
+        &token,
+        "get_remote_track",
+        json!({"provider":"spotify","trackId":forged}),
+    )
+    .await;
+    assert!(fallback.contains("Fixture track"), "{fallback}");
+    assert!(!fallback.contains("Client edit"), "{fallback}");
+    assert_eq!(spotify.0.load(Ordering::SeqCst), 1);
+
+    perms.spotify = SpotifyAccess::Matching;
+    daemon
+        .devices
+        .set_guest_permissions(&device.id, perms)
+        .unwrap();
+    let denied = spotify_call(
+        &remote,
+        &token,
+        "get_remote_track",
+        json!({"provider":"spotify","trackId":album_song}),
+    )
+    .await;
+    assert!(denied.contains("TOKEN_SCOPE_DENIED"), "{denied}");
+    assert!(authorize_guest_stream(
+        &ctx,
+        &daemon.devices,
+        Some(&device),
+        &album_song_id,
+        false,
+        true
+    )
+    .await
+    .is_err());
+    assert_eq!(spotify.0.load(Ordering::SeqCst), 1);
+    daemon.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

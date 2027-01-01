@@ -164,17 +164,29 @@ pub(super) fn call<'a>(
                 json!({"running":remote_service(ctx)?.public_spotify_duration_repair_running()})
             }
             "get_remote_track" => {
-                let service = remote_service(ctx)?;
                 let provider = str_arg(&a, "provider", 16)?;
-                let track_id = str_arg(&a, "trackId", 22)?;
-                // A guest gets what Spotify answers, never the host's saved copy.
                 let track = if provider == "spotify" && burrata_store::storage::is_guest_call() {
-                    service
-                        .get_public_spotify_track(&track_id)
-                        .await
-                        .map_err(|error| guest_spotify_error(&error))?
+                    let track_id = spotify_id_arg(&a, "trackId")?;
+                    let id = format!("spotify:{track_id}");
+                    match ctx
+                        .store
+                        .guest_spotify_track(&id)
+                        .map_err(CommandError::failed)?
+                    {
+                        Some(track) => track,
+                        None => {
+                            let found = remote_service(ctx)?
+                                .get_public_spotify_track(&track_id)
+                                .await
+                                .map_err(|error| guest_spotify_error(&error))?;
+                            ctx.store
+                                .cache_guest_spotify_track(&found)
+                                .map_err(CommandError::failed)?
+                        }
+                    }
                 } else {
-                    service
+                    let track_id = str_arg(&a, "trackId", 22)?;
+                    remote_service(ctx)?
                         .get_remote_track(&provider, &track_id)
                         .await
                         .map_err(CommandError::failed)?
@@ -369,9 +381,7 @@ pub(super) fn call<'a>(
                     })
                     .await
                     .map_err(CommandError::failed)?;
-                ctx.store
-                    .cache_missing_tracks(&page.tracks)
-                    .map_err(CommandError::failed)?;
+                cache_spotify_page(ctx, &page.tracks)?;
                 serde_json::to_value(page)
                     .map_err(|_| CommandError::failed("Artist tracks serialization failed"))?
             }
@@ -440,11 +450,7 @@ pub(super) fn call<'a>(
                     .browse_album_tracks(&album_id, cursor.as_deref())
                     .await
                     .map_err(CommandError::failed)?;
-                // Like browsed YouTube channel and remote playlist pages: register
-                // the listed tracks (not in the Library) so their IDs can be played.
-                ctx.store
-                    .cache_missing_tracks(&page.tracks)
-                    .map_err(CommandError::failed)?;
+                cache_spotify_page(ctx, &page.tracks)?;
                 serde_json::to_value(page).map_err(|e| CommandError::failed(e.to_string()))?
             }
             "get_remote_playlist" => {
@@ -753,6 +759,15 @@ fn spotify_id_arg(a: &Value, key: &str) -> Result<String, CommandError> {
             ))
         })?;
     Ok(id.to_owned())
+}
+
+fn cache_spotify_page(ctx: &ServiceCtx, tracks: &[Track]) -> Result<(), CommandError> {
+    if burrata_store::storage::is_guest_call() {
+        ctx.store.cache_guest_spotify_page(tracks)
+    } else {
+        ctx.store.cache_missing_tracks(tracks)
+    }
+    .map_err(CommandError::failed)
 }
 
 fn numeric_spotify_cursor_arg(a: &Value) -> Result<Option<String>, CommandError> {

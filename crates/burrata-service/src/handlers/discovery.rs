@@ -89,7 +89,11 @@ pub(super) fn call<'a>(
                 let sources = source_statuses(&pages, &outcomes, &filtered);
                 for page in &pages {
                     for result in &page.results {
-                        if let Some(track) = &result.track {
+                        if let Some(track) = result.track.as_ref().filter(|track| {
+                            super::GUEST_CATALOG.try_with(|_| ()).is_err()
+                                || (track.provider != "spotify"
+                                    && !track.id.starts_with("spotify:"))
+                        }) {
                             ctx.store.cache_track(track).map_err(CommandError::failed)?;
                         }
                     }

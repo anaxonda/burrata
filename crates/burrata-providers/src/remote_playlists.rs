@@ -4950,7 +4950,7 @@ impl RemotePlaylistService {
     }
 
     fn schedule_existing_spotify_duration_backfill(&self, account_id: String) {
-        if crate::storage::catalog_request_is_read_only() {
+        if crate::storage::catalog_request_is_read_only() || crate::storage::is_guest_call() {
             return;
         }
         let scope = DurationBackfillScope::Account(account_id.clone());

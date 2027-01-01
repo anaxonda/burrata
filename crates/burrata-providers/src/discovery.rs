@@ -1446,6 +1446,13 @@ impl DiscoveryService {
                         )
                         .await?;
                     append_remote_catalog_results(&mut out, "spotify", &page);
+                    // Only this provider response can seed the guest cache. Buffered
+                    // discovery rows can come from the client-supplied cursor.
+                    if burrata_store::storage::is_guest_call() {
+                        self.store.cache_guest_spotify_page(
+                            out.results.iter().filter_map(|row| row.track.as_ref()),
+                        )?;
+                    }
                 }
             }
             "youtube-music" => {

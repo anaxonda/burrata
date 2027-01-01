@@ -892,6 +892,45 @@ const GUEST_CATALOG_TTL: u64 = 365 * 24 * 60 * 60;
 /// Public details of Spotify songs looked up for guests. A cache only: it permits nothing.
 const GUEST_SPOTIFY_TRACKS: &str = "guest.spotify-track.v1";
 const GUEST_SPOTIFY_TTL: u64 = 24 * 60 * 60;
+const GUEST_SPOTIFY_PAGE_LIMIT: usize = 50;
+
+fn guest_spotify_projection(track: &Track) -> Option<Track> {
+    let item = &track.provider_id;
+    if track.provider != "spotify"
+        || !burrata_core::spotify_catalog_identity::valid_spotify_id(item)
+        || track.provenance["available"].as_bool() == Some(false)
+    {
+        return None;
+    }
+    let id = format!("spotify:{item}");
+    let source_url = format!("https://open.spotify.com/track/{item}");
+    let public_text = |text: &str| text.len() <= 2048 && !text.chars().any(char::is_control);
+    if track.id != id
+        || track.source_url != source_url
+        || track.title.trim().is_empty()
+        || !public_text(&track.title)
+        || !public_text(&track.artist)
+    {
+        return None;
+    }
+    Some(Track {
+        id,
+        provider: "spotify".into(),
+        provider_id: item.clone(),
+        source_url,
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: track.album.clone().filter(|album| public_text(album)),
+        duration_seconds: track
+            .duration_seconds
+            .filter(|duration| (0.0..=86_400.0).contains(duration) && *duration > 0.),
+        artwork_url: track
+            .artwork_url
+            .as_deref()
+            .and_then(burrata_core::public_url::catalog_art),
+        ..Default::default()
+    })
+}
 
 /// The `catalog:` id forms public album pages hand out (MusicBrainz, Discogs,
 /// Monochrome). Bandcamp and YouTube Music album pages use their provider ids.
@@ -3808,28 +3847,58 @@ impl Store {
 
     /// Keep a looked-up Spotify song for a while, with its public details only; gives that copy.
     pub fn cache_guest_spotify_track(&self, track: &Track) -> Result<Track> {
-        let item = &track.provider_id;
-        let public = Track {
-            id: format!("spotify:{item}"),
-            provider: "spotify".into(),
-            provider_id: item.clone(),
-            source_url: format!("https://open.spotify.com/track/{item}"),
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-            album: track.album.clone(),
-            duration_seconds: track.duration_seconds,
-            artwork_url: track.artwork_url.clone(),
-            ..Default::default()
-        };
+        let public = guest_spotify_projection(track).ok_or("Invalid public Spotify track")?;
         let value = serde_json::to_value(&public).map_err(err)?;
         self.set_provider_cache(GUEST_SPOTIFY_TRACKS, &public.id, &value, GUEST_SPOTIFY_TTL)?;
         Ok(public)
     }
 
+    /// Seed the guest lookup cache from one freshly fetched public Spotify page.
+    pub fn cache_guest_spotify_page<'a>(
+        &self,
+        tracks: impl IntoIterator<Item = &'a Track>,
+    ) -> Result<()> {
+        if catalog_request_is_read_only() {
+            return Ok(());
+        }
+        let entries = tracks
+            .into_iter()
+            .take(GUEST_SPOTIFY_PAGE_LIMIT)
+            .filter_map(guest_spotify_projection)
+            // Let exact lookup fill incomplete artist-page metadata.
+            .filter(|track| !track.artist.trim().is_empty() && track.duration_seconds.is_some())
+            .map(|track| Ok((encode(&track)?, track.id)))
+            .collect::<Result<Vec<_>>>()?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let expiry =
+            (chrono::Utc::now() + chrono::Duration::seconds(GUEST_SPOTIFY_TTL as i64)).to_rfc3339();
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,expires_at=excluded.expires_at",
+            ).map_err(err)?;
+            for (payload, id) in entries {
+                insert
+                    .execute(params![GUEST_SPOTIFY_TRACKS, id, payload, expiry])
+                    .map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)
+    }
+
     pub fn guest_spotify_track(&self, id: &str) -> Result<Option<Track>> {
-        self.get_provider_cache(GUEST_SPOTIFY_TRACKS, id)?
-            .map(|value| serde_json::from_value(value).map_err(err))
-            .transpose()
+        let track = self
+            .get_provider_cache(GUEST_SPOTIFY_TRACKS, id)?
+            .map(|value| serde_json::from_value::<Track>(value).map_err(err))
+            .transpose()?;
+        Ok(track
+            .filter(|track| track.id == id)
+            .as_ref()
+            .and_then(guest_spotify_projection))
     }
 
     fn public_listing(conn: &Connection, id: &str) -> Result<Option<Track>> {
@@ -18894,7 +18963,8 @@ mod tests {
                 id: id.clone(),
                 provider: "spotify".into(),
                 provider_id: item.clone(),
-                source_url: "https://example.invalid/?token=fake".into(),
+                source_url: format!("https://open.spotify.com/track/{item}"),
+                artwork_url: Some("https://example.invalid/?token=fake".into()),
                 title: "Song".into(),
                 provenance: serde_json::json!({"remotePlaylist":true}),
                 ..Default::default()
@@ -18906,9 +18976,55 @@ mod tests {
             format!("https://open.spotify.com/track/{item}")
         );
         assert_eq!(kept.title, "Song");
+        assert!(kept.artwork_url.is_none());
         assert!(kept.provenance.is_null());
         // It is no public catalog listing for anything else.
         assert!(store.public_catalog_track(&id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_guest_spotify_page_keeps_only_exact_public_rows() {
+        let (_dir, store) = db();
+        let item = "B".repeat(22);
+        let id = format!("spotify:{item}");
+        let public = Track {
+            id: id.clone(),
+            provider: "spotify".into(),
+            provider_id: item.clone(),
+            source_url: format!("https://open.spotify.com/track/{item}"),
+            title: "Public fixture song".into(),
+            artist: "Fixture artist".into(),
+            duration_seconds: Some(180.),
+            local_path: Some("/fixture/private.flac".into()),
+            favorite: true,
+            ..Default::default()
+        };
+        let wrong_id = Track {
+            id: "spotify:fake".into(),
+            ..public.clone()
+        };
+        let wrong_url = Track {
+            source_url: "https://open.spotify.com/track/other".into(),
+            ..public.clone()
+        };
+        let unavailable = Track {
+            provenance: serde_json::json!({"available":false}),
+            ..public.clone()
+        };
+        let incomplete = Track {
+            duration_seconds: None,
+            ..public.clone()
+        };
+        store
+            .cache_guest_spotify_page([&wrong_id, &wrong_url, &unavailable, &incomplete])
+            .unwrap();
+        assert!(store.guest_spotify_track(&id).unwrap().is_none());
+        store.cache_guest_spotify_page([&public]).unwrap();
+        let cached = store.guest_spotify_track(&id).unwrap().unwrap();
+        assert_eq!(cached.title, public.title);
+        assert!(cached.local_path.is_none());
+        assert!(!cached.favorite);
+        assert!(store.get_track(&id).unwrap().is_none());
     }
 
     #[test]
