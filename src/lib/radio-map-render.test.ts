@@ -60,5 +60,9 @@ it("reuses globe buffers and restores centered, antialiased land after a drag", 
   drawRadioGlobe(display, { ...worldView, x: 0 });
   expect(rgba(square, 159, 160)).toEqual([79, 111, 101, 255]);
   expect(rgba(square, 160, 160)).toEqual([43, 77, 88, 255]);
+  drawRadioGlobe(display, { ...worldView, x: 0, zoom: 4 });
+  expect(rgba(square, 158, 160)).toEqual([89, 121, 105, 255]);
+  expect(rgba(square, 161, 160)).toEqual([33, 67, 84, 255]);
+  expect(rgba(square, 159, 160)[0]).toBeGreaterThan(rgba(square, 160, 160)[0]!);
   expect(allocations).toEqual([640, 240, 320, 120]);
 });

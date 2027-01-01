@@ -1,5 +1,5 @@
 import land from "./radio-map-land.json";
-import { globeTextureProjector, mapPosition, worldView, type MapView } from "./radio-map";
+import { globeTextureProjector, mapPosition, maxMapZoom, worldView, type MapView } from "./radio-map";
 
 function landPath(context: CanvasRenderingContext2D, view: MapView, width: number, height: number) {
   context.beginPath();
@@ -41,6 +41,14 @@ for (let coverage = 0; coverage < stillColors.length; coverage++) {
 }
 movingColors.fill(stillColors[0]!, 0, 128);
 movingColors.fill(stillColors[255]!, 128);
+// A texture pixel spans more of the screen as the user zooms in. Narrow
+// the transition around half coverage so coastlines stay crisp at 2–8×.
+const zoomColors = Array.from({ length: maxMapZoom }, (_, index) => index === 0
+  ? stillColors
+  : stillColors.map((_, coverage) => {
+    const level = Math.round((coverage - 127.5) * (index + 1) + 127.5);
+    return stillColors[Math.max(0, Math.min(255, level))]!;
+  }));
 
 function surface(width: number, height: number): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
@@ -84,9 +92,12 @@ function landCoverage(texture: Uint8Array, u: number, v: number) {
   const right = x + 1 === textureWidth ? 0 : x + 1;
   const top = Math.max(0, y) * textureWidth;
   const bottom = Math.min(textureHeight - 1, y + 1) * textureWidth;
+  const tl = texture[top + left]!, tr = texture[top + right]!;
+  const bl = texture[bottom + left]!, br = texture[bottom + right]!;
+  if (tl === tr && tl === bl && tl === br) return tl;
   const dx = tx - x, dy = ty - y;
-  const north = texture[top + left]! * (1 - dx) + texture[top + right]! * dx;
-  const south = texture[bottom + left]! * (1 - dx) + texture[bottom + right]! * dx;
+  const north = tl * (1 - dx) + tr * dx;
+  const south = bl * (1 - dx) + br * dx;
   return Math.round(north * (1 - dy) + south * dy);
 }
 
@@ -124,11 +135,12 @@ export function drawRadioGlobe(context: CanvasRenderingContext2D, view: MapView,
       }
     }
   } else {
+    const colors = zoomColors[Math.round(view.zoom) - 1] ?? stillColors;
     for (let y = 0; y < height; y++) {
       const v = (top - y) / radius;
       for (let x = 0; x < width; x++) {
         frame.pixels[pixel++] = project((left + x) / radius, v, source)
-          ? stillColors[landCoverage(landTexture, source.x, source.y)]!
+          ? colors[landCoverage(landTexture, source.x, source.y)]!
           : 0;
       }
     }

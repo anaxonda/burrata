@@ -363,6 +363,7 @@
         {@const country = directCountry}
         <button type="button" class="country-shortcut" disabled={Boolean(progress) || !slots} onclick={() => void selectArea(country)}>
           <strong>{country.name}</strong><small>Country · {country.countryCode} · MusicBrainz</small>
+          <span aria-hidden="true">›</span>
         </button>
       {/if}
       {#if progress?.kind === "places"}<p role="status">Finding places on MusicBrainz…</p>{/if}
@@ -522,9 +523,10 @@
   form { margin-block: .65rem; }
   .place-query { flex: 1 1 14rem; }
   .country-shortcut {
-    display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .5rem;
-    white-space: normal; text-align: start; overflow-wrap: anywhere;
+    display: inline-flex; flex-wrap: wrap; align-items: center; align-content: center; gap: .1rem .5rem;
+    padding: .35rem .65rem; white-space: normal; text-align: start; overflow-wrap: anywhere;
   }
+  .country-shortcut span { font-size: 1.15rem; line-height: 1; }
   .genre { flex: 1 1 18rem; margin: 0; }
   .draft-genre { white-space: normal; overflow-wrap: anywhere; }
   .genre .place-query { flex-basis: 8rem; }
@@ -546,6 +548,7 @@
     .audience { grid-column: 2; grid-row: 1 / 3; justify-self: end; align-self: center; white-space: nowrap; }
   }
   @container (max-width: 22rem) {
+    .place-query { flex-basis: 55%; }
     .selection, .controls, .genre { column-gap: .35rem; }
     .country-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .selection:has(.country-heading:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
