@@ -10,6 +10,7 @@ import { compareTrackText } from "./lib/track-sort";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import TrackList from "./TrackList.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
+  import MusicBrainzWorks from "./MusicBrainzWorks.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import TrackMenu from "./TrackMenu.svelte";
@@ -345,6 +346,12 @@ import { compareTrackText } from "./lib/track-sort";
           {/if}
         {/snippet}
       </ArtistBanner>
+      {#key work.key + ":" + (work.musicbrainzId ?? "")}
+        <MusicBrainzWorks {call} composerName={composer?.name ?? ""} artistMbid={composer?.musicbrainzId}
+          initialWork={{ mbid: work.musicbrainzId, title: work.title }} localWorks={[work]}
+          onPlayLocalRecording={recording => play(recording.tracks)}
+          onOpenArtist={onOpenComposerArtist ? credit => onOpenComposerArtist?.(credit.name, "musicbrainz", { musicbrainz: credit.mbid }) : undefined} />
+      {/key}
       <div class="controls" use:heroRow={Boolean(mobileBack)}>
         <ListHeader dock bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" spec={recordingSpec} bind:filter={() => workView, setPanelView} {sourceControls} resultCount={visibleRecordings.length} noun="recording" trailing={mobileListActions} />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
@@ -404,6 +411,11 @@ import { compareTrackText } from "./lib/track-sort";
         <ListStatusLine spec={workSpec} filter={workView} shown={visibleWorks.length} onReset={setPanelView} hideCount />
       </div>
       {#if playbackError}<PageError message={playbackError} />{/if}
+      {#key entry.key + ":" + (entry.musicbrainzId ?? "")}
+        <MusicBrainzWorks {call} composerName={entry.name} artistMbid={entry.musicbrainzId} localWorks={entry.works}
+          onOpenLocalWork={local => openWork(local.key)} onPlayLocalRecording={recording => play(recording.tracks)}
+          onOpenArtist={onOpenComposerArtist ? credit => onOpenComposerArtist?.(credit.name, "musicbrainz", { musicbrainz: credit.mbid }) : undefined} />
+      {/key}
       <small>{visibleWorks.length} of {count(entry.works.length, "work")}</small>
       <ul class="work-list">
         {#each visibleWorks as item (item.key)}

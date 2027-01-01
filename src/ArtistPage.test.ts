@@ -1090,6 +1090,44 @@ describe("ArtistPage", () => {
     expect(target.textContent).not.toContain("MusicBrainz: Linked via MusicBrainz");
   });
 
+  it("opens an exact linked MusicBrainz work lazily with local availability unknown", async () => {
+    const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
+    const composerMbid = "24f1766e-9635-4d58-a4d4-9413f9f98a4c";
+    const workMbid = "55b871c7-5174-422b-9987-01b96e292fbd";
+    const primary = { ...artist(spotify.id, "Fixture composer"), artist: spotify };
+    const work = {
+      mbid: workMbid, title: "Cello Suite no. 1", composers: [], parents: [], parts: [],
+      catalogueNumbers: [], hasParts: false, relationsTruncated: false,
+    };
+    const api = vi.mocked(call);
+    api.mockClear();
+    api.mockImplementation(async (name) => {
+      if (name === "list_composer_works") return { items: [work], hasMore: false, nextOffset: null };
+      if (name === "get_catalog_work") return { work };
+      return undefined;
+    });
+    try {
+      const target = render({
+        initialArtistRef: spotify,
+        linkedArtistRefs: [{ provider: "musicbrainz", id: composerMbid }],
+        getArtistProfile: async () => profile(primary),
+      });
+      await settle();
+      expect(api.mock.calls.some(([name]) => name === "list_composer_works")).toBe(false);
+      const button = (label: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent?.trim() === label);
+      button("Browse MusicBrainz works")!.click();
+      await settle();
+      expect(api).toHaveBeenCalledWith("list_composer_works", { artistMbid: composerMbid, offset: 0, limit: 25 });
+      button(work.title)!.click();
+      await settle();
+      expect(api).toHaveBeenCalledWith("get_catalog_work", { workMbid });
+      expect(target.textContent).toContain("Local availability has not been confirmed for this work");
+      expect(api.mock.calls.some(([name]) => name === "list_work_recordings")).toBe(false);
+    } finally {
+      api.mockImplementation(async () => undefined as never);
+    }
+  });
+
   it("uses the exact linked catalogs on a shared Spotify-origin artist page", async () => {
     const spotify = { provider: "spotify", id: "0123456789012345678901" } as const;
     const linked: ArtistRef[] = [

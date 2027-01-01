@@ -1,0 +1,7 @@
+# Browse works and scores
+
+Open an artist with a confirmed MusicBrainz identity and choose **Browse MusicBrainz works** on Overview. The same control is available on a linked composer in **Library → Composers**. A saved work with an exact MusicBrainz identity offers **Explore on MusicBrainz**.
+
+Choose a work to see its composer credits, catalogue numbers, parent works and ordered parts. Open a part to browse it separately. **Show linked recordings** loads recording credits and relationships, including live and partial performance labels supplied by MusicBrainz. Use **Load more** to continue through the catalogue. MusicBrainz coverage varies by work. Burrata shows available local performances when it can relate the saved work to the same MusicBrainz work ID.
+
+Choose **Search IMSLP** to open a public score search using the composer or work name. The search opens in your browser when you activate the button. [IMSLP library search](https://imslp.org/wiki/IMSLP%3AFirst_Main_Page#Library_Search)
