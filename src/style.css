@@ -207,6 +207,7 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
 /* Print is a device-local light palette with a shared surface and control corner. */
 .app-shell[data-print-palette] {
   --preset-corner: var(--button-radius);
+  --preset-player-art-shadow: none;
   --preset-focus: inset 0 0 0 2px var(--accent);
   --text: #201924;
   --muted: #524358;
@@ -3014,6 +3015,7 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) {
   --button-radius: 2px;
   --preset-corner: var(--button-radius);
+  --preset-player-art-shadow: none;
   --preset-focus: inset 0 0 0 2px var(--accent);
   --button-edge: var(--line);
   --button-fill: var(--surface);
@@ -3058,7 +3060,7 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   color-scheme: dark;
 }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.brand, main > header h1, main .page-heading > h1, main .page-heading .station-copy h1) {
-  font-family: "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", "Aptos Narrow", system-ui, sans-serif;
+  font-family: var(--interface-font-family, "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", "Aptos Narrow", system-ui, "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif);
   font-weight: 900;
   letter-spacing: -.025em;
 }
@@ -3209,4 +3211,71 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 }
 .app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .source-mark {
   color: var(--text);
+}
+
+/* Neutral interface colors. Artwork and video are still drawn in their original colors. */
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) {
+  --base: #171717;
+  --surface: #202020;
+  --raised: #303030;
+  --line: #929292;
+  --text: #f3f3f3;
+  --muted: #c1c1c1;
+  --accent: #ffffff;
+  --accent-ink: #000000;
+  --danger: var(--text);
+  --warning: var(--text);
+  --success: var(--text);
+  --party-chrome: var(--accent);
+  --context-menu-surface: var(--surface);
+  --context-menu-hover: var(--raised);
+  --context-menu-primary: var(--raised);
+  --context-menu-border: var(--line);
+  --context-menu-text: var(--text);
+  --context-menu-muted: var(--muted);
+  --button-edge: var(--line);
+  --button-fill: var(--surface);
+  --button-hover: var(--raised);
+  --button-down: var(--base);
+}
+.app-shell.light[data-theme="monochrome"] {
+  --base: #f7f7f7;
+  --surface: #ffffff;
+  --raised: #e7e7e7;
+  --line: #707070;
+  --text: #161616;
+  --muted: #505050;
+  --accent: #000000;
+  --accent-ink: #ffffff;
+}
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .search-panel .explore button {
+  --tint: var(--accent);
+}
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) :is(.provider-logo, .station-initials, .radio-station-map .map-viewport) {
+  filter: grayscale(1);
+}
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .library-sidebar .playlist-glyph.liked {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .library-sidebar .source-mark {
+  color: var(--text);
+}
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .notice.error {
+  border-color: var(--line);
+  border-inline-start: 4px solid var(--danger);
+}
+
+.app-shell[data-interface-font] { font-family: var(--interface-font-family); }
+.app-shell[data-interface-font="system"] {
+  --interface-font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif;
+}
+.app-shell[data-interface-font="serif"] {
+  --interface-font-family: Georgia, "Times New Roman", "Noto Serif", "Noto Naskh Arabic", "Noto Sans Arabic", serif;
+}
+.app-shell[data-interface-font="condensed"] {
+  --interface-font-family: "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", "Aptos Narrow", "Noto Sans Arabic", "Noto Naskh Arabic", system-ui, sans-serif;
+}
+.app-shell[data-interface-font="mono"] {
+  --interface-font-family: "SFMono-Regular", Consolas, "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Arabic", "Noto Naskh Arabic", ui-monospace, monospace;
 }

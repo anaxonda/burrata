@@ -7,7 +7,7 @@
     try { printTheme = JSON.parse(localStorage.getItem("burrata.print-theme.v1")); } catch (error) { /* invalid preference */ }
     var colour;
     var preset = printTheme && printTheme.preset;
-    if (preset !== "rave" && preset !== "rave-dark" && preset !== "okabe-ito") {
+    if (preset !== "rave" && preset !== "rave-dark" && preset !== "okabe-ito" && preset !== "monochrome" && preset !== "monochrome-dark") {
       preset = printTheme && (printTheme.rave === "rave" || printTheme.rave === "rave-dark") ? printTheme.rave : null;
     }
     function prefersLight() {
@@ -23,6 +23,10 @@
       var light = prefersLight();
       colour = light ? "#f5f7fa" : "#171a1f";
       document.documentElement.style.colorScheme = light ? "light" : "dark";
+    } else if (preset === "monochrome" || preset === "monochrome-dark") {
+      var darkMono = preset === "monochrome-dark";
+      colour = darkMono ? "#171717" : "#f7f7f7";
+      document.documentElement.style.colorScheme = darkMono ? "dark" : "light";
     } else if (prefersLight()) {
       colour = "#f6f8f4";
     }

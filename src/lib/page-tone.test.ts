@@ -196,6 +196,26 @@ it.each([
   }
 });
 
+it.each([
+  { preset: "monochrome", choice: "dark", colour: "#f7f7f7", scheme: "light" },
+  { preset: "monochrome-dark", choice: "light", colour: "#171717", scheme: "dark" },
+] as const)("starts in $preset regardless of the base preference and keeps player chrome neutral", ({ preset, choice, colour, scheme }) => {
+  savePrintTheme({ ...DEFAULT_PRINT_THEME, preset });
+  localStorage.setItem(PAGE_THEME_KEY, choice);
+  new Function(readFileSync("public/page-tone.js", "utf8") as string)();
+  expect(document.documentElement.style.backgroundColor).toBe(rgb(colour));
+  expect(meta()).toBe(colour);
+  expect(document.documentElement.style.colorScheme).toBe(scheme);
+  setPageTheme(choice, false, preset);
+  expect(shown()).toEqual(all(colour));
+
+  setNowPlayingPage(cover);
+  expect(meta()).toMatch(/^#([a-f0-9]{2})\1\1$/);
+  setNowPlayingPage(null);
+  expect(shown()).toEqual(all(colour));
+  expect(cachedPageTheme()).toBe(choice);
+});
+
 it("falls back to safe default palette and corners when a saved choice is invalid", () => {
   localStorage.setItem(PRINT_THEME_KEY, '{"enabled":true,"palette":"constructor","corners":"unknown"}');
   expect(loadPrintTheme()).toEqual({ ...DEFAULT_PRINT_THEME, enabled: true });

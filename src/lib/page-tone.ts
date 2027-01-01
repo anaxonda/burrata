@@ -3,7 +3,7 @@
  * floating buttons with it, not with what the app draws, so it follows the screen: the theme's base colour, and in full
  * Now Playing the colour the view ends in at the bottom. public/page-tone.js sets the first one before anything loads.
  */
-import { isRavePreset, palettePrefersLight, PRINT_PALETTES, RAVE_PAPERS, type AppearancePalette, type RavePaper } from "./print-theme";
+import { isMonochromePreset, isRavePreset, palettePrefersLight, PRINT_PALETTES, RAVE_PAPERS, type AppearancePalette, type RavePaper } from "./print-theme";
 
 export type PageThemeChoice = "dark" | "light" | "system";
 type Theme = "dark" | "light";
@@ -40,14 +40,20 @@ const hex = (rgb: RGB) => "#" + rgb.map(v => Math.round(v).toString(16).padStart
 export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = true, palette: AppearancePalette | null = null, paper: RavePaper = "yellow"): string {
   const base = palette === "rave" ? RAVE_PAPERS[paper] : palette === "rave-dark" ? [0, 0, 0] as const
     : palette === "okabe-ito" ? OKABE_ITO_BASE[theme]
+    : palette === "monochrome" ? [247, 247, 247] as const : palette === "monochrome-dark" ? [23, 23, 23] as const
     : PRINT_PALETTES.find(option => option.value === palette)?.page ?? PAGE_BASE[theme];
   const light = palettePrefersLight(palette, theme === "light");
   if (!now) return hex(base);
   let colour = base;
+  const greyChrome = isMonochromePreset(palette);
   if (now.ambient) {
     const veil = darkBackdropVeil(now.luma);
     if (light) colour = over(WHITE, base, 0.22); // .np-backdrop
-    if (now.floor) colour = over(colour, now.floor[light ? "light" : "dark"], light ? Number(lightBackdropOpacity(now.luma)) : veil.opacity); // .np-backdrop-crop
+    if (now.floor) {
+      const floor = now.floor[light ? "light" : "dark"];
+      const grey = 0.2126 * floor[0] + 0.7152 * floor[1] + 0.0722 * floor[2];
+      colour = over(colour, greyChrome ? [grey, grey, grey] : floor, light ? Number(lightBackdropOpacity(now.luma)) : veil.opacity); // .np-backdrop-crop
+    }
     colour = light ? over(colour, WHITE, 0.42) : over(colour, base, veil.bottom); // .np-backdrop::after
   }
   if (controls) colour = light ? over(colour, WHITE, 0.4) : over(colour, base, 0.4); // the Now Playing footer's scrim, gone with the controls
@@ -63,7 +69,7 @@ let controlsShown = true;
 function paint() {
   const colour = pageColour(theme, nowPlaying, controlsShown, appearancePalette, ravePaper);
   document.documentElement.style.backgroundColor = colour;
-  document.documentElement.style.colorScheme = appearancePalette === "okabe-ito" || isRavePreset(appearancePalette)
+  document.documentElement.style.colorScheme = appearancePalette === "okabe-ito" || isRavePreset(appearancePalette) || isMonochromePreset(appearancePalette)
     ? (palettePrefersLight(appearancePalette, theme === "light") ? "light" : "dark") : "";
   document.body.style.backgroundColor = colour;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", colour);
