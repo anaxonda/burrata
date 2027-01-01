@@ -181,6 +181,11 @@ fn guest_catalog_link(raw: &str, spotify_allowed: bool) -> Option<String> {
             }
         }
     }
+    // A grant for artist and album identity is not permission to follow
+    // arbitrary Spotify redirects, listener profiles or playlist links.
+    if spotify {
+        return None;
+    }
     burrata_core::public_url::shareable_link(raw)
 }
 
@@ -611,7 +616,7 @@ mod tests {
         let before = result.clone();
         project_guest_catalog_links("get_artist_profile", &mut result, false);
         assert_eq!(result, before);
-        project_guest_catalog_links("catalog_search_identity_links", &mut result, false);
+        project_guest_catalog_links("catalog_search_identity_links", &mut result, true);
         assert_eq!(
             result,
             json!({"row": ["https://www.youtube.com/watch?v=abcdefghijk"]})

@@ -591,6 +591,12 @@ pub fn project_guest_sources(
     name: &str,
     result: &mut Value,
 ) {
+    // The two link searches return maps keyed by the input identity, not rows.
+    burrata_service::tracks::project_guest_catalog_links(
+        name,
+        result,
+        guest_artist_provider_granted(perms, "spotify"),
+    );
     if name == "get_artist_profile" {
         if let Some(links) = result["links"].as_array_mut() {
             links.retain(|link| {
@@ -2329,6 +2335,27 @@ mod tests {
             sanitize_guest_args(&p, "get_remote_playlist", &youtube),
             youtube
         );
+    }
+
+    #[test]
+    fn guest_crosslinks_follow_the_current_catalog_grant() {
+        let mut p = GuestPermissions::new_guest_default();
+        let search = spec("search_source");
+        let public = "https://www.discogs.com/artist/31";
+        let spotify = format!("https://open.spotify.com/artist/{}", "a".repeat(22));
+        for name in [
+            "catalog_search_identity_links",
+            "catalog_search_release_links",
+        ] {
+            let input = json!({"ref": [public, spotify]});
+            let mut granted = input.clone();
+            p.spotify = SpotifyAccess::Search;
+            project_guest_sources(&p, search, name, &mut granted);
+            assert_eq!(granted, input);
+            p.spotify = SpotifyAccess::Matching;
+            project_guest_sources(&p, search, name, &mut granted);
+            assert_eq!(granted, json!({"ref": [public]}));
+        }
     }
 
     #[test]
