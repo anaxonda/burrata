@@ -52,6 +52,8 @@
   import { openNoteEditor } from "./lib/note-editor";
   import type { ArtworkLookup } from "./lib/visible-artwork";
 
+  import { releaseArguments } from "./lib/release-window";
+
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
   let {
     metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
@@ -61,6 +63,7 @@
     filterValue = "", onFilterChange, sortValue = "sourceOrder", sortOptions = [], onSortChange, mobileListActions, mobileBack,
     sortDirection = "asc", onDirectionChange, availabilityValue = "all", availabilityOptions = [], onAvailabilityChange,
     minDuration = "", maxDuration = "", onDurationChange,
+    releaseFrom = "", releaseTo = "", onReleaseChange,
     headerActions, moreActions, scopeHelp, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
   }: {
     metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; ownershipRelease?: ArtistReleaseRef["release"]; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
@@ -80,6 +83,7 @@
     sortDirection?: "asc" | "desc"; onDirectionChange?: (value: "asc" | "desc") => void;
     availabilityValue?: string; availabilityOptions?: AlbumDetailSelectOption[]; onAvailabilityChange?: (value: string) => void;
     minDuration?: string; maxDuration?: string; onDurationChange?: (minimum: string, maximum: string) => void;
+    releaseFrom?: string; releaseTo?: string; onReleaseChange?: (from: string, to: string) => void;
     headerActions?: Snippet; /** Extra rows of the ••• menu; `close` shuts it. */ moreActions?: Snippet<[close: () => void]>; scopeHelp?: Snippet; notices?: Snippet; actionStatus?: string;
     visibleTrackCount?: number; loadingMessage?: string; emptyMessage?: string;
   } = $props();
@@ -110,10 +114,10 @@
   // The shared Sort & filter panel, driven by this view's controlled props: changes are forwarded to the parent's callbacks.
   const albumSpec: ListFilterSpec = $derived({
     id: "album-tracks", sorts: sortOptions.map(option => ({ id: option.value, label: option.label, disabled: option.disabled })), defaultSort: "sourceOrder", defaultDir: "asc",
-    show: ["notes"], length: Boolean(onDurationChange),
+    show: ["notes"], length: Boolean(onDurationChange), release: Boolean(onReleaseChange),
     extras: availabilityOptions.length ? [{ id: "availability", label: "Availability", section: "show", none: "all", choices: availabilityOptions.filter(option => !option.disabled || option.value === availabilityValue).map(option => ({ id: option.value, label: option.label })) }] : [],
   });
-  const albumFilter: ListFilterState = $derived({ ...defaultState(albumSpec), sort: sortValue, dir: sortDirection, show: notedOnly ? ["notes"] : [], ...lengthState(minDuration, maxDuration), extras: { availability: availabilityValue || "all" } });
+  const albumFilter: ListFilterState = $derived({ ...defaultState(albumSpec), sort: sortValue, dir: sortDirection, show: notedOnly ? ["notes"] : [], ...lengthState(minDuration, maxDuration), ...releaseArguments({ releaseFrom, releaseTo }), extras: { availability: availabilityValue || "all" } });
   function setAlbumFilter(next: ListFilterState) {
     if (next.sort !== sortValue) onSortChange?.(next.sort);
     if (next.dir !== sortDirection) onDirectionChange?.(next.dir);
@@ -121,6 +125,9 @@
     if ((next.extras.availability ?? "all") !== (availabilityValue || "all")) onAvailabilityChange?.(next.extras.availability ?? "all");
     const bounds = lengthValues(next), before = lengthValues(albumFilter);
     if (bounds.min !== before.min || bounds.max !== before.max) onDurationChange?.(bounds.min, bounds.max);
+    const release = releaseArguments(next);
+    const from = release.releaseFrom ?? "", to = release.releaseTo ?? "";
+    if (from !== releaseFrom || to !== releaseTo) onReleaseChange?.(from, to);
   }
   // The album note lives in the ⋯ menu; a card shows only when a note exists.
   let albumHasNote = $state(false);
@@ -166,7 +173,7 @@
   const visibleCount = $derived(noteFiltered ? listProps.tracks.length : visibleTrackCount || trackListProps.tracks.length);
   const workRows = $derived(
     !noteFiltered && !loading && !trackListProps.orderedRows && !filterValue.trim() && sortValue === "sourceOrder" && sortDirection === "asc"
-      && availabilityValue === "all" && !minDuration && !maxDuration && trackListProps.tracks.length === actionTrackCount
+      && availabilityValue === "all" && !minDuration && !maxDuration && !releaseFrom && !releaseTo && trackListProps.tracks.length === actionTrackCount
       ? classicalTrackListRows(trackListProps.tracks, trackListProps.rowKeys)
       : undefined,
   );

@@ -554,6 +554,33 @@ describe("DirectoryBrowser", () => {
     // Free-text duration bounds are replaced by presets, so an invalid duration can no longer be entered.
   });
 
+  it("keeps the folder release range in browse, sort availability and whole-folder playback", async () => {
+    const datedTrack = { ...track, releaseDate: "1985-06" };
+    const call = vi.fn(async (command: string) => {
+      if (command === "list_directory_browser_roots") return [root];
+      if (command === "browse_directory_browser") return browse({ files: [{ ...file, track: datedTrack }], total: 2 });
+      if (command === "start_directory_browser_sort_availability") {
+        return { jobId: "release-summary", state: "completed", fields: [true, true, true, true, true, true, true, true, true, true] };
+      }
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const onPlayAll = vi.fn();
+    const { target } = render(call, vi.fn(), { onPlayAll });
+    await settle();
+    const from = target.querySelector<HTMLInputElement>('[aria-label="Released from"]')!;
+    from.value = "1985";
+    from.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(call.mock.calls.filter(([command]) => command === "browse_directory_browser")).toHaveLength(1);
+
+    target.querySelector<HTMLButtonElement>(".fp-release-apply")!.click();
+    await settle();
+    expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ rootId: root.id, offset: 0, releaseFrom: "1985" }));
+    expect(call).toHaveBeenCalledWith("start_directory_browser_sort_availability", expect.objectContaining({ rootId: root.id, releaseFrom: "1985" }));
+    target.querySelector<HTMLButtonElement>(".directory-collection-actions .collection-play")!.click();
+    expect(onPlayAll).toHaveBeenCalledExactlyOnceWith([datedTrack], false, expect.objectContaining({ view: "folder", rootId: root.id, releaseFrom: "1985" }));
+  });
+
   it("uses shared track actions while keeping repeated file paths as separate occurrences", async () => {
     const duplicate = { ...file, path: "/home/test/Music/Copy/Track.flac", name: "Copy/Track.flac" };
     const unindexed = { path: "/home/test/Music/New.flac", name: "New.flac", track: null };

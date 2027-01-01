@@ -603,6 +603,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
   import { matchesListFilter } from "./lib/list-filter";
   import { defaultState, downloadAvailabilityOf, loadState, type ListFilterSpec, type ListFilterState, lengthState, lengthValues, durationRange } from "./lib/list-filters";
+  import { releaseArguments } from "./lib/release-window";
   import { restoreSavedOnce, trackListSpec, trackSortChoices } from "./lib/list-filter-bridge";
   import { LISTENING_SORTS } from "./lib/listening-sort";
   let phoneRadioFilter = $state("");
@@ -3827,7 +3828,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     artistScrollRestore = { top };
   }
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history">("overview");
-  type Route = { settingsHome?: boolean; phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; radioFavorites?: boolean; radioDiscovery?: RadioDiscoveryRoute; liveDiscovery?: LiveDiscoveryRoute; worksDiscovery?: WorksDiscoveryRoute; artistPlaces?: ArtistPlacesRoute; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; searchKinds?: SearchKind[]; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
+  type Route = { settingsHome?: boolean; phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; radioFavorites?: boolean; radioDiscovery?: RadioDiscoveryRoute; liveDiscovery?: LiveDiscoveryRoute; worksDiscovery?: WorksDiscoveryRoute; artistPlaces?: ArtistPlacesRoute; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; searchKinds?: SearchKind[]; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; releaseFrom?:string; releaseTo?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
     route: Route;
     back: Route[];
@@ -4957,6 +4958,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       filter: string;
       sort: string;
       descending: boolean;
+      releaseFrom?: string;
+      releaseTo?: string;
       scroll: number;
     }
   >();
@@ -4970,12 +4973,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     "settings",
   ];
   let durationMinimum = $state(""), durationMaximum = $state("");
+  let releaseFrom = $state(""), releaseTo = $state("");
+  const hasReleaseRange = $derived(Boolean(releaseFrom || releaseTo));
   // Tracks view "Classical works only": recognised on the loaded pages, so it
   // narrows what is loaded rather than querying the whole library.
   let classicalOnly = $state(false);
   let notedOnly = $state(false);
   const activeMainFilterCount = $derived(
     Number(Object.keys(durationRange(durationMinimum, durationMaximum)).length > 0)
+    + Number(hasReleaseRange)
     + Number(localFilter !== "all")
     + Number(view === "library" && classicalOnly)
     + Number((view === "library" || view === "collections") && notedOnly)
@@ -5208,7 +5214,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   // With no catalog filter selected, hydrating settings must not refetch the same page.
-  function localPageOptions() { return {view,collectionId:view==="collections"?collectionId:null,query:appliedFilter,sortField:sort==="rank"?"sourceOrder":sort==="durationSeconds"?"duration":sort,direction:descending?"desc":"asc",minDurationSeconds:durationRange(durationMinimum, durationMaximum).minDurationSeconds ?? null,maxDurationSeconds:durationRange(durationMinimum, durationMaximum).maxDurationSeconds ?? null,availability:localFilter,provider:view==="library"?normalizeLibraryTrackProviderFilter(librarySource):"all",...(view==="library"&&libraryAddedFrom&&settings.showLibraryCatalogFilter===true?{addedFrom:libraryAddedFrom}:{}),...((view==="library"||view==="collections")&&notedOnly?{hasNote:true}:{})}; }
+  function localPageOptions() { return {view,collectionId:view==="collections"?collectionId:null,query:appliedFilter,sortField:sort==="rank"?"sourceOrder":sort==="durationSeconds"?"duration":sort,direction:descending?"desc":"asc",minDurationSeconds:durationRange(durationMinimum, durationMaximum).minDurationSeconds ?? null,maxDurationSeconds:durationRange(durationMinimum, durationMaximum).maxDurationSeconds ?? null,...(["library","favorites","collections"].includes(view) ? releaseArguments({ releaseFrom, releaseTo }) : {}),availability:localFilter,provider:view==="library"?normalizeLibraryTrackProviderFilter(librarySource):"all",...(view==="library"&&libraryAddedFrom&&settings.showLibraryCatalogFilter===true?{addedFrom:libraryAddedFrom}:{}),...((view==="library"||view==="collections")&&notedOnly?{hasNote:true}:{})}; }
   // Tests drive the filter synchronously; the pause only matters for real typing.
   const LIBRARY_FILTER_DEBOUNCE_MS = import.meta.env.MODE === "test" ? 0 : 220;
   let legacyArtistAssetsCache: LocalAsset[] | null = null;
@@ -5247,6 +5253,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       query: request.query,
       ...(request.minDurationSeconds === undefined ? {} : { minDurationSeconds: request.minDurationSeconds }),
       ...(request.maxDurationSeconds === undefined ? {} : { maxDurationSeconds: request.maxDurationSeconds }),
+      ...releaseArguments(request),
     }).filter(track => request.availability === "all"
       || (request.availability === "on-device" ? track.localAvailability === "available" || Boolean(track.localPath) : track.localAvailability !== "available" && !track.localPath));
     const items = sortTracks(filtered, request.sortField, request.direction);
@@ -5264,6 +5271,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       names: request.names.slice(0, 200),
       query: request.query, sortField: request.sortField, direction: request.direction,
       minDurationSeconds: request.minDurationSeconds, maxDurationSeconds: request.maxDurationSeconds,
+      ...releaseArguments(request),
       availability: request.availability, provider: request.provider,
     };
   }
@@ -5604,7 +5612,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const cacheCurrent = reused && localPageTotal === applied.total;
       tracks = reused ?? applied.tracks;
       localPageTotal = applied.total;
-      if (options.view === "library" && !options.query.trim() && options.availability === "all" && options.provider === "all" && options.minDurationSeconds == null && options.maxDurationSeconds == null && !("addedFrom" in options) && !("hasNote" in options)) libraryTrackTotal = applied.total;
+      if (options.view === "library" && !options.query.trim() && options.availability === "all" && options.provider === "all" && options.minDurationSeconds == null && options.maxDurationSeconds == null && !options.releaseFrom && !options.releaseTo && !("addedFrom" in options) && !("hasNote" in options)) libraryTrackTotal = applied.total;
       if (firstPageSignature && !cacheCurrent) writeLibraryFirstPage(typeof localStorage === "undefined" ? undefined : localStorage, firstPageSignature, applied.tracks, applied.total);
       if (!append && acceptsStartupLibraryPage(options.view, requestContext) && !startupLibraryPageSettled) {
         startupLibraryPageMs = performance.now();
@@ -5700,10 +5708,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   /** Rows matching the current list: the server's total while only some pages are loaded. */
   const listResultCount = $derived(["library","favorites","collections"].includes(view) && !classicalOnly ? Math.max(tracks.length, localPageTotal) : sorted.length);
-  const listFiltered = $derived(["library","favorites","collections"].includes(view) && (Boolean(appliedFilter.trim()) || localFilter !== "all" || Boolean(durationMinimum) || Boolean(durationMaximum) || notedOnly
+  const listFiltered = $derived(["library","favorites","collections"].includes(view) && (Boolean(appliedFilter.trim()) || localFilter !== "all" || Boolean(durationMinimum) || Boolean(durationMaximum) || hasReleaseRange || notedOnly
     || view === "library" && (classicalOnly || librarySource !== "all" || Boolean(libraryAddedFrom))));
   function clearListFilter() {
-    filter = appliedFilter = ""; localFilter = "all"; durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false;
+    filter = appliedFilter = ""; localFilter = "all"; durationMinimum = ""; durationMaximum = ""; releaseFrom = ""; releaseTo = ""; classicalOnly = false; notedOnly = false;
     if (view === "library") { librarySource = "all"; libraryAddedFrom = ""; }
   }
   const playlistHeroVisible = $derived(view === "collections" || view === "favorites" || (view === "charts" && Boolean(activeBrowserImport || chart)));
@@ -5728,7 +5736,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let selectedLocalOccurrences = $state<string[]>([]);
   let localPlaylistSelectionMode = $state(false);
   const localOccurrenceRows = $derived.by(() => {
-    const displayIsStored = sort === "rank" && !descending && !appliedFilter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly;
+    const displayIsStored = sort === "rank" && !descending && !appliedFilter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !hasReleaseRange && !notedOnly;
     return occurrenceRows(sorted, view === "collections", displayIsStored);
   });
   const selectedLocalOccurrenceSet = $derived(new Set(selectedLocalOccurrences));
@@ -5900,7 +5908,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       fromSearch: radioFromSearch, stationSearch,
       controls: radioViewInstance?.captureDiscoveryNavigation() ?? pendingRadioNavigation,
     } : undefined;
-    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, radioDiscovery, radioFavorites: view === "radio" && showRadioFavorites, liveDiscovery: captureLiveDiscovery(), worksDiscovery: captureWorksDiscovery(), artistPlaces: captureArtistPlaces(), settingsCategory: view === "settings" ? settingsCategory : undefined, settingsHome: view === "settings" ? settingsHome : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchKinds: view === "search" && !searchRelease ? searchComponent?.discoveryKinds() : undefined, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table ? getScrollTop(table) : 0 };
+    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, radioDiscovery, radioFavorites: view === "radio" && showRadioFavorites, liveDiscovery: captureLiveDiscovery(), worksDiscovery: captureWorksDiscovery(), artistPlaces: captureArtistPlaces(), settingsCategory: view === "settings" ? settingsCategory : undefined, settingsHome: view === "settings" ? settingsHome : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchKinds: view === "search" && !searchRelease ? searchComponent?.discoveryKinds() : undefined, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,...releaseArguments({ releaseFrom, releaseTo }),spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table ? getScrollTop(table) : 0 };
   }
   function rememberRoute(overrides: Partial<Route> = {}) {
     routeRestorationEpoch++; restoringRoute = false; restoringNativeArtistSnapshot = false;
@@ -6150,6 +6158,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (!localRoute) {
         durationMinimum = route.durationMinimum ?? "";
         durationMaximum = route.durationMaximum ?? "";
+        ({ releaseFrom = "", releaseTo = "" } = releaseArguments(route));
         filter = appliedFilter = route.filter;
         localFilter = route.localFilter;
         sort = route.sort;
@@ -7399,7 +7408,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const contextKey = () =>
     `${activeWorkspaceTab}:${view}:${view === "collections" ? collectionId : ""}`;
   function saveViewContext() {
-    contexts.set(activeContext, { tracks, selected, filter, sort, descending, scroll: table ? getScrollTop(table) : 0 });
+    contexts.set(activeContext, { tracks, selected, filter, sort, descending, ...releaseArguments({ releaseFrom, releaseTo }), scroll: table ? getScrollTop(table) : 0 });
   }
   /** The playlist behind Liked Songs. Empty: not known yet, deleted, or a server without one. */
   const likedPlaylistId = $derived.by(() => {
@@ -7470,6 +7479,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       durationMinimum = localRoute.durationMinimum ?? "";
       durationMaximum = localRoute.durationMaximum ?? "";
     }
+    ({ releaseFrom = "", releaseTo = "" } = releaseArguments(localRoute ?? cached ?? {}));
     const request = ++navigationRequest;
     if (next === "search" && desktop()) {
       const sources = refreshSearchSources(() => request === navigationRequest && view === "search");
@@ -8111,16 +8121,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const candidate = !portablePlaybackSource(t) && sourceIsAuthoritative(t) ? candidateForQueue(t) ?? importedAudioCandidate(t) ?? undefined : undefined;
       // A long library list is expanded by the host from its own store (same arguments as the list page),
       // on desktop, web and phone alike, so the request never carries the rows and the queue is never cut.
-      const hostPlayable = index >= 0 && list.length > 1 && !capabilities().browserAudio && !fromQueue;
-      const libraryViewPlay = hostPlayable && (displayedTracks === undefined || (displayedTracks.length === sorted.length && displayedTracks.every((item, at) => item === sorted[at])))
+      const hostPlayable = index >= 0 && !capabilities().browserAudio && !fromQueue;
+      const libraryViewPlay = hostPlayable && (list.length > 1 || localPageTotal > list.length) && (displayedTracks === undefined || (displayedTracks.length === sorted.length && displayedTracks.every((item, at) => item === sorted[at])))
         && ["library","favorites","collections"].includes(view) && !classicalOnly;
-      const historyViewPlay = hostPlayable && view === "history" && Boolean(historyItems[index])
+      const historyViewPlay = hostPlayable && list.length > 1 && view === "history" && Boolean(historyItems[index])
         && (displayedTracks === undefined || (displayedTracks.length === historyItems.length && displayedTracks.every((item, at) => item === historyItems[at]?.track)));
       const override = playViewOverride; playViewOverride = null;
       const playView: PlayFromView | null = override ?? (libraryViewPlay ? {...localPageOptions(), view, startTrackId: t.id, startIndex: index}
         : historyViewPlay ? {view: "history", options: historySearchOptions(), startItemId: historyItems[index]!.sessionId} : null);
       const fromViewPlay = playView !== null;
-      const canSelectFromNativeQueue = !override && index >= 0 && queueTotal === list.length &&
+      const canSelectFromNativeQueue = !override && (!libraryViewPlay || localPageTotal <= list.length) && index >= 0 && queueTotal === list.length &&
         sameNativePlaybackQueue(nativeSnapshot?.queue ?? [], list) &&
         (!candidate || !queueCandidates[t.id] && candidate.url === t.sourceUrl);
       // Explicit track selection starts at the beginning. The native Resume command
@@ -8260,8 +8270,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** A guest's Liked Songs is not a playlist on the host: play it from the browser's list. */
   async function playGuestLikes(shuffle: boolean) {
     const revision = guestPermissionRevision;
-    const list = await call<Track[]>("list_tracks", { view: "favorites" });
-    if (revision !== guestPermissionRevision) return;
+    const options = hasReleaseRange ? localPageOptions() : null;
+    const list = await call<Track[]>("list_tracks", options ?? { view: "favorites" });
+    if (revision !== guestPermissionRevision || view !== "favorites" || Boolean(options) !== hasReleaseRange
+        || (options && JSON.stringify(options) !== JSON.stringify(localPageOptions()))) return;
     void playTrackList(list, shuffle);
   }
   function playHistoryList(shuffle: boolean) {
@@ -10941,7 +10953,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // The main track lists (Tracks, Liked Songs, playlists, collections) use the unified Sort & filter panel.
   const mainSpec: ListFilterSpec = $derived({
     ...trackListSpec({ id: `main-${view === "library" || view === "favorites" ? view : "playlist"}`, sorts: [...trackSortChoices({ id: "rank", label: "Original order" }, mainSortAvailability, (field, label) => trackSortOptionLabel(mainSortAvailability, field as never, label)).filter(choice => page.trackSorts?.includes(choice.id) ?? true), ...(hostTools ? LISTENING_SORTS.map(option => ({ id: option.id, label: option.label! })) : [])],
-      downloads: hostTools, length: true, notes: hostTools && (view === "library" || view === "collections"), defaultSort: "rank" }),
+      downloads: hostTools, length: true, release: ["library", "favorites", "collections"].includes(view), notes: hostTools && (view === "library" || view === "collections"), defaultSort: "rank" }),
     extras: !hostTools ? [] : [
       { id: "files", label: "Files", section: "show", none: "", choices: [{ id: "", label: "Any" }, { id: "missing", label: "Missing files" }] },
       ...(view === "library" && settings.showLibraryCatalogFilter === true ? [{ id: "addedFrom", label: "Added from", section: "source" as const, none: "", choices: [{ id: "", label: "All origins" }, ...LIBRARY_ORIGIN_OPTIONS.map(origin => ({ id: origin.id, label: origin.label }))] }] : []),
@@ -10954,12 +10966,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const mainView: ListFilterState = $derived({ ...defaultState(mainSpec), sort, dir: descending ? "desc" : "asc",
     show: [...(localFilter === "local" ? ["downloaded" as const] : localFilter === "not-local" ? ["not-downloaded" as const] : []), ...(notedOnly ? ["notes" as const] : [])],
     ...lengthState(durationMinimum, durationMaximum),
+    ...releaseArguments({ releaseFrom, releaseTo }),
     extras: { files: localFilter === "missing" ? "missing" : "", addedFrom: libraryAddedFrom, classical: classicalOnly ? "only" : "", duplicates: settings.hideLibraryDuplicates === true ? "hide" : "show" } });
   function setMainView(next: ListFilterState) {
     sort = next.sort; descending = next.dir === "desc";
     localFilter = next.extras.files === "missing" ? "missing" : next.show.includes("downloaded") ? "local" : next.show.includes("not-downloaded") ? "not-local" : "all";
     notedOnly = next.show.includes("notes");
     const bounds = lengthValues(next); durationMinimum = bounds.min; durationMaximum = bounds.max;
+    const release = releaseArguments(next);
+    if ((release.releaseFrom ?? "") !== releaseFrom || (release.releaseTo ?? "") !== releaseTo) {
+      ({ releaseFrom = "", releaseTo = "" } = release);
+      localPageRequest++;
+      tracks = [];
+      localPageTotal = 0;
+    }
     if (view === "library") {
       libraryAddedFrom = next.extras.addedFrom ?? ""; classicalOnly = next.extras.classical === "only";
       const hide = next.extras.duplicates === "hide";
@@ -15064,7 +15084,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if view === "library"}<LibrarySourcePicker inline value={librarySource} servers={libraryServers} onchange={value => librarySource = value} />{/if}
       {/snippet}
       <ListHeader dock bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} spec={mainSpec} bind:filter={() => mainView, setMainView} sourceControls={view === "library" ? librarySourceControls : undefined} resultCount={listResultCount} totalCount={view === "library" ? libraryTrackTotal === null ? undefined : Math.max(libraryTrackTotal, listResultCount) : view === "collections" && !filter.trim() && localPageTotal > tracks.length ? localPageTotal : undefined} noun="track" activeCount={Number(view === "library" && librarySource !== "all")} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
-        localFilter = "all"; durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false;
+        localFilter = "all"; durationMinimum = ""; durationMaximum = ""; releaseFrom = ""; releaseTo = ""; classicalOnly = false; notedOnly = false;
         if (view === "library") { librarySource = "all"; libraryAddedFrom = ""; }
       }} />
     {/snippet}
@@ -16062,7 +16082,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" aria-expanded={playlistMenuOpen} onclick={event => { if (!hostTools || !phone) { openCurrentPlaylistMenu(event); return; } const box = event.currentTarget.getBoundingClientRect(); playlistMenuAnchor = { left: box.left, top: box.top, right: box.right, bottom: box.bottom }; playlistMenuOpen = true; }}><MenuIcon name="more" /></button>
           </CollectionActions>
         {:else if !hostTools && view === "favorites"}
-          <CollectionActions name={pageHeading} disabled={!favoriteTrackIds.length} playTitle="Play Liked Songs"
+          <CollectionActions name={pageHeading} disabled={!favoriteTrackIds.length || (hasReleaseRange && localPageTotal === 0)} playTitle={hasReleaseRange ? "Play matching Liked Songs" : "Play Liked Songs"}
             onPlay={() => void playGuestLikes(false)} onShuffle={() => void playGuestLikes(true)} />
         {:else if playlistOneRow}
           <div class="collection-actions"><button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" onclick={openCurrentPlaylistMenu}><MenuIcon name="more" /></button></div>
@@ -16143,7 +16163,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <!-- The phone Library home covers this list: leave it unrendered (it was ~4000 hidden nodes re-laid-out on every navigation). -->
             {#if !phoneHomeShown}
             {#if virtualized && startRow > 0}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${startRow * rowHeight}px`}></div>{/if}
-            <TrackList forceMissingLabels={localFilter === "missing" || (view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID)} showNotes={!startupPending} hideSelectStart={phone} onSelectionAction={handleSelectionAction} onCancelSelection={cancelListSelection} onSelectAllSelection={() => { if (view === "collections") selectedLocalOccurrences = localOccurrenceRows.map(row => row.key); else checked = sorted.map(track => track.id); }} selectionRemoveLabel={view === "collections" ? "Remove from playlist" : "Remove"} canMerge={hostTools && view !== "collections"} selectRequest={playlistSelectRequest} {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId && mayRemoveHere ? (track, index) => void removePlaylistEntryAt(track, (virtualized ? startRow : 0) + index) : undefined} removeContext={view === "collections" && collectionId && mayRemoveHere ? "playlist" : undefined} onRemoveRow={mayRemoveHere ? (track,index) => removePlaylistEntryAt(track,(virtualized ? startRow : 0) + index) : undefined} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={mayReorderHere && view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionPicked={selectionPickedTracks} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [listBpmLabel(track), track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event, index) => selectTrackRow(track, event, index)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContextRow={(track, rowIndex) => { actionRow = { track, index: (virtualized ? startRow : 0) + rowIndex }; }} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
+            <TrackList forceMissingLabels={localFilter === "missing" || (view === "collections" && collectionId === DOWNLOADS_PLAYLIST_ID)} showNotes={!startupPending} hideSelectStart={phone} onSelectionAction={handleSelectionAction} onCancelSelection={cancelListSelection} onSelectAllSelection={() => { if (view === "collections") selectedLocalOccurrences = localOccurrenceRows.map(row => row.key); else checked = sorted.map(track => track.id); }} selectionRemoveLabel={view === "collections" ? "Remove from playlist" : "Remove"} canMerge={hostTools && view !== "collections"} selectRequest={playlistSelectRequest} {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId && mayRemoveHere ? (track, index) => void removePlaylistEntryAt(track, (virtualized ? startRow : 0) + index) : undefined} removeContext={view === "collections" && collectionId && mayRemoveHere ? "playlist" : undefined} onRemoveRow={mayRemoveHere ? (track,index) => removePlaylistEntryAt(track,(virtualized ? startRow : 0) + index) : undefined} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={mayReorderHere && view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !hasReleaseRange && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionPicked={selectionPickedTracks} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [listBpmLabel(track), track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event, index) => selectTrackRow(track, event, index)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContextRow={(track, rowIndex) => { actionRow = { track, index: (virtualized ? startRow : 0) + rowIndex }; }} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
             {#if virtualized && endRow < sorted.length}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${(sorted.length - endRow) * rowHeight}px`}></div>{/if}
             {/if}
             {#if !sorted.length && !phoneHomeShown && ["library","favorites","collections"].includes(view) && (localPageLoading || (view === "library" && hostTools && !localPageAnswered)) && !localPageError}<EmptyState icon="none" role="status"><span class="empty-title">Loading…</span></EmptyState>

@@ -6,6 +6,7 @@
  */
 import type { GuestRadioFavorite } from "./guest-radio";
 import { GuestStore } from "./guest-store";
+import type { ReleaseBounds } from "./release-window";
 import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
 import type { Track } from "./types";
 
@@ -100,9 +101,13 @@ export class GuestPersonal {
       case "set_favorite":
         if (!this.store.setLiked(args.track as Track, args.value === true)) throw new Error("This browser's storage is full or blocked, so the like was not saved.");
         return;
-      case "list_tracks": return await this.liked();
+      case "list_tracks":
       case "list_tracks_page": {
-        const all = this.arranged(await this.liked(), args, args.direction === "desc");
+        const release = { releaseFrom: text(args.releaseFrom), releaseTo: text(args.releaseTo) };
+        const listed = await this.liked();
+        if (command === "list_tracks" && !release.releaseFrom && !release.releaseTo) return listed;
+        const all = this.arranged(listed, args, args.direction === "desc", release);
+        if (command === "list_tracks") return all;
         const offset = Number(args.offset ?? 0);
         return { tracks: all.slice(offset, offset + Number(args.limit ?? all.length)), total: all.length };
       }
@@ -114,11 +119,12 @@ export class GuestPersonal {
   }
 
   /** Text and length filters and the sorts, as the host applies them. "Play order" / "Original order" keep the given one. */
-  private arranged(tracks: Track[], options: Record<string, unknown>, reverse: boolean): Track[] {
+  private arranged(tracks: Track[], options: Record<string, unknown>, reverse: boolean, release: ReleaseBounds = {}): Track[] {
     const found = filterTracks(tracks, {
       query: text(options.query),
       minDurationSeconds: number(options.minDurationSeconds),
       maxDurationSeconds: number(options.maxDurationSeconds),
+      ...release,
     });
     const field = text(options.sortField) || "sourceOrder";
     if (field === "sourceOrder") return reverse ? found.reverse() : found;

@@ -2,6 +2,7 @@
   import { cleanErrorText } from "./lib/not-shared";
   import { getScrollTop, onPageScroll, pageScrollOn, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
+  import { releaseArguments } from "./lib/release-window";
   import { autoPage } from "./lib/auto-page";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
   import { spotifyAlbumSourceRequest, type AlbumSourceRequest } from "./lib/album-source";
@@ -22,7 +23,7 @@
    */
   type Album = { id: string; title: string; url: string; artworkUrl?: string | null; releaseDate?: string | null; albumType?: string | null; totalTracks?: number | null; artists: string[] };
   type AlbumPage = { album: Album; tracks: Track[]; nextCursor?: string | null; total?: number | null; complete?: boolean };
-  type AlbumSnapshot = { albumPage: AlbumPage | null; albumId: string | null; tracks: Track[]; trackCursor: string | null; seenTrackCursors: string[]; sort: TrackSortField; sortDirection: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedTrackCount: number; needsRefetch: boolean };
+  type AlbumSnapshot = { albumPage: AlbumPage | null; albumId: string | null; tracks: Track[]; trackCursor: string | null; seenTrackCursors: string[]; sort: TrackSortField; sortDirection: SortDirection; minDuration: string; maxDuration: string; releaseFrom?: string; releaseTo?: string; scroll: number; loadedTrackCount: number; needsRefetch: boolean };
   let { artistId, mobileListActions, mobileBack, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onSearchAlbumYouTube, onChooseSources, onDownloadAlbum, onSearchAlbumSoulseek, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {} }: {
     artistId: string;
     initialAlbumId?: string | null;
@@ -67,6 +68,7 @@
   let sortDirection = $state<SortDirection>("asc");
   let minDuration = $state("");
   let maxDuration = $state("");
+  let releaseFrom = $state(""), releaseTo = $state("");
   let scrollElement: HTMLElement | null = null;
   let scrollTop = 0;
   let accountScope: string | null = null;
@@ -80,6 +82,7 @@
       availability: downloadAvailability,
       query: trackQuery,
       ...durationRange(minDuration, maxDuration),
+      ...releaseArguments({ releaseFrom, releaseTo }),
     });
     return sortTracks(filtered, sort, sortDirection).map(track => bySortObject.get(track)!);
   });
@@ -111,7 +114,7 @@
   }
   let generation = 0;
   async function openAlbum(album: Album, restoreToken?: number) {
-    if (restoreToken === undefined) onAlbumOpening();
+    if (restoreToken === undefined) { onAlbumOpening(); releaseFrom = ""; releaseTo = ""; }
     cancelAlbumActions();
     if (restoreToken === undefined) restoreGeneration += 1;
     else if (restoreToken !== restoreGeneration || artistId !== initializedArtistId) return;
@@ -321,7 +324,7 @@
   });
 
   function saveAlbumSnapshot(id: string, key = `album:${id}`) {
-    const snapshot: AlbumSnapshot = { albumPage, albumId: albumPage?.album.id ?? null, tracks, trackCursor, seenTrackCursors: [...seenTrackCursors], sort, sortDirection, minDuration, maxDuration, scroll: scrollElement ? getScrollTop(scrollElement) : scrollTop, loadedTrackCount: tracks.length, needsRefetch: false };
+    const snapshot: AlbumSnapshot = { albumPage, albumId: albumPage?.album.id ?? null, tracks, trackCursor, seenTrackCursors: [...seenTrackCursors], sort, sortDirection, minDuration, maxDuration, ...releaseArguments({ releaseFrom, releaseTo }), scroll: scrollElement ? getScrollTop(scrollElement) : scrollTop, loadedTrackCount: tracks.length, needsRefetch: false };
     if (accountScope) providerNavigationSnapshots.put({ kind: "spotify-artist", key, accountScope, snapshot, rows: tracks.length, stripRows: value => ({ ...value, albumPage: null, tracks: [], trackCursor: null, seenTrackCursors: [], needsRefetch: true }) });
   }
 
@@ -358,6 +361,7 @@
     if (!isCurrent()) return;
     accountScope = scope;
     const saved = providerNavigationSnapshots.get<AlbumSnapshot>("spotify-artist", snapshotKey ?? `album:${id}`, accountScope);
+    ({ releaseFrom = "", releaseTo = "" } = releaseArguments(saved && saved.albumId === albumTarget ? saved : {}));
     if (saved && !saved.needsRefetch && saved.albumPage?.album.id === albumTarget) {
       sort = saved.sort; sortDirection = saved.sortDirection; minDuration = saved.minDuration; maxDuration = saved.maxDuration; scrollTop = saved.scroll;
       albumPage = saved.albumPage; tracks = saved.tracks; trackCursor = saved.trackCursor; seenTrackCursors = new Set(saved.seenTrackCursors);
@@ -400,7 +404,9 @@
       {sortDirection} onDirectionChange={value => { sortDirection = value; cancelRestore(); }}
       availabilityValue={downloadAvailability} availabilityOptions={[{ value: "all", label: "All tracks" }, { value: "downloaded", label: "Downloaded" }, { value: "not-downloaded", label: "Not downloaded" }]} onAvailabilityChange={value => { downloadAvailability = value as typeof downloadAvailability; cancelRestore(); }}
       {minDuration} {maxDuration} onDurationChange={(minimum, maximum) => { minDuration = minimum; maxDuration = maximum; cancelRestore(); }}
+      {releaseFrom} {releaseTo} onReleaseChange={(from, to) => { releaseFrom = from; releaseTo = to; cancelRestore(); }}
       visibleTrackCount={visibleTracks.length} loadingMessage="Loading Spotify album tracks…" emptyMessage="No tracks match this filter.">
+      {#snippet scopeHelp()}{#if releaseFrom || releaseTo}<span>Release range applies to loaded tracks. Album actions still use the album.</span>{/if}{/snippet}
       {#snippet notices()}
         {#if librarySaveStatus?.albumId === album.id}<p class={librarySaveStatus.kind === "error" ? "error" : "notice"} role={librarySaveStatus.kind === "error" ? "alert" : "status"}>{librarySaveStatus.text}</p>{/if}
       {/snippet}

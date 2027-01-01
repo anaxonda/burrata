@@ -1,5 +1,6 @@
 import type { Track } from "./types";
 import { searchFold } from "./search-fold";
+import { parseReleaseWindow, releaseMatches, type ReleaseBounds } from "./release-window";
 
 export type TrackSortField =
   | "title"
@@ -33,7 +34,7 @@ export function normalizeTrackText(value: string): string {
 export function isTrackDownloaded(track: Track): boolean {
   return track.localAvailability === "available" || (!track.localAvailability && Boolean(track.localPath));
 }
-export interface TrackFilter {
+export interface TrackFilter extends ReleaseBounds {
   availability?: "all" | "downloaded" | "not-downloaded";
   query?: string;
   minDurationSeconds?: number;
@@ -68,7 +69,9 @@ export function parseDurationBound(input: string | number | null | undefined): n
 /** Apply the shared library text and numeric filters while preserving every matching occurrence. */
 export function filterTracks<T extends Track>(tracks: readonly T[], filter: TrackFilter): T[] {
   const query = filter.query ? searchFold(normalizeTrackText(filter.query.trim())) : undefined;
+  const release = parseReleaseWindow(filter);
   return tracks.filter((track) => {
+    if (!releaseMatches(track.releaseDate, release)) return false;
     if (filter.availability === "downloaded" && !isTrackDownloaded(track)) return false;
     if (filter.availability === "not-downloaded" && isTrackDownloaded(track)) return false;
     if (query) {

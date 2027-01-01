@@ -71,7 +71,7 @@ export function refusedLocally(tool: string, args: Record<string, unknown>, perm
 }
 
 /** Mirrors the server's `refuse_private_page_arguments`: what a guest may give a track list. */
-const PAGE_ARGUMENTS = ["collectionId", "limit", "offset", "query", "direction", "minDurationSeconds", "maxDurationSeconds"];
+const PAGE_ARGUMENTS = ["collectionId", "limit", "offset", "query", "direction", "minDurationSeconds", "maxDurationSeconds", "releaseFrom", "releaseTo"];
 const PAGE_VALUES: Record<string, (value: unknown) => boolean> = {
   view: (value) => value === "library" || value === "collection" || value === "collections",
   sortField: (value) => ["sourceOrder", "title", "artist", "album", "duration", "durationSeconds", "releaseDate", "rank"].includes(value as string),

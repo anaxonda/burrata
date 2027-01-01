@@ -4,12 +4,13 @@
   import type { SortDirection, TrackSortField } from "./lib/track-sort";
   import { grantAndroidMusicFolder, androidFolderPickerAvailable } from "./lib/android-folder";
   export type DirectoryBrowserLocation = { rootId: string; relativePath: string };
-  export type DirectoryBrowserSnapshot = { location: DirectoryBrowserLocation | null; query: string; sortField: "filename" | TrackSortField; sortDirection: SortDirection; durationMinimum: string; durationMaximum: string; loadedCount: number; scrollTop: number };
+  export type DirectoryBrowserSnapshot = { location: DirectoryBrowserLocation | null; query: string; sortField: "filename" | TrackSortField; sortDirection: SortDirection; durationMinimum: string; durationMaximum: string; releaseFrom?: string; releaseTo?: string; loadedCount: number; scrollTop: number };
 </script>
 
 <script lang="ts">
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
+  import { releaseArguments, type ReleaseBounds } from "./lib/release-window";
   import CollectionActions from "./CollectionActions.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
@@ -81,6 +82,8 @@
   let sortDirection = $state<SortDirection>("asc");
   let durationMinimum = $state("");
   let durationMaximum = $state("");
+  let releaseFrom = $state(""), releaseTo = $state("");
+  const hasSongFilter = $derived(Boolean(query.trim() || durationMinimum || durationMaximum || releaseFrom || releaseTo));
   let queryTimer: ReturnType<typeof setTimeout> | null = null;
   let scan = $state<DirectoryScanJob | null>(null);
   let scanError = $state("");
@@ -113,9 +116,9 @@
     return [track.title, `${track.artist} - ${track.title}`].some(label => label.toLowerCase() === stem.toLowerCase()) ? "" : name;
   }
   // Typed bounds that do not make sense are marked in the panel and not applied.
-  function durationArgs(): { durationMin?: number; durationMax?: number } {
+  function songFilterArgs(): { durationMin?: number; durationMax?: number } & ReleaseBounds {
     const { minDurationSeconds: min, maxDurationSeconds: max } = durationRange(durationMinimum, durationMaximum);
-    return { ...(min === undefined ? {} : { durationMin: min }), ...(max === undefined ? {} : { durationMax: max }) };
+    return { ...(min === undefined ? {} : { durationMin: min }), ...(max === undefined ? {} : { durationMax: max }), ...releaseArguments({ releaseFrom, releaseTo }) };
   }
   function cancelSnapshotRestore() {
     snapshotRestoreRevision++;
@@ -151,7 +154,7 @@
     const pendingFilter = queryTimer !== null;
     return {
       location: selectedRootId ? { rootId: selectedRootId, relativePath: selectedRelativePath } : null,
-      query, sortField, sortDirection, durationMinimum, durationMaximum,
+      query, sortField, sortDirection, durationMinimum, durationMaximum, ...releaseArguments({ releaseFrom, releaseTo }),
       loadedCount: pendingFilter ? 0 : page?.files.length ?? 0,
       scrollTop: pendingFilter ? 0 : currentScrollTop(),
     };
@@ -170,6 +173,7 @@
     if (!isCurrent()) return;
     query = snapshot.query; sortField = snapshot.sortField; sortDirection = snapshot.sortDirection;
     durationMinimum = snapshot.durationMinimum; durationMaximum = snapshot.durationMaximum;
+    ({ releaseFrom = "", releaseTo = "" } = releaseArguments(snapshot));
     if (!snapshot.location) return;
     const target = snapshot.location;
     if (target.rootId !== selectedRootId || target.relativePath !== selectedRelativePath) {
@@ -177,7 +181,8 @@
     }
     await browseDirectory(target.relativePath, false, restoreRevision);
     if (!isCurrent()) return;
-    const controlsMatch = () => query === snapshot.query && sortField === snapshot.sortField && sortDirection === snapshot.sortDirection && durationMinimum === snapshot.durationMinimum && durationMaximum === snapshot.durationMaximum;
+    const controlsMatch = () => query === snapshot.query && sortField === snapshot.sortField && sortDirection === snapshot.sortDirection && durationMinimum === snapshot.durationMinimum && durationMaximum === snapshot.durationMaximum
+      && releaseFrom === (snapshot.releaseFrom ?? "") && releaseTo === (snapshot.releaseTo ?? "");
     while (isCurrent() && controlsMatch() && selectedRootId === target.rootId && selectedRelativePath === target.relativePath && page && page.files.length < snapshot.loadedCount && page.files.length < page.total) {
       const before = page.files.length;
       await browseDirectory(target.relativePath, true, restoreRevision);
@@ -314,7 +319,7 @@
     try {
       const started = await call<DirectorySortAvailabilityJob>("start_directory_browser_sort_availability", {
         rootId, relativePath, query: boundedQueryText(),
-        ...durationArgs(),
+        ...songFilterArgs(),
       });
       if (destroyed || revision !== availabilityRevision || rootId !== selectedRootId || relativePath !== selectedRelativePath) {
         void call("cancel_directory_browser_sort_availability", {jobId:started.jobId}).catch(()=>{}); return;
@@ -354,14 +359,19 @@
   }
   function sortFieldLabel(field: string, label: string) { return isSortFieldAvailable(field) ? label : `${label} (unavailable)`; }
   const DIRECTORY_SORTS: [string, string][] = [["filename", "Filename"], ["sourceOrder", "Original order"], ["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]];
-  const filterSpec = $derived(trackListSpec({ id: "directory-tracks", defaultSort: "filename", downloads: true, length: true,
+  const filterSpec = $derived(trackListSpec({ id: "directory-tracks", defaultSort: "filename", downloads: true, length: true, release: true,
     sorts: DIRECTORY_SORTS.map(([id, label]) => ({ id, label: id === "filename" || id === "sourceOrder" ? label : sortFieldLabel(id, label), disabled: id !== "filename" && id !== "sourceOrder" && !isSortFieldAvailable(id) })) }));
-  const filterView = $derived(fromLegacy(filterSpec, { sort: sortField, dir: sortDirection, availability: downloadAvailability, minDuration: durationMinimum, maxDuration: durationMaximum }));
+  const filterView = $derived(fromLegacy(filterSpec, { sort: sortField, dir: sortDirection, availability: downloadAvailability, minDuration: durationMinimum, maxDuration: durationMaximum, releaseFrom, releaseTo }));
   function setFilterView(next: ListFilterState) {
     const vars = toLegacy(next);
-    const sorted = vars.sort !== sortField || vars.dir !== sortDirection, narrowed = vars.minDuration !== durationMinimum || vars.maxDuration !== durationMaximum;
+    const sorted = vars.sort !== sortField || vars.dir !== sortDirection;
+    const lengthChanged = vars.minDuration !== durationMinimum || vars.maxDuration !== durationMaximum;
+    const releaseChanged = vars.releaseFrom !== releaseFrom || vars.releaseTo !== releaseTo;
     sortField = vars.sort as typeof sortField; sortDirection = vars.dir; downloadAvailability = vars.availability; durationMinimum = vars.minDuration; durationMaximum = vars.maxDuration;
-    if (narrowed) filterChanged(); else if (sorted) refreshResults();
+    releaseFrom = vars.releaseFrom; releaseTo = vars.releaseTo;
+    if (releaseChanged) refreshResults();
+    else if (lengthChanged) filterChanged();
+    else if (sorted) refreshResults();
   }
 
   /** The folder has no audio files at all, so there is nothing its track filter could find. Known only from an unfiltered page. */
@@ -382,12 +392,12 @@
       page = null;
     }
     const offset = append ? (page?.files.length ?? 0) : 0;
-    const filtered = Boolean(query.trim() || durationMinimum || durationMaximum);
+    const filtered = hasSongFilter;
     try {
       const next = await call<DirectoryBrowsePage>("browse_directory_browser", {
         rootId, relativePath, offset, limit: PAGE_SIZE,
         query: boundedQueryText(), sortField, sortDirection,
-        ...durationArgs(),
+        ...songFilterArgs(),
       });
       if (destroyed || revision !== browseRevision || rootId !== selectedRootId || relativePath !== selectedRelativePath) return;
       if (next.rootId !== rootId || next.relativePath !== relativePath || next.offset !== offset) {
@@ -507,7 +517,7 @@
     return {
       view: "folder", startTrackId: "", rootId: selectedRootId, relativePath: selectedRelativePath,
       query: boundedQueryText(), sortField, sortDirection,
-      ...durationArgs(),
+      ...songFilterArgs(),
     };
   }
   function playOccurrence(track: Track, _list: Track[], index: number) {
@@ -595,7 +605,7 @@
       <ListRow class="phone-folder-row" art={folderArt} title={dir.name} meta="›" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)} />
     {/each}
     {#if orderedRows.length}<div class="directory-list-scroll"><TrackList presentation="playlist" virtualizationThreshold={100000} tracks={indexedOccurrences.map(row => row.track)} {orderedRows} selectionContext={`directory:${selectedRootId}:${selectedRelativePath}`} selectionKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} selectionTracks={indexedOccurrences.map(row => row.track)} selectionTrackKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} listLabel="Audio files" onPlay={playOccurrence} {onDownload} {onFavorite} {onQueue} {onNext} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onInfo} {onContext} onAddSelectedToPlaylist={indexedOccurrences.length ? onAddSelectedToPlaylist : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} trackTitle={(track, index) => indexedOccurrences[index]?.file.name ?? track.title} meta={directoryFileDetail} /></div>{/if}
-    {#if !(page?.directories.length) && !displayedFiles.length}<p class="directory-empty">{query.trim() ? "No audio files match these filters." : "This folder is empty."}</p>{/if}
+    {#if !displayedFiles.length && (hasSongFilter || !page?.directories.length)}<p class="directory-empty">{hasSongFilter ? "No audio files match these filters." : "This folder is empty."}</p>{/if}
     {#if page && page.files.length < page.total}<div class="directory-load-more"><button type="button" disabled={loadingMore} onclick={() => void browseDirectory(page!.relativePath, true)}>{loadingMore ? "Loading…" : `Load more files (${page.total - page.files.length})`}</button></div>{/if}
   </div>
 {/snippet}
@@ -658,7 +668,7 @@
         {/each}
       </nav>{/if}
       {#if orderedRows.length}<div class="directory-list-scroll" class:virtualized={orderedRows.length > 40} style:flex="1 1 0" style:min-height="0" style:overflow-y={orderedRows.length > 40 ? "hidden" : "auto"}><TrackList presentation="playlist" virtualizationThreshold={40} tracks={indexedOccurrences.map(row => row.track)} {orderedRows} selectionContext={`directory:${selectedRootId}:${selectedRelativePath}`} selectionKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} selectionTracks={indexedOccurrences.map(row => row.track)} selectionTrackKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} listLabel="Audio files" onPlay={playOccurrence} {onDownload} {onFavorite} {onQueue} {onNext} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onInfo} {onContext} onAddSelectedToPlaylist={indexedOccurrences.length ? onAddSelectedToPlaylist : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} trackTitle={(track, index) => indexedOccurrences[index]?.file.name ?? track.title} meta={directoryFileDetail} /></div>{/if}
-      {#if !displayedFiles.length && !page.directories.length}<p class="directory-empty">{query.trim() || durationMinimum || durationMaximum ? "No audio files match these filters." : "This folder is empty."}</p>{:else if !displayedFiles.length}<p class="directory-empty">{query.trim() || durationMinimum || durationMaximum ? "No audio files here match these filters." : "No audio files directly in this folder."}</p>{/if}
+      {#if !displayedFiles.length && !page.directories.length}<p class="directory-empty">{hasSongFilter ? "No audio files match these filters." : "This folder is empty."}</p>{:else if !displayedFiles.length}<p class="directory-empty">{hasSongFilter ? "No audio files here match these filters." : "No audio files directly in this folder."}</p>{/if}
       {#if page.files.length < page.total}<div class="directory-load-more"><button type="button" disabled={loadingMore} onclick={() => void browseDirectory(page!.relativePath, true)}>{loadingMore ? "Loading…" : `Load more files (${page.total - page.files.length} remaining)`}</button></div>{/if}
       {/if}
     {:else if !error}<p class="directory-empty">Choose a folder to browse.</p>{/if}

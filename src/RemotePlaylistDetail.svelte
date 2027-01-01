@@ -3,6 +3,7 @@
   import { webDevice } from "./lib/web-device.svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import { durationRange } from "./lib/list-filters";
+  import { releaseArguments } from "./lib/release-window";
   import ListHeader from "./ListHeader.svelte";
   import { heroRow } from "./lib/hero-row";
   import { autoPage } from "./lib/auto-page";
@@ -40,7 +41,7 @@
     canEdit?: boolean; writeCapabilities?: { add: boolean; remove: boolean; reorder: boolean };
   };
   type ImportJob = { jobId?: string; state?: string; completed?: number; total?: number; results?: { complete?: boolean }[]; errors?: { message?: string }[]; error?: string | null };
-  type DetailSnapshot = { page: Page | null; tracks: Track[]; cursor: string | null; seenCursors: string[]; filter: string; sort: TrackSortField; sortDirection: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedCount: number; needsRefetch: boolean };
+  type DetailSnapshot = { page: Page | null; tracks: Track[]; cursor: string | null; seenCursors: string[]; filter: string; sort: TrackSortField; sortDirection: SortDirection; minDuration: string; maxDuration: string; releaseFrom?: string; releaseTo?: string; scroll: number; loadedCount: number; needsRefetch: boolean };
 
   let {
     provider, playlistUrl, call, mobileListActions, mobileBack, showBack = true, onBack = () => {}, onImported = () => {}, onBrowseOwner,
@@ -85,6 +86,7 @@
   let sortDirection = $state<SortDirection>("asc");
   let minDuration = $state("");
   let maxDuration = $state("");
+  let releaseFrom = $state(""), releaseTo = $state("");
   let destroyed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let finishWait: (() => void) | null = null;
@@ -113,20 +115,22 @@
       availability: downloadAvailability,
       query: filter,
       ...range,
+      ...releaseArguments({ releaseFrom, releaseTo }),
     });
     return sortTracks(filtered, sort, sortDirection).map(row => bySortObject.get(row)!);
   });
   const visibleTracks = $derived(visibleOccurrences.map(row => row.track));
-  const hasActiveTrackFilter = $derived(Boolean(filter.trim() || downloadAvailability !== "all" || Object.keys(durationRange(minDuration, maxDuration)).length > 0));
+  const hasActiveTrackFilter = $derived(Boolean(filter.trim() || downloadAvailability !== "all" || Object.keys(durationRange(minDuration, maxDuration)).length > 0 || releaseFrom || releaseTo));
   const hasMoreRemoteTracks = $derived(Boolean(cursor || page?.complete !== true || (page?.total != null && tracks.length < page.total)));
   const sortAvailability = $derived(trackSortAvailabilityForSources(tracks, [provider], hasMoreRemoteTracks));
   const SORT_FIELDS: [TrackSortField, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays on service"], ["views", "Views"]];
-  const filterSpec = $derived(trackListSpec({ id: "remote-playlist", defaultSort: "sourceOrder", downloads: true, length: true,
+  const filterSpec = $derived(trackListSpec({ id: "remote-playlist", defaultSort: "sourceOrder", downloads: true, length: true, release: true,
     sorts: [{ id: "sourceOrder", label: "Playlist order" }, ...SORT_FIELDS.map(([id, label]) => ({ id, label: trackSortOptionLabelForSources(sortAvailability, id, label, [provider]), disabled: !sortAvailability[id as keyof typeof sortAvailability] }))] }));
-  const filterView = $derived(fromLegacy(filterSpec, { sort, dir: sortDirection, availability: downloadAvailability, minDuration, maxDuration }));
+  const filterView = $derived(fromLegacy(filterSpec, { sort, dir: sortDirection, availability: downloadAvailability, minDuration, maxDuration, releaseFrom, releaseTo }));
   function setFilterView(next: ListFilterState) {
     const vars = toLegacy(next);
     sort = vars.sort as TrackSortField; sortDirection = vars.dir; downloadAvailability = vars.availability; minDuration = vars.minDuration; maxDuration = vars.maxDuration;
+    releaseFrom = vars.releaseFrom; releaseTo = vars.releaseTo;
     cancelRestore();
   }
   const actionScope = $derived(hasActiveTrackFilter
@@ -165,7 +169,7 @@
   });
 
   function saveSnapshot(key: string) {
-    const snapshot: DetailSnapshot = { page, tracks, cursor, seenCursors: [...seenCursors], filter, sort, sortDirection, minDuration, maxDuration, scroll: scrollElement ? getScrollTop(scrollElement) : scrollTop, loadedCount: tracks.length, needsRefetch: false };
+    const snapshot: DetailSnapshot = { page, tracks, cursor, seenCursors: [...seenCursors], filter, sort, sortDirection, minDuration, maxDuration, ...releaseArguments({ releaseFrom, releaseTo }), scroll: scrollElement ? getScrollTop(scrollElement) : scrollTop, loadedCount: tracks.length, needsRefetch: false };
     if (accountScope && spotifyGuestAccess === null) providerNavigationSnapshots.put({ kind: "playlist-detail", key, accountScope, snapshot, rows: tracks.length, stripRows: value => ({ ...value, page: null, tracks: [], cursor: null, seenCursors: [], needsRefetch: true }) });
   }
 
@@ -182,7 +186,7 @@
     providerReads.cancelAll();
     if (saved && isCurrent()) {
       page = saved.page; tracks = saved.tracks; cursor = saved.cursor; seenCursors = new Set(saved.seenCursors);
-      filter = saved.filter; sort = saved.sort; sortDirection = saved.sortDirection; minDuration = saved.minDuration; maxDuration = saved.maxDuration; scrollTop = saved.scroll;
+      filter = saved.filter; sort = saved.sort; sortDirection = saved.sortDirection; minDuration = saved.minDuration; maxDuration = saved.maxDuration; ({ releaseFrom = "", releaseTo = "" } = releaseArguments(saved)); scrollTop = saved.scroll;
       if (saved.needsRefetch || !saved.page || saved.tracks.length < saved.loadedCount) {
         page = saved.page ? { ...saved.page, complete: false } : null;
         notice = `Restoring ${saved.loadedCount} previously loaded tracks; provider pages are being fetched again.`;
@@ -202,7 +206,7 @@
       return;
     }
     page = null; tracks = []; cursor = null; loading = false; loadingMore = false;
-    error = ""; notice = ""; filter = ""; sort = "sourceOrder"; sortDirection = "asc"; minDuration = ""; maxDuration = ""; seenCursors = new Set();
+    error = ""; notice = ""; filter = ""; sort = "sourceOrder"; sortDirection = "asc"; minDuration = ""; maxDuration = ""; releaseFrom = ""; releaseTo = ""; seenCursors = new Set();
     await browse(true, browseGeneration, provider, playlistUrl, generation);
   }
 

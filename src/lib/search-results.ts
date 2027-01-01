@@ -15,6 +15,18 @@ function firstDate(...values: unknown[]) {
   return null;
 }
 
+/** Use actual release data. A manual clear must not fall back to provider dates. */
+export function searchReleaseDate(row: SearchRow): string | null {
+  const provenance = fields(row.track?.provenance);
+  const date = row.track?.releaseDate;
+  if (typeof date === "string") return date;
+  if (fields(provenance.manualFields).releaseDate === true) return null;
+  const data = fields(row.data);
+  const metadata = fields(provenance.sourceMetadata);
+  return [data.releaseDate, metadata.releaseDate, provenance.releaseDate]
+    .find((value): value is string => typeof value === "string") ?? null;
+}
+
 export function searchDates(row: SearchRow) {
   const data = fields(row.data);
   const provenance = fields(row.track?.provenance);

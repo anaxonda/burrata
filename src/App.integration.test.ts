@@ -3579,6 +3579,40 @@ describe("saved recording navigation", () => {
     mocks.webPhone = false;
   });
 
+  it("sends the applied release range to library paging and playback with one loaded match", async () => {
+    const dateMatch: Track = { ...savedTrack, id: "released-match", title: "Example released match", releaseDate: "1985-06" };
+    const unknown: Track = { ...savedTrack, id: "released-missing", title: "Example undated song", releaseDate: undefined };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_tracks_page" && args?.view === "library") {
+        const tracks = args.releaseFrom === "1985" && args.releaseTo === "1985" ? [dateMatch] : [dateMatch, unknown];
+        return { tracks, total: 201, offset: Number(args.offset ?? 0), limit: Number(args.limit ?? 200), sortAvailabilityPending: false, sortAvailability: null };
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    expect(document.querySelector('[aria-label="Play Example undated song"]')).not.toBeNull();
+
+    for (const label of ["Released from", "Released through"]) {
+      const bound = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+      bound.value = "1985";
+      bound.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    await settle();
+    document.querySelector<HTMLButtonElement>(".fp-release-apply")!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("list_tracks_page", expect.objectContaining({ view: "library", releaseFrom: "1985", releaseTo: "1985", offset: 0 }));
+    expect(document.querySelector('[aria-label="Play Example undated song"]')).toBeNull();
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Play Example released match"]')!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", expect.objectContaining({
+      command: expect.objectContaining({ action: "play", fromView: expect.objectContaining({ view: "library", releaseFrom: "1985", releaseTo: "1985", startTrackId: dateMatch.id, startIndex: 0 }) }),
+    }));
+  });
+
   it("holds the prior App rows while BPM sort is pending, then refetches and replaces them after readiness", async () => {
     const priorRows: Track[] = [
       { ...savedTrack, id: "prior-a", title: "Needle prior A" },
