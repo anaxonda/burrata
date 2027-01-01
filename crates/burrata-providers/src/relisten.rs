@@ -629,8 +629,9 @@ impl Relisten {
             .collect();
         hits.sort_by_cached_key(|song| (match_key(&song.title) != query, match_key(&song.title)));
         let mut truncated = hits.len() > limit;
-        let fetched = join_all(hits.into_iter().take(limit).map(|song| async {
-            let result = self.song_performances(&artist, &song.id).await;
+        let artist = &artist;
+        let fetched = join_all(hits.into_iter().take(limit).map(|song| async move {
+            let result = self.song_performances(artist, &song.id).await;
             (song, result)
         }))
         .await;
