@@ -1,14 +1,23 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { posix, win32 } from 'node:path';
-import { basename } from 'node:path';
+import { basename, posix, win32 } from 'node:path';
 import { isIP } from 'node:net';
-import { McpServer, fromJsonSchema } from '@modelcontextprotocol/server';
+import { isDeepStrictEqual } from 'node:util';
+import { Server, fromJsonSchema } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 
 const VERSION = '0.1.2';
 const DEFAULT_SCHEMA = { type: 'object', properties: {}, additionalProperties: false };
-const BRIDGE_STATUS_TOOL = 'get_bridge_status';
+const BRIDGE_STATUS = {
+  name: 'get_bridge_status',
+  description: 'Check the MCP bridge and refresh its authenticated Burrata tool registry. If your client still shows an old tool list, refresh its tools or reconnect.',
+  inputSchema: DEFAULT_SCHEMA,
+  annotations: { readOnlyHint: true },
+};
+const CONNECTED_POLL_MS = 30_000;
+const FIRST_RECONNECT_POLL_MS = 5_000;
+const MAX_RECONNECT_POLL_MS = 60_000;
 // `/v1/commands` is the detailed listing (timeouts, annotations); older apps
 // only serve the plain `/automation/tools` list.
 const REGISTRY_ENDPOINT = '/v1/commands';
@@ -55,7 +64,10 @@ function appErrorResult(code) {
   const messages = {
     PLAYER_NOT_RUNNING: 'Burrata is not running. Start Burrata and try again.',
     REQUEST_TIMEOUT: 'Burrata did not respond before the request timeout. Check the operation status before repeating it.',
-    NETWORK_UNAVAILABLE: 'Burrata automation could not reach the local app.',
+    NETWORK_UNAVAILABLE: 'Check get_bridge_status for the local app connection, then refresh the Burrata tool list.',
+    DISCOVERY_CHANGED: 'The Burrata connection changed. Check get_bridge_status and refresh the tool list before trying again.',
+    TOOL_UNAVAILABLE: 'Refresh the Burrata tool list. If your client caches tools, reconnect Burrata in the client.',
+    INVALID_ARGUMENTS: 'Check your arguments against the current Burrata tool schema. Refresh the tool list if it changed.',
     RESULT_TOO_LARGE: 'The result exceeded the bridge size limit. Check operation status before repeating the request.',
   };
   const safeMessage = messages[safeCode] ?? 'Burrata automation request failed.';
@@ -69,7 +81,7 @@ function appErrorResult(code) {
 function redactToken(value, token) {
   if (typeof value === 'string') return value.split(token).join('[redacted]');
   if (Array.isArray(value)) return value.map((item) => redactToken(item, token));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactToken(item, token)]));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [redactToken(key, token), redactToken(item, token)]));
   return value;
 }
 
@@ -93,10 +105,11 @@ export function requestErrorCode(error) {
 export async function apiRequest(discovery, endpoint, options = {}, dependencies = {}) {
   const fetcher = dependencies.fetchImpl ?? fetch;
   const timeoutMs = dependencies.timeoutMs ?? requestTimeoutFor(endpoint, dependencies.toolName, dependencies.toolTimeouts);
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const response = await fetcher(`${discovery.baseUrl}${endpoint}`, {
     ...options,
     redirect: 'error',
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: dependencies.signal ? AbortSignal.any([timeoutSignal, dependencies.signal]) : timeoutSignal,
     headers: {
       authorization: `Bearer ${discovery.token}`,
       ...(options.body ? { 'content-type': 'application/json' } : {}),
@@ -116,17 +129,19 @@ export async function apiRequest(discovery, endpoint, options = {}, dependencies
   return { response, payload };
 }
 
-async function fetchAppToolRegistry(discovery) {
-  let { response, payload } = await apiRequest(discovery, REGISTRY_ENDPOINT);
+function invalidRegistry() {
+  return Object.assign(new Error('Invalid Burrata automation tool registry'), { code: 'INVALID_REGISTRY' });
+}
+
+async function fetchAppToolRegistry(discovery, signal) {
+  let { response, payload } = await apiRequest(discovery, REGISTRY_ENDPOINT, {}, { signal });
   // An app without the detailed listing answers 404; any other failure is real.
-  if (response.status === 404) ({ response, payload } = await apiRequest(discovery, LEGACY_REGISTRY_ENDPOINT));
+  if (response.status === 404) ({ response, payload } = await apiRequest(discovery, LEGACY_REGISTRY_ENDPOINT, {}, { signal }));
   if (!response.ok) {
     const code = payload?.code === 'PLAYER_NOT_RUNNING' || payload?.error?.code === 'PLAYER_NOT_RUNNING'
-      ? 'PLAYER_NOT_RUNNING'
-      : requestErrorCode({ code: response.status === 401 ? 'UNAUTHORIZED' : 'NETWORK' });
-    throw Object.assign(new Error(code), { status: response.status });
+      ? 'PLAYER_NOT_RUNNING' : 'NETWORK_UNAVAILABLE';
+    throw Object.assign(new Error(code), { code, status: response.status });
   }
-  const invalidRegistry = () => Object.assign(new Error('Invalid Burrata automation tool registry'), { code: 'INVALID_REGISTRY' });
   if (!payload || !Array.isArray(payload.tools)) throw invalidRegistry();
   const names = new Set();
   for (const tool of payload.tools) {
@@ -147,43 +162,111 @@ export async function fetchToolRegistry(discoveryPath = defaultDiscoveryPath()) 
   return fetchAppToolRegistry(await readDiscovery(discoveryPath));
 }
 
-function bridgeStatusResult(appConnection, registry = 'unverified') {
+function unavailableRegistry(appConnection, errorCode = 'NETWORK_UNAVAILABLE') {
+  return { appConnection, errorCode, tools: new Map(), listing: [BRIDGE_STATUS] };
+}
+
+function registryFailure(error) {
+  if ([401, 403].includes(error?.status)) return unavailableRegistry('unauthorized');
+  if (error?.code === 'INVALID_REGISTRY') return unavailableRegistry('invalid_registry');
+  if (error?.code === 'PLAYER_NOT_RUNNING') return unavailableRegistry('app_unavailable', 'PLAYER_NOT_RUNNING');
+  const code = requestErrorCode(error);
+  if (code === 'PLAYER_NOT_RUNNING') return unavailableRegistry('connection_refused', code);
+  if (code === 'REQUEST_TIMEOUT') return unavailableRegistry('timed_out', code);
+  return unavailableRegistry('unreachable');
+}
+
+async function discoveryStillCurrent(discoveryPath, verified) {
+  try {
+    const current = await readDiscovery(discoveryPath);
+    return current.baseUrl === verified.baseUrl && current.token === verified.token;
+  } catch {
+    return false;
+  }
+}
+
+function changedDiscovery() {
+  return unavailableRegistry('discovery_changed', 'DISCOVERY_CHANGED');
+}
+
+function compileRegistryTools(tools, previous) {
+  if (tools.size === previous.size && [...tools].every(([name, tool]) =>
+    isDeepStrictEqual(tool.inputSchema, previous.get(name)?.inputSchema))) {
+    for (const [name, tool] of tools) tool.validator = previous.get(name).validator;
+    return;
+  }
+
+  // AJV retains compiled schema objects. A fresh engine for a new schema set
+  // releases the old cache and prevents an unchanged $id from reusing old validation.
+  const validator = new AjvJsonSchemaValidator();
+  const schemasById = new Map();
+  try {
+    for (const tool of tools.values()) {
+      const id = tool.inputSchema.$id;
+      if (typeof id === 'string') {
+        if (schemasById.has(id) && !isDeepStrictEqual(schemasById.get(id), tool.inputSchema)) {
+          throw invalidRegistry();
+        }
+        schemasById.set(id, tool.inputSchema);
+      }
+      tool.validator = fromJsonSchema(tool.inputSchema, validator)['~standard'];
+    }
+  } catch {
+    throw invalidRegistry();
+  }
+}
+
+async function discoverRegistry(discoveryPath, previous, signal) {
+  let discovery;
+  try { discovery = await readDiscovery(discoveryPath); }
+  catch { return unavailableRegistry('discovery_unavailable', 'PLAYER_NOT_RUNNING'); }
+  let next;
+  try {
+    const appTools = await fetchAppToolRegistry(discovery, signal);
+    const listing = [];
+    const tools = new Map();
+    for (const tool of appTools) {
+      if (tool.name === BRIDGE_STATUS.name) continue;
+      const definition = {
+        name: tool.name,
+        ...(typeof tool.title === 'string' ? { title: tool.title } : {}),
+        description: tool.description,
+        inputSchema: tool.inputSchema ?? DEFAULT_SCHEMA,
+        ...(tool.annotations ? { annotations: tool.annotations } : tool.scope === 'read' ? { annotations: { readOnlyHint: true } } : {}),
+      };
+      if (definition.inputSchema.type !== 'object' || JSON.stringify(definition).includes(discovery.token)) {
+        throw invalidRegistry();
+      }
+      listing.push(definition);
+      tools.set(tool.name, { inputSchema: definition.inputSchema, timeoutMs: tool.timeoutMs });
+    }
+    compileRegistryTools(tools, previous.tools);
+    next = { appConnection: 'connected', discovery, tools, listing: [...listing, BRIDGE_STATUS] };
+  } catch (error) {
+    next = registryFailure(error);
+  }
+  return await discoveryStillCurrent(discoveryPath, discovery) ? next : changedDiscovery();
+}
+
+function bridgeStatusResult(appConnection) {
+  const registry = appConnection === 'connected' ? 'current' : 'unverified';
   const status = { bridge: 'running', appConnection, registry };
   return { content: [{ type: 'text', text: JSON.stringify(status) }], structuredContent: status };
 }
 
-async function getBridgeStatus(discoveryPath, startupRegistry) {
-  let discovery;
-  try { discovery = await readDiscovery(discoveryPath); }
-  catch { return bridgeStatusResult('discovery_unavailable'); }
-  try {
-    const tools = await fetchAppToolRegistry(discovery);
-    return bridgeStatusResult('connected', JSON.stringify(tools) === startupRegistry ? 'current' : 'restart_required');
-  } catch (error) {
-    if (error?.status === 401) return bridgeStatusResult('unauthorized');
-    if (error?.code === 'INVALID_REGISTRY') return bridgeStatusResult('invalid_registry');
-    if (error?.message === 'PLAYER_NOT_RUNNING') return bridgeStatusResult('app_unavailable');
-    const code = requestErrorCode(error);
-    if (code === 'PLAYER_NOT_RUNNING') return bridgeStatusResult('connection_refused');
-    if (code === 'REQUEST_TIMEOUT') return bridgeStatusResult('timed_out');
-    return bridgeStatusResult('unreachable');
-  }
-}
-
-async function callAppTool(name, args, discoveryPath, toolTimeouts) {
-  let discovery;
-  try { discovery = await readDiscovery(discoveryPath); }
-  catch { return appErrorResult('PLAYER_NOT_RUNNING'); }
+async function callAppTool(name, args, discovery, timeoutMs, signal, onDisconnect) {
   try {
     const { response, payload } = await apiRequest(discovery, '/automation/call', {
-      method: 'POST', body: JSON.stringify({ name, arguments: args ?? {} }),
-    }, { toolName: name, toolTimeouts });
-    if (!response.ok || !payload || typeof payload !== 'object') {
-      const errorCode = payload?.code ?? payload?.error?.code ?? payload?.structuredContent?.error?.code;
-      const code = errorCode === 'PLAYER_NOT_RUNNING' ? errorCode : 'NETWORK_UNAVAILABLE';
-      return appErrorResult(code);
+      method: 'POST', body: JSON.stringify({ name, arguments: args }),
+    }, { timeoutMs, signal });
+    const appCode = payload?.code ?? payload?.error?.code ?? payload?.structuredContent?.error?.code;
+    if (response.status === 401) onDisconnect(unavailableRegistry('unauthorized'));
+    if (appCode === 'PLAYER_NOT_RUNNING') {
+      onDisconnect(unavailableRegistry('app_unavailable', appCode));
+      return appErrorResult(appCode);
     }
-    if (!Array.isArray(payload.content)) return appErrorResult('BURRATA_UNAVAILABLE', 'Burrata returned an invalid tool result.');
+    if (!response.ok || !payload || typeof payload !== 'object') return appErrorResult('NETWORK_UNAVAILABLE');
+    if (!Array.isArray(payload.content)) return appErrorResult('BURRATA_UNAVAILABLE');
     const structuredContent = payload.structuredContent === undefined ? undefined : redactToken(payload.structuredContent, discovery.token);
     if (structuredContent !== undefined && Buffer.byteLength(JSON.stringify(structuredContent), 'utf8') > MAX_STRUCTURED_RESULT_BYTES) {
       return appErrorResult('RESULT_TOO_LARGE');
@@ -198,7 +281,9 @@ async function callAppTool(name, args, discoveryPath, toolTimeouts) {
       ...(payload.isError === true ? { isError: true } : {}),
     };
   } catch (error) {
-    return appErrorResult(requestErrorCode(error));
+    const code = requestErrorCode(error);
+    if (code === 'NETWORK_UNAVAILABLE' || code === 'PLAYER_NOT_RUNNING') onDisconnect(registryFailure(error));
+    return appErrorResult(code);
   }
 }
 
@@ -207,40 +292,91 @@ export const SERVER_INSTRUCTIONS =
   'UI tools (search_ui, navigate_ui and similar, described as "Changes what the user sees in the app") are hidden unless the user enables "Allow agents to drive the UI" in Burrata settings. ' +
   'From a shell use ~/.local/bin/burrata-cli (for example `burrata-cli tools`); do not run the AppImage as a CLI (it needs --appimage-extract-and-run).';
 
-export function createServer(tools, discoveryPath = defaultDiscoveryPath()) {
-  const server = new McpServer({ name: 'burrata', version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
-  const toolTimeouts = Object.fromEntries(tools.filter((tool) => Number.isInteger(tool.timeoutMs)).map((tool) => [tool.name, tool.timeoutMs]));
-  for (const tool of tools) {
-    if (tool.name === BRIDGE_STATUS_TOOL) continue;
-    server.registerTool(tool.name, {
-      ...(typeof tool.title === 'string' ? { title: tool.title } : {}),
-      description: tool.description,
-      inputSchema: fromJsonSchema(tool.inputSchema ?? DEFAULT_SCHEMA),
-      ...(tool.annotations ? { annotations: tool.annotations } : tool.scope === 'read' ? { annotations: { readOnlyHint: true } } : {}),
-    }, (args) => callAppTool(tool.name, args, discoveryPath, toolTimeouts));
+export function createServer(discoveryPath = defaultDiscoveryPath()) {
+  const server = new Server({ name: 'burrata', version: VERSION }, {
+    instructions: SERVER_INSTRUCTIONS,
+    capabilities: { tools: { listChanged: true } },
+  });
+  const lifetime = new AbortController();
+  let registry = unavailableRegistry('discovery_unavailable', 'PLAYER_NOT_RUNNING');
+  let pendingRefresh;
+  let pollTimer;
+  let reconnectDelay = FIRST_RECONNECT_POLL_MS;
+  let registryObserved = false;
+
+  function publish(next) {
+    if (lifetime.signal.aborted) return;
+    const changed = !isDeepStrictEqual(registry.listing, next.listing);
+    registry = next;
+    if (registryObserved && changed) void server.sendToolListChanged().catch(() => {});
   }
-  const startupRegistry = JSON.stringify(tools);
-  server.registerTool(BRIDGE_STATUS_TOOL, {
-    description: 'Check the MCP bridge and its authenticated connection to Burrata, even when the app tools are unavailable.',
-    inputSchema: fromJsonSchema(DEFAULT_SCHEMA),
-    annotations: { readOnlyHint: true },
-  }, () => getBridgeStatus(discoveryPath, startupRegistry));
+
+  function refresh(isPoll = false) {
+    if (pendingRefresh) return pendingRefresh;
+    if (lifetime.signal.aborted) return Promise.resolve(registry);
+    clearTimeout(pollTimer);
+    pendingRefresh = discoverRegistry(discoveryPath, registry, lifetime.signal).then((next) => {
+      publish(next);
+      registryObserved = true;
+      return registry;
+    }).finally(() => {
+      pendingRefresh = undefined;
+      if (lifetime.signal.aborted) return;
+      const connected = registry.appConnection === 'connected';
+      if (connected) reconnectDelay = FIRST_RECONNECT_POLL_MS;
+      else if (isPoll) reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_POLL_MS);
+      pollTimer = setTimeout(() => { void refresh(true); }, connected ? CONNECTED_POLL_MS : reconnectDelay);
+      pollTimer.unref();
+    });
+    return pendingRefresh;
+  }
+
+  const bridgeStatusValidator = fromJsonSchema(DEFAULT_SCHEMA)['~standard'];
+  server.setRequestHandler('tools/list', async () => {
+    const observed = await refresh();
+    // A listing is safe to recheck once if it joined a superseded refresh.
+    const current = observed.errorCode === 'DISCOVERY_CHANGED' ? await refresh() : observed;
+    return { tools: current.listing };
+  });
+  server.setRequestHandler('tools/call', async ({ params }) => {
+    const { name, arguments: args = {} } = params;
+    const project = (result) => server.projectCallToolResult(result);
+    if (name === BRIDGE_STATUS.name) {
+      if (bridgeStatusValidator.validate(args).issues) return project(appErrorResult('INVALID_ARGUMENTS'));
+      return project(bridgeStatusResult((await refresh()).appConnection));
+    }
+
+    const verified = await refresh();
+    if (verified.errorCode) return project(appErrorResult(verified.errorCode));
+    if (!(await discoveryStillCurrent(discoveryPath, verified.discovery))) {
+      if (registry === verified) publish(changedDiscovery());
+      return project(appErrorResult('DISCOVERY_CHANGED'));
+    }
+    // Another request may have refreshed while the discovery read was in flight.
+    const latest = registry;
+    if (latest.errorCode) return project(appErrorResult(latest.errorCode));
+    if (!isDeepStrictEqual(latest.discovery, verified.discovery)) return project(appErrorResult('DISCOVERY_CHANGED'));
+    const tool = latest.tools.get(name);
+    if (!tool) return project(appErrorResult('TOOL_UNAVAILABLE'));
+    const parsed = tool.validator.validate(args);
+    if (parsed.issues) return project(appErrorResult('INVALID_ARGUMENTS'));
+    return project(await callAppTool(name, parsed.value, latest.discovery, tool.timeoutMs, lifetime.signal, (failure) => {
+      // A call may outlive its registry. Its failure cannot invalidate a newer observation.
+      if (registry === latest) publish(failure);
+    }));
+  });
+  server.onclose = () => {
+    clearTimeout(pollTimer);
+    lifetime.abort();
+  };
   return server;
 }
 
 export async function main() {
   const discoveryPath = defaultDiscoveryPath();
-  let tools = [];
-  try { tools = await fetchToolRegistry(discoveryPath); }
-  catch (error) {
-    const message = error instanceof Error && error.message === 'PLAYER_NOT_RUNNING'
-      ? 'Burrata is not running; only get_bridge_status is available.'
-      : 'Could not load Burrata MCP tools; only get_bridge_status is available.';
-    console.error(message);
-  }
-  const handle = serveStdio(() => createServer(tools, discoveryPath));
-  process.on('SIGINT', () => { void handle.close(); });
-  process.on('SIGTERM', () => { void handle.close(); });
+  const handle = serveStdio(() => createServer(discoveryPath));
+  process.once('SIGINT', () => { void handle.close(); });
+  process.once('SIGTERM', () => { void handle.close(); });
 }
 
 if (process.argv[1] && basename(process.argv[1]) === 'server.js') {
