@@ -4,7 +4,14 @@ mod contract;
 
 use burrata_core::models::Track;
 use burrata_daemon::{start, DaemonConfig};
+use burrata_service::{catalog_http::AVAILABLE_TOOLS_HEADER, policy::PERMISSIONS_KEY};
+use burrata_store::storage::Store;
 use contract::{Target, SEEDED_ARTIST, SEEDED_TITLE};
+use reqwest::{
+    header::{ETAG, IF_NONE_MATCH},
+    StatusCode,
+};
+use serde_json::{json, Value};
 
 pub fn seeded_track() -> Track {
     Track {
@@ -39,8 +46,73 @@ async fn daemon_satisfies_the_surface_contract() {
         headless: true,
     };
     contract::run(&target).await;
+    available_listing_follows_stored_permissions(&target, &daemon.service.ctx.store).await;
     daemon.shutdown().await;
     assert!(!dir.path().join("automation.json").exists());
+}
+
+async fn available_listing_follows_stored_permissions(target: &Target, store: &Store) {
+    let client = reqwest::Client::new();
+    let inventory = || {
+        client
+            .get(format!("{}/v1/commands", target.base))
+            .bearer_auth(&target.full_token)
+    };
+    let available = || inventory().header(AVAILABLE_TOOLS_HEADER, "1");
+
+    let inventory_tag = inventory().send().await.unwrap().headers()[ETAG].clone();
+    let initial = available().send().await.unwrap();
+    assert_eq!(initial.status(), StatusCode::OK);
+    let mut tag = initial.headers()[ETAG].clone();
+    let previous: Value = initial.json().await.unwrap();
+    assert!(previous["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["scope"] == "control"));
+    assert!(!previous["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["scope"] == "manage"));
+
+    for enabled in ["read", "control", "manage"] {
+        store.set_json_preference(
+            PERMISSIONS_KEY,
+            &json!({"read": enabled == "read", "control": enabled == "control", "manage": enabled == "manage"}),
+        ).unwrap();
+        let changed = available()
+            .header(IF_NONE_MATCH, tag.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(changed.status(), StatusCode::OK);
+        assert_ne!(changed.headers()[ETAG], tag);
+        tag = changed.headers()[ETAG].clone();
+        let current: Value = changed.json().await.unwrap();
+        let tools = current["tools"].as_array().unwrap();
+        assert!(!tools.is_empty());
+        assert!(tools.iter().all(|tool| tool["scope"] == enabled));
+    }
+
+    store
+        .set_json_preference(
+            PERMISSIONS_KEY,
+            &json!({"read":false,"control":false,"manage":false}),
+        )
+        .unwrap();
+    let disabled = available().header(IF_NONE_MATCH, tag).send().await.unwrap();
+    assert_eq!(disabled.status(), StatusCode::OK);
+    assert_eq!(disabled.json::<Value>().await.unwrap(), json!({"tools":[]}));
+    assert_eq!(
+        inventory()
+            .header(IF_NONE_MATCH, inventory_tag)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_MODIFIED,
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

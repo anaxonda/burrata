@@ -177,8 +177,15 @@ async fn list_commands(State(state): State<HttpState>, headers: HeaderMap) -> im
         }
         return unauthorized_list().into_response();
     };
+    let permissions =
+        match catalog_http::listing_permissions(&headers, || state.service.permissions()) {
+            Ok(permissions) => permissions,
+            Err(status) => return status.into_response(),
+        };
     catalog_http::detailed_listing(&headers, |spec| {
-        principal.allows(Some(spec.scope)) && state.service.lists(spec, true)
+        principal.allows(Some(spec.scope))
+            && permissions.is_none_or(|permissions| permissions.allows(spec.scope))
+            && state.service.lists(spec, true)
     })
 }
 

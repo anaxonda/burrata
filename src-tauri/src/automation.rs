@@ -7428,9 +7428,16 @@ async fn list_commands(
         )
             .into_response();
     };
+    let permissions =
+        match burrata_service::catalog_http::listing_permissions(&headers, || s.permissions()) {
+            Ok(permissions) => permissions,
+            Err(status) => return status.into_response(),
+        };
     let ui_control = s.ui_control_enabled();
     burrata_service::catalog_http::detailed_listing(&headers, |spec| {
-        scope.principal().allows(Some(spec.scope)) && (ui_control || !spec.drives_ui())
+        scope.principal().allows(Some(spec.scope))
+            && permissions.is_none_or(|permissions| permissions.allows(spec.scope))
+            && (ui_control || !spec.drives_ui())
     })
 }
 

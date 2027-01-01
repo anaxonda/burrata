@@ -66,6 +66,7 @@ function appErrorResult(code) {
     REQUEST_TIMEOUT: 'Burrata did not respond before the request timeout. Check the operation status before repeating it.',
     NETWORK_UNAVAILABLE: 'Check get_bridge_status for the local app connection, then refresh the Burrata tool list.',
     DISCOVERY_CHANGED: 'The Burrata connection changed. Check get_bridge_status and refresh the tool list before trying again.',
+    CALL_OUTCOME_UNKNOWN: 'The Burrata connection or tool access changed after the request was sent. Check operation status before repeating it.',
     TOOL_UNAVAILABLE: 'Refresh the Burrata tool list. If your client caches tools, reconnect Burrata in the client.',
     INVALID_ARGUMENTS: 'Check your arguments against the current Burrata tool schema. Refresh the tool list if it changed.',
     RESULT_TOO_LARGE: 'The result exceeded the bridge size limit. Check operation status before repeating the request.',
@@ -139,7 +140,10 @@ function registryTag(response) {
 }
 
 async function fetchAppToolRegistry(discovery, signal, etag) {
-  const options = etag ? { headers: { 'if-none-match': etag } } : {};
+  const options = { headers: {
+    'x-burrata-available-tools': '1',
+    ...(etag ? { 'if-none-match': etag } : {}),
+  } };
   let { response, payload } = await apiRequest(discovery, REGISTRY_ENDPOINT, options, { signal });
   const detailed = response.status !== 404;
   if (response.status === 304) {
@@ -236,7 +240,7 @@ async function discoverRegistry(discoveryPath, previous, signal) {
   try {
     const etag = isDeepStrictEqual(previous.discovery, discovery) ? previous.etag : undefined;
     const fetched = await fetchAppToolRegistry(discovery, signal, etag);
-    next = fetched === null ? { ...previous } : projectRegistry(discovery, fetched, previous.tools);
+    next = fetched === null ? previous : projectRegistry(discovery, fetched, previous.tools);
   } catch (error) {
     next = registryFailure(error);
   }
@@ -316,6 +320,7 @@ export function createServer(discoveryPath = defaultDiscoveryPath()) {
   });
   const lifetime = new AbortController();
   let registry = unavailableRegistry('discovery_unavailable', 'PLAYER_NOT_RUNNING');
+  let authorityVersion = 0;
   let pendingRefresh;
   let pollTimer;
   let reconnectDelay = FIRST_RECONNECT_POLL_MS;
@@ -324,6 +329,7 @@ export function createServer(discoveryPath = defaultDiscoveryPath()) {
   function publish(next) {
     if (lifetime.signal.aborted) return;
     const changed = !isDeepStrictEqual(registry.listing, next.listing);
+    if (!isDeepStrictEqual(registry.discovery, next.discovery)) authorityVersion++;
     registry = next;
     if (registryObserved && changed) void server.sendToolListChanged().catch(() => {});
   }
@@ -379,10 +385,22 @@ export function createServer(discoveryPath = defaultDiscoveryPath()) {
     if (!tool) return project(appErrorResult('TOOL_UNAVAILABLE'));
     const parsed = tool.validator.validate(args);
     if (parsed.issues) return project(appErrorResult('INVALID_ARGUMENTS'));
-    return project(await callAppTool(name, parsed.value, latest.discovery, tool.timeoutMs, lifetime.signal, (failure) => {
-      // A call may outlive its registry. Its failure cannot invalidate a newer observation.
-      if (registry === latest) publish(failure);
-    }));
+    const authority = authorityVersion;
+    let failure;
+    const result = await callAppTool(name, parsed.value, latest.discovery, tool.timeoutMs, lifetime.signal, (disconnected) => {
+      failure = disconnected;
+    });
+    if (!(await discoveryStillCurrent(discoveryPath, latest.discovery))) {
+      if (authorityVersion === authority) publish(changedDiscovery());
+      return project(appErrorResult('CALL_OUTCOME_UNKNOWN'));
+    }
+    if (authorityVersion !== authority) return project(appErrorResult('CALL_OUTCOME_UNKNOWN'));
+
+    const stillListed = registry.tools.has(name);
+    // An explicit 401 applies to this credential even after a concurrent
+    // successful refresh. Older connectivity errors cannot replace newer observations.
+    if (failure && (failure.appConnection === 'unauthorized' || registry === latest)) publish(failure);
+    return project(stillListed ? result : appErrorResult('CALL_OUTCOME_UNKNOWN'));
   });
   server.onclose = () => {
     clearTimeout(pollTimer);

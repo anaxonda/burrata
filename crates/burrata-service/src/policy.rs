@@ -48,13 +48,16 @@ impl Permissions {
         Ok(())
     }
 
-    pub fn check(self, scope: Scope) -> Result<(), CommandError> {
-        let allowed = match scope {
+    pub fn allows(self, scope: Scope) -> bool {
+        match scope {
             Scope::Read => self.read,
             Scope::Control => self.control,
             Scope::Manage => self.manage,
-        };
-        if allowed {
+        }
+    }
+
+    pub fn check(self, scope: Scope) -> Result<(), CommandError> {
+        if self.allows(scope) {
             Ok(())
         } else {
             Err(CommandError::new(
