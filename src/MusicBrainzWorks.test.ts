@@ -132,3 +132,42 @@ it("encodes work and composer text without forwarding URLs or filesystem paths",
   expect(imslpSearchUrl(null, "/home/owner/music/file.flac")).toBeNull();
   expect(imslpSearchUrl("https://private.example/artist")).toBeNull();
 });
+
+it("filters only loaded recordings by verified roles and keeps pagination explicit", async () => {
+  const creditedOrchestra = { mbid: "087f4ee5-a070-4c99-86ba-7093199586e9", name: "Fixture Orchestra", joinPhrase: "" };
+  const verifiedOrchestra = { ...creditedOrchestra, mbid: "450865b9-2501-4b24-be50-7386564d8f72" };
+  const recordings = [
+    { mbid: recording, title: "Verified ensemble recording", artists: [composer],
+      performers: [{ artist: verifiedOrchestra, role: "ensemble", attributes: [] }], performances: [] },
+    { mbid: "d5993c8f-337e-4ca1-a4ba-1d38eea021b7", title: "Role unknown recording", artists: [creditedOrchestra], performances: [] },
+  ];
+  const call = vi.fn(async (name, args) => {
+    if (name === "get_catalog_work") return { work: details };
+    if (name === "list_work_recordings") return args.offset
+      ? { items: [], hasMore: false, nextOffset: null }
+      : { items: recordings, hasMore: true, nextOffset: 2 };
+    return undefined;
+  });
+  const { target, button } = setup(call, { initialWork: { mbid: work, title: summary.title } });
+  button("Explore on MusicBrainz")!.click();
+  await settle();
+  button("Show linked recordings")!.click();
+  await settle();
+  expect(target.textContent).toContain("Showing 2 of 2 loaded recordings. More pages are available.");
+  const role = target.querySelector<HTMLSelectElement>(".performer-filters select")!;
+  role.value = "ensemble";
+  role.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(button("Verified ensemble recording")).toBeDefined();
+  expect(button("Role unknown recording")).toBeUndefined();
+  expect(target.textContent).toContain("Showing 1 of 2 loaded recordings. More pages are available.");
+  const field = target.querySelector<HTMLInputElement>(".performer-filters input")!;
+  field.value = "Unmatched";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  expect(target.textContent).toContain("Showing 0 of 2 loaded recordings. More pages are available.");
+  expect(call.mock.calls.filter(([name]) => name === "list_work_recordings")).toHaveLength(1);
+  button("Load more recordings")!.click();
+  await settle();
+  expect(call).toHaveBeenCalledWith("list_work_recordings", { workMbid: work, offset: 2, limit: 25 });
+});

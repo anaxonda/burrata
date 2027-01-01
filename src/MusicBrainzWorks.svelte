@@ -4,9 +4,9 @@
   import { webDevice } from "./lib/web-device.svelte";
   import {
     canonicalMusicBrainzId, imslpSearchUrl, musicBrainzPage,
-    type WorkCredit, type WorkDetails, type WorkPage, type WorkRecording, type WorkRef, type WorkSummary,
+    type WorkCredit, type WorkDetails, type WorkPage, type WorkPerformerRole, type WorkRecording, type WorkRef, type WorkSummary,
   } from "./lib/composed-works";
-  import { isLocalTrack, type CallFn, type ClassicalRecording, type LibraryWork } from "./lib/classical-library";
+  import { classicalTextMatches, isLocalTrack, type CallFn, type ClassicalRecording, type LibraryWork } from "./lib/classical-library";
 
   let {
     call, composerName, artistMbid = null, initialWork = null, localWorks = [], showComposerScores = true,
@@ -43,6 +43,18 @@
   let detailError = $state(false);
   let recordings = $state.raw<WorkRecording[]>([]);
   let recordingOffset = $state<number | null>(0);
+  let performerQuery = $state("");
+  let performerRole = $state<WorkPerformerRole | "any">("any");
+  const roleLabel = { ensemble: "Ensemble", conductor: "Conductor", performer: "Performer" };
+  const visibleRecordings = $derived(recordings.filter(recording => {
+    const performers = recording.performers ?? [];
+    if (performerRole === "any") {
+      return classicalTextMatches(performerQuery, ...recording.artists.map(credit => credit.name),
+        ...performers.map(performer => performer.artist.name));
+    }
+    const matching = performers.filter(performer => performer.role === performerRole);
+    return matching.length > 0 && classicalTextMatches(performerQuery, ...matching.map(performer => performer.artist.name));
+  }));
   let recordingsBusy = $state(false);
   let recordingsError = $state(false);
   let recordingsOpened = $state(false);
@@ -73,6 +85,8 @@
     detailError = false;
     recordings = [];
     recordingOffset = 0;
+    performerQuery = "";
+    performerRole = "any";
     recordingsBusy = false;
     recordingsError = false;
     recordingsOpened = false;
@@ -300,11 +314,27 @@
           {#if recordingsBusy}<p role="status">Loading recordings…</p>{/if}
           {#if recordingsError}<PageError message="Could not load MusicBrainz recordings." />{/if}
           {#if recordings.length}
+            <div class="performer-filters">
+              <label>Performer name <input type="search" maxlength="120" bind:value={performerQuery} /></label>
+              <label>Role <select bind:value={performerRole}>
+                <option value="any">Any credit</option>
+                <option value="ensemble">Ensemble</option>
+                <option value="conductor">Conductor</option>
+                <option value="performer">Performer</option>
+              </select></label>
+            </div>
+            <p role="status">Showing {visibleRecordings.length} of {recordings.length} loaded recordings.{recordingOffset === null ? "" : " More pages are available."}</p>
+            {#if performerRole !== "any" && !recordings.some(row => row.performers?.some(credit => credit.role === performerRole))}
+              <p>MusicBrainz lists no credits for this role in the loaded recordings.</p>
+            {/if}
             <ul>
-              {#each recordings as recording (recording.mbid)}
+              {#each visibleRecordings as recording (recording.mbid)}
                 <li>
                   <button type="button" class="text-action" onclick={() => void openUrl(musicBrainzPage("recording", recording.mbid))}>{recording.title}</button>
                   {#if recording.artists.length}<div class="credits">{@render credits(recording.artists)}</div>{/if}
+                  {#each recording.performers ?? [] as performer (`${performer.artist.mbid}:${performer.role}`)}
+                    <div class="credits"><small class="role-label">{roleLabel[performer.role]}</small> {@render credits([performer.artist])}</div>
+                  {/each}
                   {#if recording.firstReleaseDate || recording.disambiguation || recording.performances.some(link => link.attributes.length)}
                     <small>{[recording.firstReleaseDate, recording.disambiguation, ...new Set(recording.performances.flatMap(link => link.attributes))].filter(Boolean).join(" · ")}</small>
                   {/if}
@@ -360,8 +390,12 @@
   button:focus-visible, h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .text-action { padding-inline: .1rem; color: var(--accent); border-color: transparent; background: transparent; text-decoration: underline; }
   .credits { margin-inline-start: .15rem; }
+  .role-label { display: inline; }
+  .performer-filters { display: flex; gap: .5rem; flex-wrap: wrap; }
+  .performer-filters label { display: grid; gap: .2rem; max-width: 100%; }
+  .performer-filters :is(input, select) { min-height: 2.35rem; max-width: 100%; }
   @media (max-width: 600px), (pointer: coarse) {
-    button { min-height: 44px; }
+    button, .performer-filters :is(input, select) { min-height: 44px; }
     .work-panel { padding: .6rem; }
   }
 </style>
