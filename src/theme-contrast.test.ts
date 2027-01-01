@@ -137,6 +137,14 @@ describe("Okabe–Ito contrast", () => {
 describe("Monochrome contrast", () => {
   const dark = tokensFor('.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"])');
   const light = tokensFor('.app-shell.light[data-theme="monochrome"]', dark);
+
+  it("desaturates the ArtistBanner ambient artwork in both monochrome themes", () => {
+    expect(dark["--ambient-saturation"]).toBe("0");
+    expect(light["--ambient-saturation"]).toBe("0");
+    const styles = strip(svelte["./ArtistBanner.svelte"]!.split("<style>")[1]!);
+    expect(styles).toMatch(/\.artist-banner::before\s*\{[^}]*\bfilter:\s*blur\([^)]+\)\s+saturate\(var\(--ambient-saturation,\s*1\)\)\s*;/);
+  });
+
   for (const [scheme, tokens] of [["dark", dark], ["light", light]] as const) {
     it(`${scheme} uses neutral tones and keeps labels and edges readable`, () => {
       for (const property of ["base", "surface", "raised", "text", "muted", "line", "accent", "accent-ink", "danger", "warning", "success"]) {

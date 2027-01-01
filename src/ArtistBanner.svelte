@@ -76,7 +76,7 @@
   .artist-banner::before {
     content:""; position:absolute; inset:0; z-index:-1; border-radius:inherit;
     background:linear-gradient(90deg,var(--base),transparent),var(--artist-artwork) center / cover no-repeat;
-    filter:blur(24px); clip-path:inset(0 round 9px); opacity:.35; pointer-events:none;
+    filter:blur(24px) saturate(var(--ambient-saturation,1)); clip-path:inset(0 round 9px); opacity:.35; pointer-events:none;
   }
   .portrait {
     position:relative; display:grid; place-items:center; flex:none; width:clamp(72px,14vw,148px);
