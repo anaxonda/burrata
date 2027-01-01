@@ -1409,15 +1409,12 @@ async fn gated_call(
         && (radio_lyrics
             || guest_artwork_provider.is_some()
             || crate::guest_access::ACCOUNT_PLAYLIST_TOOLS.contains(&name)
+            || crate::guest_access::CATALOG_MORE_TOOLS.contains(&name)
             || crate::guest_access::connected_catalog(name)
             || crate::guest_access::public_music_metadata(name)
             || matches!(
                 name,
-                "list_search_sources"
-                    | "list_radio_stations"
-                    | "search_radio_stations"
-                    | "get_station_details"
-                    | "resolve_radio_station_artwork"
+                "list_search_sources" | "list_radio_stations" | "resolve_radio_station_artwork"
             ));
     // Preserve network charges for dispatched reads even if a change of
     // permission means we must withhold the provider's response.
@@ -2149,38 +2146,80 @@ mod tests {
         static RADIO_FIXTURE: RadioFixture;
     }
 
-    type RadioSearchFixture = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-    tokio::task_local! {
-        static RADIO_SEARCH_FIXTURE: RadioSearchFixture;
+    #[derive(Clone)]
+    struct CatalogReadFixture {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        reply: Value,
     }
 
-    #[tokio::test]
-    async fn guest_radio_search_withholds_in_flight_results_after_permission_changes() {
+    tokio::task_local! {
+        static CATALOG_READ_FIXTURE: CatalogReadFixture;
+    }
+
+    async fn complete_offline_catalog_read(
+        remote: &RemoteState,
+        token: &str,
+        name: &str,
+        arguments: Value,
+        reply: Value,
+        on_start: impl FnOnce(),
+    ) -> Value {
         static FIXTURE: burrata_service::handlers::TaskContext =
             burrata_service::handlers::TaskContext {
                 capture: || {
-                    RADIO_SEARCH_FIXTURE
+                    CATALOG_READ_FIXTURE
                         .try_with(|fixture| {
                             Box::new(fixture.clone()) as Box<dyn std::any::Any + Send>
                         })
                         .ok()
                 },
                 wrap: |value, work| {
-                    let (started, release) = *value.downcast::<RadioSearchFixture>().unwrap();
+                    let fixture = *value.downcast::<CatalogReadFixture>().unwrap();
                     // The real provider future is never polled in this offline test.
                     drop(work);
                     Box::pin(async move {
-                        started.notify_one();
-                        release.notified().await;
-                        Ok(json!({"stations":[{
-                            "id":"rb:550e8400-e29b-41d4-a716-446655440000",
-                            "name":"Synthetic directory station"
-                        }],"count":1}))
+                        fixture.started.notify_one();
+                        fixture.release.notified().await;
+                        Ok(fixture.reply)
                     })
                 },
             };
         burrata_service::handlers::register_task_context(&FIXTURE);
+        let headers = HeaderMap::from_iter([(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        )]);
+        let call = ToolCall {
+            name: name.into(),
+            arguments,
+            dry_run: Value::Null,
+            idempotency_key: Value::Null,
+            confirmation_token: Value::Null,
+        };
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let response = CATALOG_READ_FIXTURE.scope(
+            CatalogReadFixture {
+                started: started.clone(),
+                release: release.clone(),
+                reply,
+            },
+            call_response(remote, &headers, Ok(Json(call)), false),
+        );
+        let ((status, Json(body)), ()) = tokio::join!(response, async {
+            tokio::time::timeout(Duration::from_secs(5), started.notified())
+                .await
+                .expect("the read reached the provider boundary");
+            on_start();
+            release.notify_one();
+        });
+        assert_eq!(status, StatusCode::OK);
+        body
+    }
 
+    #[tokio::test]
+    async fn guest_radio_search_withholds_in_flight_results_after_permission_changes() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::DaemonConfig::new(dir.path().join("data"));
         config.start_playback = false;
@@ -2217,40 +2256,29 @@ mod tests {
                     Some(allowed.clone()),
                 )
                 .unwrap();
-            let headers = HeaderMap::from_iter([(
-                header::AUTHORIZATION,
-                format!("Bearer {token}").parse().unwrap(),
-            )]);
-            let call = ToolCall {
-                name: "search_radio_stations".into(),
-                arguments: json!({"country":"CA","limit":20}),
-                dry_run: Value::Null,
-                idempotency_key: Value::Null,
-                confirmation_token: Value::Null,
-            };
-            let started = Arc::new(tokio::sync::Notify::new());
-            let release = Arc::new(tokio::sync::Notify::new());
-            let response = RADIO_SEARCH_FIXTURE.scope(
-                (started.clone(), release.clone()),
-                call_response(&remote, &headers, Ok(Json(call)), false),
-            );
-            let ((status, Json(body)), ()) = tokio::join!(response, async {
-                tokio::time::timeout(Duration::from_secs(5), started.notified())
-                    .await
-                    .expect("the search reached the provider boundary");
-                if update {
-                    host.devices
-                        .set_guest_permissions(&info.id, withdrawn.clone())
-                        .unwrap();
-                }
-                if restore {
-                    host.devices
-                        .set_guest_permissions(&info.id, allowed.clone())
-                        .unwrap();
-                }
-                release.notify_one();
-            });
-            assert_eq!(status, StatusCode::OK);
+            let body = complete_offline_catalog_read(
+                &remote,
+                &token,
+                "search_radio_stations",
+                json!({"country":"CA","limit":20}),
+                json!({"stations":[{
+                    "id":"rb:550e8400-e29b-41d4-a716-446655440000",
+                    "name":"Synthetic directory station"
+                }],"count":1}),
+                || {
+                    if update {
+                        host.devices
+                            .set_guest_permissions(&info.id, withdrawn.clone())
+                            .unwrap();
+                    }
+                    if restore {
+                        host.devices
+                            .set_guest_permissions(&info.id, allowed.clone())
+                            .unwrap();
+                    }
+                },
+            )
+            .await;
             if update {
                 assert_eq!(
                     body["structuredContent"]["error"]["code"],
@@ -2271,6 +2299,132 @@ mod tests {
                 assert!(budget.admit(&info.id, true, now).is_some());
             }
             assert!(budget.admit(&info.id, true, now).is_none());
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn guest_public_catalog_reads_recheck_permissions_without_affecting_owner_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        config.use_memory_credentials();
+        let host = crate::start(config).await.unwrap();
+        let remote = RemoteState::new(
+            host.service.clone(),
+            host.devices.clone(),
+            RemotePolicy {
+                remote_manage: false,
+            },
+            host.web.signer(),
+        );
+        let allowed = crate::guest_access::GuestPermissions {
+            search_online: true,
+            ..Default::default()
+        };
+        let withdrawn = crate::guest_access::GuestPermissions::default();
+        let (guest, token) = host
+            .devices
+            .create_guest(
+                "guest-catalog-completion",
+                Tier::Read,
+                None,
+                Some(allowed.clone()),
+            )
+            .unwrap();
+        let (_, owner_token) = host.devices.create("Paired owner", Tier::Manage).unwrap();
+
+        for (name, args, reply) in [
+            (
+                "browse_youtube_channel_videos",
+                json!({"ownerId":"UC1234567890123456789012","cursor":"synthetic-next"}),
+                json!({"tracks":[{"title":"Synthetic catalog result"}],"nextCursor":"page-after-result"}),
+            ),
+            (
+                "load_youtube_video_description",
+                json!({"videoId":"abcdefghijk"}),
+                json!({"description":"Synthetic catalog result"}),
+            ),
+            (
+                "resolve_youtube_display_artist",
+                json!({"videoId":"abcdefghijk","title":"Artist - Song"}),
+                json!({"artist":"Synthetic catalog result"}),
+            ),
+            (
+                "resolve_bandcamp_artist_alias",
+                json!({"url":"https://synthetic.bandcamp.com"}),
+                json!({"name":"Synthetic catalog result"}),
+            ),
+            (
+                "get_song_radio",
+                json!({"candidate":{"id":"youtube:abcdefghijk"},"track":{"title":"Song","artist":"Artist"}}),
+                json!({"tracks":[{"title":"Synthetic catalog result"}]}),
+            ),
+            (
+                "youtube_upload_dates",
+                json!({"videoIds":["abcdefghijk"]}),
+                json!({"dates":{"abcdefghijk":"2026-02-02"}}),
+            ),
+        ] {
+            let permitted = complete_offline_catalog_read(
+                &remote,
+                &token,
+                name,
+                args.clone(),
+                reply.clone(),
+                || {},
+            )
+            .await;
+            assert_eq!(permitted["structuredContent"]["result"], reply, "{name}");
+
+            let refused = complete_offline_catalog_read(
+                &remote,
+                &token,
+                name,
+                args.clone(),
+                reply.clone(),
+                || {
+                    host.devices
+                        .set_guest_permissions(&guest.id, withdrawn.clone())
+                        .unwrap();
+                    if name == "browse_youtube_channel_videos" {
+                        host.devices
+                            .set_guest_permissions(&guest.id, allowed.clone())
+                            .unwrap();
+                    }
+                },
+            )
+            .await;
+            assert_eq!(
+                refused["structuredContent"]["error"]["code"],
+                ErrorCode::TokenScopeDenied.as_str(),
+                "{name}"
+            );
+            assert!(
+                refused["structuredContent"].get("result").is_none(),
+                "{name}"
+            );
+
+            host.devices
+                .set_guest_permissions(&guest.id, allowed.clone())
+                .unwrap();
+            let owner = complete_offline_catalog_read(
+                &remote,
+                &owner_token,
+                name,
+                args,
+                reply.clone(),
+                || {
+                    host.devices
+                        .set_guest_permissions(&guest.id, withdrawn.clone())
+                        .unwrap();
+                },
+            )
+            .await;
+            assert_eq!(owner["structuredContent"]["result"], reply, "{name}");
+            host.devices
+                .set_guest_permissions(&guest.id, allowed.clone())
+                .unwrap();
         }
         host.shutdown().await;
     }

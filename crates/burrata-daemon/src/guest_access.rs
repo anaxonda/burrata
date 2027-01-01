@@ -412,7 +412,7 @@ const OPEN_TOOLS: &[&str] = &[
 ];
 /// Public catalog tools added to [`CATALOG_PAGE_TOOLS`]'s family: search results, radio, transcripts,
 /// identity links. They read public services and the shared catalog cache, never the host's library.
-const CATALOG_MORE_TOOLS: &[&str] = &[
+pub(crate) const CATALOG_MORE_TOOLS: &[&str] = &[
     // Which public catalogs list the artist on screen (MusicBrainz relations); no host choices or files.
     "catalog_artist_crosswalk",
     "resolve_classical_work_composer",
