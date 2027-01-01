@@ -22,7 +22,7 @@
   import EntityCard from "./EntityCard.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import StationLogo from "./StationLogo.svelte";
-  import StationSearch, { type StationSearchDraft, type StationSearchState } from "./StationSearch.svelte";
+  import StationSearch, { type StationDirectorySelection, type StationSearchDraft, type StationSearchState } from "./StationSearch.svelte";
   import { directStationLogo, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
   import { radioSecondary } from "./lib/phone-list";
@@ -768,6 +768,38 @@
       {#if !directory && removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
   </nav>{/snippet}
+  {#snippet directoryRows(shown: RadioStation[], selection: StationDirectorySelection, owner: boolean)}
+    <ul class="station-result-rows" aria-label={owner ? "Directory stations" : "Radio stations"}>
+      {#each shown as station (station.id)}
+        {@const saved = owner && stations.some(row => row.id === station.id)}
+        {@const active = selection.selectedId === station.id}
+        {@const summary = [station.location?.region, station.country, station.codec,
+          (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ")}
+        <li class="station-card directory-result" class:active>
+          <button type="button" class="station-result-info ec-title" aria-label={station.name} aria-current={active ? "true" : undefined}
+            onclick={() => { selection.select(station.id); if (owner) openOwnerResult(station, "open"); else chooseStation(station); }}>
+            <span class="station-result-logo"><StationLogo stationId={station.id} favicon={owner ? undefined : station.faviconUrl || station.favicon}
+              name={station.name} recover={!owner} lookup={logoLookup} /></span>
+            <span class="station-result-copy"><strong dir="auto">{station.name}</strong><small>{summary || "Internet radio"}</small></span>
+          </button>
+          <div class="station-result-actions">
+            {#if !owner || saved || ownerDiscovery?.onPlay}
+              <button type="button" aria-label={`Play ${station.name}`} title="Play station" onclick={() => {
+                selection.select(station.id);
+                if (!owner) playFromCard(station);
+                else if (saved) onPlayStation(station);
+                else openOwnerResult(station, "play");
+              }}><span aria-hidden="true">▶</span></button>
+            {/if}
+            {#if owner && !saved}
+              <button type="button" disabled={Boolean(savingDirectoryStation)} aria-label={`Save ${station.name}`} title="Save station"
+                onclick={() => void saveDirectoryStation(station)}><span aria-hidden="true">{savingDirectoryStation === station.id ? "…" : "+"}</span></button>
+            {:else if saved}<span class="saved-station-label">Saved</span>{/if}
+          </div>
+        </li>
+      {/each}
+    </ul>
+  {/snippet}
   {#snippet sharedStationStatus()}
     {#if directory?.shared?.status === "loading"}
       <p class="radio-empty" role="status">Loading shared stations…</p>
@@ -796,8 +828,10 @@
       {:else}
         {#if directory.canSearch !== false}
           {#key searchRestoreRevision}
-            <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft} results={stationCards}
-              emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }} />
+            <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft}
+              emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }}>
+              {#snippet results(found, selection)}{@render directoryRows(found, selection, false)}{/snippet}
+            </StationSearch>
           {/key}
         {/if}
         {#if shared.length}
@@ -818,29 +852,14 @@
       <StationSearch initial={ownerDiscovery.search} onFound={ownerDiscovery.onSearch} onDraft={ownerDiscovery.onDraft}
         map={{ onOpen: station => openOwnerResult(station, "open"),
           onPlay: ownerDiscovery.onPlay ? station => openOwnerResult(station, "play") : undefined }}>
-        {#snippet results(found)}
-          <nav class="stations" aria-label="Directory stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
-            {#each found as station (station.id)}
-              {@const saved = stations.some(row => row.id === station.id)}
-              <div class="discovery-station">
-                <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name}
-                  subtitle={[station.location?.region, station.country].filter(Boolean).join(", ")} icon="♫"
-                  onOpen={() => openOwnerResult(station, "open")}
-                  onPlay={ownerDiscovery?.onPlay ? () => openOwnerResult(station, "play") : undefined} playLabel={`Play ${station.name}`}>
-                  {#snippet art()}<StationLogo stationId={station.id} name={station.name} recover={false} />{/snippet}
-                </EntityCard>
-                {#if !saved}
-                  <button type="button" disabled={Boolean(savingDirectoryStation)} aria-label={`Save ${station.name}`}
-                    onclick={() => void saveDirectoryStation(station)}>{savingDirectoryStation === station.id ? "Saving…" : "Save station"}</button>
-                {:else}<span class="saved-station-label">Saved</span>{/if}
-              </div>
-            {/each}
-          </nav>
-        {/snippet}
+        {#snippet results(found, selection)}{@render directoryRows(found, selection, true)}{/snippet}
       </StationSearch>
       {/key}
     {:else}
       {@const station = selectedStation}
+      {@const details = [station.location?.region, station.country, station.language, ...stationTags(station), station.codec,
+        (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ")}
+      {#if details}<p class="station-details">{details}</p>{/if}
       <div class="radio-directory-options">
         <button type="button" onclick={returnToOwnerResults}>Back to station results</button>
         {#if ownerDiscovery.onPlay || selectedSavedStation}
@@ -927,10 +946,25 @@
 <style>
   .radio-heart { float: right; }
   .radio-directory-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-  .radio-directory-options button, .station-favorite, .discovery-station > button { min-height: 44px; }
-  .discovery-station { display: grid; align-content: start; justify-items: stretch; gap: 6px; }
-  .discovery-station > button, .saved-station-label { justify-self: start; }
-  .saved-station-label { color: var(--muted); padding: 6px 0; }
+  .radio-directory-options button, .station-favorite { min-height: 44px; }
+  .station-result-rows { list-style: none; margin: 0; padding: 0; border-block-start: 1px solid var(--line); }
+  .directory-result { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px; border-block-end: 1px solid var(--line); border-inline-start: 2px solid transparent; }
+  .directory-result.active { background: var(--raised); border-inline-start-color: var(--accent); }
+  .station-result-info { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 44px; border: 0; padding: 4px; background: transparent; text-align: start; }
+  .station-result-logo { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: var(--button-radius, 5px); background: var(--raised); overflow: hidden; }
+  .station-result-logo :global(img) { width: 100%; height: 100%; object-fit: contain; }
+  .station-result-copy { display: grid; gap: 2px; overflow: hidden; }
+  .station-result-copy strong, .station-result-copy small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .station-result-copy small, .saved-station-label { color: var(--muted); font-size: 11px; }
+  .station-result-actions { display: flex; gap: 4px; align-items: center; }
+  .station-result-actions button { min-width: 44px; min-height: 44px; padding: 0; }
+  @media (pointer: fine) {
+    @container (min-width: 720px) {
+      .directory .radio-directory-options button { min-height: 32px; padding: 4px 9px; }
+      .station-result-info { min-height: 34px; }
+      .station-result-actions button { min-width: 29px; min-height: 29px; }
+    }
+  }
   .radio-directory-options button[aria-pressed="true"], .station-favorite[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   .station-favorite { display: inline-flex; gap: 8px; align-items: center; }
   .station-favorite :global(svg) { width: 16px; height: 16px; }

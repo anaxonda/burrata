@@ -41,13 +41,14 @@ describe("radio station map", () => {
     for (const projection of ["map", "globe"] as const) {
       const visible = stations.filter(row => projection === "map" || globePosition(stationPoint(row.location)!, worldView));
       for (const width of [237, 320, 390, 769, 1365]) {
-        const pins = clusterStations(stations, worldView, width, projection);
+        const height = projection === "globe" ? width : width / 2;
+        const pins = clusterStations(stations, worldView, width, projection, height);
         expect(pins.flatMap(pin => pin.stations.map(row => row.id)).sort()).toEqual(visible.map(row => row.id).sort());
         const clamp = (value: number, size: number) => Math.max(22, Math.min(size - 22, size * value));
         for (const [index, pin] of pins.entries()) {
-          const left = clamp(pin.x, width), top = clamp(pin.y, width / 2);
+          const left = clamp(pin.x, width), top = clamp(pin.y, height);
           expect(pins.slice(index + 1).some(other =>
-            Math.abs(left - clamp(other.x, width)) < 44 && Math.abs(top - clamp(other.y, width / 2)) < 44)).toBe(false);
+            Math.abs(left - clamp(other.x, width)) < 44 && Math.abs(top - clamp(other.y, height)) < 44)).toBe(false);
         }
       }
     }
@@ -74,11 +75,13 @@ describe("radio station map", () => {
       for (const latitude of [-85, -57, 9, 38, 86]) {
         for (const longitude of [-179, -34, 10, 78, 179]) {
           const original = stationPoint({ latitude, longitude })!;
-          const pin = globePosition(original, view);
-          if (!pin) continue;
-          expect(project((pin.x - .5) * 4 / view.zoom, (.5 - pin.y) * 2 / view.zoom, point)).toBe(true);
-          expect(point.x).toBeCloseTo(original.x, 8);
-          expect(point.y).toBeCloseTo(original.y, 8);
+          for (const aspect of [1, 2]) {
+            const pin = globePosition(original, view, aspect);
+            if (!pin) continue;
+            expect(project((pin.x - .5) * 2 * aspect / view.zoom, (.5 - pin.y) * 2 / view.zoom, point)).toBe(true);
+            expect(point.x).toBeCloseTo(original.x, 8);
+            expect(point.y).toBeCloseTo(original.y, 8);
+          }
         }
       }
     }

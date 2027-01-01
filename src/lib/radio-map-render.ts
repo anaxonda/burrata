@@ -50,8 +50,10 @@ const frames = new WeakMap<CanvasRenderingContext2D, { moving?: GlobeFrame; stil
 function frameFor(context: CanvasRenderingContext2D, moving: boolean) {
   const cache = frames.get(context) ?? {};
   const key = moving ? "moving" : "still";
-  if (cache[key]) return cache[key];
-  const canvas = moving ? surface(240, 120) : surface(textureWidth, textureHeight);
+  const height = moving ? 120 : textureHeight;
+  const width = Math.round(height * context.canvas.width / context.canvas.height);
+  if (cache[key]?.canvas.width === width) return cache[key];
+  const canvas = surface(width, height);
   const output = canvas.getContext("2d");
   if (!output) return;
   const image = output.createImageData(canvas.width, canvas.height);

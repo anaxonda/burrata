@@ -31,4 +31,16 @@ it("reuses both frame sizes, clears the former zoom and restores detail after a 
   expect(frames[3]?.data[3]).toBe(0);
   const center = (160 * 640 + 320) * 4;
   expect([...frames[3]!.data.slice(center, center + 4)]).toEqual([24, 52, 68, 255]);
+  display.canvas.width = 600;
+  drawRadioGlobe(display, worldView);
+  drawRadioGlobe(display, worldView, true);
+  drawRadioGlobe(display, worldView);
+  expect(allocations).toEqual([640, 240, 320, 120]);
+  expect(frames[4]).toBe(frames[6]);
+  const square = frames[4]!;
+  expect(square.width).toBe(square.height);
+  const at = (x: number, y: number) => square.data[(y * square.width + x) * 4 + 3];
+  expect(at(160, 0)).toBe(255);
+  expect(at(0, 160)).toBe(255);
+  expect(at(0, 0)).toBe(0);
 });
