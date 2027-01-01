@@ -10,7 +10,7 @@
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
 
   let {
-    title, artist, artwork, artworkLookup, layout, expanded, openArea = "title", loading = false, playDisabled = false, playLabel = "Play album", playAccessibleName,
+    title, artist, artwork, artworkLookup, layout, expanded, openArea = "title", tracksLabel = "Tracks", loading = false, playDisabled = false, playLabel = "Play album", playAccessibleName,
     class: className = "", quietMeta = "", sourceBadge = "", ownershipVisibility, metadata, actions, menuExtra, tracks, status, onPlay, onTracks, onTitle, onArtist,
   }: {
     title: string;
@@ -20,6 +20,8 @@
     layout: "list" | "grid";
     expanded: boolean;
     openArea?: "title" | "cover" | "card";
+    /** A named inline preview stays visible on otherwise quiet grid cards. */
+    tracksLabel?: string;
     loading?: boolean;
     playDisabled?: boolean;
     playLabel?: string;
@@ -95,9 +97,9 @@
       {/if}
       {#if quiet && !detailed}{#if quietMeta}<small class="album-card-meta quiet-meta">{quietMeta}</small>{/if}{:else}{@render metadata?.()}{/if}
     </div>
-    <div class="album-actions release-actions" class:quiet-actions={quiet}>
+    <div class="album-actions release-actions" class:quiet-actions={quiet && tracksLabel === "Tracks"}>
       {#if !quiet && !webDevice.party}<button class="primary" type="button" aria-label={playAccessibleName ?? `Play album ${title}`} disabled={playDisabled || loading} onclick={onPlay} onkeydown={handleShortcut}>{loading ? "Loading tracks…" : playLabel}</button>{/if}
-      <button class="secondary" type="button" aria-expanded={expanded} aria-controls={trackRegion} onclick={onTracks} onkeydown={handleShortcut}>Tracks</button>
+      <button class="secondary" type="button" aria-expanded={expanded} aria-controls={trackRegion} onclick={onTracks} onkeydown={handleShortcut}>{expanded && tracksLabel !== "Tracks" ? "Hide preview" : tracksLabel}</button>
       {#if !quiet && hasMenu}<button class="release-more" type="button" bind:this={moreButton} aria-haspopup="dialog" aria-expanded={menuOpen} aria-label={`More actions for ${title}`} title="More album actions" onclick={openMenu} onkeydown={handleShortcut}><MenuIcon name="more" /></button>{/if}
     </div>
   </div>

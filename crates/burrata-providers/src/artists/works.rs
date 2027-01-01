@@ -79,11 +79,28 @@ pub struct WorkRecording {
     pub title: String,
     pub url: String,
     pub artists: Vec<ArtistCredit>,
+    pub performers: Vec<RecordingPerformer>,
     pub duration_seconds: Option<f64>,
     pub disambiguation: Option<String>,
     pub first_release_date: Option<String>,
     pub video: bool,
     pub performances: Vec<Performance>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingRole {
+    Ensemble,
+    Conductor,
+    Performer,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingPerformer {
+    pub artist: ArtistCredit,
+    pub role: RecordingRole,
+    pub attributes: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -155,8 +172,8 @@ impl ArtistService {
         self.work_browse(
             "recording",
             ("work", work.clone()),
-            "artist-credits+work-rels",
-            "artists.composition-recordings.musicbrainz.v1",
+            "artist-credits+work-rels+artist-rels",
+            "artists.composition-recordings.musicbrainz.v2",
             offset,
             limit,
             |value| recording(value, &work),
@@ -446,20 +463,60 @@ fn catalogue_numbers(value: &Value, relations: &[Value]) -> Vec<CatalogueNumber>
     rows
 }
 
-fn recording(value: &Value, work: &str) -> Result<Option<WorkRecording>, WorksError> {
-    let relevant: Vec<_> = relations(value)?
+fn recording_performers(relations: &[Value]) -> Vec<RecordingPerformer> {
+    let mut performers: Vec<RecordingPerformer> = Vec::new();
+    for relation in relations
         .iter()
-        .take(MAX_RELATIONS)
+        .filter(|relation| relation["target-type"] == "artist")
+    {
+        let role = match relation["type"].as_str() {
+            Some("performing orchestra") => RecordingRole::Ensemble,
+            Some("conductor") => RecordingRole::Conductor,
+            Some("performer" | "instrument" | "vocal") => RecordingRole::Performer,
+            _ => continue,
+        };
+        let Some(artist) = artist(
+            &relation["artist"],
+            &relation["target-credit"],
+            &Value::Null,
+        ) else {
+            continue;
+        };
+        let attributes = words(&relation["attributes"]);
+        if let Some(existing) = performers
+            .iter_mut()
+            .find(|performer| performer.artist.mbid == artist.mbid && performer.role == role)
+        {
+            for attribute in attributes {
+                if existing.attributes.len() < 32 && !existing.attributes.contains(&attribute) {
+                    existing.attributes.push(attribute);
+                }
+            }
+        } else if performers.len() < 32 {
+            performers.push(RecordingPerformer {
+                artist,
+                role,
+                attributes,
+            });
+        }
+    }
+    performers
+}
+
+fn recording(value: &Value, work: &str) -> Result<Option<WorkRecording>, WorksError> {
+    let relations = relations(value)?;
+    let mut relevant = relations
+        .iter()
         .filter(|relation| {
             relation["target-type"] == "work" && relation["work"]["id"].as_str() == Some(work)
         })
-        .collect();
-    if relevant.is_empty() {
+        .peekable();
+    if relevant.peek().is_none() {
         return Err(WorksError::InvalidResponse);
     }
     let performances: Vec<_> = relevant
-        .into_iter()
         .filter(|relation| relation["type"] == "performance" && relation["direction"] == "forward")
+        .take(32)
         .map(|relation| Performance {
             attributes: words(&relation["attributes"]),
             begin: text(&relation["begin"], 32),
@@ -483,6 +540,7 @@ fn recording(value: &Value, work: &str) -> Result<Option<WorkRecording>, WorksEr
         url: endpoint("recording", &mbid),
         mbid,
         artists,
+        performers: recording_performers(relations),
         duration_seconds: value["length"]
             .as_u64()
             .filter(|ms| *ms > 0)
@@ -650,6 +708,40 @@ mod tests {
         );
         // An arrangement relationship does not become a parent work.
         assert!(summary.parents.is_empty());
+    }
+
+    #[test]
+    fn only_explicit_recording_relations_supply_performer_roles() {
+        let mut data: Value = serde_json::from_str(RECORDINGS_PAGE).unwrap();
+        let row = &mut data["recordings"][0];
+        let artist = |n: u32, name: &str| json!({"id":format!("00000000-0000-4000-8000-{n:012}"), "name":name});
+        let relation = |role: &str, artist: Value, attributes: &[&str]| json!({"target-type":"artist","type":role,"artist":artist,"attributes":attributes});
+        let instrumentalist = artist(3, "Fixture soloist");
+        row["relations"].as_array_mut().unwrap().extend([
+            relation("recording engineer", artist(1, "Fixture engineer"), &[]),
+            relation("performing orchestra", artist(2, "Fixture Orchestra"), &[]),
+            relation("instrument", instrumentalist.clone(), &["cello"]),
+            relation("instrument", instrumentalist, &["viola"]),
+            relation("conductor", artist(4, "Fixture conductor"), &[]),
+        ]);
+        let projected = recording(row, PRELUDE).unwrap().unwrap();
+        assert_eq!(projected.performers.len(), 3);
+        assert_eq!(projected.performers[0].role, RecordingRole::Ensemble);
+        assert_eq!(projected.performers[1].role, RecordingRole::Performer);
+        assert_eq!(
+            projected.performers[1]
+                .attributes
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["cello", "viola"]
+        );
+        assert_eq!(projected.performers[2].role, RecordingRole::Conductor);
+        assert!(recording(&data["recordings"][1], PRELUDE)
+            .unwrap()
+            .unwrap()
+            .performers
+            .is_empty());
     }
 
     #[test]

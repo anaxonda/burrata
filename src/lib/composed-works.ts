@@ -30,10 +30,19 @@ export interface WorkDetails extends WorkSummary {
   parts: WorkPart[];
 }
 
+export type WorkPerformerRole = "ensemble" | "conductor" | "performer";
+
+export interface WorkPerformer {
+  artist: WorkCredit;
+  role: WorkPerformerRole;
+  attributes: string[];
+}
+
 export interface WorkRecording {
   mbid: string;
   title: string;
   artists: WorkCredit[];
+  performers?: WorkPerformer[];
   durationSeconds: number | null;
   disambiguation: string | null;
   firstReleaseDate: string | null;

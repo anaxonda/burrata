@@ -103,7 +103,7 @@ import { compareTrackText } from "./lib/track-sort";
     onCancelBandcampReads,
     bandcampPlaybackEnabled = true,
     getArtistTopTracks,
-    onOpenArtistProvider, onOpenDiscogsRelease, onOpenAlbumPage,
+    onOpenArtistProvider, onOpenDiscogsRelease, canOpenAlbumPage, onOpenAlbumPage,
     onShowMergedArtist,
     onOpenConcerts,
     getArtistReleases,
@@ -753,12 +753,14 @@ import { compareTrackText } from "./lib/track-sort";
   let navigationRestoreGeneration = 0;
   let navigationDestroyed = false;
   onDestroy(() => { navigationDestroyed=true; navigationRestoreGeneration++; advanceRequestGeneration(); localArtistRequestGeneration++; });
+  let openingAlbumPreview: { sourceUrl: string; tracks: Promise<Track[]> } | null = null;
   function nativeNavigationSnapshot() {
-    return { controls:{query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, requestedArtistRef, profile, releases, tracks, collaborations, results, searchTerm, searchMoreQuery, searchPage, searchHasMore, searchWarnings,
+    return { controls:{query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, requestedArtistRef, profile, releases, tracks, collaborations, results, searchTerm, searchMoreQuery, searchPage, searchHasMore, searchWarnings,
       localArtistTracks,localArtistTotal,localArtistSortAvailability,releaseTrackCache:{...releaseTrackCache},releaseEditionPages:{...releaseEditionPages},linkedReleasePages:{...linkedReleasePages},releaseIdentityLinks:{...releaseIdentityLinks},
       loadedEditionPageTargets:Object.entries(releaseEditionPages).map(([sourceUrl,page])=>({sourceUrl,loadedPages:page.loadedPages})),
       loadedReleases:releases?.items.length??0,loadedTracks:tracks?.items.length??0,loadedCollaborations:collaborations?.items.length??0,loadedLocal:localArtistTracks.length,loadedSearch:results.length,
-      scroll:pageElement?getScrollTop(pageElement):0,needsRefetch:false };
+      scroll:pageElement?getScrollTop(pageElement):0,needsRefetch:false,
+      pendingPreview: openingAlbumPreview?.sourceUrl === expandedEditionUrl ? openingAlbumPreview : null };
   }
   /**
    * Apply Discography filters as if the controls were used. Rejects when a value
@@ -798,7 +800,29 @@ import { compareTrackText } from "./lib/track-sort";
     const editionRows=Object.values(releaseEditionPages).reduce((sum,page)=>sum+page.items.length,0);
     const linkedRows=Object.values(linkedReleasePages).reduce((sum,page)=>sum+page.items.length,0);
     const rows=results.length+(profile?.topTracks.length??0)+(releases?.items.length??0)+(tracks?.items.length??0)+(collaborations?.items.length??0)+localArtistTracks.length+Object.values(releaseTrackCache).reduce((sum,rows)=>sum+rows.length,0)+editionRows+linkedRows;
-    providerNavigationSnapshots.put({kind:"artist-page",key,accountScope:guestCatalogProviders === undefined ? "public-catalog" : `public-catalog:${guestCatalogScope}`,snapshot,rows,stripRows:value=>({...value,profile:null,releases:null,tracks:null,collaborations:null,results:[],localArtistTracks:[],releaseTrackCache:{},releaseEditionPages:{},linkedReleasePages:{},releaseIdentityLinks:{},needsRefetch:true})});
+    const accountScope = guestCatalogProviders === undefined ? "public-catalog" : `public-catalog:${guestCatalogScope}`;
+    const stripRows = (value: typeof snapshot) => ({
+      ...value, profile: null, releases: null, tracks: null, collaborations: null, results: [],
+      localArtistTracks: [], releaseTrackCache: {}, releaseEditionPages: {}, linkedReleasePages: {},
+      releaseIdentityLinks: {}, needsRefetch: true, pendingPreview: null,
+    });
+    providerNavigationSnapshots.put({ kind: "artist-page", key, accountScope, snapshot, rows, stripRows });
+    const pending = snapshot.pendingPreview;
+    if (pending) {
+      const session = webDevice.active;
+      const permission = JSON.stringify(webDevice.me?.permissions);
+      const settled = (tracks: Track[]) => {
+        if (webDevice.active !== session || JSON.stringify(webDevice.me?.permissions) !== permission) return;
+        const saved = providerNavigationSnapshots.get<typeof snapshot>("artist-page", key, accountScope);
+        if (saved !== snapshot) return; // The snapshot was evicted or stripped.
+        providerNavigationSnapshots.put({
+          kind: "artist-page", key, accountScope, rows: rows + tracks.length, stripRows,
+          snapshot: { ...snapshot, pendingPreview: null,
+            releaseTrackCache: { ...snapshot.releaseTrackCache, [pending.sourceUrl]: tracks } },
+        });
+      };
+      void pending.tracks.then(settled, () => settled([]));
+    }
     return key;
   }
   export async function restoreNavigationSnapshot(key:string) {
@@ -814,7 +838,7 @@ import { compareTrackText } from "./lib/track-sort";
       if(!isCurrent()||generation!==requestGeneration||controls!==JSON.stringify(nativeNavigationSnapshot().controls)){navigationRestoreGeneration++;return false;}
       return true;
     };
-    const applyControls=()=>{ ({query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedEditionUrl}=saved.controls);editionByGroup={...saved.controls.editionByGroup}; };
+    const applyControls=()=>{ ({query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedEditionUrl}=saved.controls);editionByGroup={...saved.controls.editionByGroup}; };
     selectedArtist=saved.selectedArtist;requestedArtistRef=saved.requestedArtistRef ?? saved.selectedArtist?.artist ?? null;applyControls();
     if(saved.needsRefetch){
       if(saved.selectedArtist){
@@ -846,6 +870,16 @@ import { compareTrackText } from "./lib/track-sort";
       profile=saved.profile;releases=saved.releases;tracks=saved.tracks;collaborations=saved.collaborations;results=saved.results;searchTerm=saved.searchTerm;searchMoreQuery=saved.searchMoreQuery??"";searchPage=saved.searchPage;searchHasMore=saved.searchHasMore;searchWarnings=saved.searchWarnings;
       localArtistTracks=saved.localArtistTracks;localArtistTotal=saved.localArtistTotal;localArtistSortAvailability=saved.localArtistSortAvailability;releaseTrackCache={...saved.releaseTrackCache};releaseEditionPages={...saved.releaseEditionPages};linkedReleasePages={...saved.linkedReleasePages};releaseIdentityLinks={...saved.releaseIdentityLinks};
       for (const key of Object.keys(releaseIdentityLinks)) checkedReleaseIdentities.add(key);
+      const pending = saved.pendingPreview;
+      if (pending) {
+        loadingRelease = { ...loadingRelease, [pending.sourceUrl]: true };
+        const settled = (tracks: Track[]) => {
+          if (!isCurrent()) return;
+          releaseTrackCache = { ...releaseTrackCache, [pending.sourceUrl]: tracks };
+          const next = { ...loadingRelease }; delete next[pending.sourceUrl]; loadingRelease = next;
+        };
+        void pending.tracks.then(settled, () => settled([]));
+      }
     }
     if(!isCurrent())return;scrollRestorePending=false;await tick();if(isCurrent()&&pageElement)setScrollTop(pageElement,saved.scroll);
   }
@@ -1707,12 +1741,36 @@ import { compareTrackText } from "./lib/track-sort";
     }
   }
 
+  let openingAlbumPage = false;
   function albumPageAction(release: ArtistReleaseRef) {
     const { provider, id } = release.release;
-    if (!onOpenAlbumPage || !selectedArtist || !id.trim() || !identityProviders.includes(provider)) return;
-    if (!phone && provider !== "spotify") return;
-    const primary = selectedArtist.artist;
-    return () => void onOpenAlbumPage?.(release, releaseArtist(release, primary));
+    if (!onOpenAlbumPage || !selectedArtist || !id.trim() || !identityProviders.includes(provider)
+      || canOpenAlbumPage?.(provider) === false) return;
+    const artist = releaseArtist(release, selectedArtist.artist);
+    return async () => {
+      if (openingAlbumPage || canOpenAlbumPage?.(provider) === false) return;
+      openingAlbumPage = true;
+      try {
+        const cached = releaseTrackCache[release.sourceUrl];
+        const key = releaseTrackLoadKey(release, artist, requestGeneration);
+        const pending = releaseTrackLoads.get(key);
+        if (cached?.length) {
+          await onOpenAlbumPage?.(release, artist, Promise.resolve(cached));
+        } else if (pending) {
+          // The album page takes ownership of this read. Changing routes
+          // cancels the artist's remaining reads, including other editions.
+          pending.foreground++;
+          releaseTrackLoads.delete(key);
+          openingAlbumPreview = { sourceUrl: release.sourceUrl, tracks: pending.promise };
+          await onOpenAlbumPage?.(release, artist, pending.promise);
+        } else {
+          await onOpenAlbumPage?.(release, artist);
+        }
+      } finally {
+        openingAlbumPreview = null;
+        openingAlbumPage = false;
+      }
+    };
   }
 
   async function toggleRelease(group: { key: string; editions: ArtistReleaseRef[] }) {
@@ -2523,7 +2581,7 @@ import { compareTrackText } from "./lib/track-sort";
         {@const cover = safeArtworkUrls([...(edition.artworkUrls ?? []), musicBrainzCover(edition.sourceUrl)])[0]}
         <button type="button" class="overview-album" class:wide onclick={() => {
           const open = phone && albumPageAction(edition);
-          if (open) return open();
+          if (open) { void open(); return; }
           if (!releaseGroups.some(item => item.key === group.key)) releaseFilter = "All";
           void loadSection("releases").then(() => toggleRelease(group));
         }}>
@@ -2713,7 +2771,7 @@ import { compareTrackText } from "./lib/track-sort";
           artist={release.credits.map((credit, index) => displayLinkedCredit(credit.name, credit.artist) + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || displayLinkedCredit(selectedArtist.name, selectedArtist.artist)}
           artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl] || albumLoading)}
           playDisabled={!getReleaseTracks || !onPlayTrack || !playbackEditions.length} onPlay={() => void playRelease(playbackEditions)}
-          onTracks={() => void toggleRelease(group)}
+          tracksLabel="Preview tracks" onTracks={() => void toggleRelease(group)}
           openArea={phone ? "card" : "cover"} onTitle={albumPageAction(release)}>
           {#snippet metadata()}
             {#if selectedArtist}<AlbumNoteBadge artist={selectedArtist.name} album={displayTitle} />{/if}

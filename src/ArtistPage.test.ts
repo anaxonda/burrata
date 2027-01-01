@@ -795,7 +795,7 @@ describe("ArtistPage", () => {
       expect(target.querySelector<HTMLButtonElement>(`[aria-label="${action} Browseable album"]`)?.disabled).toBe(true);
     }
     expect(target.querySelector(".release-card")?.textContent).toContain("Bandcamp playback is disabled.");
-    [...target.querySelectorAll<HTMLButtonElement>(".release-card button")].find(button => button.textContent === "Tracks")!.click();
+    [...target.querySelectorAll<HTMLButtonElement>(".release-card button")].find(button => button.textContent === "Preview tracks")!.click();
     await settle();
     expect(getReleaseTracks).toHaveBeenCalledWith(album, storefront, expect.any(AbortSignal));
     expect(target.querySelector('[aria-label="Browseable album tracks"]')?.textContent).toContain("Album song");
@@ -880,7 +880,7 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".artist-heading h2")?.textContent).toBe("Gillian Welch");
     expect(target.querySelector(".release-list")?.textContent).toContain("The Palms, Davis CA");
     const album = target.querySelector(".release-list .release-card")!;
-    [...album.querySelectorAll("button")].find(button => button.textContent === "Tracks")!.click();
+    [...album.querySelectorAll("button")].find(button => button.textContent === "Preview tracks")!.click();
     await settle();
     const titles = [...target.querySelectorAll(".release-tracklist li")].map(item => item.textContent);
     expect(titles.filter(title => title?.includes("Caleb Meyer"))).toHaveLength(2);
@@ -1540,7 +1540,7 @@ describe("ArtistPage", () => {
     const buttons = [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")];
     buttons.find((button) => button.textContent === "Play album")!.click(); await settle();
     expect(onPlayTrack).toHaveBeenLastCalledWith(songs[0], songs, 0);
-    buttons.find((button) => button.textContent === "Tracks")!.click(); await settle();
+    buttons.find((button) => button.textContent === "Preview tracks")!.click(); await settle();
     target.querySelectorAll<HTMLButtonElement>(".expanded-tracks .track-title")[2].click(); await settle();
     expect(onPlayTrack).toHaveBeenLastCalledWith(songs[2], songs, 2);
   });
@@ -1558,7 +1558,7 @@ describe("ArtistPage", () => {
       getReleaseTracks: async () => songs,
     });
     await settle();
-    [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button => button.textContent === "Tracks")!.click();
+    [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button => button.textContent === "Preview tracks")!.click();
     await settle();
     const nestedFilter = target.querySelector('[aria-label="Filter loaded release tracks"]')!;
     expect(nestedFilter.closest(".release-track-controls")?.classList.contains("sticky-toolbar")).toBe(false);
@@ -1588,7 +1588,7 @@ describe("ArtistPage", () => {
       getReleaseTracks: async () => songs,
     });
     await settle();
-    [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button => button.textContent === "Tracks")!.click();
+    [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button => button.textContent === "Preview tracks")!.click();
     await settle();
     // "Album order" has no direction buttons: choosing it again reverses it.
     sortRow(target.querySelector(".release-track-controls")!, "sourceOrder")!.click();
@@ -1938,6 +1938,74 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".album-title")?.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("keeps preview separate from album navigation when a provider page is outside the current grant", async () => {
+    const ref = artist("guest-granted-album");
+    const album = release("public-album", "Public Album", "https://musicbrainz.org/release/public-album", "Album");
+    const onOpenAlbumPage = vi.fn();
+    const canOpenAlbumPage = vi.fn(() => false);
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases", onOpenAlbumPage, canOpenAlbumPage,
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])) });
+    await settle();
+    const title = target.querySelector<HTMLButtonElement>(".album-title")!;
+    title.click();
+    await settle();
+    expect(canOpenAlbumPage).toHaveBeenCalledWith("musicbrainz");
+    expect(onOpenAlbumPage).not.toHaveBeenCalled();
+    expect(title.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("hands the selected edition's pending preview to the album and restores filter, order and scroll", async () => {
+    const ref = artist("snapshot-handoff", "Fixture Composer");
+    const one = { ...release("one", "Winter Suite", "https://musicbrainz.org/release/one", "Album"), year: 1990 };
+    const two = { ...release("two", "Summer Suite", "https://musicbrainz.org/release/two", "Album"), year: 1980 };
+    const tracks: Track[] = [{
+      id: "track-one", provider: "musicbrainz", providerId: "track-one", sourceUrl: "",
+      artist: ref.name, title: "Movement one", favorite: false, provenance: {},
+    }];
+    let complete!: (rows: Track[]) => void;
+    const getReleaseTracks = vi.fn(() => new Promise<Track[]>(resolve => { complete = resolve; }));
+    let openedPreview: Promise<Track[]> | undefined;
+    const onOpenAlbumPage = vi.fn((_album: ArtistReleaseRef, _artist: ArtistRef, preview?: Promise<Track[]>) => {
+      openedPreview = preview;
+      snapshotInstance.captureNavigationSnapshot("pending-album-preview");
+    });
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases", onOpenAlbumPage, getReleaseTracks,
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [one, two])) });
+    await settle();
+    const instance = snapshotInstance as unknown as { applyDiscographyOptions: (options: Record<string, unknown>) => Promise<Record<string, unknown>> };
+    await instance.applyDiscographyOptions({ sort: "oldest" });
+    const filter = target.querySelector<HTMLInputElement>('[aria-label="Search discography"]')!;
+    filter.value = "Suite"; filter.dispatchEvent(new Event("input", { bubbles: true }));
+    const titles = () => [...target.querySelectorAll<HTMLButtonElement>(".album-title")];
+    await settle();
+    expect(titles().map(button => button.textContent)).toEqual([two.title, one.title]);
+    const row = titles()[0]!.closest(".release-card")!;
+    const previewButton = [...row.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Preview tracks")!;
+    previewButton.click();
+    await settle();
+    expect(onOpenAlbumPage).not.toHaveBeenCalled();
+    const frame = target.querySelector<HTMLElement>(".artist-page")!;
+    frame.scrollTop = 216;
+    titles()[0]!.click();
+    await settle();
+    expect(onOpenAlbumPage).toHaveBeenCalledWith(two, ref.artist, expect.any(Promise));
+    expect(getReleaseTracks).toHaveBeenCalledExactlyOnceWith(two, ref.artist, expect.any(AbortSignal));
+    await instance.applyDiscographyOptions({ sort: "newest" });
+    filter.value = "Winter"; filter.dispatchEvent(new Event("input", { bubbles: true }));
+    frame.scrollTop = 0;
+    complete(tracks);
+    await expect(openedPreview).resolves.toEqual(tracks);
+    await settle();
+    await snapshotInstance.restoreNavigationSnapshot("pending-album-preview");
+    await settle();
+    expect(filter.value).toBe("Suite");
+    expect(titles().map(button => button.textContent)).toEqual([two.title, one.title]);
+    expect(target.querySelector(".expanded-tracks")?.textContent).toContain("Movement one");
+    expect(frame.scrollTop).toBe(216);
+    expect(getReleaseTracks).toHaveBeenCalledTimes(1);
+    providerNavigationSnapshots.clear();
+  });
+
   it("opens phone overview albums directly and stays in Overview", async () => {
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
     const ref = artist("overview-artist");
@@ -1965,11 +2033,11 @@ describe("ArtistPage", () => {
       target.querySelector<HTMLElement>(".release-card .card-art")!.click();
       await settle();
       const title = target.querySelector<HTMLButtonElement>(".album-title")!;
-      expect(title.getAttribute("aria-expanded")).toBe(phone ? null : "true");
+      expect(title.getAttribute("aria-expanded")).toBeNull();
       title.click();
       await settle();
       expect(target.querySelector(".release-card.expanded")).toBeNull();
-      expect(onOpenAlbumPage).toHaveBeenCalledTimes(phone ? 2 : 0);
+      expect(onOpenAlbumPage).toHaveBeenCalledTimes(2);
       target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Filter"]')!.click();
       await settle();
       [...target.querySelectorAll<HTMLButtonElement>('[aria-label="View"] [role="radio"]')].find(b => b.textContent === "Grid")!.click();
@@ -1978,6 +2046,7 @@ describe("ArtistPage", () => {
       if (phone) {
         for (const selector of [".card-cover", ".album-title", ".album-head", ".release-card"]) {
           target.querySelector<HTMLElement>(selector)!.click();
+          await settle();
         }
         expect(onOpenAlbumPage).toHaveBeenCalledTimes(6);
         expect(onOpenAlbumPage).toHaveBeenLastCalledWith(one, ref.artist);
@@ -2068,8 +2137,8 @@ describe("ArtistPage", () => {
     await settle();
     target.querySelector<HTMLButtonElement>(".album-title")!.click();
     await settle();
-    if (phone) expect(onOpenAlbumPage).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist);
-    else expect(getReleaseTracks).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist, expect.any(AbortSignal));
+    expect(onOpenAlbumPage).toHaveBeenCalledExactlyOnceWith(youtubeAlbum, youtubeArtist);
+    expect(getReleaseTracks).not.toHaveBeenCalled();
   });
 
   it("continues edition proof batches and retries transient track failures", async () => {
@@ -2398,7 +2467,7 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".release-list")?.textContent).not.toContain("? tracks");
     target.querySelector<HTMLButtonElement>('[aria-label="Play album Lazy Album"]')!.click(); await settle();
     expect(getReleaseEditions).not.toHaveBeenCalled();
-    [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button => button.textContent?.trim() === "Tracks")!.click(); await settle();
+    [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button => button.textContent?.trim() === "Preview tracks")!.click(); await settle();
     expect(getReleaseEditions).not.toHaveBeenCalled();
     expect(target.querySelector(".edition-discovery button")?.textContent).toBe("Check editions");
     expect(target.textContent).not.toContain("Choose edition");
@@ -2493,7 +2562,7 @@ describe("catalog artist history snapshots",()=>{
     const ref=artist("snapshot-artist");const album=release("snapshot-release","Snapshot Release","https://musicbrainz.org/release/snapshot-release","Album");
     const songs=["One","Two"].map((title,index)=>({id:`song-${index}`,provider:"musicbrainz",providerId:`song-${index}`,sourceUrl:"",artist:ref.name,title,durationSeconds:180,favorite:false,provenance:{}}));
     const target=render({initialArtistRef:ref.artist,initialSection:"releases",getArtistProfile:async()=>profile(ref,emptyReleasePage(ref.artist.id,[album])),getReleaseTracks:async()=>songs});await settle();
-    [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button=>button.textContent==="Tracks")!.click();await settle();
+    [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button=>button.textContent==="Preview tracks")!.click();await settle();
     const filter=target.querySelector<HTMLInputElement>('[aria-label="Filter loaded release tracks"]')!;
     filter.value="Two";filter.dispatchEvent(new Event("input",{bubbles:true}));await settle();snapshotInstance.captureNavigationSnapshot("catalog-a");
     filter.value="One";filter.dispatchEvent(new Event("input",{bubbles:true}));await settle();snapshotInstance.captureNavigationSnapshot("catalog-b");
