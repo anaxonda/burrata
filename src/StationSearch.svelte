@@ -3,7 +3,7 @@
   import type { MapProjection, MapView } from "./lib/radio-map";
   type StationSearchFilters = { query: string; country: string; tag: string };
   export type StationSearchDraft = StationSearchFilters & {
-    region?: string; mapOpen?: boolean; mapView?: MapView; mapProjection?: MapProjection;
+    region?: string; mapOpen?: boolean; mapView?: MapView; mapProjection?: MapProjection; manualMapView?: boolean;
     /** The completed result's filters, when the editable draft has changed. */
     resultFilters?: StationSearchFilters;
   };
@@ -48,6 +48,7 @@
   let regionFilter = $state(kept?.region ?? "");
   let mapOpen = $state(kept?.mapOpen ?? false);
   let mapView = $state.raw<MapView>(kept?.mapView ?? worldView);
+  let manualMapView = $state(kept?.manualMapView ?? false);
   let mapProjection = $state<MapProjection>(kept?.mapProjection ?? "map");
   let searchResults = $state<RadioStation[]>(kept?.found ?? []);
   let searching = $state(false);
@@ -82,6 +83,7 @@
       ...(resultFilters && !searched ? { resultFilters } : {}),
       ...(regionFilter ? { region: regionFilter } : {}), ...(mapOpen ? { mapOpen: true } : {}),
       ...(mapView !== worldView ? { mapView } : {}),
+      ...(manualMapView ? { manualMapView } : {}),
       ...(mapProjection !== "map" ? { mapProjection } : {}),
     };
   }
@@ -101,6 +103,7 @@
         searchResults = found;
         resultFilters = submitted;
         regionFilter = "";
+        manualMapView = false;
         mapView = mapOpen && (country || mapProjection === "globe") ? defaultLocationView(found) : worldView;
         onFound?.({ ...draft(), found });
       }
@@ -122,19 +125,20 @@
   function changeProjection(projection: MapProjection) {
     if (projection === mapProjection) return;
     mapProjection = projection;
-    mapView = projection === "globe" && mapView.zoom === 1
-      ? defaultLocationView(shown) : limitMapView(mapView, projection);
+    mapView = manualMapView ? limitMapView(mapView, projection)
+      : countryFilter || regionFilter || projection === "globe" ? defaultLocationView(shown) : worldView;
     announceDraft();
   }
   function changeRegion(region: string) {
     regionFilter = region;
-    if (mapOpen) mapView = region || countryFilter || mapProjection === "globe" ? defaultLocationView(shown) : worldView;
+    manualMapView = false;
+    mapView = mapOpen && (region || countryFilter || mapProjection === "globe") ? defaultLocationView(shown) : worldView;
     announceDraft();
   }
   // Only an explicit open moves the phone viewport. Restored map state leaves Back in charge.
   async function showMap() {
     mapOpen = true;
-    if (mapView === worldView && (countryFilter || regionFilter || mapProjection === "globe")) mapView = defaultLocationView(shown);
+    if (!manualMapView && (countryFilter || regionFilter || mapProjection === "globe")) mapView = defaultLocationView(shown);
     announceDraft();
     if (!searched && !searching && countryFilter) void searchStations();
     await tick();
@@ -200,7 +204,7 @@
             <div class="map-placeholder" role="status">Loading station map…</div>
           {:then RadioStationMap}
             <RadioStationMap stations={shown} view={mapView} projection={mapProjection}
-              onView={view => { mapView = view; announceDraft(); }}
+              onView={view => { manualMapView = true; mapView = view; announceDraft(); }}
               onProjection={changeProjection}
               onOpen={map.onOpen} onPlay={map.onPlay} />
           {:catch}

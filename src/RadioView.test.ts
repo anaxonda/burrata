@@ -204,6 +204,42 @@ describe("RadioView for a guest", () => {
     expect(mocks.call).toHaveBeenCalledTimes(1);
   });
 
+  it("fits changed regions after a hidden map and keeps deliberate zoom across projections", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const onDraft = vi.fn(), onSearch = vi.fn();
+    const station = { ...found, name: "West Coast", location: { region: "West", latitude: 49, longitude: -123 } };
+    const island = { ...found, id: "rb:158796ee-34db-4310-b9b0-d59cfb462136", name: "Island", location: { region: "East", latitude: -17, longitude: 179 } };
+    try {
+      await show({ directory: {
+        search: { ...nothing, query: "Coast", found: [station, island], region: "West" },
+        onOpen: vi.fn(), onSearch, onDraft, resolveLogo: vi.fn().mockResolvedValue(null),
+      } });
+      const button = (name: string) => [...document.querySelectorAll("button")].find(row => row.textContent === name)!;
+      button("Show station map").click();
+      await import("./RadioStationMap.svelte");
+      await settle();
+      expect(document.querySelector('[aria-label="Select West Coast on map"]')).not.toBeNull();
+      button("Hide station map").click();
+      await settle();
+      const region = document.querySelector<HTMLSelectElement>('[aria-label="Region in station results"]')!;
+      region.value = "East";
+      region.dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+      button("Show station map").click();
+      await settle();
+      expect(document.querySelector('[aria-label="Select Island on map"]')).not.toBeNull();
+      button("Globe").click();
+      await settle();
+      expect(document.querySelector('[aria-label="Select Island on map"]')).not.toBeNull();
+      document.querySelector<HTMLButtonElement>('[aria-label="Zoom out"]')!.click();
+      await settle();
+      button("Map").click();
+      await settle();
+      expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ manualMapView: true, mapView: expect.objectContaining({ zoom: 2 }) }));
+      expect(onSearch).not.toHaveBeenCalled();
+    } finally { canvas.mockRestore(); }
+  });
+
   it("reveals the map surface on narrow screens and returns focus to its toggle on close", async () => {
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");

@@ -13756,7 +13756,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if (!guestRadioCanSearch) return;
         const { query, country, tag, region, mapOpen, mapView, found } = stationSearch;
         if (draft.query !== query || draft.country !== country || draft.tag !== tag
-          || draft.region !== region || draft.mapOpen !== mapOpen || draft.mapView !== mapView || draft.mapProjection !== stationSearch.mapProjection) {
+          || draft.region !== region || draft.mapOpen !== mapOpen || draft.mapView !== mapView
+          || draft.manualMapView !== stationSearch.manualMapView || draft.mapProjection !== stationSearch.mapProjection) {
           stationSearch = { ...draft, found };
         }
       }),
