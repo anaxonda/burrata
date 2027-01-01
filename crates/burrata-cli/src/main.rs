@@ -4091,7 +4091,8 @@ fn field_text(item: &Value, field: &str, max: usize) -> String {
     ) {
         return fmt_clock(f);
     }
-    truncate(&scalar_text(v), max)
+    // A queue occurrence must remain usable when copied from a table.
+    truncate(&scalar_text(v), if last == "entryId" { 256 } else { max })
 }
 
 /// Bulky keys left out of default record output (still available via --fields/json).
@@ -5413,6 +5414,11 @@ mod tests {
         assert_eq!(rows[0]["pauseAfter"], false);
         assert_eq!(rows[1]["entryId"], "b");
         assert_eq!(rows[1]["pauseAfter"], true);
+        let long_id = "a".repeat(120);
+        assert_eq!(
+            field_text(&json!({"entryId":long_id}), "entryId", 40),
+            long_id
+        );
         page["queueEntryIds"] = json!(["b"]);
         for row in extract_items(Shape::Queue, &page) {
             assert!(row["entryId"].is_null());

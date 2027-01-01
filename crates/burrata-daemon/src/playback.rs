@@ -93,7 +93,7 @@ impl PlaybackFrontend for NoOutputPlayback {
     }
     fn set_pause_after(
         &self,
-        _entry_id: Option<String>,
+        _target: burrata_service::PauseAfterTarget,
     ) -> BoxFuture<'_, Result<Value, CommandError>> {
         let error = self.refusal();
         Box::pin(async move { Err(error) })
@@ -266,15 +266,9 @@ impl PlaybackFrontend for DaemonPlayback {
 
     fn set_pause_after(
         &self,
-        entry_id: Option<String>,
+        target: burrata_service::PauseAfterTarget,
     ) -> BoxFuture<'_, Result<Value, CommandError>> {
-        Box::pin(async move {
-            clean_result(
-                self.service
-                    .execute(json!({"action":"pause_after", "entryId":entry_id}))
-                    .await,
-            )
-        })
+        Box::pin(async move { clean_result(self.service.execute(target.command()).await) })
     }
 
     fn playback_snapshot_page(&self, offset: usize, limit: usize) -> Value {

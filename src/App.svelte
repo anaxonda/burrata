@@ -8102,7 +8102,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
     } catch {}
   }
-  async function handleAutomationPlayback(request: { requestId: string; action: string; entryId?: string | null; trackIds?: string[]; mode?: string | null; position?: number | null; volume?: number | null }) {
+  async function handleAutomationPlayback(request: { requestId: string; action: string; entryId?: string | null; expectedEntryId?: string; trackIds?: string[]; mode?: string | null; position?: number | null; volume?: number | null }) {
 
     let failure: string | null = null;
     const resumeOwner=queuedOwnerForResume(request.requestId);
@@ -8136,7 +8136,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         }
       } else if (request.action === "pause_after") {
         if (request.entryId !== null && typeof request.entryId !== "string") throw new Error("Missing queue entry");
-        await nativeCommand({ action: "pause_after", entryId: request.entryId });
+        const applied = await nativeCommand({
+          action: "pause_after", entryId: request.entryId,
+          ...(request.expectedEntryId !== undefined ? { expectedEntryId: request.expectedEntryId } : {}),
+        });
+        if (!applied) throw new Error("The pause marker could not be changed. Check the current queue.");
       } else if (request.action === "pause" || request.action === "resume") {
             const action = request.action === "pause" ? "pause" : "play";
         const atNaturalQueueEnd = (nativePlaybackStatus === "ended" && nativeNaturalQueueEnd);

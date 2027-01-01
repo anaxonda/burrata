@@ -33,6 +33,11 @@ The `set_pause_after` automation tool takes a `target` of `current`, `entry`
 (with `entryId`) or `clear`. Check `playback_state.pauseAfterEntryId` to see
 the current marker. These commands require playback control.
 
+At the boundary, the next entry waits at zero until you resume. Repeat-one is
+skipped once. With no next entry, resume plays the last item from the beginning.
+Skipping the marked entry clears the marker. A request that reaches the mixer
+after a transition has started can fail. Check the queue before retrying.
+
 `play --query TITLE` searches the saved library using the title. Playback
 requires one matching track ID after exact title matching, ignoring case and
 surrounding whitespace. `--artist ARTIST` also requires an exact artist match.
