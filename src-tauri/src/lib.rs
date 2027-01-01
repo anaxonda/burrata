@@ -10414,7 +10414,20 @@ pub fn run() {
                 let automation = automation.clone();
                 Arc::new(move |headers| automation.credential_scope(headers).is_some())
             };
-            let router = automation.router().merge(burrata_service::events_http::router(event_bus.clone(), events_auth)).merge(local_audio.router()).merge(subsonic.router()).merge(jellyfin.router()).merge(webview_audio_transport.router()).merge(webview_audio_transcoder.router());
+            let album_source_access: burrata_service::events_http::Authenticator = {
+                let automation = automation.clone();
+                Arc::new(move |headers| automation.credential_scope(headers) == Some(automation::AutomationCredentialScope::Full))
+            };
+            let events = burrata_service::events_http::router_with_album_source_access(
+                event_bus.clone(),
+                events_auth,
+                burrata_service::events_http::HEARTBEAT,
+                burrata_service::events_http::Privacy::Local,
+                None,
+                None,
+                album_source_access,
+            );
+            let router = automation.router().merge(events).merge(local_audio.router()).merge(subsonic.router()).merge(jellyfin.router()).merge(webview_audio_transport.router()).merge(webview_audio_transcoder.router());
             startup_mark("browser_bridge.begin");
             let browser = browser_bridge::BrowserBridge::start(app.handle().clone(), store.clone(), dir.clone(), token, router).map_err(std::io::Error::other)?;
             startup_mark("browser_bridge.end");

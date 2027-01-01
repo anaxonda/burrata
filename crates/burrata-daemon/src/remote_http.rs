@@ -87,6 +87,10 @@ impl RemoteState {
         &self.signer
     }
 
+    pub(crate) fn may_view_linked_album_source(&self, device: &Device, loopback: bool) -> bool {
+        self.policy.may_view_linked_album_source(device, loopback)
+    }
+
     pub(crate) fn closed_session(&self, headers: &HeaderMap) -> bool {
         if !browser_origin_ok(headers) {
             return false;
@@ -152,6 +156,14 @@ pub fn router_with_shutdown(
     });
     let revocation = revocation_watch_until(state.clone(), shutdown);
     let scoper = guest_event_scoper(state.clone());
+    let album_access: events_http::Authenticator = {
+        let state = state.clone();
+        Arc::new(move |headers: &HeaderMap| {
+            device(&state, headers)
+                .as_ref()
+                .is_some_and(|device| state.may_view_linked_album_source(device, false))
+        })
+    };
     Router::new()
         .route("/automation/tools", get(list_tools))
         .route("/automation/call", post(call_tool))
@@ -160,13 +172,14 @@ pub fn router_with_shutdown(
         .route("/v1/commands", get(list_commands))
         .with_state(state)
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
-        .merge(events_http::router_scoped(
+        .merge(events_http::router_with_album_source_access(
             bus,
             auth,
             events_http::HEARTBEAT,
             events_http::Privacy::Remote,
             Some(revocation),
             Some(scoper),
+            album_access,
         ))
         .merge(crate::stream::router(
             stream_service,
@@ -1496,6 +1509,13 @@ async fn gated_call(
     }
     if device.is_party_guest() && name == "search_source" {
         state.service.party.remember_search(&device.id, &result);
+    }
+    if !state
+        .devices
+        .lookup(&device.id)
+        .is_some_and(|device| state.may_view_linked_album_source(&device, loopback))
+    {
+        burrata_service::tracks::strip_linked_album_source(&mut result);
     }
     Ok(result)
 }

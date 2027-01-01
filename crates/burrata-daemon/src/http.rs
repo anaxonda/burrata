@@ -77,6 +77,16 @@ pub fn router(
         credential_scope(&events_tokens, headers).is_some()
             || cookie_session(&events_remote, headers).is_some()
     });
+    let album_access: events_http::Authenticator = {
+        let tokens = tokens.clone();
+        let remote = remote.clone();
+        Arc::new(move |headers: &HeaderMap| {
+            credential_scope(&tokens, headers) == Some(Principal::Full)
+                || cookie_session(&remote, headers)
+                    .as_ref()
+                    .is_some_and(|device| remote.may_view_linked_album_source(device, true))
+        })
+    };
     Router::new()
         .route("/automation/tools", get(list_tools))
         .route("/automation/call", post(call_tool))
@@ -94,12 +104,14 @@ pub fn router(
             remote,
         })
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
-        .merge(events_http::router_revocable(
+        .merge(events_http::router_with_album_source_access(
             bus,
             auth,
             events_http::HEARTBEAT,
             events_http::Privacy::Local,
             Some(revocation),
+            None,
+            album_access,
         ))
         .merge(crate::stream::router(
             stream_service,

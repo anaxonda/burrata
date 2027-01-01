@@ -136,6 +136,15 @@ pub struct RemotePolicy {
 }
 
 impl RemotePolicy {
+    /// Whether a caller can read the host's explicitly linked album playlist.
+    pub(crate) fn may_view_linked_album_source(&self, device: &Device, loopback: bool) -> bool {
+        if device.is_guest() || device.is_party_guest() || device.tier < Tier::Manage {
+            return false;
+        }
+        is_embedded_local(device, loopback)
+            || (self.remote_manage && crate::device_access::of(device).manages())
+    }
+
     pub fn check(&self, tier: Tier, spec: &CommandSpec) -> Result<Verdict, CommandError> {
         let class = classify(spec);
         if class == Class::Catastrophic {
@@ -678,6 +687,28 @@ mod tests {
 
     fn spec(name: &str) -> &'static CommandSpec {
         registry().lookup(name).unwrap_or_else(|| panic!("{name}"))
+    }
+
+    #[test]
+    fn linked_album_source_visibility_requires_management_or_the_embedded_owner() {
+        let enabled = RemotePolicy {
+            remote_manage: true,
+        };
+        let disabled = RemotePolicy {
+            remote_manage: false,
+        };
+        assert!(!enabled.may_view_linked_album_source(&device(Tier::Control), false));
+        assert!(enabled.may_view_linked_album_source(&device(Tier::Manage), false));
+        assert!(!disabled.may_view_linked_album_source(&device(Tier::Manage), false));
+
+        let mut limited = device(Tier::Manage);
+        limited.permissions = Some(crate::device_access::DevicePermissions::default());
+        assert!(!enabled.may_view_linked_album_source(&limited, false));
+
+        let mut embedded = device(Tier::Manage);
+        embedded.name = format!("{}Owner", crate::tokens::EMBEDDED_PREFIX);
+        assert!(disabled.may_view_linked_album_source(&embedded, true));
+        assert!(!disabled.may_view_linked_album_source(&embedded, false));
     }
 
     #[test]
