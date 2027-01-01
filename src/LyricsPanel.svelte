@@ -51,7 +51,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean;targetLanguage?:string;sourceLanguage?:string}) => Promise<LyricsTranslationResult>;
-  let { onStation, radio, onRadioLyricsShown, sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", translationOthers = {}, changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translationFallbackAvailable = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings, wordLookup = null }: { /** A live station plays. Its recognized song looks like any other track. */ onStation?: boolean; /** The recognized radio song; undefined: nothing times lyrics on this radio song. */ radio?: RadioLyrics | null; /** Said again and again while radio lyrics are on screen and could be timed. */ onRadioLyricsShown?: () => void; sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string, text?: string, expectedPaste?: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; /** The main one. */ translationLanguage?: string; /** For songs that are in the main one. */ translationOthers?: { second?: string | null; last?: string | null }; /** Keeps the last one that was chosen for a song. */ changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translationFallbackAvailable?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void; /** Whether words can be looked up here, and what else this client may do with them. */ wordLookup?: { manage: boolean; translate: boolean; explain?: boolean; /** Words may go to the translation service by themselves: it is free. */ words?: boolean; ai?: PhraseModel | null; reload?: () => Promise<unknown> } | null } = $props();
+  let { onStation, radio, onRadioLyricsShown, sample, inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", translationOthers = {}, changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translationFallbackAvailable = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, playing = false, playbackIdentity = "", onSeek, onNoLyrics, playbackControlsId = "burrata-playback-controls", pinned = false, openTranslationSettings, wordLookup = null, actionsHost = null }: { /** Phone: the song row above the tabs takes the panel's buttons, so the text gets their row. */ actionsHost?: HTMLElement | null; /** A live station plays. Its recognized song looks like any other track. */ onStation?: boolean; /** The recognized radio song; undefined: nothing times lyrics on this radio song. */ radio?: RadioLyrics | null; /** Said again and again while radio lyrics are on screen and could be timed. */ onRadioLyricsShown?: () => void; sample?: PositionSample; inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string, text?: string, expectedPaste?: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; /** The main one. */ translationLanguage?: string; /** For songs that are in the main one. */ translationOthers?: { second?: string | null; last?: string | null }; /** Keeps the last one that was chosen for a song. */ changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translationFallbackAvailable?: boolean; translateLyrics?: Translator | null; bottomInset?: number; outputDelayMs?: number; playing?: boolean; playbackIdentity?: string; onSeek?: (seconds:number) => void; /** Told whether the opened panel found that this track has nothing to read. */ onNoLyrics?: (none: boolean) => void; playbackControlsId?:string; /** Lyrics beside the artwork: open for every song until the layout is switched off. */ pinned?: boolean; /** Opens the translation connection in Settings, where this client can change it. */ openTranslationSettings?: () => void; /** Whether words can be looked up here, and what else this client may do with them. */ wordLookup?: { manage: boolean; translate: boolean; explain?: boolean; /** Words may go to the translation service by themselves: it is free. */ words?: boolean; ai?: PhraseModel | null; reload?: () => Promise<unknown> } | null } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -973,11 +973,6 @@
     if (showTranslation) sourceTranslationEnabled &&= sameTongue(target ?? translationLanguage, "en");
     if (showTranslation && !translation && !(lyrics?.status === "unsynced" && pairAlternatingLines && sourceTranslationEnabled)) void translateLoadedLyrics();
   }
-  onMount(() => {
-    const onToggle = () => { if (!transcriptOpen && (lyrics?.status === "synced" || lyrics?.status === "unsynced")) toggleTranslation(); };
-    window.addEventListener("burrata:toggle-lyrics-translation", onToggle);
-    return () => window.removeEventListener("burrata:toggle-lyrics-translation", onToggle);
-  });
   // Without a set-up translation service, trying again cannot help: the way on is the setting.
   async function translateLoadedLyrics(useFallback=false) {
     const document = lyrics;
@@ -1016,6 +1011,17 @@
     } finally {
       if (epoch === translationEpoch) translating = false;
     }
+  }
+
+  /** Puts the buttons in the host while there is one, and back where they were when it goes. */
+  function moveTo(node: HTMLElement, host: HTMLElement | null) {
+    const home = node.parentElement!;
+    const place = (next: HTMLElement | null) => {
+      if (next) next.appendChild(node);
+      else if (node.parentElement !== home) home.prepend(node);
+    };
+    place(host);
+    return { update: place, destroy: () => node.remove() };
   }
 </script>
 
@@ -1065,7 +1071,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
 <article class="lyrics-panel" style:--lyrics-scale={$lyricsSize / 100} class:fullscreen bind:this={panel} style:bottom={fullscreen ? `${Math.max(0,Number.isFinite(bottomInset)?bottomInset:0)}px` : undefined} tabindex={fullscreen ? -1 : undefined} role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen ? "true" : undefined} aria-owns={fullscreen ? playbackControlsId : undefined} aria-label={fullscreen ? "Fullscreen lyrics" : "Lyrics"} onkeydown={lyricsKeys}>
-  <div class="lyrics-heading">{#if !inlineRequested && !pinned || transcriptOpen}<h2 title={lyrics?.provider === "shazam" ? "Lyrics from Shazam identification" : undefined}>{transcriptOpen ? "YouTube transcript" : "Lyrics"}</h2>{/if}<div class="lyrics-actions">
+  <div class="lyrics-heading" class:actions-away={Boolean(actionsHost)}>{#if !inlineRequested && !pinned || transcriptOpen}<h2 title={lyrics?.provider === "shazam" ? "Lyrics from Shazam identification" : undefined}>{transcriptOpen ? "YouTube transcript" : "Lyrics"}</h2>{/if}<div class="lyrics-actions" use:moveTo={actionsHost}>
     {#if open}
       {#if lyricsSearchItems.length}<button type="button" aria-label="Search lyrics" aria-expanded={lyricsSearchOpen} title="Search lyrics" onclick={()=>void toggleLyricsSearch()}>⌕</button>{/if}
       {#if translateLyrics !== null && !transcriptOpen && (lyrics?.status === "synced" || lyrics?.status === "unsynced")}
@@ -1261,6 +1267,8 @@
   /* The toolbar (search, translation, options) stays in view while the lyrics scroll or auto-scroll: sticky to the top of whatever scrolls. */
   .lyrics-panel:not(.fullscreen) .lyrics-heading{position:sticky;top:0;z-index:4;margin:0 -.45rem;padding:.2rem .45rem;background:color-mix(in srgb,var(--surface,#18221d) 82%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:10px}
   .lyrics-panel:not(.fullscreen) .lyrics-heading .lyrics-translation-controls{padding-top:0}
+  .lyrics-panel:not(.fullscreen) .lyrics-heading.actions-away{padding-block:0}
+  .lyrics-actions .lyrics-translation-controls{padding:0}
   h2{font-size:24px;margin:0 0 8px}.lyrics-status{margin:.15rem 0 .8rem;color:var(--muted,#b5beb8);font-size:.83rem;line-height:1.45}
   
   .lyrics-open{flex:none}.lyrics-scroll{max-height:min(42vh,420px);overflow:auto;overscroll-behavior:contain;scroll-behavior:smooth;padding:.25rem .45rem}

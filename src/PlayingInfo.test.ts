@@ -1028,6 +1028,16 @@ describe("PlayingInfo for a browser guest", () => {
     expect(onLiveVersions).toHaveBeenCalledOnce();
     expect(menu.isConnected).toBe(false);
   });
+  it("hands its track actions to the host instead of showing its own menu", async () => {
+    const onLiveVersions = vi.fn(), onMenuItems = vi.fn();
+    const target = render(radioTrack, { onLiveVersions, onRadio: vi.fn(), onMenuItems });
+    await settle();
+    expect(target.querySelector('[aria-label="More track actions"]')).toBeNull();
+    const items = onMenuItems.mock.lastCall![0] as { id: string; onSelect: () => void }[];
+    expect(items.map(item => item.id)).toEqual(["songRadio", "liveVersions", "downloadTrack"]);
+    items[1]!.onSelect();
+    expect(onLiveVersions).toHaveBeenCalledOnce();
+  });
   it("keeps cancellation visible while identifying a song", async () => {
     const cancel = vi.fn();
     const target = render(radioTrack, { identifyingRadio: true, onIdentifyRadio: vi.fn(),
