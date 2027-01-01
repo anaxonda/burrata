@@ -1873,7 +1873,7 @@ pub fn validate_failed_candidates(values: &[FailedPlaybackCandidate]) -> Result<
     }
     Ok(())
 }
-fn candidate_failed(candidate: &Candidate, failed: &[FailedPlaybackCandidate]) -> bool {
+pub(crate) fn candidate_failed(candidate: &Candidate, failed: &[FailedPlaybackCandidate]) -> bool {
     failed
         .iter()
         .any(|value| value.provider == candidate.provider && value.id == candidate.id)

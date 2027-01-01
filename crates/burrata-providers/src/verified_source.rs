@@ -215,7 +215,11 @@ where
     }
     let saved = match user_chosen {
         Some(candidate) => Saved::UserChosen(candidate),
-        None => replay_candidate(store, track).map_or(Saved::None, Saved::Verified),
+        // Replaying a verified match as an explicit selection bypasses normal ranking.
+        // Honor this attempt's exclusions first, leaving the saved record intact on a skip.
+        None => replay_candidate(store, track)
+            .filter(|candidate| !crate::playback_sources::candidate_failed(candidate, failed))
+            .map_or(Saved::None, Saved::Verified),
     };
     match saved {
         Saved::None => {
@@ -387,6 +391,96 @@ mod tests {
             seen.lock().unwrap()[1].as_deref(),
             Some("youtube:AAAAAAAAAAA")
         );
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_excluded_replay_and_saves_the_verified_replacement() {
+        let (_dir, store) = store();
+        let track = track();
+        let first = candidate("AAAAAAAAAAA", accepted());
+        save(&store, &track, &first, false);
+        let failed = [
+            failed_from(&candidate("XXXXXXXXXXX", accepted())),
+            failed_from(&first),
+        ];
+        let calls = AtomicUsize::new(0);
+        let result = resolve_with_saved(
+            &store,
+            &track,
+            true,
+            None,
+            None,
+            &failed,
+            || false,
+            |selected, excluded| {
+                assert_eq!(calls.fetch_add(1, Ordering::SeqCst), 0);
+                assert!(selected.is_none(), "failed replay must not become explicit");
+                assert_eq!(excluded.len(), 2);
+                for (value, original) in excluded.iter().zip(&failed) {
+                    assert_eq!(value.provider, original.provider);
+                    assert_eq!(value.id, original.id);
+                }
+                async { Ok(source(candidate("BBBBBBBBBBB", accepted()))) }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(result.candidate.unwrap().id, "youtube:BBBBBBBBBBB");
+        assert_eq!(
+            replay_candidate(&store, &track).unwrap().id,
+            "youtube:BBBBBBBBBBB"
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_exclusion_is_temporary_and_scoped_to_the_provider_and_id() {
+        let (_dir, store) = store();
+        let track = track();
+        let saved = candidate("AAAAAAAAAAA", accepted());
+        save(&store, &track, &saved, false);
+        let before = store.verified_source_record(&identity_key(&track)).unwrap();
+        let missing = resolve_with_saved(
+            &store,
+            &track,
+            true,
+            None,
+            None,
+            &[failed_from(&saved)],
+            || false,
+            |selected, excluded| async move {
+                assert!(selected.is_none());
+                assert_eq!(excluded.len(), 1);
+                Err("no alternative".to_owned())
+            },
+        )
+        .await;
+        assert!(matches!(missing, Err(ref error) if error == "no alternative"));
+        assert_eq!(
+            store.verified_source_record(&identity_key(&track)).unwrap(),
+            before
+        );
+
+        let others = [
+            FailedPlaybackCandidate {
+                provider: "soundcloud".into(),
+                id: saved.id.clone(),
+            },
+            failed_from(&candidate("XXXXXXXXXXX", accepted())),
+        ];
+        let result = resolve_with_saved(
+            &store,
+            &track,
+            true,
+            None,
+            None,
+            &others,
+            || false,
+            |selected, _| async move { Ok(source(selected.expect("original replay is eligible"))) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.candidate.unwrap().id, saved.id);
     }
 
     #[tokio::test]
