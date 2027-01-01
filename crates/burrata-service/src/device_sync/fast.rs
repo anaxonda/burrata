@@ -220,6 +220,24 @@ fn jitter(seconds: u64) -> Duration {
     Duration::from_millis(seconds * (800 + u64::from(byte) * 400 / 255))
 }
 
+// The request owns the gate while queued. Upgrading on the worker is
+// the handoff: cancellation before it releases the gate and skips the
+// read, cancellation afterwards leaves the running read protected.
+async fn on_wait_worker<T: Send + 'static>(
+    gate: GateGuard,
+    read: impl FnOnce() -> Result<T, CommandError> + Send + 'static,
+) -> Result<(T, Arc<GateGuard>), CommandError> {
+    let gate = Arc::new(gate);
+    let queued = Arc::downgrade(&gate);
+    let result = tokio::task::spawn_blocking(move || {
+        let _gate = queued.upgrade().ok_or_else(|| fail(STOPPED))?;
+        read()
+    })
+    .await
+    .map_err(|e| fail(format!("store task failed: {e}")))??;
+    Ok((result, gate))
+}
+
 impl DeviceSyncService {
     pub(super) fn wait_rights(
         &self,
@@ -251,6 +269,21 @@ impl DeviceSyncService {
             return Err(denied("Sync access was withdrawn."));
         }
         Ok((link.categories, tier, rights.library, rights.connections))
+    }
+
+    // Only the read can outlive a cancelled request. Keep the gate with
+    // that read, then through the caller's cursor or restore-epoch check.
+    async fn wait_read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Self) -> Result<T, CommandError> + Send + 'static,
+    ) -> Result<(T, Arc<GateGuard>), CommandError> {
+        let gate = self.gate.clone().lock_owned().await;
+        let service = self.service.clone();
+        on_wait_worker(gate, move || {
+            let service = service.upgrade().ok_or_else(|| fail(STOPPED))?;
+            read(&service)
+        })
+        .await
     }
 
     pub(super) async fn peer_wait(
@@ -285,7 +318,12 @@ impl DeviceSyncService {
         if caller.connections_only {
             return Err(denied("Sync access was withdrawn."));
         }
-        self.require_link_owner(caller, id)?;
+        let mut restored = self.store.sync_watch_restore();
+        let epoch = *restored.borrow();
+        let (owner, peer) = (caller.clone(), id.to_owned());
+        let ((), _) = self
+            .wait_read(move |service| service.require_link_owner(&owner, &peer))
+            .await?;
         let running = self.stops.admit(id);
         let _held = {
             let mut held = self.fast.held.lock().unwrap();
@@ -294,11 +332,20 @@ impl DeviceSyncService {
             }
             Held(&self.fast, id)
         };
-        let mut restored = self.store.sync_watch_restore();
-        let (rights, epoch, mut version) = {
-            let _gate = self.gate.lock().await;
-            let rights = self.wait_rights(caller, &running)?;
-            let epoch = self.store.sync_restore_epoch();
+        let check_rights = || async {
+            let (caller, step) = (caller.clone(), running.clone());
+            let checked = self
+                .wait_read(move |service| service.wait_rights(&caller, &step))
+                .await?;
+            // A stop or restore can also arrive during the blocking read.
+            running.check().map_err(fail)?;
+            if epoch != self.store.sync_restore_epoch() {
+                return Err(denied("Sync access was withdrawn."));
+            }
+            Ok(checked)
+        };
+        let (rights, mut version) = {
+            let (rights, _gate) = check_rights().await?;
             let mut cursors = self.fast.cursors.lock().unwrap();
             let cursor = cursors.entry(id.to_owned()).or_insert_with(|| Cursor {
                 version: watch::channel(0).0,
@@ -306,7 +353,7 @@ impl DeviceSyncService {
                 generation: running.admitted,
                 epoch,
             });
-            (rights, epoch, cursor.version.subscribe())
+            (rights, cursor.version.subscribe())
         };
         let mut count = running.count.clone();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(49);
@@ -314,28 +361,23 @@ impl DeviceSyncService {
             let at = self
                 .fast
                 .at(epoch, running.admitted, *version.borrow_and_update());
-            if seen != at || tokio::time::Instant::now() >= deadline {
-                let _gate = self.gate.lock().await;
-                if self.wait_rights(caller, &running)? != rights
-                    || epoch != self.store.sync_restore_epoch()
-                {
-                    return Err(denied("Sync access was withdrawn."));
+            let reply = seen != at || tokio::time::Instant::now() >= deadline;
+            if !reply {
+                tokio::select! {
+                    _ = count.wait_for(|n| *n != running.admitted) => return Err(fail(STOPPED)),
+                    _ = restored.changed() => return Err(fail(STOPPED)),
+                    _ = version.changed() => continue,
+                    _ = tokio::time::sleep_until(deadline) => continue,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {},
                 }
-                return Ok(json!({"changed":seen!=at,"at":at}));
-            }
-            tokio::select! {
-                _=count.wait_for(|n|*n!=running.admitted)=>return Err(fail(STOPPED)),
-                _=restored.changed()=>return Err(fail(STOPPED)),
-                _=version.changed()=>continue,
-                _=tokio::time::sleep_until(deadline)=>continue,
-                _=tokio::time::sleep(Duration::from_secs(1))=>{},
             }
             // Drop the select outputs (including wait_for's watch guard) before awaiting.
-            let _gate = self.gate.lock().await;
-            if self.wait_rights(caller, &running)? != rights
-                || epoch != self.store.sync_restore_epoch()
-            {
+            let (current, _gate) = check_rights().await?;
+            if current != rights {
                 return Err(denied("Sync access was withdrawn."));
+            }
+            if reply {
+                return Ok(json!({"changed":seen!=at,"at":at}));
             }
         }
     }
@@ -674,6 +716,54 @@ async fn mobile_changed() {
     }
     #[cfg(not(target_os = "android"))]
     std::future::pending::<()>().await;
+}
+
+#[test]
+fn cancelled_wait_reads_release_queued_gates_but_keep_running_reads_protected() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // The only blocking worker is busy reading for another service.
+            let first = Arc::new(tokio::sync::Mutex::new(()));
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (release, held) = std::sync::mpsc::channel();
+            let mut running = Box::pin(on_wait_worker(
+                first.clone().lock_owned().await,
+                move || {
+                    entered.send(()).unwrap();
+                    held.recv().unwrap();
+                    Ok(())
+                },
+            ));
+            assert!(futures_util::poll!(&mut running).is_pending());
+            started.await.unwrap();
+            drop(running);
+            assert!(first.try_lock().is_err(), "running read lost its gate");
+
+            let second = Arc::new(tokio::sync::Mutex::new(()));
+            let (read, observed) = tokio::sync::oneshot::channel();
+            let mut queued = Box::pin(on_wait_worker(
+                second.clone().lock_owned().await,
+                move || {
+                    let _ = read.send(());
+                    Ok(())
+                },
+            ));
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            assert!(second.try_lock().is_err());
+            drop(queued);
+            assert!(second.try_lock().is_ok(), "queued read kept its gate");
+            release.send(()).unwrap();
+            assert!(observed.await.is_err(), "cancelled queued read ran");
+            assert!(first.try_lock().is_ok(), "completed read kept its gate");
+        })
+        .await
+        .expect("single-worker cancellation did not drain");
+    });
 }
 
 #[test]

@@ -419,6 +419,12 @@ pub async fn run_off_workers(
         .await
         .map_err(|_| CommandError::failed("The shared library could not be loaded"))?;
     }
+    // A held sync wait must end when the request is dropped. A started
+    // blocking task would retain its timer and peer slot until the deadline.
+    // This operation hands just its store reads to the blocking pool.
+    if name == "device_sync_peer" && arguments["op"] == "wait" {
+        return call(ctx, name, arguments).await;
+    }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return call(ctx, name, arguments).await;
     };

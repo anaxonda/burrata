@@ -85,12 +85,37 @@ impl DaemonService {
     pub fn permissions(&self) -> Result<Permissions, CommandError> {
         // Runs on request workers: a busy store (a large sync holding every
         // connection) must not pin one, so hand the worker's queue to another.
-        crate::off_worker(|| self.ctx.store.get_json_preference(PERMISSIONS_KEY))
+        Self::read_permissions(&self.ctx.store)
+    }
+
+    fn read_permissions(
+        store: &burrata_store::storage::Store,
+    ) -> Result<Permissions, CommandError> {
+        crate::off_worker(|| store.get_json_preference(PERMISSIONS_KEY))
             .map_err(CommandError::failed)?
             .map(serde_json::from_value)
             .transpose()
             .map(Option::unwrap_or_default)
             .map_err(|error| CommandError::failed(error.to_string()))
+    }
+
+    fn check_tool_permission(
+        spec: &CommandSpec,
+        permissions: Permissions,
+    ) -> Result<(), CommandError> {
+        if spec.name == "reject_ai_match"
+            && crate::party::CALLER
+                .try_with(|device| {
+                    let local = burrata_service::device_sync::CALLER
+                        .try_with(|caller| caller.local)
+                        .unwrap_or(false);
+                    crate::remote_http::browser_rejection(local, device, &spec.name)
+                })
+                .unwrap_or(false)
+        {
+            return permissions.check(burrata_service::Scope::Control);
+        }
+        permissions.check(spec.scope)
     }
 
     fn capabilities(&self, arguments: &Value) -> Result<Value, CommandError> {
@@ -248,19 +273,26 @@ impl Handler for DaemonService {
     }
 
     fn check_permission(&self, spec: &CommandSpec) -> Result<(), CommandError> {
-        if spec.name == "reject_ai_match"
-            && crate::party::CALLER
-                .try_with(|device| {
-                    let local = burrata_service::device_sync::CALLER
-                        .try_with(|caller| caller.local)
-                        .unwrap_or(false);
-                    crate::remote_http::browser_rejection(local, device, &spec.name)
-                })
-                .unwrap_or(false)
-        {
-            return self.permissions()?.check(burrata_service::Scope::Control);
-        }
-        self.permissions()?.check(spec.scope)
+        Self::check_tool_permission(spec, self.permissions()?)
+    }
+
+    fn check_sync_wait_permission<'a>(
+        &'a self,
+        spec: &'a CommandSpec,
+    ) -> BoxFuture<'a, Result<(), CommandError>> {
+        Box::pin(async move {
+            let store = Arc::downgrade(&self.ctx.store);
+            let (queued, _request) = tokio::sync::oneshot::channel::<()>();
+            let permissions = tokio::task::spawn_blocking(move || {
+                let Some(store) = store.upgrade().filter(|_| !queued.is_closed()) else {
+                    return Err(CommandError::failed("Sync wait cancelled"));
+                };
+                Self::read_permissions(&store)
+            })
+            .await
+            .map_err(|_| CommandError::failed("Could not read permissions"))??;
+            Self::check_tool_permission(spec, permissions)
+        })
     }
 
     fn call<'a>(

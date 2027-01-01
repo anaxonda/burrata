@@ -2673,12 +2673,26 @@ fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
     // a parent process too so a stuck lock cannot consume the entire CI job.
     const CHILD: &str = "BURRATA_LARGE_SYNC_FIXTURE_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        tokio::runtime::Builder::new_multi_thread()
+        // Only this one-test child owns the process panic hook. Tokio can
+        // catch a worker panic even during runtime drop, after block_on returns.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static PANICKED: AtomicBool = AtomicBool::new(false);
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            PANICKED.store(true, Ordering::SeqCst);
+            previous(info);
+        }));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
             .build()
-            .unwrap()
-            .block_on(run_large_library_sync_fixture());
+            .unwrap();
+        runtime.block_on(run_large_library_sync_fixture());
+        drop(runtime);
+        assert!(
+            !PANICKED.load(Ordering::SeqCst),
+            "large-sync worker panicked"
+        );
         return;
     }
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -5908,6 +5922,106 @@ async fn wait_link(server: &Node, id: &str, name: &str) -> (burrata_remote::Remo
     (client, args)
 }
 
+async fn dispatch_wait_request(
+    server: &Node,
+    args: Value,
+) -> Result<Value, burrata_service::CommandError> {
+    let service = &server.daemon.service;
+    burrata_service::catalog::registry()
+        .dispatch(
+            service.as_ref(),
+            &service.idempotency,
+            burrata_service::Request {
+                name: "device_sync_peer".into(),
+                arguments: args,
+                principal: burrata_service::Principal::Full,
+                dry_run: false,
+                idempotency_key: None,
+            },
+        )
+        .await
+}
+
+#[test]
+fn sync_wait_permission_check_yields_and_enforces_control_on_one_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(within(20, async {
+        let server = node("Server", true).await;
+        let store = server.store();
+        // Occupy the sole worker after disabling control. Inline preflight
+        // would return the denial immediately instead of yielding here.
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            store
+                .set_json_preference(
+                    burrata_daemon::service::PERMISSIONS_KEY,
+                    &json!({"read":true,"control":false,"manage":true}),
+                )
+                .unwrap();
+            entered.send(()).unwrap();
+            held.recv().unwrap();
+        });
+        started.await.unwrap();
+        let args = json!({"op":"wait","from":"fixture-reader","seen":"previous-process"});
+        let mut request = Box::pin(dispatch_wait_request(&server, args));
+        assert!(futures_util::poll!(&mut request).is_pending());
+        release.send(()).unwrap();
+        worker.await.unwrap();
+        let denied = request.await.unwrap_err();
+        assert_eq!(denied.code, burrata_service::ErrorCode::PermissionDenied);
+        assert_eq!(denied.message, "control permission is disabled");
+        server.daemon.shutdown().await;
+    }));
+}
+
+// Exercise the same handler under the fixture's authenticated caller even
+// after the listener has shut down, or when dropping its future directly.
+async fn dispatch_wait(server: &Node, args: Value) -> Result<Value, burrata_service::CommandError> {
+    use burrata_service::device_sync::{Caller, CALLER};
+    let store = server.store();
+    let caller = Caller {
+        device_id: tokio::task::spawn_blocking(move || store.sync_meta("link:fixture-reader"))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        name: "Reader".into(),
+        owner: true,
+        connections_only: false,
+        local: false,
+    };
+    CALLER
+        .scope(caller, dispatch_wait_request(server, args))
+        .await
+}
+
+#[tokio::test]
+async fn dropping_a_dispatched_wait_immediately_releases_its_link() {
+    within(20, async {
+        let (server, client, mut args) = wait_fixture().await;
+        // A busy reply proves the other future owns the link. Leaving select!
+        // drops that future without relying on network disconnect timing.
+        let busy = tokio::select! {
+            result = dispatch_wait(&server, args.clone()) => result,
+            result = dispatch_wait(&server, args.clone()) => result,
+        }
+        .unwrap_err();
+        assert!(busy.message.contains("busy"), "{busy:?}");
+        args["seen"] = json!("previous-process");
+        let reply = within(2, client.call_tool("device_sync_peer", args))
+            .await
+            .unwrap();
+        assert_eq!(reply["changed"], true);
+        server.daemon.shutdown().await;
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn held_wait_refuses_a_second_waiter_and_rechecks_rights_stop_unlink_and_shutdown() {
     use std::time::Duration;
@@ -5985,6 +6099,22 @@ async fn held_wait_refuses_a_second_waiter_and_rechecks_rights_stop_unlink_and_s
                 assert_eq!(again, reply);
             } else {
                 assert!(result.is_err(), "{action}: {result:?}");
+                if action == "shutdown" {
+                    // A closed connection alone cannot prove the shutdown
+                    // branch cancelled dispatch before its listener timed out.
+                    assert!(
+                        matches!(
+                            &result,
+                            Err(burrata_remote::RemoteError::Daemon { status: 200, code, message })
+                                if code == "REMOTE_FORBIDDEN" && message == "Sync server stopped."
+                        ),
+                        "{result:?}"
+                    );
+                    let mut probe = args;
+                    probe["seen"] = json!("previous-process");
+                    let reply = within(2, dispatch_wait(&server, probe)).await.unwrap();
+                    assert_eq!(reply["changed"], true);
+                }
             }
         })
         .await;
