@@ -24,6 +24,9 @@ fn cli_refuses_playback_mutations_in_read_only_mode_before_discovery() {
     let dir = tempfile::tempdir().unwrap();
     for command in [
         &["play", "local:track"][..],
+        &["pause-after"],
+        &["pause-after", "entry-2"],
+        &["pause-after", "--clear"],
         &["play", "--playlist", "p1"],
         &["play", "--query", "Song"],
         &["queue", "add", "local:track"],
@@ -66,6 +69,10 @@ async fn cli_talks_to_the_daemon_through_its_discovery_file() {
         .unwrap();
     let path = dir.path().to_path_buf();
     let results = tokio::task::spawn_blocking(move || {
+        // The attached terminal gets EOF and must leave this daemon running.
+        let terminal = cli(&path, &["tui", "--line"]);
+        assert!(terminal.status.success(), "{terminal:?}");
+        assert!(stdout(&terminal).contains("Read-only"));
         (
             cli(&path, &["tools"]),
             cli(&path, &["--raw", "call", "library_stats"]),

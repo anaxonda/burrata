@@ -1,7 +1,7 @@
 use super::owned_daemon::{OwnedDaemon, Start};
 use super::{
-    automation_endpoint, call_tool, extract_items, extract_meta, parse_command, tool_call,
-    truncate, Action, Call, CliError, Globals, Query,
+    automation_endpoint, call_tool, display_text as clean, extract_items, extract_meta,
+    parse_command, tool_call, Action, Call, CliError, Globals, Query,
 };
 use serde_json::{json, Value};
 #[cfg(unix)]
@@ -22,6 +22,11 @@ pub(super) struct Options {
 }
 
 pub(super) fn parse(args: &[String]) -> Result<Options, String> {
+    for option in ["--daemon", "--start-local"] {
+        if args.iter().filter(|a| a.as_str() == option).count() > 1 {
+            return Err(format!("{option} must appear once"));
+        }
+    }
     let options = super::parse_opts(
         args,
         &["--start-local", "--daemon"],
@@ -31,6 +36,12 @@ pub(super) fn parse(args: &[String]) -> Result<Options, String> {
         return Err(
             "use tui [--control] [--line] [--start-local PROFILE [--daemon PATH] [--audio]]".into(),
         );
+    }
+    if options
+        .val("--daemon")
+        .is_some_and(|path| path.trim().is_empty() || path.starts_with("--"))
+    {
+        return Err("--daemon requires an executable path".into());
     }
     let start = match options.val("--start-local") {
         Some(path) if !path.trim().is_empty() && !path.starts_with("--") => Some(Start {
@@ -163,6 +174,21 @@ impl<'a> Browser<'a> {
         Ok(())
     }
 
+    fn attach(
+        &mut self,
+        request: &mut impl FnMut(Call) -> Result<Value, CliError>,
+    ) -> Result<(), CliError> {
+        match self.load(request) {
+            // A guest may have permission to open playlists and no
+            // permission to browse the initial library page.
+            Err(CliError::Tool(message)) if message != super::UNAUTHORIZED => {
+                self.message = message;
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     fn browse(
         &mut self,
         view: View,
@@ -197,18 +223,20 @@ impl<'a> Browser<'a> {
             Input::Pause => request(self.tool("pause", &[])?)?,
             Input::Resume => request(self.tool("resume", &[])?)?,
             Input::PauseAfter(index) => {
-                let args = if let Some(index) = index {
+                let target = if let Some(index) = index {
                     if self.view != View::Queue {
                         return Err("choose a queue row for pause-after, or omit the row to mark the current track".into());
                     }
                     let entry = self.row(Some(index))?["entryId"]
                         .as_str()
+                        .filter(|id| super::playback::valid_pause_entry(id))
                         .ok_or("this queue row has no exact entry ID")?;
-                    vec![entry.to_owned()]
+                    // Server data is never parsed as CLI switches.
+                    json!({"target":"entry","entryId":entry})
                 } else {
-                    vec![]
+                    json!({"target":"current"})
                 };
-                request(self.tool("pause-after", &args)?)?
+                request(tool_call("set_pause_after", target))?
             }
             Input::ClearPauseAfter => request(self.tool("pause-after", &["--clear".into()])?)?,
             Input::Toggle => {
@@ -383,20 +411,61 @@ enum Key {
 #[cfg(any(unix, test))]
 fn read_key(input: &mut impl Read) -> io::Result<Option<Key>> {
     let mut byte = [0];
-    let mut state = 0;
+    // Consume unsupported control sequences as a unit. In particular a
+    // paste or a modified key must not trigger one-letter playback commands.
+    let mut sequence = Vec::new();
+    let mut pasted = 0;
+    let mut escape = false;
+    let mut string = false;
+    let mut parameters = false;
+    const END_PASTE: &[u8] = b"\x1b[201~";
     while input.read(&mut byte)? == 1 {
         let value = byte[0];
-        match (state, value) {
-            (_, 27) => state = 1,
-            (1, b'[' | b'O') => state = 2,
-            (2, b'A') => return Ok(Some(Key::Up)),
-            (2, b'B') => return Ok(Some(Key::Down)),
-            (2, b'5') => state = 5,
-            (2, b'6') => state = 6,
-            (5, b'~') => return Ok(Some(Key::PageUp)),
-            (6, b'~') => return Ok(Some(Key::PageDown)),
-            (2 | 5 | 6, _) => state = 0,
-            _ => return Ok(Some(Key::Byte(value))),
+        if matches!(value, 3 | 4) {
+            return Ok(Some(Key::Byte(value)));
+        }
+        if pasted > 0 {
+            if value == END_PASTE[pasted - 1] {
+                pasted += 1;
+                if pasted > END_PASTE.len() {
+                    pasted = 0;
+                }
+            } else {
+                pasted = if value == 27 { 2 } else { 1 };
+            }
+            continue;
+        }
+        if string {
+            if value == 7 || (escape && value == b'\\') {
+                string = false;
+            }
+            escape = value == 27;
+            continue;
+        }
+        if value == 27 {
+            escape = true;
+            parameters = false;
+            sequence.clear();
+        } else if escape {
+            escape = false;
+            parameters = matches!(value, b'[' | b'O');
+            string = matches!(value, b']' | b'P' | b'X' | b'^' | b'_');
+        } else if parameters {
+            if (0x40..=0x7e).contains(&value) {
+                parameters = false;
+                match (sequence.as_slice(), value) {
+                    ([], b'A') => return Ok(Some(Key::Up)),
+                    ([], b'B') => return Ok(Some(Key::Down)),
+                    ([b'5'], b'~') => return Ok(Some(Key::PageUp)),
+                    ([b'6'], b'~') => return Ok(Some(Key::PageDown)),
+                    ([b'2', b'0', b'0'], b'~') => pasted = 1,
+                    _ => {}
+                }
+            } else if sequence.len() < 4 {
+                sequence.push(value);
+            }
+        } else {
+            return Ok(Some(Key::Byte(value)));
         }
     }
     Ok(None)
@@ -427,16 +496,6 @@ fn keyboard_input(key: Key) -> Option<Input> {
     }
 }
 
-fn clean(text: &str, width: usize) -> String {
-    truncate(
-        &text
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect::<String>(),
-        width,
-    )
-}
-
 fn draw(
     output: &mut impl Write,
     browser: &Browser,
@@ -450,7 +509,7 @@ fn draw(
     writeln!(
         output,
         "Burrata  {}  {}",
-        target,
+        clean(target, 256),
         if browser.globals.read_only {
             "Read-only"
         } else {
@@ -502,8 +561,10 @@ fn draw(
         writeln!(output, "More results on the next page.")?;
     }
     if !browser.message.is_empty() {
-        for line in browser.message.lines() {
-            writeln!(output, "{}", clean(line, 160))?;
+        if browser.message == HELP {
+            writeln!(output, "{HELP}")?;
+        } else {
+            writeln!(output, "{}", clean(&browser.message, 320))?;
         }
     }
     if let Some(search) = search {
@@ -689,7 +750,7 @@ pub(super) fn run(options: &Options, g: &Globals) -> Result<(), CliError> {
         .transpose()?;
     let (endpoint, token) = if let Some(owned) = &mut owned {
         globals.data_dir = Some(owned.profile.clone());
-        owned.wait_for_endpoint(&globals)?
+        owned.wait_for_endpoint(globals.read_only)?
     } else {
         automation_endpoint(&globals)?
     };
@@ -708,15 +769,16 @@ pub(super) fn run(options: &Options, g: &Globals) -> Result<(), CliError> {
         endpoint.port
     );
     let mut request = |call| {
+        if let Some(daemon) = owned.as_mut() {
+            daemon.ensure_running()?;
+        }
         if !automation_endpoint(g).is_ok_and(|current| current.0 == endpoint && current.1 == token)
         {
-            return Err(CliError::Tool("The automation target or credential changed. Quit and reopen the terminal to attach again.".into()));
+            return Err(CliError::Unreachable("The automation target or credential changed. Quit and reopen the terminal to attach again.".into()));
         }
         call_tool(&endpoint, &token, &call)
     };
-    if let Err(error) = browser.load(&mut request) {
-        browser.message = error.message().to_owned();
-    }
+    browser.attach(&mut request)?;
     let input = io::stdin();
     let output = io::stdout();
     #[cfg(not(unix))]
@@ -725,9 +787,9 @@ pub(super) fn run(options: &Options, g: &Globals) -> Result<(), CliError> {
     if !options.line && input.is_terminal() && output.is_terminal() {
         if let Some(mode) = TerminalMode::enter() {
             let mut stdout = output.lock();
-            write!(stdout, "\x1b[?1049h").map_err(io_error)?;
+            write!(stdout, "\x1b[?1049h\x1b[?2004h").map_err(io_error)?;
             let result = run_keys(input.lock(), &mut stdout, browser, &target, request);
-            let _ = write!(stdout, "\x1b[?1049l");
+            let _ = write!(stdout, "\x1b[?2004l\x1b[?1049l");
             let _ = stdout.flush();
             drop(mode);
             return result.map_err(io_error);
@@ -931,5 +993,117 @@ mod tests {
         assert_eq!(read_command(&mut next).unwrap().as_deref(), Some(""));
         assert_eq!(read_command(&mut next).unwrap().as_deref(), Some("quit\n"));
         assert_eq!(read_command(&mut next).unwrap(), None);
+    }
+
+    #[test]
+    fn row_marker_never_interprets_switches_or_guesses_an_occurrence() {
+        let globals = config(&["tui", "--control"]);
+        let mut browser = Browser::new(&globals);
+        browser.view = View::Queue;
+        for ids in [
+            json!(["--clear", "b"]),
+            json!(["a", "a"]),
+            json!(["a"]),
+            json!([" bad", "b"]),
+        ] {
+            browser.rows = extract_items(
+                super::super::Shape::Queue,
+                &json!({"queue":[{"id":"same"},{"id":"same"}],"queueEntryIds":ids}),
+            );
+            assert!(browser
+                .act(Input::PauseAfter(Some(0)), &mut |_| panic!(
+                    "unexpected mutation"
+                ))
+                .is_err());
+        }
+        browser.rows = extract_items(
+            super::super::Shape::Queue,
+            &json!({"queue":[{"id":"same"},{"id":"same"}],"queueEntryIds":["a","b"]}),
+        );
+        let mut sent = Vec::new();
+        for target in [
+            Input::PauseAfter(Some(1)),
+            Input::PauseAfter(None),
+            Input::ClearPauseAfter,
+        ] {
+            browser
+                .act(target, &mut |call| {
+                    if call.tool == "set_pause_after" {
+                        sent.push(call.args);
+                    } else {
+                        assert_eq!(call.tool, "playback_state");
+                    }
+                    Ok(json!({}))
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            sent,
+            vec![
+                json!({"target":"entry","entryId":"b"}),
+                json!({"target":"current"}),
+                json!({"target":"clear"})
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_attachment_is_different_from_a_restricted_library() {
+        let globals = config(&["tui"]);
+        let mut browser = Browser::new(&globals);
+        assert!(browser
+            .attach(&mut |_| Err(CliError::Unreachable("closed".into())))
+            .is_err());
+        assert!(browser
+            .attach(&mut |_| Err(CliError::Tool(crate::UNAUTHORIZED.into())))
+            .is_err());
+        browser
+            .attach(&mut |_| Err(CliError::Tool("library denied".into())))
+            .unwrap();
+        assert_eq!(browser.message, "library denied");
+        browser
+            .act(Input::Browse(View::Playlists), &mut |call| {
+                assert_eq!(call.tool, "list_playlists");
+                Ok(json!({"items":[]}))
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn pasted_keys_modified_keys_and_control_strings_do_not_issue_commands() {
+        let globals = config(&["tui", "--control"]);
+        let keys = b"\x1bp\x1b[1;5m\x1b]preset n pa c\x07\x1b[200~pause m c\x1b[201~q";
+        run_keys(
+            Cursor::new(keys),
+            Vec::new(),
+            Browser::new(&globals),
+            "local",
+            |_| panic!("unexpected dispatch"),
+        )
+        .unwrap();
+        let mut browser = Browser::new(&globals);
+        browser.message = "error\x1b[2J\nnew line".into();
+        let mut output = Vec::new();
+        draw(&mut output, &browser, "target\x1b[H", false, None).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(!text.contains('\x1b') && !text.contains("\nnew line"));
+    }
+
+    #[test]
+    fn private_launch_requires_one_explicit_profile_and_executable() {
+        for args in [
+            &["--start-local", "fresh", "--daemon", "--audio"][..],
+            &["--start-local", "fresh", "--start-local", "another"],
+            &[
+                "--start-local",
+                "fresh",
+                "--daemon",
+                "first",
+                "--daemon",
+                "second",
+            ],
+        ] {
+            assert!(parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).is_err());
+        }
     }
 }
