@@ -1083,6 +1083,29 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn public_album_cache_cannot_reuse_owner_choices() {
+        use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
+        let track = track();
+        let owner = public_membership_key(&track);
+        let guest = GUEST_CALLER
+            .scope(
+                GuestSearchScope {
+                    listening_guest: true,
+                    ..Default::default()
+                },
+                async { public_membership_key(&track) },
+            )
+            .await;
+        let party = GUEST_CALLER
+            .scope(GuestSearchScope::default(), async {
+                public_membership_key(&track)
+            })
+            .await;
+        assert_ne!(guest, owner);
+        assert_eq!(party, owner);
+    }
+
     fn track() -> Track {
         Track {
             title: "La Nave del Olvido".into(),
@@ -2357,11 +2380,24 @@ fn source_album_choice(track: &Track) -> Option<(AlbumChoice, ArtistReleaseRef)>
     ))
 }
 
+fn public_membership_key(track: &Track) -> String {
+    let key = cache_key(track);
+    if !burrata_store::storage::is_listening_guest_call() {
+        return key;
+    }
+    let access = if burrata_store::storage::catalog_credentials_allowed() {
+        "connected"
+    } else {
+        "public"
+    };
+    format!("listening-guest:{access}:{key}")
+}
+
 pub fn cached_resolution(
     store: &burrata_store::storage::Store,
     track: &Track,
 ) -> Result<Option<AlbumResolution>, String> {
-    let membership_key = cache_key(track);
+    let membership_key = public_membership_key(track);
     let value = store.get_provider_cache(MEMBERSHIP_CACHE, &membership_key)?;
     Ok(value.and_then(|value| match serde_json::from_value(value) {
         Ok(result @ AlbumResolution::Resolved { .. }) => Some(result),
@@ -2377,7 +2413,8 @@ pub fn cached_lookup(
     if resolved.is_some() {
         return Ok(resolved);
     }
-    let value = store.get_provider_cache(MEMBERSHIP_CHOICES_CACHE, &cache_key(track))?;
+    let value =
+        store.get_provider_cache(MEMBERSHIP_CHOICES_CACHE, &public_membership_key(track))?;
     let Some(AlbumResolution::Ambiguous { mut choices }) =
         value.and_then(|value| serde_json::from_value(value).ok())
     else {
@@ -2416,7 +2453,7 @@ pub fn remember_choice(
 }
 
 pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumResolution, String> {
-    let membership_key = cache_key(track);
+    let membership_key = public_membership_key(track);
     if let Some(result) = cached_lookup(&state.store, track)? {
         return Ok(result);
     }

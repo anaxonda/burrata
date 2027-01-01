@@ -76,3 +76,14 @@ export function linkedCatalogArtist({ url }: ArtistExternalLink): ArtistRef | nu
       return nativeBandcampArtist(url);
   }
 }
+
+/** A guest may use exact, granted links. Competing identities of one source cannot choose its release shelf. */
+export function visibleArtistCrosswalk(refs: readonly ArtistRef[], allowed: readonly ArtistProvider[]): ArtistRef[] {
+  const seen = new Map<ArtistProvider, ArtistRef | null>();
+  for (const ref of refs) {
+    if (!allowed.includes(ref.provider)) continue;
+    if (!seen.has(ref.provider)) seen.set(ref.provider, ref);
+    else if (seen.get(ref.provider)?.id !== ref.id) seen.set(ref.provider, null);
+  }
+  return [...seen.values()].filter((ref): ref is ArtistRef => ref !== null);
+}

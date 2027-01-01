@@ -14,6 +14,15 @@ function deps(search: Partial<Record<ArtistProvider, ArtistSearchResult[]>>, tit
 }
 
 describe("resolveNameOnlyArtist", () => {
+  it("does not attach a lone guest artist by name without independent song evidence", async () => {
+    const candidate = row("musicbrainz", "mb1", "Ruby Waters");
+    const d = deps({ musicbrainz: [candidate] }, { "musicbrainz:mb1": ["Independent Song"] });
+    d.requireCorroboration = true;
+    expect((await resolveNameOnlyArtist("Ruby Waters", null, d, signal)).status).toBe("ambiguous");
+    expect((await resolveNameOnlyArtist("Ruby Waters", "Namesake Song", d, signal)).status).toBe("ambiguous");
+    expect(await resolveNameOnlyArtist("Ruby Waters", "Independent Song", d, signal)).toMatchObject({ status: "resolved", artist: candidate.artist });
+  });
+
   it("checks official homonyms even if only one typing suggestion matched", async () => {
     const first = row("musicbrainz", "a", "Ruby Waters");
     const d = deps({ musicbrainz: [first, row("musicbrainz", "b", "Ruby Waters")] });

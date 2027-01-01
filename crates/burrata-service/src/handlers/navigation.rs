@@ -230,6 +230,9 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
     let invalid = || CommandError::invalid_argument("Invalid catalog identity");
     Ok(match name {
         "get_cached_track_album" => {
+            if burrata_store::storage::is_listening_guest_call() {
+                return Ok(Value::Null);
+            }
             let store = ctx.store.clone();
             let request = a.clone();
             return tokio::task::spawn_blocking(move || {
@@ -241,12 +244,14 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
         }
         "resolve_track_album" => {
             let t = track()?;
-            json!(if a["spotifyOnly"] == true {
-                album::resolve_exact_spotify(ctx, &t).await
-            } else {
-                album::resolve(ctx, &t).await
-            }
-            .map_err(unavailable)?)
+            json!(
+                if a["spotifyOnly"] == true && !burrata_store::storage::is_listening_guest_call() {
+                    album::resolve_exact_spotify(ctx, &t).await
+                } else {
+                    album::resolve(ctx, &t).await
+                }
+                .map_err(unavailable)?
+            )
         }
         "remember_track_album_choice" => {
             let _guard = ctx.mutations.lock().await;

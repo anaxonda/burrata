@@ -855,6 +855,7 @@ tokio::task_local! {
 /// What of the host's library a guest's search may find; the default is nothing.
 #[derive(Clone, Default)]
 pub struct GuestSearchScope {
+    pub listening_guest: bool,
     pub removal_token: Option<String>,
     pub removal_commit: Option<Arc<dyn Fn(Transaction<'_>) -> Result<()> + Send + Sync>>,
     pub removal_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
@@ -882,6 +883,12 @@ pub fn catalog_credentials_allowed() -> bool {
 
 pub fn is_guest_call() -> bool {
     GUEST_CALLER.try_with(|_| ()).is_ok()
+}
+
+pub fn is_listening_guest_call() -> bool {
+    GUEST_CALLER
+        .try_with(|scope| scope.listening_guest)
+        .unwrap_or(false)
 }
 
 /// The library scope of the guest making this call, if a guest is.

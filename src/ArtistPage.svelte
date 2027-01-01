@@ -56,7 +56,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { closeOnChoice, dismissDetails } from "./lib/dismiss";
 
   import { musicBrainzCover, trackArtworkSources } from "./lib/catalog-artwork";
-  import { artistCatalogKey, artistCatalogUrl, linkedCatalogArtist } from "./lib/artist-catalog";
+  import { artistCatalogKey, artistCatalogUrl, linkedCatalogArtist, visibleArtistCrosswalk } from "./lib/artist-catalog";
   import { groupCatalogItems, releaseCatalogIdentity } from "./lib/catalog-identity";
   import { compareArtistNames } from "./lib/matching-text";
   import { filterConflictingReleaseEditionPairs, possibleReleaseEdition, releaseEditionBucket, releaseEditionCandidatePairs, releaseEditionProof } from "./lib/release-edition-proof";
@@ -83,7 +83,7 @@ import { compareTrackText } from "./lib/track-sort";
     artistLinkingRevision,
     loadArtistOverrides,
     setArtistOverride,
-    linkedArtistRefs = [],
+    linkedArtistRefs = [], guestCatalogProviders, guestDiscogsInApp = false,
     artistProviderOnly = false,
     initialSection = "overview",
     scrollRestore,
@@ -191,6 +191,7 @@ import { compareTrackText } from "./lib/track-sort";
   const biographyResolution = $derived(biographyResolutionId(shownProfile));
   let resolvedBiography = $state<{id: string; names: BiographyEntities} | null>(null);
   $effect(() => {
+    if (!hostFeatures) return;
     const id = biographyResolution;
     if (!id) return;
     let current = true;
@@ -209,6 +210,7 @@ import { compareTrackText } from "./lib/track-sort";
   const biographyArticle = $derived(biographyArticleUrl(shownProfile));
   let articleLinks = $state<{url: string; links: BiographyArtistLink[]} | null>(null);
   $effect(() => {
+    if (!hostFeatures) return;
     const url = biographyArticle;
     if (!url) return;
     const text = untrack(() => shownProfile!.biography!);
@@ -462,6 +464,10 @@ import { compareTrackText } from "./lib/track-sort";
   let overrideError = $state("");
   /** A failed save from the small phone's menu, which has closed by then. */
   let saveError = $state<{ artist: string; message: string } | null>(null);
+  const guestCatalogScope = $derived(guestCatalogProviders ? guestCatalogProviders.join(",") + (guestDiscogsInApp ? ":discogs" : "") : undefined);
+  const visibleGuestProvider = (provider: ArtistProvider) => guestCatalogProviders?.includes(provider) ?? true;
+  const readableGuestProvider = (provider: ArtistProvider) =>
+    visibleGuestProvider(provider) && (guestCatalogProviders === undefined || provider !== "discogs" || guestDiscogsInApp);
   const currentOverrides = $derived(
     selectedArtist && artistOverrides?.key === artistCatalogKey(selectedArtist.artist)
       ? artistOverrides.items : null,
@@ -471,7 +477,7 @@ import { compareTrackText } from "./lib/track-sort";
     const artist = selectedArtist?.artist;
     const load = untrack(() => loadArtistOverrides);
     overrideError = "";
-    if (!artist || !load) return;
+    if (!artist || !load || !hostFeatures) return;
     const key = artistCatalogKey(artist);
     let current = true;
     void load(artist).then(items => {
@@ -484,7 +490,7 @@ import { compareTrackText } from "./lib/track-sort";
 
   async function changeArtistOverride(target: ArtistRef, decision: ArtistOverrideDecision) {
     const artist = selectedArtist?.artist;
-    if (!artist || !setArtistOverride || overrideBusy || !currentOverrides) return;
+    if (!hostFeatures || !artist || !setArtistOverride || overrideBusy || !currentOverrides) return;
     const key = artistCatalogKey(artist);
     overrideBusy = true;
     overrideError = "";
@@ -508,14 +514,16 @@ import { compareTrackText } from "./lib/track-sort";
     const routeRefs = initialArtistRef && artistCatalogKey(initialArtistRef) === requestedArtistKey
       ? linkedArtistRefs
       : [];
-    const profileRefs = corroborateArtist ? [] : profile?.links
+    const profileRefs = corroborateArtist || guestCatalogProviders !== undefined ? [] : profile?.links
       .map(linkedCatalogArtist).filter((ref): ref is ArtistRef => ref !== null) ?? [];
     const artists = new Map<string, ArtistRef>();
-    for (const ref of [...routeRefs, ...profileRefs]) {
+    const refs = guestCatalogProviders ? visibleArtistCrosswalk(routeRefs, guestCatalogProviders) : [...routeRefs, ...profileRefs];
+    for (const ref of refs) {
       if (currentOverrides?.links.some(link => link.provider === ref.provider)
         || currentOverrides?.autoLinks?.some(link => link.artist.provider === ref.provider)
         || currentOverrides?.unlinks.some(unlink => artistCatalogKey(unlink) === artistCatalogKey(ref))) continue;
-      if (artistCatalogKey(ref) === artistCatalogKey(primary) || (primary.provider === "musicbrainz" && ref.provider === "discogs")) continue;
+      if (!visibleGuestProvider(ref.provider) || artistCatalogKey(ref) === artistCatalogKey(primary)) continue;
+      if (guestCatalogProviders === undefined && primary.provider === "musicbrainz" && ref.provider === "discogs") continue;
       artists.set(artistCatalogKey(ref), ref);
     }
     return [...artists.values()];
@@ -545,7 +553,7 @@ import { compareTrackText } from "./lib/track-sort";
     return [...sources.values()].filter(({ artist }) => !currentOverrides?.unlinks.some(unlink =>
       artistCatalogKey(unlink) === artistCatalogKey(artist)));
   });
-  const supplementalArtists = $derived(linkedArtistSources.map(({ artist }) => artist));
+  const supplementalArtists = $derived(linkedArtistSources.map(({ artist }) => artist).filter(artist => readableGuestProvider(artist.provider)));
   // Once any Spotify link has resolved on this page the failure note must disappear immediately.
   const spotifyLinkResolved = $derived(selectedArtist?.artist.provider === "spotify"
     || linkedArtistRefs.some(ref => ref.provider === "spotify")
@@ -564,7 +572,7 @@ import { compareTrackText } from "./lib/track-sort";
     artistLinkingRevision;
     artistCorroboration = {};
     if (loadArtistOverrides && !overrides) return;
-    if (!lookup || !current || !currentProfile || artistProviderOnly || !corroborationMatchesRoute(currentProfile, current)) return;
+    if (!hostFeatures || !lookup || !current || !currentProfile || artistProviderOnly || !corroborationMatchesRoute(currentProfile, current)) return;
     if (!initialCatalogLoaded && !currentProfile.topTracks.length && !currentProfile.links.length) return;
 
     const request = new AbortController();
@@ -649,10 +657,12 @@ import { compareTrackText } from "./lib/track-sort";
     ...(releases?.items ?? []).filter(item => {
       const provider = item.release.provider;
       if (discogsAppearance(item, selectedArtist?.artist.provider === "discogs" ? selectedArtist.artist : supplementalArtists.find(ref => ref.provider === "discogs"))) return false;
+      if (!readableGuestProvider(provider)) return false;
       if (provider === selectedArtist?.artist.provider) return true;
       const source = releases?.sourceCoverage.find(coverage => coverage.provider === provider);
       const ref = source?.sourceUrl ? linkedCatalogArtist({ url: source.sourceUrl, label: provider }) : null;
       if (ref && currentOverrides?.unlinks.some(artist => artistCatalogKey(artist) === artistCatalogKey(ref))) return false;
+      if (guestCatalogProviders !== undefined) return Boolean(ref && supplementalArtists.some(artist => artistCatalogKey(ref) === artistCatalogKey(artist)));
       if (!corroborateArtist || artistProviderOnly) return true;
       return supplementalArtists.some(artist => artist.provider === provider
         && (!ref || artistCatalogKey(ref) === artistCatalogKey(artist)));
@@ -672,16 +682,19 @@ import { compareTrackText } from "./lib/track-sort";
   }
   const providerMenuRows = $derived.by(() => {
     if (!selectedArtist) return [];
-    const rows = [selectedArtist.artist, ...supplementalArtists].map(ref => ({
+    const rows = [selectedArtist.artist, ...linkedArtistSources.map(({ artist }) => artist)].filter(ref => visibleGuestProvider(ref.provider)).map(ref => ({
       ref,
-      inApp: !bandcampLabel && Boolean(onOpenArtistProvider) && canOpenLinkedArtist(ref),
+      inApp: !bandcampLabel && Boolean(onOpenArtistProvider) && readableGuestProvider(ref.provider) && canOpenLinkedArtist(ref),
       url: (artistCatalogKey(ref) === artistCatalogKey(selectedArtist!.artist) ? selectedArtist!.sourceUrl : "") || artistCatalogUrl(ref),
     }));
     return [...rows.filter(row => row.inApp), ...rows.filter(row => !row.inApp)];
   });
   const releaseCoverage = $derived.by(() => {
     const coverageByProvider = new Map<string, ArtistSourceCoverage>();
-    for (const coverage of releases?.sourceCoverage ?? []) coverageByProvider.set(coverage.provider, coverage);
+    for (const coverage of releases?.sourceCoverage ?? []) {
+      if (guestCatalogProviders === undefined || coverage.provider === selectedArtist?.artist.provider ||
+        supplementalArtists.some(artist => artist.provider === coverage.provider)) coverageByProvider.set(coverage.provider, coverage);
+    }
     for (const artist of supplementalArtists) {
       const key = artistCatalogKey(artist);
       const page = linkedReleasePages[key];
@@ -779,12 +792,12 @@ import { compareTrackText } from "./lib/track-sort";
     const editionRows=Object.values(releaseEditionPages).reduce((sum,page)=>sum+page.items.length,0);
     const linkedRows=Object.values(linkedReleasePages).reduce((sum,page)=>sum+page.items.length,0);
     const rows=results.length+(profile?.topTracks.length??0)+(releases?.items.length??0)+(tracks?.items.length??0)+(collaborations?.items.length??0)+localArtistTracks.length+Object.values(releaseTrackCache).reduce((sum,rows)=>sum+rows.length,0)+editionRows+linkedRows;
-    providerNavigationSnapshots.put({kind:"artist-page",key,accountScope:"public-catalog",snapshot,rows,stripRows:value=>({...value,profile:null,releases:null,tracks:null,collaborations:null,results:[],localArtistTracks:[],releaseTrackCache:{},releaseEditionPages:{},linkedReleasePages:{},releaseIdentityLinks:{},needsRefetch:true})});
+    providerNavigationSnapshots.put({kind:"artist-page",key,accountScope:guestCatalogProviders === undefined ? "public-catalog" : `public-catalog:${guestCatalogScope}`,snapshot,rows,stripRows:value=>({...value,profile:null,releases:null,tracks:null,collaborations:null,results:[],localArtistTracks:[],releaseTrackCache:{},releaseEditionPages:{},linkedReleasePages:{},releaseIdentityLinks:{},needsRefetch:true})});
     return key;
   }
   export async function restoreNavigationSnapshot(key:string) {
-    const saved=providerNavigationSnapshots.get<ReturnType<typeof nativeNavigationSnapshot>>("artist-page",key,"public-catalog");
-    if(!saved)return;
+    const saved=providerNavigationSnapshots.get<ReturnType<typeof nativeNavigationSnapshot>>("artist-page",key,guestCatalogProviders === undefined ? "public-catalog" : `public-catalog:${guestCatalogScope}`);
+    if(!saved || (saved.selectedArtist && !readableGuestProvider(saved.selectedArtist.artist.provider)))return;
     const restore=++navigationRestoreGeneration;
     advanceRequestGeneration();localArtistRequestGeneration++;localArtistLoading=false;busy=false;resetLinkedReleases();resetTopTracks();
     const isCurrent=()=>!navigationDestroyed&&restore===navigationRestoreGeneration;
@@ -830,6 +843,27 @@ import { compareTrackText } from "./lib/track-sort";
     }
     if(!isCurrent())return;scrollRestorePending=false;await tick();if(isCurrent()&&pageElement)setScrollTop(pageElement,saved.scroll);
   }
+
+  let previousGuestCatalogScope: string | undefined;
+  $effect(() => {
+    const scope = guestCatalogProviders === undefined ? undefined : guestCatalogScope;
+    const changed = previousGuestCatalogScope !== undefined && previousGuestCatalogScope !== scope;
+    previousGuestCatalogScope = scope;
+    if (!changed) return;
+    untrack(() => {
+      navigationRestoreGeneration++;
+      resetLinkedReleases();
+      results = results.filter(row => visibleGuestProvider(row.artist.provider));
+      if (selectedArtist && readableGuestProvider(selectedArtist.artist.provider)) {
+        void openArtist(selectedArtist, catalogTrackQuery, false);
+      } else {
+        advanceRequestGeneration();
+        resetTopTracks();
+        selectedArtist = null; requestedArtistRef = null; profile = null; releases = null; tracks = null; collaborations = null;
+        busy = false;
+      }
+    });
+  });
 
   $effect(() => {
     if (restoringNavigationSnapshot) return;
@@ -1105,6 +1139,7 @@ import { compareTrackText } from "./lib/track-sort";
   }
 
   async function loadLinkedReleasePage(artist: ArtistRef, cursor: string | null = null) {
+    if (!readableGuestProvider(artist.provider)) return;
     const generation = requestGeneration;
     const key = artistCatalogKey(artist);
     const previous = linkedReleasePages[key];
@@ -1118,7 +1153,8 @@ import { compareTrackText } from "./lib/track-sort";
     linkedReleaseErrors[key] = "";
     try {
       const page = await readArtistReleasePage(artist, cursor, generation);
-      if (generation !== requestGeneration) return;
+      if (generation !== requestGeneration || !readableGuestProvider(artist.provider)) return;
+      if (guestCatalogProviders && artistCatalogKey(page.artist) !== key) return;
       const restorePosition = preserveReleasePosition();
       linkedReleasePages[key] = {
         ...page,
@@ -1969,6 +2005,10 @@ import { compareTrackText } from "./lib/track-sort";
 
   function openBiographyLink(segment: BiographySegment) {
     const action = biographyLinkAction(segment, { artist: true, artistName: true, release: Boolean(onOpenDiscogsRelease) });
+    if (action?.kind === "artist" && !readableGuestProvider(action.artist.provider)) {
+      if (visibleGuestProvider(action.artist.provider)) void call("open_external_url", { url: artistCatalogUrl(action.artist) });
+      return;
+    }
     if (action?.kind === "release" && onOpenDiscogsRelease) onOpenDiscogsRelease(action.release, segment.unnamed ? "" : segment.text);
     else if (action?.kind === "release") void call("open_external_url", { url: segment.url ?? `https://www.discogs.com/${action.release.kind}/${action.release.id}` });
     else if (action?.kind === "artist") void openArtist({ artist: action.artist, name: segment.unnamed ? "" : segment.name ?? segment.text, sourceUrl: artistCatalogUrl(action.artist) });
@@ -1977,6 +2017,7 @@ import { compareTrackText } from "./lib/track-sort";
   }
 
   async function openArtist(artist: ArtistSearchResult, trackSearch = "", recordRoute = true) {
+    if (!readableGuestProvider(artist.artist.provider)) return;
     requestedArtistRef = artist.artist;
     onArtistSelected?.(artist.artist, artist.name, recordRoute);
     const generation = advanceRequestGeneration();
@@ -2002,7 +2043,10 @@ import { compareTrackText } from "./lib/track-sort";
         initialTrackRead = { artistKey: artistCatalogKey(artist.artist), query: trackSearch, promise };
       }
       const result = await profileRead;
-      if (generation !== requestGeneration) return;
+      if (generation !== requestGeneration || !readableGuestProvider(artist.artist.provider)) return;
+      if (guestCatalogProviders && artistCatalogKey(result.artist.artist) !== artistCatalogKey(artist.artist)) {
+        throw new Error("Artist profile did not match the requested catalog identity.");
+      }
       selectedArtist = result.artist;
       publishArtistProfile(result, generation);
       if (!artist.name.trim() && result.artist.name.trim()) {
@@ -2302,7 +2346,7 @@ import { compareTrackText } from "./lib/track-sort";
   $effect(() => {
     void artistNoteRevision;
     const args = artistNoteArgs;
-    if (!args) { artistHasNote = false; return; }
+    if (!hostFeatures || !args) { artistHasNote = false; return; }
     let current = true;
     void noteFor({ ...args, kind: "artist" }).then(result => { if (current) artistHasNote = Boolean(result?.note); }).catch(() => { if (current) artistHasNote = false; });
     return () => { current = false; };

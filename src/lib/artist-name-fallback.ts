@@ -10,6 +10,7 @@ export const NAME_FALLBACK_PROVIDERS: readonly ArtistProvider[] = ["musicbrainz"
 
 export interface NameFallbackDeps {
   providers?: readonly ArtistProvider[];
+  requireCorroboration?: boolean;
   /** Use the official roster for homonyms, independent of typing suggestions. */
   musicbrainz: (name: string) => Promise<readonly ArtistSearchResult[]>;
   /** Catalog artist search for one provider (exact-name filtering happens here, not in the lookup). */
@@ -46,7 +47,7 @@ export async function resolveNameOnlyArtist(name: string, songTitle: string | nu
   const found = accepted.filter((item): item is { provider: ArtistProvider; row: ArtistSearchResult; corroborated: boolean } => Boolean(item && "row" in item && item.row));
   if (!found.length) return { status: accepted.some(item => item && "ambiguous" in item) ? "ambiguous" : "none" };
   // Several providers each offering a lone, unverified name match could be different people: trust only the corroborated ones.
-  const trusted = (found.length === 1 ? found : found.filter(item => item.corroborated)).sort((a, b) => Number(b.corroborated) - Number(a.corroborated));
+  const trusted = (found.length === 1 && !deps.requireCorroboration ? found : found.filter(item => item.corroborated)).sort((a, b) => Number(b.corroborated) - Number(a.corroborated));
   if (!trusted.length) return { status: "ambiguous" };
   const [primary, ...rest] = trusted;
   return { status: "resolved", artist: primary!.row.artist, linked: rest.map(item => item.row.artist), name: primary!.row.name };

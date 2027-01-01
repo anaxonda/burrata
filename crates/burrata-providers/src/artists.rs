@@ -2138,6 +2138,7 @@ impl ArtistService {
         store_mapping: bool,
     ) -> Result<ArtistProfile, String> {
         validate_artist_ref(artist)?;
+        let write_mapping = store_mapping && !crate::storage::is_listening_guest_call();
         if artist.provider == crate::bandcamp_artist_catalog::PROVIDER {
             return crate::bandcamp_artist_catalog::profile(&self.store, artist).await;
         }
@@ -2218,7 +2219,7 @@ impl ArtistService {
                         PROFILE_TTL,
                     )
                     .await?;
-                if store_mapping && data["id"].as_str() == Some(artist.id.as_str()) {
+                if write_mapping && data["id"].as_str() == Some(artist.id.as_str()) {
                     self.record_library_url_links("artist", "musicbrainz", &artist.id, &data);
                 }
                 let profile = parse_musicbrainz_artist(&data)
@@ -2235,7 +2236,7 @@ impl ArtistService {
                             });
                             if let Some(discogs_id) = discogs_artist_id(&url) {
                                 discogs_crosslink = Some(discogs_id.clone());
-                                if store_mapping {
+                                if write_mapping {
                                     // A MusicBrainz URL relation is an explicit cross-link, never a name match.
                                     let _ = self.store.save_artist_mapping(
                                         "discogs",
@@ -2278,7 +2279,7 @@ impl ArtistService {
                         token,
                     )
                     .await?;
-                if store_mapping
+                if write_mapping
                     && data["id"].as_u64().map(|id| id.to_string()).as_deref()
                         == Some(artist.id.as_str())
                 {
@@ -2307,7 +2308,7 @@ impl ArtistService {
                 for url in string_array(&data["urls"]) {
                     if let Some(url) = secure_url(&url) {
                         let provider = link_provider(&url);
-                        if let Some(mbid) = musicbrainz_artist_id(&url).filter(|_| store_mapping) {
+                        if let Some(mbid) = musicbrainz_artist_id(&url).filter(|_| write_mapping) {
                             let _ = self.store.save_artist_mapping(
                                 "musicbrainz",
                                 &mbid,
@@ -3251,6 +3252,14 @@ impl ArtistService {
         let mut source_coverage = Vec::new();
         let mut items = Vec::new();
         let (mbid, discogs_id) = match artist.provider.as_str() {
+            // Supplementary releases for listening guests follow public crosswalk IDs
+            // requested separately by the page. The source rows never use owner mappings.
+            "musicbrainz" if crate::storage::is_listening_guest_call() => {
+                (Some(artist.id.clone()), None)
+            }
+            "discogs" if crate::storage::is_listening_guest_call() => {
+                (None, Some(artist.id.clone()))
+            }
             "musicbrainz" => (
                 Some(artist.id.clone()),
                 self.store
@@ -3534,7 +3543,10 @@ impl ArtistService {
         }
         if let Some(artist) = artist {
             validate_artist_ref(artist)?;
-        } else if release.release.provider != "discogs" {
+        } else if release.release.provider != "discogs"
+            && !(release.release.provider == "musicbrainz"
+                && crate::storage::is_listening_guest_call())
+        {
             return Err("Artist identity is required for this release".into());
         }
         if release.release.provider == "monochrome" {
@@ -4274,6 +4286,8 @@ impl ArtistService {
         }
         let discogs_id = if artist.provider == "discogs" {
             Some(artist.id.clone())
+        } else if crate::storage::is_listening_guest_call() {
+            None
         } else {
             self.store
                 .get_artist_mapping("musicbrainz", &artist.id)?
@@ -4986,6 +5000,9 @@ impl ArtistService {
     }
 
     fn record_library_url_links(&self, kind: &str, provider: &str, id: &str, data: &Value) {
+        if crate::storage::is_listening_guest_call() {
+            return;
+        }
         let urls = data["relations"]
             .as_array()
             .into_iter()
@@ -8577,6 +8594,11 @@ fn musicbrainz_id_for(artist: &ArtistRef, store: &Store) -> Result<Option<String
     if artist.provider != "discogs" {
         return Ok(None);
     }
+    if crate::storage::is_listening_guest_call() {
+        return Ok(
+            crate::catalog_artist_crosswalk::cached_musicbrainz(store, artist).map(|ref_| ref_.id),
+        );
+    }
     let mapping = store.get_artist_mapping("discogs", &artist.id)?;
     Ok(mapping.and_then(|value| value.strip_prefix("musicbrainz:").map(str::to_owned)))
 }
@@ -8872,6 +8894,48 @@ impl crate::artist_artwork_chain::ArtworkSteps for ServiceArtworkSteps<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn guest_discogs_recordings_require_a_public_musicbrainz_link() {
+        use crate::storage::{GuestSearchScope, GUEST_CALLER};
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&temp.path().join("artists.sqlite")).unwrap();
+        let discogs = ArtistRef {
+            provider: "discogs".into(),
+            id: "31".into(),
+        };
+        let owner_mbid = "a324e018-ebad-498d-a002-0b7eeaa0b07b";
+        let public_mbid = "7b32ba22-4227-49e6-a8d2-1999fb8a99a0";
+        store
+            .save_artist_mapping("discogs", &discogs.id, &format!("musicbrainz:{owner_mbid}"))
+            .unwrap();
+        let guest = || GuestSearchScope {
+            listening_guest: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            musicbrainz_id_for(&discogs, &store).unwrap().as_deref(),
+            Some(owner_mbid)
+        );
+        let hidden = GUEST_CALLER
+            .scope(guest(), async {
+                musicbrainz_id_for(&discogs, &store).unwrap()
+            })
+            .await;
+        assert_eq!(hidden, None);
+        crate::catalog_artist_crosswalk::cache_verified_musicbrainz(
+            &store,
+            &discogs,
+            public_mbid,
+            "https://www.discogs.com/artist/31",
+        );
+        let visible = GUEST_CALLER
+            .scope(guest(), async {
+                musicbrainz_id_for(&discogs, &store).unwrap()
+            })
+            .await;
+        assert_eq!(visible.as_deref(), Some(public_mbid));
+    }
+
     #[test]
     fn discogs_joining_words_keep_their_spaces() {
         let credits = discogs_credit_values(
