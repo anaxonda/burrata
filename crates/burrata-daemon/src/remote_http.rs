@@ -764,8 +764,13 @@ async fn gated_call(
     } else {
         None
     };
-    // A browser guest is held to exactly its switches (deny by default).
-    let guest_perms = if device.is_guest() && !device.is_party_guest() {
+    // Keep the same listening session through a provider read, including a
+    // revoke-and-restore while the request is queued or in flight.
+    let listening = device.is_guest() && !device.is_party_guest();
+    let guest_revision = listening
+        .then(|| state.devices.transfer_revision(&device.id))
+        .flatten();
+    let guest_perms = if listening {
         state
             .devices
             .listening_guest_permissions(&device.id)
@@ -779,6 +784,15 @@ async fn gated_call(
             perms.beats = rules.beats;
             perms
         })
+    };
+    let guest_changed = || {
+        guest_revision.is_none()
+            || state.devices.transfer_revision(&device.id) != guest_revision
+            || state
+                .devices
+                .listening_guest_permissions(&device.id)
+                .flatten()
+                != guest_perms
     };
     let public_spotify_playlist = !device.is_party_guest()
         && guest_perms.as_ref().is_some_and(|perms| {
@@ -923,14 +937,7 @@ async fn gated_call(
         }
     }
     // Party reads are checked again on return by guard_read, including early returns.
-    if !party_reads
-        && guest_perms.is_some()
-        && state
-            .devices
-            .listening_guest_permissions(&device.id)
-            .flatten()
-            != guest_perms
-    {
+    if !party_reads && guest_perms.is_some() && guest_changed() {
         return Err(CommandError::new(
             ErrorCode::TokenScopeDenied,
             "Guest permissions changed",
@@ -1037,7 +1044,7 @@ async fn gated_call(
                 .map_err(|_| {
                     CommandError::new(ErrorCode::Busy, "Couldn’t reach YouTube. Try again.")
                 })?;
-                if state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
+                if guest_changed() {
                     return Err(CommandError::new(
                         ErrorCode::TokenScopeDenied,
                         "Guest permissions changed",
@@ -1048,7 +1055,7 @@ async fn gated_call(
             rows.push(json!(track));
         }
         let mut projected = guest_track_rows(rows);
-        if !party_reads && state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
+        if !party_reads && guest_changed() {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
                 "Guest permissions changed",
@@ -1153,10 +1160,14 @@ async fn gated_call(
             if crate::stream::guest_has_shared_listing(ctx, perms, id).await {
                 if let Some(lyrics) = burrata_providers::lyrics::stored_lyrics(&ctx.store, id).await
                 {
-                    if state.devices.guest_permissions(&device.id).as_ref() == Some(perms) {
-                        return serde_json::to_value(lyrics)
-                            .map_err(|_| CommandError::failed("Lyrics could not be read"));
+                    if guest_changed() {
+                        return Err(CommandError::new(
+                            ErrorCode::TokenScopeDenied,
+                            "Guest permissions changed",
+                        ));
                     }
+                    return serde_json::to_value(lyrics)
+                        .map_err(|_| CommandError::failed("Lyrics could not be read"));
                 }
             }
         }
@@ -1320,7 +1331,12 @@ async fn gated_call(
         let mut scope = burrata_store::storage::GuestSearchScope {
             listening_guest: !device.is_party_guest(),
             device_id: device.id.clone(),
-            public_spotify_playlist,
+            public_spotify_playlist: public_spotify_playlist
+                || (name == "search_source"
+                    && !device.is_party_guest()
+                    && guest_perms
+                        .as_ref()
+                        .is_some_and(|p| p.spotify == crate::guest_access::SpotifyAccess::Search)),
             ..Default::default()
         };
         if let Some(p) = guest_perms.as_ref() {
@@ -1337,8 +1353,8 @@ async fn gated_call(
         {
             let devices = state.devices.clone();
             let id = device.id.clone();
-            let revision = devices.transfer_revision(&id);
-            if devices.guest_permissions(&id).as_ref() != guest_perms.as_ref() {
+            let revision = guest_revision;
+            if guest_changed() {
                 return Err(CommandError::new(
                     ErrorCode::TokenScopeDenied,
                     "The host has not shared this with guests",
@@ -1388,9 +1404,24 @@ async fn gated_call(
         }
         _ => None,
     };
-    // Public playlist verification spends the provider budget even if a grant
-    // is revoked during the read and the completed response is then denied.
-    if public_spotify_playlist {
+    let protected_read = listening
+        && guest_perms.is_some()
+        && (radio_lyrics
+            || guest_artwork_provider.is_some()
+            || crate::guest_access::ACCOUNT_PLAYLIST_TOOLS.contains(&name)
+            || crate::guest_access::connected_catalog(name)
+            || crate::guest_access::public_music_metadata(name)
+            || matches!(
+                name,
+                "list_search_sources"
+                    | "list_radio_stations"
+                    | "get_station_details"
+                    | "resolve_radio_station_artwork"
+            ));
+    // Preserve network charges for dispatched reads even if a change of
+    // permission means we must withhold the provider's response.
+    if protected_read && spec.is_some_and(|s| s.effects.contains(burrata_service::Effect::Network))
+    {
         if let Some(slot) = slot.as_mut() {
             slot.keep_charge();
         }
@@ -1414,6 +1445,12 @@ async fn gated_call(
     } else {
         dispatch.await
     };
+    if protected_read && guest_changed() {
+        return Err(CommandError::new(
+            ErrorCode::TokenScopeDenied,
+            "The host has not shared this with guests",
+        ));
+    }
     let result = if device.is_party_guest() && call.name == "search_source" {
         party_search_result(result)
     } else {
@@ -1428,27 +1465,6 @@ async fn gated_call(
             error
         }
     })?;
-    if !device.is_party_guest()
-        && guest_perms.is_some()
-        && (radio_lyrics
-            || public_spotify_playlist
-            || crate::guest_access::connected_catalog(&call.name)
-            || crate::guest_access::public_music_metadata(&call.name)
-            || matches!(
-                call.name.as_str(),
-                "list_radio_stations" | "get_station_details" | "resolve_radio_station_artwork"
-            ))
-        && state
-            .devices
-            .listening_guest_permissions(&device.id)
-            .flatten()
-            != guest_perms
-    {
-        return Err(CommandError::new(
-            ErrorCode::TokenScopeDenied,
-            "The host has not shared this with guests",
-        ));
-    }
     if call.name == "get_my_permissions" {
         result["partyAvailable"] = json!(state.service.ctx.playback.is_some());
         if device.is_guest() && !device.is_party_guest() {
@@ -1463,6 +1479,18 @@ async fn gated_call(
         catalog::registry().lookup("search_source"),
     ) {
         crate::guest_access::project_guest_sources(perms, search, &call.name, &mut result);
+    }
+    if public_spotify_playlist && name == "search_remote_playlists" {
+        remove_keys(
+            &mut result,
+            &[
+                "imported",
+                "bindingId",
+                "collectionId",
+                "canEdit",
+                "writeCapabilities",
+            ],
+        );
     }
     if device.is_guest() && call.name == "catalog_artist_suggestions" {
         if let Some(rows) = result.as_array_mut() {
@@ -1515,9 +1543,27 @@ async fn gated_call(
         .lookup(&device.id)
         .is_some_and(|device| state.may_view_linked_album_source(&device, loopback))
     {
-        burrata_service::tracks::strip_linked_album_source(&mut result);
+        project_limited_album_reply(name, &mut result)?;
     }
     Ok(result)
+}
+
+fn project_limited_album_reply(name: &str, result: &mut Value) -> Result<(), CommandError> {
+    // These commands return the link itself (including used, linked or a
+    // review token). Withhold the whole answer on a management downgrade.
+    if matches!(name, "find_album_sources" | "set_album_source") {
+        return Err(CommandError::new(
+            ErrorCode::TokenScopeDenied,
+            "Album source access changed",
+        ));
+    }
+    // A browser can still refuse its unverified upload. An explicit null
+    // prevents a fallback to the last album ID remembered by an older page.
+    if name == "reject_ai_match" && result.get("albumSourceId").is_some() {
+        result["albumSourceId"] = Value::Null;
+    }
+    burrata_service::tracks::strip_linked_album_source(result);
+    Ok(())
 }
 
 // A provider can fail the call or return partial results with a warning.
@@ -1975,6 +2021,30 @@ pub async fn call_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn limited_album_replies_withhold_preview_and_refusal_ids() {
+        for name in ["find_album_sources", "set_album_source"] {
+            let mut reply =
+                json!({"linked":{"id":"playlist"}, "used":"playlist", "reviewId":"review"});
+            assert_eq!(
+                project_limited_album_reply(name, &mut reply)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::TokenScopeDenied
+            );
+        }
+        let mut reply = json!({"rejected":true,"candidateId":"video","albumSourceId":"playlist"});
+        project_limited_album_reply("reject_ai_match", &mut reply).unwrap();
+        assert_eq!(
+            reply,
+            json!({"rejected":true,"candidateId":"video","albumSourceId":null})
+        );
+        let mut reply =
+            json!({"albumSongSource": {"linked":true, "id":"playlist"}, "title":"song"});
+        project_limited_album_reply("playback_state", &mut reply).unwrap();
+        assert_eq!(reply, json!({"title":"song"}));
+    }
+
     #[test]
     fn party_search_hides_extractor_output_even_with_partial_results() {
         let raw = "yt-dlp failed (exit 1): ERROR: [youtube] details";

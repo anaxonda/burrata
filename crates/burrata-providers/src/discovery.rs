@@ -373,6 +373,19 @@ fn cap_discovery_page_for(
     page.warnings
         .retain(|warning| seen_warnings.insert(warning.clone()));
     buffered.append(&mut page.results);
+    // Discovery cursors include the remainder of the page. Remove Spotify
+    // account state from both visible and buffered rows before encoding it.
+    if source_id == "spotify"
+        && burrata_store::storage::guest_search_scope()
+            .is_some_and(|scope| scope.public_spotify_playlist)
+    {
+        for row in buffered.iter_mut().filter(|row| row.kind == "playlist") {
+            if let Some(data) = row.data.get_mut("data").and_then(Value::as_object_mut) {
+                data.remove("canEdit");
+                data.remove("writeCapabilities");
+            }
+        }
+    }
     page.results = buffered;
     if page.results.len() > limit {
         let remainder = page.results.split_off(limit);
@@ -4407,6 +4420,43 @@ mod tests {
             page.results[0].artwork_url.as_deref(),
             Some("https://i.scdn.co/image/fixture")
         );
+    }
+
+    #[tokio::test]
+    async fn spotify_search_projects_playlist_state_before_buffering_cursors() {
+        use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
+        let mut page = DiscoveryPage {
+            source_id: "spotify".into(),
+            results: vec![],
+            next_cursor: None,
+            complete: true,
+            progress: None,
+            warnings: vec![],
+        };
+        let item = json!({"id":"playlist","kind":"playlist","title":"Fixture",
+            "data":{"canEdit":true,"writeCapabilities":{"add":true},"total":5}});
+        append_remote_catalog_results(&mut page, "spotify", &json!({"items":[item,item]}));
+        let scope = GuestSearchScope {
+            public_spotify_playlist: true,
+            ..Default::default()
+        };
+        let guest = GUEST_CALLER
+            .scope(scope, async {
+                cap_discovery_page(page.clone(), vec![], "spotify", "query", &[], None, 1).unwrap()
+            })
+            .await;
+        let cursor = decode_discovery_cursor(
+            guest.next_cursor.as_deref().unwrap(),
+            "spotify",
+            "query",
+            &[],
+            None,
+        )
+        .unwrap();
+        for row in [&guest.results[0], &cursor.buffered[0]] {
+            assert_eq!(row.data["data"], json!({"total":5}));
+        }
+        assert_eq!(page.results[0].data["data"]["canEdit"], true);
     }
 
     #[test]

@@ -1509,8 +1509,8 @@ pub(crate) async fn authorize_guest_stream(
     // resolve an arbitrary private listing before serve-time authorization.
     let scope = explicit_scope(&perms);
     let spotify_online = crate::guest_access::may_stream_spotify(&perms, id, download);
-    let track = match explicit_guest_stream_track(ctx, &scope, id, download).await {
-        Ok(track) => track,
+    let (track, public_only) = match explicit_guest_stream_track(ctx, &scope, id, download).await {
+        Ok(track) => (track, false),
         // Not a shared listing: a public online result still plays on the guest's own device.
         // So does a public Spotify song, by matching it to public audio.
         Err(())
@@ -1536,21 +1536,17 @@ pub(crate) async fn authorize_guest_stream(
                     .map_err(|_| Refused::NotAllowed)?
                     .ok_or(Refused::NotAllowed)?
             };
-            return (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
-                .then_some(StreamGrant {
-                    track: Some(track),
-                    public_only: true,
-                })
-                .ok_or(Refused::NotAllowed);
+            (track, true)
         }
         Err(()) => return Err(Refused::NotAllowed),
     };
-    (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
-        .then_some(StreamGrant {
-            track: Some(track),
-            public_only: false,
-        })
-        .ok_or(Refused::NotAllowed)
+    if devices.listening_guest_permissions(&device.id).flatten() != Some(perms) {
+        return Err(Refused::NotAllowed);
+    }
+    Ok(StreamGrant {
+        track: Some(track),
+        public_only,
+    })
 }
 
 /// A directory station as a guest's track: its ID and nothing of the host's.
