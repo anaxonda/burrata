@@ -66,7 +66,8 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
       option.click();
       await tick();
       expect(target.querySelector("dialog")).toBeNull();
-      expect(document.activeElement).toBe(theme);
+      expect(target.querySelector("#appearance-theme")).toBe(theme);
+      await vi.waitFor(() => expect(document.activeElement).toBe(theme));
     };
     expect(theme.getAttribute("aria-label")).toBe("Theme: Dark");
     expect(select("Print palette")).toBeNull();
