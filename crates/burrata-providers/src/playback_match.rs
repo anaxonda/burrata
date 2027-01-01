@@ -8,6 +8,7 @@ use crate::recording_match::{
     ProofStrength,
 };
 pub(super) use caption::secondary_title_only;
+pub(crate) use caption::{album_extraction_matches, dated_album_caption};
 use std::collections::HashSet;
 pub const VERSION: &str = crate::recording_match::EVALUATOR_VERSION;
 
@@ -2536,6 +2537,31 @@ mod tests {
             assert_eq!(review.resolved.title, flat.title);
             assert_eq!(review.assessment.action, MatchAction::Inspect);
             assert!(review.assessment.playback_only);
+
+            // Independent album neighbors can explain an ambiguous title,
+            // but not a contradiction returned by the extractor.
+            assert!(album_extraction_matches(
+                &store,
+                &song,
+                &flat,
+                Some(&review.resolved)
+            ));
+            let mut wrong = review.resolved.clone();
+            wrong.source_metadata.as_mut().unwrap()["version"] = json!("Live");
+            assert!(!album_extraction_matches(
+                &store,
+                &song,
+                &flat,
+                Some(&wrong)
+            ));
+            let mut wrong = review.resolved.clone();
+            wrong.title.push_str(" (Cover)");
+            assert!(!album_extraction_matches(
+                &store,
+                &song,
+                &flat,
+                Some(&wrong)
+            ));
 
             let mut full = info.clone();
             full["track"] = json!(song.title);

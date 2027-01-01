@@ -1306,6 +1306,17 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
         "refusalReason" => Some(&[
             "source", "rejected", "length", "version", "artist", "title", "isrc", "video",
         ]),
+        "albumOutcome" => Some(&[
+            "not_attempted",
+            "unavailable",
+            "paused",
+            "pending",
+            "failed",
+            "no_match",
+            "ambiguous",
+            "refused",
+            "matched",
+        ]),
         "outcome" => Some(&[
             "malformed",
             "zero",
@@ -1651,6 +1662,7 @@ pub fn phase_is_allowed(value: &str) -> bool {
         value,
         "resolution_start"
             | "album_wait"
+            | "album_lookup_complete"
             | "album_fallback"
             | "ai_match_answer"
             | "ai_match_result"

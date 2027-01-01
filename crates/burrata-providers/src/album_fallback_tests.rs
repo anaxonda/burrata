@@ -24,6 +24,7 @@ pub(crate) fn source(kind: &str, id: &str, songs: &[(usize, bool)]) -> AlbumSour
             .map(|&(song, sure)| SongSource {
                 song,
                 sure,
+                aligned_occurrence: None,
                 video_id: format!("{id}{song:04}"),
                 video_title: "A video".into(),
                 video_owner: None,
@@ -209,7 +210,8 @@ fn a_playlist_gives_the_videos_of_the_songs() {
         owner: "Somebody".into(),
     };
     let settings = crate::models::Settings::default();
-    let (_, found) = playlist_source("list", &text, &videos, &names, &songs, &settings).unwrap();
+    let (_, found) =
+        playlist_source("list", &text, &videos, &names, &songs, &videos, &settings).unwrap();
     assert_eq!(found.songs.len(), 5);
     assert!(found.songs.iter().all(|song| song.sure));
     assert_eq!(found.songs[4].video_id, "video-00004");
@@ -414,4 +416,158 @@ fn not_the_right_song_refuses_what_really_plays() {
     reject(&store, &track.id, video).unwrap();
     assert_eq!(decided(&store, &track).refused, ["abcdefg"]);
     assert!(chosen_source(&store, &track).is_none());
+}
+
+#[test]
+fn bilingual_album_requires_two_independent_neighbors_in_the_source_edition() {
+    let artist = "Le Choeur des Enfants du Theatre de Nantes";
+    let tracks = [
+        ("Summer Tide", 212.),
+        ("Glass Harbour", 186.),
+        ("The Lanterns of the Harbor", 153.),
+        ("Orchard Road", 303.),
+        ("Evening Star", 271.),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (title, secs))| Track {
+        provider_id: format!("{i}"),
+        artist: artist.into(),
+        track_number: Some(i as u32 + 1),
+        recording_date: Some("1978".into()),
+        ..song(&format!("deezer:{i}"), title, secs)
+    })
+    .collect::<Vec<_>>();
+    let mut videos = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, track)| Track {
+            provider_id: format!("video-{i:05}"),
+            title: format!("{artist} - {}", track.title),
+            artist: "Archive".into(),
+            duration_seconds: track.duration_seconds,
+            provenance: json!({"position":i+1,"positionScope":"playlist"}),
+            ..Track::default()
+        })
+        .collect::<Vec<_>>();
+    videos[2].duration_seconds = Some(152.);
+    videos[2].title =
+        "Les lampes du port: Le Chœur des Enfants du Théâtre Nantes, 1978 (Lanterns of the Harbor)"
+            .into();
+    let names = Names {
+        artists: vec![artist.into()],
+        albums: vec!["Umbrella Weather".into()],
+    };
+    let align = |rows: &[Track], title: &str| {
+        let text = PlaylistText {
+            title: title.into(),
+            owner: String::new(),
+        };
+        playlist_source(
+            "test-list",
+            &text,
+            rows,
+            &names,
+            &songs_of(&tracks),
+            &tracks,
+            &Default::default(),
+        )
+        .unwrap()
+        .1
+    };
+    let certain = |rows: &[Track], title: &str| {
+        align(rows, title)
+            .songs
+            .iter()
+            .any(|entry| entry.song == 2 && entry.sure)
+    };
+    let heading = "Umbrella Weather";
+    assert!(certain(&videos, heading));
+    let mut reverse = videos.clone();
+    reverse.reverse();
+    for (i, video) in reverse.iter_mut().enumerate() {
+        video.provenance["position"] = json!(i + 1);
+    }
+    assert!(certain(&reverse, heading));
+    assert!(!certain(&videos, "Umbrella Weather Deluxe"));
+    let mut gap = videos.clone();
+    gap[3].provenance["position"] = json!(5);
+    assert!(!certain(&gap, heading));
+    let mut mixed = videos.clone();
+    mixed[3].provenance["positionScope"] = json!("queue");
+    assert!(!certain(&mixed, heading));
+    let mut different = videos.clone();
+    different[3].title = format!("{artist} - Unrelated Song");
+    assert!(!certain(&different, heading));
+    assert!(!align(&different, heading)
+        .songs
+        .iter()
+        .any(|row| row.song == 3 && row.sure));
+    let mut repeated = videos.clone();
+    repeated[3].provider_id = repeated[1].provider_id.clone();
+    assert!(!certain(&repeated, heading));
+    for (from, to) in [
+        ("Lanterns of the Harbor", "Song of the Morning"),
+        ("1978", "1988"),
+        ("Nantes", "Nancy"),
+        ("Les lampes", "Live"),
+    ] {
+        let mut wrong = videos.clone();
+        wrong[2].title = videos[2].title.replace(from, to);
+        assert!(!certain(&wrong, heading), "{to}");
+    }
+    let source = align(&videos, heading);
+    let album = Album {
+        title: heading.into(),
+        artist: artist.into(),
+        songs: tracks
+            .iter()
+            .map(|s| (s.id.clone(), s.title.clone(), s.duration_seconds))
+            .collect(),
+        sources: vec![source],
+    };
+    let (_dir, store) = store(vec![]);
+    let track = &tracks[2];
+    store
+        .set_provider_cache(CACHE, &found_key(&store, track).unwrap(), &json!(album), 60)
+        .unwrap();
+    assert!(used(&store, track).is_some());
+    let mut reissue = track.clone();
+    reissue.release_date = Some("2017-01-01".into());
+    assert!(used(&store, &reissue).is_none());
+    decide(&store, track, "test-list", "refuse").unwrap();
+    assert!(used(&store, track).is_none());
+}
+
+#[tokio::test]
+async fn album_outcomes_distinguish_cache_user_choices_and_lookup_failures() {
+    let (_dir, store) = store(vec![source("playlist", "abcdefg", &[(0, false)])]);
+    let track = song("dz:trace", "Low Tide", 214.);
+    let wait = Duration::from_secs(20);
+    let lookup = Arc::new(Failing(AtomicUsize::new(0)));
+    let inspect = |row| find_traced(&store, lookup.clone(), row, wait, None);
+    let (_, outcome, cached) = inspect(&track).await;
+    assert_eq!((outcome, cached), (LookupOutcome::Ambiguous, true));
+    decide(&store, &track, "abcdefg", "choose").unwrap();
+    assert_eq!(inspect(&track).await.1, LookupOutcome::Matched);
+    decide(&store, &track, "abcdefg", "refuse").unwrap();
+    assert_eq!(inspect(&track).await.1, LookupOutcome::Refused);
+    assert_eq!(lookup.0.load(Ordering::SeqCst), 0);
+    let mut other = track.clone();
+    other.album = Some("Test Unavailable Album".into());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let seen = events.clone();
+    let trace = crate::playback_sources::SourceTrace::new(None, None, None)
+        .with_test_sink(Arc::new(move |event| seen.lock().unwrap().push(event)));
+    let (_, outcome, cached) =
+        find_traced(&store, lookup.clone(), &other, wait, Some(&trace)).await;
+    assert_eq!((outcome, cached), (LookupOutcome::Failed, false));
+    assert_eq!(inspect(&other).await.1, LookupOutcome::Paused);
+    let captured = events.lock().unwrap();
+    assert_eq!(captured[0]["phase"], "album_lookup_complete");
+    assert_eq!(captured[0]["details"], json!({"albumOutcome":"failed"}));
+    assert!(crate::playback_diagnostics::sanitize_details(
+        json!({"albumOutcome":"private failure text"})
+    )
+    .is_empty());
 }
