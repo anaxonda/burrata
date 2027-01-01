@@ -153,6 +153,7 @@
           <button type="button" class="open-station" onclick={() => onOpen(station)}>
             <strong>{station.name}</strong>
             {#if station.location?.region || station.country || station.codec}<small>{[station.location?.region, station.country, station.codec].filter(Boolean).join(" · ")}</small>{/if}
+            {#if !onPlay}<span class="station-chevron" aria-hidden="true">›</span>{/if}
           </button>
           {#if onPlay}<button type="button" aria-label={`Play ${station.name} from map`} onclick={() => onPlay?.(station)}>Play</button>{/if}
         </li>
@@ -187,7 +188,10 @@
   .map-stations { margin: 8px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
   .expanded .map-stations { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); column-gap: 20px; }
   .map-stations li { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
-  .map-stations .open-station { display: grid; text-align: start; overflow-wrap: anywhere; background: transparent; min-width: 0; }
+  .map-stations .open-station { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) auto; align-content: center; text-align: start; overflow-wrap: anywhere; background: transparent; min-width: 0; }
+  .open-station strong, .open-station small { grid-column: 1; }
+  .open-station .station-chevron { grid-column: 2; grid-row: 1 / span 2; align-self: center; margin-inline-start: 8px; color: var(--muted); font-size: 18px; }
+  .map-stations .open-station:is(:hover, :focus-visible) { background: var(--button-hover, var(--raised)); }
   .open-station small { color: var(--muted); }
   @media not (any-pointer: coarse) {
     @container radio-map (min-width: 521px) {

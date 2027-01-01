@@ -448,6 +448,7 @@
     .with-map { grid-template-columns: minmax(0, 2.1fr) minmax(14rem, 1fr); gap: 16px; }
   }
   @media not (any-pointer: coarse) {
+    .restore-station-map { min-height: 34px; --btn-height: 34px; }
     @container station-directory (min-width: 720px) {
       .directory-heading, .station-search, .station-results-heading {
         --station-control-height: 34px;
