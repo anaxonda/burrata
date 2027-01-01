@@ -2,6 +2,7 @@ use burrata_core::browser_import::{
     snapshot_complete, snapshot_warnings, BrowserImportResult, BrowserSnapshot,
 };
 use burrata_core::models::*;
+use burrata_core::release_date::ReleaseWindow;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use rusqlite::{
     functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction,
@@ -5147,6 +5148,7 @@ impl Store {
             provider,
             added_from,
             false,
+            None,
         )
     }
 
@@ -5167,6 +5169,7 @@ impl Store {
         provider: Option<&str>,
         added_from: Option<&str>,
         has_note: bool,
+        release: Option<ReleaseWindow>,
     ) -> Result<(Vec<Track>, usize, Option<SortAvailabilityState>, bool)> {
         self.track_page_rows_filtered(
             view,
@@ -5185,6 +5188,7 @@ impl Store {
             true,
             offset == 0 && view != "works",
             true,
+            release,
         )
         .map(|(rows, total, sort_availability, sort_pending)| {
             (
@@ -5249,6 +5253,7 @@ impl Store {
             provider,
             added_from,
             false,
+            None,
         )
     }
     pub fn list_track_prefix_filtered(
@@ -5265,6 +5270,7 @@ impl Store {
         provider: Option<&str>,
         added_from: Option<&str>,
         has_note: bool,
+        release: Option<ReleaseWindow>,
     ) -> Result<(Vec<TrackPrefixEntry>, usize)> {
         self.track_page_rows_filtered(
             view,
@@ -5283,6 +5289,7 @@ impl Store {
             false,
             false,
             false,
+            release,
         )
         .map(|(rows, total, _, _)| {
             (
@@ -5335,6 +5342,7 @@ impl Store {
             hydrate_tracks,
             include_sort_availability,
             allow_sort_pending,
+            None,
         )
     }
     pub fn track_page_rows_filtered(
@@ -5355,6 +5363,7 @@ impl Store {
         hydrate_tracks: bool,
         include_sort_availability: bool,
         allow_sort_pending: bool,
+        release: Option<ReleaseWindow>,
     ) -> Result<(
         Vec<TrackPageRow>,
         usize,
@@ -5379,6 +5388,7 @@ impl Store {
             include_sort_availability,
             allow_sort_pending,
             false,
+            release,
         )
     }
     /// Test oracle: the previous behaviour, with the effective-metadata
@@ -5426,6 +5436,7 @@ impl Store {
             include_sort_availability,
             allow_sort_pending,
             true,
+            None,
         )
     }
     /// The expensive read/decode/hydrate work for a page runs on a WAL reader
@@ -5437,15 +5448,13 @@ impl Store {
         availability: Option<&str>,
         sort_field: Option<&str>,
         query: Option<&str>,
-        min_duration_seconds: Option<u32>,
-        max_duration_seconds: Option<u32>,
+        filter_metadata: bool,
         include_sort_availability: bool,
         allow_sort_pending: bool,
         read_only: bool,
     ) -> Result<PagePrematerialized> {
         let needs_effective_metadata = query.is_some_and(|value| !value.trim().is_empty())
-            || min_duration_seconds.is_some()
-            || max_duration_seconds.is_some()
+            || filter_metadata
             || sort_field.is_some_and(|field| {
                 !matches!(
                     field,
@@ -5670,6 +5679,7 @@ impl Store {
         include_sort_availability: bool,
         allow_sort_pending: bool,
         legacy_writer_materialization: bool,
+        release: Option<ReleaseWindow>,
     ) -> Result<(
         Vec<TrackPageRow>,
         usize,
@@ -5704,8 +5714,7 @@ impl Store {
             availability,
             sort_field,
             query,
-            min_duration_seconds,
-            max_duration_seconds,
+            min_duration_seconds.is_some() || max_duration_seconds.is_some() || release.is_some(),
             include_sort_availability,
             allow_sort_pending,
         );
@@ -5718,7 +5727,7 @@ impl Store {
                 let reader = self.lock_read_connection()?;
                 let first = self.page_prematerialize(
                     &reader, pre_args.0, pre_args.1, pre_args.2, pre_args.3, pre_args.4,
-                    pre_args.5, pre_args.6, pre_args.7, true,
+                    pre_args.5, pre_args.6, true,
                 )?;
                 (!first.needs_writer).then_some(first)
             };
@@ -5726,7 +5735,7 @@ impl Store {
                 let writer = self.lock_connection()?;
                 result = Some(self.page_prematerialize(
                     &writer, pre_args.0, pre_args.1, pre_args.2, pre_args.3, pre_args.4,
-                    pre_args.5, pre_args.6, pre_args.7, false,
+                    pre_args.5, pre_args.6, false,
                 )?);
             }
             result.expect("prematerialized page")
@@ -6011,6 +6020,9 @@ impl Store {
         if view == "library" && current_matching_settings(&conn).hide_library_duplicates {
             conditions.push(library_duplicate_filter(include_server_catalog));
         }
+        if let Some(window) = release {
+            conditions.push(crate::track_sort_sql::release_filter(&track_json, window));
+        }
         if let Some(min) = min_duration_seconds {
             conditions.push(format!("{duration_filter}>=?").into());
             values.push((min as i64).into());
@@ -6086,6 +6098,7 @@ impl Store {
             && query.is_none_or(|value| value.trim().is_empty())
             && min_duration_seconds.is_none()
             && max_duration_seconds.is_none()
+            && release.is_none()
             && availability.is_none_or(|value| value == "all")
             && provider.is_none_or(|value| matches!(value, "all" | "personal"))
             && added_from.is_none()
@@ -10692,6 +10705,7 @@ impl Store {
             None,
             None,
             Some("all"),
+            None,
         )?;
         Ok((
             assets
@@ -10717,6 +10731,7 @@ impl Store {
         min_duration_seconds: Option<u32>,
         max_duration_seconds: Option<u32>,
         availability: Option<&str>,
+        release: Option<ReleaseWindow>,
     ) -> Result<(
         Vec<LocalAsset>,
         usize,
@@ -10761,6 +10776,9 @@ impl Store {
             "CAST(({}) AS INTEGER)",
             crate::track_sort_sql::duration_expression(track_json)
         );
+        if let Some(window) = release {
+            conditions.push(crate::track_sort_sql::release_filter(track_json, window));
+        }
         if let Some(minimum) = min_duration_seconds {
             conditions.push(format!("{duration_filter}>=?"));
             values.push((minimum as i64).into());
@@ -10873,6 +10891,7 @@ impl Store {
         max_duration_seconds: Option<u32>,
         availability: Option<&str>,
         provider: Option<&str>,
+        release: Option<ReleaseWindow>,
     ) -> Result<(Vec<Track>, usize, std::collections::BTreeMap<String, bool>)> {
         const PAGE: usize = 200;
         const MAX_PAGES_PER_NAME: usize = 25;
@@ -10918,6 +10937,7 @@ impl Store {
                     provider,
                     None,
                     false,
+                    release,
                 )?;
                 let fetched = rows.len();
                 for track in rows {
@@ -16263,6 +16283,69 @@ mod tests {
         }
     }
     #[test]
+    fn release_window_precedes_totals_and_honors_edits_and_manual_clears() {
+        let (_dir, store) = db();
+        for (id, date) in [
+            ("missing", None),
+            ("year", Some("1985")),
+            ("late", Some("1985-08")),
+            ("edit", Some("1982")),
+            ("clear", Some("1985")),
+        ] {
+            let mut row = track(id, "");
+            row.title = id.into();
+            row.release_date = date.map(str::to_owned);
+            row.recording_date = Some("1985".into());
+            row.provenance = serde_json::json!({"uploadDateIso":"1985"});
+            store.save_track(&row).unwrap();
+            store.set_favorite(&row, true).unwrap();
+        }
+        for (id, value) in [
+            ("fixture:edit", Some("1985-07-01")),
+            ("fixture:clear", None),
+        ] {
+            let patch = serde_json::json!({"releaseDate":value});
+            store
+                .lock_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE recordings SET manual_metadata=?1 WHERE id=?2",
+                    params![patch.to_string(), id],
+                )
+                .unwrap();
+        }
+        let window = ReleaseWindow::parse(Some("1985-07-01"), Some("1985-07")).unwrap();
+        for view in ["library", "favorites"] {
+            let page = |offset| {
+                store
+                    .list_tracks_page_filtered(
+                        view, None, 1, offset, None, None, None, None, None, None, None, None,
+                        false, window,
+                    )
+                    .unwrap()
+            };
+            let (first, total, _, _) = page(0);
+            assert_eq!(total, 2);
+            let (second, total, _, _) = page(1);
+            assert_eq!(total, 2);
+            let (empty, total, _, _) = page(2);
+            assert_eq!(total, 2);
+            assert!(empty.is_empty());
+            let (prefix, total) = store
+                .list_track_prefix_filtered(
+                    view, None, 10, None, None, None, None, None, None, None, None, false, window,
+                )
+                .unwrap();
+            assert_eq!(total, 2);
+            assert_eq!(prefix[0].listing_id, first[0].id);
+            assert_eq!(prefix[1].listing_id, second[0].id);
+            let mut ids = [first[0].id.as_str(), second[0].id.as_str()];
+            ids.sort();
+            assert_eq!(ids, ["fixture:edit", "fixture:year"]);
+        }
+    }
+
+    #[test]
     fn missing_durations_are_filled_from_known_listings_without_saving() {
         let (_directory, store) = db();
         store
@@ -16967,6 +17050,7 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
             );
             tx.send(result.map(|(rows, total)| (rows.len(), total)))
                 .unwrap();
@@ -17065,6 +17149,7 @@ mod tests {
                             true,
                             false,
                             index == 0,
+                            None,
                         )
                         .unwrap();
                     if round >= 3 {
@@ -17354,6 +17439,7 @@ mod tests {
             let (rows, total, _, _) = store
                 .list_tracks_page_filtered(
                     "library", None, 100, 0, None, None, None, None, None, None, None, None, false,
+                    None,
                 )
                 .unwrap();
             let elapsed = started.elapsed();
@@ -17700,6 +17786,7 @@ mod tests {
                     provider,
                     None,
                     false,
+                    None,
                 )
                 .unwrap();
             let mut actual = rows
@@ -19576,6 +19663,7 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
             )
             .unwrap();
         assert!(
@@ -19600,6 +19688,7 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
             )
             .unwrap();
         assert_eq!(none_total, 0);
@@ -20366,6 +20455,7 @@ mod tests {
             let mut track = track(id, "");
             track.artist = "Page Artist".into();
             track.title = title.into();
+            track.release_date = (title == "Zulu").then(|| "1985".into());
             store.save_track(&track).unwrap();
             store
                 .save_asset(&asset(
@@ -20388,6 +20478,7 @@ mod tests {
                 None,
                 None,
                 Some("all"),
+                None,
             )
             .unwrap();
         assert_eq!(total, 3);
@@ -20406,10 +20497,29 @@ mod tests {
                 None,
                 None,
                 Some("all"),
+                None,
             )
             .unwrap();
         assert_eq!(filtered_total, 1);
         assert_eq!(filtered[0].track.title, "Needle Beta");
+        let window = ReleaseWindow::parse(Some("1985-02"), Some("1985-02")).unwrap();
+        let (dated, total, available) = store
+            .list_artist_local_assets_page(
+                &names,
+                1,
+                0,
+                None,
+                Some("title"),
+                Some("asc"),
+                None,
+                None,
+                Some("all"),
+                window,
+            )
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(dated[0].track.title, "Zulu");
+        assert!(available["releaseDate"]);
     }
 
     #[test]

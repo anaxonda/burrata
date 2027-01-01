@@ -1,4 +1,5 @@
 //! SQLite adapter for the shared track-sort text contract.
+use burrata_core::release_date::ReleaseWindow;
 pub use burrata_core::track_sort_text::*;
 use rusqlite::{functions::FunctionFlags, Connection};
 
@@ -67,6 +68,20 @@ pub fn register_sqlite(connection: &Connection) -> std::result::Result<(), Strin
             },
         )
         .map_err(|error| error.to_string())?;
+    connection
+        .create_scalar_function(
+            "release_overlaps",
+            3,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let window = ReleaseWindow {
+                    first: ctx.get(1)?,
+                    last: ctx.get(2)?,
+                };
+                Ok(window.matches(ctx.get_raw(0).as_str().ok()))
+            },
+        )
+        .map_err(|error| error.to_string())?;
     // Libraries saved before provider dates were normalized still hold written
     // dates, so library year filtering and sorting read them through this.
     connection
@@ -89,6 +104,32 @@ pub fn register_sqlite(connection: &Connection) -> std::result::Result<(), Strin
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn release_window_conforms_in_memory_and_in_sql() {
+        let connection = Connection::open_in_memory().unwrap();
+        register_sqlite(&connection).unwrap();
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../../tests/fixtures/release-window.json"))
+                .unwrap();
+        for case in cases {
+            let window =
+                ReleaseWindow::parse(case["releaseFrom"].as_str(), case["releaseTo"].as_str())
+                    .unwrap()
+                    .unwrap();
+            let date = case["date"].as_str();
+            let expected = case["matches"].as_bool().unwrap();
+            assert_eq!(window.matches(date), expected, "{case}");
+            let matched: bool = connection
+                .query_row(
+                    "SELECT release_overlaps(?1,?2,?3)",
+                    rusqlite::params![date, window.first, window.last],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(matched, expected, "{case}");
+        }
+    }
 
     fn fixtures() -> Value {
         serde_json::from_str(include_str!(

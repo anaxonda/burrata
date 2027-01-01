@@ -525,6 +525,8 @@ fn default_view() -> String {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PageArgs {
+    release_from: Option<String>,
+    release_to: Option<String>,
     #[serde(default = "default_view")]
     view: String,
     collection_id: Option<String>,
@@ -544,6 +546,8 @@ struct PageArgs {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EntityTracksArgs {
+    release_from: Option<String>,
+    release_to: Option<String>,
     id: String,
     family_listing_id: Option<String>,
     query: Option<String>,
@@ -672,6 +676,11 @@ pub(super) fn call<'a>(
             }
             "ui_list_tracks_page" => {
                 let args: PageArgs = parse(&a)?;
+                let release = burrata_core::release_date::ReleaseWindow::parse(
+                    args.release_from.as_deref(),
+                    args.release_to.as_deref(),
+                )
+                .map_err(CommandError::invalid_argument)?;
                 if view_name(&args.view) == "collection" {
                     super::require_shared_playlist(
                         args.collection_id.as_deref().unwrap_or_default(),
@@ -690,6 +699,7 @@ pub(super) fn call<'a>(
                         args.direction.as_deref(),
                         args.min_duration_seconds,
                         args.max_duration_seconds,
+                        release,
                         args.provider.as_deref(),
                         args.offset.unwrap_or(0),
                         limit,
@@ -720,6 +730,7 @@ pub(super) fn call<'a>(
                         true,
                         args.offset.unwrap_or(0) == 0 && view_name(&args.view) != "works",
                         true,
+                        release,
                     )
                     .map_err(failed)?;
                 let pending = matches!(
@@ -834,6 +845,11 @@ pub(super) fn call<'a>(
             }
             "list_library_entity_tracks" => {
                 let args: EntityTracksArgs = parse(&a)?;
+                let release = burrata_core::release_date::ReleaseWindow::parse(
+                    args.release_from.as_deref(),
+                    args.release_to.as_deref(),
+                )
+                .map_err(CommandError::invalid_argument)?;
                 let limit = args.limit.clamp(1, 1000);
                 let page = if let Some(listing_id) = args.family_listing_id.as_deref() {
                     ctx.store.list_library_album_family_tracks(
@@ -846,6 +862,7 @@ pub(super) fn call<'a>(
                         args.max_duration,
                         limit,
                         args.offset,
+                        release,
                     )
                 } else {
                     ctx.store.list_library_entity_tracks_with_scope(
@@ -859,6 +876,7 @@ pub(super) fn call<'a>(
                         limit,
                         args.offset,
                         args.saved_only == Some(true),
+                        release,
                     )
                 }
                 .map_err(failed)?;

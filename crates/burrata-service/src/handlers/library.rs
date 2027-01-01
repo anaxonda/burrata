@@ -128,6 +128,7 @@ pub(super) fn call<'a>(
                         "direction must be asc or desc",
                     ));
                 }
+                let release = crate::args::release_window(&a)?;
                 let min_duration = optional_u32_arg(&a, "minDurationSeconds")?;
                 let max_duration = optional_u32_arg(&a, "maxDurationSeconds")?;
                 if min_duration
@@ -189,6 +190,7 @@ pub(super) fn call<'a>(
                         direction.as_deref(),
                         min_duration,
                         max_duration,
+                        release,
                         provider.as_deref(),
                         offset,
                         limit,
@@ -196,10 +198,12 @@ pub(super) fn call<'a>(
                     .map_err(CommandError::failed)?
                 } else if no_matches {
                     (Vec::new(), 0)
-                } else if has_note {
+                } else if has_note || release.is_some() {
+                    // Automation has no pending-sort response. Resolve the exact
+                    // filtered page synchronously even during a sort backfill.
                     let (rows, total, _, _) = ctx
                         .store
-                        .list_tracks_page_filtered(
+                        .track_page_rows_filtered(
                             store_view,
                             collection_id.as_deref(),
                             limit,
@@ -212,10 +216,17 @@ pub(super) fn call<'a>(
                             availability,
                             provider.as_deref(),
                             None,
+                            has_note,
                             true,
+                            false,
+                            false,
+                            release,
                         )
                         .map_err(CommandError::failed)?;
-                    (rows, total)
+                    (
+                        rows.into_iter().filter_map(|row| row.track).collect(),
+                        total,
+                    )
                 } else {
                     ctx.store
                         .list_tracks_page_exact_cached(

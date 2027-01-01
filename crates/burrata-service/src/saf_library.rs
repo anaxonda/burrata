@@ -257,6 +257,7 @@ pub fn browse_page(
     offset: usize,
     limit: usize,
     query: Option<&str>,
+    release: Option<burrata_core::release_date::ReleaseWindow>,
 ) -> Result<serde_json::Value, String> {
     let relative = clean_relative(relative)?;
     let prefix = if relative.is_empty() {
@@ -283,6 +284,11 @@ pub fn browse_page(
             .map(|id| store.get_asset_by_id(&id))
             .transpose()?
             .flatten();
+        if release.is_some_and(|window| {
+            !window.matches(asset.as_ref().and_then(|a| a.track.release_date.as_deref()))
+        }) {
+            continue;
+        }
         if let Some(needle) = &needle {
             let hay = match &asset {
                 Some(a) => format!(
@@ -1115,7 +1121,7 @@ mod tests {
             id: "f1".into(),
             label: "Music".into(),
         };
-        let top = browse_page(&store, &folder, &audio, "", 0, 50, None).unwrap();
+        let top = browse_page(&store, &folder, &audio, "", 0, 50, None, None).unwrap();
         assert_eq!(top["rootId"], "saf:f1");
         let names: Vec<_> = top["directories"]
             .as_array()
@@ -1127,15 +1133,29 @@ mod tests {
         assert_eq!(top["total"], 1);
         assert_eq!(top["files"][0]["name"], "root.flac");
         assert!(top["files"][0]["track"].is_null());
-        let inner = browse_page(&store, &folder, &audio, "Beta/Album", 0, 1, None).unwrap();
+        let window = burrata_core::release_date::ReleaseWindow::parse(Some("1985"), None).unwrap();
+        let dated = browse_page(&store, &folder, &audio, "", 0, 50, None, window).unwrap();
+        assert_eq!(dated["total"], 0);
+        assert_eq!(dated["directories"], top["directories"]);
+        let inner = browse_page(&store, &folder, &audio, "Beta/Album", 0, 1, None, None).unwrap();
         assert_eq!(inner["total"], 2);
         assert_eq!(inner["files"].as_array().unwrap().len(), 1);
         assert_eq!(inner["files"][0]["name"], "01 a.flac");
         assert_eq!(inner["breadcrumbs"].as_array().unwrap().len(), 3);
         assert_eq!(inner["breadcrumbs"][2]["relativePath"], "Beta/Album");
-        let hit = browse_page(&store, &folder, &audio, "Beta/Album", 0, 50, Some("02")).unwrap();
+        let hit = browse_page(
+            &store,
+            &folder,
+            &audio,
+            "Beta/Album",
+            0,
+            50,
+            Some("02"),
+            None,
+        )
+        .unwrap();
         assert_eq!(hit["total"], 1);
-        assert!(browse_page(&store, &folder, &audio, "../x", 0, 50, None).is_err());
+        assert!(browse_page(&store, &folder, &audio, "../x", 0, 50, None, None).is_err());
         assert_eq!(folder_id_of_root("saf:f1"), Some("f1"));
         assert_eq!(folder_id_of_root("abc"), None);
     }

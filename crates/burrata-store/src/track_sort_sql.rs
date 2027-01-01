@@ -6,6 +6,15 @@ use rusqlite::{
 };
 use serde_json::Value;
 
+/// Only trusted SQL expressions and validated, numeric calendar keys go here.
+/// Callers omit this condition entirely for unfiltered queries.
+pub fn release_filter(metadata: &str, window: burrata_core::release_date::ReleaseWindow) -> String {
+    format!(
+        "release_overlaps(json_extract({metadata},'$.releaseDate'),{},{})",
+        window.first, window.last
+    )
+}
+
 /// Bump when field-comparability rules change; persisted masks with older
 /// revisions are treated as pending and recomputed.
 pub const AVAILABILITY_MASK_REVISION: i64 = 2;

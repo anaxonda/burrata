@@ -75,6 +75,16 @@ pub fn optional_str_arg(a: &Value, k: &str, max: usize) -> Result<Option<String>
     Ok(Some(value.to_owned()))
 }
 
+pub(crate) fn release_window(
+    a: &Value,
+) -> Result<Option<burrata_core::release_date::ReleaseWindow>, CommandError> {
+    burrata_core::release_date::ReleaseWindow::parse(
+        optional_str_arg(a, "releaseFrom", 10)?.as_deref(),
+        optional_str_arg(a, "releaseTo", 10)?.as_deref(),
+    )
+    .map_err(CommandError::invalid_argument)
+}
+
 /// Marks the "above the maximum" message so `handlers::call` can name the tool in front of it.
 pub const ABOVE_MAXIMUM: &str = " is above the maximum ";
 

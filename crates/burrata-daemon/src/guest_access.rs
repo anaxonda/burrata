@@ -864,6 +864,14 @@ pub(crate) fn refuse_private_page_arguments(name: &str, args: &Value) -> Result<
             "sort" if entities => one_of(value, &track_sorts),
             "year" | "familyListingId" if entities => value.is_null(),
             "includeDerived" if entities => value.is_null() || value == &Value::Bool(false),
+            "releaseFrom" | "releaseTo"
+                if matches!(
+                    name,
+                    "list_tracks_page" | "ui_list_tracks_page" | "list_library_entity_tracks"
+                ) =>
+            {
+                value.is_null() || value.as_str().is_some_and(|s| s.len() <= 10)
+            }
             "collectionId" | "limit" | "offset" | "query" | "direction" | "minDurationSeconds"
             | "maxDurationSeconds" => true,
             "view" => one_of(value, &["library", "collection", "collections"]),
@@ -2498,6 +2506,25 @@ mod tests {
         assert_eq!(preset.playlists_access().mode, Reach::None);
         assert!(!preset.shares_saved_library());
         assert_eq!(party(true).playlists_access().mode, Reach::All);
+    }
+
+    #[test]
+    fn guest_release_windows_are_public_only_on_track_lists() {
+        let dates = json!({"releaseFrom":"1990","releaseTo":"2024-01"});
+        for name in [
+            "list_tracks_page",
+            "ui_list_tracks_page",
+            "list_library_entity_tracks",
+        ] {
+            assert!(refuse_private_page_arguments(name, &dates).is_ok());
+            assert!(refuse_private_page_arguments(name, &json!({"releaseFrom":false})).is_err());
+            assert!(refuse_private_page_arguments(
+                name,
+                &json!({"releaseTo":"2001","addedFrom":"hidden"})
+            )
+            .is_err());
+        }
+        assert!(refuse_private_page_arguments("ui_list_library_entities", &dates).is_err());
     }
 
     #[test]

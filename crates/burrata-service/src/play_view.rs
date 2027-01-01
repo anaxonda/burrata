@@ -52,6 +52,7 @@ pub fn expand_play_from_view(
         "durationSeconds" => "duration",
         other => other,
     });
+    let release = crate::args::release_window(&view)?;
     let has_note = view
         .get("hasNote")
         .and_then(Value::as_bool)
@@ -79,6 +80,7 @@ pub fn expand_play_from_view(
                 text("provider"),
                 text("addedFrom"),
                 has_note,
+                release,
             )
             .map_err(CommandError::failed)?;
         if sort_pending {
@@ -101,6 +103,7 @@ pub fn expand_play_from_view(
                     text("provider"),
                     text("addedFrom"),
                     has_note,
+                    release,
                 )
                 .map_err(CommandError::failed)?;
             if entries.len() != expected || entries.len() > MAX_VIEW_IDENTITIES {
@@ -278,6 +281,8 @@ async fn expand_service_view(ctx: &ServiceCtx, command: &mut Value) -> Result<()
                 "sortDirection",
                 "durationMin",
                 "durationMax",
+                "releaseFrom",
+                "releaseTo",
             ] {
                 if let Some(value) = view.get(key).filter(|value| !value.is_null()) {
                     arguments[key] = value.clone();
@@ -555,6 +560,7 @@ mod tests {
                     provider_id: format!("t{n:05}"),
                     artist: "Artist".into(),
                     title: format!("Song {n:05}"),
+                    release_date: Some("1985".into()),
                     ..Track::default()
                 })
                 .unwrap();
@@ -605,6 +611,59 @@ mod tests {
         assert_eq!(first["queueManifestId"], command["queueManifestId"]);
         assert_eq!(first["index"], 0);
         assert!(command.to_string().len() < 1024);
+
+        // One extra row ahead of the selected song must be excluded both
+        // by the count probe and the manifest's unhydrated prefix.
+        store
+            .save_track(&Track {
+                id: "catalog:before".into(),
+                provider: "catalog".into(),
+                provider_id: "before".into(),
+                artist: "Artist".into(),
+                title: "Before".into(),
+                release_date: Some("1984".into()),
+                ..Track::default()
+            })
+            .unwrap();
+        let mut filtered = json!({"action":"play","fromView":{
+            "view":"library","sortField":"title","direction":"asc","startTrackId":"catalog:t10000",
+            "startIndex":10000,"shuffle":true,"releaseFrom":"1985-05","releaseTo":"1985-05-20"}});
+        let _filtered = expand_play_from_view(&store, &mut filtered).unwrap();
+        assert_eq!(filtered["queueManifestId"], command["queueManifestId"]);
+        assert_eq!(filtered["queueManifestShuffle"], true);
+        assert_eq!(filtered["index"], 10000);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn release_bounds_preserve_filtered_playlist_occurrences_and_reject_invalid_views() {
+        let (store, dir) = store_with(2);
+        let playlist = store.create_collection("Playlist").unwrap();
+        let mut old = store.get_track("catalog:t00000").unwrap().unwrap();
+        old.release_date = Some("1961-03".into());
+        store.cache_track(&old).unwrap();
+        let kept = store.get_track("catalog:t00001").unwrap().unwrap();
+        store
+            .replace_playlist_entries(
+                &playlist.id,
+                &[old.clone(), kept.clone(), old, kept.clone()],
+            )
+            .unwrap();
+        let view = json!({"view":"collections","collectionId":playlist.id,"startTrackId":kept.id,
+            "startIndex":1,"releaseFrom":"1985-07","sortField":"sourceOrder"});
+        for action in ["play", "queue"] {
+            let mut cmd = json!({"action":action,"fromView":view});
+            expand_play_from_view(&store, &mut cmd).unwrap();
+            assert_eq!(cmd["tracks"].as_array().unwrap().len(), 2);
+            assert_eq!(cmd["index"], 1);
+            assert_eq!(cmd["tracks"][0]["id"], kept.id);
+            assert_eq!(cmd["tracks"][1]["id"], kept.id);
+        }
+        for bad in [json!("1985-02-29"), json!(1985), json!("1984")] {
+            let mut cmd = json!({"action":"play","fromView":view});
+            cmd["fromView"]["releaseTo"] = bad;
+            assert!(expand_play_from_view(&store, &mut cmd).is_err());
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -706,6 +765,15 @@ mod tests {
         assert_eq!(tracks[0]["id"], "catalog:t00224");
         assert_eq!(command["index"], 221);
         assert_eq!(tracks[221]["id"], "catalog:t00003");
+        let mut changed = store.get_track("catalog:t00003").unwrap().unwrap();
+        changed.release_date = Some("1956-06".into());
+        store.cache_track(&changed).unwrap();
+        let mut filtered = json!({"action":"play","fromView":{
+            "view":"artistLibrary","names":["Artist"],"releaseFrom":"1956-06-30","releaseTo":"1956",
+            "startTrackId":"catalog:t00003"}});
+        expand_artist_library(&store, &mut filtered).unwrap();
+        assert_eq!(filtered["tracks"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["tracks"][0]["id"], "catalog:t00003");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -21,6 +21,7 @@ pub struct GuestQuery {
     pub provider: Option<String>,
     pub min_duration_seconds: Option<u32>,
     pub max_duration_seconds: Option<u32>,
+    pub release: Option<ReleaseWindow>,
     pub limit: usize,
     pub offset: usize,
 }
@@ -195,6 +196,10 @@ impl Store {
              AND (?2 IS NULL OR CAST(({duration}) AS INTEGER)>=?2)
              AND (?3 IS NULL OR CAST(({duration}) AS INTEGER)<=?3)"
         );
+        if let Some(window) = request.release {
+            filter.push_str(" AND ");
+            filter.push_str(&crate::track_sort_sql::release_filter("m", window));
+        }
         let member = group.as_ref().map(|(_, _, member)| (*member).to_owned());
         if let Some((key, _, _)) = &group {
             filter.push_str(&format!(
@@ -528,6 +533,17 @@ mod tests {
 
         let after = visible(&store, SERVER_ONLY);
         assert_eq!(before, after);
+        for (year, offset, expected) in [("1960", 0, 0), ("2001", 0, 1), ("2001", 2, 1)] {
+            let request = GuestQuery {
+                release: ReleaseWindow::parse(Some(year), Some(year)).unwrap(),
+                limit: 1,
+                offset,
+                ..Default::default()
+            };
+            let (rows, total) = store.guest_tracks_page(SERVER_ONLY, &request).unwrap();
+            assert_eq!(total, expected);
+            assert_eq!(rows.len(), usize::from(offset < expected));
+        }
         for secret in [
             "Private", "private", "Unshared", "123", "local:", "1960", "/private",
         ] {

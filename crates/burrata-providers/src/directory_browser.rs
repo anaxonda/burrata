@@ -78,6 +78,9 @@ pub struct DirectoryBrowseOptions {
     pub sort_direction: Option<String>,
     pub duration_min: Option<f64>,
     pub duration_max: Option<f64>,
+    /// Already parsed from the command's releaseFrom/releaseTo strings.
+    #[serde(skip)]
+    pub release: Option<burrata_core::release_date::ReleaseWindow>,
 }
 impl DirectoryBrowseOptions {
     fn validate(&self) -> Result<(&str, bool)> {
@@ -457,7 +460,8 @@ impl DirectoryBrowser {
             .is_some_and(|query| !query.trim().is_empty())
             || !matches!(sort_field, "filename" | "sourceOrder")
             || options.duration_min.is_some()
-            || options.duration_max.is_some();
+            || options.duration_max.is_some()
+            || options.release.is_some();
         if !global && descending {
             files.reverse();
         }
@@ -1160,6 +1164,12 @@ fn directory_file_matches_availability_filters(
     track: &Track,
     options: &DirectoryBrowseOptions,
 ) -> bool {
+    if options
+        .release
+        .is_some_and(|window| !window.matches(track.release_date.as_deref()))
+    {
+        return false;
+    }
     let query = options.query.as_deref().unwrap_or("").trim().to_lowercase();
     if !query.is_empty() {
         let mut search = name.to_lowercase();
@@ -1257,9 +1267,15 @@ fn sort_directory_files(
     // and user bounds are compared in displayed whole-second buckets.
     let duration = burrata_store::track_sort_sql::expression("duration", "metadata")
         .expect("shared duration expression");
-    let predicate = format!(
+    let mut predicate = format!(
         "(?1 IS NULL OR ({duration})>=?1) AND (?2 IS NULL OR ({duration})<=?2) AND instr(search_text,?3)>0"
     );
+    if let Some(window) = options.release {
+        predicate.push_str(" AND ");
+        predicate.push_str(&burrata_store::track_sort_sql::release_filter(
+            "metadata", window,
+        ));
+    }
     let query = options.query.as_deref().unwrap_or("").trim().to_lowercase();
     let duration_min = options.duration_min.map(f64::floor);
     let duration_max = options.duration_max.map(f64::floor);
@@ -1598,6 +1614,29 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn directory_release_window_precedes_paging_and_sort_availability() {
+        let mut kept = sortable_file("z", Some("Zulu"), Some(20.0));
+        kept.track.as_mut().unwrap().release_date = Some("1985".into());
+        let mut other = sortable_file("a", Some("Alpha"), Some(20.0));
+        other.track.as_mut().unwrap().release_date = Some("1970".into());
+        other.track.as_mut().unwrap().bpm = Some(100.);
+        let options = DirectoryBrowseOptions {
+            release: burrata_core::release_date::ReleaseWindow::parse(
+                Some("1985-09"),
+                Some("1985-10"),
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let files = vec![other, sortable_file("missing", None, None), kept];
+        let (page, total, available) = sort_directory_files(files, &options, 0, 1).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(page[0].path, "z");
+        assert!(available[4]);
+        assert!(!available[6]);
+    }
+
     #[test]
     fn global_sort_filters_displayed_duration_buckets_before_pagination_and_keeps_unknown_last() {
         let files = || {
