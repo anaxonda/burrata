@@ -8,14 +8,12 @@ export const PRINT_PALETTES = [
 ] as const;
 
 export const RAVE_PAPERS = {
-  yellow: [255, 233, 77],
-  orange: [255, 187, 116],
-  coral: [255, 160, 130],
-  pink: [253, 148, 211],
-  lilac: [213, 161, 251],
-  blue: [145, 193, 255],
-  green: [128, 243, 134],
-  turquoise: [109, 232, 231],
+  yellow: [251, 229, 58],
+  sky: [134, 213, 247],
+  orange: [255, 183, 102],
+  green: [162, 232, 168],
+  lime: [214, 244, 95],
+  coral: [255, 159, 144],
 } as const;
 
 export type RavePaper = keyof typeof RAVE_PAPERS;
@@ -30,17 +28,16 @@ export const APPEARANCE_PRESETS = [
 
 export function ravePaperForView(view: string): RavePaper {
   switch (view) {
-    case "radio": return "turquoise";
-    case "search":
-    case "source-browser": return "blue";
-    case "collections": return "green";
-    case "artist":
-    case "works": return "lilac";
-    case "downloads":
-    case "charts": return "orange";
-    case "favorites": return "pink";
+    case "radio":
     case "concerts":
-    case "history": return "coral";
+    case "places": return "coral";
+    case "search":
+    case "source-browser":
+    case "charts": return "lime";
+    case "collections":
+    case "favorites": return "green";
+    case "artist":
+    case "works": return "orange";
     default: return "yellow";
   }
 }

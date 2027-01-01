@@ -71,7 +71,7 @@
   .station-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .station-info-icon{display:inline-grid;place-items:center;flex:0 0 20px;width:20px;height:20px;border-radius:4px;color:var(--muted,#a3a8ae);transition:color .12s,background .12s}
   .station-info-icon :global(svg){width:14px;height:14px}
-  .station-info summary:hover .station-info-icon,.station-info summary:focus-visible .station-info-icon{color:var(--text,#eee);background:var(--hover,rgba(255,255,255,.06))}
+  .station-info summary:hover .station-info-icon,.station-info summary:focus-visible .station-info-icon{color:var(--text,#eee);background:var(--raised)}
   .station-info summary:focus-visible{outline:2px solid var(--accent,#80bfff);outline-offset:2px;border-radius:3px}
   .station-info-popover{position:fixed;z-index:1000;left:var(--station-info-left,8px);top:var(--station-info-top,8px);display:grid;gap:.65rem;width:min(320px,calc(100vw - 1rem));max-width:calc(100vw - 1rem);padding:.7rem .8rem;border:1px solid var(--line,#484d54);border-radius:9px;background:var(--surface,#202328);color:var(--text,#eee);box-shadow:0 10px 32px #0009;font-size:.75rem}
   .station-info-popover>div{display:grid;gap:.25rem;min-width:0}

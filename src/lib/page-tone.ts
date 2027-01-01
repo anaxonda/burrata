@@ -16,8 +16,8 @@ export interface NowPlayingPage {
 
 export const PAGE_THEME_KEY = "burrata.page-theme.v1";
 /** `--base` of the two themes (style.css). */
-export const PAGE_BASE: Record<Theme, RGB> = { dark: [16, 20, 18], light: [246, 248, 244] };
-const OKABE_ITO_BASE: Record<Theme, RGB> = { dark: [23, 26, 31], light: [245, 247, 250] };
+export const PAGE_BASE: Record<Theme, RGB> = { dark: [14, 19, 17], light: [242, 245, 239] };
+const OKABE_ITO_BASE: Record<Theme, RGB> = { dark: [20, 20, 20], light: [247, 247, 245] };
 const WHITE: RGB = [255, 255, 255];
 
 /** Light theme: pastel strength of the backdrop; near-black covers fade to a faint tint instead of a grey slab. */
@@ -40,7 +40,7 @@ const hex = (rgb: RGB) => "#" + rgb.map(v => Math.round(v).toString(16).padStart
 export function pageColour(theme: Theme, now: NowPlayingPage | null, controls = true, palette: AppearancePalette | null = null, paper: RavePaper = "yellow"): string {
   const base = palette === "rave" ? RAVE_PAPERS[paper] : palette === "rave-dark" ? [0, 0, 0] as const
     : palette === "okabe-ito" ? OKABE_ITO_BASE[theme]
-    : palette === "monochrome" ? [247, 247, 247] as const : palette === "monochrome-dark" ? [23, 23, 23] as const
+    : palette === "monochrome" ? [245, 245, 245] as const : palette === "monochrome-dark" ? [18, 18, 18] as const
     : PRINT_PALETTES.find(option => option.value === palette)?.page ?? PAGE_BASE[theme];
   const light = palettePrefersLight(palette, theme === "light");
   if (!now) return hex(base);

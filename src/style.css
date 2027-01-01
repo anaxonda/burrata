@@ -16,8 +16,8 @@
     "Noto Sans Arabic",
     "Noto Naskh Arabic",
     sans-serif;
-  color: #e5ebe7;
-  background: #101412;
+  color: #eaf1ed;
+  background: #0e1311;
   font-synthesis: none;
   font-weight: 400;
 }
@@ -95,7 +95,7 @@ select,
 textarea {
   color: var(--text);
   background: var(--base);
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge, var(--line));
   border-radius: 6px;
   padding: 9px 11px;
   font-size: 12px;
@@ -144,32 +144,31 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
   --button-min-height: var(--btn-height);
   --button-radius: 8px;
   --button-round: 999px;
-  --button-fill: color-mix(in srgb, var(--raised) 88%, var(--text));
-  --button-edge: transparent;
-  --button-hover: color-mix(in srgb, var(--raised) 82%, var(--accent));
-  --button-down: color-mix(in srgb, var(--surface) 90%, var(--accent));
+  /* Colour roles. Every theme block below sets the same token names; what is derived from them is written once here.
+     Colour values: the approved theme set of 1 January 2027 (theme-contrast.test.ts checks them). */
+  --button-fill: var(--raised);
+  --button-edge: var(--edge);
+  --button-hover: color-mix(in srgb, var(--raised) 86%, var(--accent));
+  --button-down: var(--surface);
   --panel: var(--surface);
   --surface-2: var(--raised);
   --input: var(--base);
   --border: var(--line);
-  --warning: #eac17b;
-  --success: #83c99f;
-  --base: #101412;
-  --surface: #191e1b;
-  --context-menu-surface: #242424;
-  --context-menu-hover: #343434;
-  --context-menu-border: #ffffff18;
-  --context-menu-text: #eeeeee;
-  --context-menu-muted: #a7a7a7;
-  --context-menu-primary: #30352d;
-  --raised: #202723;
-  --line: #2c352f;
-  --text: #e5ebe7;
-  --muted: #94a399;
-  --accent: #b8ec8c;
-  /* Text and icons on an accent background: always this, never --text or --base. */
-  --accent-ink: #10140f;
-  --danger: #f08a78;
+  --context-menu-surface: var(--surface);
+  --context-menu-hover: var(--raised);
+  --context-menu-primary: var(--raised);
+  --context-menu-border: var(--edge);
+  --context-menu-text: var(--text);
+  --context-menu-muted: var(--muted);
+  --row-current-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+  --row-selected-bg: color-mix(in srgb, var(--accent) 20%, transparent);
+  --row-selected-bar: inset 3px 0 var(--accent);
+  --base: #0e1311; --surface: #171e1a; --raised: #222b26; --line: #313c35; --edge: #708477;
+  --text: #eaf1ed; --muted: #a9b9af; --accent: #b8ec8c; --accent-ink: #10140f;
+  --success: #63d3b4; --warning: #f2c46d; --danger: #ff9d8e; --info: #8fc4ff; --heart: #ff8fa8; --party: #e091f2; --note: #f2c46d;
+  --cat-1: #63d3b4; --cat-2: #f2c46d; --cat-3: #ff8fa8; --cat-4: #8fc4ff; --cat-5: #c7a6ff; --cat-6: #ff9d6e;
+  --map-water: #13222a; --map-land: #38594a; --map-coast: #5f8372; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--text);
+  --k-tracks: #76b2fd; --k-albums: #9281e1; --k-artists: #feab65; --k-playlists: #bbeefe; --k-liked: #f9666e; --k-radio: #e262af; --k-history: #b1c4ce;
   color-scheme: dark;
   display: grid;
   grid-template-columns: 184px 1fr;
@@ -182,26 +181,12 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
   color: var(--text);
 }
 .app-shell.light {
-  --button-fill: color-mix(in srgb, var(--surface) 65%, var(--raised));
-  --base: #f6f8f4;
-  --surface: #fff;
-  --context-menu-surface: #fff;
-  --context-menu-hover: #edf0eb;
-  --context-menu-border: #d9ded6;
-  --context-menu-text: #233229;
-  --context-menu-muted: #667063;
-  --context-menu-primary: #edf4e7;
-  --warning: #805512;
-  --success: #306b47;
-  --raised: #eaf0e6;
-  --line: #d9e0d5;
-  --text: #233229;
-  --muted: #617265;
-  --accent: #42792e;
-  --accent-ink: #ffffff;
-  --danger: #a62c29;
-  /* Default buttons keep a visible edge on white and off-white (ghost-looking Clear filters, Done, Permissions, back/forward). */
-  --button-edge: #98a993;
+  --base: #f2f5ef; --surface: #ffffff; --raised: #e7ede2; --line: #d3dbcd; --edge: #6f826b;
+  --text: #1b2a20; --muted: #4a5a4f; --accent: #356c20; --accent-ink: #ffffff;
+  --success: #0b6652; --warning: #734900; --danger: #a52822; --info: #1b5a94; --heart: #b4234f; --party: #8b2f9e; --note: #8a5a00;
+  --cat-1: #0b6652; --cat-2: #8a5a00; --cat-3: #b4234f; --cat-4: #1b5a94; --cat-5: #6b44b5; --cat-6: #a1480f;
+  --map-water: #d6e6e8; --map-land: #a9c49a; --map-coast: #6f8f68; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--map-pin);
+  --k-tracks: #214092; --k-albums: #6d5cbf; --k-artists: #a75606; --k-playlists: #065256; --k-liked: #5c010f; --k-radio: #480048; --k-history: #60727b;
   color-scheme: light;
 }
 /* Print is a device-local light palette with a shared surface and control corner. */
@@ -209,43 +194,30 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
   --preset-corner: var(--button-radius);
   --preset-player-art-shadow: none;
   --preset-focus: inset 0 0 0 2px var(--accent);
-  --text: #201924;
-  --muted: #524358;
-  --accent-ink: #fff;
-  --danger: #92252f;
-  --warning: #64450f;
-  --success: #205537;
-  --context-menu-surface: var(--surface);
-  --context-menu-hover: var(--raised);
-  --context-menu-primary: var(--raised);
-  --context-menu-border: var(--line);
-  --context-menu-text: var(--text);
-  --context-menu-muted: var(--muted);
-  --button-edge: var(--line);
-  --button-fill: var(--surface);
-  --button-hover: var(--raised);
-  --button-down: var(--base);
 }
 .app-shell[data-print-palette="lemon"] {
-  --base: #fff2ad;
-  --surface: #fff9d9;
-  --raised: #f5df80;
-  --line: #827146;
-  --accent: #442962;
+  --base: #fff2ad; --surface: #fff9d9; --raised: #f8e794; --line: #dcc970; --edge: #827146;
+  --text: #241433; --muted: #54405f; --accent: #4a2470; --accent-ink: #ffffff;
+  --success: #1c5233; --warning: #5f420c; --danger: #8c2029; --info: #23466f; --heart: #a31d52; --party: #7a2a8c; --note: #6d4a00;
+  --cat-1: #1c5233; --cat-2: #6d4a00; --cat-3: #a31d52; --cat-4: #23466f; --cat-5: #5a3596; --cat-6: #8a3d0a;
+  --map-water: #f0f8ff; --map-land: #d9c66a; --map-coast: #827146; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--map-pin);
+  --k-tracks: #493fa6; --k-albums: #470672; --k-artists: #ad4216; --k-playlists: #007974; --k-liked: #8a001b; --k-radio: #4e0031; --k-history: #45455a;
 }
 .app-shell[data-print-palette="rose"] {
-  --base: #ffdce6;
-  --surface: #fff0f4;
-  --raised: #f8bbcd;
-  --line: #865066;
-  --accent: #783048;
+  --base: #ffdce6; --surface: #fff0f4; --raised: #fac6d5; --line: #e3a5b8; --edge: #8a536a;
+  --text: #2e0f1f; --muted: #5e3a4b; --accent: #8a1648; --accent-ink: #ffffff;
+  --success: #1a5031; --warning: #5c400b; --danger: #8c1d26; --info: #22446c; --heart: #a01747; --party: #732784; --note: #684600;
+  --cat-1: #1a5031; --cat-2: #684600; --cat-3: #a01747; --cat-4: #22446c; --cat-5: #56338f; --cat-6: #833908;
+  --map-water: #f4f8ff; --map-land: #e7a8bb; --map-coast: #8a536a; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--map-pin);
+  --k-tracks: #2863ab; --k-albums: #332492; --k-artists: #3c2200; --k-playlists: #086e55; --k-liked: #af2e06; --k-radio: #44004e; --k-history: #4a373f;
 }
 .app-shell[data-print-palette="blue"] {
-  --base: #d9edff;
-  --surface: #f0f8ff;
-  --raised: #bfddf6;
-  --line: #536c84;
-  --accent: #203d71;
+  --base: #d9edff; --surface: #f0f8ff; --raised: #c4e1f8; --line: #9dc0de; --edge: #4f6a83;
+  --text: #0f2140; --muted: #3a4a6b; --accent: #1d4a9e; --accent-ink: #ffffff;
+  --success: #175032; --warning: #5c400b; --danger: #8c1d26; --info: #1d4775; --heart: #a01747; --party: #732784; --note: #684600;
+  --cat-1: #175032; --cat-2: #684600; --cat-3: #a01747; --cat-4: #1d4775; --cat-5: #56338f; --cat-6: #833908;
+  --map-water: #f6fbff; --map-land: #a9c9e4; --map-coast: #4f6a83; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--map-pin);
+  --k-tracks: #5d34a4; --k-albums: #4f0367; --k-artists: #a54b0a; --k-playlists: #0a7463; --k-liked: #8b0106; --k-radio: #52001e; --k-history: #344b5b;
 }
 .app-shell[data-print-corners="sharp"] { --button-radius: 2px; }
 .app-shell[data-print-corners="soft"] { --button-radius: 5px; }
@@ -2779,7 +2751,6 @@ select optgroup {
 
 /* Current recording remains visible while paused; selection is independent. */
 /* One row look on every layout: the playing row is a soft wash; a selected row is a stronger wash with a left accent bar. */
-:root { --row-current-bg: color-mix(in srgb, var(--accent) 12%, transparent); --row-selected-bg: color-mix(in srgb, var(--accent) 20%, transparent); --row-selected-bar: inset 3px 0 var(--accent); }
 .track-table tr.current,table tbody tr.current{background:var(--row-current-bg)}
 
 /* Keep the personal playlist table's compact play/status cues in step with TrackList. */
@@ -3021,45 +2992,42 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   --preset-corner: var(--button-radius);
   --preset-player-art-shadow: none;
   --preset-focus: inset 0 0 0 2px var(--accent);
-  --button-edge: var(--line);
   --button-fill: var(--surface);
-  --button-hover: var(--raised);
-  --button-down: var(--base);
-  --context-menu-surface: var(--surface);
-  --context-menu-hover: var(--raised);
-  --context-menu-primary: var(--raised);
-  --context-menu-border: var(--line);
-  --context-menu-text: var(--text);
-  --context-menu-muted: var(--muted);
-  --rave-paper: #ffe94d;
+  --rave-paper: #fbe53a;
   --rave-rule: var(--accent);
 }
 .app-shell[data-theme="rave"] {
+  --ink: #000000;
   --base: var(--rave-paper);
-  --surface: color-mix(in srgb, var(--base) 48%, #fff);
-  --raised: color-mix(in srgb, var(--base) 78%, #fff);
-  --text: #000000;
-  --muted: #3b3022;
-  --line: #554628;
-  --accent: #000000;
-  --accent-ink: var(--base);
-  --danger: #650c18;
-  --warning: #4e2c00;
-  --success: #003615;
+  --surface: var(--rave-paper);
+  --raised: color-mix(in srgb, var(--ink) 7%, var(--rave-paper));
+  --line: color-mix(in srgb, var(--ink) 38%, var(--rave-paper));
+  --edge: var(--ink);
+  --text: var(--ink);
+  --muted: color-mix(in srgb, var(--ink) 78%, var(--rave-paper));
+  --accent: var(--ink);
+  --accent-ink: var(--rave-paper);
+  --success: var(--ink); --warning: var(--ink); --danger: var(--ink); --info: var(--ink); --heart: var(--ink); --party: var(--ink); --note: var(--ink); --cat-1: var(--ink); --cat-2: var(--ink); --cat-3: var(--ink); --cat-4: var(--ink); --cat-5: var(--ink); --cat-6: var(--ink);
+  --map-water: var(--rave-paper); --map-land: color-mix(in srgb, var(--ink) 24%, var(--rave-paper)); --map-coast: var(--ink);
+  --map-pin: var(--ink); --map-pin-ink: var(--rave-paper); --map-pin-edge: var(--ink);
+  --k-tracks: #fbe53a; --k-albums: #86d5f7; --k-artists: #ffb766; --k-playlists: #a2e8a8; --k-liked: #a2e8a8; --k-radio: #ff9f90; --k-history: #fbe53a;
   color-scheme: light;
 }
 .app-shell[data-theme="rave-dark"] {
+  --ink: var(--rave-paper);
   --base: #000000;
-  --surface: #141411;
-  --raised: #27251d;
-  --text: #fff8dd;
-  --muted: #c1b9a2;
-  --line: #93866b;
-  --accent: var(--rave-paper);
+  --surface: #000000;
+  --raised: color-mix(in srgb, var(--ink) 11%, #000000);
+  --line: color-mix(in srgb, var(--ink) 34%, #000000);
+  --edge: color-mix(in srgb, var(--ink) 80%, #000000);
+  --text: var(--ink);
+  --muted: color-mix(in srgb, var(--ink) 74%, #000000);
+  --accent: var(--ink);
   --accent-ink: #000000;
-  --danger: #ffaba2;
-  --warning: #ffcc76;
-  --success: #aee999;
+  --success: var(--ink); --warning: var(--ink); --danger: var(--ink); --info: var(--ink); --heart: var(--ink); --party: var(--ink); --note: var(--ink); --cat-1: var(--ink); --cat-2: var(--ink); --cat-3: var(--ink); --cat-4: var(--ink); --cat-5: var(--ink); --cat-6: var(--ink);
+  --map-water: #000000; --map-land: color-mix(in srgb, var(--ink) 26%, #000000); --map-coast: color-mix(in srgb, var(--ink) 70%, #000000);
+  --map-pin: var(--ink); --map-pin-ink: #000000; --map-pin-edge: var(--ink);
+  --k-tracks: #fbe53a; --k-albums: #86d5f7; --k-artists: #ffb766; --k-playlists: #a2e8a8; --k-liked: #a2e8a8; --k-radio: #ff9f90; --k-history: #fbe53a;
   color-scheme: dark;
 }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.brand, main > header h1, main .page-heading > h1, main .page-heading .station-copy h1) {
@@ -3115,44 +3083,22 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   --okabe-blue: #0072b2;
   --okabe-vermilion: #d55e00;
   --okabe-purple: #cc79a7;
-  --base: #171a1f;
-  --surface: #20252d;
-  --raised: #2b333f;
-  --line: #8191a6;
-  --text: #eef3f9;
-  --muted: #c1cbd9;
-  --accent: var(--okabe-sky-blue);
-  --accent-ink: var(--okabe-black);
-  --warning: var(--okabe-orange);
-  --success: color-mix(in srgb, var(--okabe-green) 70%, #fff);
-  --danger: color-mix(in srgb, var(--okabe-vermilion) 68%, #fff);
+  --base: #141414; --surface: #1d1d1d; --raised: #292929; --line: #3a3a3a; --edge: #7c7c7c;
+  --text: #f2f2f2; --muted: #bcbcbc; --accent: var(--okabe-sky-blue); --accent-ink: var(--okabe-black);
+  --success: var(--okabe-green); --warning: var(--okabe-orange); --danger: #f2f2f2; --info: var(--okabe-sky-blue); --heart: var(--okabe-vermilion); --party: var(--okabe-purple); --note: var(--okabe-yellow);
+  --cat-1: var(--okabe-orange); --cat-2: var(--okabe-sky-blue); --cat-3: var(--okabe-green); --cat-4: var(--okabe-yellow); --cat-5: var(--okabe-vermilion); --cat-6: var(--okabe-purple);
+  --map-water: #111111; --map-land: #4d4d4d; --map-coast: #8a8a8a; --map-pin: var(--okabe-green); --map-pin-ink: var(--okabe-black); --map-pin-edge: var(--text);
+  --k-tracks: var(--okabe-blue); --k-albums: var(--okabe-orange); --k-artists: var(--okabe-purple); --k-playlists: var(--okabe-yellow); --k-liked: var(--okabe-vermilion); --k-radio: var(--okabe-green); --k-history: #999999;
   --okabe-focus: var(--okabe-yellow);
-  --context-menu-surface: var(--surface);
-  --context-menu-hover: var(--raised);
-  --context-menu-primary: var(--raised);
-  --context-menu-border: var(--line);
-  --context-menu-text: var(--text);
-  --context-menu-muted: var(--muted);
-  --button-edge: var(--line);
-  --button-fill: var(--surface);
-  --button-hover: var(--raised);
-  --button-down: var(--base);
-  --row-current-bg: color-mix(in srgb, var(--accent) 10%, transparent);
-  --row-selected-bg: color-mix(in srgb, var(--accent) 18%, transparent);
-  --row-selected-bar: inset 3px 0 var(--accent);
+  --party-ink: var(--text);
 }
 .app-shell.light[data-theme="okabe-ito"] {
-  --base: #f5f7fa;
-  --surface: #ffffff;
-  --raised: #e7edf5;
-  --line: #677487;
-  --text: #182130;
-  --muted: #4b576b;
-  --accent: color-mix(in srgb, var(--okabe-blue) 84%, var(--okabe-black));
-  --accent-ink: #ffffff;
-  --warning: color-mix(in srgb, var(--okabe-orange) 55%, var(--okabe-black));
-  --success: color-mix(in srgb, var(--okabe-green) 62%, var(--okabe-black));
-  --danger: color-mix(in srgb, var(--okabe-vermilion) 66%, var(--okabe-black));
+  --base: #f7f7f5; --surface: #ffffff; --raised: #ececea; --line: #d6d6d2; --edge: #76767a;
+  --text: #17181a; --muted: #4d4f55; --accent: var(--okabe-blue); --accent-ink: #ffffff;
+  --success: #17181a; --warning: #17181a; --danger: #17181a; --info: var(--okabe-blue); --heart: var(--okabe-vermilion); --party: var(--okabe-purple); --note: #6b6b6b;
+  --cat-1: var(--okabe-orange); --cat-2: var(--okabe-sky-blue); --cat-3: var(--okabe-green); --cat-4: var(--okabe-yellow); --cat-5: var(--okabe-vermilion); --cat-6: var(--okabe-purple);
+  --map-water: #ffffff; --map-land: #c9c9c4; --map-coast: #77777a; --map-pin: var(--okabe-green); --map-pin-ink: var(--okabe-black); --map-pin-edge: var(--text);
+  --k-tracks: var(--okabe-sky-blue); --k-albums: var(--okabe-orange); --k-artists: var(--okabe-purple); --k-playlists: var(--okabe-yellow); --k-liked: var(--okabe-vermilion); --k-radio: var(--okabe-green); --k-history: #bbbbbb;
   --okabe-focus: var(--okabe-black);
 }
 .app-shell[data-theme="okabe-ito"] :is(button, a, summary, input, select, textarea):focus-visible {
@@ -3205,38 +3151,20 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) {
   /* Only blurred, decorative copies of artwork use this token. */
   --ambient-saturation: 0;
-  --base: #171717;
-  --surface: #202020;
-  --raised: #303030;
-  --line: #929292;
-  --text: #f3f3f3;
-  --muted: #c1c1c1;
-  --accent: #ffffff;
-  --accent-ink: #000000;
-  --danger: var(--text);
-  --warning: var(--text);
-  --success: var(--text);
-  --party-chrome: var(--accent);
-  --context-menu-surface: var(--surface);
-  --context-menu-hover: var(--raised);
-  --context-menu-primary: var(--raised);
-  --context-menu-border: var(--line);
-  --context-menu-text: var(--text);
-  --context-menu-muted: var(--muted);
-  --button-edge: var(--line);
-  --button-fill: var(--surface);
-  --button-hover: var(--raised);
-  --button-down: var(--base);
+  --base: #121212; --surface: #1b1b1b; --raised: #272727; --line: #383838; --edge: #808080;
+  --text: #f2f2f2; --muted: #b8b8b8; --accent: #ffffff; --accent-ink: #000000;
+  --success: #f2f2f2; --warning: #f2f2f2; --danger: #f2f2f2; --info: #f2f2f2; --heart: #f2f2f2; --party: #f2f2f2; --note: #f2f2f2;
+  --cat-1: #f2f2f2; --cat-2: #d6d6d6; --cat-3: #bdbdbd; --cat-4: #a6a6a6; --cat-5: #969696; --cat-6: #e6e6e6;
+  --map-water: #121212; --map-land: #454545; --map-coast: #8c8c8c; --map-pin: #ffffff; --map-pin-ink: #000000; --map-pin-edge: var(--map-pin);
+  --k-tracks: #f2f2f2; --k-albums: #f2f2f2; --k-artists: #f2f2f2; --k-playlists: #f2f2f2; --k-liked: #f2f2f2; --k-radio: #f2f2f2; --k-history: #f2f2f2;
 }
 .app-shell.light[data-theme="monochrome"] {
-  --base: #f7f7f7;
-  --surface: #ffffff;
-  --raised: #e7e7e7;
-  --line: #707070;
-  --text: #161616;
-  --muted: #505050;
-  --accent: #000000;
-  --accent-ink: #ffffff;
+  --base: #f5f5f5; --surface: #ffffff; --raised: #e9e9e9; --line: #d4d4d4; --edge: #757575;
+  --text: #141414; --muted: #4a4a4a; --accent: #000000; --accent-ink: #ffffff;
+  --success: #141414; --warning: #141414; --danger: #141414; --info: #141414; --heart: #141414; --party: #141414; --note: #141414;
+  --cat-1: #141414; --cat-2: #333333; --cat-3: #4d4d4d; --cat-4: #5f5f5f; --cat-5: #6e6e6e; --cat-6: #2a2a2a;
+  --map-water: #ffffff; --map-land: #bdbdbd; --map-coast: #6a6a6a; --map-pin: #000000; --map-pin-ink: #ffffff; --map-pin-edge: var(--map-pin);
+  --k-tracks: #141414; --k-albums: #141414; --k-artists: #141414; --k-playlists: #141414; --k-liked: #141414; --k-radio: #141414; --k-history: #141414;
 }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .search-panel .explore button {
   --tint: var(--accent);

@@ -17224,8 +17224,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   .player-panel-status button { min-height: 44px; }
   .party-ended { display: grid; gap: 1rem; grid-area: 1 / 1 / -1 / -1; margin: auto; padding: 1rem; text-align: center; }
   .party-ended h1 { margin: 0; color: var(--party); font-size: 1.4rem; }
-  .app-shell { --party: var(--party-chrome, #e879f9); }
-  .app-shell.light { --party: var(--party-chrome, #a21caf); }
   .party-button { position: relative; flex: none; order: 4; margin-inline-start: auto; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
   .phone-library-heading > .party-button { order: 0; }
   .party-button.waiting::after { content: ""; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--party); }

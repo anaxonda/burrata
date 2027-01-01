@@ -124,7 +124,7 @@
   .detection-status { margin:0; color:var(--muted); font-size:10px; line-height:1.35; }
   ol { display:grid; gap:2px; margin:0; padding:0; list-style:none; }
   .detected-track { width:100%; min-width:0; display:grid; grid-template-columns:38px minmax(0,1fr) 28px; align-items:center; gap:6px; padding:4px 5px; border-radius:5px; }
-  .detected-track:hover { background:var(--surface-hover); }
+  .detected-track:hover { background:var(--raised); }
   .detection-time { padding:0; border:0; background:transparent; color:var(--muted); font-size:10px; text-align:left; cursor:pointer; }
   .detection-time:hover { color:var(--accent); text-decoration:underline; }
   .detection-copy { display:grid; gap:2px; min-width:0; }
